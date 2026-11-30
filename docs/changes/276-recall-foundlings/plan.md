@@ -46,6 +46,17 @@ is the largest over the queries the hook already runs: the whole prompt, up to
 3 question clauses and either-or leads, as `choose` does. `memory_recall`
 uses the same measure for its one query, in its scope.
 
+*Every primary item gets a shared value.* The union scoring computes the
+measures for every candidate before any limit is applied. Today
+`recallHeads` sorts and then cuts to the query's limit (`memory.go:795-800`:
+10 in the hook, `contextRecallLimit`), and with canon heads in the same list,
+strong canon matches could push a primary item past that cut. So the union
+call returns measures for all candidates and applies no limit, and each item
+of P looks up its union relevance by revision ID. If an item of P has no
+union value anyway, it counts as **more relevant than every foundling item**,
+never less: it can't be displaced and ranks ahead of all of them. A fixture
+proves it (Proof, "More canon matches than the limit").
+
 *Equal and strictly higher.* Two relevances are equal when they differ by at
 most 1e-9; strictly higher means more than 1e-9 above. A canon copy of a
 primary record (same summary, body, kind, scope) produces the same term
@@ -102,16 +113,37 @@ best first, at most 3. For k = |F| down to 1:
    clipping, conflict lines, whole later lines and the scopes list. In
    `memory_recall` it's `limit` over the merged list and the `budget_bytes`
    fit.
-3. Keep the result if (1) its foundling items are within the caps, and (2)
-   **every item of P missing from it has a strictly lower union relevance
-   than every canon item in it, and no legacy excerpt is in it unless every
-   item of P is**.
+3. Keep the result only if its foundling items are within the caps and it
+   meets the displacement rule below. Otherwise try the next smaller k.
 
 The first k that passes wins. If none passes, or F is empty, the output is O₀
-unchanged, byte for byte. So a foundling item takes a place only from a
-strictly less relevant primary item, and nothing changes when no foundling
-item clears the guards. In `memory_recall`, `current` never holds more than
+unchanged, byte for byte. In `memory_recall`, `current` never holds more than
 `limit` entries; a foundling entry takes a slot.
+
+*The displacement rule.* The lead's decision on the round 2 review; the
+packing loop and the property test (Proof) state it identically.
+
+- **R0.** When no foundling item qualifies, the output is O₀, byte for byte.
+- **R1.** A primary item of P is left out only if its union relevance is
+  strictly lower than that of every foundling item kept. A legacy excerpt is
+  kept only if no item of P is left out.
+- **R2.** The primary items present keep O₀'s relative order and their
+  `record_id`s. Their text changes only by today's packer's own split rule.
+  In the hook, `packTop` gives each of the top 3 entries an even share of
+  the room, so a primary claim in the top 3 may be clipped shorter when a
+  foundling line joins them; its identity tail is never clipped. A primary
+  line after the top 3 is whole, as today. A `memory_recall` entry is never
+  clipped, so present entries are byte-identical.
+- **R3.** Lines without a relevance are never dropped or shortened to make
+  room for a foundling item. In the hook these are the conflict lines,
+  #264's either-or additions and the scopes list; in `memory_recall`, the
+  primary `conflicts` entries. They follow today's packer, and the packing
+  takes their bytes off the budget first, exactly as they appear in O₀. A
+  packing in which any of them is missing or differs from O₀ fails, and the
+  loop tries the next smaller k.
+
+The requester's private evaluation judges primary non-regression under this
+rule.
 
 *The one exception to byte for byte: skip notes in `memory_recall`.* When an
 `auto` reference is skipped (unavailable, timed out, unreadable),
@@ -419,8 +451,11 @@ is 1–2 MiB.
 that is true on both versions: "When recall shows `Foundling` lines, or
 entries with a `foundling` object, they come from references the server
 includes in recall; otherwise reach foundlings with the foundling tools."
-The existing sentence that the tools appear only for the kinds the server
-serves is already true (`foundlingTools` in `internal/server/tools.go`). No
+A second new sentence says the foundling tools appear only for the kinds of
+reference the server serves. The memory reference doesn't say this today,
+and requirement 7 asks for it. It is true on 2.5.1 as well
+(`foundlingTools`, `internal/server/tools.go:31` at v2.5.1), so it stays
+inside the wording exception. No
 hook, `.mcp.json` or skill-behaviour change.
 
 ## Files that change
@@ -500,8 +535,9 @@ Code starts only after the plan review passes and the lead says go.
 ## Risks
 
 - **Displacing a primary item wrongly.** The packing loop accepts an output
-  only if every primary item it leaves out has a strictly lower union
-  relevance than every canon item in it, and falls back to O₀ byte for byte.
+  only if it meets the displacement rule (R1–R3), and falls back to O₀ byte
+  for byte. A top-3 primary claim may be clipped shorter (R2); that is the
+  rule's one change to a present primary line.
   The property tests check this at every hook budget and on the recall grid,
   over the whole evaluation set. The rule allows one thing on purpose: a
   strictly more relevant canon record can take a weaker primary record's
@@ -591,20 +627,36 @@ All synthetic. Every test here has a part that fails on main.
   4,096 and on the recall grid, the test computes each item's union
   relevance with the server's own function. Items are compared by their
   lines (hook) or entries (recall), not by ID.
-  - Where no foundling item qualifies, the output equals O₀ byte for byte.
+  The checks are the displacement rule's, line by line:
+  - R0: where no foundling item qualifies, the output equals O₀ byte for
+    byte.
   - Where foundling items are present:
-    1. every O₀ line still present is unchanged and in O₀'s relative order;
-    2. every O₀ line that's gone belongs to an item with a strictly lower
-       union relevance than every canon item present;
-    3. every primary item at least as relevant as a canon item comes before
-       it;
-    4. legacy excerpts come last and displace nothing;
-    5. the foundling items stay within the caps.
+    - R1: every O₀ primary item that's gone has a strictly lower union
+      relevance than every foundling item present, and no legacy excerpt is
+      present if any is gone;
+    - R2: the primary items present are in O₀'s relative order with the same
+      `record_id`s. Each line is identical to its O₀ line, or, for a top-3
+      entry in the hook only, equals what `packTop` gives that entry at the
+      share it got: same identity tail, claim a prefix of O₀'s claim ending
+      in the clip mark. Recall entries are byte-identical;
+    - R3: every conflict line, #264 addition and the scopes list of O₀ is
+      present and byte-identical (hook), and every primary `conflicts` entry
+      (recall);
+    - every primary item at least as relevant as a canon item comes before
+      it; legacy excerpts come last; the foundling items stay within the
+      caps.
   - It must hold with foundlings present, asserted on the fixture prompts
     that expect a foundling item, at every hook budget whose cap fits that
     item's line (the "Line size" rule) and on the recall grid. This positive
     half fails on main.
   - With all references `consult`, or none configured, O₀ holds everywhere.
+- **More canon matches than the limit.** The canon reference holds 14
+  records that each match a prompt strongly, more than the hook's recall
+  limit of 10 and `memory_recall`'s limit of 3. Every item of P still gets a
+  union value, and none is displaced by a foundling item it is at least as
+  relevant as. A unit test of the union call checks it returns measures for
+  every candidate, with no cut. This fails on main, where no union call
+  exists.
 - **Competing records (the requester's competing-record case, checked
   locally).** For 12 existing answerable cases, the canon snapshot holds a
   different record on the same subject: same topic words, a different
