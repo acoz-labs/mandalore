@@ -598,15 +598,16 @@ result is byte for byte what it was. Otherwise:
   `notice`. It isn't in this signet: inspect it with `foundling_canon_heads`,
   not `memory_history`, and write tools refuse its IDs. A canon conflict is a
   `conflicts` entry with the same object.
-- `current` still holds at most `limit` entries; a foundling entry takes a
+- `current` and `conflicts` each still hold at most `limit` entries; a foundling entry takes a
   slot only from a strictly less relevant signet entry. `matching_count` and
   `conflict_count` count the signet's own records, so `conflict_count` can be
   less than `len(conflicts)`; `truncated` is true when any of the signet's
   matches is left out.
 - `foundling_excerpts` (only when not empty) lists legacy excerpts after
   `current`: `foundling_id`, `name`, `registration_revision_id`, `pin`,
-  `relative_locator`, `offset`, `content_sha256` and `text`, enough for
-  `foundling_read`. They carry no `record_id`.
+  `relative_locator`, `offset`, `content_sha256`, `text`, `unreviewed`
+  (always true) and the reference `notice`, enough for `foundling_read`.
+  They carry no `record_id`.
 - `foundling_notes` (only when not empty) has one line per skipped
   reference, such as `Foundling Team handbook (foundling-…) was skipped:
   unavailable.`

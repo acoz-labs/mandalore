@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,13 +100,21 @@ func TestStaleCanonIsLabelledWithItsAge(t *testing.T) {
 func TestFoundlingDeadlineCancelsTheWalk(t *testing.T) {
 	fs := newFoundlingServer(t)
 	fs.config.Signets[0].FoundlingRecall = map[string]string{fs.canonID: RecallConsult}
+	// More files, so a walk that kept going after the deadline would call
+	// the hook again.
+	for i := range 50 {
+		if err := os.WriteFile(filepath.Join(fs.legacyRoot, fmt.Sprintf("note-%02d.md", i)), []byte("Synthetic note.\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stalled := make(chan struct{}, 1)
+	var calls atomic.Int64
 	saved := foundlingWalkHook
 	foundlingWalkHook = func(ctx context.Context) {
-		select {
-		case stalled <- struct{}{}:
-		default:
+		if calls.Add(1) > 1 {
+			return
 		}
+		stalled <- struct{}{}
 		<-ctx.Done()
 	}
 	t.Cleanup(func() { foundlingWalkHook = saved })
@@ -131,6 +141,9 @@ func TestFoundlingDeadlineCancelsTheWalk(t *testing.T) {
 	wg.Wait()
 	if took < foundlings.RecallDeadline || took > foundlings.RecallDeadline+time.Second {
 		t.Fatalf("the stalled recall took %s", took)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("the walk read %d more files after its deadline", calls.Load()-1)
 	}
 	if len(got.Result.FoundlingExcerpts) != 0 || len(got.Result.FoundlingNotes) != 1 || !strings.HasSuffix(got.Result.FoundlingNotes[0], "was skipped: timed out.") {
 		t.Fatalf("the stalled reference was not skipped: %+v", got.Result)

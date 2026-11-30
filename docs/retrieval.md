@@ -245,8 +245,8 @@ limit 3.
 
 **Latency.** On an M1 Pro (200 samples, `BenchmarkMemoryContextFoundlings`:
 the 1000-record benchmark corpus, the evaluation signet as canon and 1000
-legacy documents), `memory_context`'s p95 is 5.6 ms without the references
-and 96 ms with them, within the plan's +100 ms. Most of it is verifying the
+legacy documents), `memory_context`'s p95 is 6.2 ms without the references
+and 86 ms with them, within the plan's +100 ms. Most of it is verifying the
 legacy root, which reads every file on every call, so large legacy roots
 belong at `consult`. A 500 ms deadline cancels foundling work, which runs
 outside the signet lock. The same change made the engine's inflection check

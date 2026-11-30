@@ -442,7 +442,8 @@ agent gets their answers without knowing they exist (#276).
   when strictly more relevant; on a tie the signet's own comes first. A legacy
   excerpt joins last and never displaces anything. Foundling items take at
   most a quarter of the budget, and at most 3 hook lines. When no foundling
-  item qualifies, both tools answer exactly as without foundlings.
+  item qualifies, both tools answer exactly as without foundlings, except
+  that `memory_recall` lists any skipped reference in `foundling_notes`.
 - Reads take no signet lock and never fetch or write. A reference that is
   unavailable, changed, unreadable or past the 500 ms deadline is skipped:
   `memory_recall` notes it in `foundling_notes`; the hook notes it only beside

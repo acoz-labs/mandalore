@@ -22,7 +22,6 @@ import (
 // prompts and one a legacy document answers.
 type foundlingLatency struct {
 	m        *memory.Service
-	canon    foundlings.CanonSource
 	recaller *foundlings.Recaller
 	prompts  []string
 }
@@ -31,8 +30,12 @@ func newFoundlingLatency(tb testing.TB) foundlingLatency {
 	tb.Helper()
 	f := testfixture.New(tb, large)
 	dir := tb.TempDir()
-	canon, e := testfixture.WriteEvaluation(tb, "testdata/context-eval.json", filepath.Join(dir, "canon"))
-	canon.CacheReads()
+	canonRoot := filepath.Join(dir, "canon")
+	canon, e := testfixture.WriteEvaluation(tb, "testdata/context-eval.json", canonRoot)
+	testfixture.Git(tb, canonRoot, "init", "-q", "-b", "main")
+	testfixture.Git(tb, canonRoot, "add", "-A")
+	testfixture.Git(tb, canonRoot, "commit", "-q", "-m", "Publish the evaluation signet")
+	head := testfixture.Git(tb, canonRoot, "rev-parse", "HEAD")
 	root := filepath.Join(dir, "legacy")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		tb.Fatal(err)
@@ -52,11 +55,24 @@ func newFoundlingLatency(tb testing.TB) foundlingLatency {
 	if err != nil {
 		tb.Fatal(err)
 	}
+	// The canon is registered, refreshed once and served through the
+	// recaller, as the server does.
+	creg, err := f.Service.WriteFoundling(memory.FoundlingWrite{Name: "Synthetic evaluation canon", Description: "Latency fixture", Mode: "canon", Branch: "main", SourceSignetID: canon.ID(),
+		Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/synthetic/evaluation.git"}, Pin: memory.SourcePin{Algorithm: "git-sha1", Value: head}, State: "active", Reason: "Synthetic canon registration"})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	config := foundlings.Config{Canon: []string{creg.FoundlingID}, Legacy: map[string]string{reg.FoundlingID: root}, Transport: func(string) string { return canonRoot }}
+	if receipts, err := foundlings.NewConfigured(f.Service, config).Refresh(context.Background()); err != nil || len(receipts) != 1 || receipts[0].State != "available" {
+		tb.Fatalf("canon refresh: %+v %v", receipts, err)
+	}
 	f.Service.CacheReads()
-	receipt := foundlings.CanonReceipt{Name: "Synthetic evaluation canon", FoundlingID: "foundling-latency-canon", RegistrationID: "registration-latency-canon", State: "available", Commit: strings.Repeat("de", 20), ObservedAt: "2026-11-30T09:00:00Z"}
-	fl := foundlingLatency{m: f.Service, canon: foundlings.CanonSource{Receipt: receipt, Service: canon},
-		recaller: foundlings.NewRecaller(f.Service, foundlings.Config{Legacy: map[string]string{reg.FoundlingID: root}}, func(string) bool { return true }),
-		prompts:  []string{"Where is the archived reference evidence for signal-000001?"}}
+	recallView, err := memory.OpenReadOnlyService(f.Service.Root())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	fl := foundlingLatency{m: f.Service, recaller: foundlings.NewRecaller(recallView, config, func(string) bool { return true }),
+		prompts: []string{"Where is the archived reference evidence for signal-000001?"}}
 	evalPrompts(e, func(_ int, form, text string, w evalWrapper) {
 		if form != "variant" && !w.heldOut {
 			fl.prompts = append(fl.prompts, strings.ReplaceAll(w.text, "{q}", text))
@@ -78,7 +94,9 @@ func (fl foundlingLatency) call(tb testing.TB, prompt string, with bool) string 
 		raw, _ := json.Marshal(in)
 		queries, _ := legacyQueries("memory_context", raw)
 		f = fl.recaller.Prepare(context.Background(), queries)
-		f.Canon = append(f.Canon, fl.canon)
+		if len(f.Canon) != 1 || len(f.Skipped) != 0 {
+			tb.Fatalf("the references weren't read: %+v", f.Skipped)
+		}
 	}
 	r, err := memoryContextWith(fl.m, in, nil, f)
 	if err != nil {
@@ -96,7 +114,11 @@ func TestMemoryContextFoundlingLatency(t *testing.T) {
 	fl := newFoundlingLatency(t)
 	var none, two []time.Duration
 	canon, legacy := 0, 0
-	for _, p := range fl.prompts[:min(len(fl.prompts), 200)] {
+	samples := 200
+	if raceEnabled {
+		samples = 20 // bin/ci measures on a plain build; this checks it runs
+	}
+	for _, p := range fl.prompts[:min(len(fl.prompts), samples)] {
 		start := time.Now()
 		fl.call(t, p, false)
 		none = append(none, time.Since(start))

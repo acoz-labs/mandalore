@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/foundlings"
@@ -203,10 +204,22 @@ func qualify(candidates []canonCandidate, bar float64, base []float64, canon []f
 	return out
 }
 
+// foundlingText is foundling text for a line: control characters (C0, C1,
+// so no terminal escape) and bidirectional overrides dropped, then
+// collapsed to one line as oneLine does.
+func foundlingText(s string) string {
+	return oneLine(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) || 0x202a <= r && r <= 0x202e || 0x2066 <= r && r <= 0x2069 {
+			return -1
+		}
+		return r
+	}, s))
+}
+
 // foundlingName is a reference's name for a line: one line, at most
 // foundlingNameBytes.
 func foundlingName(name string) string {
-	name = oneLine(name)
+	name = foundlingText(name)
 	if len(name) > foundlingNameBytes {
 		name = name[:foundlingNameBytes]
 		for !utf8.ValidString(name) {
@@ -220,12 +233,12 @@ func foundlingName(name string) string {
 func canonItem(c canonCandidate, receipt foundlings.CanonReceipt) contextItem {
 	name := foundlingName(receipt.Name)
 	if c.conflict != nil {
-		line := fmt.Sprintf("%s has %d competing revisions; inspect foundling_canon_heads.", oneLine(c.conflict.RecordID), len(c.conflict.Revisions))
+		line := fmt.Sprintf("%s has %d competing revisions; inspect foundling_canon_heads.", foundlingText(c.conflict.RecordID), len(c.conflict.Revisions))
 		return contextItem{entry: contextEntry{prefix: "Foundling conflict (canon " + name + "): " + line}, foundling: true, rel: c.rel}
 	}
 	r := c.revision
-	claim := oneLine(r.Summary)
-	if body := oneLine(r.Body); body != "" {
+	claim := foundlingText(r.Summary)
+	if body := foundlingText(r.Body); body != "" {
 		claim += ": " + body
 	}
 	return contextItem{entry: contextEntry{prefix: "Foundling (canon " + name + "): ", claim: claim, meta: " [" + canonIdentity(r.RecordID, receipt) + "]"}, ids: []string{r.ID}, foundling: true, rel: c.rel}
@@ -241,7 +254,7 @@ func canonIdentity(recordID string, receipt foundlings.CanonReceipt) string {
 	if len(commit) > 12 {
 		commit = commit[:12]
 	}
-	out := fmt.Sprintf("%s, foundling %s, commit %s, observed %s", oneLine(recordID), oneLine(receipt.FoundlingID), oneLine(commit), oneLine(observed))
+	out := fmt.Sprintf("%s, foundling %s, commit %s, observed %s", foundlingText(recordID), foundlingText(receipt.FoundlingID), foundlingText(commit), foundlingText(observed))
 	if receipt.State == "stale" && receipt.AgeSeconds != nil {
 		out += ", stale " + age(*receipt.AgeSeconds)
 	}
@@ -266,8 +279,8 @@ func legacyItem(l foundlings.LegacyMatch) contextItem {
 	if len(pin) > 12 {
 		pin = pin[:12]
 	}
-	meta := fmt.Sprintf(" [foundling %s, registration %s, %s, pin %s:%s]", oneLine(l.FoundlingID), oneLine(l.RegistrationID), oneLine(l.Locator), oneLine(l.Pin.Algorithm), oneLine(pin))
-	return contextItem{entry: contextEntry{prefix: "Foundling excerpt (legacy " + foundlingName(l.Name) + "): ", claim: oneLine(foundlings.MaskRecordIDs(l.Text)), meta: meta},
+	meta := fmt.Sprintf(" [foundling %s, registration %s, %s, pin %s:%s]", foundlingText(l.FoundlingID), foundlingText(l.RegistrationID), foundlingText(l.Locator), foundlingText(l.Pin.Algorithm), foundlingText(pin))
+	return contextItem{entry: contextEntry{prefix: "Foundling excerpt (legacy " + foundlingName(l.Name) + "): ", claim: foundlingText(foundlings.MaskRecordIDs(l.Text)), meta: meta},
 		ids: []string{"legacy\x00" + l.FoundlingID + "\x00" + l.Locator + "\x00" + l.ContentSHA256}, foundling: true, legacy: true, rel: 1}
 }
 

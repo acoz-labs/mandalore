@@ -630,6 +630,11 @@ func checkRecallRule(t *testing.T, what string, fx foundlingFixture, in api.Reca
 		return math.Inf(1)
 	}
 	minCanon := math.Inf(1)
+	for _, c := range got.Conflicts {
+		if c.Foundling != nil {
+			minCanon = min(minCanon, canonRel[c.RecordID])
+		}
+	}
 	shown, order := map[string]bool{}, []string{}
 	for i, h := range got.Current {
 		if h.Foundling != nil {

@@ -118,7 +118,8 @@ to the tools above. What recall guarantees:
   observed time (for `foundling_canon_heads`); a legacy excerpt its
   foundling and registration IDs, locator and pin (for `foundling_read`). A
   legacy excerpt carries no `record_id`, and record IDs in its text are
-  masked. Every field from a reference is collapsed to one line.
+  masked. Every field from a reference is collapsed to one line, with control
+  characters and bidirectional overrides removed.
 - **Never mistaken for the signet's own.** Hook lines start `- Foundling`;
   `memory_recall` entries carry a `foundling` object. The signet's own items
   are unchanged.

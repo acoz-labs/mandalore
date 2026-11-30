@@ -434,7 +434,8 @@ In `memory_recall`:
 - Canon conflicts join `conflicts`, with the same `foundling` object.
 - Legacy excerpts go in a new `foundling_excerpts` array after `current`. Each
   has `foundling_id`, `name`, `registration_revision_id`, `pin`,
-  `relative_locator`, `offset`, `content_sha256` and `text`.
+  `relative_locator`, `offset`, `content_sha256`, `text`, `unreviewed` and
+  the legacy notice (added in self-review).
 - Skipped references go in a new `foundling_notes` array of one-line strings.
 - `current` holds at most `limit` entries, foundling entries included.
   `matching_count` and `conflict_count` count the primary signet only, so with
@@ -472,7 +473,9 @@ are the reference's own IDs, generated as `foundling-…` and
 `registration-…`.
 
 **Collapsing.** Every canon-supplied field that reaches a line goes through
-`oneLine` (`strings.Fields`, which also splits on U+0085, U+2028 and U+2029):
+`oneLine` (`strings.Fields`, which also splits on U+0085, U+2028 and U+2029),
+after control characters (C0, C1, so no terminal escape) and bidirectional
+overrides are dropped (added in self-review):
 summary, body, kind, scope kind and ID, and the reference name. So no field
 can start a new line. The name is also capped at 32 bytes.
 
@@ -752,9 +755,12 @@ All synthetic. Every test here has a part that fails on main.
   - The hook returns exactly O₀. Neither tool errors.
   - A stale reference's items carry its age.
   - A reference stalled past 500 ms by the in-walk hook is skipped the same
-    way. The test checks the walk stopped within 100 ms of the deadline, and
-    that another call to the signet completes while the stall lasts (the
-    work is outside the mutex).
+    way. The test checks the walk reads no further file after the deadline
+    and returns within a second of it, and that another call to the signet
+    completes while the stall lasts (the work is outside the mutex).
+    Concurrent calls behind a stalled one return within their own deadline
+    (`TestRecallerDeadlineCoversTheWait`): the deadline includes the wait
+    for another call's turn.
 - **Start event.** With both references `auto`, start output equals main's
   byte for byte.
 - **Acceptance 6.** The extended evaluation runs with and without

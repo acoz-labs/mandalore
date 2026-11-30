@@ -181,7 +181,7 @@ func packRecall(baseOut recallPacket, base memory.RecallPacket, rels []float64, 
 	shown, foundBytes, found := map[string]bool{}, 0, 0
 	minCanon, legacy := math.Inf(1), false
 	for _, f := range items {
-		if f.conflict == nil {
+		if f.conflict == nil || len(p.Conflicts) >= limit {
 			continue
 		}
 		before := encodedSize(p)

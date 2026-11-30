@@ -213,6 +213,27 @@ func TestFoundlingEvaluation(t *testing.T) {
 		}
 	}
 	t.Logf("no-answer tuning prompts injected with foundlings: %d of %d", injected, len(fx.e.NoMemory.Tune)+len(foundlingNoAnswer(fx.e, false)))
+	// The held-out split is computed once, on frozen code
+	// (heldOutRequested): the 28 existing and 12 new no-answer prompts, with
+	// and without foundlings. Any prompt that injects only with foundlings
+	// fails acceptance 6; the plan says stop and report, not tune.
+	if heldOutRequested() {
+		var withCount, withoutCount int
+		var added []string
+		prompts := append(append([]string{}, fx.e.NoMemory.HeldOut...), foundlingNoAnswer(fx.e, true)...)
+		for _, p := range prompts {
+			without, with := contextFor(t, fx.m, "prompt", p), fx.context(t, p, 0)
+			withoutCount += b2i(without != "")
+			withCount += b2i(with != "")
+			if without == "" && with != "" {
+				added = append(added, p)
+			}
+		}
+		t.Logf("held-out no-answer prompts injected: %d of %d without foundlings, %d with; added by foundlings: %q", withoutCount, len(prompts), withCount, added)
+		if len(added) > 0 {
+			t.Errorf("held-out: %d no-answer prompts inject only with foundlings", len(added))
+		}
+	}
 	// Competing records: a canon record on the subject of an existing case
 	// moves the case's answer down only from behind a canon item, which the
 	// rule places there only when strictly more relevant (TestFoundlingRuleOn*

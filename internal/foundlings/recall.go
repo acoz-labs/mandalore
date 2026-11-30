@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -48,6 +47,8 @@ type LegacyMatch struct {
 	Offset         int              `json:"offset"`
 	ContentSHA256  string           `json:"content_sha256"`
 	Text           string           `json:"text"`
+	Unreviewed     bool             `json:"unreviewed"`
+	Notice         string           `json:"notice"`
 }
 
 // Skip is a reference recall left out, and why: unavailable (no verified
@@ -74,7 +75,9 @@ func (p Prepared) Empty() bool {
 // published canon receipts and snapshots and the configured legacy roots:
 // never a fetch, never a write. It serializes its own work, not the signet's.
 type Recaller struct {
-	mu       sync.Mutex
+	// turn serializes Prepare calls; a caller waits for it within its own
+	// deadline.
+	turn     chan struct{}
 	manager  *Manager
 	canon    []string
 	legacy   []string
@@ -99,7 +102,7 @@ type cachedCanon struct {
 // through view, a read-only service no other goroutine uses. auto reports a
 // reference's setting.
 func NewRecaller(view *memory.Service, c Config, auto func(id string) bool) *Recaller {
-	r := &Recaller{manager: NewConfigured(view, c), deadline: RecallDeadline, cache: map[string]*cachedCanon{}}
+	r := &Recaller{turn: make(chan struct{}, 1), manager: NewConfigured(view, c), deadline: RecallDeadline, cache: map[string]*cachedCanon{}}
 	for _, id := range c.Canon {
 		if auto(id) {
 			r.canon = append(r.canon, id)
@@ -118,16 +121,25 @@ func NewRecaller(view *memory.Service, c Config, auto func(id string) bool) *Rec
 func (r *Recaller) Serves() bool { return r != nil && len(r.canon)+len(r.legacy) > 0 }
 
 // Prepare opens each auto canon reference's snapshot and runs the legacy
-// queries over each auto legacy reference, within RecallDeadline of ctx.
+// queries over each auto legacy reference, within RecallDeadline of ctx,
+// which includes any wait for another call's turn. A call that doesn't get
+// its turn in time skips every reference as timed out.
 func (r *Recaller) Prepare(ctx context.Context, queries []LegacyQuery) Prepared {
 	var out Prepared
 	if !r.Serves() {
 		return out
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, r.deadline)
 	defer cancel()
+	select {
+	case r.turn <- struct{}{}:
+		defer func() { <-r.turn }()
+	case <-ctx.Done():
+		for _, id := range slices.Concat(r.canon, r.legacy) {
+			out.Skipped = append(out.Skipped, Skip{FoundlingID: id, Name: id, Reason: "timed out"})
+		}
+		return out
+	}
 	ctx = withWalkHook(ctx, r.manager.walkHook)
 	r.refreshRegistrations()
 	for _, id := range r.canon {
@@ -149,15 +161,17 @@ func (r *Recaller) Prepare(ctx context.Context, queries []LegacyQuery) Prepared 
 	return out
 }
 
-// refreshRegistrations rereads the registration summaries when a
-// registration directory changed. Registrations are append-only files, one
-// directory per foundling, so a new one changes a directory's modification
-// time. A failed read leaves lookups to the signet.
+// refreshRegistrations rereads the registration summaries when the
+// registration files changed. Registrations are append-only files named by
+// ID, one directory per foundling, so a new one adds a file name there. A
+// failed read leaves lookups to the signet.
 func (r *Recaller) refreshRegistrations() {
 	dir := filepath.Join(r.manager.memory.Root(), "foundlings", "registrations")
 	var stamp strings.Builder
 	entries, err := os.ReadDir(dir)
 	if err == nil {
+		// Each foundling's registration files are named by their IDs, so
+		// listing them sees a new one whatever the clock's resolution.
 		for _, d := range append([]string{"."}, entryNames(entries)...) {
 			info, e := os.Stat(filepath.Join(dir, d))
 			if e != nil {
@@ -165,6 +179,14 @@ func (r *Recaller) refreshRegistrations() {
 				break
 			}
 			fmt.Fprintf(&stamp, "%s\x00%d\x00%d\x00", d, info.ModTime().UnixNano(), info.Size())
+			if d != "." && info.IsDir() {
+				files, e := os.ReadDir(filepath.Join(dir, d))
+				if e != nil {
+					err = e
+					break
+				}
+				fmt.Fprintf(&stamp, "%q\x00", entryNames(files))
+			}
 		}
 	}
 	if err != nil {
@@ -338,7 +360,7 @@ func (r *Recaller) matchLegacy(ctx context.Context, id string, queries []LegacyQ
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, LegacyMatch{FoundlingID: id, Name: name, RegistrationID: c.RegistrationID, Pin: c.Pin, Locator: locator, Offset: e.Offset, ContentSHA256: e.Origin.ContentSHA256, Text: MaskRecordIDs(e.Text)})
+			out = append(out, LegacyMatch{FoundlingID: id, Name: name, RegistrationID: c.RegistrationID, Pin: c.Pin, Locator: locator, Offset: e.Offset, ContentSHA256: e.Origin.ContentSHA256, Text: MaskRecordIDs(e.Text), Unreviewed: true, Notice: referenceNotice})
 			break
 		}
 		if err := ctx.Err(); err != nil {
