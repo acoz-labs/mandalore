@@ -135,12 +135,21 @@ packing loop and the property test (Proof) state it identically.
   line after the top 3 is whole, as today. A `memory_recall` entry is never
   clipped, so present entries are byte-identical.
 - **R3.** Lines without a relevance are never dropped or shortened to make
-  room for a foundling item. In the hook these are the conflict lines,
-  #264's either-or additions and the scopes list; in `memory_recall`, the
-  primary `conflicts` entries. They follow today's packer, and the packing
-  takes their bytes off the budget first, exactly as they appear in O₀. A
-  packing in which any of them is missing or differs from O₀ fails, and the
-  loop tries the next smaller k.
+  room for a foundling item: in the hook, the conflict lines and #264's
+  either-or additions; in `memory_recall`, the primary `conflicts` entries.
+  They follow today's packer, and the packing takes their bytes off the
+  budget first, exactly as they appear in O₀. A packing in which any of them
+  is missing or differs from O₀ fails, and the loop tries the next smaller k.
+- **R3, the scopes list (the lead's decision on the confirmation review).**
+  Today the hook's scopes list grows to fill whatever room is left
+  (`context.go:527-545`), so holding it byte-identical would block every
+  foundling line whenever it is shown. It may shorten for a foundling line,
+  but only to a prefix of O₀'s list: the same scopes, in the same order,
+  whole entries only, never a clipped entry. Packing places the item lines
+  first and then lists as many of O₀'s scope entries as still fit, as today's
+  packer does. If no entry fits, the line is left out; the session then
+  doesn't count the scopes as listed, so a later prompt in the session lists
+  them, as today when the budget is full.
 
 The requester's private evaluation judges primary non-regression under this
 rule.
@@ -639,9 +648,11 @@ All synthetic. Every test here has a part that fails on main.
       entry in the hook only, equals what `packTop` gives that entry at the
       share it got: same identity tail, claim a prefix of O₀'s claim ending
       in the clip mark. Recall entries are byte-identical;
-    - R3: every conflict line, #264 addition and the scopes list of O₀ is
-      present and byte-identical (hook), and every primary `conflicts` entry
-      (recall);
+    - R3: every conflict line and #264 addition of O₀ is present and
+      byte-identical (hook), and so is every primary `conflicts` entry
+      (recall). The scopes line, if present, lists a prefix of O₀'s scope
+      entries, whole and in order; if it's absent, the session doesn't mark
+      the scopes as listed;
     - every primary item at least as relevant as a canon item comes before
       it; legacy excerpts come last; the foundling items stay within the
       caps.
@@ -650,6 +661,15 @@ All synthetic. Every test here has a part that fails on main.
     item's line (the "Line size" rule) and on the recall grid. This positive
     half fails on main.
   - With all references `consult`, or none configured, O₀ holds everywhere.
+- **Many scopes.** The primary signet has 40 scopes, enough that O₀'s scopes
+  list fills the room the item lines leave, and a prompt answered by the
+  primary signet and better by a canon record. It runs with no session and
+  with a session on its first prompt (when the list is shown), at every hook
+  budget whose cap fits the canon line. Both halves, line by line: the canon
+  line appears (this fails on main and would fail under the old R3); the
+  scopes line is a prefix of O₀'s, whole entries in order, or absent with
+  the session not marked; and every other line meets R0–R2. A second prompt
+  in the same session shows the scopes when the first left them out.
 - **More canon matches than the limit.** The canon reference holds 14
   records that each match a prompt strongly, more than the hook's recall
   limit of 10 and `memory_recall`'s limit of 3. Every item of P still gets a
