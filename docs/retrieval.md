@@ -194,6 +194,69 @@ summary word with no record answering them, 8 that share nothing, 8 pairs of
 known words) and asserts, per prompt, that the rule adds only records the
 capitalised form injects and drops none that 2.5.0 injects.
 
+### 2.6.0: foundlings in recall
+
+From 2.6.0 the hook and `memory_recall` consult the canon and legacy
+references a signet serves with `foundling_recall` `auto` (#276; the plan is
+[docs/changes/276-recall-foundlings](changes/276-recall-foundlings/plan.md)).
+The signet's own selection is computed exactly as before, the base; foundling
+items join it only under this rule:
+
+- **One scale.** Canon heads are ranked with the signet's heads as one corpus
+  (`memory.Service.RecallUnion`): one BM25 pass takes document frequencies and
+  lengths from both, so a small snapshot's words don't look rarer than they
+  are. Each item's relevance is the hook's measure (coverage ÷ 0.25,
+  evidence ÷ 0.70, anchor ÷ 0.70, 0 when incidental or cut by an absent
+  name) on that corpus, the largest over the prompt and its clauses. Within
+  1e-9, two relevances are equal. Every signet item gets a value; one that
+  somehow doesn't counts as more relevant than any foundling item.
+- **Qualifying.** A canon item needs relevance at least 1 and at least 0.65
+  of the best among the base and the canon candidates, and must pass the
+  collision guard: it scores 0 when the prompt names something no candidate
+  holds, even with a summary match, or when the prompt has two or more
+  informative content terms and the record matches only one. A term every
+  candidate holds, such as a scoped recall's scope ID, isn't informative.
+  A canon revision the signet holds as a promotion is left out. A legacy
+  excerpt qualifies when one document holds every content term of the
+  prompt or of one question clause (at least 2) and every name in it.
+- **Placing.** A canon item goes right after the last base item at least as
+  relevant, so the signet's item comes first on a tie. Legacy excerpts go
+  last. Foundling items take at most a quarter of the budget, and at most 3
+  hook lines (`memory_recall`: min(`limit`, 3) entries); the first may be
+  clipped to fit. The hook tries 3 items, then 2, then 1, and keeps the
+  first packing in which every base item left out is strictly less relevant
+  than every canon item shown, none is left out beside a legacy excerpt, the
+  base's conflict lines and #264 additions stay as they were, and the scopes
+  list is a prefix of the base's. With none, the base is returned byte for
+  byte. The start event never shows foundlings.
+
+**Tuning.** The guard and the hook's bar were set on the tuning split, as
+the requester ruled: without the guard, bar 1 added 6 no-answer prompts that
+inject only with foundlings, and the lowest bar with none added was 2.35,
+which cost the hook 3 of 12 canon answers. With the guard, bar 1 adds none
+(the sweep is in the plan). With foundlings and no session, on the tuning
+split: the hook's top 3 holds 12 of 12 canon answers (11 of 12 paraphrases)
+and 6 of 6 legacy answers; `memory_recall` at limit 3, 10 of 12 (8 of 12);
+the no-answer prompts, 62 existing and 24 new, inject on 4 of 86, as
+without foundlings. With 12 competing canon records, an existing answer
+stays in the top 3 in 45 of 48 prompt-tool runs, against 46 without; the
+one loss is a strictly more relevant canon record taking third place at
+limit 3. The held-out split, computed once on the frozen code (84c2324),
+misses acceptance 6 by one prompt: 4 of its 40 no-answer prompts inject with
+foundlings against 3 without, the added one "Suggest a design doc for a
+treehouse." (a generic two-term match on a canon "design doc" record). The
+requester accepted it for 2.6.0 with no change; #279 follows it up.
+
+**Latency.** On an M1 Pro (200 samples, `BenchmarkMemoryContextFoundlings`:
+the 1000-record benchmark corpus, the evaluation signet as canon and 1000
+legacy documents), `memory_context`'s p95 is 6.2 ms without the references
+and 86 ms with them, within the plan's +100 ms. Most of it is verifying the
+legacy root, which reads every file on every call, so large legacy roots
+belong at `consult`. A 500 ms deadline cancels foundling work, which runs
+outside the signet lock. The same change made the engine's inflection check
+allocation-free (output pinned to 2.5.1's), which takes the 2.5.1 benchmark
+from 9.9 ms to 4.4 ms at p95.
+
 ### Evaluation set
 
 `internal/server/testdata/context-eval.json` is a synthetic signet of 250

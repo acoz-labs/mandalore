@@ -22,6 +22,9 @@ type SignetStatus struct {
 	// Canon is each configured canon reference's served snapshot: state,
 	// commit, age and last refresh error.
 	Canon []foundlings.CanonReceipt `json:"canon,omitempty"`
+	// FoundlingRecall is each configured reference's recall setting, auto or
+	// consult.
+	FoundlingRecall map[string]string `json:"foundling_recall,omitempty"`
 }
 
 // Status reports each signet's head, last push and pending push from the
@@ -36,7 +39,7 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		if err != nil {
 			return nil, fmt.Errorf("signet %s: cannot open checkout", sc.Slug)
 		}
-		st := SignetStatus{Slug: sc.Slug, SignetID: sc.SignetID, Backup: Backup{State: "unknown", Remote: "unknown"}}
+		st := SignetStatus{Slug: sc.Slug, SignetID: sc.SignetID, Backup: Backup{State: "unknown", Remote: "unknown"}, FoundlingRecall: sc.foundlingRecall()}
 		if st.Head, err = g.Head(ctx); err != nil {
 			return nil, fmt.Errorf("signet %s: cannot read head", sc.Slug)
 		}

@@ -92,6 +92,9 @@ func (s *Service) Foundling(foundlingID string) (FoundlingSummary, error) {
 	return FoundlingSummary{}, errors.New("foundling not registered in selected signet")
 }
 
+// FoundlingSummaries lists every registered foundling's current summary.
+func (s *Service) FoundlingSummaries() ([]FoundlingSummary, error) { return s.foundlingSummaries() }
+
 func (s *Service) foundlingSummaries() ([]FoundlingSummary, error) {
 	items, err := s.store.FoundlingRegistrations()
 	if err != nil {

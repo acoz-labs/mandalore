@@ -22,6 +22,12 @@ type Manager struct {
 	clock          func() time.Time
 	// fetchHook runs before each canon fetch, in tests only, to stall or fail it.
 	fetchHook func(ctx context.Context, id string) error
+	// walkHook runs before each file a recall's legacy walk reads, in tests
+	// only, to stall it.
+	walkHook func(ctx context.Context)
+	// lookup, when set, answers registration lookups in place of the signet
+	// (Recaller's cache); nil reads the signet each time.
+	lookup func(id string) (memory.FoundlingSummary, error)
 	// A configured Manager serves only the listed canon references and reads
 	// legacy references from configured roots instead of local connections.
 	configured bool
@@ -38,10 +44,22 @@ type Config struct {
 	// Transport rewrites a source locator before fetching and permits file://
 	// Git. Tests only; production leaves it nil.
 	Transport func(string) string
+	// FetchHook runs before each canon fetch and WalkHook before each file a
+	// recall's legacy walk reads. Tests only; production leaves them nil.
+	FetchHook func(ctx context.Context, id string) error
+	WalkHook  func(ctx context.Context)
 }
 
 func NewConfigured(service *memory.Service, c Config) *Manager {
-	return &Manager{memory: service, canonTransport: c.Transport, configured: true, canon: c.Canon, legacy: c.Legacy}
+	return &Manager{memory: service, canonTransport: c.Transport, fetchHook: c.FetchHook, walkHook: c.WalkHook, configured: true, canon: c.Canon, legacy: c.Legacy}
+}
+
+// foundling looks up a registration's current summary.
+func (m *Manager) foundling(id string) (memory.FoundlingSummary, error) {
+	if m.lookup != nil {
+		return m.lookup(id)
+	}
+	return m.memory.Foundling(id)
 }
 
 // Memory is the signet service the Manager reads and promotes into.
@@ -182,7 +200,7 @@ func (m *Manager) configuredConnection(id string) (*Connection, error) {
 	if !ok {
 		return nil, os.ErrNotExist
 	}
-	r, err := m.memory.Foundling(id)
+	r, err := m.foundling(id)
 	if err != nil {
 		return nil, err
 	}

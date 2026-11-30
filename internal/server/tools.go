@@ -55,7 +55,7 @@ func (s *signet) foundlingTools(write bool) []string {
 
 var descriptions = map[string]string{
 	"memory_scopes":             "List the stored scopes (signet, project, account, task) to route memory_recall and memory_prime, with each topic's name and description. A query finds a topic (a bounty) by ID, name or description. Names are routing data, not answers.",
-	"memory_recall":             "Search shared long-term memory for prior decisions, preferences, project facts and earlier work in one scope. Omitted scope searches signet-wide memory only. Conflicting heads are not settled guidance; an empty result does not prove absence.",
+	"memory_recall":             "Search shared long-term memory for prior decisions, preferences, project facts and earlier work in one scope. Omitted scope searches signet-wide memory only. Conflicting heads are not settled guidance; an empty result does not prove absence. Entries with a foundling object come from a reference the server consults, not this signet: inspect them with foundling_canon_heads, not memory_history.",
 	"memory_remember":           "Save a confirmed preference, decision or project fact. Recall first to avoid duplicates. A correction keeps record_id and kind, uses the record's current scope (memory_history shows it after a move) and supersedes the current revision IDs. Never save secrets or transcripts. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
 	"memory_journal_append":     "Record a concise, useful work outcome or decision trail, not a transcript. Set entry.scope to the topic's scope when the work belongs to one. Use one new request_id per entry; retry an ambiguous response with identical input and the same request_id.",
 	"memory_move":               "Move a misfiled record to another scope, keeping its record_id, kind, content and history, rather than saving a copy and withdrawing the original. Needs the current revision IDs and move_heads from memory_history, and a reason. Use one new request_id per move; retry an ambiguous response with identical input and the same request_id.",
@@ -204,6 +204,9 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	if len(raw) == 0 {
 		raw = []byte(`{}`)
 	}
+	// Foundling reads take no signet lock: they read published canon
+	// snapshots and legacy roots, never the signet's records.
+	prepared := s.prepareFoundlings(ctx, name, raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil {
@@ -221,7 +224,7 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 			return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
 		}
 		session := s.contexts.session(c, in.Session)
-		r, err := memoryContext(s.memory, in, session)
+		r, err := memoryContextWith(s.memory, in, session, prepared)
 		if err != nil {
 			return result(api.Failure("input.invalid", err.Error(), false))
 		}
@@ -229,7 +232,11 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, r.text)}}}
 	}
 	if !isWrite(name) {
-		return result(api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw))
+		v := api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw)
+		if name == "memory_recall" && v.OK && !prepared.Empty() {
+			v = s.recallFoundlings(raw, v, prepared)
+		}
+		return result(v)
 	}
 	author, err := s.author(c, sessionFrom(ctx))
 	if err != nil {
