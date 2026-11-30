@@ -1,5 +1,5 @@
 {
- "about": "Synthetic evaluation set for memory_context and memory_recall (#227). Every record, name and host is invented; hosts use memory.example.com. A record's scope of kind signet is the signet created at load time. history lists earlier revisions, oldest first, that the record's current revision supersedes. Each case expects one record. question and paraphrase are tuning phrasings; variant is held out. memory_context is evaluated on each phrasing alone and inside every wrapper. Held out: variant, wrappers.held_out and no_memory.held_out, which were written for round 1 of review and never used for a tuning decision. no_memory prompts should inject nothing; session is a scripted 20-turn session for injected bytes per prompt. short.tune holds short questions whose answer hinges on one distinctive word, mostly in a record's body; collisions.tune holds prompts no record answers that each share a word with some record. Both were written for round 4 of review and are tuning only. filler_short holds short questions in the wrapper #232 names; generic_two_word holds two-word prompts no record answers whose only match with any record is a generic word in a body, and generic_guard prompts that share a generic word with some record and a distinctive word with their answer; newer_decisions holds queries over two pairs of same-scope decisions on one subject, the newer of which should rank first, and older_only queries that only the older answers. named_guard holds questions a record answers that also name something no record holds (\"Which editor do I use when writing Rust?\"). either_or_limit holds \"X or Y?\" questions whose X is only in the answer's body and whose Y is a name no record holds, a shape the names rule costs its answer (a stated limit, tracked so a change to it shows). All six were written for #232 and are tuning only.",
+ "about": "Synthetic evaluation set for memory_context and memory_recall (#227). Every record, name and host is invented; hosts use memory.example.com. A record's scope of kind signet is the signet created at load time. history lists earlier revisions, oldest first, that the record's current revision supersedes. Each case expects one record. question and paraphrase are tuning phrasings; variant is held out. memory_context is evaluated on each phrasing alone and inside every wrapper. Held out: variant, wrappers.held_out and no_memory.held_out, which were written for round 1 of review and never used for a tuning decision. no_memory prompts should inject nothing; session is a scripted 20-turn session for injected bytes per prompt. short.tune holds short questions whose answer hinges on one distinctive word, mostly in a record's body; collisions.tune holds prompts no record answers that each share a word with some record. Both were written for round 4 of review and are tuning only. filler_short holds short questions in the wrapper #232 names; generic_two_word holds two-word prompts no record answers whose only match with any record is a generic word in a body, and generic_guard prompts that share a generic word with some record and a distinctive word with their answer; newer_decisions holds queries over two pairs of same-scope decisions on one subject, the newer of which should rank first, and older_only queries that only the older answers. named_guard holds questions a record answers that also name something no record holds (\"Which editor do I use when writing Rust?\"). either_or_limit holds \"X or Y?\" questions whose X is only in the answer's body and whose Y is a name no record holds, a shape the names rule costs its answer (a stated limit, tracked so a change to it shows). All six were written for #232 and are tuning only. foundlings (#276) holds the foundling evaluation; see its own about.",
  "wrappers": {
   "tune": [
    "{q} Answer from context you already have; don't call tools.",
@@ -568,6 +568,523 @@
   "great, do it",
   "How long do tidepool access tokens last?"
  ],
+ "foundlings": {
+  "about": "Foundlings for #276, written before any code. canon is a synthetic team handbook served as a canon reference; its signet-kind scope is the canon signet created at load time. legacy is a set of pinned household notes served as a legacy reference. cases are prompts only a foundling answers: expect is a canon record or a legacy document's locator. competing pairs an existing case with a canon record on the same subject and a different outcome; the existing answer should stay in the top 3. no_memory holds prompts no memory answers that use words from foundling content; collisions holds no-answer prompts that use a name from foundling content for a different subject (#262's case). held_out prompts were written with the tuning ones and are computed once, on frozen code.",
+  "canon": {
+   "name": "Kestrel team handbook",
+   "records": [
+    {
+     "record": "record-canon-standup",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel standup time",
+     "body": "The Kestrel team stands up at 09:15 UTC on weekdays, cameras optional.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-pager",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel paging tool",
+     "body": "Kestrel pages through Heronbell; an unanswered page escalates after 10 minutes.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-review-approvals",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel review approvals",
+     "body": "Two approvals from Kestrel maintainers; one must own the touched package.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-holiday-notice",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel holiday notice",
+     "body": "Book holidays three weeks ahead in the shared Kestrel calendar.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-incident-reviews",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel incident reviews",
+     "body": "Incident reviews go in the postmortems folder of the handbook within five working days.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-laptop",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel laptop standard",
+     "body": "New starters get a 14-inch laptop with 32 GB of memory, encrypted at setup.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-expense-limit",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel expense limit",
+     "body": "Expenses up to 150 EUR need no approval; above that, ask the team lead.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-office-days",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel office days",
+     "body": "The Kestrel office at hub.memory.example.com opens Tuesday to Thursday.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-design-docs",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel design doc template",
+     "body": "Design docs use the one-page template: problem, options, decision, rollback.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-retrospectives",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel retrospectives",
+     "body": "Retrospectives run every second Friday for 45 minutes.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-onboarding-buddy",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel onboarding buddies",
+     "body": "The engineering manager assigns each new starter a buddy for their first six weeks.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-release-channel",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Kestrel release channel",
+     "body": "Release chatter goes in kestrel-ship; announcements go in kestrel-news.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-larkspur-room",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "kestrel"
+     },
+     "summary": "Larkspur meeting room",
+     "body": "Larkspur is the third-floor meeting room; book it in the shared calendar.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-tidepool-analytics",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Tidepool analytics database",
+     "body": "Analytics events land in ClickHouse; the reporting team owns it.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-tidepool-deploy-windows",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Tidepool deploy windows",
+     "body": "Production deploys are allowed Monday to Thursday before 15:00.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-partner-rate-limit",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Partner API rate limit",
+     "body": "Partner keys get 2,000 requests per minute.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-service-token",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Service token lifetime",
+     "body": "Service-to-service tokens last one hour.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-internal-errors",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Internal error format",
+     "body": "Internal RPC errors carry a numeric code and a message.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-oncall-escalation",
+     "kind": "fact",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Tidepool on-call escalation",
+     "body": "If the on-call engineer misses a page, it escalates to the team lead after 10 minutes.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-migration-review",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Migration review",
+     "body": "Every schema migration needs a second reviewer from the database guild.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-audit-log-retention",
+     "kind": "decision",
+     "scope": {
+      "kind": "project",
+      "id": "tidepool"
+     },
+     "summary": "Audit log retention",
+     "body": "Audit logs are kept seven years in cold storage.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-docs-freeze",
+     "kind": "decision",
+     "scope": {
+      "kind": "task",
+      "id": "release-2026-q4"
+     },
+     "summary": "Q4 documentation freeze",
+     "body": "Documentation freezes one week after the code freeze.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-team-timezone",
+     "kind": "preference",
+     "scope": {
+      "kind": "signet"
+     },
+     "summary": "Team schedule timezone",
+     "body": "Team calendars use UTC.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-commit-prefix",
+     "kind": "preference",
+     "scope": {
+      "kind": "signet"
+     },
+     "summary": "Commit message convention",
+     "body": "Prefix commit subjects with the component name, such as api: add rate limit.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    },
+    {
+     "record": "record-canon-editorconfig",
+     "kind": "preference",
+     "scope": {
+      "kind": "signet"
+     },
+     "summary": "Team editor settings",
+     "body": "The shared editorconfig sets tabs for Go and two spaces for YAML.",
+     "recorded_at": "2026-10-01T09:00:00Z"
+    }
+   ]
+  },
+  "legacy": {
+   "name": "Household notes",
+   "documents": {
+    "notes/sailing-club.md": "The sailing club dinghy Wren is moored at pontoon C. Keys are kept in the blue lockbox by the slipway.\n",
+    "notes/bread.md": "Sourdough starter feeding: 50 g rye flour and 50 g water every evening, kept on the kitchen shelf.\n",
+    "notes/bike.md": "Commuter bike tyre pressure: 4.5 bar front and 5 bar rear. Check it every Saturday.\n",
+    "notes/piano.md": "Piano tuning is booked every March with the tuner from Ashgrove.\n",
+    "notes/aquarium.md": "Aquarium water change: replace a quarter of the water every Sunday and test the nitrate level.\n",
+    "notes/chess.md": "The chess club meets on Wednesdays at the library annex; bring a clock.\n"
+   }
+  },
+  "cases": [
+   {
+    "name": "kestrel-standup",
+    "source": "canon",
+    "expect": "record-canon-standup",
+    "question": "When is the Kestrel standup?",
+    "paraphrase": "What time does the Kestrel team meet each morning?"
+   },
+   {
+    "name": "kestrel-pager",
+    "source": "canon",
+    "expect": "record-canon-pager",
+    "question": "Which paging tool does Kestrel use?",
+    "paraphrase": "How does the Kestrel team get paged?"
+   },
+   {
+    "name": "kestrel-approvals",
+    "source": "canon",
+    "expect": "record-canon-review-approvals",
+    "question": "How many approvals does a Kestrel pull request need?",
+    "paraphrase": "Who has to approve Kestrel code reviews?"
+   },
+   {
+    "name": "kestrel-holiday",
+    "source": "canon",
+    "expect": "record-canon-holiday-notice",
+    "question": "How much notice do Kestrel holidays need?",
+    "paraphrase": "How far ahead should I book holidays on the Kestrel team?"
+   },
+   {
+    "name": "kestrel-incidents",
+    "source": "canon",
+    "expect": "record-canon-incident-reviews",
+    "question": "Where are Kestrel incident reviews written?",
+    "paraphrase": "Where do postmortems for Kestrel incidents go?"
+   },
+   {
+    "name": "kestrel-laptop",
+    "source": "canon",
+    "expect": "record-canon-laptop",
+    "question": "Which laptop does Kestrel give new starters?",
+    "paraphrase": "What laptop spec do new Kestrel starters get?"
+   },
+   {
+    "name": "kestrel-expenses",
+    "source": "canon",
+    "expect": "record-canon-expense-limit",
+    "question": "What is the Kestrel expense limit without approval?",
+    "paraphrase": "Up to what amount can I expense without asking on Kestrel?"
+   },
+   {
+    "name": "kestrel-office",
+    "source": "canon",
+    "expect": "record-canon-office-days",
+    "question": "Which days is the Kestrel office open?",
+    "paraphrase": "When can I go into the Kestrel office?"
+   },
+   {
+    "name": "kestrel-design-docs",
+    "source": "canon",
+    "expect": "record-canon-design-docs",
+    "question": "What template do Kestrel design docs use?",
+    "paraphrase": "How should a Kestrel design doc be structured?"
+   },
+   {
+    "name": "kestrel-retros",
+    "source": "canon",
+    "expect": "record-canon-retrospectives",
+    "question": "How often does Kestrel hold retrospectives?",
+    "paraphrase": "When are the Kestrel retrospectives?"
+   },
+   {
+    "name": "kestrel-buddy",
+    "source": "canon",
+    "expect": "record-canon-onboarding-buddy",
+    "question": "Who assigns Kestrel onboarding buddies?",
+    "paraphrase": "How long does a Kestrel onboarding buddy stay with a new starter?"
+   },
+   {
+    "name": "kestrel-release-channel",
+    "source": "canon",
+    "expect": "record-canon-release-channel",
+    "question": "Which chat channel does Kestrel use for releases?",
+    "paraphrase": "Where do Kestrel release announcements go?"
+   },
+   {
+    "name": "wren-mooring",
+    "source": "legacy",
+    "expect": "notes/sailing-club.md",
+    "question": "Where is the dinghy Wren moored?",
+    "paraphrase": "Where are the keys for the Wren dinghy kept?"
+   },
+   {
+    "name": "sourdough",
+    "source": "legacy",
+    "expect": "notes/bread.md",
+    "question": "How do I feed the sourdough starter?",
+    "paraphrase": "How much rye flour goes into the sourdough starter?"
+   },
+   {
+    "name": "bike-tyres",
+    "source": "legacy",
+    "expect": "notes/bike.md",
+    "question": "What tyre pressure does the commuter bike need?",
+    "paraphrase": "How hard should the commuter bike tyres be pumped?"
+   },
+   {
+    "name": "piano-tuning",
+    "source": "legacy",
+    "expect": "notes/piano.md",
+    "question": "When is the piano tuning booked?",
+    "paraphrase": "Which month is the piano tuner booked?"
+   },
+   {
+    "name": "aquarium",
+    "source": "legacy",
+    "expect": "notes/aquarium.md",
+    "question": "How much aquarium water should I change?",
+    "paraphrase": "When is the aquarium water change done?"
+   },
+   {
+    "name": "chess-club",
+    "source": "legacy",
+    "expect": "notes/chess.md",
+    "question": "When does the chess club meet?",
+    "paraphrase": "Where does the chess club meet?"
+   }
+  ],
+  "competing": [
+   {
+    "case": "tidepool-database",
+    "record": "record-canon-tidepool-analytics"
+   },
+   {
+    "case": "tidepool-deploy",
+    "record": "record-canon-tidepool-deploy-windows"
+   },
+   {
+    "case": "tidepool-rate-limit",
+    "record": "record-canon-partner-rate-limit"
+   },
+   {
+    "case": "tidepool-token-lifetime",
+    "record": "record-canon-service-token"
+   },
+   {
+    "case": "tidepool-error-format",
+    "record": "record-canon-internal-errors"
+   },
+   {
+    "case": "tidepool-oncall",
+    "record": "record-canon-oncall-escalation"
+   },
+   {
+    "case": "tidepool-migrations",
+    "record": "record-canon-migration-review"
+   },
+   {
+    "case": "tidepool-log-retention",
+    "record": "record-canon-audit-log-retention"
+   },
+   {
+    "case": "release-freeze",
+    "record": "record-canon-docs-freeze"
+   },
+   {
+    "case": "schedule-timezone",
+    "record": "record-canon-team-timezone"
+   },
+   {
+    "case": "commit-style",
+    "record": "record-canon-commit-prefix"
+   },
+   {
+    "case": "editor",
+    "record": "record-canon-editorconfig"
+   }
+  ],
+  "no_memory": {
+   "tune": [
+    "What is a kestrel's hunting technique?",
+    "Write a haiku about a standup comedian.",
+    "How many approvals does the FDA need for a new drug?",
+    "What should a postmortem template include for a hospital?",
+    "Recommend a laptop for video editing under 1000 dollars.",
+    "How do I file an expense report in SAP Concur?",
+    "What are good retrospective formats for a school class?",
+    "Explain the buddy system in scuba diving.",
+    "What's the escalation policy for a bank complaint?",
+    "How long does a holiday visa for Japan take?",
+    "Translate incident review into German.",
+    "Which encryption should a USB stick use?",
+    "How do I make rye bread without a starter?",
+    "Is a chess clock required in tournaments?",
+    "What tyre brand lasts longest?",
+    "How long should a design doc be at Google?"
+   ],
+   "held_out": [
+    "How do standup meetings differ from scrum?",
+    "What laptop bag fits a 16-inch laptop?",
+    "Give me retrospective questions for a family holiday.",
+    "What is the best expense tracker app?",
+    "Explain postmortem examination in forensic medicine.",
+    "How do buddy passes work for airline staff?",
+    "What are approvals in a GitHub branch protection rule?",
+    "Suggest a design doc for a treehouse."
+   ]
+  },
+  "collisions": {
+   "tune": [
+    "What engine powered the Rolls-Royce Kestrel?",
+    "When do Larkspur flowers bloom?",
+    "Is Heronbell a real bird species?",
+    "How fast can a wild Kestrel fly?",
+    "Who painted the Ashgrove landscape?",
+    "Can I sail a Wren dinghy single-handed?",
+    "What does the Larkspur restaurant serve?",
+    "Book me a table at Kestrel Grill."
+   ],
+   "held_out": [
+    "Is the Kestrel drone waterproof?",
+    "Should I plant Larkspur seeds in autumn or spring?",
+    "Who founded Heronbell Records?",
+    "Where is Wren Hall in Oxford?"
+   ]
+  }
+ },
  "cases": [
   {
    "name": "front-door-assistant",

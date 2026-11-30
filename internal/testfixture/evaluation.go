@@ -74,22 +74,65 @@ type Evaluation struct {
 		OlderOnly []EvaluationPrompt `json:"older_only"`
 	} `json:"newer_decisions"`
 	Session []string `json:"session"`
-	Cases   []struct {
+	// Foundlings is #276's set: references a signet serves and prompts only
+	// they answer (WriteFoundlings loads it).
+	Foundlings FoundlingEvaluation `json:"foundlings"`
+	Cases      []struct {
 		Name       string `json:"name"`
 		Expect     string `json:"expect"`
 		Question   string `json:"question"`
 		Paraphrase string `json:"paraphrase"`
 		Variant    string `json:"variant"`
 	} `json:"cases"`
-	Records []struct {
-		Record  string              `json:"record"`
-		Kind    string              `json:"kind"`
-		Scope   memory.Scope        `json:"scope"`
-		History []EvaluationVersion `json:"history"`
-		EvaluationVersion
-	} `json:"records"`
+	Records []EvaluationRecord `json:"records"`
 	// Scopes maps each record ID to its scope in the loaded signet.
 	Scopes map[string]memory.Scope `json:"-"`
+}
+
+// FoundlingEvaluation is a canon signet's records, a legacy reference's
+// documents, and the prompts they answer or must not.
+type FoundlingEvaluation struct {
+	Canon struct {
+		Name    string             `json:"name"`
+		Records []EvaluationRecord `json:"records"`
+	} `json:"canon"`
+	Legacy struct {
+		Name      string            `json:"name"`
+		Documents map[string]string `json:"documents"`
+	} `json:"legacy"`
+	// Cases are answered only by a foundling: Expect is a canon record or a
+	// legacy locator, by Source.
+	Cases []struct {
+		Name       string `json:"name"`
+		Source     string `json:"source"`
+		Expect     string `json:"expect"`
+		Question   string `json:"question"`
+		Paraphrase string `json:"paraphrase"`
+	} `json:"cases"`
+	// Competing pairs an existing case with a canon record on its subject.
+	Competing []struct {
+		Case   string `json:"case"`
+		Record string `json:"record"`
+	} `json:"competing"`
+	NoMemory   EvaluationSplit `json:"no_memory"`
+	Collisions EvaluationSplit `json:"collisions"`
+	// CanonScopes maps each canon record ID to its scope in the canon signet.
+	CanonScopes map[string]memory.Scope `json:"-"`
+}
+
+// EvaluationSplit is a set of prompts, tuning and held out.
+type EvaluationSplit struct {
+	Tune    []string `json:"tune"`
+	HeldOut []string `json:"held_out"`
+}
+
+// EvaluationRecord is a record with its earlier revisions, oldest first.
+type EvaluationRecord struct {
+	Record  string              `json:"record"`
+	Kind    string              `json:"kind"`
+	Scope   memory.Scope        `json:"scope"`
+	History []EvaluationVersion `json:"history"`
+	EvaluationVersion
 }
 
 // EvaluationPrompt is a prompt and the record that answers it.
@@ -125,18 +168,27 @@ func WriteEvaluation(t testing.TB, path, root string) (*memory.Service, Evaluati
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := memory.Create(root, "Synthetic selection evaluation", "device-evaluation", "Synthetic evaluation host")
+	service, scopes := writeRecords(t, root, "Synthetic selection evaluation", "device-evaluation", e.Records)
+	e.Scopes = scopes
+	return service, e
+}
+
+// writeRecords creates a signet at root holding records and returns a
+// service over it and each record's scope there.
+func writeRecords(t testing.TB, root, name, device string, records []EvaluationRecord) (*memory.Service, map[string]memory.Scope) {
+	t.Helper()
+	store, err := memory.Create(root, name, device, "Synthetic evaluation host")
 	if err != nil {
 		t.Fatal(err)
 	}
-	author := memory.Authorship{DeviceID: "device-evaluation", Actor: "Synthetic evaluator", Harness: "test"}
-	e.Scopes = map[string]memory.Scope{}
-	for _, r := range e.Records {
+	author := memory.Authorship{DeviceID: device, Actor: "Synthetic evaluator", Harness: "test"}
+	scopes := map[string]memory.Scope{}
+	for _, r := range records {
 		scope := r.Scope
 		if scope.Kind == "signet" {
 			scope.ID = store.Signet.ID
 		}
-		e.Scopes[r.Record] = scope
+		scopes[r.Record] = scope
 		parent := ""
 		for i, v := range append(r.History, r.EvaluationVersion) {
 			rev := memory.Revision{Version: 1, ID: fmt.Sprintf("revision-%s-%d", r.Record[len("record-"):], i), RecordID: r.Record, Kind: r.Kind, Scope: scope, Summary: v.Summary, Body: v.Body, Sensitivity: "private", Volatility: "stable", RecordedAt: v.RecordedAt, EffectiveFrom: v.RecordedAt, Authorship: author, Evidence: memory.Evidence{Basis: "observation", Confidence: "high"}, Supersedes: []string{}, ChangeReason: "Synthetic evaluation revision"}
@@ -154,5 +206,24 @@ func WriteEvaluation(t testing.TB, path, root string) (*memory.Service, Evaluati
 	if err != nil {
 		t.Fatal(err)
 	}
-	return service, e
+	return service, scopes
+}
+
+// WriteFoundlings writes the set's canon records into a new signet at
+// canonRoot and its legacy documents under legacyRoot, both of which must not
+// exist yet, and returns a service over the canon signet.
+func WriteFoundlings(t testing.TB, e *Evaluation, canonRoot, legacyRoot string) *memory.Service {
+	t.Helper()
+	service, scopes := writeRecords(t, canonRoot, e.Foundlings.Canon.Name, "device-canon-evaluation", e.Foundlings.Canon.Records)
+	e.Foundlings.CanonScopes = scopes
+	for name, text := range e.Foundlings.Legacy.Documents {
+		path := filepath.Join(legacyRoot, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return service
 }
