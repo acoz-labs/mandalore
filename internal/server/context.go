@@ -486,13 +486,37 @@ func memoryContextWith(m *memory.Service, in ContextInput, session *contextSessi
 	if budget < contextMinBytes || budget > contextMaxBytes {
 		return contextResult{}, errors.New("budget_bytes requires 256–4096")
 	}
-	var plan contextPlan
+	b, err := buildContext(m, in, session, f)
+	if err != nil {
+		return contextResult{}, err
+	}
+	return b.pack(budget), nil
+}
+
+// contextBuild is a call's context before it is packed into a budget: all
+// that the budget doesn't change.
+type contextBuild struct {
+	plan    contextPlan
+	empty   bool
+	scopes  []memory.ScopeInfo
+	session *contextSession
+	f       foundlings.Prepared
+	// primary and candidates are the shared relevance of primary revisions
+	// and canon candidates, and promoted the foundling content the signet
+	// holds as its own; set when canon references were read.
+	primary    map[string]float64
+	candidates []canonCandidate
+	promoted   map[string]bool
+}
+
+func buildContext(m *memory.Service, in ContextInput, session *contextSession, f foundlings.Prepared) (contextBuild, error) {
+	b := contextBuild{session: session, f: f}
 	switch in.Event {
 	case "prompt":
-		plan.prompt = true
+		b.plan.prompt = true
 		current, added, conflicts, addedConflicts, err := relevant(m, in.Prompt)
 		if err != nil {
-			return contextResult{}, err
+			return b, err
 		}
 		current = session.fresh(current)
 		for i := range added {
@@ -503,28 +527,48 @@ func memoryContextWith(m *memory.Service, in ContextInput, session *contextSessi
 			current, conflicts, added, addedConflicts = slices.Concat(added...), addedConflicts, nil, nil
 		}
 		for _, r := range current {
-			plan.items = append(plan.items, contextItem{entry: entryFor(r), ids: []string{r.ID}, rel: math.Inf(1)})
+			b.plan.items = append(b.plan.items, contextItem{entry: entryFor(r), ids: []string{r.ID}, rel: math.Inf(1)})
 		}
-		plan.conflicts, plan.added, plan.addedConflicts = conflicts, added, addedConflicts
+		b.plan.conflicts, b.plan.added, b.plan.addedConflicts = conflicts, added, addedConflicts
 	case "start":
+		b.f = foundlings.Prepared{}
 	default:
-		return contextResult{}, errors.New("event must be start or prompt")
+		return b, errors.New("event must be start or prompt")
 	}
-	if plan.prompt && len(plan.items) == 0 && len(plan.conflicts) == 0 && len(f.Canon) == 0 && len(f.Legacy) == 0 {
-		return contextResult{}, nil
+	if b.plan.prompt && len(b.plan.items) == 0 && len(b.plan.conflicts) == 0 && len(f.Canon) == 0 && len(f.Legacy) == 0 {
+		b.empty = true
+		return b, nil
 	}
 	scopes, err := m.Scopes()
 	if err != nil {
-		return contextResult{}, err
+		return b, err
 	}
-	if session != nil && session.scopes {
-		scopes = nil
+	if session == nil || !session.scopes {
+		b.scopes = scopes
 	}
-	base := plan.render(budget, scopes, nil)
-	if !plan.prompt || f.Empty() {
-		return base.result(), nil
+	if len(b.f.Canon) > 0 {
+		// The primary signet's context fails open: canon that can't be
+		// ranked is left out.
+		var e1, e2 error
+		b.primary, b.candidates, e1 = sharedRelevance(m, promptQueries(in.Prompt), b.f.Canon, contextFoundlingGuard)
+		b.promoted, e2 = m.PromotedFrom()
+		if e1 != nil || e2 != nil {
+			b.f.Canon, b.primary, b.candidates = nil, nil, nil
+		}
 	}
-	return withFoundlings(m, in.Prompt, budget, plan, base, scopes, session, f)
+	return b, nil
+}
+
+// pack is the context in budget.
+func (b contextBuild) pack(budget int) contextResult {
+	if b.empty {
+		return contextResult{}
+	}
+	base := b.plan.render(budget, b.scopes, nil)
+	if !b.plan.prompt || b.f.Empty() {
+		return base.result()
+	}
+	return b.withFoundlings(budget, base)
 }
 
 // contextItem is one line's entry, the revisions it injects and, for

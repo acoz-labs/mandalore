@@ -374,21 +374,40 @@ foundling injections on no-answer prompts, the only knob is one multiplier on
 the canon qualifying bar: at least 1, chosen on the tuning split, within the
 4-round budget relevance-threshold work gets.
 
-*Set during the work (a narrowing, reported to the lead).* At bar 1 the
-tuning split had 6 no-answer prompts that inject only with foundlings (2
-existing, 4 new). The bar applies to the hook only, because the no-answer
-rule is about injection and `memory_recall` injects nothing; `memory_recall`
-keeps bar 1. The hook's bar is **2.35**, the lowest that adds no
-no-answer injection. Tuning-split results with no session:
+*Set during the work (reported to the lead; the requester's ruling on
+the guard and threshold).* At bar 1 the tuning split had 6 no-answer
+prompts that inject only with foundlings (2 existing, 4 new). The no-answer
+rule is about injection, so `memory_recall`, which injects nothing, keeps
+bar 1 and no guard. For the hook, the requester allowed one principled guard
+on foundling candidates, then a bar below 2.35 only where no no-answer tuning
+prompt injects only with foundlings.
 
-| Hook bar | Hook top-3, canon questions | Hook top-3, paraphrases | Recall top-3 at bar 1 | No-answer prompts added |
-| --- | --- | --- | --- | --- |
-| 1 | 12 of 12 | 10 of 12 | 10 of 12 | 6 |
-| 2.0 | 11 of 12 | 9 of 12 | 10 of 12 | 1 |
-| 2.35 | 9 of 12 | 7 of 12 | 10 of 12 | 0 |
+**The guard (#262's name-collision check, on canon candidates in the hook
+only).** A canon candidate's relevance is 0 when the prompt names something
+no candidate in the union holds, even if the canon record matches a term in
+its summary; and when the prompt has two or more content terms and the
+canon record matches only one of them. The engine reports each candidate's
+matched term count for this (`memory.Packet.Matched`). The primary signet's
+rules don't change.
 
-At 2.35 the hook sits exactly on its 9-of-12 floor; legacy cases stay 6 of
-6.
+Sweep on the tuning split, no session (hook top-3 on the 12 canon questions
+and paraphrases, `memory_recall` top-3 at limit 3 and bar 1, legacy hook
+top-3, and no-answer prompts injected only with foundlings):
+
+| Guard | Hook bar | Questions | Paraphrases | Recall | Legacy | No-answer added |
+| --- | --- | --- | --- | --- | --- | --- |
+| off | 1 | 12 | 10 | 10 | 6 | 6 |
+| off | 1.25 | 12 | 10 | 10 | 6 | 3 |
+| off | 1.5 | 12 | 9 | 10 | 6 | 2 |
+| off | 2.0 | 11 | 9 | 10 | 6 | 1 |
+| off | 2.35 | 9 | 7 | 10 | 6 | 0 |
+| on | 1 | 12 | 10 | 10 | 6 | 0 |
+| on | 1.5 | 12 | 9 | 10 | 6 | 0 |
+| on | 2.0 | 11 | 9 | 10 | 6 | 0 |
+| on | 2.35 | 9 | 7 | 10 | 6 | 0 |
+
+**Frozen: guard on, hook bar 1**, the lowest bar with no added no-answer
+injection. The held-out split runs only after the code is frozen.
 
 **`memory_context` on the start event: no foundling content.** Start has no
 prompt, so nothing can be judged relevant. Injecting foundling items there

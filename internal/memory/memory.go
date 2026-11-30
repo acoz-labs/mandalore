@@ -179,6 +179,10 @@ type Packet struct {
 	// AbsentNames lists the query's names (Query.Names) that no candidate
 	// contains.
 	AbsentNames []string `json:"-"`
+	// Matched is how many of the query's content terms each current or
+	// competing head contains, by revision ID, out of ContentTerms.
+	Matched      map[string]int `json:"-"`
+	ContentTerms int            `json:"-"`
 }
 
 func (s *Store) validateGraph(records []Revision) error {
@@ -542,13 +546,13 @@ func IsFunctionWord(term string) bool { return functionWords[term] }
 // A nil query matches every candidate equally. strengths gives each content
 // score as a share of the most a record could score, which is IDF-normalized:
 // matching the query's rare terms counts for more than matching common ones.
-func rank(query []string, names, leads map[string]bool, candidates []termIndex) (content, function, strengths, evidence, anchors []float64, incidental, titled []bool, missing []string) {
+func rank(query []string, names, leads map[string]bool, candidates []termIndex) (content, function, strengths, evidence, anchors []float64, incidental, titled []bool, missing []string, matched []int, topicalTerms int) {
 	if query == nil {
 		content = make([]float64, len(candidates))
 		for i := range content {
 			content[i] = 1
 		}
-		return content, make([]float64, len(candidates)), content, content, content, make([]bool, len(candidates)), make([]bool, len(candidates)), nil
+		return content, make([]float64, len(candidates)), content, content, content, make([]bool, len(candidates)), make([]bool, len(candidates)), nil, make([]int, len(candidates)), 0
 	}
 	seen := map[string]bool{}
 	var topical, common []string
@@ -565,22 +569,22 @@ func rank(query []string, names, leads map[string]bool, candidates []termIndex) 
 	if len(topical) == 0 {
 		topical, common = common, nil
 	}
-	content, strengths, evidence, anchors, incidental, titled, missing = bm25(topical, names, leads, candidates)
-	function, _, _, _, _, _, _ = bm25(common, names, leads, candidates)
-	return content, function, strengths, evidence, anchors, incidental, titled, missing
+	content, strengths, evidence, anchors, incidental, titled, missing, matched = bm25(topical, names, leads, candidates)
+	function, _, _, _, _, _, _, _ = bm25(common, names, leads, candidates)
+	return content, function, strengths, evidence, anchors, incidental, titled, missing, matched, len(topical)
 }
 
 // bm25 scores candidates on distinct terms, with document frequencies and
 // average length taken from the candidates themselves, so a term common
 // across them counts for little and a long record gains little from repeating
 // it. A candidate that matches none of the terms scores 0.
-func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) (scores, strengths, evidence, anchors []float64, incidental, inTitle []bool, missing []string) {
+func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) (scores, strengths, evidence, anchors []float64, incidental, inTitle []bool, missing []string, matched []int) {
 	scores = make([]float64, len(candidates))
 	strengths = make([]float64, len(candidates))
 	evidence = make([]float64, len(candidates))
 	anchors = make([]float64, len(candidates))
 	incidental = make([]bool, len(candidates))
-	matched := make([]int, len(candidates))
+	matched = make([]int, len(candidates))
 	inTitle = make([]bool, len(candidates))
 	weights := make([][]int, len(candidates))
 	df := make([]int, len(terms))
@@ -651,7 +655,7 @@ func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) 
 			incidental[i] = absent > 0
 		}
 	}
-	return scores, strengths, evidence, anchors, incidental, inTitle, missing
+	return scores, strengths, evidence, anchors, incidental, inTitle, missing, matched
 }
 
 func relevance(r Revision, query string) int {
@@ -784,7 +788,7 @@ func scoreSets(q Query, sets []*recallSet) {
 	for _, set := range sets {
 		candidates = append(candidates, set.candidates...)
 	}
-	content, function, strengths, evidence, anchors, incidental, titled, missing := rank(query, names, leads, candidates)
+	content, function, strengths, evidence, anchors, incidental, titled, missing, matched, topical := rank(query, names, leads, candidates)
 	var absent []string
 	for _, t := range missing {
 		if names[t] {
@@ -794,11 +798,11 @@ func scoreSets(q Query, sets []*recallSet) {
 	offset := 0
 	for _, set := range sets {
 		p := &set.p
-		p.AbsentNames = absent
-		p.Strength, p.Evidence, p.Anchor, p.Incidental, p.Titled = map[string]float64{}, map[string]float64{}, map[string]float64{}, map[string]bool{}, map[string]bool{}
+		p.AbsentNames, p.ContentTerms = absent, topical
+		p.Strength, p.Evidence, p.Anchor, p.Incidental, p.Titled, p.Matched = map[string]float64{}, map[string]float64{}, map[string]float64{}, map[string]bool{}, map[string]bool{}, map[string]int{}
 		for i, r := range set.competing {
 			j := offset + len(p.Current) + i
-			p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID] = strengths[j], evidence[j], anchors[j], incidental[j], titled[j]
+			p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID], p.Matched[r.ID] = strengths[j], evidence[j], anchors[j], incidental[j], titled[j], matched[j]
 		}
 		scores := map[string][2]float64{}
 		pool := append([]Revision{}, p.Current...)
@@ -812,7 +816,7 @@ func scoreSets(q Query, sets []*recallSet) {
 					evidence[i] *= standingGuidanceBoost
 				}
 				scores[r.ID] = [2]float64{content[i], function[i]}
-				p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID] = strengths[i], evidence[i], anchors[i], incidental[i], titled[i]
+				p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID], p.Matched[r.ID] = strengths[i], evidence[i], anchors[i], incidental[i], titled[i], matched[i]
 				matching = append(matching, r)
 			}
 		}

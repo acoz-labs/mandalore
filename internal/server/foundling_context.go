@@ -29,12 +29,11 @@ import (
 //     list may shorten to a prefix of the base's. With no qualifying
 //     foundling item, the base is returned byte for byte.
 
-// contextFoundlingBar is the relevance a canon item needs to join the hook's
-// context, #276's one tuning knob (at least 1), set on the tuning split: the
-// lowest bar at which no no-answer tuning prompt injects only with
-// foundlings (docs/retrieval.md). memory_recall, which injects nothing,
-// keeps recallFoundlingBar.
-var contextFoundlingBar, recallFoundlingBar = 2.35, 1.0
+// contextFoundlingBar and recallFoundlingBar are the relevance a canon item
+// needs to join the hook's context and memory_recall's result: #276's one
+// tuning knob (at least 1). With collisionGuard, bar 1 adds no injection on
+// any no-answer tuning prompt (docs/retrieval.md has the sweep).
+var contextFoundlingBar, recallFoundlingBar = 1.0, 1.0
 
 const (
 	foundlingLines   = 3
@@ -80,7 +79,7 @@ func promptQueries(prompt string) []memory.UnionQuery {
 // snapshot as one corpus. It returns each primary revision's relevance, and
 // each canon record's and conflict's, the largest over the queries, the
 // candidates best first.
-func sharedRelevance(m *memory.Service, queries []memory.UnionQuery, canon []foundlings.CanonSource) (map[string]float64, []canonCandidate, error) {
+func sharedRelevance(m *memory.Service, queries []memory.UnionQuery, canon []foundlings.CanonSource, guard bool) (map[string]float64, []canonCandidate, error) {
 	others := make([]*memory.Service, len(canon))
 	for i, c := range canon {
 		others[i] = c.Service
@@ -98,6 +97,9 @@ func sharedRelevance(m *memory.Service, queries []memory.UnionQuery, canon []fou
 		}
 		for i, p := range packets[1:] {
 			records, conflicts := relevance(p)
+			if guard {
+				records, conflicts = collisionGuard(p, records), collisionGuard(p, conflicts)
+			}
 			for _, r := range p.Current {
 				key := fmt.Sprintf("%d\x00r\x00%s", i, r.ID)
 				if found[key] == nil {
@@ -129,6 +131,37 @@ func sharedRelevance(m *memory.Service, queries []memory.UnionQuery, canon []fou
 		return a.key() < b.key()
 	})
 	return primary, out, nil
+}
+
+// contextFoundlingGuard turns on collisionGuard for the hook's canon
+// candidates; tests turn it off to compare.
+var contextFoundlingGuard = true
+
+// collisionGuard is #262's name-collision check applied to a canon
+// snapshot's candidates in the hook, which inject without being asked: a
+// prompt that names something no candidate holds is about something else,
+// even where a canon record matches one of its terms in its summary, and a
+// canon record that matches just one of the prompt's two or more content
+// terms ("When do Larkspur flowers bloom?" against a meeting room called
+// Larkspur) is a collision, not an answer. The primary signet's own rules
+// are unchanged.
+func collisionGuard(p memory.Packet, rel map[string]float64) map[string]float64 {
+	out := map[string]float64{}
+	for id, v := range rel {
+		matched := p.Matched[id]
+		for _, c := range p.Conflicts {
+			if c.RecordID == id {
+				for _, r := range c.Revisions {
+					matched = max(matched, p.Matched[r.ID])
+				}
+			}
+		}
+		if len(p.AbsentNames) > 0 || p.ContentTerms >= 2 && matched < 2 {
+			v = 0
+		}
+		out[id] = v
+	}
+	return out
 }
 
 func (c canonCandidate) key() string {
@@ -327,7 +360,8 @@ func foundlingAllowed(r rendered, plan contextPlan, base rendered, baseItems []c
 
 // withFoundlings is the prompt's context with the foundling items that
 // qualify, or the base, the context without them, byte for byte.
-func withFoundlings(m *memory.Service, prompt string, budget int, plan contextPlan, base rendered, scopes []memory.ScopeInfo, session *contextSession, f foundlings.Prepared) (contextResult, error) {
+func (b contextBuild) withFoundlings(budget int, base rendered) contextResult {
+	plan := b.plan
 	var baseItems []contextItem
 	for _, l := range base.lines {
 		if l.kind == lineItem {
@@ -335,50 +369,38 @@ func withFoundlings(m *memory.Service, prompt string, budget int, plan contextPl
 		}
 	}
 	var items []contextItem
-	if len(f.Canon) > 0 {
-		// Recall of the primary signet fails open: a foundling that can't be
-		// ranked leaves the base as it is.
-		primary, candidates, err := sharedRelevance(m, promptQueries(prompt), f.Canon)
-		if err != nil {
-			return base.result(), nil
-		}
+	if len(b.f.Canon) > 0 {
+		rels := []float64{}
 		for i := range baseItems {
-			if v, ok := primary[baseItems[i].ids[0]]; ok {
+			if v, ok := b.primary[baseItems[i].ids[0]]; ok {
 				baseItems[i].rel = v
 			}
+			rels = append(rels, baseItems[i].rel)
 		}
-		promoted, err := m.PromotedFrom()
-		if err != nil {
-			return base.result(), nil
-		}
-		rels := []float64{}
-		for _, item := range baseItems {
-			rels = append(rels, item.rel)
-		}
-		for _, c := range qualify(candidates, contextFoundlingBar, rels, f.Canon, promoted, session) {
-			items = append(items, canonItem(c, f.Canon[c.source].Receipt))
+		for _, c := range qualify(b.candidates, contextFoundlingBar, rels, b.f.Canon, b.promoted, b.session) {
+			items = append(items, canonItem(c, b.f.Canon[c.source].Receipt))
 		}
 	}
-	for _, l := range f.Legacy {
+	for _, l := range b.f.Legacy {
 		item := legacyItem(l)
-		if len(session.fresh([]memory.Revision{{ID: item.ids[0]}})) > 0 {
+		if len(b.session.fresh([]memory.Revision{{ID: item.ids[0]}})) > 0 {
 			items = append(items, item)
 		}
 	}
 	items = items[:min(len(items), foundlingLines)]
-	note := skipNote(f.Skipped)
+	note := skipNote(b.f.Skipped)
 	for k := len(items); k >= 1; k-- {
 		merged := plan
 		merged.items = mergeFoundlings(baseItems, items[:k])
 		for _, n := range []string{note, ""} {
-			r := merged.render(budget, scopes, &contextFit{base: base, note: n})
+			r := merged.render(budget, b.scopes, &contextFit{base: base, note: n})
 			if foundlingAllowed(r, merged, base, baseItems, budget) {
-				return r.result(), nil
+				return r.result()
 			}
 			if n == "" {
 				break
 			}
 		}
 	}
-	return base.result(), nil
+	return base.result()
 }
