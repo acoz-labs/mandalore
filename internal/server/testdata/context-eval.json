@@ -569,7 +569,7 @@
   "How long do tidepool access tokens last?"
  ],
  "foundlings": {
-  "about": "Foundlings for #276, written before any code. canon is a synthetic team handbook served as a canon reference; its signet-kind scope is the canon signet created at load time. legacy is a set of pinned household notes served as a legacy reference. cases are prompts only a foundling answers: expect is a canon record or a legacy document's locator. competing pairs an existing case with a canon record on the same subject and a different outcome; the existing answer should stay in the top 3. no_memory holds prompts no memory answers that use words from foundling content; collisions holds no-answer prompts that use a name from foundling content for a different subject (#262's case). held_out prompts were written with the tuning ones and are computed once, on frozen code.",
+  "about": "Foundlings for #276, written before any code. canon is a synthetic team handbook served as a canon reference; its signet-kind scope is the canon signet created at load time. legacy is a set of pinned household notes served as a legacy reference. cases are prompts only a foundling answers: expect is a canon record or a legacy document's locator. competing pairs an existing case with a canon record on the same subject and a different outcome; the existing answer should stay in the top 3. no_memory holds prompts no memory answers that use words from foundling content; collisions holds no-answer prompts that use a name from foundling content for a different subject (#262's case). held_out prompts were written with the tuning ones and are computed once, on frozen code. substrings holds no-answer prompts whose terms occur in the legacy notes only inside longer words (\"lock box\" in \"lockbox\"), added for code review round 1; tuning only.",
   "canon": {
    "name": "Kestrel team handbook",
    "records": [
@@ -1082,6 +1082,13 @@
     "Should I plant Larkspur seeds in autumn or spring?",
     "Who founded Heronbell Records?",
     "Where is Wren Hall in Oxford?"
+   ]
+  },
+  "substrings": {
+   "tune": [
+    "Where is the lock box?",
+    "Where is the ash grove?",
+    "Is the kit on the shelf?"
    ]
   }
  },

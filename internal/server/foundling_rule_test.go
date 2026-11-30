@@ -542,6 +542,12 @@ func TestFoundlingRuleOnRecall(t *testing.T) {
 				if q.expect != "" && rankOf(recallOrder(got), q.expect) > 0 {
 					positive++
 				}
+				// Per case, with room for it (limit 3, the largest budget):
+				// every legacy answer, and every canon answer that
+				// qualifies, is returned.
+				if q.expect != "" && budget == 32768 && limit == 3 && rankOf(recallOrder(got), q.expect) == 0 && (!strings.HasPrefix(q.expect, "record-") || qualifies(t, fx, in, q.expect)) {
+					t.Errorf("%s: the foundling answer %s is missing: %v", what, q.expect, recallOrder(got))
+				}
 			}
 		}
 	}
@@ -549,6 +555,22 @@ func TestFoundlingRuleOnRecall(t *testing.T) {
 		t.Fatal("no foundling answer was ever returned")
 	}
 	t.Logf("%d queries on the grid; %d results returned their foundling answer", len(queries), positive)
+}
+
+// qualifies reports whether the canon record passes memory_recall's bar
+// for the query, by the server's own shared relevance and guard.
+func qualifies(t *testing.T, fx foundlingFixture, in api.RecallInput, record string) bool {
+	t.Helper()
+	_, candidates, err := sharedRelevance(fx.m, []memory.UnionQuery{{Text: in.Query, Scope: in.Scope}}, []foundlings.CanonSource{fx.canon}, foundlingGuard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range candidates {
+		if c.key() == record {
+			return c.rel >= recallFoundlingBar
+		}
+	}
+	return false
 }
 
 func checkRecallRule(t *testing.T, what string, fx foundlingFixture, in api.RecallInput, base memory.RecallPacket, got recallPacket, budget, limit int) {

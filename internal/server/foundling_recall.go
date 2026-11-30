@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
@@ -248,7 +249,32 @@ func (s *signet) prepareFoundlings(ctx context.Context, name string, raw []byte)
 	if !ok {
 		return foundlings.Prepared{}
 	}
-	return s.recaller.Prepare(ctx, queries)
+	prepared := s.recaller.Prepare(ctx, queries)
+	for _, skip := range prepared.Skipped {
+		s.logSkip(skip)
+	}
+	return prepared
+}
+
+// skipLogEvery is how often the log repeats one reference's skip.
+const skipLogEvery = 10 * time.Minute
+
+// logSkip logs a reference recall skipped, at most once per skipLogEvery
+// for each reference and reason, so an operator sees a legacy root too
+// large for the deadline or a canon reference with no snapshot.
+func (s *signet) logSkip(skip foundlings.Skip) {
+	key := skip.FoundlingID + "\x00" + skip.Reason
+	now := time.Now()
+	s.skipMu.Lock()
+	defer s.skipMu.Unlock()
+	if last, ok := s.skipLogged[key]; ok && now.Sub(last) < skipLogEvery {
+		return
+	}
+	if s.skipLogged == nil {
+		s.skipLogged = map[string]time.Time{}
+	}
+	s.skipLogged[key] = now
+	s.log.Printf("signet %s: foundling %s skipped in recall: %s", s.config.Slug, skip.FoundlingID, skip.Reason)
 }
 
 // legacyQueries are the legacy guards for a memory_context prompt (the
@@ -274,9 +300,9 @@ func legacyQueries(name string, raw []byte) ([]foundlings.LegacyQuery, bool) {
 	}
 	var queries []foundlings.LegacyQuery
 	for _, q := range prompts {
-		lq := foundlings.LegacyQuery{Terms: strings.Fields(significant(q))}
+		lq := foundlings.LegacyQuery{Terms: memory.Terms(significant(q))}
 		for _, n := range names(q) {
-			lq.Names = append(lq.Names, strings.Fields(significant(n))...)
+			lq.Names = append(lq.Names, memory.Terms(significant(n))...)
 		}
 		queries = append(queries, lq)
 	}

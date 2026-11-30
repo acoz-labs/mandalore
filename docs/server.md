@@ -462,8 +462,30 @@ agent gets their answers without knowing they exist (#276).
   `foundling` object, and legacy excerpts in `foundling_excerpts`
   ([interface](interface.md#memory_recall-with-foundlings)).
 - The start event shows no foundling content.
-- Legacy verification reads the whole root on each call; set a large legacy
-  root to `consult`.
+- Legacy roots cost time on every prompt: see the size guide below.
+
+**Legacy root size.** Each prompt verifies every `auto` legacy root against
+its pin, reading and hashing every file twice, and prompts to one signet take
+turns. On an Apple M1 Pro that costs about 65 ms per 1,000 files plus about
+38 ms per MB of text (p95 of 20 calls each):
+
+| Legacy root | p95 |
+| --- | --- |
+| 1,000 files, 0.5 MB | 66 ms |
+| 2,000 files, 1 MB | 133 ms |
+| 4,000 files, 2 MB | 272 ms |
+| 6,000 files, 3 MB | 408 ms |
+| 500 files, 8 MB | 321 ms |
+| 1,000 files, 16 MB | 637 ms: past the deadline |
+
+A root past the 500 ms deadline (the wait for other prompts' turns counts)
+is skipped on every prompt, and the log says so, at most every 10 minutes
+for each reference: `signet <slug>: foundling <id> skipped in recall: timed
+out`. The same log line reports a reference skipped as `unavailable`,
+`changed` or `unreadable`. Keep `auto` legacy roots to about 1,000 files and
+a few MB, which adds well under 100 ms to each prompt and leaves room for
+concurrent ones; set larger roots to `consult`. Caching the verification is
+[#280](https://github.com/acoz-labs/mandalore/issues/280).
 
 **Setting `consult` before upgrading from 2.5.1.** 2.5.1 refuses any field it
 doesn't know, so `foundling_recall` can't go into its live config. A running

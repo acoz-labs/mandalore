@@ -168,3 +168,23 @@ func TestRecallerDeadlineCoversTheWait(t *testing.T) {
 		}
 	}
 }
+
+// The legacy guard matches whole words, plurals and tenses, never a term
+// inside a longer word (code review round 1, medium 1).
+func TestLegacyGuardMatchesWholeTerms(t *testing.T) {
+	words := memory.Terms("The costume budget for the restart was approved in 2017; the larkspurs bloomed.")
+	for _, c := range []struct {
+		guard []string
+		want  bool
+	}{
+		{[]string{"larkspur", "cost", "larkspur"}, false},
+		{[]string{"art", "fair"}, false},
+		{[]string{"larkspur", "bloom"}, true},
+		{[]string{"costume", "restart"}, true},
+		{[]string{"budget", "approve"}, true},
+	} {
+		if _, ok := legacyGuard(words, c.guard); ok != c.want {
+			t.Errorf("%v: %v", c.guard, ok)
+		}
+	}
+}

@@ -205,11 +205,12 @@ func qualify(candidates []canonCandidate, bar float64, base []float64, canon []f
 }
 
 // foundlingText is foundling text for a line: control characters (C0, C1,
-// so no terminal escape) and bidirectional overrides dropped, then
-// collapsed to one line as oneLine does.
+// so no terminal escape) and invisible format characters (category Cf:
+// bidirectional overrides and isolates, zero-width characters, direction
+// marks, U+FEFF) dropped, then collapsed to one line as oneLine does.
 func foundlingText(s string) string {
 	return oneLine(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && !unicode.IsSpace(r) || 0x202a <= r && r <= 0x202e || 0x2066 <= r && r <= 0x2069 {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r

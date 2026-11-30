@@ -369,7 +369,18 @@ which signet an item came from.
 verified root, one verification per call. The legacy guard: an excerpt
 qualifies only when a single document holds every significant term of the
 whole prompt or of one question clause, at least 2 terms, and every name in
-it (the absent-names guard). The same guard applies in both tools.
+it (the absent-names guard). The same guard applies in both tools. Terms
+match whole words as recall reads them (`memory.Terms`), or a plural or
+tense of one (`memory.SameTerm`), never inside a longer word: "art" doesn't
+match "restart" (code review round 1, medium 1). The fixtures gain 3
+substring-only no-answer tuning prompts ("Where is the lock box?" against a
+note's "lockbox").
+
+**A skipped reference is logged** (code review round 1, medium 2), once
+per 10 minutes for each reference and reason: `signet <slug>: foundling
+<id> skipped in recall: <reason>`. `docs/server.md` and the release notes
+give a measured legacy size guide. Caching legacy verification, which would
+remove most of its cost, is #280.
 
 **Guards and the one tuning knob.** A canon candidate goes through the same
 `relevance` and `choose` rules as a primary one, on the union, on the same
@@ -478,8 +489,10 @@ are the reference's own IDs, generated as `foundling-…` and
 
 **Collapsing.** Every canon-supplied field that reaches a line goes through
 `oneLine` (`strings.Fields`, which also splits on U+0085, U+2028 and U+2029),
-after control characters (C0, C1, so no terminal escape) and bidirectional
-overrides are dropped (added in self-review):
+after control characters (C0, C1, so no terminal escape) and invisible
+format characters (Unicode category Cf: bidirectional overrides and
+isolates, zero-width characters, direction marks, U+FEFF) are dropped
+(added in self-review and code review round 1):
 summary, body, kind, scope kind and ID, and the reference name. So no field
 can start a new line. The name is also capped at 32 bytes.
 

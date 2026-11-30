@@ -119,7 +119,7 @@ to the tools above. What recall guarantees:
   foundling and registration IDs, locator and pin (for `foundling_read`). A
   legacy excerpt carries no `record_id`, and record IDs in its text are
   masked. Every field from a reference is collapsed to one line, with control
-  characters and bidirectional overrides removed.
+  and invisible format characters removed.
 - **Never mistaken for the signet's own.** Hook lines start `- Foundling`;
   `memory_recall` entries carry a `foundling` object. The signet's own items
   are unchanged.

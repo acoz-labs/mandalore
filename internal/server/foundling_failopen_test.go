@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,5 +286,25 @@ func TestFoundlingMoreCanonMatchesThanTheLimit(t *testing.T) {
 	for budget := contextMinBytes; budget <= contextMaxBytes; budget++ {
 		base, with := rc.at(budget)
 		checkRule(t, "many canon matches", budget, base, with, rc.primaryRel, rc.canonRel, rc.unscored, rc.full)
+	}
+}
+
+// A skipped reference is logged, at most once per skipLogEvery for each
+// reference and reason (code review round 1, medium 2).
+func TestSkippedReferencesAreLogged(t *testing.T) {
+	var buf strings.Builder
+	s := &signet{config: SignetConfig{Slug: "a"}, log: log.New(&buf, "", 0)}
+	for range 3 {
+		s.logSkip(foundlings.Skip{FoundlingID: "foundling-notes", Name: "Notes", Reason: "timed out"})
+	}
+	s.logSkip(foundlings.Skip{FoundlingID: "foundling-notes", Name: "Notes", Reason: "unavailable"})
+	want := "signet a: foundling foundling-notes skipped in recall: timed out\nsignet a: foundling foundling-notes skipped in recall: unavailable\n"
+	if buf.String() != want {
+		t.Fatalf("%q", buf.String())
+	}
+	s.skipLogged["foundling-notes\x00timed out"] = time.Now().Add(-skipLogEvery)
+	s.logSkip(foundlings.Skip{FoundlingID: "foundling-notes", Name: "Notes", Reason: "timed out"})
+	if strings.Count(buf.String(), "timed out") != 2 {
+		t.Fatalf("not logged again after skipLogEvery: %q", buf.String())
 	}
 }

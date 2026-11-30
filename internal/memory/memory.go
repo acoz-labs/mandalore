@@ -869,3 +869,11 @@ func scoreSets(q Query, sets []*recallSet) {
 		}
 	}
 }
+
+// Terms is how recall reads text into terms: lowercase words, with internal
+// dots and hyphens kept.
+func Terms(text string) []string { return terms(text) }
+
+// SameTerm reports whether two terms are the same word, or one is the
+// other's plural or tense, as recall matches them.
+func SameTerm(a, b string) bool { return a == b || inflected(a, b) || inflected(b, a) }

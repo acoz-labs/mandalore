@@ -51,6 +51,9 @@ type signet struct {
 	// recaller reads the auto references for memory_recall and
 	// memory_context, outside mu; nil when the signet serves none.
 	recaller *foundlings.Recaller
+	// skipLogged rate-limits the log of skipped references (logSkip).
+	skipMu     sync.Mutex
+	skipLogged map[string]time.Time
 
 	mu       sync.Mutex
 	devices  map[string]string // Client.device() → enrolled device ID

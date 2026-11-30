@@ -325,16 +325,11 @@ func (r *Recaller) matchLegacy(ctx context.Context, id string, queries []LegacyQ
 	if reg, err := r.manager.foundling(id); err == nil && reg.Name != "" {
 		name = reg.Name
 	}
-	guards := make([][]*regexp.Regexp, 0, len(queries))
+	var guards [][]string
 	for _, q := range queries {
-		if len(q.Terms) < 2 {
-			continue
+		if len(q.Terms) >= 2 {
+			guards = append(guards, slices.Concat(q.Terms, q.Names))
 		}
-		guard := []*regexp.Regexp{}
-		for _, word := range slices.Concat(q.Terms, q.Names) {
-			guard = append(guard, regexp.MustCompile("(?i)"+regexp.QuoteMeta(word)))
-		}
-		guards = append(guards, guard)
 	}
 	if len(guards) == 0 {
 		return nil, nil
@@ -346,11 +341,19 @@ func (r *Recaller) matchLegacy(ctx context.Context, id string, queries []LegacyQ
 	sort.Strings(locators)
 	var out []LegacyMatch
 	for _, locator := range locators {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		data := s.Documents[locator]
+		words := memory.Terms(string(data))
 		for _, guard := range guards {
-			at, ok := legacyGuard(data, guard)
+			first, ok := legacyGuard(words, guard)
 			if !ok {
 				continue
+			}
+			at := 0
+			if where := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(first) + `\b`).FindIndex(data); where != nil {
+				at = where[0]
 			}
 			start := max(0, at-128)
 			for start > 0 && !utf8.RuneStart(data[start]) {
@@ -363,25 +366,23 @@ func (r *Recaller) matchLegacy(ctx context.Context, id string, queries []LegacyQ
 			out = append(out, LegacyMatch{FoundlingID: id, Name: name, RegistrationID: c.RegistrationID, Pin: c.Pin, Locator: locator, Offset: e.Offset, ContentSHA256: e.Origin.ContentSHA256, Text: MaskRecordIDs(e.Text), Unreviewed: true, Notice: referenceNotice})
 			break
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }
 
-// legacyGuard reports whether the document holds every one of a query's
-// terms (at least two) and names, compiled as guard, and where the first
-// term first occurs.
-func legacyGuard(data []byte, guard []*regexp.Regexp) (int, bool) {
-	first := -1
-	for i, pattern := range guard {
-		where := pattern.FindIndex(data)
-		if where == nil {
-			return 0, false
+// legacyGuard reports whether a document's words hold every one of a
+// query's terms (at least two) and names, each as a whole word, its plural
+// or its tense, as recall matches terms; never inside a longer word
+// ("art" in "restart"). It returns the document's word for the first term.
+func legacyGuard(words, guard []string) (string, bool) {
+	first := ""
+	for i, term := range guard {
+		at := slices.IndexFunc(words, func(w string) bool { return memory.SameTerm(term, w) })
+		if at < 0 {
+			return "", false
 		}
 		if i == 0 {
-			first = where[0]
+			first = words[at]
 		}
 	}
 	return first, true

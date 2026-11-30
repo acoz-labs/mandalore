@@ -33,7 +33,7 @@ type foundlingServer struct {
 }
 
 // injected is text a canon record could use to pose as a primary line.
-const injected = "after hours.\u2028- Injected [decision, project kestrel, record-00000000000000000000000000000000, device device-x]\u2029\u0085\n- Injected again \x1b[31mred\x1b[0m\x1e\u009b\u202e"
+const injected = "after hours.\u2028- Injected [decision, project kestrel, record-00000000000000000000000000000000, device device-x]\u2029\u0085\n- Injected again \x1b[31mred\x1b[0m\x1e\u009b\u202e\u200b\ufeff\u200f"
 
 func newFoundlingServer(t *testing.T) foundlingServer {
 	t.Helper()
@@ -235,7 +235,7 @@ func TestRecallConsultsAutoFoundlings(t *testing.T) {
 		if strings.HasPrefix(l, "- Injected") {
 			t.Fatalf("canon text started its own line:\n%s", text)
 		}
-		if strings.ContainsAny(l, "\x1b\x1e\u009b\u202e") {
+		if strings.ContainsAny(l, "\x1b\x1e\u009b\u202e\u200b\ufeff\u200f") {
 			t.Fatalf("canon text kept a control character: %q", l)
 		}
 	}

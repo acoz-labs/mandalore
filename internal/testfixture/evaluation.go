@@ -116,6 +116,9 @@ type FoundlingEvaluation struct {
 	} `json:"competing"`
 	NoMemory   EvaluationSplit `json:"no_memory"`
 	Collisions EvaluationSplit `json:"collisions"`
+	// Substrings holds no-answer prompts whose terms occur in the legacy
+	// documents only inside longer words.
+	Substrings EvaluationSplit `json:"substrings"`
 	// CanonScopes maps each canon record ID to its scope in the canon signet.
 	CanonScopes map[string]memory.Scope `json:"-"`
 }

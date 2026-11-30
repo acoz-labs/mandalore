@@ -16,13 +16,14 @@ import (
 )
 
 // foundlingNoAnswer lists #276's no-answer prompts of one split: those that
-// use foundling vocabulary, then the name collisions.
+// use foundling vocabulary, the name collisions, then those whose terms are
+// in the legacy notes only inside longer words (tuning only).
 func foundlingNoAnswer(e testfixture.Evaluation, heldOut bool) []string {
 	f := e.Foundlings
 	if heldOut {
-		return append(append([]string{}, f.NoMemory.HeldOut...), f.Collisions.HeldOut...)
+		return slices.Concat(f.NoMemory.HeldOut, f.Collisions.HeldOut, f.Substrings.HeldOut)
 	}
-	return append(append([]string{}, f.NoMemory.Tune...), f.Collisions.Tune...)
+	return slices.Concat(f.NoMemory.Tune, f.Collisions.Tune, f.Substrings.Tune)
 }
 
 // injectedWithout counts the prompts memory_context injects on with no
@@ -44,8 +45,23 @@ func TestFoundlingEvaluationBaseline(t *testing.T) {
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	m.CacheReads()
 	f := e.Foundlings
-	if len(f.Cases) != 18 || len(f.Competing) != 12 || len(f.NoMemory.Tune) != 16 || len(f.Collisions.Tune) != 8 || len(f.NoMemory.HeldOut) != 8 || len(f.Collisions.HeldOut) != 4 {
-		t.Fatalf("foundling set sizes changed: %d cases, %d competing, %d+%d tune, %d+%d held out", len(f.Cases), len(f.Competing), len(f.NoMemory.Tune), len(f.Collisions.Tune), len(f.NoMemory.HeldOut), len(f.Collisions.HeldOut))
+	if len(f.Cases) != 18 || len(f.Competing) != 12 || len(f.NoMemory.Tune) != 16 || len(f.Collisions.Tune) != 8 || len(f.Substrings.Tune) != 3 || len(f.NoMemory.HeldOut) != 8 || len(f.Collisions.HeldOut) != 4 {
+		t.Fatalf("foundling set sizes changed: %d cases, %d competing, %d+%d+%d tune, %d+%d held out", len(f.Cases), len(f.Competing), len(f.NoMemory.Tune), len(f.Collisions.Tune), len(f.Substrings.Tune), len(f.NoMemory.HeldOut), len(f.Collisions.HeldOut))
+	}
+	// Each substring prompt's terms all occur in one legacy note, at least one
+	// only inside a longer word: a substring match would inject it.
+	for _, p := range f.Substrings.Tune {
+		terms := memory.Terms(significant(p))
+		found := false
+		for _, doc := range f.Legacy.Documents {
+			lower, words := strings.ToLower(doc), memory.Terms(doc)
+			inside := !slices.ContainsFunc(terms, func(t string) bool { return !strings.Contains(lower, t) })
+			whole := !slices.ContainsFunc(terms, func(t string) bool { return !slices.Contains(words, t) })
+			found = found || inside && !whole
+		}
+		if !found {
+			t.Fatalf("%q is not a substring-only prompt", p)
+		}
 	}
 	old := injectedWithout(t, m, e.NoMemory.Tune)
 	added := injectedWithout(t, m, foundlingNoAnswer(e, false))
