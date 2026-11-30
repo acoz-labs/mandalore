@@ -232,6 +232,16 @@ rise. Without foundlings the new prompts are expected to inject 0, because
 their words are in no primary record. The first fixture commit records the
 real figure before any code changes.
 
+**Measured with no session.** The requester's private evaluation calls
+`memory_context` with only `event: "prompt"` and the prompt, with no session,
+so every prompt there gets the scopes list. The live plugin hook sends a
+session ID, so in real use only a session's first prompt does. The measured
+runs follow the evaluation: the no-answer counts above and below, and the
+top-3 floors in Proof, call the hook with no session, as
+`TestContextSelectionEvaluation` already does (`contextFor` passes no
+session). A with-session run of the same prompts is an extra check that is
+reported but not the measured figure.
+
 **The held-out split** (28 existing plus 12 new) is computed once, on the
 frozen code, with and without foundlings. If any prompt there injects with
 foundlings and not without, acceptance 6 fails: I stop and report, with no
@@ -712,7 +722,8 @@ All synthetic. Every test here has a part that fails on main.
     tuning prompts, and asserts (c)'s per-prompt rule. That rule holds
     trivially on main, where no foundling is ever added; the floors below are
     the half that fails there.
-  - It asserts top-3 floors for the foundling-answered tuning cases.
+  - It asserts top-3 floors for the foundling-answered tuning cases,
+    measured with no session ("(c)", "Measured with no session").
     `memory_context` top-3: at least 9 of 12 canon cases (the requester's
     ratio). `memory_recall` top-3, limit 3: at least 10 of 12. Legacy
     excerpts in the hook: at least 5 of 6 legacy cases. These fail on main
