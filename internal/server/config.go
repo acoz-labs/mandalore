@@ -50,6 +50,38 @@ type SignetConfig struct {
 	// the server can read.
 	Canon  []string          `json:"canon,omitempty"`
 	Legacy map[string]string `json:"legacy,omitempty"`
+	// FoundlingRecall sets a canon or legacy reference's recall: auto (the
+	// default) includes it in memory_recall and memory_context; consult
+	// leaves it to the foundling tools. 2.5.1 and earlier refuse this field.
+	FoundlingRecall map[string]string `json:"foundling_recall,omitempty"`
+}
+
+const (
+	RecallAuto    = "auto"
+	RecallConsult = "consult"
+)
+
+// recall is a configured reference's recall setting.
+func (s SignetConfig) recall(id string) string {
+	if s.FoundlingRecall[id] == RecallConsult {
+		return RecallConsult
+	}
+	return RecallAuto
+}
+
+// foundlingRecall lists every configured reference's recall setting.
+func (s SignetConfig) foundlingRecall() map[string]string {
+	if len(s.Canon) == 0 && len(s.Legacy) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, id := range s.Canon {
+		out[id] = s.recall(id)
+	}
+	for id := range s.Legacy {
+		out[id] = s.recall(id)
+	}
+	return out
 }
 
 // TestClient is a static bearer token for the insecure-test authenticator.
@@ -202,6 +234,18 @@ func (s SignetConfig) validateFoundlings() error {
 		}
 		if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 			return fmt.Errorf("signet %s: legacy %s needs a clean absolute root", s.Slug, id)
+		}
+		seen[id] = true
+	}
+	if len(s.FoundlingRecall) > 128 {
+		return fmt.Errorf("signet %s allows at most 128 foundling_recall entries", s.Slug)
+	}
+	for id, setting := range s.FoundlingRecall {
+		if !seen[id] {
+			return fmt.Errorf("signet %s: foundling_recall names %s, which is not in canon or legacy", s.Slug, id)
+		}
+		if setting != RecallAuto && setting != RecallConsult {
+			return fmt.Errorf("signet %s: foundling_recall for %s must be auto or consult", s.Slug, id)
 		}
 	}
 	return nil
