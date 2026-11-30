@@ -247,7 +247,10 @@ frozen code, with and without foundlings. *Result (84c2324):* 3 of 40 inject
 without foundlings, 4 with; "Suggest a design doc for a treehouse." injects
 only with foundlings, so acceptance 6 failed and the work stopped. The
 requester chose to accept it for the candidate with no change; #279 is the
-follow-up. If any prompt there injects with
+follow-up. After code review round 1 changed the legacy guard (a review
+finding, not the held-out result), the split ran once more on d958d4f, with
+nothing changed in response: 3 of 40 without foundlings, 4 with, the same
+one prompt added. If any prompt there injects with
 foundlings and not without, acceptance 6 fails: I stop and report, with no
 further tuning.
 
