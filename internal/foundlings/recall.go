@@ -1,0 +1,304 @@
+package foundlings
+
+import (
+	"context"
+	"errors"
+	"os"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/acoz-labs/mandalore/internal/memory"
+)
+
+// RecallDeadline bounds one recall's foundling work. Past it, the work is
+// cancelled and the references not yet read are skipped.
+const RecallDeadline = 500 * time.Millisecond
+
+// maxCachedCanonBytes caps the verified canon snapshots a Recaller keeps
+// open, counted as the snapshots' file bytes.
+const maxCachedCanonBytes = 256 << 20
+
+// CanonSource is a canon reference's verified snapshot, opened for recall.
+type CanonSource struct {
+	Receipt CanonReceipt
+	Service *memory.Service
+}
+
+// LegacyQuery is one query's legacy guard: a document qualifies when it
+// holds every term and every name, case-insensitively.
+type LegacyQuery struct {
+	Terms, Names []string
+}
+
+// LegacyMatch is a legacy document that passed the guard, with an excerpt
+// around its first match.
+type LegacyMatch struct {
+	FoundlingID    string           `json:"foundling_id"`
+	Name           string           `json:"name"`
+	RegistrationID string           `json:"registration_revision_id"`
+	Pin            memory.SourcePin `json:"pin"`
+	Locator        string           `json:"relative_locator"`
+	Offset         int              `json:"offset"`
+	ContentSHA256  string           `json:"content_sha256"`
+	Text           string           `json:"text"`
+}
+
+// Skip is a reference recall left out, and why: unavailable (no verified
+// snapshot or no readable root), changed (its registration or content no
+// longer matches), timed out or unreadable.
+type Skip struct {
+	FoundlingID, Name, Reason string
+}
+
+// Prepared is what one recall reads from the auto references: canon
+// snapshots to rank with the primary signet, legacy matches and skips.
+type Prepared struct {
+	Canon   []CanonSource
+	Legacy  []LegacyMatch
+	Skipped []Skip
+}
+
+// Empty reports whether no auto reference was read or skipped.
+func (p Prepared) Empty() bool {
+	return len(p.Canon) == 0 && len(p.Legacy) == 0 && len(p.Skipped) == 0
+}
+
+// Recaller reads a signet's auto references for recall. It reads only
+// published canon receipts and snapshots and the configured legacy roots:
+// never a fetch, never a write. It serializes its own work, not the signet's.
+type Recaller struct {
+	mu       sync.Mutex
+	manager  *Manager
+	canon    []string
+	legacy   []string
+	deadline time.Duration
+	cache    map[string]*cachedCanon
+	cached   int
+	tick     uint64
+}
+
+type cachedCanon struct {
+	key   string
+	svc   *memory.Service
+	bytes int
+	used  uint64
+}
+
+// NewRecaller serves the auto references among c's, reading the signet
+// through view, a read-only service no other goroutine uses. auto reports a
+// reference's setting.
+func NewRecaller(view *memory.Service, c Config, auto func(id string) bool) *Recaller {
+	r := &Recaller{manager: NewConfigured(view, c), deadline: RecallDeadline, cache: map[string]*cachedCanon{}}
+	for _, id := range c.Canon {
+		if auto(id) {
+			r.canon = append(r.canon, id)
+		}
+	}
+	for id := range c.Legacy {
+		if auto(id) {
+			r.legacy = append(r.legacy, id)
+		}
+	}
+	sort.Strings(r.legacy)
+	return r
+}
+
+// Serves reports whether any reference is auto.
+func (r *Recaller) Serves() bool { return r != nil && len(r.canon)+len(r.legacy) > 0 }
+
+// Prepare opens each auto canon reference's snapshot and runs the legacy
+// queries over each auto legacy reference, within RecallDeadline of ctx.
+func (r *Recaller) Prepare(ctx context.Context, queries []LegacyQuery) Prepared {
+	var out Prepared
+	if !r.Serves() {
+		return out
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, r.deadline)
+	defer cancel()
+	ctx = withWalkHook(ctx, r.manager.walkHook)
+	for _, id := range r.canon {
+		source, err := r.openCanon(ctx, id)
+		if err != nil {
+			out.Skipped = append(out.Skipped, r.skip(ctx, id, err))
+			continue
+		}
+		out.Canon = append(out.Canon, source)
+	}
+	for _, id := range r.legacy {
+		matches, err := r.matchLegacy(ctx, id, queries)
+		if err != nil {
+			out.Skipped = append(out.Skipped, r.skip(ctx, id, err))
+			continue
+		}
+		out.Legacy = append(out.Legacy, matches...)
+	}
+	return out
+}
+
+func (r *Recaller) skip(ctx context.Context, id string, err error) Skip {
+	s := Skip{FoundlingID: id, Name: id, Reason: "unreadable"}
+	if reg, e := r.manager.memory.Foundling(id); e == nil && reg.Name != "" {
+		s.Name = reg.Name
+	}
+	switch {
+	case ctx.Err() != nil:
+		s.Reason = "timed out"
+	case errors.Is(err, ErrUnavailable), errors.Is(err, os.ErrNotExist):
+		s.Reason = "unavailable"
+	case errors.Is(err, ErrChanged):
+		s.Reason = "changed"
+	}
+	return s
+}
+
+// openCanon returns the reference's verified snapshot, from the cache while
+// the published receipt is the one it was verified under.
+func (r *Recaller) openCanon(ctx context.Context, id string) (CanonSource, error) {
+	m := r.manager
+	if err := ctx.Err(); err != nil {
+		return CanonSource{}, err
+	}
+	reg, err := m.memory.Foundling(id)
+	if err != nil {
+		return CanonSource{}, err
+	}
+	if reg.Mode != "canon" || reg.State != "active" || len(reg.HeadIDs) != 1 {
+		return CanonSource{}, ErrChanged
+	}
+	root, err := m.canonRoot(false)
+	if os.IsNotExist(err) {
+		return CanonSource{}, ErrUnavailable
+	}
+	if err != nil {
+		return CanonSource{}, err
+	}
+	var receipt CanonReceipt
+	if err = canonRead(root, referenceFile(id), &receipt); err != nil {
+		return CanonSource{}, ErrUnavailable
+	}
+	receipt = m.aged(receipt)
+	if receipt.SourceIdentity == nil || reg.Source == nil || *receipt.SourceIdentity != *reg.Source || receipt.FoundlingID != reg.FoundlingID || receipt.RegistrationID != reg.HeadIDs[0] || receipt.SourceSignetID != reg.SourceSignetID || (receipt.State != "available" && receipt.State != "stale") {
+		return CanonSource{}, ErrChanged
+	}
+	if receipt.Name == "" {
+		receipt.Name = reg.Name
+	}
+	key := strings.Join([]string{receipt.RegistrationID, receipt.Pin.Algorithm, receipt.Pin.Value, receipt.Digest, receipt.ObservedAt, receipt.SourceSignetID}, "\x00")
+	r.tick++
+	if c := r.cache[id]; c != nil && c.key == key {
+		c.used = r.tick
+		return CanonSource{Receipt: receipt, Service: c.svc}, nil
+	}
+	r.drop(id)
+	svc, size, err := m.openCanonSized(ctx, root, receipt)
+	if err != nil {
+		return CanonSource{}, err
+	}
+	// The snapshot is immutable and nothing writes through this service.
+	svc.CacheReads()
+	r.cache[id] = &cachedCanon{key: key, svc: svc, bytes: size, used: r.tick}
+	r.cached += size
+	for r.cached > maxCachedCanonBytes && len(r.cache) > 1 {
+		oldest := ""
+		for other, c := range r.cache {
+			if other != id && (oldest == "" || c.used < r.cache[oldest].used) {
+				oldest = other
+			}
+		}
+		r.drop(oldest)
+	}
+	return CanonSource{Receipt: receipt, Service: svc}, nil
+}
+
+func (r *Recaller) drop(id string) {
+	if c := r.cache[id]; c != nil {
+		r.cached -= c.bytes
+		delete(r.cache, id)
+	}
+}
+
+// matchLegacy verifies the reference's root once and runs every query's
+// guard over it. Documents match in locator order; each appears once.
+func (r *Recaller) matchLegacy(ctx context.Context, id string, queries []LegacyQuery) ([]LegacyMatch, error) {
+	s, c, err := r.manager.verified(ctx, id, "")
+	if err != nil {
+		return nil, err
+	}
+	name := id
+	if reg, err := r.manager.memory.Foundling(id); err == nil && reg.Name != "" {
+		name = reg.Name
+	}
+	guards := make([][]*regexp.Regexp, 0, len(queries))
+	for _, q := range queries {
+		if len(q.Terms) < 2 {
+			continue
+		}
+		guard := []*regexp.Regexp{}
+		for _, word := range slices.Concat(q.Terms, q.Names) {
+			guard = append(guard, regexp.MustCompile("(?i)"+regexp.QuoteMeta(word)))
+		}
+		guards = append(guards, guard)
+	}
+	if len(guards) == 0 {
+		return nil, nil
+	}
+	locators := make([]string, 0, len(s.Documents))
+	for locator := range s.Documents {
+		locators = append(locators, locator)
+	}
+	sort.Strings(locators)
+	var out []LegacyMatch
+	for _, locator := range locators {
+		data := s.Documents[locator]
+		for _, guard := range guards {
+			at, ok := legacyGuard(data, guard)
+			if !ok {
+				continue
+			}
+			start := max(0, at-128)
+			for start > 0 && !utf8.RuneStart(data[start]) {
+				start--
+			}
+			e, err := excerpt(s, c, locator, start, DefaultSearchExcerptBytes)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, LegacyMatch{FoundlingID: id, Name: name, RegistrationID: c.RegistrationID, Pin: c.Pin, Locator: locator, Offset: e.Offset, ContentSHA256: e.Origin.ContentSHA256, Text: MaskRecordIDs(e.Text)})
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// legacyGuard reports whether the document holds every one of a query's
+// terms (at least two) and names, compiled as guard, and where the first
+// term first occurs.
+func legacyGuard(data []byte, guard []*regexp.Regexp) (int, bool) {
+	first := -1
+	for i, pattern := range guard {
+		where := pattern.FindIndex(data)
+		if where == nil {
+			return 0, false
+		}
+		if i == 0 {
+			first = where[0]
+		}
+	}
+	return first, true
+}
+
+var recordIDs = regexp.MustCompile(`record-[0-9a-f]{32}`)
+
+// MaskRecordIDs hides record IDs in legacy text, so that no reader takes one
+// for the ID of a record recall returned.
+func MaskRecordIDs(text string) string { return recordIDs.ReplaceAllString(text, "record-…") }

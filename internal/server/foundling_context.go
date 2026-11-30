@@ -1,0 +1,385 @@
+package server
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/acoz-labs/mandalore/internal/foundlings"
+	"github.com/acoz-labs/mandalore/internal/memory"
+)
+
+// #276: recall consults the foundlings a signet serves with recall auto.
+// docs/changes/276-recall-foundlings/plan.md states the rule; in brief:
+//
+//   - Primary and canon records are ranked as one corpus
+//     (memory.Service.RecallUnion), so their relevance compares. Within
+//     foundlingEpsilon two relevances are equal.
+//   - A canon item qualifies at relevance at least the tool's bar and at least
+//     contextRelativeStrength of the best primary or canon relevance. A
+//     legacy excerpt qualifies through its guard and ranks last.
+//   - Foundling items take at most a quarter of the budget, and at most
+//     foundlingLines lines in the hook.
+//   - The output without foundlings is the base. A foundling item takes a
+//     base item's place only when strictly more relevant, a legacy excerpt
+//     never; base lines without a relevance stay as they are, and the scopes
+//     list may shorten to a prefix of the base's. With no qualifying
+//     foundling item, the base is returned byte for byte.
+
+// contextFoundlingBar is the relevance a canon item needs to join the hook's
+// context, #276's one tuning knob (at least 1), set on the tuning split: the
+// lowest bar at which no no-answer tuning prompt injects only with
+// foundlings (docs/retrieval.md). memory_recall, which injects nothing,
+// keeps recallFoundlingBar.
+var contextFoundlingBar, recallFoundlingBar = 2.35, 1.0
+
+const (
+	foundlingLines   = 3
+	foundlingEpsilon = 1e-9
+	// foundlingNameBytes caps a reference's name in a line.
+	foundlingNameBytes = 32
+)
+
+// foundlingCap is the most bytes foundling items take of a budget.
+func foundlingCap(budget int) int { return budget / 4 }
+
+// canonCandidate is a canon record or conflict and its shared relevance.
+type canonCandidate struct {
+	source   int
+	revision memory.Revision
+	conflict *memory.RevisionConflict
+	rel      float64
+}
+
+// promptQueries are the queries relevant runs for a prompt, over every
+// scope: the whole prompt and its question clauses, each with its names and
+// lead, and again with its either-or leads.
+func promptQueries(prompt string) []memory.UnionQuery {
+	var out []memory.UnionQuery
+	for _, q := range append([]string{prompt}, questionClauses(prompt)...) {
+		query := significant(q)
+		if query == "" {
+			continue
+		}
+		var l []string
+		if first := lead(q); first != "" {
+			l = []string{first}
+		}
+		out = append(out, memory.UnionQuery{Text: query, Names: names(q), Leads: l, AllScopes: true})
+		if e := eitherOrLeads(q); e != nil {
+			out = append(out, memory.UnionQuery{Text: query, Names: names(q), Leads: e, AllScopes: true})
+		}
+	}
+	return out
+}
+
+// sharedRelevance ranks each query over the primary signet and every canon
+// snapshot as one corpus. It returns each primary revision's relevance, and
+// each canon record's and conflict's, the largest over the queries, the
+// candidates best first.
+func sharedRelevance(m *memory.Service, queries []memory.UnionQuery, canon []foundlings.CanonSource) (map[string]float64, []canonCandidate, error) {
+	others := make([]*memory.Service, len(canon))
+	for i, c := range canon {
+		others[i] = c.Service
+	}
+	primary := map[string]float64{}
+	found := map[string]*canonCandidate{}
+	for _, q := range queries {
+		packets, err := m.RecallUnion(others, q)
+		if err != nil {
+			return nil, nil, err
+		}
+		records, _ := relevance(packets[0])
+		for id, v := range records {
+			primary[id] = max(primary[id], v)
+		}
+		for i, p := range packets[1:] {
+			records, conflicts := relevance(p)
+			for _, r := range p.Current {
+				key := fmt.Sprintf("%d\x00r\x00%s", i, r.ID)
+				if found[key] == nil {
+					found[key] = &canonCandidate{source: i, revision: r}
+				}
+				found[key].rel = max(found[key].rel, records[r.ID])
+			}
+			for _, c := range p.Conflicts {
+				key := fmt.Sprintf("%d\x00c\x00%s", i, c.RecordID)
+				if found[key] == nil {
+					found[key] = &canonCandidate{source: i, conflict: &c}
+				}
+				found[key].rel = max(found[key].rel, conflicts[c.RecordID])
+			}
+		}
+	}
+	out := []canonCandidate{}
+	for _, c := range found {
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if math.Abs(a.rel-b.rel) > foundlingEpsilon {
+			return a.rel > b.rel
+		}
+		if a.source != b.source {
+			return a.source < b.source
+		}
+		return a.key() < b.key()
+	})
+	return primary, out, nil
+}
+
+func (c canonCandidate) key() string {
+	if c.conflict != nil {
+		return c.conflict.RecordID
+	}
+	return c.revision.RecordID
+}
+
+// qualify keeps the canon candidates relevant enough beside the base items,
+// best first: not promoted into the primary signet, not injected in this
+// session, at least bar and at least contextRelativeStrength of the best
+// finite relevance among the base items and candidates.
+func qualify(candidates []canonCandidate, bar float64, base []float64, canon []foundlings.CanonSource, promoted map[string]bool, session *contextSession) []canonCandidate {
+	best := 0.0
+	for _, rel := range base {
+		if !math.IsInf(rel, 1) {
+			best = max(best, rel)
+		}
+	}
+	for _, c := range candidates {
+		best = max(best, c.rel)
+	}
+	out := []canonCandidate{}
+	for _, c := range candidates {
+		if c.rel < bar || c.rel < contextRelativeStrength*best {
+			continue
+		}
+		if c.conflict == nil {
+			locator := "memory/records/" + c.revision.RecordID + "/" + c.revision.ID + ".json"
+			if promoted[canon[c.source].Receipt.FoundlingID+"\x00"+locator] || len(session.fresh([]memory.Revision{c.revision})) == 0 {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// foundlingName is a reference's name for a line: one line, at most
+// foundlingNameBytes.
+func foundlingName(name string) string {
+	name = oneLine(name)
+	if len(name) > foundlingNameBytes {
+		name = name[:foundlingNameBytes]
+		for !utf8.ValidString(name) {
+			name = name[:len(name)-1]
+		}
+	}
+	return name
+}
+
+// canonItem is a canon candidate's line.
+func canonItem(c canonCandidate, receipt foundlings.CanonReceipt) contextItem {
+	name := foundlingName(receipt.Name)
+	if c.conflict != nil {
+		line := fmt.Sprintf("%s has %d competing revisions; inspect foundling_canon_heads.", oneLine(c.conflict.RecordID), len(c.conflict.Revisions))
+		return contextItem{entry: contextEntry{prefix: "Foundling conflict (canon " + name + "): " + line}, foundling: true, rel: c.rel}
+	}
+	r := c.revision
+	claim := oneLine(r.Summary)
+	if body := oneLine(r.Body); body != "" {
+		claim += ": " + body
+	}
+	return contextItem{entry: contextEntry{prefix: "Foundling (canon " + name + "): ", claim: claim, meta: " [" + canonIdentity(r.RecordID, receipt) + "]"}, ids: []string{r.ID}, foundling: true, rel: c.rel}
+}
+
+// canonIdentity is what a canon line needs to find its record again.
+func canonIdentity(recordID string, receipt foundlings.CanonReceipt) string {
+	observed := receipt.ObservedAt
+	if at, err := time.Parse(time.RFC3339Nano, receipt.ObservedAt); err == nil {
+		observed = at.UTC().Format("2006-01-02T15:04Z")
+	}
+	commit := receipt.Commit
+	if len(commit) > 12 {
+		commit = commit[:12]
+	}
+	out := fmt.Sprintf("%s, foundling %s, commit %s, observed %s", oneLine(recordID), oneLine(receipt.FoundlingID), oneLine(commit), oneLine(observed))
+	if receipt.State == "stale" && receipt.AgeSeconds != nil {
+		out += ", stale " + age(*receipt.AgeSeconds)
+	}
+	return out
+}
+
+// age is a snapshot's age in its largest whole unit.
+func age(seconds int64) string {
+	switch d := time.Duration(seconds) * time.Second; {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+// legacyItem is a legacy excerpt's line.
+func legacyItem(l foundlings.LegacyMatch) contextItem {
+	pin := l.Pin.Value
+	if len(pin) > 12 {
+		pin = pin[:12]
+	}
+	meta := fmt.Sprintf(" [foundling %s, registration %s, %s, pin %s:%s]", oneLine(l.FoundlingID), oneLine(l.RegistrationID), oneLine(l.Locator), oneLine(l.Pin.Algorithm), oneLine(pin))
+	return contextItem{entry: contextEntry{prefix: "Foundling excerpt (legacy " + foundlingName(l.Name) + "): ", claim: oneLine(foundlings.MaskRecordIDs(l.Text)), meta: meta},
+		ids: []string{"legacy\x00" + l.FoundlingID + "\x00" + l.Locator + "\x00" + l.ContentSHA256}, foundling: true, legacy: true, rel: 1}
+}
+
+// skipNote is the hook's line for skipped references.
+func skipNote(skipped []foundlings.Skip) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	parts := []string{}
+	for _, s := range skipped {
+		parts = append(parts, fmt.Sprintf("%s (%s)", foundlingName(s.Name), s.Reason))
+	}
+	return "- Foundlings skipped: " + strings.Join(parts, ", ") + "."
+}
+
+// mergeFoundlings places each canon item right after the last base item at
+// least as relevant, keeping both lists' orders, and legacy items last.
+func mergeFoundlings(base, items []contextItem) []contextItem {
+	at := make([]int, len(items))
+	for i, f := range items {
+		at[i] = len(base)
+		if f.legacy {
+			continue
+		}
+		at[i] = 0
+		for j, b := range base {
+			if b.rel >= f.rel-foundlingEpsilon {
+				at[i] = j + 1
+			}
+		}
+	}
+	out := []contextItem{}
+	for j := 0; j <= len(base); j++ {
+		for i, f := range items {
+			if at[i] == j {
+				out = append(out, f)
+			}
+		}
+		if j < len(base) {
+			out = append(out, base[j])
+		}
+	}
+	return out
+}
+
+// foundlingAllowed checks a rendering with foundlings against the base: at
+// least one foundling item, within the caps; every base item left out
+// strictly less relevant than every canon item shown, and none left out if a
+// legacy excerpt is shown; and every base line without a relevance shown as
+// it was.
+func foundlingAllowed(r rendered, plan contextPlan, base rendered, baseItems []contextItem, budget int) bool {
+	shown, lines, bytes := map[string]bool{}, 0, 0
+	minCanon, legacy := math.Inf(1), false
+	for _, l := range r.lines {
+		if l.kind == lineNote {
+			bytes += 1 + len(l.text)
+		}
+		if l.kind != lineItem {
+			continue
+		}
+		item := plan.items[l.item]
+		if !item.foundling {
+			shown[item.ids[0]] = true
+			continue
+		}
+		lines++
+		bytes += 1 + len(l.text)
+		if item.legacy {
+			legacy = true
+		} else {
+			minCanon = min(minCanon, item.rel)
+		}
+	}
+	if lines == 0 || lines > foundlingLines || bytes > foundlingCap(budget) {
+		return false
+	}
+	for _, b := range baseItems {
+		if shown[b.ids[0]] {
+			continue
+		}
+		if legacy || math.IsInf(minCanon, 1) || b.rel >= minCanon-foundlingEpsilon {
+			return false
+		}
+	}
+	for _, l := range base.lines {
+		if l.kind != lineItem && !r.has(l.kind, l.text) {
+			return false
+		}
+	}
+	return true
+}
+
+// withFoundlings is the prompt's context with the foundling items that
+// qualify, or the base, the context without them, byte for byte.
+func withFoundlings(m *memory.Service, prompt string, budget int, plan contextPlan, base rendered, scopes []memory.ScopeInfo, session *contextSession, f foundlings.Prepared) (contextResult, error) {
+	var baseItems []contextItem
+	for _, l := range base.lines {
+		if l.kind == lineItem {
+			baseItems = append(baseItems, plan.items[l.item])
+		}
+	}
+	var items []contextItem
+	if len(f.Canon) > 0 {
+		// Recall of the primary signet fails open: a foundling that can't be
+		// ranked leaves the base as it is.
+		primary, candidates, err := sharedRelevance(m, promptQueries(prompt), f.Canon)
+		if err != nil {
+			return base.result(), nil
+		}
+		for i := range baseItems {
+			if v, ok := primary[baseItems[i].ids[0]]; ok {
+				baseItems[i].rel = v
+			}
+		}
+		promoted, err := m.PromotedFrom()
+		if err != nil {
+			return base.result(), nil
+		}
+		rels := []float64{}
+		for _, item := range baseItems {
+			rels = append(rels, item.rel)
+		}
+		for _, c := range qualify(candidates, contextFoundlingBar, rels, f.Canon, promoted, session) {
+			items = append(items, canonItem(c, f.Canon[c.source].Receipt))
+		}
+	}
+	for _, l := range f.Legacy {
+		item := legacyItem(l)
+		if len(session.fresh([]memory.Revision{{ID: item.ids[0]}})) > 0 {
+			items = append(items, item)
+		}
+	}
+	items = items[:min(len(items), foundlingLines)]
+	note := skipNote(f.Skipped)
+	for k := len(items); k >= 1; k-- {
+		merged := plan
+		merged.items = mergeFoundlings(baseItems, items[:k])
+		for _, n := range []string{note, ""} {
+			r := merged.render(budget, scopes, &contextFit{base: base, note: n})
+			if foundlingAllowed(r, merged, base, baseItems, budget) {
+				return r.result(), nil
+			}
+			if n == "" {
+				break
+			}
+		}
+	}
+	return base.result(), nil
+}
+

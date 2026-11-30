@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,6 +48,9 @@ type signet struct {
 	// refreshes them through its own read-only view, outside mu.
 	foundlings foundlings.Config
 	canon      *foundlings.Manager
+	// recaller reads the auto references for memory_recall and
+	// memory_context, outside mu; nil when the signet serves none.
+	recaller *foundlings.Recaller
 
 	mu       sync.Mutex
 	devices  map[string]string // Client.device() → enrolled device ID
@@ -110,6 +115,14 @@ func openSignet(c Config, sc SignetConfig, logger *log.Logger, t timing) (*signe
 		}
 		s.canon = foundlings.NewConfigured(view, s.foundlings)
 	}
+	auto := func(id string) bool { return sc.recall(id) == RecallAuto }
+	if slices.Contains(slices.Collect(maps.Values(sc.foundlingRecall())), RecallAuto) {
+		view, err := memory.OpenReadOnlyService(sc.Root)
+		if err != nil {
+			return nil, fmt.Errorf("signet %s: cannot open a foundling recall view", sc.Slug)
+		}
+		s.recaller = foundlings.NewRecaller(view, s.foundlings, auto)
+	}
 	for id, root := range sc.Legacy {
 		if _, err := os.ReadDir(root); err != nil {
 			logger.Printf("signet %s: legacy %s root unreadable; its reads report unavailable", sc.Slug, id)
@@ -119,8 +132,15 @@ func openSignet(c Config, sc SignetConfig, logger *log.Logger, t timing) (*signe
 }
 
 func foundlingConfig(sc SignetConfig) foundlings.Config {
-	return foundlings.Config{Canon: sc.Canon, Legacy: sc.Legacy, Transport: canonTransport}
+	return foundlings.Config{Canon: sc.Canon, Legacy: sc.Legacy, Transport: canonTransport, FetchHook: canonFetchHook, WalkHook: foundlingWalkHook}
 }
+
+// canonFetchHook runs before each canon fetch and foundlingWalkHook before
+// each file a recall's legacy walk reads. Only tests set them.
+var (
+	canonFetchHook    func(ctx context.Context, id string) error
+	foundlingWalkHook func(ctx context.Context)
+)
 
 // refreshCanon refreshes the configured canon references now and then on
 // every interval. A failed refresh keeps the last verified snapshot, which

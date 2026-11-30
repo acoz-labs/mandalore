@@ -219,7 +219,9 @@ func observeGit(ctx context.Context, s *snapshot) (*snapshot, error) {
 		return nil, ErrChanged
 	}
 	s.View.Pin = pin
-	s.View.ContentSHA256 = documentDigest(s.Documents)
+	if s.View.ContentSHA256, err = documentDigestContext(ctx, s.Documents); err != nil {
+		return nil, err
+	}
 	s.View.Notice += " Git evidence covers eligible tracked text matching local HEAD only; untracked files are not enumerated or counted and full checkout cleanliness is not claimed."
 	return s, nil
 }

@@ -380,3 +380,31 @@ func (s *Service) RecallUnion(others []*Service, q UnionQuery) ([]Packet, error)
 	}
 	return out, nil
 }
+
+// PromotedFrom lists the foundling content this signet's recallable records
+// were promoted from, as foundling ID and relative locator joined by a NUL
+// byte. A canon promotion's locator names the source record and revision.
+func (s *Service) PromotedFrom() (map[string]bool, error) {
+	records, states, err := s.store.graph()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, heads := range RecallableHeads(records, states, time.Now()) {
+		for _, r := range heads {
+			for _, id := range r.Evidence.SourceRefs {
+				var source Source
+				if err := s.store.readSource(id, &source); err != nil {
+					return nil, err
+				}
+				if o := source.ExternalOrigin; o != nil {
+					out[o.FoundlingID+"\x00"+o.RelativeLocator] = true
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// HitOf is a revision as recall returns it.
+func HitOf(r Revision) Hit { return hit(r) }

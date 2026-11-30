@@ -204,6 +204,9 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	if len(raw) == 0 {
 		raw = []byte(`{}`)
 	}
+	// Foundling reads take no signet lock: they read published canon
+	// snapshots and legacy roots, never the signet's records.
+	prepared := s.prepareFoundlings(ctx, name, raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil {
@@ -221,7 +224,7 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 			return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
 		}
 		session := s.contexts.session(c, in.Session)
-		r, err := memoryContext(s.memory, in, session)
+		r, err := memoryContextWith(s.memory, in, session, prepared)
 		if err != nil {
 			return result(api.Failure("input.invalid", err.Error(), false))
 		}
@@ -229,7 +232,11 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, r.text)}}}
 	}
 	if !isWrite(name) {
-		return result(api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw))
+		v := api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw)
+		if name == "memory_recall" && v.OK && !prepared.Empty() {
+			v = s.recallFoundlings(raw, v, prepared)
+		}
+		return result(v)
 	}
 	author, err := s.author(c, sessionFrom(ctx))
 	if err != nil {
