@@ -435,20 +435,31 @@ func terms(text string) []string {
 // A small English inflection fallback for prose, not identifiers or synonyms.
 // Exact hits receive four times the weight. Do not expand arbitrary substrings.
 func inflected(base, word string) bool {
-	if len(base) < 4 {
+	// Without allocating: word is base plus "s", "es", "ed" or "ing", or, for
+	// a base ending in "e", plus "d" or with the "e" replaced by "ing".
+	if len(base) < 4 || len(word) <= len(base)-1 || len(word) > len(base)+3 || !lowerLetters(base) || !lowerLetters(word) {
 		return false
 	}
-	for _, r := range base + word {
-		if r < 'a' || r > 'z' {
+	if strings.HasPrefix(word, base) {
+		switch word[len(base):] {
+		case "s", "es", "ed", "ing":
+			return true
+		case "d":
+			return base[len(base)-1] == 'e'
+		}
+		return false
+	}
+	return base[len(base)-1] == 'e' && len(word) == len(base)+2 && strings.HasPrefix(word, base[:len(base)-1]) && word[len(base)-1:] == "ing"
+}
+
+// lowerLetters reports whether s is only the letters a to z.
+func lowerLetters(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
 			return false
 		}
 	}
-	for _, suffix := range []string{"s", "es", "ed", "ing"} {
-		if word == base+suffix {
-			return true
-		}
-	}
-	return strings.HasSuffix(base, "e") && (word == base+"d" || word == strings.TrimSuffix(base, "e")+"ing")
+	return true
 }
 
 func (s *Store) anyRelevant(revisions []Revision, query []string) bool {

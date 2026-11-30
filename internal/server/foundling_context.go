@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -358,6 +359,23 @@ func foundlingAllowed(r rendered, plan contextPlan, base rendered, baseItems []c
 	return true
 }
 
+// withinCap fits the items into room bytes: the first may be clipped to
+// fit, keeping contextMinClaim bytes of its claim as packTop does; later
+// ones go whole. It reports whether they fit.
+func withinCap(items []contextItem, room int) ([]contextItem, bool) {
+	out := slices.Clone(items)
+	rest := 0
+	for _, item := range out[1:] {
+		rest += item.entry.size()
+	}
+	first := out[0].entry
+	if first.size()-len(first.claim)+min(len(first.claim), contextMinClaim) > room-rest {
+		return nil, false
+	}
+	out[0].entry = first.clip(room - rest)
+	return out, true
+}
+
 // withFoundlings is the prompt's context with the foundling items that
 // qualify, or the base, the context without them, byte for byte.
 func (b contextBuild) withFoundlings(budget int, base rendered) contextResult {
@@ -390,8 +408,14 @@ func (b contextBuild) withFoundlings(budget int, base rendered) contextResult {
 	items = items[:min(len(items), foundlingLines)]
 	note := skipNote(b.f.Skipped)
 	for k := len(items); k >= 1; k-- {
+		chosen, ok := withinCap(items[:k], foundlingCap(budget)-len(note)-1)
+		if !ok {
+			if chosen, ok = withinCap(items[:k], foundlingCap(budget)); !ok {
+				continue
+			}
+		}
 		merged := plan
-		merged.items = mergeFoundlings(baseItems, items[:k])
+		merged.items = mergeFoundlings(baseItems, chosen)
 		for _, n := range []string{note, ""} {
 			r := merged.render(budget, b.scopes, &contextFit{base: base, note: n})
 			if foundlingAllowed(r, merged, base, baseItems, budget) {

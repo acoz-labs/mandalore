@@ -11,6 +11,8 @@ type readCache struct {
 	records []Revision
 	states  map[string]VisibilityState
 	terms   map[string]termIndex // by revision ID
+	// promoted is PromotedFrom's answer until the next write.
+	promoted map[string]bool
 }
 
 // CacheReads makes recall and scope reads reuse the validated graph until the
@@ -25,7 +27,7 @@ func (c *readCache) drop() {
 		return
 	}
 	c.mu.Lock()
-	c.records, c.states, c.terms = nil, nil, nil
+	c.records, c.states, c.terms, c.promoted = nil, nil, nil, nil
 	c.mu.Unlock()
 }
 

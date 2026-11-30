@@ -78,7 +78,7 @@ func (m *Manager) selected(id, revision string) (*Connection, error) {
 	if _, err := m.store(); err != nil {
 		return nil, err
 	}
-	r, err := m.memory.Foundling(id)
+	r, err := m.foundling(id)
 	if err != nil {
 		return nil, err
 	}

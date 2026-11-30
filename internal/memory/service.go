@@ -384,7 +384,17 @@ func (s *Service) RecallUnion(others []*Service, q UnionQuery) ([]Packet, error)
 // PromotedFrom lists the foundling content this signet's recallable records
 // were promoted from, as foundling ID and relative locator joined by a NUL
 // byte. A canon promotion's locator names the source record and revision.
+// With CacheReads the answer is kept until the next write.
 func (s *Service) PromotedFrom() (map[string]bool, error) {
+	c := s.store.reads
+	if c != nil {
+		c.mu.Lock()
+		promoted := c.promoted
+		c.mu.Unlock()
+		if promoted != nil {
+			return promoted, nil
+		}
+	}
 	records, states, err := s.store.graph()
 	if err != nil {
 		return nil, err
@@ -402,6 +412,11 @@ func (s *Service) PromotedFrom() (map[string]bool, error) {
 				}
 			}
 		}
+	}
+	if c != nil {
+		c.mu.Lock()
+		c.promoted = out
+		c.mu.Unlock()
 	}
 	return out, nil
 }

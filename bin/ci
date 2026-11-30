@@ -77,7 +77,10 @@ go test -race ./...
 # The race detector slows memory_context several times over; on a plain build
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.
-go test -count=1 -run '^TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency)$' ./internal/server/
+go test -count=1 -run '^TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|FoundlingLatency)$' ./internal/server/
+# #276's rule at every hook budget and on the whole recall grid; under the
+# race detector above they check a sample.
+go test -count=1 -run '^TestFoundlingRuleOn(TheEvaluation|Recall)$' ./internal/server/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

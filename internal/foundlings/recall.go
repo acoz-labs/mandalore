@@ -3,7 +3,9 @@ package foundlings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -80,6 +82,10 @@ type Recaller struct {
 	cache    map[string]*cachedCanon
 	cached   int
 	tick     uint64
+	// registrations caches the signet's registration summaries while the
+	// registration directories are unchanged (stamp).
+	registrations map[string]memory.FoundlingSummary
+	stamp         string
 }
 
 type cachedCanon struct {
@@ -123,6 +129,7 @@ func (r *Recaller) Prepare(ctx context.Context, queries []LegacyQuery) Prepared 
 	ctx, cancel := context.WithTimeout(ctx, r.deadline)
 	defer cancel()
 	ctx = withWalkHook(ctx, r.manager.walkHook)
+	r.refreshRegistrations()
 	for _, id := range r.canon {
 		source, err := r.openCanon(ctx, id)
 		if err != nil {
@@ -142,9 +149,60 @@ func (r *Recaller) Prepare(ctx context.Context, queries []LegacyQuery) Prepared 
 	return out
 }
 
+// refreshRegistrations rereads the registration summaries when a
+// registration directory changed. Registrations are append-only files, one
+// directory per foundling, so a new one changes a directory's modification
+// time. A failed read leaves lookups to the signet.
+func (r *Recaller) refreshRegistrations() {
+	dir := filepath.Join(r.manager.memory.Root(), "foundlings", "registrations")
+	var stamp strings.Builder
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, d := range append([]string{"."}, entryNames(entries)...) {
+			info, e := os.Stat(filepath.Join(dir, d))
+			if e != nil {
+				err = e
+				break
+			}
+			fmt.Fprintf(&stamp, "%s\x00%d\x00%d\x00", d, info.ModTime().UnixNano(), info.Size())
+		}
+	}
+	if err != nil {
+		r.registrations, r.stamp, r.manager.lookup = nil, "", nil
+		return
+	}
+	if stamp.String() == r.stamp && r.registrations != nil {
+		return
+	}
+	summaries, err := r.manager.memory.FoundlingSummaries()
+	if err != nil {
+		r.registrations, r.stamp, r.manager.lookup = nil, "", nil
+		return
+	}
+	r.registrations, r.stamp = map[string]memory.FoundlingSummary{}, stamp.String()
+	for _, s := range summaries {
+		r.registrations[s.FoundlingID] = s
+	}
+	r.manager.lookup = func(id string) (memory.FoundlingSummary, error) {
+		s, ok := r.registrations[id]
+		if !ok {
+			return memory.FoundlingSummary{}, errors.New("foundling not registered in selected signet")
+		}
+		return s, nil
+	}
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	out := []string{}
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
 func (r *Recaller) skip(ctx context.Context, id string, err error) Skip {
 	s := Skip{FoundlingID: id, Name: id, Reason: "unreadable"}
-	if reg, e := r.manager.memory.Foundling(id); e == nil && reg.Name != "" {
+	if reg, e := r.manager.foundling(id); e == nil && reg.Name != "" {
 		s.Name = reg.Name
 	}
 	switch {
@@ -165,7 +223,7 @@ func (r *Recaller) openCanon(ctx context.Context, id string) (CanonSource, error
 	if err := ctx.Err(); err != nil {
 		return CanonSource{}, err
 	}
-	reg, err := m.memory.Foundling(id)
+	reg, err := m.foundling(id)
 	if err != nil {
 		return CanonSource{}, err
 	}
@@ -232,7 +290,7 @@ func (r *Recaller) matchLegacy(ctx context.Context, id string, queries []LegacyQ
 		return nil, err
 	}
 	name := id
-	if reg, err := r.manager.memory.Foundling(id); err == nil && reg.Name != "" {
+	if reg, err := r.manager.foundling(id); err == nil && reg.Name != "" {
 		name = reg.Name
 	}
 	guards := make([][]*regexp.Regexp, 0, len(queries))
