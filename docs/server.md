@@ -27,7 +27,8 @@ The file is strict JSON: unknown, duplicate or mistyped fields are refused.
      "signet_id": "signet-example", "device_id": "device-server",
      "remote": "git@github.com:owner/signet.git",
      "canon": ["foundling-work"],
-     "legacy": {"foundling-notes": "/var/lib/mandalore/legacy/notes"}}
+     "legacy": {"foundling-notes": "/var/lib/mandalore/legacy/notes"},
+     "foundling_recall": {"foundling-notes": "consult"}}
   ]
 }
 ```
@@ -45,6 +46,7 @@ The file is strict JSON: unknown, duplicate or mistyped fields are refused.
 | `signets[]` | 1–16 to serve; `server migrate init` also accepts an empty list and adds the entry. `slug`, absolute `root` (an existing Git checkout on `main`), its `signet_id`, the server's enrolled `device_id` in it, and the backup `remote`. |
 | `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
+| `signets[].foundling_recall` | Optional (2.6.0), up to 128: a `canon` or `legacy` foundling ID → `auto` or `consult`. `auto`, the default for every reference not listed, includes the reference in `memory_recall` and `memory_context`; `consult` leaves it to the foundling tools. See [Recall consults foundlings](#recall-consults-foundlings). 2.5.1 and earlier refuse this field. |
 
 One signet serves at `/mcp`. Several serve at `/s/<slug>/mcp`. Each signet has its
 own lock, memory service, Git backup and client authenticator; a request to one
@@ -417,12 +419,73 @@ they are configured and refreshed.
 - **Legacy.** `legacy` roots replace clone-local connections; reads verify the
   root against the registration's pin, and an unreadable root (logged at startup)
   reports unavailable.
+- **Recall.** `memory_recall` and `memory_context` also consult every
+  reference set to `auto`, the default; see
+  [Recall consults foundlings](#recall-consults-foundlings).
 - **Tools.** Canon adds `foundling_status`, `foundling_canon_scopes`,
   `foundling_canon_recall` and `foundling_canon_heads`; legacy adds
   `foundling_search` and `foundling_read`; either adds `foundling_list`.
   Read-write clients also get `foundling_canon_promote` or `foundling_promote`,
   which record the client like every other write. `session_id` is optional and
   ignored; every client reads the same snapshot and agents cannot refresh.
+
+### Recall consults foundlings
+
+From 2.6.0, `memory_recall` and `memory_context` include the canon and legacy
+references a signet serves with `foundling_recall` `auto` (the default), so an
+agent gets their answers without knowing they exist (#276).
+[Retrieval](retrieval.md#260-foundlings-in-recall) has the ranking rule;
+[foundlings](foundlings.md#recall) the guarantees. In short:
+
+- Canon records are ranked with the signet's own records as one corpus, so
+  their relevance compares. A canon item takes a signet item's place only
+  when strictly more relevant; on a tie the signet's own comes first. A legacy
+  excerpt joins last and never displaces anything. Foundling items take at
+  most a quarter of the budget, and at most 3 hook lines. When no foundling
+  item qualifies, both tools answer exactly as without foundlings.
+- Reads take no signet lock and never fetch or write. A reference that is
+  unavailable, changed, unreadable or past the 500 ms deadline is skipped:
+  `memory_recall` notes it in `foundling_notes`; the hook notes it only beside
+  a foundling item it shows. A stale canon reference serves its last snapshot,
+  labelled with its age.
+- The hook marks foundling lines apart from the signet's own:
+
+  ```text
+  - Foundling (canon Team handbook): Kestrel paging tool: Kestrel pages through Heronbell. [record-…, foundling foundling-…, commit 0123456789ab, observed 2026-11-30T09:00Z]
+  - Foundling conflict (canon Team handbook): record-… has 2 competing revisions; inspect foundling_canon_heads.
+  - Foundling excerpt (legacy Household notes): The dinghy is moored at pontoon C. [foundling foundling-…, registration registration-…, notes/sailing.md, pin sha256:0123456789ab]
+  - Foundlings skipped: Old archive (unavailable).
+  ```
+
+  `memory_recall` puts canon items in `current` and `conflicts` with a
+  `foundling` object, and legacy excerpts in `foundling_excerpts`
+  ([interface](interface.md#memory_recall-with-foundlings)).
+- The start event shows no foundling content.
+- Legacy verification reads the whole root on each call; set a large legacy
+  root to `consult`.
+
+**Setting `consult` before upgrading from 2.5.1.** 2.5.1 refuses any field it
+doesn't know, so `foundling_recall` can't go into its live config. A running
+2.5.1 never rereads its config, but its next restart and every admin command
+would refuse. Without this step every existing reference becomes `auto` at
+the upgrade:
+
+1. While 2.5.1 runs, copy the live config to a staging file, note the copy's
+   sha256 (`shasum -a 256`), add `foundling_recall` to the staged file, and
+   check it with the 2.6.0 binary: `mandalore server status --config
+   <staged>` validates it and lists each reference's setting under
+   `foundling_recall`, without starting a server.
+2. Just before the swap, check that the live config's sha256 still matches;
+   if not, someone edited it: stage again.
+3. Keep a copy of the 2.5.1 config. Rename the staged file over the live
+   config path first, then swap the binary, then `launchctl kickstart -k`. If
+   2.5.1 restarts between the two renames it refuses the field and stays
+   down, rather than serving a reference as `auto`.
+
+To roll back, write the 2.5.1 config from the live one, so later edits carry
+over: `jq 'del(.. | .foundling_recall?)' server.json > server-2.5.1.json`.
+Compare it with the copy kept at the upgrade, rename it over the live config,
+then swap the 2.5.1 binary back and kickstart.
 
 ## Who wrote it
 

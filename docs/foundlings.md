@@ -106,6 +106,37 @@ verify that root against the registration's pin exactly as a local connection
 would; an unreadable root reports unavailable. The server never writes a local
 connection, and an unlisted legacy reference is not served.
 
+## Recall
+
+From 2.6.0 the server's `memory_recall` and `memory_context` consult each
+reference a signet serves with `foundling_recall` `auto`, the default
+([server](server.md#recall-consults-foundlings)); `consult` leaves a reference
+to the tools above. What recall guarantees:
+
+- **Labelled.** Every foundling item names its reference and the identities
+  its tool needs: a canon item its `record_id`, foundling ID, commit and
+  observed time (for `foundling_canon_heads`); a legacy excerpt its
+  foundling and registration IDs, locator and pin (for `foundling_read`). A
+  legacy excerpt carries no `record_id`, and record IDs in its text are
+  masked. Every field from a reference is collapsed to one line.
+- **Never mistaken for the signet's own.** Hook lines start `- Foundling`;
+  `memory_recall` entries carry a `foundling` object. The signet's own items
+  are unchanged.
+- **Ranked fairly.** Canon records are ranked with the signet's own as one
+  corpus. On equal relevance the signet's item comes first, and a canon item
+  takes a signet item's place only when strictly more relevant. A legacy
+  excerpt ranks last and displaces nothing.
+- **Read-only.** Recall reads published snapshots and configured roots. It
+  never fetches, never writes a foundling or the signet, and never promotes.
+  A canon record already promoted into the signet shows once, as the
+  signet's.
+- **Fail-open.** An unavailable, changed or unreadable reference, or one past
+  the 500 ms deadline, is skipped with a note, and the signet's own recall is
+  unchanged. A stale canon snapshot is served with its age.
+- **Same guards.** Canon candidates face the hook's relevance rules and a
+  collision guard ([retrieval](retrieval.md#260-foundlings-in-recall)), so
+  foundling content doesn't add context to prompts nothing answers.
+
 ## Legacy reference contract
 
 ## Implementation status
