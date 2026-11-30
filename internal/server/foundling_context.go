@@ -382,4 +382,3 @@ func withFoundlings(m *memory.Service, prompt string, budget int, plan contextPl
 	}
 	return base.result(), nil
 }
-

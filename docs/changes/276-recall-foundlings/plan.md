@@ -374,6 +374,22 @@ foundling injections on no-answer prompts, the only knob is one multiplier on
 the canon qualifying bar: at least 1, chosen on the tuning split, within the
 4-round budget relevance-threshold work gets.
 
+*Set during the work (a narrowing, reported to the lead).* At bar 1 the
+tuning split had 6 no-answer prompts that inject only with foundlings (2
+existing, 4 new). The bar applies to the hook only, because the no-answer
+rule is about injection and `memory_recall` injects nothing; `memory_recall`
+keeps bar 1. The hook's bar is **2.35**, the lowest that adds no
+no-answer injection. Tuning-split results with no session:
+
+| Hook bar | Hook top-3, canon questions | Hook top-3, paraphrases | Recall top-3 at bar 1 | No-answer prompts added |
+| --- | --- | --- | --- | --- |
+| 1 | 12 of 12 | 10 of 12 | 10 of 12 | 6 |
+| 2.0 | 11 of 12 | 9 of 12 | 10 of 12 | 1 |
+| 2.35 | 9 of 12 | 7 of 12 | 10 of 12 | 0 |
+
+At 2.35 the hook sits exactly on its 9-of-12 floor; legacy cases stay 6 of
+6.
+
 **`memory_context` on the start event: no foundling content.** Start has no
 prompt, so nothing can be judged relevant. Injecting foundling items there
 would put unasked external content into every session. A list of references
