@@ -241,7 +241,11 @@ the no-answer prompts, 62 existing and 24 new, inject on 4 of 86, as
 without foundlings. With 12 competing canon records, an existing answer
 stays in the top 3 in 45 of 48 prompt-tool runs, against 46 without; the
 one loss is a strictly more relevant canon record taking third place at
-limit 3.
+limit 3. The held-out split, computed once on the frozen code (84c2324),
+misses acceptance 6 by one prompt: 4 of its 40 no-answer prompts inject with
+foundlings against 3 without, the added one "Suggest a design doc for a
+treehouse." (a generic two-term match on a canon "design doc" record). The
+requester accepted it for 2.6.0 with no change; #279 follows it up.
 
 **Latency.** On an M1 Pro (200 samples, `BenchmarkMemoryContextFoundlings`:
 the 1000-record benchmark corpus, the evaluation signet as canon and 1000

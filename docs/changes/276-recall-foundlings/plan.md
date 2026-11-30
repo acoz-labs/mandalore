@@ -243,7 +243,11 @@ session). A with-session run of the same prompts is an extra check that is
 reported but not the measured figure.
 
 **The held-out split** (28 existing plus 12 new) is computed once, on the
-frozen code, with and without foundlings. If any prompt there injects with
+frozen code, with and without foundlings. *Result (84c2324):* 3 of 40 inject
+without foundlings, 4 with; "Suggest a design doc for a treehouse." injects
+only with foundlings, so acceptance 6 failed and the work stopped. The
+requester chose to accept it for the candidate with no change; #279 is the
+follow-up. If any prompt there injects with
 foundlings and not without, acceptance 6 fails: I stop and report, with no
 further tuning.
 
