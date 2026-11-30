@@ -109,7 +109,7 @@ func recallWithFoundlings(m *memory.Service, in api.RecallInput, base memory.Rec
 	var items []recallItem
 	if len(f.Canon) > 0 {
 		// Recall of the primary signet fails open, as in the hook.
-		primary, candidates, err := sharedRelevance(m, []memory.UnionQuery{{Text: in.Query, Scope: in.Scope}}, f.Canon, false)
+		primary, candidates, err := sharedRelevance(m, []memory.UnionQuery{{Text: in.Query, Scope: in.Scope}}, f.Canon, foundlingGuard)
 		if err != nil {
 			return baseOut
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -212,6 +213,47 @@ func TestFoundlingEvaluation(t *testing.T) {
 		}
 	}
 	t.Logf("no-answer tuning prompts injected with foundlings: %d of %d", injected, len(fx.e.NoMemory.Tune)+len(foundlingNoAnswer(fx.e, false)))
+	// Competing records: a canon record on the subject of an existing case
+	// moves the case's answer down only from behind a canon item, which the
+	// rule places there only when strictly more relevant (TestFoundlingRuleOn*
+	// check that on these prompts). How often the answer stays in the top 3
+	// is reported; the requester's evaluation judges it.
+	cases := map[string]int{}
+	for i, c := range fx.e.Cases {
+		cases[c.Name] = i
+	}
+	var kept, keptBefore, moved, prompts int
+	for _, pair := range f.Competing {
+		c := fx.e.Cases[cases[pair.Case]]
+		scope := fx.e.Scopes[c.Expect]
+		for _, p := range []string{c.Question, c.Paraphrase} {
+			for _, tool := range []string{"memory_context", "memory_recall"} {
+				var before, after []string
+				if tool == "memory_context" {
+					before, after = contextOrder(contextFor(t, fx.m, "prompt", p)), contextOrder(fx.context(t, p, 0))
+				} else {
+					base, err := fx.m.Recall(p, &scope, limit, 8192)
+					if err != nil {
+						t.Fatal(err)
+					}
+					before = recallOrder(recallWithFoundlings(fx.m, api.RecallInput{Query: p, Scope: &scope, Limit: &limit}, base, foundlings.Prepared{}))
+					after = recallOrder(fx.recall(t, api.RecallInput{Query: p, Scope: &scope, Limit: &limit}))
+				}
+				prompts++
+				b, a := rankOf(before, c.Expect), rankOf(after, c.Expect)
+				if top3Has(before, c.Expect) && !top3Has(after, c.Expect) {
+					t.Logf("%s %q: a more relevant canon record moved %s out of the top 3: %v → %v", tool, p, c.Expect, before, after)
+				}
+				if a > b && b > 0 && !slices.ContainsFunc(after[:a-1], func(id string) bool { return strings.HasPrefix(id, "record-canon-") }) {
+					t.Errorf("%s %q: %s moved down without a canon item ahead: %v → %v", tool, p, c.Expect, before, after)
+				}
+				kept += b2i(top3Has(after, c.Expect))
+				keptBefore += b2i(top3Has(before, c.Expect))
+				moved += b2i(a > b && b > 0)
+			}
+		}
+	}
+	t.Logf("competing records: the existing answer in the top 3 in %d of %d prompt-tool runs (%d without foundlings), moved down by a canon item in %d", kept, prompts, keptBefore, moved)
 	if canonContext < 9 || canonRecall < 10 || legacyContext < 5 {
 		t.Errorf("below the floors: context %d/12 (9), recall %d/12 (10), legacy %d/6 (5)", canonContext, canonRecall, legacyContext)
 	}

@@ -376,38 +376,43 @@ the canon qualifying bar: at least 1, chosen on the tuning split, within the
 
 *Set during the work (reported to the lead; the requester's ruling on
 the guard and threshold).* At bar 1 the tuning split had 6 no-answer
-prompts that inject only with foundlings (2 existing, 4 new). The no-answer
-rule is about injection, so `memory_recall`, which injects nothing, keeps
-bar 1 and no guard. For the hook, the requester allowed one principled guard
-on foundling candidates, then a bar below 2.35 only where no no-answer tuning
-prompt injects only with foundlings.
+prompts that inject only with foundlings (2 existing, 4 new). The requester
+allowed one principled guard on foundling candidates, then a hook bar below
+2.35 only where no no-answer tuning prompt injects only with foundlings.
+`memory_recall` keeps bar 1.
 
-**The guard (#262's name-collision check, on canon candidates in the hook
-only).** A canon candidate's relevance is 0 when the prompt names something
-no candidate in the union holds, even if the canon record matches a term in
-its summary; and when the prompt has two or more content terms and the
-canon record matches only one of them. The engine reports each candidate's
-matched term count for this (`memory.Packet.Matched`). The primary signet's
-rules don't change.
+**The guard (#262's name-collision check, on canon candidates in both
+tools).** A canon candidate's relevance is 0 when the prompt names
+something no candidate in the union holds, even if the canon record matches
+a term in its summary; and when the prompt has two or more informative
+content terms and the canon record matches only one of them. A term every
+candidate holds tells none apart and counts as neither a match nor a term to
+match: in a scoped `memory_recall`, the scope ID is one, since the engine
+indexes it on every record (`memory.Packet.Matched`). The primary signet's
+rules don't change. The guard first applied to the hook only and counted
+every term; a competing-records run then showed a canon record matching
+only the scope ID and "get" taking a top-3 place in a scoped
+`memory_recall`, so it now counts informative terms and applies to both.
 
-Sweep on the tuning split, no session (hook top-3 on the 12 canon questions
-and paraphrases, `memory_recall` top-3 at limit 3 and bar 1, legacy hook
-top-3, and no-answer prompts injected only with foundlings):
+Sweep on the tuning split, no session: hook and `memory_recall` (limit 3)
+top-3 on the 12 canon questions and paraphrases, legacy hook top-3, and the
+no-answer prompts that inject only with foundlings (of 86):
 
-| Guard | Hook bar | Questions | Paraphrases | Recall | Legacy | No-answer added |
-| --- | --- | --- | --- | --- | --- | --- |
-| off | 1 | 12 | 10 | 10 | 6 | 6 |
-| off | 1.25 | 12 | 10 | 10 | 6 | 3 |
-| off | 1.5 | 12 | 9 | 10 | 6 | 2 |
-| off | 2.0 | 11 | 9 | 10 | 6 | 1 |
-| off | 2.35 | 9 | 7 | 10 | 6 | 0 |
-| on | 1 | 12 | 10 | 10 | 6 | 0 |
-| on | 1.5 | 12 | 9 | 10 | 6 | 0 |
-| on | 2.0 | 11 | 9 | 10 | 6 | 0 |
-| on | 2.35 | 9 | 7 | 10 | 6 | 0 |
+| Guard | Hook bar | Hook questions | Hook paraphrases | Recall questions | Recall paraphrases | Legacy | No-answer added |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| off | 1 | 12 | 11 | 10 | 9 | 6 | 6 |
+| off | 1.25 | 12 | 11 | 10 | 9 | 6 | 3 |
+| off | 1.5 | 12 | 9 | 10 | 9 | 6 | 2 |
+| off | 2.0 | 11 | 9 | 10 | 9 | 6 | 1 |
+| off | 2.35 | 9 | 7 | 10 | 9 | 6 | 0 |
+| on | 1 | 12 | 11 | 10 | 8 | 6 | 0 |
+| on | 1.5 | 12 | 9 | 10 | 8 | 6 | 0 |
+| on | 2.0 | 11 | 9 | 10 | 8 | 6 | 0 |
+| on | 2.35 | 9 | 7 | 10 | 8 | 6 | 0 |
 
-**Frozen: guard on, hook bar 1**, the lowest bar with no added no-answer
-injection. The held-out split runs only after the code is frozen.
+**Frozen: guard on in both tools, hook bar 1**, the lowest bar with no
+added no-answer injection. The held-out split runs only after the code is
+frozen.
 
 **`memory_context` on the start event: no foundling content.** Start has no
 prompt, so nothing can be judged relevant. Injecting foundling items there
@@ -725,16 +730,17 @@ All synthetic. Every test here has a part that fails on main.
 - **Competing records (the requester's competing-record case, checked
   locally).** For 12 existing answerable cases, the canon snapshot holds a
   different record on the same subject: same topic words, a different
-  outcome.
-  - In both tools, each case's primary answer stays in the top 3 by
-    `record_id` order.
-  - Its rank changes only when a competitor has a strictly higher union
-    relevance.
-  - The top-1 and top-3 rates over these cases are reported with and without
-    foundlings.
-  - Rank can't be asserted "never worse": the requester's rule lets a
-    strictly more relevant canon record rank first. The top-3 assertion and
-    the rule are what's asserted.
+  outcome. In both tools, with no session, a case's answer may move down
+  only from behind a canon item, which the rule places there only when
+  strictly more relevant (the property tests check that on these prompts).
+  How often the answer stays in the top 3 is reported, with and without
+  foundlings. *Changed during the work:* the plan first asserted the answer
+  always stays in the top 3, which the requester's rule doesn't guarantee:
+  in a scoped `memory_recall` at limit 3, "Tidepool deploy windows" is
+  strictly more relevant than "How does tidepool get deployed to
+  production?"'s answer, which already ranked third, and moves it to fourth.
+  Result: the answer in the top 3 in 45 of 48 prompt-tool runs (46 without
+  foundlings).
 - **Promoted copies.** For a canon record promoted into the primary signet,
   only the primary copy appears. After the canon record gains a newer
   revision, the canon item appears again, labelled.

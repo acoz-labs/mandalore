@@ -22,8 +22,8 @@ import (
 const RecallDeadline = 500 * time.Millisecond
 
 // maxCachedCanonBytes caps the verified canon snapshots a Recaller keeps
-// open, counted as the snapshots' file bytes.
-const maxCachedCanonBytes = 256 << 20
+// open, counted as the snapshots' file bytes. Tests lower it.
+var maxCachedCanonBytes = 256 << 20
 
 // CanonSource is a canon reference's verified snapshot, opened for recall.
 type CanonSource struct {
@@ -242,7 +242,11 @@ func (r *Recaller) openCanon(ctx context.Context, id string) (CanonSource, error
 		return CanonSource{}, ErrUnavailable
 	}
 	receipt = m.aged(receipt)
-	if receipt.SourceIdentity == nil || reg.Source == nil || *receipt.SourceIdentity != *reg.Source || receipt.FoundlingID != reg.FoundlingID || receipt.RegistrationID != reg.HeadIDs[0] || receipt.SourceSignetID != reg.SourceSignetID || (receipt.State != "available" && receipt.State != "stale") {
+	if receipt.State != "available" && receipt.State != "stale" {
+		// A refresh that never verified a snapshot publishes its failure.
+		return CanonSource{}, ErrUnavailable
+	}
+	if receipt.SourceIdentity == nil || reg.Source == nil || *receipt.SourceIdentity != *reg.Source || receipt.FoundlingID != reg.FoundlingID || receipt.RegistrationID != reg.HeadIDs[0] || receipt.SourceSignetID != reg.SourceSignetID {
 		return CanonSource{}, ErrChanged
 	}
 	if receipt.Name == "" {
@@ -263,16 +267,22 @@ func (r *Recaller) openCanon(ctx context.Context, id string) (CanonSource, error
 	svc.CacheReads()
 	r.cache[id] = &cachedCanon{key: key, svc: svc, bytes: size, used: r.tick}
 	r.cached += size
+	r.evict(id)
+	return CanonSource{Receipt: receipt, Service: svc}, nil
+}
+
+// evict drops the least recently used snapshots, never keep, until the
+// cache is within maxCachedCanonBytes.
+func (r *Recaller) evict(keep string) {
 	for r.cached > maxCachedCanonBytes && len(r.cache) > 1 {
 		oldest := ""
 		for other, c := range r.cache {
-			if other != id && (oldest == "" || c.used < r.cache[oldest].used) {
+			if other != keep && (oldest == "" || c.used < r.cache[oldest].used) {
 				oldest = other
 			}
 		}
 		r.drop(oldest)
 	}
-	return CanonSource{Receipt: receipt, Service: svc}, nil
 }
 
 func (r *Recaller) drop(id string) {

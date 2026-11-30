@@ -615,7 +615,7 @@ func checkRecallRule(t *testing.T, what string, fx foundlingFixture, in api.Reca
 			t.Fatalf("%s: base conflict %d changed", what, i)
 		}
 	}
-	primary, candidates, err := sharedRelevance(fx.m, []memory.UnionQuery{{Text: in.Query, Scope: in.Scope}}, []foundlings.CanonSource{fx.canon}, false)
+	primary, candidates, err := sharedRelevance(fx.m, []memory.UnionQuery{{Text: in.Query, Scope: in.Scope}}, []foundlings.CanonSource{fx.canon}, foundlingGuard)
 	if err != nil {
 		t.Fatal(err)
 	}

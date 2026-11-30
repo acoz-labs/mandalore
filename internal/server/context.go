@@ -550,7 +550,7 @@ func buildContext(m *memory.Service, in ContextInput, session *contextSession, f
 		// The primary signet's context fails open: canon that can't be
 		// ranked is left out.
 		var e1, e2 error
-		b.primary, b.candidates, e1 = sharedRelevance(m, promptQueries(in.Prompt), b.f.Canon, contextFoundlingGuard)
+		b.primary, b.candidates, e1 = sharedRelevance(m, promptQueries(in.Prompt), b.f.Canon, foundlingGuard)
 		b.promoted, e2 = m.PromotedFrom()
 		if e1 != nil || e2 != nil {
 			b.f.Canon, b.primary, b.candidates = nil, nil, nil

@@ -134,18 +134,19 @@ func sharedRelevance(m *memory.Service, queries []memory.UnionQuery, canon []fou
 	return primary, out, nil
 }
 
-// contextFoundlingGuard turns on collisionGuard for the hook's canon
-// candidates; tests turn it off to compare.
-var contextFoundlingGuard = true
+// foundlingGuard turns on collisionGuard for canon candidates; tests turn
+// it off to compare.
+var foundlingGuard = true
 
 // collisionGuard is #262's name-collision check applied to a canon
-// snapshot's candidates in the hook, which inject without being asked: a
-// prompt that names something no candidate holds is about something else,
-// even where a canon record matches one of its terms in its summary, and a
-// canon record that matches just one of the prompt's two or more content
-// terms ("When do Larkspur flowers bloom?" against a meeting room called
-// Larkspur) is a collision, not an answer. The primary signet's own rules
-// are unchanged.
+// snapshot's candidates: a prompt that names something no candidate holds
+// is about something else, even where a canon record matches one of its
+// terms in its summary, and a canon record that matches just one of the
+// prompt's two or more informative content terms ("When do Larkspur flowers
+// bloom?" against a meeting room called Larkspur) is a collision, not an
+// answer. A term every candidate holds, such as a scoped recall's scope ID,
+// is not informative (memory.Packet.Matched). The primary signet's own
+// rules are unchanged.
 func collisionGuard(p memory.Packet, rel map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for id, v := range rel {

@@ -179,8 +179,10 @@ type Packet struct {
 	// AbsentNames lists the query's names (Query.Names) that no candidate
 	// contains.
 	AbsentNames []string `json:"-"`
-	// Matched is how many of the query's content terms each current or
-	// competing head contains, by revision ID, out of ContentTerms.
+	// Matched is how many of the query's informative content terms each
+	// current or competing head contains, by revision ID, out of
+	// ContentTerms. A term every candidate contains, such as a scoped
+	// query's scope ID, tells no candidate apart and counts in neither.
 	Matched      map[string]int `json:"-"`
 	ContentTerms int            `json:"-"`
 }
@@ -580,22 +582,23 @@ func rank(query []string, names, leads map[string]bool, candidates []termIndex) 
 	if len(topical) == 0 {
 		topical, common = common, nil
 	}
-	content, strengths, evidence, anchors, incidental, titled, missing, matched = bm25(topical, names, leads, candidates)
-	function, _, _, _, _, _, _, _ = bm25(common, names, leads, candidates)
-	return content, function, strengths, evidence, anchors, incidental, titled, missing, matched, len(topical)
+	content, strengths, evidence, anchors, incidental, titled, missing, matched, informative := bm25(topical, names, leads, candidates)
+	function, _, _, _, _, _, _, _, _ = bm25(common, names, leads, candidates)
+	return content, function, strengths, evidence, anchors, incidental, titled, missing, matched, informative
 }
 
 // bm25 scores candidates on distinct terms, with document frequencies and
 // average length taken from the candidates themselves, so a term common
 // across them counts for little and a long record gains little from repeating
 // it. A candidate that matches none of the terms scores 0.
-func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) (scores, strengths, evidence, anchors []float64, incidental, inTitle []bool, missing []string, matched []int) {
+func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) (scores, strengths, evidence, anchors []float64, incidental, inTitle []bool, missing []string, informative []int, informativeTerms int) {
 	scores = make([]float64, len(candidates))
 	strengths = make([]float64, len(candidates))
 	evidence = make([]float64, len(candidates))
 	anchors = make([]float64, len(candidates))
 	incidental = make([]bool, len(candidates))
-	matched = make([]int, len(candidates))
+	matched := make([]int, len(candidates))
+	informative = make([]int, len(candidates))
 	inTitle = make([]bool, len(candidates))
 	weights := make([][]int, len(candidates))
 	df := make([]int, len(terms))
@@ -626,6 +629,9 @@ func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) 
 		}
 	}
 	absent := len(missing)
+	for j := range terms {
+		informativeTerms += b2i(df[j] < len(candidates))
+	}
 	for i, ix := range candidates {
 		norm := bm25K1 * (1 - bm25B + bm25B*float64(ix.length)/average)
 		lone := ""
@@ -637,6 +643,9 @@ func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) 
 			scores[i] += idf[j] * f * (bm25K1 + 1) / (f + norm)
 			titled := ix.summary[terms[j]] || ix.identifiers[terms[j]] > 0
 			matched[i]++
+			if df[j] < len(candidates) {
+				informative[i]++
+			}
 			lone = terms[j]
 			if titled {
 				inTitle[i] = true
@@ -666,7 +675,14 @@ func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) 
 			incidental[i] = absent > 0
 		}
 	}
-	return scores, strengths, evidence, anchors, incidental, inTitle, missing, matched
+	return scores, strengths, evidence, anchors, incidental, inTitle, missing, informative, informativeTerms
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func relevance(r Revision, query string) int {
