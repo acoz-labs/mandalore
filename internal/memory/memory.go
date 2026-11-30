@@ -709,11 +709,28 @@ func (s *Store) inQuery(q Query, scopes []Scope) bool {
 }
 
 func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, states map[string]VisibilityState) Packet {
+	set := s.gather(q, p, heads, states)
+	scoreSets(q, []*recallSet{set})
+	return set.p
+}
+
+// recallSet is one store's part of a recall: its packet, holding the
+// current records in the query's scopes and the conflicts, and the term
+// index of each candidate, current records first, then competing heads.
+type recallSet struct {
+	store      *Store
+	p          Packet
+	competing  []Revision
+	candidates []termIndex
+}
+
+// gather collects the store's records and conflicts in the query's scopes.
+func (s *Store) gather(q Query, p Packet, heads map[string][]Revision, states map[string]VisibilityState) *recallSet {
 	// Scores belong to this fresh read, not a persistent index. Tokenizing the
 	// same bodies inside the sort comparator makes broad recalls needlessly
 	// expensive as a bank grows; compute each candidate's relevance only once.
 	query := queryTerms(q.Text)
-	var candidates []termIndex
+	set := &recallSet{store: s}
 	for recordID, revisions := range heads {
 		placement := states[recordID].Placement
 		if !s.inQuery(q, placement.Scopes()) {
@@ -730,17 +747,26 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 			continue
 		}
 		p.Current = append(p.Current, revisions[0])
-		candidates = append(candidates, s.reads.index(revisions[0]))
+		set.candidates = append(set.candidates, s.reads.index(revisions[0]))
 	}
 	// Competing heads count toward term statistics and get strengths too, so
 	// a caller can weigh a matching conflict like a current record.
-	var competing []Revision
 	for _, c := range p.Conflicts {
 		for _, r := range c.Revisions {
-			competing = append(competing, r)
-			candidates = append(candidates, s.reads.index(r))
+			set.competing = append(set.competing, r)
+			set.candidates = append(set.candidates, s.reads.index(r))
 		}
 	}
+	set.p = p
+	return set
+}
+
+// scoreSets ranks the query over every set's candidates as one corpus, so
+// term statistics come from all of them, and fills each set's packet: the
+// measures of each candidate, its matching current records in score order,
+// newer records on the same subject, and the limit.
+func scoreSets(q Query, sets []*recallSet) {
+	query := queryTerms(q.Text)
 	var names map[string]bool
 	if q.Names != nil {
 		names = map[string]bool{}
@@ -754,50 +780,61 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 			leads[t[0]] = true
 		}
 	}
+	var candidates []termIndex
+	for _, set := range sets {
+		candidates = append(candidates, set.candidates...)
+	}
 	content, function, strengths, evidence, anchors, incidental, titled, missing := rank(query, names, leads, candidates)
+	var absent []string
 	for _, t := range missing {
 		if names[t] {
-			p.AbsentNames = append(p.AbsentNames, t)
+			absent = append(absent, t)
 		}
 	}
-	p.Strength, p.Evidence, p.Anchor, p.Incidental, p.Titled = map[string]float64{}, map[string]float64{}, map[string]float64{}, map[string]bool{}, map[string]bool{}
-	for i, r := range competing {
-		j := len(p.Current) + i
-		p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID] = strengths[j], evidence[j], anchors[j], incidental[j], titled[j]
-	}
-	scores := map[string][2]float64{}
-	pool := append([]Revision{}, p.Current...)
-	matching := p.Current[:0]
-	for i, r := range p.Current {
-		if content[i] > 0 || function[i] > 0 {
-			if query != nil && (r.Kind == "decision" || r.Kind == "preference") {
-				content[i] *= standingGuidanceBoost
-				strengths[i] *= standingGuidanceBoost
-				evidence[i] *= standingGuidanceBoost
+	offset := 0
+	for _, set := range sets {
+		p := &set.p
+		p.AbsentNames = absent
+		p.Strength, p.Evidence, p.Anchor, p.Incidental, p.Titled = map[string]float64{}, map[string]float64{}, map[string]float64{}, map[string]bool{}, map[string]bool{}
+		for i, r := range set.competing {
+			j := offset + len(p.Current) + i
+			p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID] = strengths[j], evidence[j], anchors[j], incidental[j], titled[j]
+		}
+		scores := map[string][2]float64{}
+		pool := append([]Revision{}, p.Current...)
+		matching := p.Current[:0]
+		for k, r := range p.Current {
+			i := offset + k
+			if content[i] > 0 || function[i] > 0 {
+				if query != nil && (r.Kind == "decision" || r.Kind == "preference") {
+					content[i] *= standingGuidanceBoost
+					strengths[i] *= standingGuidanceBoost
+					evidence[i] *= standingGuidanceBoost
+				}
+				scores[r.ID] = [2]float64{content[i], function[i]}
+				p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID] = strengths[i], evidence[i], anchors[i], incidental[i], titled[i]
+				matching = append(matching, r)
 			}
-			scores[r.ID] = [2]float64{content[i], function[i]}
-			p.Strength[r.ID], p.Evidence[r.ID], p.Anchor[r.ID], p.Incidental[r.ID], p.Titled[r.ID] = strengths[i], evidence[i], anchors[i], incidental[i], titled[i]
-			matching = append(matching, r)
+		}
+		offset += len(set.candidates)
+		p.Current = matching
+		sort.Slice(p.Current, func(i, j int) bool {
+			a, b := scores[p.Current[i].ID], scores[p.Current[j].ID]
+			if a != b {
+				return a[0] > b[0] || a[0] == b[0] && a[1] > b[1]
+			}
+			return p.Current[i].ID < p.Current[j].ID
+		})
+		if query != nil {
+			p.Newer = set.store.newerFirst(p.Current, pool)
+		}
+		sort.Slice(p.Conflicts, func(i, j int) bool { return p.Conflicts[i].RecordID < p.Conflicts[j].RecordID })
+		limit := q.Limit
+		if limit <= 0 {
+			limit = 8
+		}
+		if len(p.Current) > limit {
+			p.Current = p.Current[:limit]
 		}
 	}
-	p.Current = matching
-	sort.Slice(p.Current, func(i, j int) bool {
-		a, b := scores[p.Current[i].ID], scores[p.Current[j].ID]
-		if a != b {
-			return a[0] > b[0] || a[0] == b[0] && a[1] > b[1]
-		}
-		return p.Current[i].ID < p.Current[j].ID
-	})
-	if query != nil {
-		p.Newer = s.newerFirst(p.Current, pool)
-	}
-	sort.Slice(p.Conflicts, func(i, j int) bool { return p.Conflicts[i].RecordID < p.Conflicts[j].RecordID })
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 8
-	}
-	if len(p.Current) > limit {
-		p.Current = p.Current[:limit]
-	}
-	return p
 }

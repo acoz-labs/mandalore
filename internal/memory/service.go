@@ -331,3 +331,52 @@ func (s *Service) Journal(query string, scope *Scope, limit int) ([]JournalEntry
 	}
 	return s.store.Journal(query, scope, limit)
 }
+
+// UnionQuery is one query recalled over several signets as one corpus.
+// With AllScopes it reads every scope, as lifecycle context does; otherwise
+// it reads Scope exactly, as Recall does, where a nil or signet-kind Scope
+// selects each signet's own bank-wide scope.
+type UnionQuery struct {
+	Text         string
+	Names, Leads []string
+	Scope        *Scope
+	AllScopes    bool
+}
+
+// RecallUnion ranks the query over this signet and others as one corpus:
+// each signet chooses its own current records and conflicts, by its own
+// supersession, withdrawal and conflict rules, and one ranking takes its term
+// statistics from all of them, so the measures (Packet.Strength, Evidence,
+// Anchor) compare across signets. It returns one packet per signet, this one
+// first, each with every matching record: no limit is applied.
+func (s *Service) RecallUnion(others []*Service, q UnionQuery) ([]Packet, error) {
+	if len(q.Text) > 2048 {
+		return nil, errors.New("recall requires query <=2048 bytes")
+	}
+	if !q.AllScopes {
+		if err := s.validateScope(s.scope(q.Scope)); err != nil {
+			return nil, err
+		}
+	}
+	now := time.Now()
+	var sets []*recallSet
+	for _, svc := range append([]*Service{s}, others...) {
+		query := Query{Text: q.Text, Names: q.Names, Leads: q.Leads, AllScopes: q.AllScopes, ExactScope: !q.AllScopes, Limit: int(^uint(0) >> 1)}
+		query.Scope = Scope{Kind: "signet", ID: svc.ID()}
+		if q.Scope != nil && q.Scope.Kind != "signet" {
+			query.Scope = *q.Scope
+		}
+		records, states, err := svc.store.graph()
+		if err != nil {
+			return nil, err
+		}
+		p := Packet{SignetID: svc.ID(), GeneratedAt: now.UTC().Format(time.RFC3339Nano), Current: []Revision{}, Conflicts: []RevisionConflict{}}
+		sets = append(sets, svc.store.gather(query, p, RecallableHeads(records, states, now), states))
+	}
+	scoreSets(Query{Text: q.Text, Names: q.Names, Leads: q.Leads, Limit: int(^uint(0) >> 1)}, sets)
+	out := make([]Packet, len(sets))
+	for i, set := range sets {
+		out[i] = set.p
+	}
+	return out, nil
+}
