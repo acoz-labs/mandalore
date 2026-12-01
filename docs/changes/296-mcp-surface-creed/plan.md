@@ -107,6 +107,13 @@ Each is written into the note by the PR that makes it.
   files to the v2.5.1 worktree and runs every question through v2.5.1's
   unchanged code, instead of one added test for the new group beside
   v2.5.1's own report; v2.5.1's own test still runs unmodified as a check.
+- **The public evaluation runs outside the race run** (PR 2). Both
+  evaluation tests (the existing floors test and the baseline check) skip
+  under `go test -race` and run in their own plain-build `bin/ci` step,
+  every run, beside the latency checks. The server package already took
+  500–590 s of Go's 600 s package timeout under the race detector; the
+  timeout is not raised, so further growth still shows (the lead's
+  ruling).
 - **The evaluation output guard refuses any Git worktree** (PR 2), not
   only clones of this repository, so private results can't sit in a
   private Git repository either. The lead tells the requester at

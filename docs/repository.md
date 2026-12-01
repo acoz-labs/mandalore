@@ -160,6 +160,12 @@ Document any required deviation in `docs/development.md`.
 
 ## Known mistakes
 
+- `internal/server` takes about 500–590 s of Go's 10-minute package
+  timeout under `bin/ci`'s `go test -race` (#296 PR 1, more with a second
+  run beside it). Don't raise the timeout: run deterministic,
+  single-threaded tests (the public evaluation, latency) in a plain-build
+  `bin/ci` step and skip them under the race detector (`raceEnabled`), or
+  split the package's slow tests.
 - Latency asserts in `bin/ci` assert only the bound the spec sets (the warm
   path); everything else gets a loose tripwire. Post-write p95 runs near
   300 ms under load.
