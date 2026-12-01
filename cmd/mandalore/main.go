@@ -66,6 +66,8 @@ const help = `Mandalore — durable memory across tools
                                                  Restore a 3.0 database from its encrypted backup, verifying every object
   mandalore backup drill --config FILE --stream NAME [--destination NAME]
                                                  Restore into a temporary directory, compare with the live database, record health
+  mandalore eval --set FILE --out DIR [--corrections FILE] [--held-out]
+                                                 Run an evaluation set; write summary.json and questions.jsonl to a new DIR outside any Git repository
   mandalore memory recall --binding FILE [--query TEXT] [--scope-kind KIND --scope-id ID]
   mandalore memory scopes|history|journal|inspect --binding FILE [options]
   mandalore memory visibility-history --binding FILE --record-id ID [--offset N] [--limit N]
@@ -141,6 +143,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	}
 	if len(args) > 0 && args[0] == "backup" {
 		return runBackup(ctx, args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "eval" {
+		return runEval(args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrate3(ctx, args[1:], out)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/acoz-labs/mandalore/internal/evaluation"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
@@ -85,7 +86,7 @@ func recallRanks(t *testing.T, m *memory.Service, e testfixture.Evaluation, prom
 	t.Helper()
 	scope := e.Scopes[record]
 	if ftsRanker != nil {
-		return ftsRanks(t, m, scope, prompt)
+		return ftsRanks(t, scope, prompt)
 	}
 	p, err := m.Recall(prompt, &scope, 5, 8192)
 	if err != nil {
@@ -107,9 +108,13 @@ var ftsRanker *sql.DB
 // ftsRanks is the keyword search's record IDs for the prompt over the
 // scope and signet-wide memory, as a scoped memory_recall searches, cut at
 // memory_recall's default of 5.
-func ftsRanks(t *testing.T, m *memory.Service, scope memory.Scope, prompt string) []string {
+func ftsRanks(t *testing.T, scope memory.Scope, prompt string) []string {
 	t.Helper()
-	scopes := []string{scope.Kind + ":" + scope.ID, "signet:" + m.ID()}
+	// The SQLite copy has the evaluation's own signet ID.
+	if scope.Kind == "signet" {
+		scope.ID = evaluation.SignetID
+	}
+	scopes := []string{scope.Kind + ":" + scope.ID, "signet:" + evaluation.SignetID}
 	hits, err := searchindex.Keyword(context.Background(), ftsRanker, prompt, searchindex.Filter{Scopes: scopes})
 	if err != nil {
 		t.Fatal(err)
@@ -396,9 +401,17 @@ func TestContextSelectionEvaluation(t *testing.T) {
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	m.CacheReads() // as the server does
 	if os.Getenv("MANDALORE_EVAL_RANKER") == "fts5" {
-		db := testfixture.WriteEvaluationDB(t, e, m.ID(), filepath.Join(t.TempDir(), "signet.db"))
+		set := e
+		db, err := evaluation.Build(&set, filepath.Join(t.TempDir(), "signet.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer db.Close()
-		ftsRanker = db.DB().Reader()
+		store, err := db.Store()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ftsRanker = store.DB().Reader()
 		defer func() { ftsRanker = nil }()
 	}
 	r := runEvaluation(t, m, e)

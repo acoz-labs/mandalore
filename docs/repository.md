@@ -50,6 +50,12 @@ Document any required deviation in `docs/development.md`.
   exists only as a pseudo-version (`v0.58.1-0.2026…`), not a release.
   `x/crypto` is a direct dependency on main (SSH, for SFTP backup), so
   take the next tagged release rather than a pseudo-version.
+- `bin/eval-baseline` regenerates the v2.5.1 evaluation baseline after any
+  change to `internal/server/testdata/context-eval.json`; `bin/ci` refuses
+  a set file whose hash differs from the baseline's. Healthy: prints
+  `wrote internal/evaluation/testdata/baseline-2.5.1.json from v2.5.1 (…)`
+  and leaves no extra worktree. `mandalore eval` results go outside any Git
+  repository (`docs/development.md`).
 - Run receipt test commands with `GOFLAGS=-count=1` so Go doesn't serve
   results from its cache.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and

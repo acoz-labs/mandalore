@@ -103,6 +103,10 @@ Each is written into the note by the PR that makes it.
   shutdown** (PR 6), not on every call: every `server.db` write is shipped
   by its backup stream, and a write per prompt would keep it busy. A crash
   loses at most a minute of counts, which only feed fitting hints.
+- **The baseline harness** (PR 2): `bin/eval-baseline` adds four harness
+  files to the v2.5.1 worktree and runs every question through v2.5.1's
+  unchanged code, instead of one added test for the new group beside
+  v2.5.1's own report; v2.5.1's own test still runs unmodified as a check.
 - **The evaluation output guard refuses any Git worktree** (PR 2), not
   only clones of this repository, so private results can't sit in a
   private Git repository either. The lead tells the requester at
@@ -213,34 +217,53 @@ Each is written into the note by the PR that makes it.
 
 ### PR 2: evaluation report format and baseline
 
-- **New package `internal/evaluation`**: the evaluation now in
-  `internal/server/context_eval_test.go` and its calibration test moves
-  here as a library that loads a set file, runs it through the server's
-  retrieval and context code, and produces per-question results and a
-  per-set summary (top-1 and top-3 for the hook and for search, false
-  injections, injected bytes, p95 latency, the hit-against-false-injection
-  curve, model version, gate version). Corrections are applied before
-  scoring and listed in the summary.
+As built:
+
+- **New package `internal/evaluation`**: the set file's type (the test
+  fixture's `Evaluation` is now an alias of it) and loader; `Build`, which
+  writes a set into a SQLite signet through the engine's own writes, with
+  a fixed signet ID of 2.x's shape so injected bytes compare like for like;
+  `Questions`, which lists every question with an ID stable for a given
+  set file; `Run`, which asks an `Engine` (search and per-prompt context)
+  each question and times the context; `Summarize`, `Curve` and
+  `Compare`; the corrections log (`ReadCorrections`, `ApplyCorrections`);
+  the output guard (`CheckOutputDir`) and `Write`; the `Baseline` file.
+- **`internal/server/evaluation.go`**: `EvaluationEngine`, the server's
+  retrieval as the evaluation measures it (today `memory_recall` and
+  `memory_context`'s prompt event), and the model and gate versions a
+  report records.
 - **`cmd/mandalore`**: `mandalore eval --set FILE --out DIR
-  [--corrections FILE] [--held-out]`. It resolves symlinks in `DIR` and
-  refuses it when it or any parent is inside any Git worktree or bare
-  repository (whatever its remotes, so forks, renamed remotes and copies
-  with no remote are refused too), and refuses an existing non-empty
-  `DIR`. It writes only `summary.json` and
-  `questions.jsonl`.
-- **`internal/server/testdata/context-eval.json`**: a new tuning-only
-  group, `either_or_choice`: dozens of synthetic either-or prompts (which
-  of two options was chosen), each naming its answer.
-- **New `internal/evaluation/testdata/baseline-2.5.1.json`**: v2.5.1's
-  results per set and per question on the grown public set, produced by
-  `bin/eval-baseline` as "Acceptance 2: sets, baseline and rules"
-  describes. The file is synthetic-only output.
-- **`bin/ci`**: the evaluation test compares every tuning set with the
-  baseline by the rule in that section. The existing floors stay as they
-  are.
-- **Docs**: `docs/development.md` (how to run `mandalore eval`, the
-  corrections log format, the private-run rule that results stay outside
-  the repository), the retrieval note.
+  [--corrections FILE] [--held-out]`, as the plan gave it: it refuses an
+  output directory inside any Git worktree or bare repository (symlinks
+  resolved, dangling ones followed) or an existing non-empty one before
+  any work, and writes only `summary.json` and `questions.jsonl`, mode
+  0600, with no prompt text.
+- **`internal/server/testdata/context-eval.json`**: the tuning-only group
+  `either_or_choice`, 32 synthetic questions asking which of two options
+  was chosen, each naming its answer.
+- **`internal/evaluation/testdata/baseline-2.5.1.json`** and
+  **`bin/eval-baseline`**: v2.5.1's results per set and per question on
+  the grown file, held-out split included, without latency. The script
+  differs from the plan's description in one respect: rather than run
+  v2.5.1's own test plus one added test for the new group, it adds the
+  evaluation harness (`set.go`, `run.go`, a copy of the server adapter
+  frozen for v2.5.1, and a driver test) and runs every question through
+  v2.5.1's unchanged `memory_recall` and `memory_context`. v2.5.1's own
+  `TestContextSelectionEvaluation` still runs, unmodified, as a check.
+  The script refuses if any v2.5.1 file other than the copied set file
+  changed. The baseline records the tag's commit, the set file's hash and
+  the harness's hash.
+- **`bin/ci`**: `TestEvaluationMeetsTheBaseline` runs every tuning
+  question and fails on any set that does worse than v2.5.1 by the rule
+  in "Acceptance 2: sets, baseline and rules", or when the set file's
+  hash differs from the baseline's. The existing floors test
+  (`TestContextSelectionEvaluation` with its calibration checks) stays
+  unchanged beside it, as the plan said the floors would; its runner was
+  not moved into the library, so its assertions stay exactly as reviewed.
+- **Docs**: `docs/development.md` (running `mandalore eval`, the
+  corrections log format, where results may go, regenerating the
+  baseline), `docs/repository.md` (`bin/eval-baseline`), the retrieval
+  note's build decisions.
 
 ### PR 3: the embedder
 
@@ -550,7 +573,7 @@ dependencies allow.
   applies and lists corrections; the
   baseline file regenerates byte-identically from `bin/eval-baseline`,
   which edits no v2.5.1 file (its worktree's `git status` shows only the
-  copied set file and the one added test file);
+  copied set file as changed; the harness files are new);
   `bin/ci` fails when a tuning set falls below the baseline (shown with a
   deliberately weakened ranking in a test).
 - **PR 3**: with the fake embedder: start, health, embed, crash and

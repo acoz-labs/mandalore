@@ -403,3 +403,41 @@ fresh processes from OS-cold storage. Expensive scale measurements are not noisy
 wall-time gates in CI; deterministic quality, freshness, corruption and budget
 regressions remain required. The shared fixture generator is test-only, not a
 second supported memory writer.
+
+## Retrieval evaluation reports
+
+`mandalore eval` runs an evaluation set through the server's retrieval and
+writes two files to a new directory: `summary.json` (per set: questions,
+hook and search top-1 and top-3, false injections, injected bytes, p95
+latency; the hit-against-false-injection curve; model and gate versions;
+the corrections it listed) and `questions.jsonl` (one line per question: its
+ID, set, expected record, the ranked IDs search and the per-prompt context
+returned, whether it injected, bytes and latency). Neither file holds prompt
+text.
+
+```sh
+mandalore eval --set internal/server/testdata/context-eval.json --out ~/eval/3.0-dev
+mandalore eval --set PRIVATE-SET --out DIR --corrections DIR/corrections.jsonl
+```
+
+- **Where results go.** The command refuses an output directory inside any
+  Git worktree or repository, whatever its remotes, after resolving
+  symlinks, and refuses an existing non-empty directory. Results from a
+  private set never enter this repository; keep them, and the corrections
+  log, beside each other outside any repository.
+- **Corrections log.** One JSON object per line:
+  `{"date":"YYYY-MM-DD","question_id":"short/3","release":"3.0.0","kind":"label","note":"…","expect":"record-…"}`.
+  A `label` correction sets the question's expected record (`""` for "no
+  record answers") before scoring; other kinds are kept as notes. A
+  malformed line, or a question ID the set doesn't have, refuses the run.
+  The summary lists every correction and whether it was applied.
+- **Held-out split.** `--held-out` adds it. Compute it once per release on
+  frozen code and never tune on it.
+- **The v2.5.1 baseline.** `internal/evaluation/testdata/baseline-2.5.1.json`
+  holds v2.5.1's results on the public set, per set and per question.
+  `bin/ci` fails when any tuning set does worse
+  (`TestEvaluationMeetsTheBaseline`). After any change to the public set,
+  run `bin/eval-baseline` (about a minute; it checks v2.5.1 out in a
+  temporary worktree, adds the harness, edits no v2.5.1 file, and runs
+  v2.5.1's own ranking) and commit the regenerated file. It is
+  byte-identical on rerun.

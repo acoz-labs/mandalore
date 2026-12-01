@@ -1,5 +1,5 @@
 {
- "about": "Synthetic evaluation set for memory_context and memory_recall (#227). Every record, name and host is invented; hosts use memory.example.com. A record's scope of kind signet is the signet created at load time. history lists earlier revisions, oldest first, that the record's current revision supersedes. Each case expects one record. question and paraphrase are tuning phrasings; variant is held out. memory_context is evaluated on each phrasing alone and inside every wrapper. Held out: variant, wrappers.held_out and no_memory.held_out, which were written for round 1 of review and never used for a tuning decision. no_memory prompts should inject nothing; session is a scripted 20-turn session for injected bytes per prompt. short.tune holds short questions whose answer hinges on one distinctive word, mostly in a record's body; collisions.tune holds prompts no record answers that each share a word with some record. Both were written for round 4 of review and are tuning only. filler_short holds short questions in the wrapper #232 names; generic_two_word holds two-word prompts no record answers whose only match with any record is a generic word in a body, and generic_guard prompts that share a generic word with some record and a distinctive word with their answer; newer_decisions holds queries over two pairs of same-scope decisions on one subject, the newer of which should rank first, and older_only queries that only the older answers. named_guard holds questions a record answers that also name something no record holds (\"Which editor do I use when writing Rust?\"). either_or_limit holds \"X or Y?\" questions whose X is only in the answer's body and whose Y is a name no record holds, a shape the names rule costs its answer (a stated limit, tracked so a change to it shows). All six were written for #232 and are tuning only.",
+ "about": "Synthetic evaluation set for memory_context and memory_recall (#227). Every record, name and host is invented; hosts use memory.example.com. A record's scope of kind signet is the signet created at load time. history lists earlier revisions, oldest first, that the record's current revision supersedes. Each case expects one record. question and paraphrase are tuning phrasings; variant is held out. memory_context is evaluated on each phrasing alone and inside every wrapper. Held out: variant, wrappers.held_out and no_memory.held_out, which were written for round 1 of review and never used for a tuning decision. no_memory prompts should inject nothing; session is a scripted 20-turn session for injected bytes per prompt. short.tune holds short questions whose answer hinges on one distinctive word, mostly in a record's body; collisions.tune holds prompts no record answers that each share a word with some record. Both were written for round 4 of review and are tuning only. filler_short holds short questions in the wrapper #232 names; generic_two_word holds two-word prompts no record answers whose only match with any record is a generic word in a body, and generic_guard prompts that share a generic word with some record and a distinctive word with their answer; newer_decisions holds queries over two pairs of same-scope decisions on one subject, the newer of which should rank first, and older_only queries that only the older answers. named_guard holds questions a record answers that also name something no record holds (\"Which editor do I use when writing Rust?\"). either_or_limit holds \"X or Y?\" questions whose X is only in the answer's body and whose Y is a name no record holds, a shape the names rule costs its answer (a stated limit, tracked so a change to it shows). All six were written for #232 and are tuning only. either_or_choice holds questions asking which of two options was chosen, each naming both options and answered by the record that holds the choice; written for #296 as tuning data for the fitted gate's known gap, and tuning only.",
  "wrappers": {
   "tune": [
    "{q} Answer from context you already have; don't call tools.",
@@ -463,6 +463,138 @@
    {
     "prompt": "When is the Q4 code freeze, before the Berlin offsite?",
     "expect": "record-eval-release-freeze"
+   }
+  ]
+ },
+ "either_or_choice": {
+  "tune": [
+   {
+    "prompt": "Did the front door panel end up on Beacon or Relay?",
+    "expect": "record-eval-front-door-assistant"
+   },
+   {
+    "prompt": "Is Tidepool's primary database Postgres or Redis?",
+    "expect": "record-eval-tidepool-database"
+   },
+   {
+    "prompt": "For home DNS, did we keep Unbound or the ad-blocking container?",
+    "expect": "record-eval-dns-resolver"
+   },
+   {
+    "prompt": "Do the IoT devices sit on VLAN 30 or on the trusted LAN?",
+    "expect": "record-eval-iot-vlan"
+   },
+   {
+    "prompt": "Does Tidepool deploy production from every merge or only from a signed tag?",
+    "expect": "record-eval-tidepool-deploy"
+   },
+   {
+    "prompt": "Is the public API limited to 600 or 1000 requests per minute?",
+    "expect": "record-eval-tidepool-rate-limit"
+   },
+   {
+    "prompt": "Do Tidepool access tokens last 15 minutes or an hour?",
+    "expect": "record-eval-tidepool-token-lifetime"
+   },
+   {
+    "prompt": "Are Tidepool API errors problem details or a custom error envelope?",
+    "expect": "record-eval-tidepool-error-format"
+   },
+   {
+    "prompt": "Do we run schema migrations with goose or with hand-written SQL?",
+    "expect": "record-eval-tidepool-migrations"
+   },
+   {
+    "prompt": "Are request logs kept for 30 days or 90 days?",
+    "expect": "record-eval-tidepool-log-retention"
+   },
+   {
+    "prompt": "Does Tidepool run background tasks on NATS or on the Postgres-backed queue now?",
+    "expect": "record-eval-tidepool-task-queue-2"
+   },
+   {
+    "prompt": "Does Lanternfish ship a minor release every six weeks or every quarter?",
+    "expect": "record-eval-lanternfish-release-cadence"
+   },
+   {
+    "prompt": "Is Lanternfish licensed under Apache-2.0 or MIT?",
+    "expect": "record-eval-lanternfish-license"
+   },
+   {
+    "prompt": "Does Lanternfish support the two latest Go versions or the last three?",
+    "expect": "record-eval-lanternfish-go-support"
+   },
+   {
+    "prompt": "Are Lanternfish's long flags kebab-case or snake_case?",
+    "expect": "record-eval-lanternfish-flag-style"
+   },
+   {
+    "prompt": "Does Lanternfish collect telemetry or none at all?",
+    "expect": "record-eval-lanternfish-telemetry"
+   },
+   {
+    "prompt": "Which tomatoes went in the south bed, Sungold or Brandywine?",
+    "expect": "record-eval-orchard-tomatoes"
+   },
+   {
+    "prompt": "Is the orchard planner built on SvelteKit or Next.js?",
+    "expect": "record-eval-orchard-stack"
+   },
+   {
+    "prompt": "Do newsletters go to the Reading folder or stay in the inbox?",
+    "expect": "record-eval-mail-newsletters"
+   },
+   {
+    "prompt": "Should my mail signature be a single line or include my phone number?",
+    "expect": "record-eval-mail-signature"
+   },
+   {
+    "prompt": "Does old mail move to the Archive folder after one year or two?",
+    "expect": "record-eval-mail-archive"
+   },
+   {
+    "prompt": "Does spam filtering run through Rspamd or SpamAssassin now?",
+    "expect": "record-eval-mail-spam-threshold-2"
+   },
+   {
+    "prompt": "Does the cloud budget alert fire at 80% or 90% of the budget?",
+    "expect": "record-eval-cloud-budget-alert"
+   },
+   {
+    "prompt": "Is our default cloud region eu-central or us-east?",
+    "expect": "record-eval-cloud-region"
+   },
+   {
+    "prompt": "Does the Q4 code freeze start on November 14 or December 1?",
+    "expect": "record-eval-release-freeze"
+   },
+   {
+    "prompt": "Does the platform team or the app team hold the Q4 release captain role?",
+    "expect": "record-eval-release-captain"
+   },
+   {
+    "prompt": "Should an answer lead with the result or with the evidence?",
+    "expect": "record-eval-answer-structure"
+   },
+   {
+    "prompt": "Are schedules in Europe/Berlin time or in UTC?",
+    "expect": "record-eval-schedule-timezone"
+   },
+   {
+    "prompt": "Should commit subjects be imperative or past tense?",
+    "expect": "record-eval-commit-style"
+   },
+   {
+    "prompt": "Do I want metric or imperial units?",
+    "expect": "record-eval-units"
+   },
+   {
+    "prompt": "Do I indent with spaces or tabs?",
+    "expect": "record-eval-editor"
+   },
+   {
+    "prompt": "UK or US spelling in documents?",
+    "expect": "record-eval-spelling"
    }
   ]
  },

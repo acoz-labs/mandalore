@@ -1,0 +1,82 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runEvalCLI(t *testing.T, args ...string) map[string]any {
+	t.Helper()
+	var out bytes.Buffer
+	run(context.Background(), append([]string{"eval"}, args...), strings.NewReader(""), &out, &out)
+	var v map[string]any
+	if err := json.Unmarshal(out.Bytes(), &v); err != nil {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+	return v
+}
+
+func errorCode(v map[string]any) string {
+	if e, ok := v["error"].(map[string]any); ok {
+		return e["code"].(string)
+	}
+	return ""
+}
+
+func TestEvalWritesTheReportOutsideRepositories(t *testing.T) {
+	set := filepath.Join("..", "..", "internal", "server", "testdata", "context-eval.json")
+	dir := filepath.Join(t.TempDir(), "report")
+	log := filepath.Join(t.TempDir(), "corrections.jsonl")
+	if err := os.WriteFile(log, []byte(`{"date":"2026-11-30","question_id":"short/0","release":"3.0.0","kind":"label","note":"synthetic","expect":"record-eval-units"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v := runEvalCLI(t, "--set", set, "--out", dir, "--corrections", log)
+	if v["ok"] != true {
+		t.Fatalf("eval: %v", v)
+	}
+	summary := v["result"].(map[string]any)["summary"].(map[string]any)
+	if summary["gate_version"] != "rules-2.x" || summary["model_version"] != "none" || len(summary["sets"].(map[string]any)) == 0 || len(summary["curve"].([]any)) != 1 {
+		t.Errorf("summary: %v", summary)
+	}
+	if c := summary["corrections"].([]any); len(c) != 1 || c[0].(map[string]any)["applied"] != true {
+		t.Errorf("corrections: %v", c)
+	}
+	for _, name := range []string{"summary.json", "questions.jsonl"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0600 {
+			t.Errorf("%s: %v %v", name, info, err)
+		}
+	}
+	// A second run into the same directory is refused: it isn't empty.
+	if again := runEvalCLI(t, "--set", set, "--out", dir); errorCode(again) != "eval.output_refused" {
+		t.Errorf("second run: %v", again)
+	}
+	// This checkout is a Git worktree.
+	inside, err := filepath.Abs(filepath.Join("..", "..", "eval-results"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := runEvalCLI(t, "--set", set, "--out", inside); errorCode(v) != "eval.output_refused" {
+		t.Errorf("inside the repository: %v", v)
+	}
+	if _, err := os.Stat(inside); !os.IsNotExist(err) {
+		t.Errorf("the refused directory was created: %v", err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.jsonl")
+	os.WriteFile(bad, []byte("not json\n"), 0600)
+	if v := runEvalCLI(t, "--set", set, "--out", filepath.Join(t.TempDir(), "r"), "--corrections", bad); errorCode(v) != "input.invalid" {
+		t.Errorf("malformed corrections: %v", v)
+	}
+	unknown := filepath.Join(t.TempDir(), "unknown.jsonl")
+	os.WriteFile(unknown, []byte(`{"date":"2026-11-30","question_id":"short/999","release":"3.0.0","kind":"note","note":"x"}`+"\n"), 0600)
+	if v := runEvalCLI(t, "--set", set, "--out", filepath.Join(t.TempDir(), "r"), "--corrections", unknown); errorCode(v) != "input.invalid" {
+		t.Errorf("unknown question: %v", v)
+	}
+	if v := runEvalCLI(t, "--set", set); errorCode(v) != "input.invalid" {
+		t.Errorf("no --out: %v", v)
+	}
+}

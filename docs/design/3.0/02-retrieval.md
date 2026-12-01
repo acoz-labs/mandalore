@@ -220,6 +220,27 @@ about 1.4 s p95) are not part of 3.0.
   decisions first in 0 of 6 pairs (2.x: 6), which is the "newer decision
   first" soft weight fusion adds. The per-prompt context was unchanged;
   it still ranks with 2.x's scorer.
+- **Evaluation sets and the baseline** (PR 2). A set is one group of the
+  evaluation file, with the case trials and `no_memory` split into tuning
+  and held-out. "Meets or beats 2.5.1" is checked set by set against
+  v2.5.1's own results on the same file (`baseline-2.5.1.json`): no fewer
+  hook or search hits at top 1 or top 3, no more false injections, and for
+  sets no record answers and the scripted session, no more injected bytes.
+  The scripted session's prompts count as neither answered nor
+  unanswered; its measure is bytes. Evaluation signets get a fixed ID of
+  2.x's shape, so injected bytes compare like for like.
+- **The report** (PR 2). `questions.jsonl` holds no prompt text, only
+  question IDs, which are stable for a given set file
+  (`cases/<case>/<phrasing>/<wrapper>`, `<set>/<n>`). The rules gate has
+  no threshold, so the curve has one point; a scored gate adds a point
+  per threshold. Only `label` corrections change scoring; other kinds are
+  kept and listed.
+- **Where results may go** (PR 2). `mandalore eval` refuses any Git
+  worktree or repository, not only this repository's clones, so private
+  results can't sit in a private Git repository either.
+- **Either-or tuning data** (PR 2). The public set gains `either_or_choice`,
+  32 tuning questions asking which of two options was chosen. v2.5.1's
+  rules inject the answer first for 30 of them.
 - **The keyword list is re-scored with 2.x's scorer** (PR 4). Because
   keyword search alone loses a top-3 place to 2.x, the keyword list that
   fusion and the keyword-only fallback use takes FTS5's candidates and
