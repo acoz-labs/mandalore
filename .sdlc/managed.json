@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.11.05.8",
+  "version": "2026.11.05.9",
   "files": {
     "AGENTS.md": {
       "sha256": "973291b48f11f26891d4b64aabe8fcbe18b4aa74fca744e29b5d33dda6c307eb",
@@ -11,7 +11,7 @@
       "mode": "644"
     },
     "SDLC_VERSION": {
-      "sha256": "13fe9657b5850fb1c25e1d4f4fd7d96a255d1d3462e1c24b137b788eb4df3947",
+      "sha256": "8e35667e032061913c6bcacf60d4858f93d5dceead4ed68f30fb1f3c14039048",
       "mode": "644"
     },
     ".github/ISSUE_TEMPLATE/feature.yml": {
@@ -19,7 +19,7 @@
       "mode": "644"
     },
     "bin/sdlc": {
-      "sha256": "efcadf2dca6e7388a6ce1fc525fd5c6e12093ccd975ed42e9befa17212a1f262",
+      "sha256": "5df9266cdc6ab768771f4054069651019499ed7d09bc9bddb35fc59e88666094",
       "mode": "755"
     },
     "bin/sdlc-evidence": {
@@ -27,7 +27,7 @@
       "mode": "755"
     },
     "bin/sdlc-release": {
-      "sha256": "deabf0da564691b4d5da9859e61802b17f8e64e55d9eeb450f35d9a933c0cd03",
+      "sha256": "250ee4ec647d111d1d03d1df620877ca31495f10988b7ab06f7c98efec6ba61d",
       "mode": "755"
     },
     "bin/validate-solution-plans": {
@@ -47,7 +47,7 @@
       "mode": "644"
     },
     "tests/test_sdlc_release.py": {
-      "sha256": "3733ed80fafda58eb1459f8b10348cfef9261b89cd234f67b559d1744fef1310",
+      "sha256": "002b006b4f72df1674e8e062de9ed5f898243b1cbe4078c35bcee84a7a6bced2",
       "mode": "644"
     },
     "tests/test_sdlc_plans.py": {
@@ -55,15 +55,15 @@
       "mode": "644"
     },
     "docs/operations/sdlc.md": {
-      "sha256": "d22508b43ddb18a663c611fe04ccc0a51a682e6f05110b8ef7c0e1434f1afe32",
+      "sha256": "160a288f3c52f0d5de0fa0ece5521b73fb9419bb8d69dd66ebcebb6eb058b2a3",
       "mode": "644"
     },
     "docs/operations/repo-standard.md": {
-      "sha256": "9b68fef726b92dfd0dbd5f73e915c6873e60edc97c85de8cd723c4d913444a07",
+      "sha256": "0a2156b4681f7d7c7727842e55dff48e2a7712714cdb9f5ed7c66182db2f4ab1",
       "mode": "644"
     },
     "docs/operations/local-verification.md": {
-      "sha256": "d9d3e7450ed5ecc528926a606c7126eb92d38a94318c29ff590ba96af0770a93",
+      "sha256": "231cd3eb78236bf0fe2d274d232a7b0ef0ede097d012c9b31c98b6c7144f5389",
       "mode": "644"
     },
     "docs/changes/README.md": {

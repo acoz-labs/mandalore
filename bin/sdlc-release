@@ -7,8 +7,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import urllib.parse
 
 loader = importlib.machinery.SourceFileLoader("delivery_evidence", str(Path(__file__).resolve().with_name("sdlc-evidence")))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -19,6 +21,11 @@ review_spec = importlib.util.spec_from_loader(review_loader.name, review_loader)
 review = importlib.util.module_from_spec(review_spec)
 review_loader.exec_module(review)
 MARKER = "<!-- sdlc-candidate-v1 -->"
+MAINTENANCE_NAME = re.compile(r"[0-9]+\.x")
+VERSION_TAG = re.compile(r"v?[0-9]+\.")
+DECLARATION_COMMITS = 1000
+RANGE_PAGES = 100
+GITHUB_COMMITTER = "noreply@github.com"
 
 
 def remote_config(repo, sha):
@@ -88,6 +95,142 @@ def on_default_branch(repo, sha):
         raise e.Failure("Release candidate must be on the default branch")
 
 
+def reviewed(repo, sha, base, documentation_exempt=True):
+    try:
+        return review.reviewed_commit(repo, sha, base, documentation_exempt)
+    except review.Failure as error:
+        raise e.Failure(str(error))
+
+
+def declared_value(repo, sha):
+    """maintenance_branches at a commit; None when the key or the policy file is absent."""
+    if not source_has_config(repo, sha):
+        return None
+
+    def unique(pairs):
+        # A duplicate key would let a diff change the file but not the parsed value, hiding a revocation.
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise e.Failure("Delivery policy has a duplicate key")
+        return dict(pairs)
+    content = e.api(f"repos/{repo}/contents/.sdlc/config.json?ref={sha}")
+    return json.loads(base64.b64decode(content["content"]), object_pairs_hook=unique).get("maintenance_branches")
+
+
+def policy_tree(repo, tree):
+    """The .sdlc tree id in a root tree; None when absent. Errors never read as absent."""
+    root = e.api(f"repos/{repo}/git/trees/{tree}")
+    if root.get("truncated"):
+        raise e.Failure("Cannot establish complete source tree")
+    matches = [entry for entry in root["tree"] if entry["path"] == ".sdlc"]
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0]["type"] != "tree":
+        raise e.Failure("Unexpected source policy path")
+    return matches[0]["sha"]
+
+
+def declaration_change(repo, default, head):
+    """The newest commit on the default branch's first-parent chain that changed the declaration.
+
+    A path-filtered history would follow whichever merge parent matches, so a merge could hide
+    a revocation and an unreviewed restore; every first-parent step is compared instead. A
+    pushed merge can choose its first parent too, so every merge on the walk must be a reviewed
+    PR's own GitHub-made merge: its first parent is then the branch's real history."""
+    commits, policy = {}, {}
+
+    def load(sha):
+        if sha not in commits:
+            commits.update((item["sha"], item) for item in e.api(f"repos/{repo}/commits?sha={sha}&per_page=100"))
+            if sha not in commits:
+                raise e.Failure("Cannot establish default branch history")
+        if sha not in policy:
+            policy[sha] = policy_tree(repo, commits[sha]["commit"]["tree"]["sha"])
+        return [p["sha"] for p in commits[sha]["parents"]]
+
+    sha = head
+    for _ in range(DECLARATION_COMMITS):
+        parents = load(sha)
+        if not parents:
+            return sha
+        if len(parents) > 1:
+            # GitHub signs the merges it makes, with the base tip at merge time as first parent; a
+            # pushed merge can't carry that signature. (A PR's base.sha goes stale when the base moves.)
+            commit = commits[sha]["commit"]
+            made_by_github = (commit["committer"].get("email") == GITHUB_COMMITTER
+                              and (commit.get("verification") or {}).get("verified") is True)
+            pr = reviewed(repo, sha, default, documentation_exempt=False)
+            if not made_by_github or pr["merge_commit_sha"] != sha or pr["head"]["sha"] not in parents[1:]:
+                raise e.Failure("Every merge on the default branch since the declaration must be a reviewed PR's own merge")
+        load(parents[0])
+        if policy[sha] != policy[parents[0]] and declared_value(repo, sha) != declared_value(repo, parents[0]):
+            return sha
+        sha = parents[0]
+    raise e.Failure("Maintenance branch declaration history exceeds the review bound")
+
+
+def declaration_provenance(repo, default, head, value):
+    """Require the newest change to the declaration to be a reviewed PR whose own diff made it."""
+    pr = reviewed(repo, declaration_change(repo, default, head), default, documentation_exempt=False)
+    merge_base = e.api(f"repos/{repo}/compare/{pr['base']['sha']}...{pr['head']['sha']}")["merge_base_commit"]["sha"]
+    if declared_value(repo, pr["head"]["sha"]) != value or declared_value(repo, merge_base) == value:
+        raise e.Failure("Maintenance branch declaration was not made by its reviewed PR")
+    return pr
+
+
+def on_maintenance_branch(repo, sha, name):
+    """Accept a candidate on a maintenance branch declared, reviewed, on the default branch."""
+    default = e.api(f"repos/{repo}")["default_branch"]
+    head = e.api(f"repos/{repo}/commits/{default}")["sha"]
+    value = declared_value(repo, head)
+    names = [] if value is None else value
+    if not isinstance(names, list) or any(not isinstance(n, str) or not MAINTENANCE_NAME.fullmatch(n) or n == default
+                                          for n in names) or len(set(names)) != len(names):
+        raise e.Failure("Invalid maintenance branch declaration")
+    if name not in names:
+        raise e.Failure(f"{name} is not a declared maintenance branch")
+    declaration_provenance(repo, default, head, value)
+    ref = "refs/heads/" + urllib.parse.quote(name, safe="")
+    if e.api(f"repos/{repo}/compare/{sha}...{ref}")["status"] not in {"ahead", "identical"}:
+        raise e.Failure(f"Release candidate must be on maintenance branch {name}")
+    commits = []
+    for page in range(1, RANGE_PAGES + 1):
+        data = e.api(f"repos/{repo}/compare/{head}...{sha}?per_page=100&page={page}")
+        commits.extend(c["sha"] for c in data["commits"])
+        if len(commits) >= data["total_commits"]:
+            break
+    else:
+        raise e.Failure("Maintenance range exceeds the review bound")
+    for commit in commits:
+        reviewed(repo, commit, name)
+
+
+def in_line_tags(repo, sha, name):
+    major = name.split(".")[0]
+    versions = [t["name"] for t in e.pages(f"repos/{repo}/tags") if t["commit"]["sha"] == sha and VERSION_TAG.match(t["name"])]
+    if any(not re.match(rf"v?{major}\.", tag) for tag in versions):
+        raise e.Failure(f"Maintenance release has a version tag outside {major}.*; remove it and rerun finalize")
+    if not versions:
+        raise e.Failure(f"Maintenance release needs a {major}.* or v{major}.* tag on the candidate; tag it and rerun finalize")
+
+
+def latest_on_default(repo):
+    owner, name = repo.split("/")
+    query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){latestRelease{tagCommit{oid}}}}"
+    data = e.api("graphql", {"query": query, "variables": {"owner": owner, "name": name}})
+    # A null latestRelease means no release; anything else unexpected must not read as "none".
+    repository = (data.get("data") or {}).get("repository")
+    if data.get("errors") or not isinstance(repository, dict) or "latestRelease" not in repository:
+        raise e.Failure("Cannot establish the latest release")
+    if repository["latestRelease"] is None:
+        return
+    commit = (repository["latestRelease"].get("tagCommit") or {}).get("oid")
+    if not commit:
+        raise e.Failure("Cannot establish the latest release")
+    branch = e.api(f"repos/{repo}")["default_branch"]
+    if e.api(f"repos/{repo}/compare/{commit}...{branch}")["status"] not in {"ahead", "identical"}:
+        raise e.Failure("The latest release is not on the default branch; mark a default-branch release latest and rerun finalize")
+
+
 def implementation(repo, sha, prs):
     if not prs:
         raise e.Failure("Declare the complete implementation PR set")
@@ -111,11 +254,16 @@ def implementation(repo, sha, prs):
     return result
 
 
-def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None):
+def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None, branch=None):
     e.identity(repo, actor)
     if not e.immutable(artifact) or len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
         raise e.Failure("Full commit and immutable artifact digest required")
-    on_default_branch(repo, sha)
+    if branch is None:
+        on_default_branch(repo, sha)
+    elif policy_sha is not None:
+        raise e.Failure("A maintenance release cannot use a transition policy")
+    else:
+        on_maintenance_branch(repo, sha, branch)
     subject = e.api(f"repos/{repo}/issues/{issue}")
     if subject["state"] != "open" or "pull_request" in subject:
         raise e.Failure("Nomination requires an open delivery issue")
@@ -134,6 +282,8 @@ def nominate(repo, issue, sha, artifact, prs, actor, output, policy_sha=None):
     candidate = {"schema": 1, "repo": repo, "issue": issue, "sha": sha, "artifact": artifact,
                  "implementation": impl, "spec_sha256": e.sha256((subject.get("body") or "").encode()),
                  "config_sha256": e.sha256(e.encoded(config))}
+    if branch is not None:
+        candidate["branch"] = branch
     if policy_sha is not None:
         candidate["policy_sha"] = policy_sha
         candidate["policy_review"] = reviewed_policy(repo, policy_sha)
@@ -166,8 +316,23 @@ def latest_candidate(repo, issue):
 
 def gate(repo, issue, sha, artifact, actor):
     e.identity(repo, actor)
-    on_default_branch(repo, sha)
-    candidate = latest_candidate(repo, issue)
+    try:
+        on_default_branch(repo, sha)
+        refused = None
+    except e.Failure as error:
+        refused = error
+    try:
+        candidate = latest_candidate(repo, issue)
+    except e.Failure:
+        if refused:
+            raise refused
+        raise
+    if "branch" in candidate:
+        if candidate.get("policy_sha"):
+            raise e.Failure("A maintenance release cannot use a transition policy")
+        on_maintenance_branch(repo, sha, candidate["branch"])
+    elif refused:
+        raise refused
     if candidate["sha"] != sha or candidate["artifact"] != artifact:
         raise e.Failure("Requested release differs from latest nomination")
     subject = e.api(f"repos/{repo}/issues/{issue}")
@@ -222,6 +387,10 @@ def release(root, repo, issue, sha, artifact, actor, output, resume=False):
         phases = ["promotion", "release_verification"]
     env = os.environ.copy()
     env.update(RELEASE_SHA=sha, RELEASE_ARTIFACT=artifact, RELEASE_ISSUE=str(issue))
+    # Only a maintenance candidate's publisher sees this; a value left in the shell never reaches another release.
+    env.pop("RELEASE_MAINTENANCE_BRANCH", None)
+    if "branch" in checked["candidate"]:
+        env["RELEASE_MAINTENANCE_BRANCH"] = checked["candidate"]["branch"]
 
     def save():
         tmp = receipt_file.with_suffix(".tmp")
@@ -269,6 +438,9 @@ def finalize(receipt_file, actor, logs_reviewed, summary, close=False):
         latest = verification[-len(required):]
         if [c["command"] for c in latest] != required or any(c["exit_code"] != 0 for c in latest):
             raise e.Failure("Release verification is incomplete or failed")
+    if "branch" in candidate:
+        in_line_tags(repo, candidate["sha"], candidate["branch"])
+        latest_on_default(repo)
     redactor = e.local_redactor()
     logs = e.prepared_logs(receipt_file.parent, receipt["commands"], redactor)
     published = dict(receipt, actor=actor, summary=summary, redaction=e.REDACTION,
@@ -320,6 +492,7 @@ def main():
         p.add_argument("--expected-actor", required=True)
         if name == "nominate":
             p.add_argument("--policy-sha", help="Reviewed immutable pre-adoption transition policy revision")
+            p.add_argument("--branch", help="Maintenance branch declared in the default branch's .sdlc/config.json")
             p.add_argument("--pr", type=int, action="append", required=True)
             p.add_argument("--output", type=Path, required=True)
         if name == "promote":
@@ -334,7 +507,7 @@ def main():
         if args.action == "finalize":
             finalize(args.receipt, args.expected_actor, args.logs_reviewed, args.summary, args.close)
         elif args.action == "nominate":
-            nominate(args.repo, args.issue, args.sha, args.artifact, args.pr, args.expected_actor, args.output, args.policy_sha)
+            nominate(args.repo, args.issue, args.sha, args.artifact, args.pr, args.expected_actor, args.output, args.policy_sha, args.branch)
         elif args.action == "gate":
             print(json.dumps(gate(args.repo, args.issue, args.sha, args.artifact, args.expected_actor)))
         elif args.action == "record":

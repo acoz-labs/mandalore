@@ -62,6 +62,13 @@ Document any required deviation in `docs/development.md`.
   `bin/release-publication verify`, then `bin/sdlc-release record` and
   finalize. `bin/finalize-release artifact` and `--preflight` are
   Actions-only and exit 64 locally by design.
+- `2.x` (cut from v2.5.1) is a declared maintenance branch
+  (`maintenance_branches` in `main`'s `.sdlc/config.json`). Release a 2.x fix
+  with `main`'s tools, `nominate --branch 2.x` and `--root` at a clean `2.x`
+  checkout (`docs/operations/local-verification.md`). Not built yet: the
+  publisher must tag the candidate commit itself in `v2.*` and never mark it
+  latest over a newer major, and the 2.x install path is undecided
+  (mandalore#229). Main releases no further `2.*` version.
 - The publisher needs `RELEASE_POLICY_READ_TOKEN` (`docs/deployment.md`).
   Without it, it refuses before any write: check that no draft or tag
   exists, then rerun with the token.
