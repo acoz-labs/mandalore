@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,6 +82,7 @@ type DrillResult struct {
 	Compare      time.Duration `json:"compare_ns"`
 	OK           bool          `json:"ok"`
 	Error        string        `json:"error,omitempty"`
+	err          error
 }
 
 // Drill restores the latest point of a stream from one destination into a
@@ -94,10 +96,18 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(cfg.SpoolDir, 0700); err != nil {
+		// The plaintext copy lives beside the spool, never in it (the spool
+		// holds ciphertext only); a crash's leftover is swept here.
+		parent := filepath.Dir(cfg.SpoolDir)
+		if err := os.MkdirAll(parent, 0700); err != nil {
 			return err
 		}
-		dir, err := os.MkdirTemp(cfg.SpoolDir, ".drill-") // 0700
+		if leftovers, err := filepath.Glob(filepath.Join(parent, drillPrefix+"*")); err == nil {
+			for _, l := range leftovers {
+				os.RemoveAll(l) // only directories this code names with drillPrefix
+			}
+		}
+		dir, err := os.MkdirTemp(parent, drillPrefix) // 0700
 		if err != nil {
 			return err
 		}
@@ -105,25 +115,26 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 		if afterDrillDir != nil {
 			afterDrillDir(dir)
 		}
+		// The destination may hide the newest objects; the server knows what
+		// it shipped there. Read before restoring, so an upload that lands
+		// meanwhile only moves the restore further.
+		var gen string
+		var seq int64
+		if err := state.DB.Reader.QueryRowContext(ctx, "SELECT generation, last_seq FROM backup_progress WHERE stream = ? AND destination = ?", stream, dest.Name).Scan(&gen, &seq); err != nil {
+			return errors.New("no shipped point recorded")
+		}
 		start := time.Now()
 		r.Point, err = Restore(ctx, store, stream, keys, Target{}, filepath.Join(dir, "restored.db"))
 		r.Restore = time.Since(start)
 		if err != nil {
 			return err
 		}
-		// The destination may hide the newest objects; the server knows what
-		// it shipped there.
-		var gen string
-		var seq int64
-		if err := state.DB.Reader.QueryRowContext(ctx, "SELECT generation, last_seq FROM backup_progress WHERE stream = ? AND destination = ?", stream, dest.Name).Scan(&gen, &seq); err != nil {
-			return fmt.Errorf("no shipped point recorded: %w", err)
-		}
 		r.Shipped = Point{Generation: gen}
 		if seq >= 0 {
 			r.Shipped.Seq = uint64(seq)
-		}
-		if seq >= 0 && (gen != r.Point.Generation || uint64(seq) != r.Point.Seq) {
-			r.Mismatches = append(r.Mismatches, fmt.Sprintf("restored generation %s object %d, but generation %s object %d was shipped", r.Point.Generation, r.Point.Seq, gen, seq))
+			if r.Point.Generation < gen || r.Point.Generation == gen && r.Point.Seq < uint64(seq) {
+				r.Mismatches = append(r.Mismatches, fmt.Sprintf("restored generation %s object %d, short of the shipped generation %s object %d", r.Point.Generation, r.Point.Seq, gen, seq))
+			}
 		}
 		start = time.Now()
 		if signet {
@@ -138,20 +149,33 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 		r.Error = err.Error()
 	}
 	r.OK = err == nil && len(r.Mismatches) == 0
+	r.err = err
 	recordDrill(ctx, state, r)
 	return r
 }
 
+const drillPrefix = ".mandalore-drill-"
+
+// recordDrill sets the drill's health. Its message carries the point, the
+// timings and a kind of failure, never an error's text: that can hold a
+// local path.
 func recordDrill(ctx context.Context, state *serverdb.Store, r DrillResult) {
 	now := time.Now().UnixNano()
-	health, msg := "ok", fmt.Sprintf("restore drill passed at generation %s object %d", r.Point.Generation, r.Point.Seq)
+	timings := fmt.Sprintf("restore %s, compare %s", r.Restore.Round(time.Millisecond), r.Compare.Round(time.Millisecond))
+	health, msg := "ok", fmt.Sprintf("restore drill passed at generation %s object %d (%s)", r.Point.Generation, r.Point.Seq, timings)
 	if !r.OK {
-		health, msg = "fail", "restore drill failed"
-		if r.Error != "" {
-			msg += ": " + firstLine(r.Error)
-		} else {
-			msg += fmt.Sprintf(": %d mismatches", len(r.Mismatches))
+		health, msg = "fail", "restore drill failed: "
+		switch {
+		case r.Error == "":
+			msg += fmt.Sprintf("%d mismatches", len(r.Mismatches))
+		case errors.Is(r.err, ErrTampered):
+			msg += "a backup object failed verification"
+		case errors.Is(r.err, ErrGap):
+			msg += "the backup stream has a gap"
+		default:
+			msg += "the restore didn't complete"
 		}
+		msg += " (" + timings + ")"
 	}
 	slug := r.Stream
 	if slug == "server" {
@@ -160,14 +184,6 @@ func recordDrill(ctx context.Context, state *serverdb.Store, r DrillResult) {
 	_ = upsertHealth(ctx, state, slug, "backup drill "+r.Destination, health, msg, now)
 	_, _ = state.DB.Writer.ExecContext(ctx, `INSERT INTO backup_state (stream, destination, last_drill_at, state) VALUES (?, ?, ?, 'pending')
 		ON CONFLICT (stream, destination) DO UPDATE SET last_drill_at = excluded.last_drill_at`, r.Stream, r.Destination, now)
-}
-
-func firstLine(s string) string {
-	s, _, _ = strings.Cut(s, "\n")
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
 }
 
 // upsertHealth sets one health check, keeping since while the state holds.
@@ -247,8 +263,12 @@ func (r *DrillResult) compareSignet(ctx context.Context, livePath, restoredPath 
 			return err
 		}
 		r.TablesHashed++
+		// A table with no governing write can't be cut at the restored
+		// write: the live one may have grown since, so it must hold every
+		// restored row, and equal it only when nothing was written since.
+		whole := governingWrite[table] == ""
 		for row := range lr {
-			if !rr[row] {
+			if !rr[row] && (!whole || liveNewest == newest) {
 				r.Mismatches = append(r.Mismatches, table+": a live row is missing from the restore")
 				break
 			}

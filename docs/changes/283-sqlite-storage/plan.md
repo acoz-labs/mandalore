@@ -433,7 +433,8 @@ answer.
   completes.
 
   The server checkpoints when the WAL passes a size threshold (default
-  4 MiB) or after an idle interval. No read transaction pins the WAL. The
+  4 MiB) or after an idle interval. No read transaction pins the WAL (as built, PR 4 adds a pin after its
+  self-review: see "PR 4 as built"). The
   write lock alone ensures that nothing is checkpointed before it is
   sealed.
 - **Local spool.** Sealed objects wait in a `0700` spool directory under
@@ -579,6 +580,33 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
   it.
 - **Retention** keeps the newest 30 generations whole, which is 30 daily
   snapshots once the scheduler starts one a day.
+- **From PR 4's self-review** (2 high, 4 medium, 9 low; all fixed):
+  - **Large databases.** The cap no longer counts the current
+    generation's snapshot. A database larger than the cap still ships,
+    and uploads don't churn generations; the spool holds at most the cap
+    plus one snapshot.
+  - **Unverifiable snapshots.** A restore passes over a newest generation
+    whose snapshot doesn't verify, and reports it.
+  - **`--at`.** It stops before a missing object past the time, and the
+    error prints the nanosecond.
+  - **A pin, as Litestream holds.** It keeps another process's checkpoint
+    from dropping unsealed frames; the file stamp alone depended on
+    modification-time resolution. The stamp is now checked on an emptied
+    or deleted WAL too.
+  - **The drill** no longer fails on a live server's later writes in
+    whole-compared tables, or on an upload during the drill. Its health
+    message carries timings and no error text, and its plaintext copy
+    lives beside the spool.
+  - **Smaller fixes.** A directory destination's root must exist; the
+    server's identity must be a recipient; a failed restore removes
+    SQLite's sidecars; uploads are serialised.
+  - **Tests** were added for every surviving mutant the review listed. The
+    oracle gains a server restart with a last-close checkpoint, foreign
+    checkpoints, a crash after the spool write, and a check that the point
+    recorded as shipped restores.
+- **The driving loop** (poll every second, checkpoint on size or
+  idleness, upload, daily generation) is PR 6's scheduler; PR 4 provides
+  the operations.
 - **The backup configuration** is its own file until PR 5 folds it into
   the server's. The CLI is `mandalore backup restore --config FILE
   --stream NAME --to DIR [--at TIME]` and `mandalore backup drill --config

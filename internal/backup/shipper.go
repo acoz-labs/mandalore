@@ -55,6 +55,16 @@ type Shipper struct {
 
 	ckpt *sql.DB // dedicated checkpoint connection
 
+	// pin holds a read transaction on the WAL at the last sealed frame, as
+	// Litestream does. While it holds, no other process's checkpoint can
+	// copy past it or restart or truncate the WAL, so unsealed frames stay
+	// in the WAL. It is renewed after every seal, and after our own complete
+	// checkpoint (when it no longer holds the WAL, so a restart can go on).
+	pinDB *sql.DB
+	pin   *sql.Tx
+
+	uploadMu sync.Mutex // one upload at a time
+
 	mu         sync.Mutex
 	generation string
 	nextSeq    uint64
@@ -93,6 +103,9 @@ var (
 	openStore = func(d Destination) (Store, error) { return d.Open() }
 	// afterDrillDir sees the drill's temporary directory.
 	afterDrillDir func(dir string)
+	// afterSpool fails just after the spool holds a new object, as a crash
+	// there would.
+	afterSpool func() error
 )
 
 // NewShipper opens a stream's shipper. Call Start before anything else.
@@ -114,11 +127,45 @@ func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now fu
 		return nil, err
 	}
 	ckpt.SetMaxOpenConns(1)
-	return &Shipper{cfg: cfg, keys: keys, state: state, src: src, now: now, cap: cfg.spoolCap(), ckpt: ckpt}, nil
+	pinDB, err := readOnly(src.Path)
+	if err != nil {
+		ckpt.Close()
+		return nil, err
+	}
+	pinDB.SetMaxOpenConns(1)
+	return &Shipper{cfg: cfg, keys: keys, state: state, src: src, now: now, cap: cfg.spoolCap(), ckpt: ckpt, pinDB: pinDB}, nil
 }
 
-// Close releases the checkpoint connection.
-func (s *Shipper) Close() error { return s.ckpt.Close() }
+// Close releases the pin and the shipper's connections.
+func (s *Shipper) Close() error {
+	s.releasePin()
+	return errors.Join(s.pinDB.Close(), s.ckpt.Close())
+}
+
+func (s *Shipper) releasePin() {
+	if s.pin != nil {
+		s.pin.Rollback()
+		s.pin = nil
+	}
+}
+
+// renewPin moves the pin to the database's current end. The caller holds
+// the write lock, so that end is exactly what was just sealed or
+// checkpointed.
+func (s *Shipper) renewPin(ctx context.Context) error {
+	s.releasePin()
+	tx, err := s.pinDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
+		tx.Rollback()
+		return err
+	}
+	s.pin = tx
+	return nil
+}
 
 // Generation is the stream's current generation.
 func (s *Shipper) Generation() string {
@@ -171,6 +218,9 @@ func (s *Shipper) Start(ctx context.Context) error {
 	for attempt := 0; ; attempt++ {
 		var started bool
 		err := s.locked(ctx, func(tx *sql.Tx) error {
+			// The pin would hold back the checkpoint a snapshot needs; the
+			// write lock covers the WAL meanwhile.
+			s.releasePin()
 			complete, err := s.checkpoint(ctx)
 			if err != nil || !complete {
 				return err
@@ -193,8 +243,10 @@ func (s *Shipper) Start(ctx context.Context) error {
 			}
 			s.generation, s.pos, s.marked = h.Generation, pos, true
 			started = true
-			s.markedFile, err = stamp(s.src.Path)
-			return err
+			if s.markedFile, err = stamp(s.src.Path); err != nil {
+				return err
+			}
+			return s.renewPin(ctx)
 		})
 		if err != nil {
 			return err
@@ -293,8 +345,10 @@ func (s *Shipper) Checkpoint(ctx context.Context) (bool, error) {
 			return err
 		}
 		s.marked = true
-		s.markedFile, err = stamp(s.src.Path)
-		return err
+		if s.markedFile, err = stamp(s.src.Path); err != nil {
+			return err
+		}
+		return s.renewPin(ctx)
 	})
 	if err == nil && !broke {
 		err = s.saveState(ctx)
@@ -313,11 +367,21 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 		return 0, true, nil
 	}
 	path := s.src.Path + "-wal"
+	// An emptied or deleted WAL lost nothing only after our own complete
+	// checkpoint, and only if nothing else has written the file since.
+	gone := func() (int, bool, error) {
+		if !s.marked {
+			return 0, s.pos.Frame > 0, nil
+		}
+		now, err := stamp(s.src.Path)
+		if err != nil {
+			return 0, false, err
+		}
+		return 0, now != s.markedFile, nil
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// A WAL deleted after a complete checkpoint lost nothing; any other
-		// deletion took unsealed frames with it.
-		return 0, !s.marked && s.pos.Frame > 0, nil
+		return gone()
 	}
 	if err != nil {
 		return 0, false, err
@@ -326,7 +390,7 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	info, statErr := f.Stat()
 	f.Close()
 	if errors.Is(err, errNoWAL) {
-		return 0, !s.marked && s.pos.Frame > 0, nil
+		return gone()
 	}
 	if err != nil {
 		return 0, true, nil
@@ -383,7 +447,7 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	}
 	// The mark clears as soon as a poll sees a frame after the marked one.
 	s.pos, s.marked = next, false
-	return len(frames), false, nil
+	return len(frames), false, s.renewPin(ctx)
 }
 
 // sealAndSpool seals an object and writes it to the spool. It advances the
@@ -404,6 +468,11 @@ func (s *Shipper) sealAndSpool(h Header, payload []byte) error {
 	}
 	if err := os.Rename(tmp, p); err != nil {
 		return err
+	}
+	if afterSpool != nil {
+		if err := afterSpool(); err != nil {
+			return err // a crash after the spool holds the object
+		}
 	}
 	s.prev, s.nextSeq = sum, h.Seq+1
 	return nil
@@ -518,7 +587,11 @@ func needs(p progress, o spooled) bool {
 // backlog is dropped and it waits for a new generation, which starts as
 // soon as it answers again. A destination new to the stream waits for one
 // the same way.
-func (s *Shipper) Upload(ctx context.Context) error { return s.upload(ctx, true) }
+func (s *Shipper) Upload(ctx context.Context) error {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	return s.upload(ctx, true)
+}
 
 func (s *Shipper) upload(ctx context.Context, mayStart bool) error {
 	objects, err := s.spool()
@@ -549,9 +622,13 @@ func (s *Shipper) upload(ctx context.Context, mayStart bool) error {
 				return err
 			}
 		}
-		if p.lastSeq == dropped && mayStart {
-			if _, err := store.List(s.src.Stream + "/"); err == nil && p.generation >= s.Generation() {
-				newGeneration = true // it answers again: give it a snapshot
+		if p.lastSeq == dropped && mayStart && p.generation >= s.Generation() {
+			// Only a destination that accepts a write again gets a new
+			// generation; a listing alone proves nothing.
+			probe := s.src.Stream + "/.probe"
+			if err := store.Put(probe, []byte("probe")); err == nil {
+				store.Delete(probe)
+				newGeneration = true
 			}
 		}
 		if p.lastSeq == dropped && p.generation >= s.Generation() {
@@ -563,9 +640,13 @@ func (s *Shipper) upload(ctx context.Context, mayStart bool) error {
 			failures = append(failures, fmt.Errorf("destination %s: waiting for a new generation after its backlog was dropped", d.Name))
 			continue
 		}
+		// The current generation's snapshot isn't backlog: a destination
+		// that answers always gets the chance to upload it, so a database
+		// larger than the cap is still backed up.
 		var backlog int64
+		current := s.Generation()
 		for _, o := range objects {
-			if needs(p, o) {
+			if needs(p, o) && !(o.seq == 0 && o.generation == current) {
 				backlog += o.size
 			}
 		}

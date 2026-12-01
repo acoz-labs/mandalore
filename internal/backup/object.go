@@ -60,6 +60,9 @@ type Point struct {
 	WriteID    string `json:"write_id,omitempty"`
 	WriteAt    int64  `json:"write_at,omitempty"`
 	SealedAt   int64  `json:"sealed_at"`
+	// Skipped lists newer generations a restore passed over because their
+	// snapshot failed verification.
+	Skipped []string `json:"skipped_generations,omitempty"`
 }
 
 func (h Header) point() Point {

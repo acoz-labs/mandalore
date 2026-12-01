@@ -149,18 +149,41 @@ scene) say why they change in place, and the board keeps a change log.
   read and the newest write recorded then agree exactly. Polling still
   finds commits from other processes, which fire no hook here.
 - **Continuity.**
-  - Every connection Mandalore opens sets `wal_autocheckpoint=0`.
-  - Besides the salts, frame count and running checksum, the mark that
-    lets a WAL restart continue a generation records the database file's
-    size and modification time. A restart after our own complete
-    checkpoint leaves the file untouched; a foreign checkpoint, which may
-    have copied frames nobody sealed, writes it, and starts a new
-    generation.
+  - Every connection Mandalore opens that can write sets
+    `wal_autocheckpoint=0`, and so do its read-only ones.
+  - **A pin.** The shipper keeps a read transaction open on the
+    database, as Litestream does, renewed after every seal and after
+    every complete checkpoint of its own. While it holds, another
+    process's checkpoint can't copy past it, or restart or truncate the
+    WAL, so unsealed frames stay in the WAL.
+  - **A stamp.** Besides the salts, frame count and running checksum, the
+    mark that lets a WAL restart continue a generation records the
+    database file's size and modification time. That catches a foreign
+    checkpoint while the pin isn't held (between a shipper's runs), when
+    the file's modification time is fine-grained enough to show the write.
+    On a filesystem with coarse times, the pin is the protection.
   - A server start always starts a new generation.
-- **Spool.** A destination new to a stream takes the current generation if
-  the spool still holds its snapshot. A destination whose backlog passed
-  its cap is `failing`, holds nothing of the current generation, and gets
-  a new generation as soon as it answers again.
+  - Only Mandalore may open a live signet for writing; the operator docs
+    say so.
+- **Spool.**
+  - **The cap and the current snapshot.** The cap bounds each
+    destination's backlog, not counting the current generation's
+    snapshot. A destination that answers can then always take a snapshot
+    larger than the cap, and the spool holds at most the cap plus that
+    one snapshot.
+  - **New destinations.** A destination new to a stream takes the current
+    generation if the spool still holds its snapshot.
+  - **Dropped destinations.** A destination whose backlog passed its cap
+    is `failing` and holds nothing of the current generation. It gets a
+    new generation as soon as it accepts a probe write.
+  - **Missing roots.** A directory destination's root must already
+    exist, so an unmounted volume fails instead of quietly filling the
+    local disk.
+- **Restore** takes the newest generation whose snapshot verifies. Newer
+  ones that don't verify are reported (`skipped_generations`), never
+  trusted, and never block an older one. With `--at`, it stops at the
+  first object past the time, so a rerun at a reported last verified
+  point (printed to the nanosecond) works.
 - **Retention** keeps the newest `retain_generations` generations (30) at
   each destination and deletes older ones whole. Generations start at
   every server start and, with the scheduler, daily.
@@ -168,8 +191,17 @@ scene) say why they change in place, and the board keeps a change log.
   record) and `backup_progress` (each destination's place in a stream), as
   schema step 3.
 - **The drill.**
+  - **Shipped point.** It reads the shipped point before restoring, so an
+    upload that lands meanwhile can't look like a hidden tail.
+  - **Its plaintext copy** lives beside the spool, never in it, and a
+    crash's leftover is swept.
+  - **Health.** Its message holds the point, the restore and compare
+    timings and the kind of failure, never an error's text.
   - **History tables** compare as row sets up to the restored newest
-    write, each row through the write that governs it.
+    write, each row through the write that governs it. Tables with no
+    governing write (`devices`, `signet_meta`, `import_files`, `blobs`)
+    must hold every restored row, and equal it only when nothing was
+    written since.
   - **Exceptions.** `probe_questions` compares without `retired_write`. A
     `blobs` or `chaincode_text` row missing live passes only when a sweep
     mark or a removal explains it.
@@ -179,6 +211,11 @@ scene) say why they change in place, and the board keeps a change log.
     since the restored point.
   - **A hidden tail** is caught by the restored point falling short of the
     shipped one.
+- **The loop that drives it.** Polling every second, checkpointing on the
+  WAL's size or idleness, uploading and the daily new generation run from
+  the server, through the scheduler (#283 PR 6).
+- **Keys.** The server's own age identity must be among the recipients,
+  since the drill decrypts with it.
 - **Configuration.** Until the server serves `signet.db` (#283 PR 5), the
   backup's configuration is its own JSON file. It names the age identity's
   and the signing key's environment variables, never their values.

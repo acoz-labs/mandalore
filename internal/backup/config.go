@@ -164,10 +164,17 @@ func (c Config) LoadKeys(signing bool) (Keys, error) {
 	k.Identities = []age.Identity{id}
 	own := id.Recipient().String()
 	k.OnlyServer = true
+	ownListed := false
 	for _, r := range c.Recipients {
 		if r != own {
 			k.OnlyServer = false
+		} else {
+			ownListed = true
 		}
+	}
+	if !ownListed {
+		// The drill decrypts with this identity, so it must be a recipient.
+		return k, fmt.Errorf("the age identity in %s isn't among the recipients", c.IdentityEnv)
 	}
 	if signing {
 		seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv(c.SigningKeyEnv)))
@@ -237,6 +244,11 @@ func (d dirStore) Put(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
+	// The root must already exist: an unmounted volume must fail, not
+	// quietly receive backups on the local disk.
+	if info, err := os.Stat(d.root); err != nil || !info.IsDir() {
+		return errors.New("destination root missing")
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		return err
 	}
@@ -264,6 +276,9 @@ func (d dirStore) Get(name string) ([]byte, error) {
 }
 
 func (d dirStore) List(prefix string) ([]string, error) {
+	if info, err := os.Stat(d.root); err != nil || !info.IsDir() {
+		return nil, errors.New("destination root missing")
+	}
 	var out []string
 	root := filepath.Join(d.root, filepath.FromSlash(prefix))
 	err := filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {

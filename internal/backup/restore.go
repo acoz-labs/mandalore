@@ -49,6 +49,7 @@ func Restore(ctx context.Context, store Store, stream string, keys Keys, target 
 		}
 		byGen[g][seq] = n
 	}
+	var skipped []string
 	var gens []string
 	for g := range byGen {
 		if target.Generation == "" || g == target.Generation {
@@ -68,12 +69,21 @@ func Restore(ctx context.Context, store Store, stream string, keys Keys, target 
 		}
 		h, payload, sum, err := open(first, raw, keys.Identities, keys.Verify)
 		if err != nil {
-			return none, err
+			// The newest generation whose snapshot verifies is restored; one
+			// that doesn't is reported, never trusted, and never blocks an
+			// older one.
+			skipped = append(skipped, g+": "+err.Error())
+			continue
 		}
 		if !target.At.IsZero() && h.SealedAt > target.At.UnixNano() {
 			continue // this generation starts after the requested time
 		}
-		return replay(ctx, store, objects, h, payload, sum, keys, target, file)
+		p, err := replay(ctx, store, objects, h, payload, sum, keys, target, file)
+		p.Skipped = skipped
+		return p, err
+	}
+	if len(skipped) > 0 {
+		return Point{Skipped: skipped}, fmt.Errorf("%w: no generation's snapshot verifies", ErrTampered)
 	}
 	return none, errors.New("no backup generation reaches the requested point")
 }
@@ -90,7 +100,10 @@ func replay(ctx context.Context, store Store, objects map[uint64]string, snap He
 	defer func() {
 		f.Close()
 		if !ok {
-			os.Remove(file)
+			// This restore owns only the file it created and SQLite's sidecars.
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				os.Remove(file + suffix)
+			}
 		}
 	}()
 	if _, err := f.Write(data); err != nil {
@@ -103,6 +116,11 @@ func replay(ctx context.Context, store Store, objects map[uint64]string, snap He
 	}
 	for seq := uint64(1); seq <= last; seq++ {
 		if target.Seq != nil && reached.Seq >= *target.Seq {
+			break
+		}
+		// Sealed times only grow, so once the point reached is at the
+		// requested time, every later object is past it: missing or not.
+		if !target.At.IsZero() && reached.SealedAt >= target.At.UnixNano() {
 			break
 		}
 		name, exists := objects[seq]
@@ -142,7 +160,7 @@ func replay(ctx context.Context, store Store, objects map[uint64]string, snap He
 }
 
 func describe(h Header) string {
-	at := time.Unix(0, h.SealedAt).UTC().Format(time.RFC3339)
+	at := time.Unix(0, h.SealedAt).UTC().Format(time.RFC3339Nano)
 	if h.WriteID != "" {
 		return fmt.Sprintf("generation %s object %d (write %s, sealed %s)", h.Generation, h.Seq, h.WriteID, at)
 	}
@@ -150,7 +168,7 @@ func describe(h Header) string {
 }
 
 func readOnly(file string) (*sql.DB, error) {
-	return sql.Open("sqlite", "file:"+(&url.URL{Path: file}).EscapedPath()+"?mode=ro&_pragma=query_only(1)")
+	return sql.Open("sqlite", "file:"+(&url.URL{Path: file}).EscapedPath()+"?mode=ro&_pragma=query_only(1)&_pragma=wal_autocheckpoint(0)")
 }
 
 // integrity runs SQLite's integrity and foreign-key checks on a restored

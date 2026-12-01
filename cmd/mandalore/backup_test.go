@@ -25,6 +25,9 @@ func TestBackupCommands(t *testing.T) {
 	cfg := backup.Config{SpoolDir: filepath.Join(dir, "spool"), Recipients: []string{id.Recipient().String()},
 		VerificationKeys: []string{base64.StdEncoding.EncodeToString(pub)}, IdentityEnv: "CLI_BACKUP_IDENTITY", SigningKeyEnv: "CLI_BACKUP_SIGNING",
 		Destinations: []backup.Destination{{Name: "local", Kind: "directory", Path: filepath.Join(dir, "dest")}}}
+	if err := os.MkdirAll(filepath.Join(dir, "dest"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	raw, _ := json.Marshal(cfg)
 	config := filepath.Join(dir, "backup.json")
 	if err := os.WriteFile(config, raw, 0600); err != nil {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
@@ -61,6 +63,9 @@ func newRig(t *testing.T, offline bool) *rig {
 	recipients := []string{r.identity.Recipient().String()}
 	if offline {
 		recipients = append(recipients, r.offline.Recipient().String())
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "dest"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	r.cfg = Config{SpoolDir: filepath.Join(dir, "spool"), Recipients: recipients, VerificationKeys: []string{base64.StdEncoding.EncodeToString(pub)},
 		IdentityEnv: "TEST_BACKUP_IDENTITY", SigningKeyEnv: "TEST_BACKUP_SIGNING", SpoolCapBytes: 64 << 20,
@@ -352,8 +357,8 @@ func TestRestoreToEveryShippedPoint(t *testing.T) {
 	record := func() { oracle[newestWrite(t, r.path)] = dump(t, r.path) }
 	record()
 	rng := rand.New(rand.NewPCG(283, 4))
-	for step := range 120 {
-		switch k := rng.IntN(20); {
+	for step := range 160 {
+		switch k := rng.IntN(24); {
 		case k < 8:
 			write(t, r.signet, fmt.Sprintf("server write %d", step))
 			record()
@@ -370,6 +375,41 @@ func TestRestoreToEveryShippedPoint(t *testing.T) {
 			r.upload()
 		case k == 18:
 			r.startShipper() // a shipper restart: a new generation
+		case k == 19:
+			// A server restart: everything closes, the last close
+			// checkpoints the WAL into the file, and a new shipper starts.
+			r.ship.Close()
+			second.Close()
+			r.signet.Close()
+			var err error
+			if r.signet, err = signetdb.Open(ctx, r.path, signetdb.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if second, err = signetdb.Open(ctx, r.path, signetdb.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			r.ship = nil
+			r.startShipper()
+		case k == 20:
+			// Another process's checkpoint, which the pin keeps from
+			// copying or restarting past anything unsealed.
+			raw, err := sql.Open("sqlite", "file:"+r.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+			raw.Close()
+		case k == 21:
+			// A crash just after the spool holds a new object.
+			write(t, r.signet, fmt.Sprintf("write before the late crash %d", step))
+			record()
+			afterSpool = func() error { return errors.New("killed after the spool") }
+			_, err := r.ship.Poll(ctx)
+			afterSpool = nil
+			if err == nil {
+				t.Fatal("the killed seal reported success")
+			}
+			r.startShipper()
 		default:
 			// A shipper killed mid-segment: the spool write fails halfway.
 			write(t, r.signet, fmt.Sprintf("write before the crash %d", step))
@@ -414,41 +454,77 @@ func TestRestoreToEveryShippedPoint(t *testing.T) {
 	if restored < 20 {
 		t.Fatalf("only %d points restored", restored)
 	}
+	// The point recorded as shipped restores, and to the live signet.
+	var gen string
+	var seq int64
+	if err := r.state.DB.Reader.QueryRow("SELECT generation, last_seq FROM backup_progress WHERE stream = 'primary'").Scan(&gen, &seq); err != nil || seq < 0 {
+		t.Fatalf("shipped point: %s %d %v", gen, seq, err)
+	}
+	last := uint64(seq)
+	out := filepath.Join(t.TempDir(), "shipped.db")
+	p, err := Restore(ctx, r.store(), "primary", r.keys, Target{Generation: gen, Seq: &last}, out)
+	if err != nil || dump(t, out) != oracle[p.WriteID] || dump(t, out) != dump(t, r.path) {
+		t.Fatalf("the shipped point doesn't restore to the live signet: %v", err)
+	}
 }
 
 // ---- continuity ------------------------------------------------------------------
 
 func TestContinuityBreaksStartANewGeneration(t *testing.T) {
+	unpin := false
+	foreign := func(t *testing.T, r *rig, mode string) {
+		t.Helper()
+		if unpin {
+			r.ship.releasePin() // the pin lost just before another process acts
+		}
+		raw, err := sql.Open("sqlite", "file:"+r.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		if _, err := raw.Exec("PRAGMA wal_checkpoint(" + mode + ")"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cases := map[string]func(t *testing.T, r *rig){
-		"another connection checkpoints with automatic checkpoints on": func(t *testing.T, r *rig) {
+		"another connection truncates the WAL": func(t *testing.T, r *rig) {
 			write(t, r.signet, "unsealed")
-			raw, err := sql.Open("sqlite", "file:"+r.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer raw.Close()
-			if _, err := raw.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-				t.Fatal(err)
-			}
+			foreign(t, r, "TRUNCATE")
 			write(t, r.signet, "after the foreign checkpoint")
 		},
-		"the WAL is replaced": func(t *testing.T, r *rig) {
+		"another connection restarts the WAL": func(t *testing.T, r *rig) {
 			write(t, r.signet, "sealed")
 			r.poll()
 			write(t, r.signet, "unsealed")
-			raw, err := sql.Open("sqlite", "file:"+r.path)
-			if err != nil {
-				t.Fatal(err)
+			foreign(t, r, "RESTART")
+			write(t, r.signet, "into the restarted log")
+		},
+		"the WAL is emptied after our checkpoint": func(t *testing.T, r *rig) {
+			write(t, r.signet, "sealed")
+			if ok, err := r.ship.Checkpoint(ctx); err != nil || !ok {
+				t.Fatalf("checkpoint: %v %v", ok, err)
 			}
-			defer raw.Close()
-			if _, err := raw.Exec("PRAGMA wal_checkpoint(RESTART)"); err != nil {
-				t.Fatal(err)
-			}
-			write(t, r.signet, "into the replaced log")
+			write(t, r.signet, "unsealed")
+			foreign(t, r, "TRUNCATE")
 		},
 	}
 	for name, breakIt := range cases {
-		t.Run(name, func(t *testing.T) {
+		// With the pin held, no foreign checkpoint can drop an unsealed
+		// frame, so nothing breaks and nothing is lost.
+		t.Run(name+", pinned", func(t *testing.T) {
+			unpin = false
+			r := newRig(t, true)
+			breakIt(t, r)
+			r.poll()
+			r.upload()
+			out, _, err := restoreLatest(t, r)
+			if err != nil || dump(t, out) != dump(t, r.path) {
+				t.Fatalf("latest restore: %v", err)
+			}
+		})
+		// With the pin lost, the break is found and a new generation starts.
+		t.Run(name+", pin lost", func(t *testing.T) {
+			unpin = true
 			r := newRig(t, true)
 			before := r.ship.Generation()
 			breakIt(t, r)
@@ -463,6 +539,20 @@ func TestContinuityBreaksStartANewGeneration(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a shorter WAL under the same salts", func(t *testing.T) {
+		r := newRig(t, true)
+		write(t, r.signet, "sealed")
+		r.poll()
+		before := r.ship.Generation()
+		r.ship.mu.Lock()
+		r.ship.pos.Frame += 50 // as if frames we sealed were gone
+		r.ship.mu.Unlock()
+		write(t, r.signet, "next")
+		r.poll()
+		if r.ship.Generation() == before {
+			t.Fatal("a shorter WAL didn't start a new generation")
+		}
+	})
 	t.Run("a write while the server is down", func(t *testing.T) {
 		r := newRig(t, true)
 		write(t, r.signet, "before stopping")
@@ -659,14 +749,23 @@ func TestSpoolCapWithAFailingDestination(t *testing.T) {
 		})
 		return n
 	}
+	currentSnapshot := func() int64 {
+		info, err := os.Stat(filepath.Join(r.cfg.SpoolDir, filepath.FromSlash(ObjectName("primary", r.ship.Generation(), 0))))
+		if err != nil {
+			return 0
+		}
+		return info.Size()
+	}
 	for i := range 60 {
 		write(t, r.signet, strings.Repeat(fmt.Sprintf("bulky entry %d ", i), 400)) // saves keep succeeding
 		r.poll()
 		if err := r.ship.Upload(ctx); err == nil {
 			t.Fatal("upload to a dead destination succeeded")
 		}
-		if size := spoolSize(); size > r.cfg.SpoolCapBytes {
-			t.Fatalf("spool %d bytes, over its cap", size)
+		// The cap bounds the backlog; the current generation's snapshot
+		// is outside it, so a database larger than the cap still ships.
+		if size := spoolSize() - currentSnapshot(); size > r.cfg.SpoolCapBytes {
+			t.Fatalf("spool backlog %d bytes, over its cap", size)
 		}
 	}
 	var state string
@@ -853,5 +952,354 @@ func TestDrillFindsChangedContent(t *testing.T) {
 	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
 	if res.OK || len(res.Mismatches) == 0 || !strings.Contains(strings.Join(res.Mismatches, " "), "journal_entries") {
 		t.Fatalf("the drill missed changed content: %+v", res)
+	}
+}
+
+// ---- the review's proofs -----------------------------------------------------------
+
+// A database larger than the cap still ships to a destination that
+// answers, and uploads don't churn new generations.
+func TestDatabaseLargerThanTheCapStillShips(t *testing.T) {
+	r := newRig(t, true)
+	r.cfg.SpoolCapBytes = 64 << 10 // the snapshot alone is about 580 KB
+	r.startShipper()
+	gen := r.ship.Generation()
+	for i := range 5 {
+		write(t, r.signet, fmt.Sprintf("entry %d", i))
+		r.poll()
+		r.upload()
+	}
+	if r.ship.Generation() != gen {
+		t.Fatal("uploads started new generations")
+	}
+	out, _, err := restoreLatest(t, r)
+	if err != nil || dump(t, out) != dump(t, r.path) {
+		t.Fatalf("restore: %v", err)
+	}
+}
+
+// An unreadable newest snapshot is reported and passed over; the newest
+// generation that verifies restores, by default and with --at.
+func TestCorruptNewestSnapshotFallsBackToTheOlderGeneration(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "in the first generation")
+	r.poll()
+	r.upload()
+	older := r.ship.Generation()
+	r.startShipper()
+	r.upload()
+	newer := ObjectName("primary", r.ship.Generation(), 0)
+	if err := os.WriteFile(filepath.Join(r.cfg.Destinations[0].Path, newer), []byte("junk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []Target{{}, {At: time.Now()}} {
+		p, err := Restore(ctx, r.store(), "primary", r.keys, target, filepath.Join(t.TempDir(), "x.db"))
+		if err != nil || p.Generation != older || len(p.Skipped) != 1 {
+			t.Fatalf("restore %+v: %+v %v", target, p, err)
+		}
+	}
+}
+
+// After a gap, rerunning with --at at the reported last verified point works.
+func TestRerunAtTheLastVerifiedPoint(t *testing.T) {
+	r := newRig(t, true)
+	for i := range 3 {
+		write(t, r.signet, fmt.Sprintf("entry %d", i))
+		r.poll()
+	}
+	r.upload()
+	names, _ := r.store().List("primary/")
+	os.Remove(filepath.Join(r.cfg.Destinations[0].Path, names[2]))
+	p, err := Restore(ctx, r.store(), "primary", r.keys, Target{}, filepath.Join(t.TempDir(), "a.db"))
+	if !errors.Is(err, ErrGap) || p.Seq != 1 {
+		t.Fatalf("gap: %+v %v", p, err)
+	}
+	// The message prints the sealed time to the nanosecond.
+	at := time.Unix(0, p.SealedAt).UTC()
+	if !strings.Contains(err.Error(), at.Format(time.RFC3339Nano)) {
+		t.Fatalf("message lacks the exact time: %v", err)
+	}
+	q, err := Restore(ctx, r.store(), "primary", r.keys, Target{At: at}, filepath.Join(t.TempDir(), "b.db"))
+	if err != nil || q.Seq != 1 {
+		t.Fatalf("rerun at the last verified point: %+v %v", q, err)
+	}
+}
+
+// Point-in-time restore stops at the last object sealed at or before At.
+func TestPointInTimeRestore(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "early")
+	r.poll()
+	mid := time.Now()
+	want := dump(t, r.path)
+	time.Sleep(2 * time.Millisecond)
+	write(t, r.signet, "late")
+	r.poll()
+	r.upload()
+	out := filepath.Join(t.TempDir(), "t.db")
+	if _, err := Restore(ctx, r.store(), "primary", r.keys, Target{At: mid}, out); err != nil {
+		t.Fatal(err)
+	}
+	if dump(t, out) != want {
+		t.Fatal("point-in-time restore went past the requested time")
+	}
+}
+
+// A write after the shipped point doesn't fail the drill, even in a table
+// it compares whole.
+func TestDrillToleratesWritesAfterTheShippedPoint(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "shipped")
+	r.poll()
+	r.upload()
+	actor := "Owner"
+	if _, err := r.signet.Write(ctx, signetdb.Provenance{DeviceID: "device-server", Actor: &actor, Harness: "test", Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+		_, err := w.PutBlob([]byte("a later blob"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.signet, "unshipped")
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK || res.StateTables == "compared" {
+		t.Fatalf("drill with later writes: %+v", res)
+	}
+}
+
+// Text a chain-code removal deleted after the shipped point is explained,
+// not a mismatch.
+func TestDrillExplainsARemovalSince(t *testing.T) {
+	r := newRig(t, true)
+	actor := "Owner"
+	p := signetdb.Provenance{DeviceID: "device-server", Actor: &actor, Harness: "test", Via: signetdb.ViaCLI}
+	if _, err := r.signet.Write(ctx, p, func(w *signetdb.Tx) error {
+		if _, err := w.ExecContext(ctx, "INSERT INTO chaincodes (chaincode_id, kind, title, origin, created_write) VALUES ('chc-one', 'bookmark', 't', 'imported', ?)", w.WriteID); err != nil {
+			return err
+		}
+		_, err := w.ExecContext(ctx, "INSERT INTO chaincode_text (chaincode_id, text) VALUES ('chc-one', 'text')")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.poll()
+	r.upload()
+	if _, err := r.signet.Write(ctx, p, func(w *signetdb.Tx) error {
+		if _, err := w.ExecContext(ctx, "INSERT INTO chaincode_removals (chaincode_id, reason, write_id) VALUES ('chc-one', 'requested', ?)", w.WriteID); err != nil {
+			return err
+		}
+		_, err := w.ExecContext(ctx, "DELETE FROM chaincode_text WHERE chaincode_id = 'chc-one'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK {
+		t.Fatalf("a removal since was reported: %+v", res)
+	}
+}
+
+// Derived tables that don't rebuild from the restored history fail the drill.
+func TestDrillChecksDerivedTables(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "x")
+	raw, err := sql.Open("sqlite", "file:"+r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("DELETE FROM item_ids"); err != nil {
+		t.Fatal(err)
+	}
+	r.poll()
+	r.upload()
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	if res.OK || !strings.Contains(strings.Join(res.Mismatches, " "), "derived") {
+		t.Fatalf("derived tables not checked: %+v", res)
+	}
+}
+
+// A snapshot that verifies but isn't a sound database fails the restore's
+// integrity check.
+func TestRestoreChecksIntegrity(t *testing.T) {
+	r := newRig(t, true)
+	gen := newGeneration(time.Now().Add(time.Hour))
+	junk := bytes.Repeat([]byte{0x41}, 8192)
+	copy(junk, "SQLite format 3\x00")
+	data, _, err := seal(Header{Stream: "primary", Generation: gen, Seq: 0, Kind: KindSnapshot, Prev: zeroHash, PageSize: 4096}, junk, r.keys.Signing, r.keys.Recipients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store().Put(ObjectName("primary", gen, 0), data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(ctx, r.store(), "primary", r.keys, Target{Generation: gen}, filepath.Join(t.TempDir(), "x.db")); err == nil {
+		t.Fatal("a corrupt snapshot restored")
+	}
+}
+
+// A database that shrinks restores at its new size.
+func TestRestoreTruncatesToTheCommittedSize(t *testing.T) {
+	r := newRig(t, true)
+	for i := range 40 {
+		write(t, r.signet, strings.Repeat(fmt.Sprintf("bulk %d ", i), 500))
+	}
+	r.poll()
+	raw, err := sql.Open("sqlite", "file:"+r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("DROP TABLE search_fts; DROP TABLE embeddings; VACUUM"); err != nil {
+		t.Fatal(err)
+	}
+	r.poll()
+	r.upload()
+	out, _, err := restoreLatest(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := func(path string) int {
+		db, _ := readOnly(path)
+		defer db.Close()
+		var n int
+		db.QueryRow("PRAGMA page_count").Scan(&n)
+		return n
+	}
+	info, _ := os.Stat(out)
+	if pages(out) != pages(r.path) || info.Size() != int64(pages(r.path))*4096 {
+		t.Fatalf("restored %d pages (%d bytes), live %d", pages(out), info.Size(), pages(r.path))
+	}
+}
+
+// Start refuses a snapshot while a reader keeps the checkpoint incomplete.
+func TestStartRefusesAnIncompleteCheckpoint(t *testing.T) {
+	r := newRig(t, true)
+	reader, err := readOnly(r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	tx, err := reader.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	tx.QueryRow("SELECT count(*) FROM writes").Scan(&n)
+	write(t, r.signet, "after the reader")
+	before := r.ship.Generation()
+	if err := r.ship.Start(ctx); err == nil || r.ship.Generation() != before {
+		t.Fatalf("a snapshot was taken past an incomplete checkpoint: %v", err)
+	}
+	tx.Rollback()
+	if err := r.ship.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An object signed, named and placed correctly, but chained to the wrong
+// predecessor, is refused by the chain alone.
+func TestRestoreRefusesAWrongPredecessor(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "a")
+	r.poll()
+	write(t, r.signet, "b")
+	r.poll()
+	r.upload()
+	gen := r.ship.Generation()
+	data, _, err := seal(Header{Stream: "primary", Generation: gen, Seq: 2, Kind: KindSegment, Prev: strings.Repeat("ab", 32), PageSize: 4096}, nil, r.keys.Signing, r.keys.Recipients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(r.cfg.Destinations[0].Path, ObjectName("primary", gen, 2)), data, 0600)
+	if _, _, err := restoreLatest(t, r); !errors.Is(err, ErrGap) || !strings.Contains(err.Error(), "doesn't follow") {
+		t.Fatalf("wrong predecessor: %v", err)
+	}
+}
+
+// readCommitted, unit by unit, on WAL bytes built here.
+func TestReadCommittedStopsAtTheLastCommitAndAtBadFrames(t *testing.T) {
+	const ps = 512
+	header := make([]byte, walHeaderSize)
+	binary.BigEndian.PutUint32(header[0:], walMagicLE)
+	binary.BigEndian.PutUint32(header[4:], 3007000)
+	binary.BigEndian.PutUint32(header[8:], ps)
+	binary.BigEndian.PutUint32(header[16:], 11)
+	binary.BigEndian.PutUint32(header[20:], 22)
+	ck := walChecksum(false, header[:24], [2]uint32{})
+	binary.BigEndian.PutUint32(header[24:], ck[0])
+	binary.BigEndian.PutUint32(header[28:], ck[1])
+	frame := func(page, commit uint32, salt1 uint32, prev [2]uint32) ([]byte, [2]uint32) {
+		f := make([]byte, walFrameHeaderSize+ps)
+		binary.BigEndian.PutUint32(f[0:], page)
+		binary.BigEndian.PutUint32(f[4:], commit)
+		binary.BigEndian.PutUint32(f[8:], salt1)
+		binary.BigEndian.PutUint32(f[12:], 22)
+		for i := walFrameHeaderSize; i < len(f); i++ {
+			f[i] = byte(page)
+		}
+		c := walChecksum(false, f[:8], prev)
+		c = walChecksum(false, f[walFrameHeaderSize:], c)
+		binary.BigEndian.PutUint32(f[16:], c[0])
+		binary.BigEndian.PutUint32(f[20:], c[1])
+		return f, c
+	}
+	write := func(frames ...[]byte) string {
+		p := filepath.Join(t.TempDir(), "test.db-wal")
+		os.WriteFile(p, append(append([]byte{}, header...), bytes.Join(frames, nil)...), 0600)
+		return p
+	}
+	h := walHeader{Magic: walMagicLE, PageSize: ps, Salt1: 11, Salt2: 22, Checksum: ck}
+	f1, c1 := frame(1, 0, 11, ck)
+	f2, c2 := frame(2, 2, 11, c1) // commit
+	f3, c3 := frame(3, 0, 11, c2) // an unfinished transaction
+	frames, end, _ := readCommitted(write(f1, f2, f3), h, 0, ck)
+	if len(frames) != 2 || end != c2 {
+		t.Fatalf("commit boundary: %d frames", len(frames))
+	}
+	stale, _ := frame(3, 3, 99, c2) // another WAL's salt
+	if frames, _, _ := readCommitted(write(f1, f2, stale), h, 0, ck); len(frames) != 2 {
+		t.Fatalf("salt check: %d frames", len(frames))
+	}
+	bad, _ := frame(3, 3, 11, c2)
+	bad[walFrameHeaderSize] ^= 1 // the page changed after its checksum
+	if frames, _, _ := readCommitted(write(f1, f2, bad), h, 0, ck); len(frames) != 2 {
+		t.Fatalf("checksum check: %d frames", len(frames))
+	}
+	_ = c3
+}
+
+// On a filesystem whose modification times are coarse, a foreign
+// checkpoint can leave the file's stamp unchanged. The pin is what keeps
+// that from losing a commit: the checkpoint can't copy or truncate past it.
+func TestThePinHoldsWhereTheStampCantSee(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "sealed")
+	// Right after our complete checkpoint the WAL may restart, so only the
+	// stamp, or the pin, can tell a foreign checkpoint from ours.
+	if ok, err := r.ship.Checkpoint(ctx); err != nil || !ok {
+		t.Fatalf("checkpoint: %v %v", ok, err)
+	}
+	info, err := os.Stat(r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Large enough for overflow pages of its own, which no later write's
+	// frames carry: if this commit is lost, the restore shows it.
+	write(t, r.signet, strings.Repeat("unsealed ", 2000))
+	raw, err := sql.Open("sqlite", "file:"+r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	raw.Close()
+	if now, _ := os.Stat(r.path); now.Size() != info.Size() {
+		// Keep the size too, as if the file had room: only the pin can tell.
+		os.Truncate(r.path, info.Size())
+	}
+	os.Chtimes(r.path, info.ModTime(), info.ModTime()) // as a coarse clock would
+	write(t, r.signet, "after")
+	r.poll()
+	r.upload()
+	out, _, err := restoreLatest(t, r)
+	if err != nil || dump(t, out) != dump(t, r.path) {
+		t.Fatalf("a commit was lost: %v", err)
 	}
 }
