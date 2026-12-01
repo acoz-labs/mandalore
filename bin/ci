@@ -78,6 +78,10 @@ go test -race ./...
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.
 go test -count=1 -run '^TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency)$' ./internal/server/
+# The public evaluation against v2.5.1's baseline (acceptance 2) runs on a
+# plain build too: it is deterministic, and under the race detector it alone
+# takes minutes of the server package's ten.
+go test -count=1 -run '^TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)$' ./internal/server/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

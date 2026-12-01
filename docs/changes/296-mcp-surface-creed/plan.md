@@ -259,8 +259,10 @@ As built:
   the harness's hash.
 - **`bin/ci`**: `TestEvaluationMeetsTheBaseline` runs every tuning
   question and fails on any set that does worse than v2.5.1 by the rule
-  in "Acceptance 2: sets, baseline and rules", or when the set file's
-  hash differs from the baseline's. The existing floors test
+  in "Acceptance 2: sets, baseline and rules", or when the set file's or
+  harness's hash differs from the baseline's. It runs on a plain build,
+  in its own `bin/ci` step beside the latency checks, and skips under the
+  race detector, where it alone took minutes of the server package's ten. The existing floors test
   (`TestContextSelectionEvaluation` with its calibration checks) stays
   unchanged beside it, as the plan said the floors would; its runner was
   not moved into the library, so its assertions stay exactly as reviewed.

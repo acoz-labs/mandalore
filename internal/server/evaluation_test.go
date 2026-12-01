@@ -18,6 +18,9 @@ const (
 
 func evalSignet(t *testing.T) (*memory.Service, evaluation.Set) {
 	t.Helper()
+	if raceEnabled {
+		t.Skip("bin/ci runs the evaluation on a plain build; it is deterministic, and slow under the race detector")
+	}
 	set, err := evaluation.Load(evalSetPath)
 	if err != nil {
 		t.Fatal(err)

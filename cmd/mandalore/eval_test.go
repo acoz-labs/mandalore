@@ -28,8 +28,23 @@ func errorCode(v map[string]any) string {
 	return ""
 }
 
+// smallSet is a two-record synthetic set: enough to exercise the command,
+// cheap under the race detector (the public set runs in internal/server).
+const smallSet = `{
+ "records": [
+  {"record": "record-eval-units", "kind": "preference", "scope": {"kind": "signet", "id": ""}, "summary": "Units and clock", "body": "Metric units and a 24-hour clock.", "recorded_at": "2026-01-02T00:00:00Z"},
+  {"record": "record-eval-editor", "kind": "preference", "scope": {"kind": "signet", "id": ""}, "summary": "Editor", "body": "Helix, spaces not tabs, indent width 4.", "recorded_at": "2026-01-02T00:00:00Z"}
+ ],
+ "cases": [{"name": "editor", "expect": "record-eval-editor", "question": "Which editor do I use?", "paraphrase": "What do I edit code in?", "variant": "Is Helix my editor?"}],
+ "no_memory": {"tune": ["What is the capital of Peru?"], "held_out": ["How tall is Everest?"]},
+ "short": {"tune": [{"prompt": "Helix?", "expect": "record-eval-editor"}]}
+}`
+
 func TestEvalWritesTheReportOutsideRepositories(t *testing.T) {
-	set := filepath.Join("..", "..", "internal", "server", "testdata", "context-eval.json")
+	set := filepath.Join(t.TempDir(), "set.json")
+	if err := os.WriteFile(set, []byte(smallSet), 0600); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(t.TempDir(), "report")
 	log := filepath.Join(t.TempDir(), "corrections.jsonl")
 	if err := os.WriteFile(log, []byte(`{"date":"2026-11-30","question_id":"short/0","release":"3.0.0","kind":"label","note":"synthetic","expect":"record-eval-units"}`+"\n"), 0600); err != nil {
