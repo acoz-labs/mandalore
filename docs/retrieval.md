@@ -493,6 +493,22 @@ under three letters, so a record found by recall through "go" can miss.
 Synonyms still miss. Five recall queries rank their answer lower than 2.0.3
 did; see [the release notes](releases/2.1.0.md#known-deviations).
 
+## 3.0 search index
+
+3.0 searches a derived index in `signet.db` (`docs/design/3.0/02-retrieval.md`,
+build decisions). From #296 PR 1 the index is kept with every write, rebuilt
+by import and checked when a signet opens to serve, but nothing served reads
+it yet: `memory_recall` and `memory_context` still rank with 2.x's scorer.
+To compare the index's keyword search with 2.x's ranking on the public
+evaluation set, run the evaluation with `MANDALORE_EVAL_RANKER=fts5`; it
+then ranks `memory_recall`'s queries by keyword search on a SQLite copy of
+the set and logs the report without checking the floors.
+
+```sh
+GOFLAGS=-count=1 go test ./internal/server -run TestContextSelectionEvaluation -v
+GOFLAGS=-count=1 MANDALORE_EVAL_RANKER=fts5 go test ./internal/server -run TestContextSelectionEvaluation -v
+```
+
 ## Reproduce measurements
 
 Use Go 1.26.11 on a disposable development checkout. These opt-in benchmarks create

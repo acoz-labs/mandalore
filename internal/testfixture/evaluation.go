@@ -156,3 +156,33 @@ func WriteEvaluation(t testing.TB, path, root string) (*memory.Service, Evaluati
 	}
 	return service, e
 }
+
+// WriteEvaluationDB writes the same records as WriteEvaluation into a new
+// signet.db at path with the given signet ID (the file signet's, so
+// signet-wide scopes match), through the engine's own sourced writes. The
+// evaluation compares its keyword search with 2.x's ranking on it.
+func WriteEvaluationDB(t testing.TB, e Evaluation, signetID, path string) *memory.Store {
+	t.Helper()
+	store, err := memory.CreateDB(path, memory.CreateDBInput{SignetID: signetID, Name: "Synthetic selection evaluation", DeviceID: "device-evaluation", DeviceLabel: "Synthetic evaluation host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	author := memory.Authorship{DeviceID: "device-evaluation", Actor: "Synthetic evaluator", Harness: "test"}
+	for _, r := range e.Records {
+		scope := e.Scopes[r.Record]
+		parent := ""
+		for i, v := range append(r.History, r.EvaluationVersion) {
+			rev := memory.Revision{Version: 1, ID: fmt.Sprintf("revision-%s-%d", r.Record[len("record-"):], i), RecordID: r.Record, Kind: r.Kind, Scope: scope, Summary: v.Summary, Body: v.Body, Sensitivity: "private", Volatility: "stable", RecordedAt: v.RecordedAt, EffectiveFrom: v.RecordedAt, Authorship: author, Evidence: memory.Evidence{Basis: "observation", Confidence: "high"}, Supersedes: []string{}, ChangeReason: "Synthetic evaluation revision"}
+			if parent != "" {
+				rev.Supersedes = []string{parent}
+			}
+			source := memory.Source{Version: 1, ID: "source-" + rev.ID, Kind: "observation", Summary: "Synthetic checkpoint evidence", DeviceID: author.DeviceID, RecordedAt: rev.RecordedAt}
+			rev.Evidence.SourceRefs = []string{source.ID}
+			if err := store.PutSourced(rev, source); err != nil {
+				t.Fatalf("%s: %v", rev.ID, err)
+			}
+			parent = rev.ID
+		}
+	}
+	return store
+}

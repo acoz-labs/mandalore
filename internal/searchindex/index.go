@@ -1,0 +1,291 @@
+// Package searchindex keeps a signet's search index and searches it
+// (docs/design/3.0/02-retrieval.md).
+//
+// The index is derived: search_items holds one row per searchable piece,
+// and search_fts is an FTS5 table over it with external content, kept in
+// step by explicit statements. Every function that changes the index runs
+// inside the caller's write transaction, so the index changes in the same
+// commit as the history it reflects and a filter can't lag.
+package searchindex
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Reader is a transaction or connection the index reads through. Run
+// Check and Keyword in one read transaction for a consistent view.
+type Reader interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// Querier is a write transaction the index changes through.
+type Querier interface {
+	Reader
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// Item classes in this build. Later builds add adopted items, pucks,
+// attachments, chain codes and to-dos.
+const (
+	ClassRecord  = "record"
+	ClassJournal = "journal"
+)
+
+// item is one search_items row.
+type item struct {
+	ItemID, OwnerID, Class string
+	Scope, Kind            sql.NullString
+	Chunk                  int
+	Summary, Body          string
+	Identifiers            string
+}
+
+func (i item) key() string {
+	return fmt.Sprintf("%s|%s|%s|%v|%v|%d|%q|%q|%q", i.ItemID, i.OwnerID, i.Class, i.Scope, i.Kind, i.Chunk, i.Summary, i.Body, i.Identifiers)
+}
+
+// scopeID is the ID part of a '<kind>:<id>' scope key.
+func scopeID(scope sql.NullString) string {
+	if !scope.Valid {
+		return ""
+	}
+	_, id, _ := strings.Cut(scope.String, ":")
+	return id
+}
+
+// recordItems are a record's pieces: one per current head while the record
+// is visible (record_state), none while it is withheld. A record in content
+// conflict has one piece per head, numbered in head-ID order. A record in
+// move conflict has no current scope, so its pieces have none either.
+func recordItems(ctx context.Context, q Reader, recordID string) ([]item, error) {
+	var heads, visibility string
+	var scope, kind sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT s.heads, s.visibility, s.current_scope, r.kind
+		FROM record_state s JOIN records r ON r.record_id = s.record_id WHERE s.record_id = ?`, recordID).Scan(&heads, &visibility, &scope, &kind)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if visibility != "visible" {
+		return nil, nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(heads), &ids); err != nil {
+		return nil, fmt.Errorf("record %s: heads: %w", recordID, err)
+	}
+	sort.Strings(ids)
+	out := make([]item, 0, len(ids))
+	for n, id := range ids {
+		it := item{ItemID: fmt.Sprintf("%s#%d", recordID, n), OwnerID: recordID, Class: ClassRecord, Scope: scope, Kind: kind, Chunk: n}
+		if err := q.QueryRowContext(ctx, "SELECT summary, body FROM revisions WHERE revision_id = ? AND record_id = ?", id, recordID).Scan(&it.Summary, &it.Body); err != nil {
+			return nil, fmt.Errorf("record %s: head %s: %w", recordID, id, err)
+		}
+		// 2.x's identifiers: the revision, its record and its scope's ID.
+		it.Identifiers = strings.TrimSpace(id + " " + recordID + " " + scopeID(scope))
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+// journalItem is a journal entry's one piece. Entries have a kind and a
+// summary and are never withdrawn.
+func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) {
+	it := item{ItemID: entryID + "#0", OwnerID: entryID, Class: ClassJournal}
+	err := q.QueryRowContext(ctx, "SELECT scope, kind, summary FROM journal_entries WHERE entry_id = ?", entryID).Scan(&it.Scope, &it.Kind, &it.Summary)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	it.Identifiers = strings.TrimSpace(entryID + " " + scopeID(it.Scope))
+	return []item{it}, nil
+}
+
+// unindex removes an owner's pieces from search_fts and search_items.
+func unindex(ctx context.Context, tx Querier, class, owner string) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO search_fts (search_fts, rowid, summary, body, identifiers, label)
+		SELECT 'delete', rowid, summary, body, identifiers, label FROM search_items WHERE class = ? AND owner_id = ?`, class, owner); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM search_items WHERE class = ? AND owner_id = ?", class, owner)
+	return err
+}
+
+func insert(ctx context.Context, tx Querier, items []item) error {
+	for _, it := range items {
+		var rowid int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO search_items (item_id, owner_id, class, scope, kind, chunk, heading_path, label, summary, body, identifiers)
+			VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?) RETURNING rowid`,
+			it.ItemID, it.OwnerID, it.Class, it.Scope, it.Kind, it.Chunk, it.Summary, it.Body, it.Identifiers).Scan(&rowid); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO search_fts (rowid, summary, body, identifiers, label) VALUES (?, ?, ?, ?, NULL)",
+			rowid, it.Summary, it.Body, it.Identifiers); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// IndexRecord replaces a record's pieces with those of its current
+// record_state row. Call it in the write transaction that changed the row,
+// after the row is written.
+func IndexRecord(ctx context.Context, tx Querier, recordID string) error {
+	if err := unindex(ctx, tx, ClassRecord, recordID); err != nil {
+		return err
+	}
+	items, err := recordItems(ctx, tx, recordID)
+	if err != nil {
+		return err
+	}
+	return insert(ctx, tx, items)
+}
+
+// IndexJournal indexes a journal entry in the transaction that appended it.
+func IndexJournal(ctx context.Context, tx Querier, entryID string) error {
+	if err := unindex(ctx, tx, ClassJournal, entryID); err != nil {
+		return err
+	}
+	items, err := journalItem(ctx, tx, entryID)
+	if err != nil {
+		return err
+	}
+	return insert(ctx, tx, items)
+}
+
+// owners lists every record in record_state and every journal entry.
+func owners(ctx context.Context, q Reader) (records, entries []string, err error) {
+	list := func(query string) ([]string, error) {
+		rows, err := q.QueryContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out = append(out, id)
+		}
+		return out, rows.Err()
+	}
+	if records, err = list("SELECT record_id FROM record_state ORDER BY record_id"); err != nil {
+		return nil, nil, err
+	}
+	entries, err = list("SELECT entry_id FROM journal_entries ORDER BY entry_id")
+	return records, entries, err
+}
+
+// Rebuild replaces the whole index with one derived from record_state and
+// the journal, inside the caller's write transaction. Import, and opening
+// a signet whose index disagrees with its history, use it.
+func Rebuild(ctx context.Context, tx Querier) error {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO search_fts (search_fts) VALUES ('delete-all')"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items"); err != nil {
+		return err
+	}
+	records, entries, err := owners(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, id := range records {
+		items, err := recordItems(ctx, tx, id)
+		if err == nil {
+			err = insert(ctx, tx, items)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, id := range entries {
+		items, err := journalItem(ctx, tx, id)
+		if err == nil {
+			err = insert(ctx, tx, items)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Check compares the stored index with one derived from history. It lists
+// differences by item ID; an empty list means search_items is exact.
+// CheckFTS checks the other half, search_fts against search_items.
+func Check(ctx context.Context, q Reader) ([]string, error) {
+	records, entries, err := owners(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]string{}
+	add := func(items []item, err error) error {
+		for _, it := range items {
+			want[it.ItemID] = it.key()
+		}
+		return err
+	}
+	for _, id := range records {
+		if err := add(recordItems(ctx, q, id)); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range entries {
+		if err := add(journalItem(ctx, q, id)); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := q.QueryContext(ctx, `SELECT item_id, owner_id, class, scope, kind, chunk, summary, body, identifiers FROM search_items
+		WHERE class IN ('record', 'journal')`)
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]string{}
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.ItemID, &it.OwnerID, &it.Class, &it.Scope, &it.Kind, &it.Chunk, &it.Summary, &it.Body, &it.Identifiers); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		have[it.ItemID] = it.key()
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var diffs []string
+	for id, k := range want {
+		if got, ok := have[id]; !ok {
+			diffs = append(diffs, "missing "+id)
+		} else if got != k {
+			diffs = append(diffs, "differs "+id)
+		}
+	}
+	for id := range have {
+		if _, ok := want[id]; !ok {
+			diffs = append(diffs, "extra "+id)
+		}
+	}
+	sort.Strings(diffs)
+	return diffs, nil
+}
+
+// CheckFTS runs FTS5's integrity check of search_fts against its content
+// table, search_items, so a row mapping broken by a rowid change shows. It
+// changes nothing, but FTS5 runs it as an INSERT, so it needs a write
+// transaction. A nil error means the two agree.
+func CheckFTS(ctx context.Context, tx Querier) error {
+	_, err := tx.ExecContext(ctx, "INSERT INTO search_fts (search_fts, rank) VALUES ('integrity-check', 1)")
+	return err
+}

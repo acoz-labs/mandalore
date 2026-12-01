@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
@@ -899,6 +900,9 @@ func (b *sqliteStore) putJournal(e JournalEntry) error {
 		e.ID, scope, e.Kind, e.Summary, tx.WriteID); err != nil {
 		return err
 	}
+	if err := searchindex.IndexJournal(bg, tx, e.ID); err != nil {
+		return err
+	}
 	return itemID(tx, e.ID, "journal")
 }
 
@@ -1121,8 +1125,9 @@ func storedStates(q querier) (map[string]stateRow, error) {
 	return out, rows.Err()
 }
 
-// refreshDerived brings record_state up to date inside the write's
-// transaction, so it never disagrees with committed history.
+// refreshDerived brings record_state, and the search index of every record
+// whose state changed, up to date inside the write's transaction, so
+// neither disagrees with committed history.
 func (b *sqliteStore) refreshDerived(tx *signetdb.Tx) error {
 	signetID, err := b.db.Meta(bg, "signet_id")
 	if err != nil {
@@ -1146,13 +1151,16 @@ func (b *sqliteStore) refreshDerived(tx *signetdb.Tx) error {
 			id, row.heads, row.scope, row.visibility, row.content, row.move); err != nil {
 			return err
 		}
+		if err := searchindex.IndexRecord(bg, tx, id); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// RebuildDerived fills a SQLite signet's derived tables (record_state and
-// item_ids) from its history, inside the caller's transaction, as an import
-// does after loading the history rows.
+// RebuildDerived fills a SQLite signet's derived tables (record_state,
+// item_ids and the search index) from its history, inside the caller's
+// transaction, as an import does after loading the history rows.
 func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
 	want, err := deriveStates(tx, signetID)
 	if err != nil {
@@ -1170,8 +1178,10 @@ func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM item_ids"); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs)
-	return err
+	if _, err := tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs); err != nil {
+		return err
+	}
+	return searchindex.Rebuild(ctx, tx)
 }
 
 // ---- check --------------------------------------------------------------

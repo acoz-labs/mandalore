@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
@@ -206,6 +207,12 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 		}
 		return nil, err
 	}
+	// A signet written before the search index existed, or whose index
+	// disagrees with its history, gets a fresh index before it serves.
+	if err := s.db.ensureIndex(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("search index: %w", err)
+	}
 	// Foundling connections and canon snapshots live here (LocalDir).
 	if err := os.MkdirAll(s.db.local, 0700); err != nil {
 		s.Close()
@@ -265,3 +272,29 @@ func (s *Store) DB() *signetdb.Store {
 
 // Close releases a SQLite signet's connections.
 func (s *Service) Close() error { return s.store.Close() }
+
+// ensureIndex rebuilds the search index when it differs from the one
+// history derives, or search_fts disagrees with search_items, in one
+// transaction that records no write: the index is derived data
+// (docs/design/3.0/02-retrieval.md).
+func (b *sqliteStore) ensureIndex() error {
+	diffs, err := readTx(b, func(q querier) ([]string, error) { return searchindex.Check(bg, q) })
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	err = b.db.Transact(bg, func(tx *signetdb.Tx) error {
+		if len(diffs) == 0 && searchindex.CheckFTS(bg, tx) == nil {
+			return nil
+		}
+		return searchindex.Rebuild(bg, tx)
+	})
+	if len(diffs) == 0 && signetdb.IsBusy(err) {
+		// Another process held the write lock past the write wait;
+		// search_items is exact, and only the FTS5 check needed the lock.
+		// Open anyway.
+		return nil
+	}
+	return err
+}

@@ -1,13 +1,18 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -79,6 +84,9 @@ type evalRank struct {
 func recallRanks(t *testing.T, m *memory.Service, e testfixture.Evaluation, prompt, record string) []string {
 	t.Helper()
 	scope := e.Scopes[record]
+	if ftsRanker != nil {
+		return ftsRanks(t, m, scope, prompt)
+	}
 	p, err := m.Recall(prompt, &scope, 5, 8192)
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +96,31 @@ func recallRanks(t *testing.T, m *memory.Service, e testfixture.Evaluation, prom
 		ids = append(ids, h.RecordID)
 	}
 	return ids
+}
+
+// ftsRanker, when set (MANDALORE_EVAL_RANKER=fts5), is a migrated SQLite
+// copy of the evaluation signet whose FTS5 keyword search ranks
+// memory_recall's queries instead of 2.x's scorer (#296 PR 1's
+// measurement). Nothing served uses that ranking yet.
+var ftsRanker *sql.DB
+
+// ftsRanks is the keyword search's record IDs for the prompt over the
+// scope and signet-wide memory, as a scoped memory_recall searches, cut at
+// memory_recall's default of 5.
+func ftsRanks(t *testing.T, m *memory.Service, scope memory.Scope, prompt string) []string {
+	t.Helper()
+	scopes := []string{scope.Kind + ":" + scope.ID, "signet:" + m.ID()}
+	hits, err := searchindex.Keyword(context.Background(), ftsRanker, prompt, searchindex.Filter{Scopes: scopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{}
+	for _, h := range hits {
+		if !slices.Contains(ids, h.OwnerID) {
+			ids = append(ids, h.OwnerID)
+		}
+	}
+	return ids[:min(len(ids), 5)]
 }
 
 var contextRecordID = regexp.MustCompile(`, (record-[a-z0-9-]+), device `)
@@ -159,14 +192,7 @@ func runEvaluation(t *testing.T, m *memory.Service, e testfixture.Evaluation) ev
 			return
 		}
 		if _, ok := recalled[text]; !ok {
-			scope := e.Scopes[c.Expect]
-			p, err := m.Recall(text, &scope, 5, 8192)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, h := range p.Current {
-				recalled[text] = append(recalled[text], h.RecordID)
-			}
+			recalled[text] = recallRanks(t, m, e, text, c.Expect)
 		}
 		top := ""
 		if r := recalled[text]; len(r) > 0 {
@@ -369,6 +395,12 @@ func logReport(t *testing.T, r evalReport) {
 func TestContextSelectionEvaluation(t *testing.T) {
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	m.CacheReads() // as the server does
+	if os.Getenv("MANDALORE_EVAL_RANKER") == "fts5" {
+		db := testfixture.WriteEvaluationDB(t, e, m.ID(), filepath.Join(t.TempDir(), "signet.db"))
+		defer db.Close()
+		ftsRanker = db.DB().Reader()
+		defer func() { ftsRanker = nil }()
+	}
 	r := runEvaluation(t, m, e)
 	if path := os.Getenv("MANDALORE_EVAL_REPORT"); path != "" {
 		data, _ := json.MarshalIndent(r, "", " ")
@@ -377,5 +409,9 @@ func TestContextSelectionEvaluation(t *testing.T) {
 		}
 	}
 	logReport(t, r)
+	if ftsRanker != nil {
+		t.Log("MANDALORE_EVAL_RANKER=fts5: a measurement, not checked against the floors")
+		return
+	}
 	assertEvaluation(t, r)
 }

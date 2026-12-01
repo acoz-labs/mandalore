@@ -187,6 +187,45 @@ about 1.4 s p95) are not part of 3.0.
   add a time-based split: misses collected after a release are scored on the
   next one and never tuned on in the same cycle.
 
+### Build decisions (issue 2, #296)
+
+- **The index package** (PR 1). `internal/searchindex` keeps
+  `search_items` and `search_fts` and runs keyword search. It is storage
+  only, like `signetdb`, so the engine can call it inside its write
+  transactions; ranking, fusion and the gate come in a separate package.
+- **When the index changes** (PR 1). A record's pieces are rewritten in
+  the write transaction that changes its `record_state` row; a journal
+  entry is indexed in the transaction that appends it; import rebuilds the
+  whole index with the other derived tables. Opening a signet to serve
+  checks the index against history (and `search_fts` against
+  `search_items`) and rebuilds it in one transaction when they differ, so
+  signets written before the index existed get one.
+- **A record's pieces** (PR 1). A visible record has one piece per current
+  head: one normally, one per head, in head-ID order, while its content is
+  in conflict. A withheld record (withdrawn, visibility conflict,
+  unreviewed content) has none. A record in move conflict has no current
+  scope, so its pieces carry none and only an all-scope search finds them.
+  Effective time is applied at query time, not in the index.
+- **Identifiers match exactly** (PR 1). BM25 runs over summary (4), body
+  (1) and label (2) only, because the porter stemmer and FTS5's tokenizer
+  would match identifiers by stem or by a piece of an ID. A separate query
+  finds pieces whose identifiers (revision ID, record ID, scope ID) hold
+  one of the query's 2.x terms exactly, and a piece with more exact
+  identifier matches ranks ahead of every piece with fewer. Each query
+  term is quoted as an FTS5 phrase, so prompt text is never FTS5 syntax.
+- **Measured against 2.x before anything serves it** (PR 1). On the
+  public evaluation's tuning split, keyword search alone ranked the
+  expected record first for 79.5% of queries (2.x: 77.3%) and in the top 3
+  for 92.0% (2.x: 93.2%, one query more). It put the newer of two
+  decisions first in 0 of 6 pairs (2.x: 6), which is the "newer decision
+  first" soft weight fusion adds. The per-prompt context was unchanged;
+  it still ranks with 2.x's scorer.
+- **The keyword list is re-scored with 2.x's scorer** (PR 4). Because
+  keyword search alone loses a top-3 place to 2.x, the keyword list that
+  fusion and the keyword-only fallback use takes FTS5's candidates and
+  ranks them with 2.x's lexical scorer, which the rules gate already
+  keeps. FTS5 finds the candidates; 2.x's scorer orders them.
+
 ## Reasons
 
 - Keyword search alone misses answers phrased differently from the question;
