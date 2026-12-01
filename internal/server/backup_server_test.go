@@ -105,14 +105,28 @@ func TestSealFailureIsFailing(t *testing.T) {
 	eventually(t, 5*time.Second, "the stream recovers", func() bool { return streamState(t, c, "a") == "shipped" })
 }
 
-// The backup's secrets leave the process environment once loaded, so no
-// child process (canon refresh's git and ssh) inherits them.
+// The backup's secrets, a remote destination's credentials included, leave
+// the process environment once loaded, so no child process (canon
+// refresh's git and ssh) inherits them; the server keeps them to reopen a
+// store.
 func TestBackupSecretsLeaveTheEnvironment(t *testing.T) {
-	c, _, _, _ := backedUp(t)
-	for _, name := range []string{c.Backup.IdentityEnv, c.Backup.SigningKeyEnv} {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+	if err := os.Mkdir(c.Backup.Destinations[0].Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_REMOTE_ACCESS", "synthetic-access-key")
+	t.Setenv("TEST_REMOTE_SECRET", "synthetic-secret-key")
+	c.Backup.Destinations = append(c.Backup.Destinations, backup.Destination{Name: "remote", Kind: "s3", Endpoint: "http://127.0.0.1:9",
+		Bucket: "synthetic-backups", Region: "us-east-1", AccessKeyEnv: "TEST_REMOTE_ACCESS", SecretKeyEnv: "TEST_REMOTE_SECRET"})
+	s, _, _ := startServer(t, c)
+	for _, name := range c.Backup.SecretVariables() {
 		if _, ok := os.LookupEnv(name); ok {
 			t.Errorf("%s is still in the environment", name)
 		}
+	}
+	if s.keys.Lookup("TEST_REMOTE_SECRET") != "synthetic-secret-key" {
+		t.Fatal("the server didn't keep the destination's credentials")
 	}
 }
 

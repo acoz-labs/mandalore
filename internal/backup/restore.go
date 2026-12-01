@@ -34,7 +34,7 @@ func Restore(ctx context.Context, store Store, stream string, keys Keys, target 
 	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
 		return none, errors.New("restore target already exists")
 	}
-	names, err := store.List(stream + "/")
+	names, err := store.List(ctx, stream+"/")
 	if err != nil {
 		return none, err
 	}
@@ -63,7 +63,7 @@ func Restore(ctx context.Context, store Store, stream string, keys Keys, target 
 		if !ok {
 			continue // a generation whose snapshot never arrived
 		}
-		raw, err := store.Get(first)
+		raw, err := store.Get(ctx, first)
 		if err != nil {
 			return none, err
 		}
@@ -127,7 +127,7 @@ func replay(ctx context.Context, store Store, objects map[uint64]string, snap He
 		if !exists {
 			return reached.point(), fmt.Errorf("%w: object %d is missing; the last verified point is %s", ErrGap, seq, describe(reached))
 		}
-		raw, err := store.Get(name)
+		raw, err := store.Get(ctx, name)
 		if err != nil {
 			return reached.point(), err
 		}

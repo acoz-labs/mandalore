@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/serverdb"
@@ -63,7 +64,11 @@ type Shipper struct {
 	pinDB *sql.DB
 	pin   *sql.Tx
 
-	uploadMu sync.Mutex // one upload at a time
+	uploadMu     sync.Mutex  // one upload at a time
+	prunePending atomic.Bool // a new generation started; prune after upload
+
+	storesMu sync.Mutex
+	stores   map[string]Store // each destination's, kept open between uploads
 
 	mu         sync.Mutex
 	generation string
@@ -100,7 +105,7 @@ var (
 	// spoolWrite writes a spool object durably; a test fails it midway.
 	spoolWrite = writeSynced
 	// openStore opens a destination; a test swaps in one that fails.
-	openStore = func(d Destination) (Store, error) { return d.Open() }
+	openStore = func(d Destination, k Keys) (Store, error) { return d.OpenWith(k.Lookup) }
 	// afterDrillDir sees the drill's temporary directory.
 	afterDrillDir func(dir string)
 	// afterSpool fails just after the spool holds a new object, as a crash
@@ -139,7 +144,33 @@ func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now fu
 // Close releases the pin and the shipper's connections.
 func (s *Shipper) Close() error {
 	s.releasePin()
-	return errors.Join(s.pinDB.Close(), s.ckpt.Close())
+	errs := []error{s.pinDB.Close(), s.ckpt.Close()}
+	s.storesMu.Lock()
+	for _, st := range s.stores {
+		errs = append(errs, st.Close())
+	}
+	s.stores = nil
+	s.storesMu.Unlock()
+	return errors.Join(errs...)
+}
+
+// store returns a destination's store, opened once and kept: a remote
+// store holds its connection between uploads and reconnects on its own.
+func (s *Shipper) store(d Destination) (Store, error) {
+	s.storesMu.Lock()
+	defer s.storesMu.Unlock()
+	if st, ok := s.stores[d.Name]; ok {
+		return st, nil
+	}
+	st, err := openStore(d, s.keys)
+	if err != nil {
+		return nil, err
+	}
+	if s.stores == nil {
+		s.stores = map[string]Store{}
+	}
+	s.stores[d.Name] = st
+	return st, nil
 }
 
 func (s *Shipper) releasePin() {
@@ -257,7 +288,11 @@ func (s *Shipper) Start(ctx context.Context) error {
 			if err := s.saveState(ctx); err != nil {
 				return err
 			}
-			return s.prune(ctx)
+			// Old generations are pruned by the next upload, outside the
+			// lock and off the start: a slow destination never holds up
+			// sealing, a snapshot or the server's start.
+			s.prunePending.Store(true)
+			return nil
 		}
 		if attempt == 50 {
 			return errors.New("a reader kept the checkpoint from completing; no snapshot taken")
@@ -645,100 +680,39 @@ func (s *Shipper) upload(ctx context.Context, mayStart bool) error {
 	if err != nil {
 		return err
 	}
-	var failures []error
+	// Each destination uploads on its own, so a slow or stalled one never
+	// holds back the others.
+	type result struct {
+		newGeneration bool
+		failure, err  error
+	}
+	results := make([]result, len(s.cfg.Destinations))
+	var wg sync.WaitGroup
+	for i, d := range s.cfg.Destinations {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var r result
+			r.newGeneration, r.failure, r.err = s.uploadTo(ctx, d, objects, mayStart)
+			results[i] = r
+		}()
+	}
+	wg.Wait()
+	var failures, errs []error
 	newGeneration := false
-	for _, d := range s.cfg.Destinations {
-		store, err := openStore(d)
-		if err != nil {
-			return err
-		}
-		p, err := s.progressOf(ctx, d.Name)
-		if err != nil {
-			return err
-		}
-		if p.generation == "" {
-			// New to the stream: it takes the current generation if the
-			// spool still holds its snapshot, else it starts at the next one.
-			p = progress{s.Generation(), dropped}
-			for _, o := range objects {
-				if o.generation == p.generation && o.seq == 0 {
-					p.lastSeq = -1
-				}
-			}
-			if err := s.setProgress(ctx, d.Name, p); err != nil {
-				return err
-			}
-		}
-		if p.lastSeq == dropped && mayStart && p.generation >= s.Generation() {
-			// Only a destination that accepts a write again gets a new
-			// generation; a listing alone proves nothing.
-			probe := s.src.Stream + "/.probe"
-			if err := store.Put(probe, []byte("probe")); err == nil {
-				store.Delete(probe)
-				newGeneration = true
-			}
-		}
-		if p.lastSeq == dropped && p.generation >= s.Generation() {
-			// It holds nothing of the current generation and waits for the
-			// next; until then it is failing, never shipped.
-			if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
-				return err
-			}
-			failures = append(failures, fmt.Errorf("destination %s: waiting for a new generation after its backlog was dropped", d.Name))
-			continue
-		}
-		// The current generation's snapshot isn't backlog: a destination
-		// that answers always gets the chance to upload it, so a database
-		// larger than the cap is still backed up.
-		var backlog int64
-		current := s.Generation()
-		for _, o := range objects {
-			if needs(p, o) && !(o.seq == 0 && o.generation == current) {
-				backlog += o.size
-			}
-		}
-		if backlog > s.cap {
-			if err := s.setProgress(ctx, d.Name, progress{s.Generation(), dropped}); err != nil {
-				return err
-			}
-			if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
-				return err
-			}
-			failures = append(failures, fmt.Errorf("destination %s: backlog over its cap, dropped", d.Name))
-			continue
-		}
-		state := "shipped"
-		for _, o := range objects {
-			if !needs(p, o) {
-				continue
-			}
-			if o.seq != 0 && o.generation != p.generation {
-				continue // a later generation starts at its snapshot
-			}
-			data, err := os.ReadFile(filepath.Join(s.cfg.SpoolDir, filepath.FromSlash(o.name)))
-			if err != nil {
-				return err
-			}
-			if err := store.Put(o.name, data); err != nil {
-				state = "failing"
-				failures = append(failures, fmt.Errorf("destination %s: %w", d.Name, err))
-				break
-			}
-			p = progress{o.generation, int64(o.seq)}
-			if err := s.setProgress(ctx, d.Name, p); err != nil {
-				return err
-			}
-			seq := o.seq
-			if err := s.setState(ctx, d.Name, "pending", &seq, o.seq == 0); err != nil {
-				return err
-			}
-		}
-		if err := s.setState(ctx, d.Name, state, nil, false); err != nil {
-			return err
-		}
+	for _, r := range results {
+		newGeneration = newGeneration || r.newGeneration
+		failures = append(failures, r.failure)
+		errs = append(errs, r.err)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	if err := s.trimSpool(ctx, objects); err != nil {
 		return err
+	}
+	if s.prunePending.Swap(false) && !s.prune(ctx) {
+		s.prunePending.Store(true) // a destination wasn't reached: next time
 	}
 	if newGeneration {
 		if err := s.Start(ctx); err != nil {
@@ -747,6 +721,106 @@ func (s *Shipper) upload(ctx context.Context, mayStart bool) error {
 		return s.upload(ctx, false)
 	}
 	return errors.Join(failures...)
+}
+
+// uploadTo ships what one destination still needs. It reports whether the
+// destination asks for a new generation, the destination's own failure
+// (which makes it failing), and an error of the shipper's own state.
+func (s *Shipper) uploadTo(ctx context.Context, d Destination, objects []spooled, mayStart bool) (bool, error, error) {
+	newGeneration := false
+	var failure error
+	store, err := s.store(d)
+	if err != nil {
+		// A destination that can't open (its credentials missing) is
+		// failing; the others still ship.
+		if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
+			return false, nil, err
+		}
+		return false, fmt.Errorf("destination %s: %w", d.Name, err), nil
+	}
+	p, err := s.progressOf(ctx, d.Name)
+	if err != nil {
+		return false, nil, err
+	}
+	if p.generation == "" {
+		// New to the stream: it takes the current generation if the
+		// spool still holds its snapshot, else it starts at the next one.
+		p = progress{s.Generation(), dropped}
+		for _, o := range objects {
+			if o.generation == p.generation && o.seq == 0 {
+				p.lastSeq = -1
+			}
+		}
+		if err := s.setProgress(ctx, d.Name, p); err != nil {
+			return false, nil, err
+		}
+	}
+	if p.lastSeq == dropped && mayStart && p.generation >= s.Generation() {
+		// Only a destination that accepts a write again gets a new
+		// generation; a listing alone proves nothing.
+		probe := s.src.Stream + "/.probe"
+		if err := store.Put(ctx, probe, []byte("probe")); err == nil {
+			store.Delete(ctx, probe)
+			newGeneration = true
+		}
+	}
+	if p.lastSeq == dropped && p.generation >= s.Generation() {
+		// It holds nothing of the current generation and waits for the
+		// next; until then it is failing, never shipped.
+		if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
+			return false, nil, err
+		}
+		return newGeneration, fmt.Errorf("destination %s: waiting for a new generation after its backlog was dropped", d.Name), nil
+	}
+	// The current generation's snapshot isn't backlog: a destination
+	// that answers always gets the chance to upload it, so a database
+	// larger than the cap is still backed up.
+	var backlog int64
+	current := s.Generation()
+	for _, o := range objects {
+		if needs(p, o) && !(o.seq == 0 && o.generation == current) {
+			backlog += o.size
+		}
+	}
+	if backlog > s.cap {
+		if err := s.setProgress(ctx, d.Name, progress{s.Generation(), dropped}); err != nil {
+			return false, nil, err
+		}
+		if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
+			return false, nil, err
+		}
+		return false, fmt.Errorf("destination %s: backlog over its cap, dropped", d.Name), nil
+	}
+	state := "shipped"
+	for _, o := range objects {
+		if !needs(p, o) {
+			continue
+		}
+		if o.seq != 0 && o.generation != p.generation {
+			continue // a later generation starts at its snapshot
+		}
+		data, err := os.ReadFile(filepath.Join(s.cfg.SpoolDir, filepath.FromSlash(o.name)))
+		if err != nil {
+			return false, nil, err
+		}
+		if err := store.Put(ctx, o.name, data); err != nil {
+			state = "failing"
+			failure = fmt.Errorf("destination %s: %w", d.Name, err)
+			break
+		}
+		p = progress{o.generation, int64(o.seq)}
+		if err := s.setProgress(ctx, d.Name, p); err != nil {
+			return false, nil, err
+		}
+		seq := o.seq
+		if err := s.setState(ctx, d.Name, "pending", &seq, o.seq == 0); err != nil {
+			return false, nil, err
+		}
+	}
+	if err := s.setState(ctx, d.Name, state, nil, false); err != nil {
+		return false, nil, err
+	}
+	return newGeneration, failure, nil
 }
 
 // trimSpool removes objects no destination still needs.
@@ -781,15 +855,18 @@ func (s *Shipper) trimSpool(ctx context.Context, objects []spooled) error {
 
 // prune keeps the newest generations at every destination and deletes
 // older ones whole, never the middle of a chain.
-func (s *Shipper) prune(ctx context.Context) error {
+func (s *Shipper) prune(ctx context.Context) bool {
 	keep := s.cfg.retain()
+	reached := true
 	for _, d := range s.cfg.Destinations {
-		store, err := openStore(d)
+		store, err := s.store(d)
 		if err != nil {
-			return err
+			reached = false
+			continue // pruned once it opens
 		}
-		names, err := store.List(s.src.Stream + "/")
+		names, err := store.List(ctx, s.src.Stream+"/")
 		if err != nil {
+			reached = false
 			continue // an unreachable destination is pruned next time
 		}
 		gens := map[string][]string{}
@@ -803,13 +880,16 @@ func (s *Shipper) prune(ctx context.Context) error {
 			order = append(order, g)
 		}
 		sort.Strings(order)
+	generations:
 		for i := 0; i+keep < len(order); i++ {
 			for _, n := range gens[order[i]] {
-				if err := store.Delete(n); err != nil {
-					return err
+				// A destination that refuses deletes (an append-only bucket
+				// policy) keeps its old generations; the others still prune.
+				if err := store.Delete(ctx, n); err != nil {
+					break generations
 				}
 			}
 		}
 	}
-	return nil
+	return reached
 }

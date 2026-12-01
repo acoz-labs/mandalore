@@ -48,7 +48,9 @@ preflight.
    build 1 migrated.)
 7. **Server state.** Convert `oauth.json` and each signet's `devices.json`
    into `server.db`, so installations, grants, live tokens and passkeys keep
-   working and nobody approves clients again.
+   working and nobody approves clients again. (As built in #283 PR 3, this
+   step runs after `signet.db` verifies, and the migration is marked
+   verified only once it is done; see the open question on several slugs.)
 8. **Verify** (below). A passing check sets the migration to `verified`
    with its receipt; a failing one sets `failed`, and the server refuses to
    open a signet whose latest migration isn't `verified`.
@@ -145,6 +147,29 @@ twice. A harness refitted to 3.0 starts with new keys.
 - **Adopting foundling content during migration.** Canon sources need the
   network and changing remotes; keeping adoption out of migration keeps it
   repeatable.
+
+### Build decisions (#283)
+
+- **Layout.** `migrate from-2x --to DIR` writes `DIR/signets/<slug>/signet.db`
+  and `DIR/server.db`; a migrated server uses `DIR` as its `state_dir`.
+- **Preflight** also refuses while 2.x's OAuth lock is held or anything
+  answers on the 2.x server's `listen` address: the server must be
+  stopped, not only its writer lock free.
+- **Verification** compares every source, device, label, visibility event,
+  move and registration field by field, besides the counts and the sample.
+- **Empty strings.** 2.x accepts an empty model and session; they stay `''`,
+  not NULL, so they read back as written.
+- **`signet_meta.origin`** records how a signet began (created, or migrated
+  from 2.x), so a migrated signet whose migration row is missing is still
+  refused.
+- **Foundling local paths and credentials** don't move at migration: issue
+  5's adoption work gives them their 3.0 configuration. The 2.x foundling
+  tools keep reading the references the server configuration names.
+- **Commands retired on `main`** (#283 PR 5): `server migrate init`,
+  `server migrate verify` and `server reconcile`, which set up or repaired
+  a Git-backed 2.x server, stay on the `2.x` branch and return
+  `input.invalid` on `main`. The local 2.x checkout commands stay until the
+  3.0.0 release PR removes them.
 
 ## Open questions
 

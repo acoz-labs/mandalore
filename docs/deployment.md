@@ -86,7 +86,17 @@ server configuration names the variables in `identity_env` and
   backup object. Needed by the server only; restore and the drill verify
   with the public keys in the configuration.
 
-Give both to the server's process environment from a secret store; never
+A remote destination adds its own: for `s3`, the variables
+`access_key_env` and `secret_key_env` name (and `session_token_env`, if
+used), for example `MANDALORE_S3_ACCESS_KEY` and `MANDALORE_S3_SECRET_KEY`;
+for `sftp`, the private key `private_key_env` names, for example
+`MANDALORE_SFTP_KEY`. The server and `mandalore backup restore` and `drill`
+need them. The server reads every one of these variables once at start and
+then removes them from its environment, so no child process (canon
+refresh's `git` and `ssh`) inherits them; restarting the server picks up
+new values.
+
+Give them all to the server's process environment from a secret store; never
 write them to a file in the repository or the configuration. Neither is
 ever written to a database, a log, a receipt or a destination. The owner also keeps an
 offline age identity, whose recipient the configuration lists, for a

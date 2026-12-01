@@ -558,7 +558,47 @@ diverged states and its `backup.remote_ahead` refusal are gone.
 | `verification_keys` | Base64 Ed25519 public keys that verify objects. A key rotation adds the new key; the old one stays while a kept generation uses it. |
 | `identity_env` | The name of the environment variable that holds the server's age identity. |
 | `signing_key_env` | The name of the environment variable that holds the base64 Ed25519 signing seed. |
-| `destinations[]` | Each `{"name", "kind": "directory", "path"}`, with a unique lowercase name and an absolute path. `directory` is the only kind in this build. The path's root must already exist, so an unmounted volume fails rather than filling the local disk. |
+| `destinations[]` | Each has a unique lowercase `name` and a `kind`: `directory`, `s3` or `sftp` (below). |
+
+The destination kinds:
+
+- **`directory`**: `path`, an absolute folder that must already exist, so an
+  unmounted volume fails rather than filling the local disk.
+- **`s3`**, any S3-compatible service: `endpoint` (a bare origin such as
+  `https://s3.example.com`; `http` only on loopback), `bucket`,
+  `region`, an optional `prefix` ending in `/`, and `access_key_env` and
+  `secret_key_env` (and optionally `session_token_env`) naming the variables
+  that hold the credentials. Requests are path-style and signed with AWS
+  Signature Version 4. The credentials need `s3:PutObject`, `s3:GetObject`,
+  `s3:ListBucket` (ListObjectsV2) and `s3:DeleteObject`; without delete,
+  old generations stay in the bucket and the others still prune. The server
+  reads the credentials once at start, so a session token (temporary
+  credentials) stops working when it expires: use long-lived keys for the
+  server.
+- **`sftp`**: `address` (`host:port`), `user`, `path` (an absolute remote
+  folder that must already exist), `host_key` (the server's public key in
+  `authorized_keys` form; no other key is accepted) and `private_key_env`
+  naming the variable that holds the client's private key (OpenSSH format).
+  The server must offer OpenSSH's `posix-rename` SFTP extension, as
+  OpenSSH's own server does: each object is written to a temporary file and renamed
+  over its name. A temporary file a dropped connection left behind is
+  removed after a day.
+
+```json
+"destinations": [
+  {"name": "nas", "kind": "directory", "path": "/Volumes/backup/mandalore"},
+  {"name": "bucket", "kind": "s3", "endpoint": "https://s3.example.com", "bucket": "example-backups",
+   "region": "eu-west-1", "prefix": "mandalore/", "access_key_env": "MANDALORE_S3_ACCESS_KEY", "secret_key_env": "MANDALORE_S3_SECRET_KEY"},
+  {"name": "offsite", "kind": "sftp", "address": "backup.example.com:22", "user": "mandalore",
+   "path": "/srv/backups/mandalore", "host_key": "ssh-ed25519 AAAA…", "private_key_env": "MANDALORE_SFTP_KEY"}
+]
+```
+
+A destination whose credentials are missing, or that can't be reached, is
+`failing` in status and receipts; the others still ship, and a save never
+waits for any of them. Destinations upload in parallel, and each remote
+operation is given up after a minute plus a second per MiB, so a stalled
+destination holds up neither the others nor the server's start or stop.
 
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write
@@ -717,9 +757,12 @@ exec "$@"
 ```
 
 Any secret store's command works the same way. The server takes the values
-out of its environment once it has loaded them. The check reads permission
-bits and owners, not macOS ACLs: give the wrapper and its folders no ACL entry
-that lets anyone else write (`ls -le` lists them).
+out of its environment once it has loaded them. The wrapper and each folder
+above it must also carry no ACL entry that allows anyone a write-class right
+(write, append, delete, add_file, add_subdirectory, delete_child, writeattr,
+writeextattr, writesecurity or chown), as `ls -le` shows them; deny entries,
+such as a home folder's `group:everyone deny delete`, are fine. A remote
+destination's credentials come through the wrapper the same way.
 
 ### Docker
 

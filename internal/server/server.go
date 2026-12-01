@@ -129,10 +129,11 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		if s.keys, err = c.Backup.LoadKeys(true); err != nil {
 			return fail(fmt.Errorf("backup: %w", err))
 		}
-		// The keys are loaded; children such as canon refresh's git and ssh
-		// never see them.
-		os.Unsetenv(c.Backup.IdentityEnv)
-		os.Unsetenv(c.Backup.SigningKeyEnv)
+		// The keys and destination credentials are loaded; children such as
+		// canon refresh's git and ssh never see them.
+		for _, v := range c.Backup.SecretVariables() {
+			os.Unsetenv(v)
+		}
 		for _, g := range bySlug {
 			store, err := g.memory.Store()
 			if err != nil {

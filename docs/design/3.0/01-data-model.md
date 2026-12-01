@@ -22,7 +22,9 @@ to its table, which is what [the migration](09-migration.md) implements.
 - **IDs** are text matching 2.x's pattern `^[a-z][a-z0-9-]{2,127}$`, so every
   2.x ID survives unchanged. New IDs are `<prefix>-<ULID in lowercase>`, for
   example `rev-01jx…`. The prefix names the type (`rec`, `rev`, `att`, `todo`,
-  `puck`, `blk`, `chc`, `cit`, `job`, `prp`, `wr`). Migrated 2.x IDs don't
+  `puck`, `blk`, `chc`, `cit`, `job`, `prp`, `wr`; issue 1 added `signet`
+  and `mig`, and keeps 2.x ID shapes for new 2.x-tool writes until issue 2:
+  see build decisions). Migrated 2.x IDs don't
   reliably say their type, so a derived table, `item_ids (id, type, PRIMARY
   KEY (id, type))`, lets one `get` tool fetch any item by ID
   ([MCP surface](05-mcp-surface.md)).
@@ -60,7 +62,7 @@ writers, and migrated rows keep it.
 
 ```sql
 CREATE TABLE signet_meta (            -- history: one row per key, set once
-  key   TEXT PRIMARY KEY,             -- 'signet_id', 'name', 'created_at', 'server_device_id'
+  key   TEXT PRIMARY KEY,             -- 'signet_id', 'name', 'created_at', 'server_device_id', 'origin' (#283)
   value TEXT NOT NULL
 ) STRICT;
 -- The schema version is PRAGMA user_version; see "Schema changes" below.
@@ -80,7 +82,7 @@ CREATE TABLE writes (                 -- history: one row per write transaction
   harness       TEXT,                 -- 2.x harness string, ≤128 bytes
   model         TEXT,
   agent_session TEXT,                 -- opaque, client-supplied, ≤128 bytes
-  transport_session TEXT,             -- migrated rows only: 2.x authorship.session_id
+  transport_session TEXT,             -- 2.x authorship.session_id (new writes too until issue 2; build decisions)
   via           TEXT NOT NULL CHECK (via IN
                   ('mcp','page','cli','adoption','migration','system')),
   source_id     TEXT REFERENCES adoption_sources,  -- set when via = 'adoption'
@@ -92,7 +94,9 @@ CREATE TABLE writes (                 -- history: one row per write transaction
 `agent_session` is what the client reports as its session (the gap 2.x
 tracked in #258). `transport_session` holds 2.x's `authorship.session_id`,
 the MCP transport session a 2.x write came over, for migrated rows only;
-3.0 records no transport session, so new writes leave it NULL. Keeping the
+3.0 records no transport session, so new writes leave it NULL. (Until issue
+2 replaces the 2.x tools, they keep recording it on new writes; see build
+decisions.) Keeping the
 two apart means neither column changes meaning. No prompt or transcript is stored anywhere ([product
 rules](README.md#settled-before-this-note)).
 
@@ -535,7 +539,7 @@ CREATE TABLE adoption_source_revision_parents (   -- history: 'supersedes'
   PRIMARY KEY (revision_id, parent_id)
 ) STRICT;
 
-CREATE TABLE adoption_runs (          -- history
+CREATE TABLE adoption_runs (          -- state, not history (#283 build decisions)
   run_id      TEXT PRIMARY KEY,
   source_id   TEXT NOT NULL REFERENCES adoption_sources,
   kind        TEXT NOT NULL CHECK (kind IN ('batch','full-replace')),
@@ -592,7 +596,7 @@ CREATE TABLE context_labels (         -- history: droid-written labels for searc
 ) STRICT;
 -- The newest label per piece is current; search_items copies it.
 
-CREATE TABLE probe_questions (        -- history: the signet's own gate test
+CREATE TABLE probe_questions (        -- history but for setting retired_write once (#283): the signet's own gate test
   probe_id      TEXT PRIMARY KEY,
   record_id     TEXT REFERENCES records,  -- NULL for a no-answer probe
   question      TEXT NOT NULL,
@@ -795,7 +799,10 @@ under the tables above.
   creating write, not by its earliest 2.x object.
 - **Local state.** A served `signet.db` keeps machine-local state, such as
   foundling connections and canon snapshots, in a directory beside it,
-  `signet.db.local`. That state is never stored in the database.
+  `signet.db.local`. That state is never stored in the database. A legacy
+  foundling's root may not overlap the folder holding `signet.db` or that
+  local directory (#283 PR 5): a SQLite signet's root is its file, so the
+  check protects the folder around it.
 - **`server.db` hash columns** (`token_hash`, `link_hash`,
   `session_hash`, `csrf_hash`) carry a `CHECK` for 64 lowercase hex
   digits, so the database itself refuses a raw secret.
@@ -865,9 +872,17 @@ under the tables above.
 
 ## Open questions
 
-- **Blob growth.** At what signet size (tens of GB?) should blobs move out of
-  the database? The measure that decides it is backup and restore time; the
-  restore drill reports both.
+- **Blob growth** (measured in #283 PR 8; the decision stays with issue 3,
+  which adds attachments). At what signet size should blobs move out of the
+  database? Measured on a developer machine with incompressible blobs
+  (`TestMeasureBackupGranularityAndRestore`): the drill restored at about
+  3.2 ms per MiB and compared at about 1.9 ms per MiB (a 256 MiB signet:
+  0.8 s and 0.5 s), and a snapshot holds the write lock for about 5.5 ms
+  per MiB (#283 PR 4). The lock is the first limit: at about 1 GiB a daily
+  snapshot holds saves for several seconds. So issue 3 either streams the
+  snapshot out of the lock or moves blobs out before signets reach about
+  1 GiB; the drill's restore time, recorded in health, shows when a signet
+  nears it.
 - **Board history compaction.** Freehand drawing writes many element
   versions. Should `board_changes` keep every version, or compact to one per
   element per hour after a month? Measure on real use first.

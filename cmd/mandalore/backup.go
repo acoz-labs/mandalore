@@ -67,10 +67,11 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		if err != nil {
 			return emit(out, api.Failure("backup.keys_unavailable", err.Error(), false))
 		}
-		store, err := d.Open()
+		store, err := d.OpenWith(keys.Lookup)
 		if err != nil {
 			return emit(out, api.Failure("backup.destination_unavailable", err.Error(), false))
 		}
+		defer store.Close()
 		file := filepath.Join(*to, *stream+".db")
 		p, err := backup.Restore(ctx, store, *stream, keys, target, file)
 		if err != nil {

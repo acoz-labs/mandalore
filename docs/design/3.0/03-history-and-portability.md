@@ -31,27 +31,35 @@ scene) say why they change in place, and the board keeps a change log.
   The server holds one identity so it can run the restore drill; the owner
   keeps another copy of an identity offline, because a restore after losing
   the server needs it. The destination only ever sees ciphertext and object
-  names that carry a stream ID and sequence numbers, nothing else.
+  names that carry a stream ID and sequence numbers, nothing else. (As built
+  in #283 PR 4, a name also carries its time-sortable generation ID.)
 - **Destinations** are operator config: a directory (for example a mounted
   volume), an SFTP target or an S3-compatible bucket. Credentials for them
   come from the environment the operator gives the server, never from the
   signet. Several destinations may be configured; each is tracked apart.
 - **Retention.** Keep 30 daily snapshots and the segments since the oldest
-  kept one, by default; operator config can change both.
+  kept one, by default; operator config can change both. (As built: 30
+  whole generations, one a day and one per server start; see build
+  decisions.)
 - **A save receipt** says `durable: true` (committed locally) and
   `backup: shipped|pending|failing`, like 2.x's `pushed|pending|failed`.
-  A failing backup never fails a save.
+  A failing backup never fails a save. (As built in #283 PR 5, a receipt
+  says `off` when no backup is configured, and only status sees
+  `shipped`.)
 - **Restore drill.** Weekly by default, the server restores the latest backup
   of each database into a temporary directory, runs `PRAGMA
   integrity_check`, compares row counts per table and the newest write ID
-  with the live database, then deletes the copy. The result and its timings
+  with the live database, then deletes the copy. (As built in #283 PR 4, it
+  compares every history row's content and the rebuilt derived tables.) The result and its timings
   go into health; a failed drill surfaces like any other failure
   ([upkeep](10-upkeep.md)). `mandalore backup restore --to DIR [--at TIME]`
-  is the same restore, run by hand.
+  is the same restore, run by hand. (As built, restore and drill also take
+  `--config FILE --stream NAME`: the server configuration and the stream.)
 
 ### Export and import
 
-- **Export** (`mandalore signet export --out FILE`, owner only, CLI): one
+- **Export** (`mandalore signet export --out FILE`, owner only, CLI; as
+  built, `mandalore signet export DATABASE --out ARCHIVE`): one
   archive (`.tar.zst`) holding `manifest.json` (export format version,
   signet ID and name, the schema version it came from, per-file SHA-256 and
   row counts), one JSON Lines file per history table, adopted items and
@@ -61,7 +69,8 @@ scene) say why they change in place, and the board keeps a change log.
   everything in `server.db`.
 - **Import** (`mandalore signet import FILE --into DIR`) loads an archive
   into a new, empty signet only, checks every hash and count against the
-  manifest, rebuilds derived tables and queues embeddings. It never merges
+  manifest, rebuilds derived tables and queues embeddings (as built in #283
+  PR 7, nothing is queued: embeddings arrive with issue 2). It never merges
   into an existing signet.
 - The archive format is documented and versioned apart from the database
   schema, so an archive from 3.0 imports into later versions, and it is
@@ -115,16 +124,61 @@ scene) say why they change in place, and the board keeps a change log.
   - **Integrity.** It has no signature on objects; the design needs restore
     to refuse forged, dropped and reordered objects (below).
 
-  The written subset is `internal/backup`, about 1,900 lines with comments, whose
+  The written subset is `internal/backup`, about 2,900 lines with comments
+  once S3 and SFTP were added (#283 PR 8), whose
   rules are below.
 - **The owner's offline key** (partly settled in #283 PR 4). Health warns,
   as "backup offline key", while no recipient but the server's own
   identity can decrypt. A setup step that makes the owner re-enter the
   offline key's fingerprint belongs with the 3.0 setup work.
-- **Point-in-time restore granularity.** Segments are sealed on every poll,
-  and the server's loop is meant to poll every second. So the granularity
-  is the poll interval plus the upload. The scheduler (#283 PR 6) runs the
-  loop, and the drill records restore timings in health.
+- **Point-in-time restore granularity** (settled in #283 PR 8, measured).
+  The server's loop polls every second (#283 PR 5) and seals what was
+  committed since; a sealed segment is shipped in the same step. Measured
+  on a developer machine (`TestMeasureBackupGranularityAndRestore`,
+  `MANDALORE_MEASURE_BACKUP=1`), sealing and shipping one write took
+  10–15 ms, of the same order to a directory and to local fakes of S3 and
+  SFTP. So a committed write is restorable within about a second, plus the
+  link's own latency to a real remote; `backup restore --at` stops at the last object
+  sealed at or before the time asked for. Nothing finer is needed.
+
+### Build decisions (#283 PR 8)
+
+- **Remote destinations** are written here, not taken from a cloud SDK:
+  - **S3-compatible**: path-style requests signed with AWS Signature
+    Version 4 (checked against AWS's published example), over https, or
+    http on loopback only. The access key, secret and optional session
+    token come from environment variables the configuration names.
+  - **SFTP** (`golang.org/x/crypto/ssh`, `github.com/pkg/sftp`): a pinned
+    host key, no other accepted; the client key from an environment
+    variable; a put writes a temporary file and renames it over the name;
+    `fsync@openssh.com` is used where the server has it, and the server
+    must offer `posix-rename@openssh.com`. The client asks for the pinned
+    key's type, so a server with several host keys presents that one.
+  - **Both** refuse a missing root rather than creating it, as a
+    directory destination refuses an unmounted volume. The shipper keeps
+    each destination's store open between uploads; a remote store
+    connects on first use and again after a failure. A destination whose
+    credentials are missing or that can't be reached is failing on its
+    own; the others still ship, and no save waits.
+  - **Deadlines.** Every remote operation ends with its context and
+    within a minute plus a second per MiB; an SFTP dial and handshake
+    within 30 s. Destinations upload in parallel, so a stalled one holds
+    up no other.
+  - **Credentials** are read once at start with the backup keys and then
+    removed from the server's environment, as the keys are; the drill
+    reopens a store from the held values. A session token therefore
+    lasts only until it expires.
+- **Pruning moved off the snapshot.** A new generation marks a prune that
+  the next upload runs, outside the snapshot's lock and the server's start.
+  A destination that refuses deletes (an append-only bucket policy) keeps
+  its old generations; the others still prune, and no snapshot fails for
+  it. Before this, a failed delete failed the snapshot after its
+  generation was cut, and the hourly retry of a failed snapshot cut a new
+  generation each time.
+- **Tested against local fakes only**: an in-process S3 that checks each
+  request's signature and payload hash and pages its listings, and an
+  in-process SSH server serving SFTP. The drill and every tampering case
+  run on each.
 
 ### Build decisions (#283 PR 4)
 
@@ -199,9 +253,11 @@ scene) say why they change in place, and the board keeps a change log.
 - **Retention** keeps the newest `retain_generations` generations (30) at
   each destination and deletes older ones whole. Generations start at
   every server start and, with the scheduler, daily.
-- **`server.db`** gains `backup_streams` (each stream's continuity
-  record) and `backup_progress` (each destination's place in a stream), as
-  schema step 3.
+- **`server.db`'s schema** gains `backup_streams` (each stream's
+  continuity record) and `backup_progress` (each destination's place in a
+  stream), as step 3. From #283 PR 5 their rows live in `upkeep.db`, a
+  file of the same schema beside `server.db` that isn't backed up (see
+  01's build decisions).
 - **The drill.**
   - **Shipped point.** It reads the shipped point before restoring, so an
     upload that lands meanwhile can't look like a hidden tail.
@@ -223,9 +279,16 @@ scene) say why they change in place, and the board keeps a change log.
     since the restored point.
   - **A hidden tail** is caught by the restored point falling short of the
     shipped one.
-- **The loop that drives it.** Polling every second, checkpointing on the
-  WAL's size or idleness, uploading and the daily new generation run from
-  the server, through the scheduler (#283 PR 6).
+- **The loop that drives it.** The server's own loop (#283 PR 5) polls
+  every second, checkpoints past 4 MiB of WAL or every minute, and uploads;
+  the scheduler (#283 PR 6) adds the daily new generation and the weekly
+  drill.
+- **The CLI.** `mandalore backup restore --config FILE --stream NAME --to
+  DIR [--at TIME] [--destination NAME]` and `mandalore backup drill
+  --config FILE --stream NAME [--destination NAME]` read the backup section
+  of the server's configuration (#283 PR 5).
+- **How long a snapshot holds the lock** is measured below; streaming the
+  copy out of the lock is left to issue 3, with blobs.
 - **Keys.** The server's own age identity must be among the recipients,
   since the drill decrypts with it.
 - **Configuration.** Until the server serves `signet.db` (#283 PR 5), the
@@ -240,6 +303,8 @@ scene) say why they change in place, and the board keeps a change log.
   server state; and a migration receipt's server fields (`slug`,
   `remote_check`, `server_state`). The migration row itself is exported,
   since the archived 2.x files refer to it.
+- **The CLI** is `mandalore signet export DATABASE --out ARCHIVE`, naming
+  the signet.db to export, and `mandalore signet import ARCHIVE --into DIR`.
 - **Archive layout:** `manifest.json` first, then `tables/<table>.jsonl`
   and `blobs/<sha256>`, in a zstd-compressed tar
   (`github.com/klauspost/compress`). [The format](../../signet-export-format.md)
