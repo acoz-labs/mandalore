@@ -48,8 +48,8 @@ name throughout.
 - `auth` stays at its default, `oauth`. `loopback-trust` is refused with a public
   URL, because every tunnelled request arrives from loopback.
 - Run the server as a service: `mandalore server install-launchd` on macOS (see
-  [local.md](local.md#3-run-it-as-a-service); its plist can't pass the backup
-  secrets), or the
+  [local.md](local.md#3-run-it-as-a-service); the backup secrets come through
+  `--secrets-wrapper`), or the
   [Docker image](../server.md#docker) with `"listen": "0.0.0.0:8730"` and
   `-p 127.0.0.1:8730:8730`.
 

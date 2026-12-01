@@ -52,6 +52,32 @@ integrity check) run one at a time and pause while prompts are waiting.
 - **Recovery is visible too:** a check that returns to `ok` after failing
   adds a one-time "recovered" line at the next session start.
 
+### Build decisions (issue 1, #283 PR 6)
+
+- **Where the schedule and health live.** `jobs_schedule` and `health` are
+  in `upkeep.db`, with the backup's bookkeeping, not in `server.db`: a
+  write to `server.db` is the next thing its backup stream ships, so
+  upkeep's own bookkeeping would back itself up forever. `upkeep.db` isn't
+  backed up; the schedule and health rebuild themselves after a restore.
+- **Yielding** happens before a heavy task starts: it waits for tool calls
+  in flight to finish, at most 5 minutes. A task that has started runs to
+  the end; none of this build's heavy tasks holds the write lock for long
+  except the snapshot's file copy.
+- **First runs.** Every task runs at the first start, except the restore
+  drill, which waits an hour so something has shipped. The start snapshot
+  counts as that day's snapshot.
+- **Backup thresholds** time unshipped data from when the server first sees
+  a destination behind, in memory; a restart starts a new generation, so
+  the timing starts over with it.
+- **Not in this build:** the canon-source check (three failures in a row)
+  waits for adoption syncs (issue 5); the embedder and droid checks come
+  with them (issues 2 and 5); surfacing in `signet_status` and
+  `memory_context` comes with those tools' 3.0 versions (issue 2), so
+  `memory_context` output stays 2.x's here.
+- **`/healthz`** answers 200 with the worst state as its body (`ok`, `warn`
+  or `fail`), so a container's health check, which only needs the server
+  to answer, keeps working while a check fails.
+
 ## Reasons
 
 - Every one of these tasks is mechanical and safe to run without asking;

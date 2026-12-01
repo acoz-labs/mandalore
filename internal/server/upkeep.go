@@ -1,0 +1,454 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/upkeep"
+)
+
+// UpkeepConfig overrides the health thresholds of
+// docs/design/3.0/10-upkeep.md. A zero field takes the note's default.
+type UpkeepConfig struct {
+	// Backup segments unshipped this long warn, then fail.
+	BackupWarnMinutes int `json:"backup_warn_minutes,omitempty"`
+	BackupFailMinutes int `json:"backup_fail_minutes,omitempty"`
+	// No shipped snapshot for this long fails.
+	SnapshotFailHours int `json:"snapshot_fail_hours,omitempty"`
+	// Free space below either warn threshold warns; below the fail one fails.
+	DiskWarnPercent int `json:"disk_warn_percent,omitempty"`
+	DiskWarnGiB     int `json:"disk_warn_gib,omitempty"`
+	DiskFailPercent int `json:"disk_fail_percent,omitempty"`
+}
+
+type thresholds struct {
+	backupWarn, backupFail, snapshotFail time.Duration
+	diskWarnPercent, diskFailPercent     float64
+	diskWarnBytes                        uint64
+}
+
+func (u *UpkeepConfig) thresholds() thresholds {
+	var c UpkeepConfig
+	if u != nil {
+		c = *u
+	}
+	or := func(v, d int) int {
+		if v > 0 {
+			return v
+		}
+		return d
+	}
+	return thresholds{
+		backupWarn:      time.Duration(or(c.BackupWarnMinutes, 10)) * time.Minute,
+		backupFail:      time.Duration(or(c.BackupFailMinutes, 60)) * time.Minute,
+		snapshotFail:    time.Duration(or(c.SnapshotFailHours, 36)) * time.Hour,
+		diskWarnPercent: float64(or(c.DiskWarnPercent, 10)),
+		diskFailPercent: float64(or(c.DiskFailPercent, 2)),
+		diskWarnBytes:   uint64(or(c.DiskWarnGiB, 5)) << 30,
+	}
+}
+
+func (u *UpkeepConfig) validate() error {
+	if u == nil {
+		return nil
+	}
+	for _, v := range []int{u.BackupWarnMinutes, u.BackupFailMinutes, u.SnapshotFailHours, u.DiskWarnPercent, u.DiskWarnGiB, u.DiskFailPercent} {
+		if v < 0 {
+			return errors.New("upkeep thresholds can't be negative")
+		}
+	}
+	// Upper bounds keep every threshold well inside time.Duration and
+	// meaningful: a week of unshipped data, a year without a snapshot.
+	limits := []struct{ v, max int }{{u.BackupWarnMinutes, 7 * 24 * 60}, {u.BackupFailMinutes, 7 * 24 * 60}, {u.SnapshotFailHours, 365 * 24},
+		{u.DiskWarnPercent, 99}, {u.DiskFailPercent, 99}, {u.DiskWarnGiB, 1 << 20}}
+	for _, l := range limits {
+		if l.v > l.max {
+			return fmt.Errorf("an upkeep threshold is above its limit of %d", l.max)
+		}
+	}
+	t := u.thresholds()
+	if t.backupWarn >= t.backupFail || t.diskFailPercent >= t.diskWarnPercent || t.diskWarnPercent >= 100 {
+		return errors.New("each upkeep warn threshold must come before its fail threshold")
+	}
+	return nil
+}
+
+// Upkeep intervals (docs/design/3.0/10-upkeep.md, What runs on its own).
+const (
+	hourly = time.Hour
+	daily  = 24 * time.Hour
+	weekly = 7 * daily
+)
+
+// taskSnapshot is the daily snapshot's task name; the start snapshot
+// records itself under it.
+const taskSnapshot = "backup snapshot"
+
+// taskDrill is the weekly restore drill; a server's first one runs
+// firstDrill after its first start.
+const (
+	taskDrill  = "restore drill"
+	firstDrill = time.Hour
+)
+
+// observationDays is how long client observation rows are kept.
+const observationDays = 90
+
+// tasks is this build's upkeep. Embedding, index upkeep, adoption syncs and
+// droid jobs come with issues 2 and 5.
+func (s *Server) tasks() []upkeep.Task {
+	var out []upkeep.Task
+	add := func(name, scope string, every time.Duration, heavy bool, run func(context.Context) *upkeep.Result) {
+		out = append(out, upkeep.Task{Name: name, Scope: scope, Every: every, Heavy: heavy, Run: run})
+	}
+	type stream struct {
+		name, path string
+		ship       *backup.Shipper
+		signet     bool
+	}
+	var streams []stream
+	for _, g := range s.signets {
+		g := g
+		store, err := g.memory.Store()
+		if err != nil {
+			continue
+		}
+		db := store.DB()
+		slug := g.config.Slug
+		add("request keys", slug, daily, false, func(ctx context.Context) *upkeep.Result {
+			n, err := db.PruneRequests(ctx, s.now().AddDate(0, 0, -signetdb.RequestKeyDays))
+			if err != nil {
+				return &upkeep.Result{State: serverdb.HealthWarn, Message: "old request keys could not be pruned"}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("pruned %d request keys older than %d days", n, signetdb.RequestKeyDays)}
+		})
+		add("blob sweep", slug, weekly, false, func(ctx context.Context) *upkeep.Result {
+			r, err := db.SweepBlobs(ctx)
+			if err != nil {
+				return &upkeep.Result{State: serverdb.HealthWarn, Message: "the blob sweep failed"}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("marked %d, cleared %d, deleted %d blobs", r.Marked, r.Cleared, r.Deleted)}
+		})
+		path := g.config.Database
+		add("database check", slug, weekly, true, func(ctx context.Context) *upkeep.Result {
+			c, err := memory.CheckDB(path)
+			switch {
+			case err != nil:
+				return &upkeep.Result{State: serverdb.HealthFail, Message: "the database couldn't be checked"}
+			case !c.OK():
+				return &upkeep.Result{State: serverdb.HealthFail, Message: fmt.Sprintf("integrity errors: %d, foreign-key violations: %d, derived-state mismatches: %d; see mandalore signet check",
+					len(c.Integrity), c.ForeignKeys, len(c.RecordState)+len(c.ItemIDs))}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: "integrity, foreign keys and derived state check clean"}
+		})
+		if g.ship != nil {
+			streams = append(streams, stream{slug, path, g.ship, true})
+		}
+	}
+	server := serverdb.HealthScopeServer
+	add("database check", server, weekly, true, func(ctx context.Context) *upkeep.Result {
+		n, err := integrityErrors(ctx, s.state.DB.Reader)
+		switch {
+		case err != nil:
+			return &upkeep.Result{State: serverdb.HealthFail, Message: "server.db couldn't be checked"}
+		case n > 0:
+			return &upkeep.Result{State: serverdb.HealthFail, Message: fmt.Sprintf("server.db failed its integrity or foreign-key check (%d problems)", n)}
+		}
+		return &upkeep.Result{State: serverdb.HealthOK, Message: "server.db integrity and foreign keys check clean"}
+	})
+	add("observations", server, daily, false, func(ctx context.Context) *upkeep.Result {
+		cutoff := s.now().AddDate(0, 0, -observationDays).UTC().Format(time.DateOnly)
+		if _, err := s.state.DB.Writer.ExecContext(ctx, "DELETE FROM client_observations WHERE day < ?", cutoff); err != nil {
+			return &upkeep.Result{State: serverdb.HealthWarn, Message: "old client observations could not be pruned"}
+		}
+		return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("client observations older than %d days pruned", observationDays)}
+	})
+	if s.oauth != nil {
+		add("oauth sweep", server, hourly, false, func(ctx context.Context) *upkeep.Result {
+			// Every OAuth save prunes expired tokens, installations and
+			// enrollments; the sweep saves only when something expired.
+			saved, err := s.oauth.store.sweep()
+			if err != nil {
+				return &upkeep.Result{State: serverdb.HealthWarn, Message: "the OAuth sweep could not save"}
+			}
+			if !saved {
+				return &upkeep.Result{State: serverdb.HealthOK, Message: "nothing had expired"}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: "expired tokens and installations pruned"}
+		})
+	}
+	add("disk space", server, hourly, false, func(context.Context) *upkeep.Result { return s.diskHealth() })
+	if s.serverShip != nil {
+		streams = append(streams, stream{server, s.config.ServerDB(), s.serverShip, false})
+	}
+	for _, st := range streams {
+		st := st
+		add(taskSnapshot, st.name, daily, true, func(ctx context.Context) *upkeep.Result {
+			// A new generation: its snapshot, then retention prunes old ones.
+			if err := st.ship.Start(ctx); err != nil {
+				return &upkeep.Result{State: serverdb.HealthFail, Message: "the daily snapshot failed; it retries within the hour"}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: "daily snapshot taken; generations past retention pruned"}
+		})
+		add(taskDrill, st.name, weekly, true, func(ctx context.Context) *upkeep.Result {
+			// Each destination's drill records its own health; this result
+			// sums them up, and a failure retries within the hour.
+			failed := 0
+			for _, d := range s.config.Backup.Destinations {
+				if !backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet).OK {
+					failed++
+				}
+			}
+			if failed > 0 {
+				return &upkeep.Result{State: serverdb.HealthFail, Message: fmt.Sprintf("%d of %d destinations failed the drill; see each backup drill check", failed, len(s.config.Backup.Destinations))}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: "every destination passed the drill"}
+		})
+		add("backup", st.name, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.backupHealth(ctx, st.name) })
+	}
+	return out
+}
+
+// checks lists every health check the server can now produce, by scope and
+// name: its tasks, each stream's drill per destination, and the offline-key
+// check. Rows for anything else (a removed signet, destination or backup
+// section) are stale.
+func (s *Server) checks(tasks []upkeep.Task) map[[2]string]bool {
+	out := map[[2]string]bool{}
+	for _, t := range tasks {
+		out[[2]string{t.Scope, t.Name}] = true
+		if t.Name == taskDrill {
+			for _, d := range s.config.Backup.Destinations {
+				out[[2]string{t.Scope, "backup drill " + d.Name}] = true
+			}
+		}
+	}
+	if s.config.Backup != nil {
+		out[[2]string{serverdb.HealthScopeServer, "backup offline key"}] = true
+	}
+	return out
+}
+
+// dropStale deletes health and schedule rows no current check or task
+// produces, so a configuration change can't leave a warning that nothing
+// will ever clear.
+func (s *Server) dropStale(ctx context.Context, tasks []upkeep.Task) error {
+	// Backup bookkeeping for a stream or destination no longer configured:
+	// it would keep a removed destination failing in receipts and status.
+	var streams, dests []string
+	if s.config.Backup != nil {
+		for _, g := range s.signets {
+			streams = append(streams, g.config.Slug)
+		}
+		streams = append(streams, serverdb.HealthScopeServer)
+		for _, d := range s.config.Backup.Destinations {
+			dests = append(dests, d.Name)
+		}
+	}
+	streamList, _ := json.Marshal(append([]string{}, streams...))
+	destList, _ := json.Marshal(append([]string{}, dests...))
+	for _, q := range []string{
+		"DELETE FROM backup_state WHERE stream NOT IN (SELECT value FROM json_each(?1)) OR destination NOT IN (SELECT value FROM json_each(?2))",
+		"DELETE FROM backup_progress WHERE stream NOT IN (SELECT value FROM json_each(?1)) OR destination NOT IN (SELECT value FROM json_each(?2))",
+		"DELETE FROM backup_streams WHERE stream NOT IN (SELECT value FROM json_each(?1))",
+	} {
+		if _, err := s.upkeep.DB.Writer.ExecContext(ctx, q, string(streamList), string(destList)); err != nil {
+			return err
+		}
+	}
+	keep := s.checks(tasks)
+	rows, err := s.upkeep.Health(ctx)
+	if err != nil {
+		return err
+	}
+	for _, h := range rows {
+		if !keep[[2]string{h.Scope, h.Check}] {
+			if _, err := s.upkeep.DB.Writer.ExecContext(ctx, "DELETE FROM health WHERE signet_slug = ? AND check_name = ?", h.Scope, h.Check); err != nil {
+				return err
+			}
+		}
+	}
+	scheduled, err := s.upkeep.DB.Reader.QueryContext(ctx, "SELECT task, signet_slug FROM jobs_schedule")
+	if err != nil {
+		return err
+	}
+	var stale [][2]string
+	for scheduled.Next() {
+		var task, scope string
+		if err := scheduled.Scan(&task, &scope); err != nil {
+			scheduled.Close()
+			return err
+		}
+		if !keep[[2]string{scope, task}] {
+			stale = append(stale, [2]string{scope, task})
+		}
+	}
+	if err := errors.Join(scheduled.Err(), scheduled.Close()); err != nil {
+		return err
+	}
+	for _, k := range stale {
+		if _, err := s.upkeep.DB.Writer.ExecContext(ctx, "DELETE FROM jobs_schedule WHERE signet_slug = ? AND task = ?", k[0], k[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// integrityErrors runs SQLite's integrity and foreign-key checks.
+func integrityErrors(ctx context.Context, db *sql.DB) (int, error) {
+	n := 0
+	for _, q := range []string{"PRAGMA integrity_check", "PRAGMA foreign_key_check"} {
+		rows, err := db.QueryContext(ctx, q)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var first any
+			cols, _ := rows.Columns()
+			vals := make([]any, len(cols))
+			vals[0] = &first
+			for i := 1; i < len(vals); i++ {
+				vals[i] = new(any)
+			}
+			if err := rows.Scan(vals...); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			if s, ok := first.(string); !ok || s != "ok" {
+				n++
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
+// unshipped tracks, in memory, since when each stream's destination has had
+// something unshipped. A restart starts a new generation, so it starts over.
+type unshipped struct {
+	mu    sync.Mutex
+	since map[string]time.Time
+}
+
+// backupHealth checks a stream against the thresholds: something unshipped
+// for backupWarn warns and for backupFail fails, and no shipped snapshot for
+// snapshotFail fails.
+func (s *Server) backupHealth(ctx context.Context, stream string) *upkeep.Result {
+	t := s.config.Upkeep.thresholds()
+	now := s.now()
+	rows, err := s.upkeep.DB.Reader.QueryContext(ctx, "SELECT destination, state, coalesce(last_snapshot_at, 0) FROM backup_state WHERE stream = ? ORDER BY destination", stream)
+	if err != nil {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
+	}
+	defer rows.Close()
+	worst := &upkeep.Result{State: serverdb.HealthOK, Message: "every destination is current"}
+	set := func(state, msg string) {
+		if state == serverdb.HealthFail || worst.State == serverdb.HealthOK {
+			worst = &upkeep.Result{State: state, Message: msg}
+		}
+	}
+	seen, configured := map[string]bool{}, map[string]bool{}
+	for _, d := range s.config.Backup.Destinations {
+		configured[d.Name] = true
+	}
+	s.pending.mu.Lock()
+	defer s.pending.mu.Unlock()
+	if s.pending.since == nil {
+		s.pending.since = map[string]time.Time{}
+	}
+	for rows.Next() {
+		var dest, state string
+		var snap int64
+		if err := rows.Scan(&dest, &state, &snap); err != nil {
+			return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
+		}
+		if !configured[dest] {
+			continue // a destination since removed from the configuration
+		}
+		seen[dest] = true
+		k := stream + "\x00" + dest
+		if state == "shipped" {
+			delete(s.pending.since, k)
+		} else if _, ok := s.pending.since[k]; !ok {
+			s.pending.since[k] = now
+		}
+		if since, ok := s.pending.since[k]; ok {
+			switch age := now.Sub(since); {
+			case age >= t.backupFail:
+				set(serverdb.HealthFail, fmt.Sprintf("backup to %s %s for %s", dest, state, age.Round(time.Minute)))
+			case age >= t.backupWarn:
+				set(serverdb.HealthWarn, fmt.Sprintf("backup to %s %s for %s", dest, state, age.Round(time.Minute)))
+			}
+		}
+		last := s.started
+		if snap > 0 {
+			last = time.Unix(0, snap)
+		}
+		if now.Sub(last) >= t.snapshotFail {
+			set(serverdb.HealthFail, fmt.Sprintf("no snapshot shipped to %s for %s", dest, now.Sub(last).Round(time.Hour)))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
+	}
+	for _, d := range s.config.Backup.Destinations {
+		if !seen[d.Name] && now.Sub(s.started) >= t.backupWarn {
+			set(serverdb.HealthWarn, fmt.Sprintf("nothing shipped to %s yet", d.Name))
+		}
+	}
+	return worst
+}
+
+// statfs reports a directory's free and total bytes; tests replace it.
+var statfs = func(dir string) (free, total uint64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize), uint64(st.Blocks) * uint64(st.Bsize), nil
+}
+
+// diskHealth checks free space where the server writes: state_dir, each
+// signet's folder and the backup spool. Messages name the role, never a
+// path.
+func (s *Server) diskHealth() *upkeep.Result {
+	t := s.config.Upkeep.thresholds()
+	places := []struct{ role, dir string }{{"state_dir", s.config.StateDir}}
+	for _, sc := range s.config.Signets {
+		places = append(places, struct{ role, dir string }{"signet " + sc.Slug, filepath.Dir(sc.Database)})
+	}
+	if s.config.Backup != nil {
+		places = append(places, struct{ role, dir string }{"backup spool", s.config.Backup.SpoolDir})
+	}
+	worst := &upkeep.Result{State: serverdb.HealthOK, Message: "free space above the thresholds everywhere"}
+	for _, p := range places {
+		free, total, err := statfs(p.dir)
+		if err != nil || total == 0 {
+			return &upkeep.Result{State: serverdb.HealthFail, Message: "free space unreadable for " + p.role}
+		}
+		percent := float64(free) * 100 / float64(total)
+		msg := fmt.Sprintf("%s has %.0f%% (%d GiB) free", p.role, percent, free>>30)
+		switch {
+		case percent < t.diskFailPercent:
+			return &upkeep.Result{State: serverdb.HealthFail, Message: msg}
+		case percent < t.diskWarnPercent || free < t.diskWarnBytes:
+			if worst.State == serverdb.HealthOK {
+				worst = &upkeep.Result{State: serverdb.HealthWarn, Message: msg}
+			}
+		}
+	}
+	return worst
+}

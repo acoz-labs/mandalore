@@ -1380,3 +1380,32 @@ func TestNewGenerationFoldersAreSynced(t *testing.T) {
 		t.Fatalf("a segment synced %v, want only %s", synced, gen)
 	}
 }
+
+// A drill sweeps only a leftover older than a day: another drill (the
+// server's, or an operator's) may be running beside it.
+func TestDrillSweepsOnlyStaleLeftovers(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "a write to drill")
+	r.poll()
+	r.upload()
+	parent := filepath.Dir(r.cfg.SpoolDir)
+	fresh, stale := filepath.Join(parent, drillPrefix+"running"), filepath.Join(parent, drillPrefix+"crashed")
+	for _, d := range []string{fresh, stale} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * staleDrill)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK {
+		t.Fatalf("drill: %+v", res)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("a running drill's directory was swept")
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("a crashed drill's leftover stayed")
+	}
+}

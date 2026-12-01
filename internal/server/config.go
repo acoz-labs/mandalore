@@ -40,17 +40,21 @@ type Config struct {
 	// (docs/design/3.0/03-history-and-portability.md). Its secrets come from
 	// the environment variables it names.
 	Backup *backup.Config `json:"backup,omitempty"`
+	// Upkeep overrides the health thresholds; see UpkeepConfig.
+	Upkeep *UpkeepConfig `json:"upkeep,omitempty"`
 }
 
 // ServerDB is the server's own state database, in state_dir, where
 // `mandalore migrate from-2x` writes it.
 func (c Config) ServerDB() string { return filepath.Join(c.StateDir, "server.db") }
 
-// BackupState is the backup's bookkeeping (each stream's position and each
-// destination's progress, state and drill results), in state_dir beside
-// server.db. It isn't backed up: it describes the backup itself, and a
-// restore starts a new generation.
-func (c Config) BackupState() string { return filepath.Join(c.StateDir, "backup-state.db") }
+// UpkeepDB is the server's operational state, in state_dir beside server.db:
+// the backup's bookkeeping (each stream's position, each destination's
+// progress and state), the upkeep schedule and health. It isn't backed up:
+// recording an upload in server.db would itself be the next thing to ship,
+// a restore starts a new generation, and the schedule and health rebuild
+// themselves.
+func (c Config) UpkeepDB() string { return filepath.Join(c.StateDir, "upkeep.db") }
 
 type Owner struct {
 	Name string `json:"name"`
@@ -200,6 +204,9 @@ func (c Config) Validate() error {
 		if err := c.Backup.Validate(); err != nil {
 			return fmt.Errorf("backup: %w", err)
 		}
+	}
+	if err := c.Upkeep.validate(); err != nil {
+		return err
 	}
 	if c.CanonRefreshMinutes != 0 && (c.CanonRefreshMinutes < 1 || c.CanonRefreshMinutes > 1440) {
 		return errors.New("canon_refresh_minutes requires 1–1440")

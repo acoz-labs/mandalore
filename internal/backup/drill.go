@@ -102,9 +102,13 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 		if err := os.MkdirAll(parent, 0700); err != nil {
 			return err
 		}
+		// Only a leftover older than a day is a crash's: the server's own
+		// drill and an operator's may run at once.
 		if leftovers, err := filepath.Glob(filepath.Join(parent, drillPrefix+"*")); err == nil {
 			for _, l := range leftovers {
-				os.RemoveAll(l) // only directories this code names with drillPrefix
+				if info, err := os.Lstat(l); err == nil && time.Since(info.ModTime()) > staleDrill {
+					os.RemoveAll(l) // only directories this code names with drillPrefix
+				}
 			}
 		}
 		dir, err := os.MkdirTemp(parent, drillPrefix) // 0700
@@ -156,6 +160,9 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 
 const drillPrefix = ".mandalore-drill-"
 
+// staleDrill is the age at which a drill's leftover directory is a crash's.
+const staleDrill = 24 * time.Hour
+
 // recordDrill sets the drill's health. Its message carries the point, the
 // timings and a kind of failure, never an error's text: that can hold a
 // local path.
@@ -177,27 +184,11 @@ func recordDrill(ctx context.Context, state *serverdb.Store, r DrillResult) {
 		}
 		msg += " (" + timings + ")"
 	}
-	slug := r.Stream
-	if slug == "server" {
-		slug = ""
-	}
-	_ = upsertHealth(ctx, state, slug, "backup drill "+r.Destination, health, msg, now)
+	// Scopes are signet slugs, and serverdb.HealthScopeServer for server.db,
+	// which is also its stream's name.
+	_ = state.SetHealth(ctx, r.Stream, "backup drill "+r.Destination, health, msg, now)
 	_, _ = state.DB.Writer.ExecContext(ctx, `INSERT INTO backup_state (stream, destination, last_drill_at, state) VALUES (?, ?, ?, 'pending')
 		ON CONFLICT (stream, destination) DO UPDATE SET last_drill_at = excluded.last_drill_at`, r.Stream, r.Destination, now)
-}
-
-// upsertHealth sets one health check, keeping since while the state holds.
-func upsertHealth(ctx context.Context, state *serverdb.Store, slug, check, health, msg string, now int64) error {
-	var lastOK any
-	if health == "ok" {
-		lastOK = now
-	}
-	_, err := state.DB.Writer.ExecContext(ctx, `INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (signet_slug, check_name) DO UPDATE SET
-		since = CASE WHEN health.state = excluded.state THEN health.since ELSE excluded.since END,
-		last_ok_at = coalesce(excluded.last_ok_at, health.last_ok_at), state = excluded.state, message = excluded.message`,
-		slug, check, health, now, lastOK, msg)
-	return err
 }
 
 // CheckOfflineKey records a warning while no recipient but the server's own
@@ -205,9 +196,9 @@ func upsertHealth(ctx context.Context, state *serverdb.Store, slug, check, healt
 // need one.
 func CheckOfflineKey(ctx context.Context, state *serverdb.Store, keys Keys) error {
 	if keys.OnlyServer {
-		return upsertHealth(ctx, state, "", "backup offline key", "warn", "only the server's own identity can decrypt backups; add the owner's offline recipient", time.Now().UnixNano())
+		return state.SetHealth(ctx, serverdb.HealthScopeServer, "backup offline key", serverdb.HealthWarn, "only the server's own identity can decrypt backups; add the owner's offline recipient", time.Now().UnixNano())
 	}
-	return upsertHealth(ctx, state, "", "backup offline key", "ok", "an offline recipient can decrypt backups", time.Now().UnixNano())
+	return state.SetHealth(ctx, serverdb.HealthScopeServer, "backup offline key", serverdb.HealthOK, "an offline recipient can decrypt backups", time.Now().UnixNano())
 }
 
 // compareSignet compares a restored signet.db with the live one: history

@@ -44,7 +44,7 @@ func TestBackupCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := serverdb.Create(ctx, filepath.Join(dir, "backup-state.db"))
+	state, err := serverdb.Create(ctx, filepath.Join(dir, "upkeep.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
