@@ -141,6 +141,17 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if s.store.db != nil {
+			out.EventID, out.WriteMayHaveOccurred = e.ID, true
+			if err := s.store.db.putVisibility(e); err != nil {
+				return err
+			}
+			result := next[in.RecordID]
+			out.State = &result
+			out.DurableLocally = true
+			out.Notice = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."
+			return ctx.Err()
+		}
 		dir := filepath.Join(s.Root(), "memory/visibility", in.RecordID)
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err

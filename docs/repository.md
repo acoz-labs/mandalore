@@ -223,6 +223,14 @@ Document any required deviation in `docs/development.md`.
   can still be finishing a write into the remote. Start servers through
   `startServer`, `startServerUntil` or `startUntilCleanup`, which wait for
   the server and then remove its directories with a bounded retry.
+- `signet.db`'s key guards (`<table>_no_replace`) refuse any insert whose
+  key exists, so `INSERT OR IGNORE` and `ON CONFLICT DO NOTHING` on a
+  history table, `blobs`, `chaincode_text` or `requests` fail instead of
+  skipping. Skip an existing row with `INSERT … SELECT … WHERE NOT EXISTS`.
+  A schema step that adds a history table must call
+  `signetdb.AddKeyGuard` for it; `TestEveryGuardedTableRefusesReplace`
+  reads the protected tables from the schema and fails until it does
+  (#283 PR 1 review).
 
 ## Current delivery
 

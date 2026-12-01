@@ -4,7 +4,10 @@ package signetdb
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -91,6 +94,9 @@ func (o Options) store(db *sqlstore.DB) (*Store, error) {
 
 // CreateInput names a new signet and its server device.
 type CreateInput struct {
+	// SignetID keeps an existing signet's ID (a migrated 2.x signet);
+	// empty makes a new one.
+	SignetID    string
 	Name        string
 	DeviceID    string
 	DeviceLabel string
@@ -113,7 +119,12 @@ func Create(ctx context.Context, path string, in CreateInput, o Options) (*Store
 	if err != nil {
 		return nil, err
 	}
-	signetID := NewID("signet")
+	signetID := in.SignetID
+	if signetID == "" {
+		signetID = NewID("signet")
+	} else if !identifier.MatchString(signetID) {
+		return nil, errors.New("invalid signet ID")
+	}
 	at := probe.now().UnixNano()
 	db, err := sqlstore.Create(ctx, path, Kind, func(ctx context.Context, tx *sql.Tx) error {
 		for _, kv := range [][2]string{{"signet_id", signetID}, {"name", in.Name}, {"created_at", strconv.FormatInt(at, 10)}, {"server_device_id", in.DeviceID}} {
@@ -165,7 +176,7 @@ func (s *Store) Meta(ctx context.Context, key string) (string, error) {
 	return v, err
 }
 
-// Tx is one write transaction. Its writes row is inserted first, and every
+// Tx is one write transaction. It inserts at most one writes row, and every
 // row the transaction stores names WriteID.
 type Tx struct {
 	*sql.Tx
@@ -173,6 +184,7 @@ type Tx struct {
 	store   *Store
 	WriteID string
 	At      int64 // Unix nanoseconds
+	prov    Provenance
 }
 
 // Write runs fn in one write transaction (BEGIN IMMEDIATE on the single
@@ -180,9 +192,8 @@ type Tx struct {
 // Nothing fn stores survives an error.
 func (s *Store) Write(ctx context.Context, p Provenance, fn func(*Tx) error) (string, error) {
 	var id string
-	err := s.db.Transact(ctx, func(tx *sql.Tx) error {
-		w := &Tx{Tx: tx, ctx: ctx, store: s}
-		if err := w.insertWrite(p, s.now().UnixNano()); err != nil {
+	err := s.Transact(ctx, func(w *Tx) error {
+		if err := w.Record(p, s.now().UnixNano()); err != nil {
 			return err
 		}
 		id = w.WriteID
@@ -192,6 +203,59 @@ func (s *Store) Write(ctx context.Context, p Provenance, fn func(*Tx) error) (st
 		return "", err
 	}
 	return id, nil
+}
+
+// Transact runs fn in one write transaction whose writes row fn inserts
+// with Record before storing anything, when it stores anything. A
+// transaction that stores nothing inserts no writes row.
+func (s *Store) Transact(ctx context.Context, fn func(*Tx) error) error {
+	return s.db.Transact(ctx, func(tx *sql.Tx) error {
+		return fn(&Tx{Tx: tx, ctx: ctx, store: s})
+	})
+}
+
+// Record inserts the transaction's writes row, once. A second call with
+// the same provenance and time reuses it; anything else is refused, because
+// one transaction is one write.
+func (w *Tx) Record(p Provenance, at int64) error {
+	if w.WriteID != "" {
+		if !sameProvenance(w.prov, p) || w.At != at {
+			return errors.New("one write transaction records one provenance")
+		}
+		return nil
+	}
+	if err := w.insertWrite(p, at); err != nil {
+		w.WriteID = ""
+		return err
+	}
+	w.prov = p
+	return nil
+}
+
+func sameProvenance(a, b Provenance) bool {
+	actor := func(p *string) string {
+		if p == nil {
+			return "\x00nil"
+		}
+		return *p
+	}
+	ac, bc := a, b
+	ac.Actor, bc.Actor = nil, nil
+	return ac == bc && actor(a.Actor) == actor(b.Actor)
+}
+
+// RequestKey derives an idempotency request key from its parts, each
+// length-prefixed (4-byte big-endian) so different splits of the same bytes
+// can't collide.
+func RequestKey(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(p)))
+		h.Write(n[:])
+		h.Write([]byte(p))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func nullable(s string) any {
@@ -208,8 +272,9 @@ func (w *Tx) insertWrite(p Provenance, at int64) error {
 	if p.Actor == nil && p.Via != ViaMigration {
 		return errors.New("only migrated writes may omit the actor")
 	}
-	if p.TransportSession != "" && p.Via != ViaMigration {
-		return errors.New("only migrated writes carry a transport session")
+	if p.TransportSession != "" && p.Via != ViaMigration && p.Via != ViaMCP {
+		// 2.x tools record their MCP transport session until issue 2 retires them.
+		return errors.New("only migrated and MCP writes carry a transport session")
 	}
 	if (p.Via == ViaMigration) != (p.MigrationID != "") || (p.Via == ViaAdoption) != (p.SourceID != "") {
 		return errors.New("migration and adoption writes must name their migration or source, and only they may")

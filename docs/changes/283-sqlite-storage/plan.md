@@ -122,52 +122,96 @@ doesn't.
 The 2.x engine (`internal/memory`) keeps its rules as pure functions over
 slices (`validateRevisionGraph`, `ResolveVisibility`, `ResolvePlacements`,
 `EffectiveHeads`, label heads, `rank`/`bm25`/`recallHeads`), but every load
-and publish is a method on the concrete `Store` with hard-coded paths. PR 2
-puts a small storage seam under `Store`:
+and publish is a method on the concrete `Store` with hard-coded paths.
 
-- **`internal/memory/backend.go` (new)**: an unexported `backend` interface
-  with the loaders the rules need (revisions, sources, devices, visibility
-  events, moves, labels, journal entries, foundling registrations, signet
-  metadata), one publish method per object, request-key lookup and store,
-  and `write(fn)` that runs `fn` as one atomic unit: the file backend takes
-  the existing `flock`; the SQLite backend takes `BEGIN IMMEDIATE` and
-  commits once.
-- **`internal/memory/file_backend.go` (new)**: today's file code, moved, not
-  changed. The file backend stays the 2.x reader (migration, canon
-  foundling snapshots, the 2.x checkout CLI commands).
-- **`internal/memory/sqlite_backend.go` (new)**: the same loaders and
-  publishers over `signetdb`. Every publish in one operation shares the
-  operation's transaction and its one `writes` row (device, actor, harness,
-  model, agent session, `via`). `record_state` is updated in the same
-  transaction; stale heads are checked inside it, so the existing
-  `ErrStaleHeads`/`memory.stale_heads` refusals hold under the single
-  writer. Write intents become rows in `requests`, keyed by the SHA-256 of
-  client, installation and `request_id` as the note says, each part
-  length-prefixed (a 4-byte big-endian length before its bytes), so
-  different splits of the same bytes can't collide. Each row holds the
-  input's digest and the original receipt.
+**Departure, as built:** the plan moved the file code into a
+`file_backend.go` behind a `backend` interface. PR 2 leaves the file code
+where it is instead. Each storage function gains a short branch to a
+SQLite backend when the store is a `signet.db`. The 2.x reader's own code
+is then unchanged (a far smaller diff to review, and no risk of changing
+file behaviour), and `bin/check-old-reader` still passes.
+
+- **`internal/memory/sqlite.go` (new)**: the SQLite backend.
+  - It stores each 2.x object in the note's tables and rebuilds the same
+    Go objects from rows: revisions, sources, devices, journal entries,
+    labels, visibility events, moves, foundling registrations, and request
+    receipts.
+  - **Provenance.** A write's `writes` row comes from the object's own
+    2.x authorship and time, so a revision and its evidence share one row.
+  - **Derived tables.** `record_state` and `item_ids` are updated in the
+    same transaction. Stale heads are checked inside it, so the existing
+    `ErrStaleHeads` refusals hold.
+  - **`CheckDB`** is `signet check`: SQLite's integrity and foreign-key
+    checks, the 2.x validation of every object, and the derived tables
+    rebuilt and compared.
+- **`internal/memory/sqlite_engine.go` (new)**: the helpers that route the
+  engine's few path-addressed reads and writes to the backend: intents,
+  `publishOnce` and a resumed save. Also `OpenServiceDB`, `LocalDir` and
+  `Store`.
+- **Reads inside a write** go through the reader pool. The write's
+  transaction holds SQLite's write lock from its start, so the committed
+  state it reads is exactly its own view until its first insert, and
+  every 2.x write path reads before it writes.
+- **Read cache.** A sole writer's read cache (`CacheReads`) is keyed on
+  the newest `writes` row, so it sees another process's write.
+- **Idempotency.** An intent and what it publishes commit in one
+  transaction, so a resumed save can't arise on SQLite and none is ever
+  pending. `requests.request_key` is the SHA-256 of the key the server
+  passes, as the 2.x intent file name is. `signetdb.RequestKey` (parts
+  length-prefixed, 4-byte big-endian, tested) is added for PR 5, which
+  changes the server's key to client, installation and request ID.
 - **Callers inside `internal/memory`** (`store.go`, `memory.go`,
   `journal.go`, `scope_labels.go`, `visibility_*.go`, `moves.go`,
   `sourced.go`, `idempotency.go`, `foundlings.go`, `cache.go`,
-  `service.go`): replace direct file calls with backend calls. Rules and
-  ranking are untouched, so 2.x keyword ranking is the same code on both
-  stores.
-- **`Service.Root()`** is used outside `memory` as a directory (foundling
-  caches under `.mandalore/`). PR 2 adds `Service.CacheDir()`; for a SQLite
-  signet it is a directory beside `signet.db` that the server's state
-  directory owns, never inside the database. Canon snapshot checkouts stay
-  2.x file signets opened read-only.
-- **`mandalore signet create --to DIR`** and **`mandalore signet check
-  DIR`** (rebuild `record_state` and `item_ids` from history and compare;
-  `PRAGMA integrity_check` and `foreign_key_check`), in `cmd/mandalore`.
-- **Tests**: `internal/memory` gains a backend matrix: the existing engine
-  tests that don't inspect files run on both backends. A differential test
-  runs one scripted sequence (saves, corrections, conflicts from two
-  "clones" injected as rows, withdraw and restore, moves and move
-  conflicts, labels, scoped and unscoped journal, foundling registrations
-  and promotions, idempotent retries) on both and compares every read
-  (recall, prime, scopes, history pages, visibility history, journal
-  pages, context selection) after normalising generated IDs and times.
+  `upgrade_storage.go`) gain the branches. Rules and ranking are
+  untouched, so 2.x keyword ranking is the same code on both stores.
+- **Local state.** `Service.Root()` was used outside `memory` as a
+  directory for foundling connections and canon snapshots under
+  `.mandalore/`. `Service.LocalDir()` replaces it there. For a file
+  signet it is the checkout, so nothing changes. For a SQLite signet it
+  is `FILE.local` beside the database, created when a service opens it.
+  (The plan called this `CacheDir`.)
+- **`Service.Store()`** replaces the foundlings' `memory.Open(Root())`.
+  Canon snapshot checkouts stay 2.x file signets opened read-only.
+- **CLI.** `mandalore signet create-db --to FILE --name NAME
+  --device-label LABEL` and `mandalore signet check FILE`, in
+  `cmd/mandalore`. The plan said `signet create --to DIR`, but `signet
+  create` is the 2.x command that makes a Git checkout. The 3.0.0
+  release renames these.
+- **`signetdb`**: `Transact` and `Tx.Record` let a transaction insert its
+  one `writes` row from its first object; `CreateInput.SignetID` keeps a
+  migrated signet's ID.
+- **Tests**:
+  - **Fixture differential.** Both format 2 compatibility fixtures are
+    copied object by object into `signet.db`. Every read the 2.x tools
+    serve gives the same result on both: scopes and scope pages, recall
+    in every scope, recall across scopes, prime, history and visibility
+    pages, record scopes, journal pages, withheld records, foundlings,
+    move conflicts, and validation.
+  - **Scripted differential.** One sequence of writes runs on a file
+    signet and on `signet.db` with the same IDs (a seeded ID source). It
+    covers saves, a correction, labels and a rename, scoped and unscoped
+    journal entries, withdraw and restore, a move, idempotent retries
+    and mismatches, a foundling registration, a promotion, device
+    enrolment, and stale-head refusals. Each step gives the same receipt
+    or refusal, and every read matches. The test also checks that each
+    step succeeded or was refused as named.
+  - **Existing tests on SQLite.** The existing `bothFormats` move tests and
+    the input-error matrix gain a SQLite case. The four that inspect files
+    read the same rows on SQLite.
+  - **SQLite-only.** A failed write leaves no rows and no `writes` row. A
+    second writer is busy. A cached read sees another process's write.
+    `signet check` finds tampered derived tables. Non-UTC times are
+    refused, not rewritten.
+  - **Departure:** `TestMemoryDependencyBoundary` now allows the two
+    storage packages, and holds them to the same no-process, no-network
+    rule.
+
+Two more decisions are recorded in the note. While the 2.x tools are
+served (until issue 2), writes through them keep 2.x's IDs (`revision-…`)
+and record the MCP transport session in `writes.transport_session`, which
+the note reserved for migrated rows. Their tests and outputs depend on
+both.
 
 ### PR 3: migration
 

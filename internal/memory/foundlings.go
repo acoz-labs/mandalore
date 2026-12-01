@@ -222,23 +222,28 @@ func (s *Store) FoundlingRegistrations() ([]FoundlingRegistration, error) {
 		return nil, err
 	}
 	items := []FoundlingRegistration{}
-	err := filepath.WalkDir(filepath.Join(s.Root, "foundlings/registrations"), func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || d.Name() == ".gitkeep" {
+	var err error
+	if s.db != nil {
+		items, err = s.db.registrations()
+	} else {
+		err = filepath.WalkDir(filepath.Join(s.Root, "foundlings/registrations"), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || d.Name() == ".gitkeep" {
+				return nil
+			}
+			var r FoundlingRegistration
+			if err := readJSON(p, &r); err != nil {
+				return err
+			}
+			if !identifier.MatchString(r.FoundlingID) || !identifier.MatchString(r.ID) || p != filepath.Join(s.Root, "foundlings/registrations", r.FoundlingID, r.ID+".json") {
+				return errors.New("registration ID/path mismatch")
+			}
+			items = append(items, r)
 			return nil
-		}
-		var r FoundlingRegistration
-		if err := readJSON(p, &r); err != nil {
-			return err
-		}
-		if !identifier.MatchString(r.FoundlingID) || !identifier.MatchString(r.ID) || p != filepath.Join(s.Root, "foundlings/registrations", r.FoundlingID, r.ID+".json") {
-			return errors.New("registration ID/path mismatch")
-		}
-		items = append(items, r)
-		return nil
-	})
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -260,6 +265,9 @@ func (s *Store) PutFoundlingRegistration(r FoundlingRegistration) error {
 		}
 		if err := s.validateRegistrations(append(items, r)); err != nil {
 			return err
+		}
+		if s.db != nil {
+			return s.db.putRegistration(r, items)
 		}
 		dir := filepath.Join(s.Root, "foundlings/registrations", r.FoundlingID)
 		if err := os.MkdirAll(dir, 0700); err != nil {

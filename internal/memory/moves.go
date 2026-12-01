@@ -205,6 +205,9 @@ func ResolvePlacements(records []Revision, moves []RecordMove, signetID string, 
 // moves reads every record move. Like visibility events, there is no cache
 // that could outlive a synchronization or another writer's move.
 func (s *Store) moves() ([]RecordMove, error) {
+	if s.db != nil {
+		return s.db.moves()
+	}
 	root := filepath.Join(s.Root, movesDir)
 	info, err := os.Lstat(root)
 	if os.IsNotExist(err) {
@@ -391,6 +394,9 @@ func (s *Service) prepareMove(in MoveWrite) (*RecordMove, MoveReceipt, error) {
 
 // publishMove writes a prepared move. The caller holds the writer lock.
 func (s *Store) publishMove(m RecordMove) error {
+	if s.db != nil {
+		return s.db.putMove(m)
+	}
 	path := filepath.Join(s.Root, movePath(m))
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -423,7 +429,7 @@ func (s *Service) MoveIdempotent(key string, in MoveWrite) (MoveReceipt, error) 
 			return err
 		}
 		var intent writeIntent
-		err = readJSON(path, &intent)
+		err = s.store.readIntent(path, &intent)
 		if err == nil {
 			if intent.Digest != digest || intent.Move == nil || intent.Revision != nil || intent.Source != nil || intent.Journal != nil || intent.Label != nil {
 				return ErrRequestMismatch
@@ -441,7 +447,7 @@ func (s *Service) MoveIdempotent(key string, in MoveWrite) (MoveReceipt, error) 
 		if err != nil {
 			return err
 		}
-		if err := writeNewJSON(path, writeIntent{Digest: digest, Move: &moveIntent{Move: m, Receipt: receipt}}); err != nil {
+		if err := s.store.writeIntent(path, "move", writeIntent{Digest: digest, Move: &moveIntent{Move: m, Receipt: receipt}}); err != nil {
 			return err
 		}
 		out = receipt

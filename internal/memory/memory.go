@@ -216,7 +216,12 @@ func (s *Store) validateGraphState(records []Revision, pending map[string]Source
 	device := memoizeDeviceValidation(s.deviceExists)
 	err := validateRevisionGraph(records, s.Signet.ID, s.Signet.Version, device, func(id string) error {
 		source, exists := pending[id]
-		if !exists {
+		if !exists && s.db != nil {
+			var err error
+			if source, err = s.db.source(id); err != nil {
+				return err
+			}
+		} else if !exists {
 			if err := readJSON(filepath.Join(s.Root, "memory/sources", id+".json"), &source); err != nil {
 				return fmt.Errorf("source %s: %w", id, err)
 			}
@@ -352,6 +357,9 @@ func (s *Store) Put(r Revision) error {
 		}
 		if err = s.validateGraph(append(records, r)); err != nil {
 			return err
+		}
+		if s.db != nil {
+			return s.db.putRevision(r)
 		}
 		dir := filepath.Join(s.Root, "memory/records", r.RecordID)
 		if err = os.MkdirAll(dir, 0700); err != nil {

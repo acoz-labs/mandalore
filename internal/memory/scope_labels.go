@@ -188,6 +188,23 @@ type scopeTree struct {
 // journal entry at its canonical path; anything else refuses.
 func (s *Store) readScopeTree() (scopeTree, error) {
 	tree := scopeTree{labels: []ScopeLabel{}, journal: []JournalEntry{}}
+	if s.db != nil {
+		labels, err := s.db.labels()
+		if err != nil {
+			return tree, err
+		}
+		entries, err := s.db.journal()
+		if err != nil {
+			return tree, err
+		}
+		tree.labels = labels
+		for _, e := range entries {
+			if e.Scope != nil {
+				tree.journal = append(tree.journal, e)
+			}
+		}
+		return tree, nil
+	}
 	root := filepath.Join(s.Root, scopesDir)
 	info, err := os.Lstat(root)
 	if os.IsNotExist(err) {
@@ -349,6 +366,9 @@ func (s *Service) prepareLabel(in ScopeLabelWrite, existing []ScopeLabel) (Scope
 
 // publishLabel writes a prepared label. The caller holds the writer lock.
 func (s *Store) publishLabel(l ScopeLabel) error {
+	if s.db != nil {
+		return s.db.putLabel(l)
+	}
 	path := filepath.Join(s.Root, labelPath(l))
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err

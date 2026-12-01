@@ -72,7 +72,7 @@ func (m *Manager) canonRoot(create bool) (string, error) {
 	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 		return "", ErrConnection
 	}
-	return filepath.Join(m.memory.Root(), name), nil
+	return filepath.Join(m.memory.LocalDir(), name), nil
 }
 func canonWrite(root, name string, v any) error {
 	r, err := os.OpenRoot(root)
@@ -706,7 +706,7 @@ func (m *Manager) CanonHeads(ctx context.Context, in CanonRecallInput, recordID 
 	if len(history) == 0 {
 		return []memory.Revision{}, r, nil
 	}
-	store, err := memory.Open(svc.Root())
+	store, err := svc.Store()
 	if err != nil {
 		return nil, r, err
 	}

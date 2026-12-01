@@ -96,7 +96,7 @@ func (m *Manager) selected(id, revision string) (*Connection, error) {
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	if root != c.Root || overlapping(root, m.memory.Root()) {
+	if root != c.Root || m.overlapsSignet(root) {
 		return nil, ErrConnection
 	}
 	return c, nil

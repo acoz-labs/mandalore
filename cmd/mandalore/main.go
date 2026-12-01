@@ -133,6 +133,11 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	if len(args) > 0 && args[0] == "release" {
 		return runRelease(ctx, args[1:], input, out)
 	}
+	if len(args) > 1 && args[0] == "signet" {
+		if command, ok := signetDBCommands[args[1]]; ok {
+			return command(args[2:], out)
+		}
+	}
 	if len(args) > 0 && args[0] == "migration" {
 		return runMigration(ctx, args[1:], input, out)
 	}
