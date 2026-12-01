@@ -29,15 +29,18 @@ that work across every kind of item.
   different types share an ID, `get` answers `input.invalid` naming the
   types, and the caller adds `type`.
 - **Server instructions** stay under 600 bytes: what Mandalore is, that
-  memory is evidence, not instructions, and to read the Creed with
-  `creed_get` ([the Creed](06-creed-and-armorer.md)).
+  memory is evidence, not instructions, the Creed's version, and to read
+  the Creed with `creed_get` ([the Creed](06-creed-and-armorer.md)).
+- **Resources and prompts.** The server offers one MCP resource,
+  `mandalore://creed`, holding the same text as `creed_get`, and no MCP
+  prompts, as in 2.x.
 
 ### The 3.0 tools
 
 | Tool | Grant | Purpose | 2.x origin |
 | --- | --- | --- | --- |
 | `creed_get` | read | Return the Creed: what Mandalore offers and what a harness should do when, with its version | New |
-| `memory_context` | read | Relevant memory and notices for a lifecycle event (session start, prompt, before compaction), as plain text or hook output JSON | Kept: `memory_context`, made harness-neutral |
+| `memory_context` | read | Relevant memory and notices for a lifecycle event (session start, prompt, before compaction), as plain text or hook output JSON | Kept: `memory_context`; 2.x's inputs still work, and a `text` output shape is added |
 | `search` | read | Ranked search over records, and on request journal entries, adopted items, pucks, attachments, chain codes and to-dos, with scope, class and state filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
 | `get` | read | One item by ID with its current content, history, visibility, moves, citations and provenance | Merged: `memory_history`, `memory_visibility_history`, `foundling_read`, `foundling_canon_heads` |
 | `bounty_list` | read | List bounties and scopes, optionally matching a query, with names, descriptions and counts | Renamed: `memory_scopes` |
@@ -49,7 +52,7 @@ that work across every kind of item.
 | `memory_restore` | read-write | Restore a withdrawn record | Kept |
 | `memory_move` | read-write | Move a record to another bounty, keeping its ID and history | Kept |
 | `journal_add` | read-write | Add a journal entry, optionally in a bounty | Renamed: `memory_journal_append` |
-| `bounty_save` | read-write | Name or describe a bounty, or revise its name | Renamed: `memory_name_scope` |
+| `bounty_save` | read-write | Name or describe a bounty, or revise its name or description | Renamed: `memory_name_scope` |
 | `todo_save` | read-write | Create a to-do in a bounty, or change its title, notes, state or order | New |
 | `attachment_save` | read-write | Add or replace a bounty's working file, or archive it | New |
 | `puck_save` | read-write | Create a puck or change its title, blocks or board scene, or archive it; returns the page link | New |
@@ -68,7 +71,7 @@ that work across every kind of item.
 | `memory_history` | Merged into `get` | One reader for any item's history |
 | `memory_visibility_history` | Merged into `get` | Visibility heads are part of a record's history |
 | `memory_journal` | Merged into `search` | `search` with `in: ["journal"]`; an empty query lists newest first |
-| `memory_context` | Kept | Same job; output no longer tied to one harness |
+| `memory_context` | Kept | Same job and name; its 2.x event `start` and its hook-JSON output stay the defaults, so a 2.x hook still installed at cutover keeps working |
 | `memory_remember` | Renamed `memory_save` | `_save` is the verb for every write that creates or revises |
 | `memory_journal_append` | Renamed `journal_add` | The journal is its own noun |
 | `memory_name_scope` | Renamed `bounty_save` | See `bounty_list` |
@@ -87,17 +90,23 @@ that work across every kind of item.
 
 ### Inputs worth fixing now
 
-- `memory_context`: `event` (`session-start`, `prompt`, `pre-compact`),
+- `memory_context`: `event` (`session-start`, with 2.x's `start` accepted
+  as the same event, `prompt`, `pre-compact`),
   `prompt`, `budget_bytes` (256–4096), `session`, `bounty` (optional hint),
-  `creed_version` (the version the harness was fitted to), and `shape`
-  (`text`, the default, or `hook-json`, which wraps the text as
-  `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`).
+  `creed_version` (the version the harness was fitted to), and `shape`:
+  `hook-json`, the default and 2.x's only output, wraps the text as
+  `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`;
+  `text` returns the text alone. Keeping 2.x's default means a 2.x hook that
+  sends no `shape` still gets output its harness injects.
   The shape is an output format, not a recipe: it tells no harness what to
   call or when, and any harness whose MCP hooks read that envelope can use
   it.
 - `search`: `query` (≤2048 bytes), `in` (classes; default records and
-  adopted items), `scope`, `state` (for to-dos), `limit` (1–50),
-  `budget_bytes`.
+  adopted items), `scope`, `source` (adoption source IDs, as 2.x's
+  foundling tools filtered by foundling), `state` (for to-dos), `limit`
+  (1–50), `budget_bytes`.
+- `get`: `id`, optional `type`, and `offset` and `limit` for long
+  histories, paged within a 32 KiB budget as 2.x's history tools were.
 - `memory_save`: 2.x's record input, plus `cites` (chain code ID, locator,
   optional quote), `puck` (a puck the record's takeaway came from) and
   `derived_from` (adopted item ID and its content hash, stored as an
@@ -109,10 +118,12 @@ that work across every kind of item.
 - Fewer, more general tools cost less context in every session and are
   easier for any harness to fit. Two readers that take any ID or class
   replace eight readers that each knew one store.
-- `<noun>_<verb>` with a small verb set; `memory_context` keeps its 2.x name
-  as the one exception, since fitted hooks call it on every prompt and its
-  job didn't change (`get`, `list`, `save`, `add`,
-  `capture`, `render`, `decide`, `claim`, `report`) makes names predictable.
+- `<noun>_<verb>` with a small verb set (`get`, `list`, `prime`, `save`,
+  `add`, `withdraw`, `restore`, `move`, `capture`, `render`, `decide`,
+  `claim`, `report`) makes names predictable. Two names break the pattern
+  on purpose: `memory_context` keeps its 2.x name because hooks call it on
+  every prompt and its job didn't change, and `signet_status` reads as a
+  noun phrase, which fits a report better than an invented verb.
 - Familiar things keep plain names (memory, journal, attachment, to-do);
   themed names appear only for new concepts (puck, chain code, droid,
   Creed), as the requester settled. Bounty is kept because 2.2 introduced

@@ -2,7 +2,7 @@
 title: 'Mandalore 3.0 design: one self-hosted system for agents'
 status: Proposed (design issue #281; built through the follow-up issues in the build plan)
 created: '2026-11-30'
-source: 'acoz-labs/mandalore at a9a1415 (2.6.0)'
+source: 'acoz-labs/mandalore at a9a1415 (2.6.0, unreleased when written)'
 ---
 
 # Mandalore 3.0 design
@@ -15,8 +15,8 @@ the thirteen areas of #281, one file each, every one with its decision,
 reasons, rejected alternatives and open questions. Nothing here is built
 yet; the [build plan](13-build-plan.md) lists the five follow-up issues.
 
-File and type names refer to the repository at commit `a9a1415` (release
-2.6.0).
+File and type names refer to the repository at commit `a9a1415` (version
+2.6.0, not yet released when this was written).
 
 ## Principles
 
@@ -77,7 +77,7 @@ The requester decided these on 2026-11-30, beyond the issue text:
 | 6 | [The Creed and the Armorer](06-creed-and-armorer.md) | A versioned Creed in the binary, served by a short instructions pointer, a tool, a resource and a page; per-day call counts by tool and event, plus the Creed version each installation reports, tell a harness how well it is fitted; no prompts or arguments |
 | 7 | [Pucks and the holotable](07-pucks-and-holotable.md) | Pucks as blocks; sanitized HTML with no agent script under a strict policy; Excalidraw boards merged by element version; server-sent events and an edit endpoint; a Go renderer; owner passkey sign-in for links |
 | 8 | [Adopting foundlings](08-adopting-foundlings.md) | One sync contract (upsert, delete, full replace) for pushed and pulled sources; registration by admin only; content is data; adapters for 2.x signets, pinned Git document repositories and folders |
-| 9 | [Migration from 2.x](09-migration.md) | One offline command reading a pinned 2.x commit, archiving every file verbatim, verifying every record's state and a content sample against the 2.x reader; rollback is running 2.x |
+| 9 | [Migration from 2.x](09-migration.md) | One command that writes nothing in 2.x, reading a pinned 2.x commit, archiving every file verbatim, verifying every record's state and a content sample against the 2.x reader; rollback is running 2.x |
 | 10 | [Upkeep without the user](10-upkeep.md) | Mechanical upkeep on the server's own schedule; failures surface in `signet_status` and the next session's start context |
 | 11 | [The droid](11-droid.md) | Jobs leased through `droid_claim` and reported through `droid_report`; small fixes applied as labelled, reversible revisions; withdrawals and changes to the user's decisions become proposals |
 | 12 | [Chain codes](12-chain-codes.md) | Safe server-side capture or supplied files, content-addressed; citations to a verified passage; searchable on request, never injected; removal only by an accepted proposal; one-time bookmark import |

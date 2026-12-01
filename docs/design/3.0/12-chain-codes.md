@@ -99,8 +99,8 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   schemes (`javascript:`, `data:`, `file:` and the like) are skipped and
   counted. Duplicate URLs (after normalizing case and trailing slashes)
   are imported once.
-- One record in the named bounty, "Bookmarks imported from <file name> on
-  <date>", cites them all, which is why they exist.
+- One record in the named bounty, `Bookmarks imported from FILE on DATE`,
+  cites them all, which is why they exist.
 - Nothing is fetched during import. When an answer relies on a bookmark, the
   agent captures the page, which makes a full chain code with a snapshot.
 - At most 20,000 bookmarks per import.

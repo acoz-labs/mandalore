@@ -51,7 +51,10 @@ to its table, which is what [the migration](09-migration.md) implements.
 ### Tables
 
 The SQL is the design, not final DDL: types, keys and constraints are
-binding; column order, index names and `CHECK` wording are not.
+binding; column order, index names and `CHECK` wording are not. Byte sizes
+in comments (for example "1–256 bytes") are the tools' input limits on new
+writes, not table constraints: 2.x's reader accepts longer text from older
+writers, and migrated rows keep it.
 
 #### Signet, devices and provenance
 
@@ -77,6 +80,7 @@ CREATE TABLE writes (                 -- history: one row per write transaction
   harness       TEXT,                 -- 2.x harness string, ≤128 bytes
   model         TEXT,
   agent_session TEXT,                 -- opaque, client-supplied, ≤128 bytes
+  transport_session TEXT,             -- migrated rows only: 2.x authorship.session_id
   via           TEXT NOT NULL CHECK (via IN
                   ('mcp','page','cli','adoption','migration','system')),
   source_id     TEXT REFERENCES adoption_sources,  -- set when via = 'adoption'
@@ -86,8 +90,10 @@ CREATE TABLE writes (                 -- history: one row per write transaction
 ```
 
 `agent_session` is what the client reports as its session (the gap 2.x
-tracked in #258); the server also records nothing about the transport
-session. No prompt or transcript is stored anywhere ([product
+tracked in #258). `transport_session` holds 2.x's `authorship.session_id`,
+the MCP transport session a 2.x write came over, for migrated rows only;
+3.0 records no transport session, so new writes leave it NULL. Keeping the
+two apart means neither column changes meaning. No prompt or transcript is stored anywhere ([product
 rules](README.md#settled-before-this-note)).
 
 #### Scopes and bounties
@@ -478,7 +484,10 @@ CREATE TABLE adoption_sources (       -- state: changed only by admin commands
   adapter      TEXT NOT NULL CHECK (adapter IN ('signet2','git','folder','push')),
   mode         TEXT NOT NULL CHECK (mode IN ('canon','legacy')),
   locator      TEXT,                  -- portable public locator only; never a local path or credential
-  pin          TEXT,                  -- legacy: commit or content digest
+  branch       TEXT,                  -- canon Git sources: the tracked branch
+  expected_signet_id TEXT,            -- 'signet2' sources: the source signet's ID, checked on every sync
+  pin_algorithm TEXT CHECK (pin_algorithm IN ('git-sha1','git-sha256','sha256')),
+  pin          TEXT,                  -- legacy: the pin's value (commit or content digest)
   in_context   INTEGER NOT NULL,      -- 1: items may join per-prompt context (2.x 'auto')
   state        TEXT NOT NULL CHECK (state IN ('active','paused','removed')),
   created_write TEXT NOT NULL REFERENCES writes,
@@ -503,17 +512,27 @@ CREATE TABLE adopted_items (          -- mirror: replaced by each sync
 ) STRICT;
 
 CREATE TABLE adoption_source_revisions (   -- history: every 2.x registration revision, and each 3.0 settings change
-  revision_id TEXT PRIMARY KEY,       -- 2.x registration revision ID when migrated
-  source_id   TEXT NOT NULL REFERENCES adoption_sources,
-  name        TEXT NOT NULL,
-  description TEXT NOT NULL,
-  mode        TEXT NOT NULL,
-  locator     TEXT,
-  pin         TEXT,
-  state       TEXT NOT NULL,          -- 2.x 'active' or 'disconnected'; 3.0 states
-  supersedes  TEXT NOT NULL,          -- JSON array of revision IDs
-  change_reason TEXT NOT NULL,
-  write_id    TEXT NOT NULL REFERENCES writes
+  revision_id    TEXT PRIMARY KEY,    -- 2.x registration revision ID when migrated
+  source_id      TEXT NOT NULL REFERENCES adoption_sources,  -- 2.x foundling_id
+  schema_version INTEGER NOT NULL,    -- 2.x registration version 1 or 2; 3 for new
+  name           TEXT NOT NULL,
+  description    TEXT NOT NULL,
+  mode           TEXT,                -- NULL when 2.x omitted it (legacy), else 'legacy' or 'canon'
+  branch         TEXT,
+  source_signet_id TEXT,
+  source_kind    TEXT,                -- 2.x source.kind: 'git' or 'local'
+  locator        TEXT,                -- 2.x source.locator (portable; local sources use an opaque ID)
+  pin_algorithm  TEXT,
+  pin            TEXT,                -- 2.x pin.value
+  state          TEXT NOT NULL,       -- 2.x 'active' or 'disconnected'; 3.0 states
+  change_reason  TEXT NOT NULL,
+  write_id       TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE adoption_source_revision_parents (   -- history: 'supersedes'
+  revision_id TEXT NOT NULL REFERENCES adoption_source_revisions,
+  parent_id   TEXT NOT NULL REFERENCES adoption_source_revisions,
+  PRIMARY KEY (revision_id, parent_id)
 ) STRICT;
 
 CREATE TABLE adoption_runs (          -- history
@@ -586,7 +605,7 @@ CREATE TABLE probe_questions (        -- history: the signet's own gate test
 
 ```sql
 CREATE TABLE requests (               -- idempotency, pruned after 30 days
-  request_key TEXT PRIMARY KEY,       -- sha256(client, installation, request_id), as in 2.x
+  request_key TEXT PRIMARY KEY,       -- sha256(client, installation, request_id); 2.x hashed the client alone
   tool        TEXT NOT NULL,
   digest      TEXT NOT NULL,          -- sha256 of the canonical input
   result      TEXT NOT NULL,          -- the original receipt
@@ -640,7 +659,7 @@ CREATE TABLE migrations (             -- state: running → verified | failed
 
 CREATE TABLE import_files (           -- history: every 2.x file, verbatim
   migration_id TEXT NOT NULL REFERENCES migrations,
-  path         TEXT NOT NULL,         -- path relative to the 2.x signet root
+  path         TEXT NOT NULL,         -- relative to the 2.x signet root, or 'state_dir/…' for server-state files
   sha256       TEXT NOT NULL,
   bytes        BLOB NOT NULL,
   PRIMARY KEY (migration_id, path)
@@ -666,22 +685,37 @@ nothing is lost even where a field has no column.
 | Manifest (`signet.json`): `id`, `name`, `schema_version` | `signet_meta` (`signet_id`, `name`); format 2 recorded in `migrations.from_format` |
 | Device (`provenance/devices/<id>.json`) | `devices` |
 | Format upgrade evidence (`provenance/upgrades/<id>.json`) | `import_files` only; it proves 2.x history, not 3.0 state |
-| Revision (`memory/records/<record>/<revision>.json`), schema 1 or 2 | `records` (first revision's kind and scope), `revisions`, `revision_parents` (`supersedes`), `revision_sources` (`evidence.source_refs`), `revision_visibility_refs` (`visibility_refs`), `writes` (`authorship`, `recorded_at`) |
+| Revision (`memory/records/<record>/<revision>.json`), schema 1 or 2 | `records` (first revision's kind and scope), `revisions` (`schema_version` as `origin_schema`), `revision_parents` (`supersedes`), `revision_sources` (`evidence.source_refs`), `revision_visibility_refs` (`visibility_refs`; schema 1 has none, schema 2 an explicit, possibly empty list), `writes` (`authorship` with `session_id` as `transport_session`, and `recorded_at`) |
 | Source evidence (`memory/sources/<id>.json`) | `evidence_sources` (with `external_origin` as JSON) and its own `writes` row (`device_id`, `recorded_at`, actor NULL) |
 | Journal entry, unscoped (`memory/events/<y>/<m>/<id>.json`) | `journal_entries` with `scope` NULL |
 | Journal entry, scoped (`memory/scopes/<kind>/<id>/events/…`) | `journal_entries` with its scope |
 | Visibility event (`memory/visibility/<record>/<event>.json`) | `visibility_events`, `visibility_event_parents`, `visibility_event_observed` |
 | Scope label (`memory/scopes/<kind>/<id>/labels/<label>.json`) | `bounty_labels`, `bounty_label_parents` |
 | Record move (`memory/moves/<record>/<move>.json`) | `record_moves`, `record_move_parents`, `record_move_observed` |
-| Scope (implicit: any scope a revision, entry, label or move names) | `scopes` |
-| Foundling registration (`foundlings/registrations/<foundling>/<revision>.json`), canon or legacy | Every revision → `adoption_source_revisions` (so a citation's `registration_revision_id` resolves); one `adoption_sources` row per foundling from its single head (adapter `signet2` for canon, `git` or `folder` for legacy). An `active` head maps to `active`, a `disconnected` head to `paused`, and several heads to `paused` until the owner picks one with `adopt` |
-| Write intents (`.mandalore/` request intents) | Pending: the migration refuses. Completed: their keys go into `requests` marked as 2.x keys, so reusing one gets `request.conflict`, never a second write |
+| Scope (implicit: any scope a revision, entry, label or move names) | `scopes`; its `created_write` is the write of the earliest object (by time, then ID) that names it |
+| Foundling registration (`foundlings/registrations/<foundling>/<revision>.json`), canon or legacy | Every revision, every field → `adoption_source_revisions` and its parents table (so a citation's `registration_revision_id` resolves); one `adoption_sources` row per foundling from its single head: adapter `signet2` for canon, `git` for a legacy `git` source, `folder` for a legacy `local` source; `branch`, `source_signet_id` (as `expected_signet_id`), `pin.algorithm` and `pin.value` copied. An `active` head maps to `active`, a `disconnected` head to `paused`, and several heads to `paused` until the owner picks one with `adopt` |
+| Write intents (`.mandalore/` request intents) | Pending: the migration refuses. Completed: not migrated (see [migration](09-migration.md#request-keys)) |
 | Canon snapshots and clone-local connections (`.mandalore/canon`, `.mandalore/foundlings/`) | Not migrated: machine-local caches; the first sync after cutover rebuilds adopted items |
 | Server OAuth state (`state_dir/oauth.json`): clients, installations, grants, token hashes, owner passkeys | `server.db` ([server state](04-server-state.md)) |
-| Installation devices (`state_dir/signets/<slug>/devices.json`) | `server.db` `installation_devices` |
+| Client devices (`state_dir/signets/<slug>/devices.json`), keyed by installation ID, DCR client ID or `local` | `server.db` `client_devices`, key for key ([server state](04-server-state.md#from-2x)) |
 | Backup state (`state_dir/signets/<slug>/backup.json`) | Read by the migration's preflight, then not migrated: it describes the Git backup 3.0 replaces |
-| 2.0 cutover receipt (`state_dir/signets/<slug>/migration.json`) | Kept verbatim in `import_files` under `state_dir/`; it records the 1.x → 2.0 cutover |
+| 2.0 cutover receipt (`state_dir/signets/<slug>/migration.json`) | Kept verbatim in `import_files` at path `state_dir/signets/<slug>/migration.json`; it records the 1.x → 2.0 cutover |
 | Git history of the signet repository | Not migrated: every file's content is in the tables and `import_files`; commits added only transport. The untouched 2.x repository remains the record of them |
+
+### Fields with no column of their own
+
+Every field of every 2.x object above has a column, except these, which
+are rebuilt exactly when the migration check turns rows back into 2.x JSON:
+
+- `schema_version` of labels, visibility events, moves, source evidence and
+  devices: always 1 in format 2. A journal entry's version follows from its
+  scope (1 without, 2 with). The manifest's is `migrations.from_format`.
+- `visibility_refs` presence: given by `origin_schema`.
+- A revision's `scope`: its record's `saved_scope`, which 2.x requires every
+  revision to keep.
+- The order of ID lists (`supersedes`, `source_refs`, observed and parent
+  heads): 2.x gives it no meaning, so the check compares them as sets; the
+  original order is in `import_files`.
 
 ## Reasons
 

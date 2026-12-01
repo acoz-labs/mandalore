@@ -1,6 +1,6 @@
 # 9. Migration from 2.x
 
-One offline command converts a format-2 Git signet, and the 2.x server's
+One command converts a format-2 Git signet, and the 2.x server's
 state, into a 3.0 signet with no loss, then checks the result against the
 2.x reader. It reads the 2.x signet and never changes it, so rollback is
 running the previous release against it.
@@ -15,7 +15,9 @@ mandalore migrate from-2x --config FILE --slug SLUG --to DIR
 
 It reads the 2.x server config to find the signet's checkout, its
 `state_dir` and its foundling settings, and writes a new `signet.db` (and,
-on the first signet of a server, `server.db`) under `DIR`.
+on the first signet of a server, `server.db`) under `DIR`. It writes nothing
+in 2.x, and its only network use is one read-only `git ls-remote` in
+preflight.
 
 ### Steps
 
@@ -38,7 +40,7 @@ on the first signet of a server, `server.db`) under `DIR`.
    says: devices; one `writes` row per distinct authorship and time;
    scopes; labels; records, revisions and their edges; source evidence;
    visibility events; moves; journal entries; foundling registrations as
-   adoption source revisions and sources; completed write intents' keys.
+   adoption source revisions and sources.
 6. **Derive.** Build `record_state`, `item_ids` and the keyword index; queue
    every item for embedding.
 7. **Server state.** Convert `oauth.json` and each signet's `devices.json`
@@ -61,7 +63,8 @@ on the first signet of a server, `server.db`) under `DIR`.
 - **Every bounty's current names**, the same way.
 - **A sample of content:** 200 revisions and 200 journal entries chosen at
   random (all, if fewer), each rebuilt as 2.x JSON from the tables and
-  compared field by field with the original file; timestamps compare as
+  compared field by field with the original file (authorship's
+  `session_id` from `transport_session`); timestamps compare as
   instants (3.0 stores nanoseconds in UTC, the original offset is in
   `import_files`).
 - **Search parity:** each sampled record's summary, searched with `search` in
@@ -88,9 +91,22 @@ their citations in `evidence_sources`.
   grants; MCP URLs are unchanged.
 - Rollback: stop 3.0 and start the previous 2.x release on the untouched
   checkout and state directory. Anything saved in 3.0 after cutover is not
-  in 2.x; that is the accepted cost, and the reason to run the migration's
-  verification before starting 3.0.
+  in 2.x, and neither are tokens 3.0 issued or rotated, so clients that
+  refreshed under 3.0 sign in again. That is the accepted cost, and the
+  reason to run the migration's verification before starting 3.0.
 - Format-1 signets are refused: upgrade them to format 2 with 2.x first.
+
+### Request keys
+
+Completed 2.x write intents (the `request_id` records under the ignored
+`.mandalore/` folder) are not migrated, so a retry across cutover isn't
+deduplicated. Importing them can't work: 2.x stores only a hash of its
+key, which covers the client but not the installation, and no time, so
+3.0 could neither match nor expire them. Nothing is lost by it: the 2.x
+server is stopped before migration, so no request is in flight, and a 2.x
+client retrying after cutover calls a 2.x tool name (`memory_remember`,
+`memory_journal_append`, …) that 3.0 doesn't serve, so the retry fails
+instead of writing twice. A harness refitted to 3.0 starts with new keys.
 
 ## Reasons
 
@@ -113,7 +129,8 @@ their citations in `evidence_sources`.
 - **Re-approving every client** after cutover. Avoidable by carrying
   `oauth.json` over, and approvals need the owner present.
 - **Adopting foundling content during migration.** Canon sources need the
-  network; keeping migration offline keeps it repeatable.
+  network and changing remotes; keeping adoption out of migration keeps it
+  repeatable.
 
 ## Open questions
 
