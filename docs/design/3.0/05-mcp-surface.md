@@ -1,0 +1,155 @@
+# 5. MCP surface
+
+3.0 serves 21 tools, against 2.x's 13 memory tools plus up to 9 foundling
+tools. Every 2.x tool is kept, renamed, merged or removed as listed below;
+the foundling tools go because adopted content is in the signet. Names follow
+one pattern, `<noun>_<verb>`, with two generic readers, `search` and `get`,
+that work across every kind of item.
+
+## Decision
+
+### Conventions
+
+- **Transport and auth** stay as in 2.x: Streamable HTTP, Mandalore's own
+  OAuth, one MCP URL per signet, read and read-write grants.
+- **Who sees what.** Read clients see read tools only, and the call path
+  refuses writes by grant as well. Droid tools appear only for an
+  installation the owner marked as the droid.
+- **Writes** take a `request_id` (16–128 characters) and return the original
+  receipt on an identical retry, as in 2.x. Receipts say `durable` and
+  `backup` ([history and portability](03-history-and-portability.md)).
+- **Errors** keep 2.x's codes (`input.invalid`, `memory.stale_heads`,
+  `request.conflict`, `store.busy`, `save.incomplete`) and add `item.stale`
+  for a versioned item (to-do, attachment, puck block) saved against an old
+  version, and `limit.exceeded` for size and rate limits.
+- **`get` finds any item by ID.** New IDs carry their type (`rec-`, `att-`,
+  `puck-`, `chc-`, …). Migrated 2.x IDs keep their own form, which says
+  nothing reliable about type, so the server keeps an index of every ID and
+  its type (`item_ids`, derived). In the unlikely case that two 2.x objects of
+  different types share an ID, `get` answers `input.invalid` naming the
+  types, and the caller adds `type`.
+- **Server instructions** stay under 600 bytes: what Mandalore is, that
+  memory is evidence, not instructions, the Creed's version, and to read
+  the Creed with `creed_get` ([the Creed](06-creed-and-armorer.md)).
+- **Resources and prompts.** The server offers one MCP resource,
+  `mandalore://creed`, holding the same text as `creed_get`, and no MCP
+  prompts, as in 2.x.
+
+### The 3.0 tools
+
+| Tool | Grant | Purpose | 2.x origin |
+| --- | --- | --- | --- |
+| `creed_get` | read | Return the Creed: what Mandalore offers and what a harness should do when, with its version | New |
+| `memory_context` | read | Relevant memory and notices for a lifecycle event (session start, prompt, before compaction), as plain text or hook output JSON | Kept: `memory_context`; 2.x's inputs still work, and a `text` output shape is added |
+| `search` | read | Ranked search over records, and on request journal entries, adopted items, pucks, attachments, chain codes and to-dos, with scope, class and state filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
+| `get` | read | One item by ID with its current content, history, visibility, moves, citations and provenance | Merged: `memory_history`, `memory_visibility_history`, `foundling_read`, `foundling_canon_heads` |
+| `bounty_list` | read | List bounties and scopes, optionally matching a query, with names, descriptions and counts | Renamed: `memory_scopes` |
+| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open to-dos, open proposals, pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
+| `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
+| `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
+| `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
+| `memory_withdraw` | read-write | Withhold a record from search and context, keeping its history | Kept |
+| `memory_restore` | read-write | Restore a withdrawn record | Kept |
+| `memory_move` | read-write | Move a record to another bounty, keeping its ID and history | Kept |
+| `journal_add` | read-write | Add a journal entry, optionally in a bounty | Renamed: `memory_journal_append` |
+| `bounty_save` | read-write | Name or describe a bounty, or revise its name or description | Renamed: `memory_name_scope` |
+| `todo_save` | read-write | Create a to-do in a bounty, or change its title, notes, state or order | New |
+| `attachment_save` | read-write | Add or replace a bounty's working file, or archive it | New |
+| `puck_save` | read-write | Create a puck or change its title, blocks or board scene, or archive it; returns the page link | New |
+| `chaincode_capture` | read-write | Fetch and snapshot a URL, or store a supplied file, as a chain code to cite | New |
+| `proposal_decide` | read-write | Accept or decline an upkeep proposal after asking the user | New |
+| `droid_claim` | droid | Lease the next upkeep job of the types this droid handles | New |
+| `droid_report` | droid | Return a job's results: fixes to apply and proposals to raise | New |
+
+### Every 2.x tool
+
+| 2.x tool | In 3.0 | Why |
+| --- | --- | --- |
+| `memory_scopes` | Renamed `bounty_list` | Bounties are the user-facing name; plain `scope` stays in schemas |
+| `memory_prime` | Renamed `bounty_prime` | Same; now also returns to-dos, proposals, pucks and attachments |
+| `memory_recall` | Merged into `search` | One ranked search for every class of item |
+| `memory_history` | Merged into `get` | One reader for any item's history |
+| `memory_visibility_history` | Merged into `get` | Visibility heads are part of a record's history |
+| `memory_journal` | Merged into `search` | `search` with `in: ["journal"]`; an empty query lists newest first |
+| `memory_context` | Kept | Same job and name; its 2.x event `start` is still accepted and hook-JSON output stays the default, so a 2.x hook still installed at cutover keeps working |
+| `memory_remember` | Renamed `memory_save` | `_save` is the verb for every write that creates or revises |
+| `memory_journal_append` | Renamed `journal_add` | The journal is its own noun |
+| `memory_name_scope` | Renamed `bounty_save` | See `bounty_list` |
+| `memory_move` | Kept | |
+| `memory_withdraw` | Kept | Kept apart from restore: withdrawing is consequential and deserves its own name |
+| `memory_restore` | Kept | |
+| `foundling_status` | Merged into `signet_status` | Sources are part of the signet's health |
+| `foundling_list` | Merged into `signet_status` | |
+| `foundling_canon_scopes` | Removed | Adopted items carry their source's topic as data and are searched with everything else |
+| `foundling_canon_recall` | Merged into `search` | `in: ["adopted"]`, or by default at lower weight |
+| `foundling_canon_heads` | Merged into `get` | An adopted item's content hash is what a derived record cites |
+| `foundling_search` | Merged into `search` | |
+| `foundling_read` | Merged into `get` | |
+| `foundling_canon_promote` | Merged into `memory_save` | Saving with `derived_from` records the source, item and hash |
+| `foundling_promote` | Merged into `memory_save` | Same |
+
+### Inputs worth fixing now
+
+- `memory_context`: `event` (`session-start`, with 2.x's `start` accepted
+  as the same event, `prompt`, `pre-compact`),
+  `prompt`, `budget_bytes` (256–4096), `session`, `bounty` (optional hint),
+  `creed_version` (the version the harness was fitted to), and `shape`:
+  `hook-json`, the default and 2.x's only output, wraps the text as
+  `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`;
+  `text` returns the text alone. Keeping 2.x's default means a 2.x hook that
+  sends no `shape` still gets output its harness injects.
+  The shape is an output format, not a recipe: it tells no harness what to
+  call or when, and any harness whose MCP hooks read that envelope can use
+  it.
+- `search`: `query` (≤2048 bytes), `in` (classes; default records and
+  adopted items), `scope`, `source` (adoption source IDs, as 2.x's
+  foundling tools filtered by foundling), `state` (for to-dos), `limit`
+  (1–50), `budget_bytes`.
+- `get`: `id`, optional `type`, and `offset` and `limit` for long
+  histories, paged within a 32 KiB budget as 2.x's history tools were.
+- `memory_save`: 2.x's record input, plus `cites` (chain code ID, locator,
+  optional quote), `puck` (a puck the record's takeaway came from) and
+  `derived_from` (adopted item ID and its content hash, stored as an
+  `evidence_sources` row whose `external_origin` names the source, item and
+  hash).
+
+## Reasons
+
+- Fewer, more general tools cost less context in every session and are
+  easier for any harness to fit. Two readers that take any ID or class
+  replace eight readers that each knew one store.
+- `<noun>_<verb>` with a small verb set (`get`, `list`, `prime`, `save`,
+  `add`, `withdraw`, `restore`, `move`, `capture`, `render`, `decide`,
+  `claim`, `report`) makes names predictable. Two names break the pattern
+  on purpose: `memory_context` keeps its 2.x name because hooks call it on
+  every prompt and its job didn't change, and `signet_status` reads as a
+  noun phrase, which fits a report better than an invented verb.
+- Familiar things keep plain names (memory, journal, attachment, to-do);
+  themed names appear only for new concepts (puck, chain code, droid,
+  Creed), as the requester settled. Bounty is kept because 2.2 introduced
+  it and users already say it.
+- Renaming is cheap in a major version: no plugin ships, and every harness
+  refits from the Creed after the upgrade.
+
+## Alternatives rejected
+
+- **Keeping 2.x names and adding new tools beside them.** About 30 tools,
+  with `recall` and `search` meaning nearly the same thing.
+- **One tool per item type for reads** (`todo_list`, `puck_get`,
+  `attachment_get`, `chaincode_search`). More tools for no extra power.
+- **A single `save` tool for every type.** Each type's input differs enough
+  that one schema would be a union nobody can read.
+- **Merging withdraw and restore** into one visibility tool. One fewer tool,
+  but a consequential action hidden behind a parameter.
+- **Exposing proposals only through `memory_save`.** A decision on a proposal
+  is a decision by the user and needs its own audit trail.
+
+## Open questions
+
+- **Large uploads.** `attachment_save` and `chaincode_capture` carry files as
+  base64 inside the tool call, up to 8 MiB, below the 25 MiB a blob may
+  hold. Larger files would need a one-time upload URL; decide when a real
+  need appears.
+- **Hook output shapes.** `hook-json` covers the harness that needs JSON
+  today. If another harness needs a different envelope, add a shape rather
+  than a harness-specific tool.

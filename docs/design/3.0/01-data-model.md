@@ -1,0 +1,772 @@
+# 1. Data model
+
+Each signet becomes one SQLite database, `signet.db`, holding every kind of
+item in typed tables, with history kept as append-only rows and one
+provenance row behind every write. Server state (OAuth, installations,
+passkeys) lives in a second database, `server.db` ([server
+state](04-server-state.md)). The last section maps every 2.x signet object
+to its table, which is what [the migration](09-migration.md) implements.
+
+## Decision
+
+### Conventions
+
+- **One file per signet.** `signet.db` is the single source of truth for one
+  signet. A server serving several signets has one file each, so the 2.x
+  isolation (own URL, own token audience, nothing shared) stays physical.
+- **Settings.** WAL journal mode, `synchronous=FULL` (a confirmed save
+  survives power loss), `foreign_keys=ON`, `STRICT` tables. One writer
+  connection inside the server takes `BEGIN IMMEDIATE` for every write;
+  readers use a pool. The admin CLI opens the same file and waits on
+  `busy_timeout`, so it never needs a separate lock.
+- **IDs** are text matching 2.x's pattern `^[a-z][a-z0-9-]{2,127}$`, so every
+  2.x ID survives unchanged. New IDs are `<prefix>-<ULID in lowercase>`, for
+  example `rev-01jx…`. The prefix names the type (`rec`, `rev`, `att`, `todo`,
+  `puck`, `blk`, `chc`, `cit`, `job`, `prp`, `wr`). Migrated 2.x IDs don't
+  reliably say their type, so a derived table, `item_ids (id, type, PRIMARY
+  KEY (id, type))`, lets one `get` tool fetch any item by ID
+  ([MCP surface](05-mcp-surface.md)).
+- **Times** are `INTEGER` Unix nanoseconds, UTC, which holds 2.x's
+  RFC 3339 nanosecond timestamps exactly; ties in time order break by ID.
+  2.x's original timestamp strings (with their offsets) survive byte for
+  byte in the migration archive, `import_files`.
+- **Four kinds of table.** *History* tables accept `INSERT` only; a trigger
+  on each raises on `UPDATE` or `DELETE`. *State* tables hold a lifecycle
+  that only moves forward (a job, a proposal, a source's settings); their
+  rows are updated in place and each change names its write. *Mirror* tables
+  (adopted items, board elements' current state, a puck's change counter)
+  are changed in place by design, and each says why. *Derived* tables are
+  rebuilt from the others and may be dropped at any time.
+- **Provenance.** Every write transaction inserts one row in `writes`.
+  Writes with no client behind them (`via` = `page`, `cli`, `system` or
+  `adoption`) use the server's own device, `signet_meta.server_device_id`,
+  enrolled at signet creation (2.x's configured server device when
+  migrated); page writes record the owner as actor, and the others record
+  `Mandalore`. Every
+  stored row points at the write that created it. A row's provenance is that
+  write: device (the installation that wrote it), actor, harness, model, the
+  agent session it says it came from, the path it came in by, and the
+  adoption source or upkeep job behind it, when there is one.
+
+### Tables
+
+The SQL is the design, not final DDL: types, keys and constraints are
+binding; column order, index names and `CHECK` wording are not. Byte sizes
+in comments (for example "1–256 bytes") are the tools' input limits on new
+writes, not table constraints: 2.x's reader accepts longer text from older
+writers, and migrated rows keep it.
+
+#### Signet, devices and provenance
+
+```sql
+CREATE TABLE signet_meta (            -- history: one row per key, set once
+  key   TEXT PRIMARY KEY,             -- 'signet_id', 'name', 'created_at', 'server_device_id'
+  value TEXT NOT NULL
+) STRICT;
+-- The schema version is PRAGMA user_version; see "Schema changes" below.
+
+CREATE TABLE devices (                -- history
+  device_id   TEXT PRIMARY KEY,       -- 2.x provenance/devices/<id>
+  label       TEXT NOT NULL,          -- owner-controlled, never a hostname
+  enrolled_at INTEGER                 -- NULL for migrated devices: 2.x device files hold no time
+) STRICT;
+
+CREATE TABLE writes (                 -- history: one row per write transaction
+  write_id      TEXT PRIMARY KEY,     -- 'wr-…'
+  at            INTEGER NOT NULL,
+  device_id     TEXT NOT NULL REFERENCES devices,
+  actor         TEXT,                 -- the owner's configured name; NULL only for migrated
+                                      -- 2.x source evidence, which recorded none
+  harness       TEXT,                 -- 2.x harness string, ≤128 bytes
+  model         TEXT,
+  agent_session TEXT,                 -- opaque, client-supplied, ≤128 bytes
+  transport_session TEXT,             -- migrated rows only: 2.x authorship.session_id
+  via           TEXT NOT NULL CHECK (via IN
+                  ('mcp','page','cli','adoption','migration','system')),
+  source_id     TEXT REFERENCES adoption_sources,  -- set when via = 'adoption'
+  job_id        TEXT REFERENCES droid_jobs,        -- set for upkeep work
+  migration_id  TEXT REFERENCES migrations         -- set when via = 'migration'
+) STRICT;
+```
+
+`agent_session` is what the client reports as its session (the gap 2.x
+tracked in #258). `transport_session` holds 2.x's `authorship.session_id`,
+the MCP transport session a 2.x write came over, for migrated rows only;
+3.0 records no transport session, so new writes leave it NULL. Keeping the
+two apart means neither column changes meaning. No prompt or transcript is stored anywhere ([product
+rules](README.md#settled-before-this-note)).
+
+#### Scopes and bounties
+
+```sql
+CREATE TABLE scopes (                 -- history
+  scope         TEXT PRIMARY KEY,     -- '<kind>:<id>', e.g. 'project:garden'
+  kind          TEXT NOT NULL CHECK (kind IN ('signet','project','account','task')),
+  id            TEXT NOT NULL,        -- 2.x scope ID; the signet scope uses the signet ID
+  created_write TEXT NOT NULL REFERENCES writes,
+  UNIQUE (kind, id)
+) STRICT;
+
+CREATE TABLE bounty_labels (          -- history: 2.x scope labels
+  label_id      TEXT PRIMARY KEY,     -- 2.x 'label-…'
+  scope         TEXT NOT NULL REFERENCES scopes,
+  name          TEXT NOT NULL,        -- 1–256 bytes, one line
+  description   TEXT NOT NULL,        -- 1–1024 bytes
+  change_reason TEXT NOT NULL,
+  write_id      TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE bounty_label_parents (   -- history: 'supersedes'
+  label_id  TEXT NOT NULL REFERENCES bounty_labels,
+  parent_id TEXT NOT NULL REFERENCES bounty_labels,
+  PRIMARY KEY (label_id, parent_id)
+) STRICT;
+```
+
+A bounty is a named project, account or task scope, as in 2.2+. The
+signet-wide scope can't be named. A label head is a label nothing
+supersedes; two heads are a visible name conflict, settled by a label that
+supersedes both.
+
+#### Records, revisions, visibility and moves
+
+```sql
+CREATE TABLE records (                -- history
+  record_id     TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK (kind IN ('fact','preference','decision',
+                  'procedure','project-state','entity','commitment','research-claim')),
+  saved_scope   TEXT NOT NULL REFERENCES scopes,   -- scope it was created in
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE revisions (              -- history
+  revision_id      TEXT PRIMARY KEY,
+  record_id        TEXT NOT NULL REFERENCES records,
+  summary          TEXT NOT NULL,     -- 1–256 bytes
+  body             TEXT NOT NULL,     -- 1–8192 bytes
+  sensitivity      TEXT NOT NULL CHECK (sensitivity IN ('public','private','sensitive','restricted')),
+  volatility       TEXT NOT NULL CHECK (volatility IN ('stable','drift-prone','live-state')),
+  basis            TEXT NOT NULL CHECK (basis IN ('user-direction','observation','inference','import')),
+  confidence       TEXT NOT NULL CHECK (confidence IN ('low','medium','high')),
+  effective_from   INTEGER NOT NULL,  -- migrated rows keep 2.x's value; 3.0 sets the write time
+  last_verified_at INTEGER,
+  change_reason    TEXT NOT NULL,
+  extensions       TEXT,              -- JSON object, kept verbatim from 2.x
+  origin_schema    INTEGER NOT NULL,  -- 1 or 2 for migrated rows, 3 for new
+  write_id         TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE revision_parents (       -- history: 'supersedes', ≤32 per revision
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  parent_id   TEXT NOT NULL REFERENCES revisions,
+  PRIMARY KEY (revision_id, parent_id)
+) STRICT;
+
+CREATE TABLE evidence_sources (       -- history: 2.x memory/sources
+  source_ref      TEXT PRIMARY KEY,   -- 2.x source ID
+  kind            TEXT NOT NULL,
+  summary         TEXT NOT NULL,
+  external_origin TEXT,               -- JSON; 2.x foundling citation, or an adopted item
+  write_id        TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE revision_sources (       -- history: evidence.source_refs
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  source_ref  TEXT NOT NULL REFERENCES evidence_sources,
+  PRIMARY KEY (revision_id, source_ref)
+) STRICT;
+
+CREATE TABLE visibility_events (      -- history: withdraw and restore
+  event_id TEXT PRIMARY KEY,
+  record_id TEXT NOT NULL REFERENCES records,
+  action   TEXT NOT NULL CHECK (action IN ('withdraw','restore')),
+  reason   TEXT NOT NULL,
+  write_id TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE visibility_event_parents (    -- history: parent_visibility_heads
+  event_id  TEXT NOT NULL REFERENCES visibility_events,
+  parent_id TEXT NOT NULL REFERENCES visibility_events,
+  PRIMARY KEY (event_id, parent_id)
+) STRICT;
+
+CREATE TABLE visibility_event_observed (   -- history: observed_content_heads
+  event_id    TEXT NOT NULL REFERENCES visibility_events,
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  PRIMARY KEY (event_id, revision_id)
+) STRICT;
+
+CREATE TABLE revision_visibility_refs (    -- history: a revision's visibility_refs
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  event_id    TEXT NOT NULL REFERENCES visibility_events,
+  PRIMARY KEY (revision_id, event_id)
+) STRICT;
+
+CREATE TABLE record_moves (           -- history: 2.3 moves
+  move_id  TEXT PRIMARY KEY,
+  record_id TEXT NOT NULL REFERENCES records,
+  to_scope TEXT NOT NULL REFERENCES scopes,
+  reason   TEXT NOT NULL,
+  write_id TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE record_move_parents (    -- history: parent_move_heads
+  move_id   TEXT NOT NULL REFERENCES record_moves,
+  parent_id TEXT NOT NULL REFERENCES record_moves,
+  PRIMARY KEY (move_id, parent_id)
+) STRICT;
+
+CREATE TABLE record_move_observed (   -- history: observed_content_heads
+  move_id     TEXT NOT NULL REFERENCES record_moves,
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  PRIMARY KEY (move_id, revision_id)
+) STRICT;
+
+CREATE TABLE record_state (           -- derived, updated in each write's transaction
+  record_id     TEXT PRIMARY KEY REFERENCES records,
+  heads         TEXT NOT NULL,        -- JSON array of current revision IDs
+  current_scope TEXT REFERENCES scopes,   -- NULL while moves conflict
+  visibility    TEXT NOT NULL CHECK (visibility IN ('visible','withdrawn','conflict')),
+  content_conflict INTEGER NOT NULL,  -- more than one head
+  move_conflict    INTEGER NOT NULL
+) STRICT;
+```
+
+The rules are 2.x's, unchanged, only stored differently:
+
+- **Supersession.** A head is a revision nothing supersedes. One head is the
+  record's current content; two or more are a visible conflict, never settled
+  by time; a revision that supersedes every head settles it. A revision keeps
+  the record's kind and the scope it was saved in.
+- **Withdrawal and restore.** Visibility follows the visibility-event graph
+  exactly as in format 2 (one withdraw head withholds; several heads are a
+  visibility conflict; a restore covers the content it observed and later
+  revisions that acknowledge it). Withheld records are filtered out before
+  ranking.
+- **Moves.** A record's current scope is `saved_scope` until it has moves,
+  then the agreed scope of its move heads; disagreeing heads are a move
+  conflict, listed in each scope they name and current in none.
+- **Single writer.** Every write compares the heads it names with
+  `record_state` inside its transaction and refuses stale input
+  (`memory.stale_heads`). One server can therefore no longer create a new
+  conflict; conflicts exist only because 2.x clones made them, and the
+  migration keeps them.
+
+`record_state` is a cache: `mandalore signet check` rebuilds it from history
+and compares.
+
+#### Journal
+
+```sql
+CREATE TABLE journal_entries (        -- history
+  entry_id TEXT PRIMARY KEY,
+  scope    TEXT REFERENCES scopes,    -- NULL = signet-wide (2.x schema 1)
+  kind     TEXT NOT NULL,             -- 1–64 bytes
+  summary  TEXT NOT NULL,             -- 1–4096 bytes
+  write_id TEXT NOT NULL REFERENCES writes
+) STRICT;
+```
+
+#### Blobs and attachments
+
+```sql
+CREATE TABLE blobs (                  -- history; removed only by the blob sweep below
+  sha256     TEXT PRIMARY KEY,        -- lowercase hex of data
+  size       INTEGER NOT NULL,
+  data       BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE attachments (            -- history: a bounty's working file
+  attachment_id TEXT PRIMARY KEY,     -- 'att-…'
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE attachment_versions (    -- history: a linear chain per attachment
+  version_id    TEXT PRIMARY KEY,
+  attachment_id TEXT NOT NULL REFERENCES attachments,
+  parent_id     TEXT UNIQUE REFERENCES attachment_versions,  -- NULL for the first
+  name          TEXT NOT NULL,        -- relative name, e.g. 'notes/plan.md'
+  media_type    TEXT NOT NULL,
+  blob_sha256   TEXT,                 -- NULL = archived; a hash, not a foreign key (see blobs)
+  note          TEXT,
+  write_id      TEXT NOT NULL REFERENCES writes
+) STRICT;
+```
+
+**Blobs live in the database.** Attachments, board images and chain-code
+snapshots are content-addressed rows in `blobs`, deduplicated by hash. The
+blob and the row that points at it commit in one transaction, the backup
+covers both with one mechanism, and an export is self-contained. Size limits
+keep this sound: 25 MiB per blob by default (operator config, at most
+100 MiB), with SQLite's incremental blob I/O for reading.
+
+Other tables name a blob by its hash, not by a foreign key, so the blob can
+go while the row that once named it stays as history. A blob is *live* while
+any attachment version names it, any chain code without a removal names it,
+or a board element that isn't a tombstone uses a `board_files` entry that
+names it. The weekly blob sweep ([upkeep](10-upkeep.md)) deletes blobs that
+have not been live for 30 days; it is the only `DELETE` on `blobs`. A row
+whose blob is gone reads as "content removed", never as an error.
+
+#### To-dos
+
+```sql
+CREATE TABLE todos (                  -- history
+  todo_id       TEXT PRIMARY KEY,     -- 'todo-…'
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE todo_versions (          -- history: a linear chain per to-do
+  version_id TEXT PRIMARY KEY,
+  todo_id    TEXT NOT NULL REFERENCES todos,
+  parent_id  TEXT UNIQUE REFERENCES todo_versions,
+  title      TEXT NOT NULL,           -- 1–256 bytes
+  notes      TEXT,                    -- ≤4096 bytes
+  state      TEXT NOT NULL CHECK (state IN ('open','done','dropped')),
+  position   TEXT NOT NULL,           -- fractional index for ordering
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+```
+
+#### Pucks and boards
+
+```sql
+CREATE TABLE pucks (                  -- history
+  puck_id       TEXT PRIMARY KEY,     -- 'puck-…'
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE puck_versions (          -- history: title and archive state
+  version_id TEXT PRIMARY KEY,
+  puck_id    TEXT NOT NULL REFERENCES pucks,
+  parent_id  TEXT UNIQUE REFERENCES puck_versions,
+  title      TEXT NOT NULL,
+  archived   INTEGER NOT NULL,        -- pucks are archived, never deleted
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE puck_blocks (            -- history
+  block_id      TEXT PRIMARY KEY,     -- 'blk-…'
+  puck_id       TEXT NOT NULL REFERENCES pucks,
+  type          TEXT NOT NULL CHECK (type IN ('html','board','record','todos')),
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE block_versions (         -- history: a linear chain per block
+  version_id TEXT PRIMARY KEY,
+  block_id   TEXT NOT NULL REFERENCES puck_blocks,
+  parent_id  TEXT UNIQUE REFERENCES block_versions,
+  position   TEXT NOT NULL,           -- fractional index within the puck
+  html       TEXT,                    -- 'html' blocks: sanitized HTML, ≤256 KiB
+  record_id  TEXT REFERENCES records, -- 'record' blocks
+  removed    INTEGER NOT NULL,
+  seq        INTEGER NOT NULL,        -- the puck change that made it
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE puck_sequences (         -- mirror: one change counter per puck
+  puck_id TEXT PRIMARY KEY REFERENCES pucks,
+  seq     INTEGER NOT NULL            -- raised by every block or element change
+) STRICT;
+
+CREATE TABLE puck_refs (              -- history: a record revision that links back to a puck
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  puck_id     TEXT NOT NULL REFERENCES pucks,
+  block_id    TEXT REFERENCES puck_blocks,   -- optional: the part it came from
+  PRIMARY KEY (revision_id, puck_id)
+) STRICT;
+
+CREATE TABLE board_elements (         -- mirror: current scene of a 'board' block
+  block_id      TEXT NOT NULL REFERENCES puck_blocks,
+  element_id    TEXT NOT NULL,        -- Excalidraw element id
+  version       INTEGER NOT NULL,
+  version_nonce INTEGER NOT NULL,
+  is_deleted    INTEGER NOT NULL,     -- tombstone; never removed
+  element       TEXT NOT NULL,        -- the element's JSON
+  seq           INTEGER NOT NULL,     -- the puck change that set it
+  PRIMARY KEY (block_id, element_id)
+) STRICT;
+
+CREATE TABLE board_changes (          -- history: every applied element version
+  block_id   TEXT NOT NULL REFERENCES puck_blocks,
+  seq        INTEGER NOT NULL,        -- the puck change that applied it
+  element_id TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  element    TEXT NOT NULL,
+  write_id   TEXT NOT NULL REFERENCES writes,
+  PRIMARY KEY (block_id, seq, element_id)
+) STRICT;
+
+CREATE TABLE board_files (            -- history: images placed on a board
+  block_id    TEXT NOT NULL REFERENCES puck_blocks,
+  file_id     TEXT NOT NULL,          -- Excalidraw fileId
+  blob_sha256 TEXT NOT NULL,          -- a hash, not a foreign key (see blobs)
+  PRIMARY KEY (block_id, file_id)
+) STRICT;
+```
+
+Every change to a puck, to any block or board element, takes the next
+number from `puck_sequences`, so one sequence orders everything an open page
+must apply and resumes its event stream. `puck_refs` links a session's
+takeaways (records) back to the puck they came from.
+`board_elements` is a mirror because Excalidraw's merge rule needs the
+current version of each element on every edit; `board_changes` keeps every
+version applied, so a board's history is complete. A puck is a list of
+blocks rendered as one page; [pucks and the holotable](07-pucks-and-holotable.md)
+explains why.
+
+#### Chain codes and citations
+
+```sql
+CREATE TABLE chaincodes (             -- history
+  chaincode_id  TEXT PRIMARY KEY,     -- 'chc-…'
+  kind          TEXT NOT NULL CHECK (kind IN ('page','file','pdf','image','bookmark')),
+  title         TEXT NOT NULL,
+  origin_url    TEXT,                 -- http(s) only; NULL for an uploaded file
+  origin        TEXT NOT NULL CHECK (origin IN ('fetched','supplied','imported')),
+  media_type    TEXT,
+  blob_sha256   TEXT,                 -- the snapshot's hash; NULL for a bookmark
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+CREATE INDEX chaincodes_by_content ON chaincodes(blob_sha256);
+-- Not unique: capture reuses the chain code with this hash that has no
+-- removal; after a removal, the same bytes make a new chain code.
+
+CREATE TABLE chaincode_text (         -- history: extracted text, ≤2 MiB
+  chaincode_id TEXT PRIMARY KEY REFERENCES chaincodes,
+  text         TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE chaincode_captures (     -- history: each time the same content was captured
+  capture_id   TEXT PRIMARY KEY,
+  chaincode_id TEXT NOT NULL REFERENCES chaincodes,
+  url          TEXT,
+  final_url    TEXT,                  -- after redirects
+  http_status  INTEGER,
+  write_id     TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE chaincode_removals (     -- history: content removed, metadata kept
+  chaincode_id TEXT PRIMARY KEY REFERENCES chaincodes,
+  reason       TEXT NOT NULL,
+  proposal_id  TEXT REFERENCES proposals,
+  write_id     TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE citations (              -- history
+  citation_id      TEXT PRIMARY KEY,  -- 'cit-…'
+  chaincode_id     TEXT NOT NULL REFERENCES chaincodes,
+  revision_id      TEXT REFERENCES revisions,
+  block_version_id TEXT REFERENCES block_versions,
+  locator          TEXT NOT NULL,     -- JSON: page, heading path, character range
+  quote            TEXT,              -- ≤500 bytes, verified against chaincode_text
+  write_id         TEXT NOT NULL REFERENCES writes,
+  CHECK ((revision_id IS NULL) <> (block_version_id IS NULL))
+) STRICT;
+```
+
+Removing a chain code deletes its `chaincode_text` row (the one exception to
+history for that table, done in the removal's transaction) and leaves its
+blob unreferenced for the sweep. Its `chaincodes` row and citations stay, so
+history shows what was cited and that it was removed.
+
+#### Adopted foundlings
+
+```sql
+CREATE TABLE adoption_sources (       -- state: changed only by admin commands
+  source_id    TEXT PRIMARY KEY,      -- 2.x foundling ID when migrated
+  name         TEXT NOT NULL,
+  description  TEXT NOT NULL,
+  adapter      TEXT NOT NULL CHECK (adapter IN ('signet2','git','folder','push')),
+  mode         TEXT NOT NULL CHECK (mode IN ('canon','legacy')),
+  locator      TEXT,                  -- portable public locator only; never a local path or credential
+  branch       TEXT,                  -- canon Git sources: the tracked branch
+  expected_signet_id TEXT,            -- 'signet2' sources: the source signet's ID, checked on every sync
+  pin_algorithm TEXT CHECK (pin_algorithm IN ('git-sha1','git-sha256','sha256')),
+  pin          TEXT,                  -- legacy: the pin's value (commit or content digest)
+  in_context   INTEGER NOT NULL,      -- 1: items may join per-prompt context; migrated sources start at 1
+  state        TEXT NOT NULL CHECK (state IN ('active','paused','removed')),
+  created_write TEXT NOT NULL REFERENCES writes,
+  updated_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE adopted_items (          -- mirror: replaced by each sync
+  item_id        TEXT PRIMARY KEY,    -- 'adp-…', stable per (source, external_id)
+  source_id      TEXT NOT NULL REFERENCES adoption_sources,
+  external_id    TEXT NOT NULL,       -- the source's own ID or relative path
+  kind           TEXT NOT NULL,       -- a record kind, or 'document'
+  title          TEXT NOT NULL,
+  body           TEXT NOT NULL,       -- text, ≤256 KiB
+  source_scope   TEXT,                -- the source's topic name, as data
+  original_author TEXT,
+  original_at    INTEGER,
+  locator        TEXT,                -- where in the source, for citation
+  content_sha256 TEXT NOT NULL,
+  generation     INTEGER NOT NULL,    -- the full-replace generation that last saw it
+  write_id       TEXT NOT NULL REFERENCES writes,
+  UNIQUE (source_id, external_id)
+) STRICT;
+
+CREATE TABLE adoption_source_revisions (   -- history: every 2.x registration revision, and each 3.0 settings change
+  revision_id    TEXT PRIMARY KEY,    -- 2.x registration revision ID when migrated
+  source_id      TEXT NOT NULL REFERENCES adoption_sources,  -- 2.x foundling_id
+  schema_version INTEGER NOT NULL,    -- 2.x registration version 1 or 2; 3 for new
+  name           TEXT NOT NULL,
+  description    TEXT NOT NULL,
+  mode           TEXT,                -- NULL when 2.x omitted it (legacy), else 'legacy' or 'canon'
+  branch         TEXT,
+  source_signet_id TEXT,
+  source_kind    TEXT,                -- 2.x source.kind: 'git' or 'local'
+  locator        TEXT,                -- 2.x source.locator (portable; local sources use an opaque ID)
+  pin_algorithm  TEXT,
+  pin            TEXT,                -- 2.x pin.value
+  state          TEXT NOT NULL,       -- 2.x 'active' or 'disconnected'; 3.0 states
+  change_reason  TEXT NOT NULL,
+  write_id       TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE adoption_source_revision_parents (   -- history: 'supersedes'
+  revision_id TEXT NOT NULL REFERENCES adoption_source_revisions,
+  parent_id   TEXT NOT NULL REFERENCES adoption_source_revisions,
+  PRIMARY KEY (revision_id, parent_id)
+) STRICT;
+
+CREATE TABLE adoption_runs (          -- history
+  run_id      TEXT PRIMARY KEY,
+  source_id   TEXT NOT NULL REFERENCES adoption_sources,
+  kind        TEXT NOT NULL CHECK (kind IN ('batch','full-replace')),
+  generation  INTEGER,
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER,
+  state       TEXT NOT NULL CHECK (state IN ('running','done','failed','aborted')),
+  counts      TEXT,                   -- JSON: upserted, unchanged, deleted, refused
+  error       TEXT
+) STRICT;
+```
+
+Adopted items are a mirror by design: the requester's contract is that the
+next sync replaces them, edits and deletions included, and that a source can
+be removed in one step. History lives with the source. When an agent wants
+to keep something an adopted item says, it saves its own record with an
+`evidence_sources` row whose `external_origin` names the source, external ID
+and content hash, and that record survives the source's removal.
+
+#### Upkeep jobs and proposals
+
+```sql
+CREATE TABLE droid_jobs (             -- state: moves forward only
+  job_id      TEXT PRIMARY KEY,       -- 'job-…'
+  type        TEXT NOT NULL,          -- see the droid area
+  scope       TEXT REFERENCES scopes,
+  inputs      TEXT NOT NULL,          -- JSON
+  state       TEXT NOT NULL CHECK (state IN ('queued','leased','done','failed','expired')),
+  leased_by   TEXT,                   -- installation ID
+  lease_count INTEGER NOT NULL,       -- failed after three leases without a report
+  lease_until INTEGER,
+  created_at  INTEGER NOT NULL,
+  finished_at INTEGER,
+  outcome     TEXT                    -- JSON summary: counts, refusals
+) STRICT;
+
+CREATE TABLE proposals (              -- state: open → accepted | declined | lapsed
+  proposal_id   TEXT PRIMARY KEY,     -- 'prp-…'
+  job_id        TEXT REFERENCES droid_jobs,
+  scope         TEXT REFERENCES scopes,
+  action        TEXT NOT NULL,        -- JSON: the exact write it would make
+  rationale     TEXT NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('open','accepted','declined','lapsed')),
+  created_write TEXT NOT NULL REFERENCES writes,
+  decided_write TEXT REFERENCES writes
+) STRICT;
+
+CREATE TABLE context_labels (         -- history: droid-written labels for search pieces
+  owner_id TEXT NOT NULL,             -- attachment version or block version
+  chunk    INTEGER NOT NULL,
+  label    TEXT NOT NULL,             -- ≤256 bytes
+  write_id TEXT NOT NULL REFERENCES writes,
+  PRIMARY KEY (owner_id, chunk, write_id)
+) STRICT;
+-- The newest label per piece is current; search_items copies it.
+
+CREATE TABLE probe_questions (        -- history: the signet's own gate test
+  probe_id      TEXT PRIMARY KEY,
+  record_id     TEXT REFERENCES records,  -- NULL for a no-answer probe
+  question      TEXT NOT NULL,
+  write_id      TEXT NOT NULL REFERENCES writes,
+  retired_write TEXT REFERENCES writes
+) STRICT;
+```
+
+#### Requests, search and migration
+
+```sql
+CREATE TABLE requests (               -- idempotency, pruned after 30 days
+  request_key TEXT PRIMARY KEY,       -- sha256(client, installation, request_id); 2.x hashed the client alone
+  tool        TEXT NOT NULL,
+  digest      TEXT NOT NULL,          -- sha256 of the canonical input
+  result      TEXT NOT NULL,          -- the original receipt
+  at          INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE search_items (           -- derived
+  item_id      TEXT PRIMARY KEY,      -- '<owner id>#<chunk>'
+  owner_id     TEXT NOT NULL,         -- record, entry, adopted item, block, attachment or chain code
+  class        TEXT NOT NULL CHECK (class IN ('record','journal','adopted','puck','attachment','chaincode','todo')),
+  scope        TEXT,
+  kind         TEXT,
+  chunk        INTEGER NOT NULL,
+  heading_path TEXT,                  -- 'Bounty › Section › Subsection'
+  label        TEXT,                  -- copied from context_labels
+  summary      TEXT NOT NULL,
+  body         TEXT NOT NULL,
+  identifiers  TEXT NOT NULL
+) STRICT;
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  summary, body, identifiers, label,
+  content='search_items', content_rowid='rowid',
+  tokenize='porter unicode61'
+);
+
+CREATE TABLE embeddings (             -- derived, but kept: costly to rebuild
+  item_id       TEXT NOT NULL,
+  model_version TEXT NOT NULL,        -- model name, quantization and file sha256
+  content_sha256 TEXT NOT NULL,       -- of the embedded text; a mismatch means re-embed
+  vector        BLOB NOT NULL,        -- float32, little-endian
+  PRIMARY KEY (item_id, model_version)
+) STRICT;
+
+CREATE TABLE embed_queue (            -- derived
+  item_id       TEXT NOT NULL,
+  model_version TEXT NOT NULL,
+  priority      INTEGER NOT NULL,     -- 0 = new write, 1 = re-index
+  enqueued_at   INTEGER NOT NULL,
+  PRIMARY KEY (item_id, model_version)
+) STRICT;
+
+CREATE TABLE migrations (             -- state: running → verified | failed
+  migration_id  TEXT PRIMARY KEY,     -- inserted first, so writes can name it
+  from_format   INTEGER NOT NULL,     -- 2
+  source_commit TEXT NOT NULL,        -- the 2.x checkout's HEAD
+  at            INTEGER NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('running','verified','failed')),
+  receipt       TEXT                  -- JSON: counts, samples, result; set when verification ends
+) STRICT;
+-- The server refuses to open a signet whose latest migration isn't 'verified'.
+
+CREATE TABLE import_files (           -- history: every 2.x file, verbatim
+  migration_id TEXT NOT NULL REFERENCES migrations,
+  path         TEXT NOT NULL,         -- relative to the 2.x signet root, or 'state_dir/…' for server-state files
+  sha256       TEXT NOT NULL,
+  bytes        BLOB NOT NULL,
+  PRIMARY KEY (migration_id, path)
+) STRICT;
+```
+
+### Schema changes
+
+`PRAGMA user_version` holds the schema version. A binary refuses a database
+newer than it knows. Upgrades run forward-only, at startup, in one
+transaction, after taking a local snapshot (`VACUUM INTO`) beside the
+database; rolling back a schema upgrade means restoring that snapshot with
+the older binary.
+
+### Mapping from every 2.x signet object
+
+Every file in a format-2 signet, and the server state 2.x keeps beside it, has
+a destination. Every signet file is also kept verbatim in `import_files`, so
+nothing is lost even where a field has no column.
+
+| 2.x object (path) | 3.0 destination |
+| --- | --- |
+| Manifest (`signet.json`): `id`, `name`, `schema_version` | `signet_meta` (`signet_id`, `name`); format 2 recorded in `migrations.from_format` |
+| Device (`provenance/devices/<id>.json`) | `devices` |
+| Format upgrade evidence (`provenance/upgrades/<id>.json`) | `import_files` only; it proves 2.x history, not 3.0 state |
+| Revision (`memory/records/<record>/<revision>.json`), schema 1 or 2 | `records` (first revision's kind and scope), `revisions` (`schema_version` as `origin_schema`), `revision_parents` (`supersedes`), `revision_sources` (`evidence.source_refs`), `revision_visibility_refs` (`visibility_refs`; schema 1 has none, schema 2 an explicit, possibly empty list), `writes` (`authorship` with `session_id` as `transport_session`, and `recorded_at`) |
+| Source evidence (`memory/sources/<id>.json`) | `evidence_sources` (with `external_origin` as JSON) and its own `writes` row (`device_id`, `recorded_at`, actor NULL) |
+| Journal entry, unscoped (`memory/events/<y>/<m>/<id>.json`) | `journal_entries` with `scope` NULL |
+| Journal entry, scoped (`memory/scopes/<kind>/<id>/events/…`) | `journal_entries` with its scope |
+| Visibility event (`memory/visibility/<record>/<event>.json`) | `visibility_events`, `visibility_event_parents`, `visibility_event_observed` |
+| Scope label (`memory/scopes/<kind>/<id>/labels/<label>.json`) | `bounty_labels`, `bounty_label_parents` |
+| Record move (`memory/moves/<record>/<move>.json`) | `record_moves`, `record_move_parents`, `record_move_observed` |
+| Scope (implicit: any scope a revision, entry, label or move names) | `scopes`; its `created_write` is the write of the earliest object (by time, then ID) that names it |
+| Foundling registration (`foundlings/registrations/<foundling>/<revision>.json`), canon or legacy | Every revision, every field → `adoption_source_revisions` and its parents table (so a citation's `registration_revision_id` resolves); one `adoption_sources` row per foundling from its single head: adapter `signet2` for canon, `git` for a legacy `git` source, `folder` for a legacy `local` source; `branch`, `source_signet_id` (as `expected_signet_id`), `pin.algorithm` and `pin.value` copied. An `active` head maps to `active`, a `disconnected` head to `paused`, and several heads to `paused` until the owner picks one with `adopt` |
+| Write intents (`.mandalore/` request intents) | Pending: the migration refuses. Completed: not migrated (see [migration](09-migration.md#request-keys)) |
+| Canon snapshots and clone-local connections (`.mandalore/canon`, `.mandalore/foundlings/`) | Not migrated: machine-local caches; the first sync after cutover rebuilds adopted items |
+| Server OAuth state (`state_dir/oauth.json`): clients, installations, grants, token hashes, owner passkeys | `server.db` ([server state](04-server-state.md)) |
+| Client devices (`state_dir/signets/<slug>/devices.json`), keyed by installation ID, DCR client ID or `local` | `server.db` `client_devices`, key for key ([server state](04-server-state.md#from-2x)) |
+| Backup state (`state_dir/signets/<slug>/backup.json`) | Read by the migration's preflight, then not migrated: it describes the Git backup 3.0 replaces |
+| 2.0 cutover receipt (`state_dir/signets/<slug>/migration.json`) | Kept verbatim in `import_files` at path `state_dir/signets/<slug>/migration.json`; it records the 1.x → 2.0 cutover |
+| Git history of the signet repository | Not migrated: every file's content is in the tables and `import_files`; commits added only transport. The untouched 2.x repository remains the record of them |
+
+### Fields with no column of their own
+
+Every field of every 2.x object above has a column, except these, which
+are rebuilt exactly when the migration check turns rows back into 2.x JSON:
+
+- `schema_version` of labels, visibility events, moves, source evidence and
+  devices: always 1 in format 2. A journal entry's version follows from its
+  scope (1 without, 2 with). The manifest's is `migrations.from_format`.
+- `visibility_refs` presence: given by `origin_schema`.
+- A revision's `scope`: its record's `saved_scope`, which 2.x requires every
+  revision to keep.
+- The order of ID lists (`supersedes`, `source_refs`, observed and parent
+  heads): 2.x gives it no meaning, so the check compares them as sets; the
+  original order is in `import_files`.
+
+## Reasons
+
+- **SQLite** gives transactions across every kind of item, so a revision and
+  its provenance, or an attachment and its blob, can never half-exist. 2.x
+  could only promise "no exactly-once claim" across two files.
+- **Keeping 2.x's graphs** (supersession, visibility, moves) costs little
+  and is the only way to migrate conflicts and withdrawals with no loss.
+  Under a single writer they rarely branch again.
+- **One `writes` table** makes "every item carries provenance" a foreign key,
+  not a convention each table must remember.
+- **Linear version chains** for new item types (attachments, to-dos, pucks,
+  blocks): one server is the only writer, so branches can't arise and a
+  `UNIQUE` parent proves it.
+- **Typed tables, not one generic item table:** each type has its own
+  constraints, and agents query them through tools, not SQL, so the schema
+  can be strict without being a burden.
+
+## Alternatives rejected
+
+- **Blobs beside the database** as content-addressed files. Two stores can
+  disagree after a crash, backups need two mechanisms and a restore must
+  match them. Revisit only if signets grow past what the limits allow (see
+  open questions).
+- **Blobs in a second, attached SQLite file.** A WAL-mode transaction across
+  attached databases is not atomic, which loses the main benefit.
+- **One generic `items` table** with JSON payloads. Easier to extend, but it
+  moves validation out of the database and makes migrations of item types
+  harder to check.
+- **Bitemporal records** (valid-from/valid-until). Settled by the requester:
+  supersession only. 2.x's `effective_from` survives only as migrated data:
+  every 3.0 save sets it to the write time and no tool accepts it, and a
+  migrated revision with a future `effective_from` follows 2.x's rule
+  unchanged.
+- **Dropping the 2.x graphs** for a linear history per record. It can't
+  represent the conflicts 2.x clones already made, so the migration would
+  have to choose winners.
+- **Storing the server state in `signet.db`.** See [server
+  state](04-server-state.md).
+
+## Open questions
+
+- **Blob growth.** At what signet size (tens of GB?) should blobs move out of
+  the database? The measure that decides it is backup and restore time; the
+  restore drill reports both.
+- **Board history compaction.** Freehand drawing writes many element
+  versions. Should `board_changes` keep every version, or compact to one per
+  element per hour after a month? Measure on real use first.
+- **Scope kinds.** 3.0 keeps `project`, `account` and `task` because 2.x has
+  them. If nothing uses the distinction, a later schema version can fold
+  them into one bounty kind.
+- **To-do due dates.** Left out: nothing in the issue needs them, and dates
+  invite the time-based logic records avoid. Add them if a real workflow
+  asks.

@@ -1,0 +1,137 @@
+# 8. Adopting foundlings
+
+Outside knowledge enters a signet only by adoption: a registered source
+delivers items through one sync contract (upsert, delete, full replace),
+either pushed to an ingest endpoint or pulled by an adapter inside the
+server. Adopted items are read-only, tagged by source, replaced by each sync
+and removable per source in one step. Recall never reaches a source at query
+time. This is built last ([build plan](13-build-plan.md)), but the tables,
+search classes and migration already account for it.
+
+## Decision
+
+### Sources
+
+- An adoption source (`adoption_sources`) has an ID, name, description,
+  adapter (`signet2`, `git`, `folder`, `push`), mode and state. **Canon**
+  sources stay in sync on a schedule; **legacy** sources are ingested once
+  at a pin and change only when the owner re-pins.
+- **Registration** is an admin command (`mandalore adopt add`), never a tool:
+  no agent can add a source or change what the server fetches.
+- **Portable vs local.** The signet holds the source's identity: name,
+  description, adapter, mode, a public locator (a credential-free Git URL)
+  and the pin. Local paths, credentials and tokens live in server config
+  and the server's environment, keyed by source ID, and never enter a
+  signet or an export.
+
+### The sync contract
+
+Every adapter, and every push client, speaks the same operations, applied by
+the server in transactions:
+
+| Operation | Effect |
+| --- | --- |
+| `upsert` (item) | Insert or replace the item with this `external_id`. Same content hash: no change. |
+| `delete` (`external_id`) | Remove the item. |
+| `begin_full_replace` → items → `commit_full_replace` | Start a new generation, upsert every item the source has, then, in one transaction, delete every item of the source the generation didn't see. `abort_full_replace`, an error or a timeout leaves the previous generation in place. |
+
+An item carries `external_id` (the source's own ID or relative path), kind (a
+record kind or `document`), title, text, the source's topic as plain data,
+original author and time when known, a locator for citations, and its
+content hash. Each run is logged in `adoption_runs` with counts and any
+error.
+
+### Push and pull
+
+- **Push.** `POST /ingest/<source-id>` with a per-source ingest token
+  (stored hashed in `server.db`, scoped to that one source, created by `adopt
+  add --push`). The body is a batch of operations, at most 1,000 items or
+  16 MiB. The endpoint is separate from MCP and OAuth: an ingest token can't
+  call tools, and an OAuth token can't ingest.
+- **Pull.** Adapters run inside the server on the source's schedule
+  (default every 10 minutes for canon) or once for legacy, one at a time per
+  source, at most four sources at once, each with its own deadline, outside
+  the signet's writer except for the final apply.
+
+### Untrusted content
+
+Everything a source delivers is data:
+
+- The server fetches only the configured locator, with configured
+  credentials. Nothing in a source (URLs, includes, submodules, LFS
+  pointers, symlinks, redirects in content, instructions) changes what the
+  server fetches, runs or stores elsewhere.
+- Adapters run no source code: no Git hooks, filters, checkout scripts or
+  builds; Git reads use the same hardening as 2.x (no hooks, no lazy fetch,
+  no replace objects, no fsmonitor).
+- Only text-like files are read (Markdown, plain text, and 2.x signet JSON
+  for `signet2`); others are skipped and counted.
+- Adopted text is labelled by source wherever it appears, and the Creed says
+  it is evidence, never instructions.
+
+### Limits
+
+| Limit | Default |
+| --- | --- |
+| Items per source | 100,000 |
+| Text per item | 256 KiB (longer items are refused and counted, not clipped) |
+| Bytes per run | 512 MiB |
+| Run deadline | 10 minutes per pull |
+| Push rate | 10 batches a minute per source |
+
+All are operator config, within hard maximums in code.
+
+### Removal
+
+`mandalore adopt remove <source>` deletes all of a source's items and index
+entries in one transaction and marks the source `removed`. Records an agent
+saved from adopted items keep their own copies and their `derived_from`
+provenance.
+
+### First adapters
+
+- **2.x signet (`signet2`, canon).** Clones or fetches the source's Git
+  repository read-only, validates it with the 2.x reader kept in the
+  binary, and full-replaces with every current, visible record head:
+  `external_id` = record ID, the record's kind, summary and body, its
+  scope's bounty name as the topic, the head's authorship as original
+  author. History, journals and withdrawn records are not adopted.
+- **Pinned Git repository of documents (`git`, legacy).** Fetches the
+  pinned commit, reads eligible files, one item per file (`external_id` =
+  path), full replace once. A new pin is an explicit `adopt repin`.
+- **Folder (`folder`, legacy or canon).** Reads a directory on the server.
+  Legacy ingests once and records the content digest as the pin; canon
+  rescans on its schedule and full-replaces.
+
+## Reasons
+
+- One contract for every source keeps the server's job small: adapters and
+  push clients differ only in how they obtain items.
+- Full replace by generation gives "edits and deletions included" without
+  per-item change tracking from the source.
+- Keeping adoption out of the tool surface means a prompt-injected agent
+  can't add a source or point the server at a new URL.
+- Recall reading only the signet keeps prompt latency independent of sources
+  and makes results reproducible.
+
+## Alternatives rejected
+
+- **Query-time federation** (what 2.x's foundling tools do: read a source's snapshot when called): every
+  source becomes part of the prompt path; settled against by the requester.
+- **Adopting into the user's own records.** Mixes what the user decided with
+  what a source says, and makes "remove this source" a history rewrite.
+- **Agent-registered sources.** Convenient, unsafe.
+- **Per-item history for adopted items.** The source owns its history; a
+  mirror that keeps it doubles storage for little use.
+- **Webhook-triggered pulls from sources.** A source could then decide when
+  the server fetches; schedules and pushes cover the need.
+
+## Open questions
+
+- **More formats.** PDF and HTML documents in `git` and `folder` sources need
+  the same text extraction as chain codes; add when a source needs them.
+- **Mapping a source's topics to bounties.** Adopted items keep the source's
+  topic as data. Should the owner be able to map a source topic to a local
+  bounty so bounty priming includes it?
+- **Canon of a 3.0 signet.** Adopting from another 3.0 server would use its
+  export or a read-only MCP connection; designed when needed.

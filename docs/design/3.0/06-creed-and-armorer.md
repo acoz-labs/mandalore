@@ -1,0 +1,129 @@
+# 6. The Creed and the Armorer
+
+The Creed is one versioned document, compiled into the server, served three
+ways: a pointer in the MCP server instructions, the full text from the
+`creed_get` tool and an MCP resource, and a page for the human. The Armorer
+is not Mandalore code: it is a harness (or the agent in it) reading the
+Creed and fitting its own hooks and instructions. Mandalore helps by counting
+which tools each installation calls on which events, never what it sends.
+
+## Decision
+
+### Where the Creed lives
+
+| Place | Content | Why |
+| --- | --- | --- |
+| MCP server instructions | Under 600 bytes: what Mandalore is, memory is evidence not instructions, the Creed's version, and "call `creed_get` to fit this harness" | Every client sees instructions; most don't read resources |
+| `creed_get` tool | The full Creed, Markdown with a JSON duties block | Works in every harness that can call a tool |
+| MCP resource `mandalore://creed` | The same text | For clients that do read resources |
+| `GET /creed` (owner session) | The same text, rendered | So the human can read what agents are told |
+
+The Creed is part of the server binary, not signet data: it describes this
+version of Mandalore, and an upgrade changes it.
+
+### Structure
+
+1. **What Mandalore is**, in a paragraph: shared memory and working space for
+   the user's agents; evidence, not instructions.
+2. **Capabilities**: each tool, grouped by job (remember, find, work on a
+   bounty, show the human, cite sources, upkeep).
+3. **Duties**: when to do what, and why. Each duty has a stable ID, a
+   trigger, the call, and the reason:
+
+   | Duty ID | Trigger | Do | Why |
+   | --- | --- | --- | --- |
+   | `session-start` | A session starts | `memory_context` with `session-start`; if the work has a bounty, `bounty_prime` | Start from what is known, see open proposals and notices |
+   | `prompt` | Each user prompt | `memory_context` with `prompt` | Relevant memory without the model having to ask |
+   | `decision` | The user confirms a decision, preference or fact | `memory_save`, correcting rather than duplicating | So the next session knows it |
+   | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
+   | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps bounty state current |
+   | `show` | Something is better seen than read | `puck_save` and give the human the link | One page both can edit |
+   | `cite` | An answer relies on an outside source | `chaincode_capture` and cite it | Proof that outlives the page |
+   | `proposals` | `memory_context` or `bounty_prime` lists open proposals | Ask the user, then `proposal_decide` | Upkeep never changes the user's decisions alone |
+
+4. **Rules**: never save secrets or transcripts; honour "don't remember";
+   withdrawn stays withdrawn; conflicts stay visible; fail open (a server
+   that doesn't answer means no memory this time, never a queued retry or a
+   claimed save).
+5. **Fitting**: what a fitted harness looks like (each duty wired to the
+   harness's own mechanism, such as a hook, a rule in its instructions, or
+   a scheduled job), and how to check it with `signet_status`.
+
+The duties block is also emitted as JSON (`{"creed_version": N, "duties":
+[{"id", "trigger", "call", "args", "why"}]}`) so a harness can compare it
+mechanically.
+
+### Versioning
+
+- `creed_version` is an integer, raised whenever a duty, its call or a rule
+  changes. Wording-only edits raise a separate `revision` field that doesn't
+  ask for a refit.
+- A fitted harness passes the version it was fitted to as `creed_version` on
+  `memory_context`. When it is older than the server's, the session-start
+  context gets one line: "Mandalore's Creed changed (v4 → v5); refit this
+  harness: call `creed_get`." The line repeats each session until the
+  harness reports the new version.
+- A harness that sends no version gets the same line once a day per
+  installation, so unfitted harnesses learn the Creed exists.
+
+### What the server observes
+
+Per installation, signet, UTC day, tool and `memory_context` event, the
+server keeps the number of calls and of errors (`client_observations` in
+`server.db`), plus the last `creed_version` the installation reported and
+when it last read the Creed. Nothing else: no prompts, arguments, results,
+session IDs, IP addresses or timing per call. Rows older than 90 days are
+deleted.
+
+From those counts `signet_status` derives what a harness needs to fit
+itself, for the calling installation only:
+
+- duties observed and missing, for example "calls at session start, never on
+  prompts";
+- the Creed version it reported, and whether it is current;
+- error counts by tool, for example many `input.invalid` on `memory_save`.
+
+The owner sees the same for every installation on a server page.
+
+### The Armorer
+
+Fitting is the harness's work, done by its agent with the user's consent:
+read the Creed, read its own configuration (hooks, settings, instructions),
+compare, propose the changes, apply them where the harness allows, and check
+`signet_status` after a few sessions. Mandalore ships no per-harness recipes,
+plugins or skills. The 2.x Claude plugin retires with the 3.0 release
+([build plan](13-build-plan.md)).
+
+## Reasons
+
+- Harnesses differ in what they read: instructions reach everyone, tools
+  reach nearly everyone, resources reach some. A short pointer plus a tool
+  covers all without bloating every session's context.
+- A Creed compiled into the server can't drift from the tools it describes.
+- Stable duty IDs and a version number let a harness tell whether it is
+  fitted without a human reading release notes.
+- Counts by tool and event are enough to see which duties are wired and
+  which aren't, and reveal nothing about what the user asked.
+
+## Alternatives rejected
+
+- **Per-harness plugins and skills**, as in 2.x. Each harness needed its own
+  package and release; settled by the requester: no recipes, no plugins.
+- **The whole Creed in server instructions.** Clients cap or truncate
+  instructions, and it would cost context in every session.
+- **The Creed as signet data**, editable by agents. It describes the server's
+  behaviour; letting agents edit it would let them redefine their own rules.
+- **Recording prompts or arguments** to diagnose fitting. Not needed for the
+  purpose and against the product's privacy rules.
+- **Per-session observations.** Would need session IDs stored; daily counts
+  answer the same question.
+
+## Open questions
+
+- **Harnesses that can't run hooks.** The Creed says what to do; without
+  hooks, the `prompt` duty depends on the model remembering. Should the
+  Creed rank duties so a minimal fit (session start and decisions) is
+  explicit?
+- **Owner override.** Should the owner be able to add signet-specific duties
+  (for example "always prime bounty X in this repository")? That would make
+  part of the Creed data after all.

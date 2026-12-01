@@ -1,0 +1,82 @@
+# 10. Upkeep without the user
+
+The server runs its own mechanical upkeep on a schedule: backup, restore
+drills, adoption syncs, embedding, index and database tidying, blob and
+token sweeps, and health checks. Upkeep that needs judgement goes to the
+droid ([next area](11-droid.md)). Failures surface to agents: in
+`signet_status`, and as one line in the next session's start context, so the
+agent tells the user instead of the user having to look.
+
+## Decision
+
+### What runs on its own
+
+| Task | When | What it does |
+| --- | --- | --- |
+| Backup segments | Within seconds of each commit | Encrypt and ship new WAL segments ([history](03-history-and-portability.md)) |
+| Backup snapshot | Daily | Encrypted full snapshot; prune past retention |
+| Restore drill | Weekly | Restore into a temporary directory, check integrity and counts, delete |
+| Adoption syncs | Each canon source's schedule | Pull and apply ([adopting foundlings](08-adopting-foundlings.md)) |
+| Embedding | Continuously, yielding to prompts | Drain `embed_queue` ([retrieval](02-retrieval.md)) |
+| Embedder supervision | Continuously | Health-check `llama-server`, restart with backoff |
+| Index upkeep | Nightly | FTS5 `optimize`; check index and record-state caches against history on a sample |
+| Database checks | Weekly | `PRAGMA integrity_check` and `foreign_key_check`; full rebuild-and-compare of `record_state` |
+| Blob sweep | Weekly | Delete blobs unreferenced for 30 days |
+| Request keys | Daily | Delete idempotency keys older than 30 days |
+| OAuth sweep | Hourly | Prune expired tokens and expired installations, as 2.x did on demand |
+| Observations | Daily | Delete client observation rows older than 90 days |
+| Upkeep jobs | Per job type | Queue droid jobs when their triggers fire |
+| Disk space | Hourly | Warn below 10% free or 5 GiB, fail below 2% |
+
+Tasks run inside the server with the schedule in `server.db`. A task that
+overlaps itself is skipped, not doubled. Heavy tasks (snapshot, drill,
+integrity check) run one at a time and pause while prompts are waiting.
+
+### Health
+
+- Each check keeps a row in `health`: `ok`, `warn` or `fail`, since when,
+  the last success, and a one-line message with no content from the signet.
+- **Thresholds** (operator config): backup segments unshipped for 10
+  minutes warn, for an hour fail; no successful snapshot in 36 hours fails;
+  a failed restore drill fails; a canon source failing three runs in a row
+  warns; the embedder down for 5 minutes warns; queued droid jobs unclaimed
+  for 3 days warn; any integrity error fails.
+- **Surfacing to agents:**
+  - `signet_status` returns every check with its state and message.
+  - `memory_context` at session start adds one line per failing check and
+    at most one summary line for warnings, for example `Mandalore: backup
+    failing since 2026-12-02 (destination unreachable). Tell the user.` Each
+    line appears once per session.
+  - `/healthz` stays loopback-only and returns the overall state, for an
+    operator's own monitoring.
+- **Recovery is visible too:** a check that returns to `ok` after failing
+  adds a one-time "recovered" line at the next session start.
+
+## Reasons
+
+- Every one of these tasks is mechanical and safe to run without asking;
+  none changes what the user saved.
+- Agents talk to the user daily, a person rarely opens a dashboard. Putting
+  failures in the session-start context is the shortest path to someone who
+  can act.
+- One line per failing check keeps the cost to the context budget small and
+  bounded.
+
+## Alternatives rejected
+
+- **Email or push notifications from the server.** Needs outbound
+  messaging credentials and a channel per user; an agent already has the
+  user's attention.
+- **Failures in every prompt's context.** Too costly and noisy; session
+  start is enough.
+- **An external scheduler** (cron, launchd timers) for upkeep. More moving
+  parts outside the server's own health reporting.
+- **Self-repair of integrity errors.** Repairs that guess can destroy
+  evidence; a failure is reported, and restore is the owner's decision.
+
+## Open questions
+
+- **Quiet hours.** Should heavy tasks prefer a configured window, or is
+  yielding to prompts enough?
+- **Repeated warnings.** If the user ignores a failing backup for days,
+  should the line escalate (say so in every prompt's context after a week)?
