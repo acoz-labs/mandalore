@@ -298,6 +298,10 @@ func TestServerDatabaseIsItsOwnStream(t *testing.T) {
 // commit), on its own connection, and an incomplete PASSIVE result never
 // counts as complete.
 func TestCheckpointPlacement(t *testing.T) {
+	// A checkpoint that waited on a lock it should hold would hang; fail
+	// within seconds instead of at the package timeout.
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	r := newRig(t, true)
 	write(t, r.signet, "before")
 	other, err := sql.Open("sqlite", "file:"+r.path+"?_pragma=busy_timeout(0)")
@@ -307,7 +311,7 @@ func TestCheckpointPlacement(t *testing.T) {
 	defer other.Close()
 	var lockErr error
 	beforeCheckpoint = func(ctx context.Context) {
-		_, lockErr = other.Exec("INSERT INTO devices (device_id, label) VALUES ('device-intruder', 'x')")
+		_, lockErr = other.ExecContext(ctx, "INSERT INTO devices (device_id, label) VALUES ('device-intruder', 'x')")
 	}
 	ok, err := r.ship.Checkpoint(ctx)
 	beforeCheckpoint = nil
@@ -421,7 +425,7 @@ func TestRestoreToEveryShippedPoint(t *testing.T) {
 			if _, err := r.ship.Poll(ctx); err == nil {
 				t.Fatal("the killed seal reported success")
 			}
-			spoolWrite = os.WriteFile
+			spoolWrite = writeSynced
 			r.startShipper()
 		}
 	}
@@ -1302,4 +1306,50 @@ func TestThePinHoldsWhereTheStampCantSee(t *testing.T) {
 	if err != nil || dump(t, out) != dump(t, r.path) {
 		t.Fatalf("a commit was lost: %v", err)
 	}
+}
+
+// The other direction: a row the backup holds that the live signet lost
+// fails the drill.
+func TestDrillFindsARestoredRowMissingLive(t *testing.T) {
+	r := newRig(t, true)
+	write(t, r.signet, "backed up, then lost live")
+	r.poll()
+	r.upload()
+	raw, err := sql.Open("sqlite", "file:"+r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("DROP TRIGGER journal_entries_no_delete; DELETE FROM journal_entries WHERE summary = 'backed up, then lost live'"); err != nil {
+		t.Fatal(err)
+	}
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	if res.OK || !strings.Contains(strings.Join(res.Mismatches, " "), "journal_entries: a restored row isn't in the live signet") {
+		t.Fatalf("a row lost live wasn't found: %+v", res)
+	}
+}
+
+// How long a snapshot holds the write lock for a signet of a given size,
+// for the note (run with MANDALORE_MEASURE_SNAPSHOT=1).
+func TestMeasureSnapshotLock(t *testing.T) {
+	if os.Getenv("MANDALORE_MEASURE_SNAPSHOT") == "" {
+		t.Skip("set MANDALORE_MEASURE_SNAPSHOT=1 to measure")
+	}
+	r := newRig(t, true)
+	actor := "Owner"
+	p := signetdb.Provenance{DeviceID: "device-server", Actor: &actor, Harness: "test", Via: signetdb.ViaCLI}
+	chunk := bytes.Repeat([]byte("x"), 1<<20)
+	for i := range 64 {
+		chunk[0] = byte(i)
+		if _, err := r.signet.Write(ctx, p, func(w *signetdb.Tx) error { _, err := w.PutBlob(append([]byte{}, chunk...)); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	if err := r.ship.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	held := time.Since(start)
+	info, _ := os.Stat(r.path)
+	t.Logf("snapshot of %d MiB held the write lock for %s", info.Size()>>20, held.Round(time.Millisecond))
 }

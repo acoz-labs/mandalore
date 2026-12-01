@@ -85,9 +85,9 @@ variables; suggested names:
   backup object. Needed by the backup only; restore verifies with the
   public keys in the configuration.
 
-Both come from `batvault exec` in the owner's deployment and need Batvault
-entries before the 3.0 server runs the backup. Neither is ever written to a
-database, a log, a receipt or a destination. The owner also keeps an
+Give both to the server's process environment from a secret store; never
+write them to a file in the repository or the configuration. Neither is
+ever written to a database, a log, a receipt or a destination. The owner also keeps an
 offline age identity, whose recipient the configuration lists, for a
 restore after losing the server.
 

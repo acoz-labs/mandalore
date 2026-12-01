@@ -552,9 +552,8 @@ answer.
 - **Config**: backup destinations, recipients, the verification public
   key, and the names of the environment variables that hold the age
   identity and the signing key. The secret values themselves, and any
-  destination credentials, come only from the environment (`batvault
-  exec` in the owner's deployment). Docs name the variables, never
-  values.
+  destination credentials, come only from the process environment, given
+  from a secret store. Docs name the variables, never values.
 - **The owner's offline key** (the note's open question): health warns
   while the recipients include no identity other than the server's own,
   because a restore after losing the server needs one. A setup step that

@@ -145,6 +145,18 @@ scene) say why they change in place, and the board keeps a change log.
   write lock right after a complete checkpoint, so the file is page for
   page the database at the recorded WAL point, and segments replay onto
   it. A `VACUUM INTO` or logical copy would renumber pages.
+- **How long a snapshot holds the lock.** A snapshot reads, signs,
+  encrypts and spools the file while holding the write lock, with about
+  three copies of it in memory at once. Measured in a test on a developer
+  machine (`TestMeasureSnapshotLock`, `MANDALORE_MEASURE_SNAPSHOT=1`): a
+  64 MiB signet held the lock for about 355 ms, roughly 5.5 ms per MiB. So
+  a 1 GiB signet would hold saves for several seconds, once a day and at
+  every server start. Streaming the copy out of the lock (copy the file
+  under the lock, then sign and encrypt outside it) waits for blobs in
+  issue 3, which is when signets grow that large.
+- **The spool is durable.** Each spool object is written and synced, and
+  its directory is synced, before the checkpoint that may follow. Until
+  upload, the spool holds the only copy of those frames.
 - **Segments are sealed under the write lock too**, briefly. The frames
   read and the newest write recorded then agree exactly. Polling still
   finds commits from other processes, which fire no hook here.

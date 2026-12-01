@@ -97,8 +97,8 @@ var (
 	// beforeCheckpoint runs inside the write lock, just before the
 	// checkpoint; a test proves no write can commit then.
 	beforeCheckpoint func(ctx context.Context)
-	// spoolWrite replaces the spool's file write; a test fails it midway.
-	spoolWrite = os.WriteFile
+	// spoolWrite writes a spool object durably; a test fails it midway.
+	spoolWrite = writeSynced
 	// openStore opens a destination; a test swaps in one that fails.
 	openStore = func(d Destination) (Store, error) { return d.Open() }
 	// afterDrillDir sees the drill's temporary directory.
@@ -450,6 +450,27 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	return len(frames), false, s.renewPin(ctx)
 }
 
+// writeSynced writes a file and flushes it to disk before closing it.
+func writeSynced(name string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
 // sealAndSpool seals an object and writes it to the spool. It advances the
 // chain only once the spool holds the object.
 func (s *Shipper) sealAndSpool(h Header, payload []byte) error {
@@ -467,6 +488,11 @@ func (s *Shipper) sealAndSpool(h Header, payload []byte) error {
 		return err
 	}
 	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	// The object and its name are on disk before anything may checkpoint
+	// past the frames it holds: the spool is the only copy until upload.
+	if err := syncDir(filepath.Dir(p)); err != nil {
 		return err
 	}
 	if afterSpool != nil {
