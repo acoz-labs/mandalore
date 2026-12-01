@@ -1,8 +1,10 @@
 // Package server is Mandalore's single-writer MCP server. It owns one or more
-// signets, serves each over Streamable HTTP and backs each up by Git push.
+// signets, each a signet.db, serves each over Streamable HTTP, keeps its own
+// state in server.db, and backs both up with internal/backup.
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
@@ -33,18 +36,32 @@ type Config struct {
 	// CanonRefreshMinutes is the canon refresh interval: default 10, minimum 1.
 	CanonRefreshMinutes int            `json:"canon_refresh_minutes,omitempty"`
 	Signets             []SignetConfig `json:"signets"`
+	// Backup, when set, backs up every signet.db and server.db
+	// (docs/design/3.0/03-history-and-portability.md). Its secrets come from
+	// the environment variables it names.
+	Backup *backup.Config `json:"backup,omitempty"`
 }
+
+// ServerDB is the server's own state database, in state_dir, where
+// `mandalore migrate from-2x` writes it.
+func (c Config) ServerDB() string { return filepath.Join(c.StateDir, "server.db") }
+
+// BackupState is the backup's bookkeeping (each stream's position and each
+// destination's progress, state and drill results), in state_dir beside
+// server.db. It isn't backed up: it describes the backup itself, and a
+// restore starts a new generation.
+func (c Config) BackupState() string { return filepath.Join(c.StateDir, "backup-state.db") }
 
 type Owner struct {
 	Name string `json:"name"`
 }
 
 type SignetConfig struct {
-	Slug     string `json:"slug"`
-	Root     string `json:"root"`
+	Slug string `json:"slug"`
+	// Database is the signet's signet.db. The server's own device is
+	// recorded inside it (signet_meta's server_device_id).
+	Database string `json:"database"`
 	SignetID string `json:"signet_id"`
-	DeviceID string `json:"device_id"`
-	Remote   string `json:"remote"`
 	// Canon lists the canon foundlings to refresh and serve; each must be
 	// registered in the signet. Legacy maps legacy foundlings to local roots
 	// the server can read.
@@ -82,9 +99,31 @@ func LoadConfig(path string) (Config, error) {
 		return c, errors.New("server configuration unavailable")
 	}
 	if err := strictjson.Decode(raw, &c, maxConfigBytes); err != nil {
+		if twoX(raw) {
+			return c, errors.New("this is a 2.x server configuration (a signet with root and remote); migrate it with mandalore migrate from-2x and configure each signet's database")
+		}
 		return c, errors.New("invalid server configuration: unknown, duplicate or mistyped field")
 	}
 	return c, c.Validate()
+}
+
+// twoX reports a 2.x configuration: a signet entry with root or remote.
+func twoX(raw []byte) bool {
+	var probe struct {
+		Signets []map[string]json.RawMessage `json:"signets"`
+	}
+	if json.Unmarshal(raw, &probe) != nil {
+		return false
+	}
+	for _, s := range probe.Signets {
+		if _, ok := s["root"]; ok {
+			return true
+		}
+		if _, ok := s["remote"]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func loopbackHost(host string) bool {
@@ -140,22 +179,27 @@ func (c Config) Validate() error {
 	if len(c.Signets) == 0 || len(c.Signets) > 16 {
 		return errors.New("signets requires 1–16 entries")
 	}
-	slugs, roots := map[string]bool{}, map[string]bool{}
+	slugs, dbs := map[string]bool{}, map[string]bool{}
 	for _, s := range c.Signets {
-		if !slugPattern.MatchString(s.Slug) || slugs[s.Slug] {
-			return errors.New("each signet needs a unique lowercase slug")
+		if !slugPattern.MatchString(s.Slug) || slugs[s.Slug] || s.Slug == "server" {
+			return errors.New("each signet needs a unique lowercase slug other than server")
 		}
-		root := filepath.Clean(s.Root)
-		if !filepath.IsAbs(s.Root) || roots[root] {
-			return errors.New("each signet needs a unique absolute root")
+		db := filepath.Clean(s.Database)
+		if !filepath.IsAbs(s.Database) || dbs[db] || db == filepath.Clean(c.ServerDB()) {
+			return errors.New("each signet needs a unique absolute database path")
 		}
-		if s.SignetID == "" || s.DeviceID == "" || s.Remote == "" {
-			return fmt.Errorf("signet %s requires signet_id, device_id and remote", s.Slug)
+		if s.SignetID == "" {
+			return fmt.Errorf("signet %s requires signet_id", s.Slug)
 		}
 		if err := s.validateFoundlings(); err != nil {
 			return err
 		}
-		slugs[s.Slug], roots[root] = true, true
+		slugs[s.Slug], dbs[db] = true, true
+	}
+	if c.Backup != nil {
+		if err := c.Backup.Validate(); err != nil {
+			return fmt.Errorf("backup: %w", err)
+		}
 	}
 	if c.CanonRefreshMinutes != 0 && (c.CanonRefreshMinutes < 1 || c.CanonRefreshMinutes > 1440) {
 		return errors.New("canon_refresh_minutes requires 1–1440")

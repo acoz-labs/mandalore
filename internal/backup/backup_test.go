@@ -15,6 +15,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1352,4 +1353,30 @@ func TestMeasureSnapshotLock(t *testing.T) {
 	held := time.Since(start)
 	info, _ := os.Stat(r.path)
 	t.Logf("snapshot of %d MiB held the write lock for %s", info.Size()>>20, held.Round(time.Millisecond))
+}
+
+// A generation's first object makes its folder, and on a new stream the
+// stream's folder too, so their entries are synced in their parents; a
+// later segment syncs only its generation's folder (PR 4 review low).
+func TestNewGenerationFoldersAreSynced(t *testing.T) {
+	var synced []string
+	saved := syncDir
+	syncDir = func(dir string) error {
+		synced = append(synced, dir)
+		return saved(dir)
+	}
+	t.Cleanup(func() { syncDir = saved })
+	r := newRig(t, true)
+	gen := filepath.Join(r.cfg.SpoolDir, "primary", r.ship.Generation())
+	for _, want := range []string{gen, filepath.Dir(gen), r.cfg.SpoolDir} {
+		if !slices.Contains(synced, want) {
+			t.Fatalf("%s not synced after the snapshot: %v", want, synced)
+		}
+	}
+	synced = nil
+	write(t, r.signet, "a segment after the snapshot")
+	r.poll()
+	if len(synced) != 1 || synced[0] != gen {
+		t.Fatalf("a segment synced %v, want only %s", synced, gen)
+	}
 }

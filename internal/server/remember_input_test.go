@@ -2,12 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
@@ -26,16 +26,14 @@ func failure(t *testing.T, text string) api.MemoryError {
 	return *v.Error
 }
 
-func signetFiles(t *testing.T, root string) int {
+// signetRows counts what a save leaves behind: its write, history rows and
+// request keys. Callers measure after the client's first save, which
+// enrolls its device (a write of its own).
+func signetRows(t *testing.T, database string) int {
 	t.Helper()
 	n := 0
-	for _, dir := range []string{"memory/records", "memory/sources", ".mandalore"} {
-		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && d.Name() != ".gitkeep" && (dir != ".mandalore" || strings.HasPrefix(d.Name(), "operation-")) {
-				n++
-			}
-			return nil
-		})
+	for _, table := range []string{"writes", "revisions", "journal_entries", "bounty_labels", "record_moves", "evidence_sources", "requests"} {
+		n += count(t, database, table)
 	}
 	return n
 }
@@ -45,6 +43,9 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	session := connect(t, h, "/mcp", writeToken)
+	// The client's first save enrolls its device; the refusals below are
+	// measured after it.
+	receipt(t, mustText(t, session, rememberArgs("limit-request-enrolls1", "Enrolls the client.")))
 	for _, f := range []struct {
 		field string
 		limit int
@@ -52,15 +53,15 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 		args := rememberArgs("limit-request-"+f.field+"-01", "Use synthetic fixtures.")
 		record := args["record"].(map[string]any)
 		record[f.field] = strings.Repeat("x", f.limit+1)
-		before := signetFiles(t, a.Root)
+		before := signetRows(t, a.Database)
 		r, text := call(t, session, "memory_remember", args)
 		e := failure(t, text)
 		want := f.field + " is " + strconv.Itoa(f.limit+1) + " bytes; the limit is " + strconv.Itoa(f.limit) + " UTF-8 bytes"
 		if !r.IsError || e.Code != "input.invalid" || e.Retryable || e.WriteMayHaveOccurred || e.InspectBeforeRetry || !strings.Contains(e.Message, want) {
 			t.Fatalf("%s over its limit: %s", f.field, text)
 		}
-		if signetFiles(t, a.Root) != before {
-			t.Fatalf("%s over its limit wrote files", f.field)
+		if signetRows(t, a.Database) != before {
+			t.Fatalf("%s over its limit wrote rows", f.field)
 		}
 		// Nothing was stored, so the same request_id takes corrected input.
 		record[f.field] = strings.Repeat("x", f.limit)
@@ -99,24 +100,41 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 	}
 }
 
-// A failure after the intent is written stays save.incomplete, and the same
-// request_id completes it.
-func TestRememberMidWriteFailureStaysIncomplete(t *testing.T) {
+// A save that finds another process holding the write lock waits the
+// server's write wait, then refuses as store.busy with nothing saved; the
+// same request_id saves once the lock is free. On 3.0 a save is one
+// transaction, so 2.x's save.incomplete after a partial write can't occur.
+func TestSecondWriterMakesASaveBusyThenRetries(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	session := connect(t, h, "/mcp", writeToken)
-	sources := filepath.Join(a.Root, "memory/sources")
-	if err := os.Chmod(sources, 0500); err != nil {
+	// The client's device is enrolled by its first save.
+	receipt(t, mustText(t, session, rememberArgs("busy-request-enrolls01", "Enrolls the client.")))
+	admin, err := sql.Open("sqlite", "file:"+a.Database+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(sources, 0700) })
-	args := rememberArgs("midwrite-request-0001", "Use synthetic fixtures.")
+	defer admin.Close()
+	tx, err := admin.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := signetRows(t, a.Database)
+	args := rememberArgs("busy-request-00000001", "Use synthetic fixtures.")
+	start := time.Now()
 	e := failure(t, mustText(t, session, args))
-	if e.Code != "save.incomplete" || !e.WriteMayHaveOccurred || !e.InspectBeforeRetry || e.Retryable {
+	waited := time.Since(start)
+	if e.Code != "store.busy" || !e.Retryable || e.WriteMayHaveOccurred {
 		t.Fatal(e)
 	}
-	if err := os.Chmod(sources, 0700); err != nil {
+	if waited < serverWriteWait || waited > 4*time.Second {
+		t.Fatalf("waited %s for the write lock, want about %s", waited, serverWriteWait)
+	}
+	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
+	}
+	if signetRows(t, a.Database) != before {
+		t.Fatal("a busy save left rows behind")
 	}
 	receipt(t, mustText(t, session, args))
 }

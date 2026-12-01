@@ -1,14 +1,16 @@
 # Local-first Git synchronization
 
-Mandalore saves memory locally before network work. In 2.0 the
-[server](server.md) is each signet's only writer and owns its Git backup (see
-[Server backup](#server-backup)). The Git toolkit below is shared by that backup,
-the explicit CLI operations and the guided menu. It does not create hosting
-accounts or store credentials.
+Mandalore saves memory locally before network work. This page describes Git
+checkouts, the 2.x signet: the explicit CLI operations and the guided menu
+share the toolkit below. It does not create hosting accounts or store
+credentials. From 3.0 the [server](server.md) reads only `signet.db` and backs
+it up without Git (see [Server backup](#server-backup)); it refuses a 2.x
+checkout until it is migrated with `mandalore migrate from-2x`.
 
 The 1.x transport, where each device synchronized its own clone around agent
 sessions, left the build with 2.0. The CLI operations and the menu's
-synchronization below remain for 1.x clones until [the cutover](migration-2.0.md).
+synchronization below remain for Git checkouts, including 1.x clones until
+[the cutover](migration-2.0.md).
 
 ## Setup and commands
 
@@ -41,12 +43,14 @@ commands.
 
 ## Server backup
 
-In 2.0 the [server](server.md) is each signet's only writer. It never fetches on
-reads; after writes it checkpoints and pushes `main` without forcing, and refuses
-a remote that is ahead until `mandalore server reconcile` fast-forwards it. The
-1.x `memory_sync`, `memory_sync_status` and save-and-sync tools are removed, so
-agents have no synchronization tools. The guided menu still synchronizes a
-selected 1.x clone directly until its 1.x journeys are removed.
+The [server](server.md) is each signet's only writer. A 2.x server checkpointed
+and pushed its checkout's `main` after writes, and `server reconcile`
+fast-forwarded a remote that was ahead; both stay on the `2.x` branch. From
+3.0 the server ships encrypted copies of each `signet.db` to its backup
+destinations instead ([Backup](server.md#backup)). The 1.x `memory_sync`,
+`memory_sync_status` and save-and-sync tools are removed, so agents have no
+synchronization tools. The guided menu still synchronizes a selected clone
+directly.
 
 ## What happens
 
@@ -95,13 +99,12 @@ already-read model context remain outside revocation.
 
 ## Reading the result
 
-In 2.0 an agent sees only the server's save receipt: `durable: true` and
-`backup: pending|pushed|failed`. The operator reads each signet's backup and
-remote state with `mandalore server status` (see [Git backup](server.md#git-backup)
-and [admin commands](server.md#admin-commands)).
+An agent sees only the server's save receipt: `durable: true` and, from 3.0,
+`backup: pending|failing|off` (2.x said `pending|pushed|failed`). The operator
+reads each backup stream with `mandalore server status` (see
+[Backup](server.md#backup) and [admin commands](server.md#admin-commands)).
 
-The states below are the CLI's and the menu's, for a 1.x clone before the
-cutover. A checkpoint reports `local-only`; the menu's inspection and
+The states below are the CLI's and the menu's, for a Git checkout. A checkpoint reports `local-only`; the menu's inspection and
 synchronization report the rest.
 
 | State | Meaning |
@@ -173,21 +176,23 @@ Tests use disposable local remotes and independent clones, preserving original
 device/harness and correction history through long-lived service handles. They
 cover competing semantic heads, file conflicts without merge-state damage,
 unavailable/controlled auth failure, racing pushes, cancellation receipts, unsafe
-candidate content, read-only status hashes, server push-only backup, remote-ahead refusal and
-fast-forward reconcile.
+candidate content and read-only status hashes. The 2.x server's push-only
+backup, remote-ahead refusal and fast-forward reconcile are tested on the
+`2.x` branch.
 Local clone tests are not two physical-machine native agent acceptance. Native
 journeys and platform-specific execution evidence must identify the exact
 candidate and tested versions; cross-builds alone do not establish either.
 
 ## Canon reference freshness
 
-Canon reference fetching is distinct from the primary signet's backup.
+Canon reference fetching is distinct from the primary signet's backup, and
+still uses Git.
 Registered canon sources are read-only inputs: the server refreshes them at
 startup and on a schedule, never pushes upstream and saves no copied semantic
 knowledge. Every client reads the latest verified snapshot; reads never fetch.
 
 Inspect each reference's state with `foundling_status` or `mandalore server
-status`, separately from the signet's backup state. A successful push does not
+status`, separately from the signet's backup state. A shipped backup does not
 prove reference freshness, and a successful reference fetch does not back up
 primary writes. Stale-cache fallback identifies its observed commit and time;
 absent or ineligible snapshots remain unavailable. See the

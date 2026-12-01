@@ -3,6 +3,8 @@ package main
 import (
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -26,6 +28,9 @@ func runSignetCreateDB(args []string, out io.Writer) int {
 	label := f.String("device-label", "", "Label for the server's device")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 || *to == "" || *name == "" || *label == "" {
 		return bad(out, "signet create-db requires --to FILE, --name NAME and --device-label LABEL")
+	}
+	if err := os.MkdirAll(filepath.Dir(*to), 0700); err != nil {
+		return emit(out, api.Failure("signet.create_failed", "Cannot create the signet's folder: "+err.Error(), false))
 	}
 	device := memory.NewID("device")
 	s, err := memory.CreateDB(*to, memory.CreateDBInput{Name: *name, DeviceID: device, DeviceLabel: *label})

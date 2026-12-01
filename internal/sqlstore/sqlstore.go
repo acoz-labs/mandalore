@@ -46,9 +46,9 @@ type DB struct {
 
 const busyTimeout = 5 * time.Second
 
-func dsn(path string, readOnly bool) string {
+func dsn(path string, readOnly bool, wait time.Duration) string {
 	q := url.Values{}
-	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(busyTimeout/time.Millisecond))+")")
+	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(wait/time.Millisecond))+")")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(FULL)")
 	q.Add("_pragma", "foreign_keys(1)")
@@ -69,18 +69,35 @@ func dsn(path string, readOnly bool) string {
 }
 
 func openPools(path string) (*DB, error) {
-	w, err := sql.Open("sqlite", dsn(path, false))
+	w, err := sql.Open("sqlite", dsn(path, false, busyTimeout))
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
-	r, err := sql.Open("sqlite", dsn(path, true))
+	r, err := sql.Open("sqlite", dsn(path, true, busyTimeout))
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
 	r.SetMaxOpenConns(4)
 	return &DB{Path: path, Writer: w, Reader: r}, nil
+}
+
+// SetWriteWait replaces the writer pool with one that waits up to wait for
+// another process's write lock, instead of the default 5 s. Call it right
+// after opening, before any write.
+func (d *DB) SetWriteWait(wait time.Duration) error {
+	if d.Writer == nil {
+		return ErrReadOnly
+	}
+	w, err := sql.Open("sqlite", dsn(d.Path, false, wait))
+	if err != nil {
+		return err
+	}
+	w.SetMaxOpenConns(1)
+	old := d.Writer
+	d.Writer = w
+	return old.Close()
 }
 
 // Close closes both pools.
@@ -314,7 +331,7 @@ func (d *DB) snapshot(ctx context.Context, path string) error {
 	}
 	f.Close()
 	err = func() error {
-		r, err := sql.Open("sqlite", dsn(d.Path, false))
+		r, err := sql.Open("sqlite", dsn(d.Path, false, busyTimeout))
 		if err != nil {
 			return err
 		}

@@ -67,6 +67,9 @@ type Provenance struct {
 type Options struct {
 	Now          func() time.Time
 	MaxBlobBytes int64 // default 25 MiB, at most 100 MiB
+	// WriteWait is how long a write waits for another process's write
+	// lock; 0 keeps the default 5 s.
+	WriteWait time.Duration
 }
 
 const (
@@ -173,6 +176,12 @@ func Open(ctx context.Context, path string, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.WriteWait > 0 {
+		if err := db.SetWriteWait(o.WriteWait); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	s, err := o.store(db)
 	if err != nil {
 		db.Close()
@@ -189,6 +198,26 @@ func OpenReadOnly(ctx context.Context, path string, o Options) (*Store, error) {
 		return nil, err
 	}
 	return o.store(db)
+}
+
+// RequestKeyDays is how long a request key is kept, so a client's retry
+// with the same request_id returns the original receipt
+// (docs/design/3.0/01-data-model.md, requests).
+const RequestKeyDays = 30
+
+// PruneRequests deletes request keys recorded before cutoff. The server
+// runs it at each start; a retry older than that is a new request.
+func (s *Store) PruneRequests(ctx context.Context, cutoff time.Time) (int64, error) {
+	var n int64
+	err := s.Transact(ctx, func(tx *Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM requests WHERE at < ?", cutoff.UnixNano())
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return n, err
 }
 
 // IsBusy reports whether err is SQLite's busy or locked refusal: another

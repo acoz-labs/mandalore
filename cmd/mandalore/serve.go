@@ -81,7 +81,7 @@ func runServe(ctx context.Context, args []string, out, errout io.Writer) int {
 	return 0
 }
 
-const serverUsage = "Use server status|reconcile|canon refresh|clients list|clients label|clients prune|clients revoke|clients set-scope|owner enroll|install-launchd --config FILE, server uninstall-launchd, or server migrate."
+const serverUsage = "Use server status|canon refresh|clients list|clients label|clients prune|clients revoke|clients set-scope|owner enroll|install-launchd --config FILE, server uninstall-launchd, or server migrate."
 
 func runServer(ctx context.Context, args []string, input io.Reader, out, errout io.Writer) int {
 	if len(args) == 0 {
@@ -102,24 +102,6 @@ func runServer(ctx context.Context, args []string, input io.Reader, out, errout 
 			return emit(out, api.Failure("server.invalid", err.Error(), false))
 		}
 		return emit(out, api.Success(statuses))
-	case "reconcile":
-		c, f, code, ok := serverConfig("server reconcile", args[1:], out, "signet")
-		if !ok {
-			return code
-		}
-		slug := f.signet
-		if slug == "" && len(c.Signets) == 1 {
-			slug = c.Signets[0].Slug
-		}
-		if slug == "" {
-			return bad(out, "Several signets are configured; choose one with --signet SLUG.")
-		}
-		status, err := server.Reconcile(ctx, c, slug)
-		if err != nil {
-			return emit(out, api.Failure("reconcile.refused", "Reconcile refused: "+err.Error()+". Nothing was merged or discarded; see docs/server.md.", false))
-		}
-		status.Notice += " Restart the server to serve this signet."
-		return emit(out, api.Success(map[string]any{"signet": slug, "status": status}))
 	case "canon":
 		if len(args) > 1 && args[1] == "refresh" {
 			c, f, code, ok := serverConfig("server canon refresh", args[2:], out, "signet")

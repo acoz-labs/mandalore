@@ -23,9 +23,7 @@ var sourceCommit = "" // Stamped only by the pinned exact-source release builder
 const help = `Mandalore — durable memory across tools
 
   mandalore serve --config FILE                  Single-writer MCP server for configured signets
-  mandalore server status --config FILE          Per-signet head, backup, remote and canon references
-  mandalore server reconcile --config FILE [--signet SLUG]
-                                                 Fetch, validate and fast-forward a remote-ahead signet
+  mandalore server status --config FILE          Per-signet backup stream and canon references
   mandalore server owner enroll --config FILE [--replace]
                                                  Print a one-time, 10-minute owner passkey enrollment link
   mandalore server clients list --config FILE [--format json|text]
@@ -39,13 +37,8 @@ const help = `Mandalore — durable memory across tools
                                                  Refresh configured canon references now
   mandalore server migrate preflight --clone PATH [--format json|text]
                                                  Read-only 1.x clone check: exit 0 clean, 1 blocked, 2 error
-  mandalore server migrate init --config FILE --remote URL --slug S --root DIR
-                                 [--preflight FILE]... [--device-lost ID --reason TEXT]...
-                                                 Fresh server clone; needs every enrolled device preflighted or lost
   mandalore server migrate retire --clone PATH --server URL [--native HARNESS=HOME,BINARY]...
                                                  Disable 1.x connections, write RETIRED.md, make the clone read-only
-  mandalore server migrate verify --config FILE --slug S
-                                                 Server stopped: head equals remote, canary write and withdraw push
   mandalore server install-launchd --config FILE [--label LABEL]
                                                  macOS: print the KeepAlive agent plist, ask, then write and load it
   mandalore server uninstall-launchd [--label LABEL]
@@ -61,14 +54,14 @@ const help = `Mandalore — durable memory across tools
   mandalore signet create --repository DIR --name NAME --device-label LABEL
   mandalore signet bind --repository DIR --binding FILE --device-label LABEL --actor NAME
   mandalore signet create-db --to FILE --name NAME --device-label LABEL
-                                                 Create a 3.0 SQLite signet (signet.db; not yet served)
+                                                 Create a 3.0 SQLite signet (signet.db) with its server device
   mandalore signet check FILE                    Check a SQLite signet without changing it
   mandalore migrate from-2x --config FILE --slug SLUG --to DIR [--no-remote-check REASON]
                                                  Migrate a stopped 2.x server's signet to signet.db; writes nothing in 2.x
   mandalore migrate verify DIR                   Re-check every migrated signet under DIR against its archived 2.x files
   mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME]
                                                  Restore a 3.0 database from its encrypted backup, verifying every object
-  mandalore backup drill --config FILE --server-db FILE --stream NAME --database FILE [--destination NAME]
+  mandalore backup drill --config FILE --stream NAME [--destination NAME]
                                                  Restore into a temporary directory, compare with the live database, record health
   mandalore memory recall --binding FILE [--query TEXT] [--scope-kind KIND --scope-id ID]
   mandalore memory scopes|history|journal|inspect --binding FILE [options]

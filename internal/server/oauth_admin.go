@@ -38,7 +38,17 @@ func adminStore(c Config) (*oauthStore, error) {
 	if c.auth() != AuthOAuth {
 		return nil, errors.New("OAuth clients exist only with auth oauth")
 	}
-	return openOAuthStore(c.StateDir, time.Now)
+	db, err := openServerDB(c)
+	if err != nil {
+		return nil, err
+	}
+	store, err := openOAuthStore(db, time.Now)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	store.owned = true
+	return store, nil
 }
 
 // Clients lists approved installations and pending clients, oldest first.
@@ -47,6 +57,7 @@ func Clients(c Config) ([]ClientInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer store.close()
 	out := []ClientInfo{}
 	now := time.Now()
 	err = store.view(func(st *oauthState) error {
@@ -83,6 +94,7 @@ func RevokeClient(c Config, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer store.close()
 	var n int
 	err = store.update(func(st *oauthState) error {
 		if st.Clients[id] == nil {
@@ -101,6 +113,7 @@ func RevokeInstallation(c Config, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer store.close()
 	var client string
 	err = store.update(func(st *oauthState) error {
 		in := st.Installations[id]
@@ -129,6 +142,7 @@ func LabelInstallation(c Config, id, label string) error {
 	if err != nil {
 		return err
 	}
+	defer store.close()
 	return store.update(func(st *oauthState) error {
 		in := st.Installations[id]
 		if in == nil {
@@ -150,6 +164,7 @@ func PruneInstallations(c Config) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer store.close()
 	pruned := []string{}
 	err = store.update(func(st *oauthState) error {
 		now := store.now()
@@ -203,6 +218,7 @@ func setScope(c Config, slug string, scope Scope, target func(*oauthState) ([]*i
 	if err != nil {
 		return err
 	}
+	defer store.close()
 	return store.update(func(st *oauthState) error {
 		installations, err := target(st)
 		if err != nil {

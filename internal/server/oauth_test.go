@@ -11,13 +11,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -82,23 +79,19 @@ func TestOAuthFlowWithDynamicRegistration(t *testing.T) {
 	}
 	session := e.connect(t, "/mcp", h)
 	// Approval enrolled the client's device before its first write.
-	devices := map[string]string{}
-	if err := readState(filepath.Join(e.config.StateDir, "signets", "a", "devices.json"), &devices); err != nil || len(devices) != 1 {
-		t.Fatalf("devices %v %v", devices, err)
+	devices := clientDevices(t, e.config, "a")
+	if len(devices) != 1 {
+		t.Fatalf("devices %v", devices)
 	}
 	client := onlyClient(t, e)
 	device := devices[client]
-	var d memory.Device
-	readJSON(t, filepath.Join(a.Root, "provenance/devices", device+".json"), &d)
-	if !strings.HasPrefix(d.Label, "Synthetic Chat (claude.ai), approved ") {
-		t.Fatalf("device label %q", d.Label)
+	if label := deviceLabel(t, a.Database, device); !strings.HasPrefix(label, "Synthetic Chat (claude.ai), approved ") {
+		t.Fatalf("device label %q", label)
 	}
 	_, text := call(t, session, "memory_remember", rememberArgs("oauth-dcr-request-0001", "Saved through OAuth"))
 	saved := receipt(t, text)
-	var r memory.Revision
-	readJSON(t, filepath.Join(a.Root, "memory/records", saved.RecordID, saved.ID+".json"), &r)
-	if want := (memory.Authorship{DeviceID: device, Actor: "Synthetic Owner", Harness: "Synthetic Chat (redirect to claude.ai)"}); r.Authorship != want {
-		t.Fatalf("authorship %+v", r.Authorship)
+	if want := (memory.Authorship{DeviceID: device, Actor: "Synthetic Owner", Harness: "Synthetic Chat (redirect to claude.ai)"}); authorOf(t, a, saved) != want {
+		t.Fatalf("authorship %+v", authorOf(t, a, saved))
 	}
 	ts, _ := h.TokenSource(context.Background())
 	tok, err := ts.Token()
@@ -707,8 +700,7 @@ func TestOwnerEnrollmentLinkIsOneTimeAndExpires(t *testing.T) {
 	if resp, _ := e.postJSON(t, e.browser, "/owner/register/begin", map[string]string{"token": "wrong"}); resp.StatusCode != http.StatusForbidden {
 		t.Fatal("wrong enrollment token accepted")
 	}
-	raw, _ := os.ReadFile(filepath.Join(e.config.StateDir, oauthStateFile))
-	if strings.Contains(string(raw), token) {
+	if strings.Contains(oauthTables(t, e.config), token) {
 		t.Fatal("enrollment token stored in clear")
 	}
 }
@@ -957,9 +949,9 @@ func TestTokenEndpointErrors(t *testing.T) {
 	if resp, err := e.agent.Do(req); err != nil || resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("JSON token request: %v %v", resp, err)
 	}
-	raw, _ := os.ReadFile(filepath.Join(e.config.StateDir, oauthStateFile))
+	raw := oauthTables(t, e.config)
 	for _, secret := range []string{tok["access_token"].(string), tok["refresh_token"].(string)} {
-		if strings.Contains(string(raw), secret) {
+		if strings.Contains(raw, secret) {
 			t.Fatal("a token is stored in clear")
 		}
 	}
@@ -1129,8 +1121,7 @@ func TestRevocationIsPerClient(t *testing.T) {
 	owner, other := e.registerClient(t, "Synthetic", redirect), e.registerClient(t, "Synthetic Other", redirect)
 	tok := e.tokens(t, owner, redirect, "/mcp", "", ScopeReadWrite)
 	e.tokens(t, other, redirect, "/mcp", "", ScopeRead)
-	state := filepath.Join(e.config.StateDir, oauthStateFile)
-	before, _ := os.ReadFile(state)
+	before := oauthTables(t, e.config)
 
 	unknown, unknownBody := e.revoke(t, url.Values{"client_id": {other}, "token": {"not-a-token"}})
 	// Like /token, revocation takes requests from a client's own origin.
@@ -1146,7 +1137,7 @@ func TestRevocationIsPerClient(t *testing.T) {
 			t.Fatalf("another client's token: %d %q, unknown token: %d %q", resp.StatusCode, body, unknown.StatusCode, unknownBody)
 		}
 	}
-	if after, _ := os.ReadFile(state); string(after) != string(before) {
+	if oauthTables(t, e.config) != before {
 		t.Fatal("revoking another client's token changed the state")
 	}
 
@@ -1181,7 +1172,7 @@ func TestRevocationIsPerClient(t *testing.T) {
 	if resp, err := e.agent.Get(publicURL + "/revoke?client_id=" + owner + "&token=" + refresh); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("GET revocation: %v %v", resp, err)
 	}
-	if after, _ := os.ReadFile(state); string(after) != string(before) {
+	if oauthTables(t, e.config) != before {
 		t.Fatal("a refused revocation changed the state")
 	}
 	if e.mcpStatus(t, "/mcp", access) != http.StatusOK || liveTokens(t, e.config, owner) != 2 {
@@ -1208,45 +1199,18 @@ func TestRevocationByExpiredToken(t *testing.T) {
 	}
 }
 
-// When the OAuth state can't be read, because it is corrupt or the server
-// may not read it, /revoke and /token say the server failed rather than that
-// the client is unknown, which would send it to authorize again. Nothing is
-// revoked, and the tokens work once the state reads again.
+// When the OAuth state can't be read, /revoke and /token say the server
+// failed rather than that the client is unknown, which would send it to
+// authorize again. Nothing is revoked, and the tokens work once the state
+// reads again.
 func TestOAuthStateReadFailure(t *testing.T) {
-	for name, unreadable := range map[string]func(t *testing.T, state string, good []byte) error{
-		"corrupt": func(_ *testing.T, state string, _ []byte) error {
-			return os.WriteFile(state, []byte(`{"clients": corrupt`), 0600)
-		},
-		"permission denied": func(t *testing.T, state string, good []byte) error {
-			if os.Geteuid() == 0 {
-				t.Skip("root reads the unreadable state file this test uses to fail the read")
-			}
-			if err := os.WriteFile(state, append(good, '\n'), 0600); err != nil {
-				return err
-			}
-			return os.Chmod(state, 0)
-		},
-	} {
-		t.Run(name, func(t *testing.T) { testOAuthStateReadFailure(t, unreadable) })
-	}
-}
-
-func testOAuthStateReadFailure(t *testing.T, unreadable func(t *testing.T, state string, good []byte) error) {
 	t.Setenv("HOME", t.TempDir())
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	e.enrollOwner(t)
 	redirect := "https://claude.ai/api/mcp/auth_callback"
 	client := e.registerClient(t, "Synthetic", redirect)
 	tok := e.tokens(t, client, redirect, "/mcp", "", ScopeReadWrite)
-	state := filepath.Join(e.config.StateDir, oauthStateFile)
-	good, err := os.ReadFile(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unreadable(t, state, good); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(state, 0600) })
+	restore := failOAuth(t, "read")
 
 	for name, test := range map[string]struct {
 		path   string
@@ -1266,12 +1230,7 @@ func testOAuthStateReadFailure(t *testing.T, unreadable func(t *testing.T, state
 		}
 	}
 
-	if err := os.Chmod(state, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(state, good, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	if e.mcpStatus(t, "/mcp", tok["access_token"].(string)) != http.StatusOK || liveTokens(t, e.config, client) != 2 {
 		t.Fatal("a read failure revoked tokens")
 	}
@@ -1279,24 +1238,17 @@ func testOAuthStateReadFailure(t *testing.T, unreadable func(t *testing.T, state
 
 // A revocation that can't save the state answers 503 and leaves the family live.
 func TestRevocationWriteFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the read-only state directory this test uses to fail the write")
-	}
 	t.Setenv("HOME", t.TempDir())
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	e.enrollOwner(t)
 	redirect := "https://claude.ai/api/mcp/auth_callback"
 	client := e.registerClient(t, "Synthetic", redirect)
 	tok := e.tokens(t, client, redirect, "/mcp", "", ScopeReadWrite)
-	if err := os.Chmod(e.config.StateDir, 0500); err != nil {
-		t.Fatal(err)
-	}
+	restore := failOAuth(t, "save")
 	resp, out := e.postForm(t, e.agent, "/revoke", url.Values{"client_id": {client}, "token": {tok["refresh_token"].(string)}})
-	if err := os.Chmod(e.config.StateDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	if resp.StatusCode != http.StatusServiceUnavailable || out["error"] != "temporarily_unavailable" {
-		t.Fatalf("revoke without a writable state: %d %v", resp.StatusCode, out)
+		t.Fatalf("revoke while saves fail: %d %v", resp.StatusCode, out)
 	}
 	if e.mcpStatus(t, "/mcp", tok["access_token"].(string)) != http.StatusOK || liveTokens(t, e.config, client) != 2 {
 		t.Fatal("a failed revocation revoked tokens")
@@ -1307,9 +1259,6 @@ func TestRevocationWriteFailure(t *testing.T) {
 // server_error rather than invalid_grant and issue nothing. The code and the
 // refresh token stay usable once the state saves again.
 func TestTokenSaveFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the read-only state directory this test uses to fail the write")
-	}
 	t.Setenv("HOME", t.TempDir())
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	e.enrollOwner(t)
@@ -1317,25 +1266,16 @@ func TestTokenSaveFailure(t *testing.T) {
 	client := e.registerClient(t, "Synthetic", redirect)
 	tok := e.tokens(t, client, redirect, "/mcp", "", ScopeReadWrite)
 	grants := pendingGrants(t, e, client, redirect, tok)
-	state := filepath.Join(e.config.StateDir, oauthStateFile)
-	before, err := os.ReadFile(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(e.config.StateDir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(e.config.StateDir, 0700) })
+	before := oauthTables(t, e.config)
+	restore := failOAuth(t, "save")
 	for name, form := range grants {
 		resp, out := e.postForm(t, e.agent, "/token", form)
 		if resp.StatusCode != http.StatusInternalServerError || out["error"] != "server_error" || out["access_token"] != nil {
-			t.Errorf("%s without a writable state: %d %v", name, resp.StatusCode, out)
+			t.Errorf("%s while saves fail: %d %v", name, resp.StatusCode, out)
 		}
 	}
-	if err := os.Chmod(e.config.StateDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := os.ReadFile(state); string(after) != string(before) {
+	restore()
+	if oauthTables(t, e.config) != before {
 		t.Fatal("a failed save changed the state")
 	}
 	for name, form := range grants {
@@ -1346,12 +1286,9 @@ func TestTokenSaveFailure(t *testing.T) {
 }
 
 // When the state can't be read by the update that redeems or refreshes, as
-// when it changes after the client check, both grants fail as the store's
+// when it fails after the client check, both grants fail as the store's
 // failure, and the code and refresh token still work once it reads again.
 func TestTokenReadFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads the unreadable state file this test uses to fail the read")
-	}
 	t.Setenv("HOME", t.TempDir())
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	e.enrollOwner(t)
@@ -1359,84 +1296,20 @@ func TestTokenReadFailure(t *testing.T) {
 	client := e.registerClient(t, "Synthetic", redirect)
 	tok := e.tokens(t, client, redirect, "/mcp", "", ScopeReadWrite)
 	grants := pendingGrants(t, e, client, redirect, tok)
-	state := filepath.Join(e.config.StateDir, oauthStateFile)
-	good, err := os.ReadFile(state)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The server reads the client before it updates, so the update is called
-	// directly, with the file changed and unreadable since that read.
-	if err := os.WriteFile(state, append(good, '\n'), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(state, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(state, 0600) })
+	// directly, with reads failing since that read.
+	restore := failOAuth(t, "read")
 	a := e.server.oauth
 	for name, grant := range map[string]func(string, url.Values) (tokenResponse, error){"redeem": a.redeem, "refresh": a.refresh} {
 		if out, err := grant(client, grants[name]); !errors.Is(err, errStore) || out.AccessToken != "" {
 			t.Errorf("%s without a readable state: %v %+v", name, err, out)
 		}
 	}
-	if err := os.Chmod(state, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	for name, form := range grants {
 		if resp, out := e.postForm(t, e.agent, "/token", form); resp.StatusCode != http.StatusOK {
 			t.Errorf("%s once the state reads: %d %v", name, resp.StatusCode, out)
 		}
-	}
-}
-
-// An update whose save succeeds has happened even when rereading the saved
-// file fails, so it reports no error, and a redemption saved that way keeps
-// its code used and its tokens.
-func TestUpdateSavedButUnreadable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads the write-only state file this test uses to fail the reread")
-	}
-	t.Setenv("HOME", t.TempDir())
-	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
-	e.enrollOwner(t)
-	redirect := "https://claude.ai/api/mcp/auth_callback"
-	client := e.registerClient(t, "Synthetic", redirect)
-	tok := e.tokens(t, client, redirect, "/mcp", "", ScopeReadWrite)
-	grants := pendingGrants(t, e, client, redirect, tok)
-	state := filepath.Join(e.config.StateDir, oauthStateFile)
-	a := e.server.oauth
-	// The umask makes the saved file write-only, so its reread fails. No
-	// server test runs in parallel, so it reaches no other test.
-	saveUnreadable := func(save func() error) error {
-		old := syscall.Umask(0o477)
-		defer syscall.Umask(old)
-		return save()
-	}
-	t.Cleanup(func() { _ = os.Chmod(state, 0600) })
-
-	if err := saveUnreadable(func() error { return a.store.update(func(*oauthState) error { return nil }) }); err != nil {
-		t.Fatalf("update with an unreadable saved state: %v", err)
-	}
-	if err := os.Chmod(state, 0600); err != nil {
-		t.Fatal(err)
-	}
-	var out tokenResponse
-	err := saveUnreadable(func() (err error) { out, err = a.redeem(client, grants["redeem"]); return err })
-	if err != nil || out.AccessToken == "" {
-		t.Fatalf("redeem with an unreadable saved state: %v %+v", err, out)
-	}
-	if _, err := os.ReadFile(state); err == nil {
-		t.Fatal("the saved state was readable, so the reread did not fail")
-	}
-	if err := os.Chmod(state, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if e.mcpStatus(t, "/mcp", out.AccessToken) != http.StatusOK {
-		t.Fatal("the saved tokens do not work")
-	}
-	resp, body := e.postForm(t, e.agent, "/token", grants["redeem"])
-	if resp.StatusCode != http.StatusBadRequest || body["error_description"] != "authorization code was already used" {
-		t.Fatalf("redeem the saved code again: %d %v", resp.StatusCode, body)
 	}
 }
 

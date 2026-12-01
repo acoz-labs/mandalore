@@ -3,7 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +18,24 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
+
+// The commands that set up or repaired a Git-backed 2.x server are gone on
+// 3.0; each is an unknown command now (they stay on the 2.x branch).
+func TestRemovedServerCommandsAreUnknown(t *testing.T) {
+	for _, args := range [][]string{{"server", "reconcile", "--config", "x"}, {"server", "migrate", "init", "--config", "x"}, {"server", "migrate", "verify", "--config", "x", "--slug", "a"}} {
+		var out, errout bytes.Buffer
+		code := run(context.Background(), args, strings.NewReader(""), &out, &errout)
+		var v struct {
+			OK    bool `json:"ok"`
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &v); err != nil || code == 0 || v.OK || v.Error.Code != "input.invalid" {
+			t.Errorf("%v: %d %s", args, code, out.String())
+		}
+	}
+}
 
 func TestServerCommandsRequireExplicitConfiguration(t *testing.T) {
 	for _, args := range [][]string{{"serve"}, {"serve", "--config"}, {"serve", "--unknown"}, {"serve", "--config", "missing", "extra"}, {"serve", "--config", "/fixture/private/missing-config"},
@@ -33,45 +56,47 @@ func TestServerCommandsRequireExplicitConfiguration(t *testing.T) {
 func TestServerConfigurationIsStrictAndDoesNotLeak(t *testing.T) {
 	valid := func(mutate func(map[string]any)) string {
 		c := map[string]any{"listen": "127.0.0.1:8730", "public_url": "http://127.0.0.1:8730", "state_dir": "/fixture/private/state", "owner": map[string]any{"name": "Example"}, "auth": "loopback-trust", "local_scope": "read",
-			"signets": []any{map[string]any{"slug": "primary", "root": "/fixture/private/signet", "signet_id": "signet-fixture", "device_id": "device-fixture", "remote": "file:///fixture/private/remote.git"}}}
+			"signets": []any{map[string]any{"slug": "primary", "database": "/fixture/private/signet.db", "signet_id": "signet-fixture"}}}
 		mutate(c)
 		raw, _ := json.Marshal(c)
 		return string(raw)
 	}
-	for _, test := range []struct{ name, body string }{
-		{"malformed", `{"auth":`},
-		{"unknown field", valid(func(c map[string]any) { c["private_token"] = "never-emit-fixture-token" })},
+	stateDir := t.TempDir()
+	for _, test := range []struct{ name, body, want string }{
+		{"malformed", `{"auth":`, "unknown, duplicate or mistyped field"},
+		{"unknown field", valid(func(c map[string]any) { c["private_token"] = "never-emit-fixture-token" }), "unknown, duplicate or mistyped field"},
 		{"unknown signet field", valid(func(c map[string]any) {
 			c["signets"].([]any)[0].(map[string]any)["notes"] = []string{"never-emit-fixture-token"}
-		})},
+		}), "unknown, duplicate or mistyped field"},
 		{"invalid canon foundling ID", valid(func(c map[string]any) {
 			c["signets"].([]any)[0].(map[string]any)["canon"] = []string{"never-emit-fixture-token!"}
-		})},
+		}), "canon needs unique foundling IDs"},
 		{"relative legacy root", valid(func(c map[string]any) {
 			c["signets"].([]any)[0].(map[string]any)["legacy"] = map[string]string{"foundling-history": "fixture/private/history"}
-		})},
-		{"canon refresh below a minute", valid(func(c map[string]any) { c["canon_refresh_minutes"] = 0.5 })},
-		{"duplicate field", `{"listen":"127.0.0.1:0","listen":"0.0.0.0:0"}`},
-		{"trailing value", `{} {}`},
-		{"oversized", strings.Repeat(" ", 65537)},
-		{"missing requirements", `{}`},
-		{"loopback trust on a public listener", valid(func(c map[string]any) { c["listen"] = "0.0.0.0:8730" })},
+		}), "legacy foundling-history needs a clean absolute root"},
+		{"canon refresh below a minute", valid(func(c map[string]any) { c["canon_refresh_minutes"] = 0.5 }), "mistyped field"},
+		{"duplicate field", `{"listen":"127.0.0.1:0","listen":"0.0.0.0:0"}`, "duplicate"},
+		{"trailing value", `{} {}`, "unknown, duplicate or mistyped field"},
+		{"oversized", strings.Repeat(" ", 65537), "unknown, duplicate or mistyped field"},
+		{"missing requirements", `{}`, "unknown, duplicate or mistyped field"},
+		{"loopback trust on a public listener", valid(func(c map[string]any) { c["listen"] = "0.0.0.0:8730" }), `auth "loopback-trust" is refused on a non-loopback listener`},
 		{"insecure test on a public listener", valid(func(c map[string]any) {
 			c["listen"], c["auth"] = "0.0.0.0:8730", "insecure-test"
 			delete(c, "local_scope")
 			c["test_clients"] = []any{map[string]any{"id": "c1", "kind": "test", "scope": "read", "token": "never-emit-fixture-token", "signets": []string{"primary"}}}
-		})},
-		{"plain HTTP public URL", valid(func(c map[string]any) { c["public_url"] = "http://memory.example.com" })},
-		{"public URL with a path", valid(func(c map[string]any) { c["public_url"] = "http://127.0.0.1:8730/mcp" })},
-		{"loopback trust behind a public URL", valid(func(c map[string]any) { c["public_url"] = "https://memory.example.com" })},
+		}), `auth "insecure-test" is refused on a non-loopback listener`},
+		{"plain HTTP public URL", valid(func(c map[string]any) { c["public_url"] = "http://memory.example.com" }), "public_url must use HTTPS unless it is loopback"},
+		{"public URL with a path", valid(func(c map[string]any) { c["public_url"] = "http://127.0.0.1:8730/mcp" }), "public_url must be a bare origin"},
+		{"loopback trust behind a public URL", valid(func(c map[string]any) { c["public_url"] = "https://memory.example.com" }), "auth loopback-trust requires a loopback public_url"},
 		{"insecure test in a release build", valid(func(c map[string]any) {
 			c["auth"] = "insecure-test"
 			delete(c, "local_scope")
 			c["test_clients"] = []any{map[string]any{"id": "c1", "kind": "test", "scope": "read", "token": "never-emit-fixture-token", "signets": []string{"primary"}}}
-		})},
-		{"local scope under default oauth", valid(func(c map[string]any) { delete(c, "auth") })},
-		{"oauth on an IP public URL", valid(func(c map[string]any) { delete(c, "auth"); delete(c, "local_scope") })},
-		{"signet root unavailable", valid(func(map[string]any) {})},
+		}), "auth insecure-test exists only in test builds"},
+		{"local scope under default oauth", valid(func(c map[string]any) { delete(c, "auth"); c["public_url"] = "http://localhost:8730" }), "local_scope"},
+		{"oauth on an IP public URL", valid(func(c map[string]any) { delete(c, "auth"); delete(c, "local_scope") }), "auth oauth needs a public_url host name"},
+		{"state directory unavailable", valid(func(map[string]any) {}), "server state unavailable"},
+		{"signet database unavailable", valid(func(c map[string]any) { c["state_dir"] = stateDir }), "signet primary: cannot open its database"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
@@ -85,6 +110,14 @@ func TestServerConfigurationIsStrictAndDoesNotLeak(t *testing.T) {
 			if !json.Valid(out.Bytes()) {
 				t.Fatal("error is not JSON", out.String())
 			}
+			var v struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &v); err != nil || !strings.Contains(v.Error.Message, test.want) {
+				t.Fatalf("message %q, want it to say %q", v.Error.Message, test.want)
+			}
 			for _, sensitive := range []string{path, "/fixture/private/", "never-emit-fixture-token"} {
 				if strings.Contains(out.String(), sensitive) || strings.Contains(errout.String(), sensitive) {
 					t.Fatal("private configuration leaked", out.String(), errout.String())
@@ -97,7 +130,7 @@ func TestServerConfigurationIsStrictAndDoesNotLeak(t *testing.T) {
 func TestServerOAuthAdminCommands(t *testing.T) {
 	s := testfixture.NewServerSignet(t, "admin")
 	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8730", "public_url": "https://memory.example.com", "state_dir": filepath.Join(t.TempDir(), "state"), "owner": map[string]any{"name": "Example"},
-		"signets": []any{map[string]any{"slug": "primary", "root": s.Root, "signet_id": s.SignetID, "device_id": s.DeviceID, "remote": s.Remote}}})
+		"signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}}})
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -143,6 +176,7 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		}
 	}
 
+	hashed := func(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
 	// A 2.0.1 state: one metadata-document client used by two installations,
 	// and a third whose token has expired but is not yet pruned.
 	doc := "https://client.example.com/oauth/client-metadata"
@@ -151,17 +185,31 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		"clients": map[string]any{doc: map[string]any{"id": doc, "name": "Synthetic Code", "kind": "client.example.com", "redirect_uris": []string{"http://localhost/callback"},
 			"metadata_document": true, "registered": time.Now().Add(-time.Hour), "grants": map[string]string{"primary": "read-write"}}},
 		"tokens": map[string]any{
-			"hash-one":  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-one", "scope": "read-write", "expires": expires},
-			"hash-two":  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-two", "scope": "read-write", "expires": expires},
-			"hash-gone": map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-gone", "scope": "read-write", "expires": time.Now().Add(-time.Hour)},
+			hashed("one"):  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-one", "scope": "read-write", "expires": expires},
+			hashed("two"):  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-two", "scope": "read-write", "expires": expires},
+			hashed("gone"): map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-gone", "scope": "read-write", "expires": time.Now().Add(-time.Hour)},
 		},
 	})
-	var config map[string]any
-	configRaw, _ := os.ReadFile(path)
-	_ = json.Unmarshal(configRaw, &config)
-	if err := os.WriteFile(filepath.Join(config["state_dir"].(string), "oauth.json"), raw, 0600); err != nil {
+	// It reaches server.db as mandalore migrate from-2x carries it.
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "oauth.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	c, err := server.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := serverdb.Open(context.Background(), c.ServerDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.DB.Transact(context.Background(), func(tx *sql.Tx) error {
+		_, _, _, err := server.ImportMigrated2x(context.Background(), tx, old, "primary")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
 	listText := func() string {
 		var text, errout bytes.Buffer
 		if code := run(context.Background(), []string{"server", "clients", "list", "--format", "text", "--config", path}, strings.NewReader(""), &text, &errout); code != 0 {

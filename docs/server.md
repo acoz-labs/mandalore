@@ -1,13 +1,22 @@
 # Mandalore server
 
-`mandalore serve --config FILE` is Mandalore 2.0's single-writer memory server.
-It owns one or more signets and serves MCP over Streamable HTTP. Agents never
-write a signet's Git repository; the server does, and pushes each signet to its
-remote as a backup. The [2.0 design](design/2.0.md) explains why.
+> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
+> [2.x branch's server guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md).
+
+`mandalore serve --config FILE` is Mandalore's single-writer memory server. It
+owns one or more signets and serves MCP over Streamable HTTP. From 3.0 each
+signet is one SQLite database, `signet.db`, and the server keeps its own state
+in `state_dir/server.db`. Agents never write a signet; the server does, and
+backs every database up continuously, encrypted, to the destinations its
+configuration names ([Backup](#backup)). The [2.0 design](design/2.0.md) and
+the [3.0 design](design/3.0/README.md) explain why. A 2.x server, which served
+Git checkouts and pushed each to a remote, moves to 3.0 with
+`mandalore migrate from-2x` ([Moving from 2.x](#moving-from-2x)).
 
 The server includes its own OAuth 2.1 authorization server with owner passkey
 approval (#161) and serves foundlings (#162). The Claude plugin comes with
-#163. The cutover from 1.x clones is in [migration-2.0.md](migration-2.0.md).
+#163. The cutover from 1.x clones ([migration-2.0.md](migration-2.0.md)) runs
+on a 2.x release; a 1.x user reaches 3.0 through 2.x.
 [Running it](#running-it) covers launchd and Docker; the deployment guides cover
 a [work laptop on loopback](deploy/local.md) and a
 [home server behind Cloudflare Tunnel](deploy/cloudflare-tunnel.md).
@@ -15,6 +24,9 @@ a [work laptop on loopback](deploy/local.md) and a
 ## Configuration
 
 The file is strict JSON: unknown, duplicate or mistyped fields are refused.
+Paths under `/var/lib/mandalore/` and `/srv/backup/` stand for absolute paths
+of your choice; the `age1…` recipients and the verification key are
+placeholders for your own.
 
 ```json
 {
@@ -23,12 +35,22 @@ The file is strict JSON: unknown, duplicate or mistyped fields are refused.
   "state_dir": "/var/lib/mandalore/state",
   "owner": {"name": "Owner"},
   "signets": [
-    {"slug": "primary", "root": "/var/lib/mandalore/signets/primary",
-     "signet_id": "signet-example", "device_id": "device-server",
-     "remote": "git@github.com:owner/signet.git",
+    {"slug": "primary",
+     "database": "/var/lib/mandalore/state/signets/primary/signet.db",
+     "signet_id": "signet-example",
      "canon": ["foundling-work"],
      "legacy": {"foundling-notes": "/var/lib/mandalore/legacy/notes"}}
-  ]
+  ],
+  "backup": {
+    "spool_dir": "/var/lib/mandalore/spool",
+    "recipients": ["age1-SERVER-RECIPIENT", "age1-OFFLINE-RECIPIENT"],
+    "verification_keys": ["BASE64-ED25519-PUBLIC-KEY"],
+    "identity_env": "MANDALORE_BACKUP_IDENTITY",
+    "signing_key_env": "MANDALORE_BACKUP_SIGNING_KEY",
+    "destinations": [
+      {"name": "nas", "kind": "directory", "path": "/srv/backup/mandalore"}
+    ]
+  }
 }
 ```
 
@@ -36,19 +58,41 @@ The file is strict JSON: unknown, duplicate or mistyped fields are refused.
 | --- | --- |
 | `listen` | Host and port to listen on. |
 | `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). With `oauth` it must be a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. |
-| `state_dir` | Server state: OAuth clients, grants, token hashes and owner passkeys (`oauth.json`), and per signet the client device enrollments and backup state. Never inside a signet. |
+| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry. With a `backup` section it also holds `backup-state.db`, the backup's bookkeeping. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
 | `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. |
 | `test_clients` | `insecure-test` only: `id`, `kind`, `scope`, bearer `token` (16+ bytes) and the `signets` slugs it may use. |
 | `canon_refresh_minutes` | Canon refresh interval, 1–1440 minutes; default 10. |
-| `signets[]` | 1–16 to serve; `server migrate init` also accepts an empty list and adds the entry. `slug`, absolute `root` (an existing Git checkout on `main`), its `signet_id`, the server's enrolled `device_id` in it, and the backup `remote`. |
+| `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
 | `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
+| `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
 
-One signet serves at `/mcp`. Several serve at `/s/<slug>/mcp`. Each signet has its
-own lock, memory service, Git backup and client authenticator; a request to one
-signet never touches another. `/healthz` answers `GET` from loopback peers only.
+2.x's `root`, `device_id` and `remote` are gone. A 2.x configuration (a signet
+with `root` or `remote`) is refused with "this is a 2.x server configuration (a
+signet with root and remote); migrate it with mandalore migrate from-2x and
+configure each signet's database". A 2.x binary refuses unknown fields, so it
+can't read a 3.0 configuration either: check a staged one with the 3.0 binary.
+`mandalore server status --config FILE` loads and validates it, opens each
+signet's `database` read-only and checks its `signet_id`, without serving and
+without changing anything.
+
+One signet serves at `/mcp`. Several serve at `/s/<slug>/mcp`. Each signet has
+its own database, memory service, backup stream and client authenticator; a
+request to one signet never touches another. `/healthz` answers `GET` from
+loopback peers only.
+
+### Writes
+
+Each `signet.db` has one writer at a time. The server holds it between
+requests; an admin command takes it briefly. A tool's save waits up to 1 second
+for another process's write lock, then returns `store.busy`: nothing was saved,
+and a retry with the same `request_id` is safe. The admin CLI waits up to
+5 seconds. Request keys are kept 30 days and pruned at each start.
+
+Machine-local state (foundling connections and canon snapshots) lives beside
+the database, in a directory named after it with `.local` added.
 
 ### Authentication
 
@@ -74,38 +118,23 @@ scope. Its writes record a harness made from the name and the kind
 
 ### A new signet
 
-`signet create` still writes signet format 1, and the server needs format 2:
-`init` refuses format 1, and withdrawing a memory needs format 2. Format 2 records
-the upgrade from a Git commit of format 1, so a new signet goes through the same
-upgrade a 1.x one does, using the 2.0 binary. Paths under `/example/` stand for
-absolute paths of your choice, and the remote is an empty private repository.
+`mandalore signet create-db --to FILE --name NAME --device-label LABEL`
+creates an empty `signet.db` with the server's own device, and prints its
+`signet_id`, `device_id` and path. It refuses an existing file and creates
+the folder if needed:
 
 ```sh
-mandalore signet create --repository /example/setup/signet --name Example --device-label setup
-cd /example/setup/signet
-git init -b main && git add -A && git commit -m "Create signet"
-git remote add origin git@github.com:example-org/signet.git && git push -u origin main
-mandalore signet bind --repository . --binding /example/setup/binding.json --device-label setup-binding --actor Owner
-git add -A && git commit -m "Enroll setup binding" && git push
-echo '{"binding_path": "/example/setup/binding.json"}' | mandalore call signet_upgrade_preview > /example/setup/plan.json
+mkdir -p -m 0700 /var/lib/mandalore/state/signets/primary
+mandalore signet create-db --to /var/lib/mandalore/state/signets/primary/signet.db \
+  --name Example --device-label server
 ```
 
-Keep the plan outside the clone: preview needs a clean checkout. Review it, then pass its `result` back as `{"plan": RESULT, "stopped_writers": true}`
-to `mandalore call signet_upgrade_apply`. Commit and push the upgrade
-(`signet.json` and `provenance/upgrades/`). Then, keeping the receipt outside
-the clone too:
+Add a `signets[]` entry with that `database` and `signet_id`, and start the
+server; it serves the new signet. The server refuses a signet whose latest
+migration isn't verified.
 
-```sh
-MANDALORE_BINDING=/example/setup/binding.json mandalore server migrate preflight --clone /example/setup/signet > /example/setup/setup.json
-mandalore server migrate init --config FILE --remote git@github.com:example-org/signet.git --slug primary \
-  --root /example/mandalore/signets/primary --preflight /example/setup/setup.json \
-  --device-lost DEVICE_FROM_CREATE --reason "Enrolled by signet create; no clone of its own"
-mandalore server migrate verify --config FILE --slug primary
-```
-
-`DEVICE_FROM_CREATE` is the `device_id` that `signet create` printed. After
-`verify`, start the server and stop using the setup clone: the server is the
-only writer.
+`signet create` and the menu still make a 2.x Git checkout. A 3.0 server
+refuses it until it is migrated with `mandalore migrate from-2x`.
 
 ## OAuth
 
@@ -162,13 +191,14 @@ token carries the requested scope narrowed by the grant: a read grant never
 yields write tools, whatever is requested, and `set-scope` narrows live tokens
 at once. No `scope` requested means the full grant.
 
-**Tokens.** Opaque random strings; `state_dir` holds only their SHA-256. Access
-tokens last 1 hour and are bound to one signet (RFC 8707 audience). Refresh
-tokens last 30 days from last use and rotate on every use; replaying a rotated
-refresh token revokes its whole family. The token endpoint reads and writes
-local state only, with no network call. The server and the admin CLI share the
-state file under a file lock, and the server rereads it when it changes, so a
-revoke takes effect on the next request.
+**Tokens.** Opaque random strings; `server.db` holds only their SHA-256, as it
+does for enrollment links and session cookies. Access tokens last 1 hour and
+are bound to one signet (RFC 8707 audience). Refresh tokens last 30 days from
+last use and rotate on every use; replaying a rotated refresh token revokes its
+whole family. The token endpoint reads and writes local state only, with no
+network call. The admin commands read and write `server.db` too, and a running
+server sees their changes on its next request, so a revoke takes effect at
+once.
 
 ### Owner approval
 
@@ -183,8 +213,7 @@ There is one owner, who signs in with a passkey (WebAuthn, through
    existing sessions, which is how a lost passkey is recovered. Shell access to
    the server is the root of trust.
 2. The owner session is a `__Host-` cookie (`Secure`, `HttpOnly`,
-   `SameSite=Lax`, 12 hours) held in server memory, so a restart signs the owner
-   out. Consent forms carry the session's CSRF token; a POST without the cookie
+   `SameSite=Lax`, 12 hours) kept in `server.db`, so it survives a restart. Consent forms carry the session's CSRF token; a POST without the cookie
    or the token, or from another origin, is refused.
 3. Every authorization needs the owner session; without one the browser gets
    the sign-in page. Every authorization of a metadata-document client, and a
@@ -239,11 +268,12 @@ so non-ASCII text can be refused below it. The save errors:
 | `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. |
 | `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread `memory_history` and supersede those. For `memory_name_scope`, reread `memory_scopes`; for `memory_move`, reread `memory_history` for both head lists. |
 | `request.conflict` | No | Use a new `request_id` for different input. |
-| `store.busy` | No | Retry with the same `request_id`. |
+| `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). Retry with the same `request_id`. |
 | `save.incomplete` | Maybe | Retry only identical input with the same `request_id`; it completes or returns the original receipt. |
 
 A bad correction's code depends on the signet format, because format 2 checks
-the record's current heads first:
+the record's current heads first. A `signet.db` behaves as format 2; the
+format 1 column applies to 2.x checkouts:
 
 | Correction | Format 1 | Format 2 |
 | --- | --- | --- |
@@ -412,7 +442,8 @@ they are configured and refreshed.
   `observed_at` and `age_seconds`. A failed or interrupted refresh keeps the
   previous verified snapshot, reported `stale` with its age and `reason`; with
   none it is `unavailable`. On shutdown the server lets a refresh in flight
-  record its receipts. Snapshots are cached in the checkout's ignored `.mandalore/canon`.
+  record its receipts. Snapshots are cached in the
+  signet's machine-local directory ([Writes](#writes)).
   The server needs read-only Git access to each source's remote.
 - **Legacy.** `legacy` roots replace clone-local connections; reads verify the
   root against the registration's pin, and an unreadable root (logged at startup)
@@ -427,9 +458,8 @@ they are configured and refreshed.
 ## Who wrote it
 
 When the owner approves an OAuth client, or on a local client's first write to
-a signet, the server enrolls a device record for it in `provenance/devices/`
-and keeps the mapping in `state_dir`. If writes are paused, enrollment waits
-for the client's first write. Every write by that client records
+a signet, the server enrolls a device record for it in the signet's
+`signet.db` and keeps the mapping in `server.db`. Every write by that client records
 `{device_id: <client device>, actor: owner.name, harness: <client harness>,
 model: null, session_id: <transport session or null>}`.
 
@@ -489,41 +519,121 @@ connectors into its own MCP servers and its agents can call them. To keep
 Claude Code's writes on its own installation, deny the connector in Claude Code
 ([plugin and connector together](../plugins/claude/README.md#plugin-and-connector-together)).
 
-## Git backup
+## Backup
 
-Reads never fetch. After a write the server waits 2 seconds for writes to settle,
-checkpoints and pushes `main` to the remote, never forcing. While a push is
-pending it retries every minute. The memory is already durable in the checkout,
-so a failed push never fails a save. The save receipt says `durable: true` and
-`backup: pending|pushed|failed`.
+With a `backup` section the server backs up every `signet.db` and `server.db`
+continuously, as encrypted streams named after each signet's slug and
+`server`. The backup's own bookkeeping (each stream's position, each
+destination's progress and state, drill results) is `state_dir/backup-state.db`,
+which isn't backed up: recording an upload in `server.db` would itself be the
+next change to ship. Each start begins a new generation with a snapshot, which covers
+anything written while the server was stopped. Then the server seals new
+commits about every second, uploads them, and checkpoints a database when its
+WAL passes 4 MiB or every minute. A clean stop makes one last seal and upload,
+bounded to 10 seconds. Every object is signed with Ed25519, chained to the one
+before and encrypted with age to every recipient.
 
-At startup the server reads each remote's `main`. Only if the remote has commits
-the checkout lacks does it fetch them, into `refs/remotes/origin/main` (never
-`main` or the worktree), to tell ahead from diverged. A remote ahead means
-another writer is still alive: the server refuses to
-serve that signet (`503`) and logs `remote ahead: run mandalore server reconcile`.
-An unreachable remote doesn't block serving: saves stay durable locally, and the
-server keeps checking the remote every minute while it's unreachable or a push is
-pending. If a push or check then finds the remote ahead, the signet keeps serving
-reads but refuses writes (`backup.remote_ahead`), so nothing widens the gap.
+A failing destination never refuses or fails a save: the save is committed in
+`signet.db` and the backup retries. Each save receipt says `durable: true`
+(committed in `signet.db`) and `backup`:
 
-### Diverged history
+| `backup` | Meaning |
+| --- | --- |
+| `pending` | Committed, not yet shipped |
+| `failing` | A destination is failing; the backup retries |
+| `off` | The configuration has no `backup` section |
+| `not-needed` | A `memory_move` that wrote nothing |
 
-If the server saved while its remote was unreachable and another writer pushed in
-the same window, both sides have commits the other lacks. The server logs
-`diverged: local and remote both have commits; manual recovery needed`, refuses
-writes, and on restart refuses to serve the signet. `server status` shows
-`"remote": "diverged"`, and `server reconcile` refuses without changing anything.
-Under a single writer this means a second writer broke the model. To recover:
+2.x's `pushed`, `pending` and `failed` map to `shipped` (which `server status`
+shows), `pending` and `failing`. There is no remote, so 2.x's remote-ahead and
+diverged states and its `backup.remote_ahead` refusal are gone.
 
-1. Find and stop the other writer (usually a 1.x clone still syncing).
-2. Stop the server.
-3. In the signet root, fetch the remote and merge it:
-   `git fetch <remote> main && git merge --no-ff FETCH_HEAD`. Signet records are
-   append-only files with unique names, so the merge should not conflict. If it
-   does, abort it and inspect both histories; don't resolve by deleting records.
-4. Start the server. Its first checkpoint validates the whole signet before it
-   pushes the merge; an invalid signet is not pushed.
+| Field | Meaning |
+| --- | --- |
+| `spool_dir` | Absolute directory where sealed objects wait for upload. |
+| `spool_cap_bytes` | Optional cap on each destination's backlog in the spool; default 1 GiB or 10% of the spool's free space at start, whichever is smaller. |
+| `retain_generations` | Optional number of generations to keep; default 30. |
+| `recipients` | age X25519 recipients (`age1…`) every object is encrypted to: the server's own, and the owner's offline one. |
+| `verification_keys` | Base64 Ed25519 public keys that verify objects. A key rotation adds the new key; the old one stays while a kept generation uses it. |
+| `identity_env` | The name of the environment variable that holds the server's age identity. |
+| `signing_key_env` | The name of the environment variable that holds the base64 Ed25519 signing seed. |
+| `destinations[]` | Each `{"name", "kind": "directory", "path"}`, with a unique lowercase name and an absolute path. `directory` is the only kind in this build. The path's root must already exist, so an unmounted volume fails rather than filling the local disk. |
+
+The configuration names the secrets' variables, never their values. Give the
+values to the server's process environment from a secret store, and never write
+them to a file in the repository or the configuration
+([backup secrets](deployment.md#30-backup-secrets-in-progress-on-main-not-released)).
+The server refuses to start when either is missing or invalid, when its
+identity isn't among `recipients`, or when the signing key's public key isn't
+among `verification_keys`. Keep the owner's offline identity off the server:
+it is what restores after losing the server.
+
+To make the keys, on a trusted machine with a private temporary directory
+(`umask 077`):
+
+```sh
+# The server's age identity and its recipient (age1…), with the age tool.
+age-keygen -o server-identity.txt        # the AGE-SECRET-KEY line is the identity
+age-keygen -y server-identity.txt        # its recipient, for recipients
+# The owner's offline identity, kept off the server; its recipient also goes
+# in recipients.
+age-keygen -o offline-identity.txt
+age-keygen -y offline-identity.txt
+# The Ed25519 signing key with OpenSSL: the base64 seed for the server's
+# environment, and the base64 public key for verification_keys.
+openssl genpkey -algorithm ed25519 -out signing.pem
+openssl pkey -in signing.pem -outform DER | tail -c 32 | base64
+openssl pkey -in signing.pem -pubout -outform DER | tail -c 32 | base64
+```
+
+Put the server identity and the seed in the secret store, keep the offline
+identity offline, and delete the files.
+
+- `mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME]
+  [--destination NAME]` restores a stream (a signet slug, or `server`) into
+  `DIR/NAME.db`, from the first destination unless one is named. `--at` takes
+  an RFC 3339 time. It verifies every object's signature, place and chain,
+  refuses a gap or a tampered object while naming the last verified point, and
+  reports the point it reached. It needs the age identity, not the signing key.
+- `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
+  restores the latest point into a private temporary directory, checks it,
+  compares it with the live database the configuration names (`server.db` for
+  `server`), records the result in the backup's bookkeeping (status's `last_drill`) and
+  deletes the copy.
+
+## Moving from 2.x
+
+A 2.x server served Git checkouts and pushed each to a remote; 3.0 reads only
+`signet.db`. To move a server:
+
+1. Stop the 2.x server.
+2. For each of its signets, run `mandalore migrate from-2x --config 2X-FILE
+   --slug SLUG --to DIR`, with the same `DIR` for every signet. It writes
+   `DIR/signets/SLUG/signet.db` and `DIR/server.db`, and nothing in 2.x. Its
+   preflight and options are in [the interface](interface.md#sqlite-signets-30-in-progress-on-main-not-released).
+3. Write the 3.0 configuration: `state_dir` is `DIR`, and each signet keeps its
+   slug and `signet_id` and names its `database`. Check it with
+   `mandalore server status --config FILE`, which also opens each database
+   and checks its `signet_id`.
+4. Start the 3.0 server.
+
+`mandalore migrate verify DIR` re-checks every migrated signet against its
+archived 2.x files with the 2.x reader, at any time. OAuth clients,
+installations, grants, tokens and owner passkeys, and each signet's client
+devices, move into `server.db`, so clients keep working without approving again
+and keep writing as their 2.x device. 2.x kept owner sessions in memory, so the
+owner signs in again.
+
+To roll back, stop 3.0 and start 2.x again. 3.0 never writes 2.x's files
+(`oauth.json` or the checkout), so 2.x starts as it was; anything written on
+3.0 isn't there. That includes tokens issued or refreshed on 3.0, so a client
+that refreshed there approves again on 2.x.
+
+The commands that set up or repaired a Git-backed 2.x server,
+`server migrate init`, `server migrate verify` and `server reconcile`, are on
+the `2.x` branch and return `input.invalid` here. A 1.x user reaches 3.0
+through a 2.x release and [the cutover](migration-2.0.md), then
+`migrate from-2x`.
 
 ## Running it
 
@@ -544,16 +654,21 @@ read its log (a taken port is the usual cause), fix it and `launchctl kickstart
 asks, then runs `launchctl bootout` and removes the plist; if the agent stays
 loaded it keeps the plist. Both answer No unless you type `y`, and print a JSON
 result. [local.md](deploy/local.md#3-run-it-as-a-service) walks through it.
+The plist sets no environment variables and never will carry the backup
+secrets, so a server with a `backup` section can't start under it yet; the
+build's next step (the scheduler that drives the backup, #283 PR 6) gives the
+agent the secrets another way.
 
 ### Docker
 
 `packaging/server/Dockerfile` builds a two-stage image: a static
-(`CGO_ENABLED=0`) `mandalore` on Debian slim with `git`, `openssh-client` and
-`curl`. It runs as UID and GID 10001, reads `/config/server.json` and keeps
-state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
+(`CGO_ENABLED=0`) `mandalore` on Debian slim with `git` and `openssh-client`
+(canon refresh fetches its sources with Git) and `curl`. It runs as UID and
+GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version.
+from that source; `VERSION` stamps its version. The v2.5.1 tag below builds a
+2.x server, which takes a 2.x configuration.
 
 ```sh
 git clone --branch v2.5.1 https://github.com/acoz-labs/mandalore.git
@@ -565,17 +680,18 @@ docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp
 ```
 
 - Paths in the configuration are container paths: `state_dir` and every signet
-  `root` live under `/state` (for example `/state/server` and
-  `/state/signets/primary`).
+  `database` live under `/state` (for example `/state/server` and
+  `/state/server/signets/primary/signet.db`). Mount each backup destination
+  and the spool too, and pass the backup secrets into the container's
+  environment from a secret store.
 - To reach it from the host, listen on `0.0.0.0:8730` inside the container and
   publish the port on the host's loopback only. `loopback-trust` then reaches
   only processes inside the container, so a published server uses OAuth.
 - `/state` must be writable by UID 10001. A named volume is, from the image; a
-  bind mount needs `chown 10001:10001`. The hard-link, fsync and atomic-rename
-  caveats for signets apply to whatever backs `/state`: use a local filesystem.
-- Git pushes the backup over SSH with strict host key checking. Mount a deploy
-  key and `known_hosts` read-only at `/var/lib/mandalore/.ssh`, owned by UID 10001
-  with the key at mode 0600.
+  bind mount needs `chown 10001:10001`. SQLite needs a local filesystem behind
+  `/state`, not a network share.
+- For a canon source fetched over SSH, mount a read-only key and `known_hosts` at
+  `/var/lib/mandalore/.ssh`, owned by UID 10001 with the key at mode 0600.
 - Run admin commands in the container:
   `docker exec mandalore mandalore server status --config /config/server.json`.
 
@@ -585,6 +701,23 @@ in throwaway volumes: the health check, `/healthz`, MCP `tools/list` through
 
 ## Admin commands
 
+The admin commands read and write `server.db`; a running server sees their
+changes on its next request.
+
+- `mandalore server status --config FILE` validates the configuration and
+  checks that each signet's `database` holds its `signet_id`, then reports, for each signet and for `server`, its backup stream at each
+  destination: `state` (`shipped`, `pending` or `failing`), `last_segment`,
+  `last_snapshot` and `last_drill`. Each signet also lists its canon
+  references' state, commit, age, last attempt and last error. It reads the
+  backup's bookkeeping and touches no destination; before the first start with
+  a `backup` section the streams are empty.
+- `mandalore server canon refresh --config FILE [--signet SLUG]` refreshes the
+  configured canon references now, for one signet or all, and prints the
+  receipts. A running server serves the new snapshots from its next canon read.
+- `mandalore server migrate preflight|retire` checks and retires 1.x clones;
+  see [migration-2.0.md](migration-2.0.md).
+- `mandalore server install-launchd|uninstall-launchd` adds or removes the
+  macOS launchd agent; see [launchd](#launchd).
 - `mandalore server owner enroll --config FILE [--replace]` prints the one-time
   owner passkey enrollment link (see [Owner approval](#owner-approval)).
 - `mandalore server clients list --config FILE [--format json|text]` lists one
@@ -598,7 +731,7 @@ in throwaway volumes: the health check, `/healthz`, MCP `tools/list` through
   the owner's label for an installation, such as `Work laptop`; an empty
   `TEXT` (`""`) removes it. A label is plain text of at most 64 characters,
   trimmed, with no control or formatting characters. Only someone who can run
-  admin commands against `state_dir` can set one; no HTTP path changes it.
+  admin commands against `server.db` can set one; no HTTP path changes it.
 - `mandalore server clients prune --config FILE` removes every `expired`
   installation now and lists their IDs. A client left with no installation goes
   with them once its registration is a day old.
@@ -656,8 +789,10 @@ installation has no live token, so no machine uses it; prune it.
 
 ### Upgrading OAuth state from 2.0.1
 
+This applies to 2.x, which kept its OAuth state in `state_dir/oauth.json`;
+3.0 takes that state from a 2.x server through `migrate from-2x`.
 2.0.0 and 2.0.1 kept one grant per `client_id`. 2.0.2 migrates
-`state_dir/oauth.json` when it first reads it, with no new sign-in or consent:
+`oauth.json` when it first reads it, with no new sign-in or consent:
 
 - A DCR client with a grant becomes one installation holding its grants and all
   its tokens. It keeps skipping the consent page when it authorizes again.
@@ -681,34 +816,15 @@ field, so a rollback to 2.0.1 keeps every live token and returns to its
 per-client consent. Upgrading again after 2.0.1 has rewritten the file
 migrates it again.
 
-- `mandalore server status --config FILE` prints, per signet: head, last push,
-  pending push, backup state, the remote's state now (`current`, `ahead`,
-  `diverged` or `unreachable`), and each canon reference's state, commit, age,
-  last attempt and last error. Status never fetches, so with an unfetched remote
-  commit and no recorded push it reports `ahead-or-diverged`; `reconcile` (which
-  fetches) or a server start tells them apart.
-- `mandalore server reconcile --config FILE [--signet SLUG]` fetches the remote,
-  validates it as the same signet with append-only history, and fast-forwards.
-  It refuses uncommitted or diverged local history and never merges or
-  discards (see [Diverged history](#diverged-history)). Restart the server
-  afterwards.
-- `mandalore server canon refresh --config FILE [--signet SLUG]` refreshes the
-  configured canon references now, for one signet or all, and prints the
-  receipts. A running server serves the new snapshots from its next canon read.
-- `mandalore server migrate preflight|init|retire|verify` moves 1.x clones to
-  the server; see [migration-2.0.md](migration-2.0.md).
-- `mandalore server install-launchd|uninstall-launchd` adds or removes the
-  macOS launchd agent; see [launchd](#launchd).
-
 ## Read cache
 
 The server is each signet's only writer, so it keeps the validated revision graph
-and per-revision term index in memory between its own writes; every write drops
-them. On a synthetic 1,000-record signet, `memory_context` measures about 7 ms
+and per-revision term index in memory between writes; every write drops them.
+A write by another process, such as an admin command, changes the database's
+version, which the server notices on its next read. On a synthetic 1,000-record signet, `memory_context` measures about 7 ms
 p95 between writes (about 15 ms on the 254-record selection evaluation) and
 about 165 ms p95 on the first call after a write, on a development laptop,
 against a 300 ms target. On a plain build `bin/ci` asserts
 the 300 ms bound between writes and a 1 s regression tripwire after a write; the
-race detector slows the post-write path about fivefold. A change made to the checkout by another process isn't
-seen until the server's next write or restart, which is why the server must be
-the only writer.
+race detector slows the post-write path about fivefold. These figures were
+measured on 2.x checkouts.

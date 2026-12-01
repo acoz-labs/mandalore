@@ -2,9 +2,10 @@
 
 ## Current state
 
-`main` is 2.0 development. `internal/server` is the single-writer
-[server](server.md): it owns each configured signet, serves MCP over Streamable
-HTTP with per-client authorship, and backs each signet up by push-only Git. The
+`main` is 3.0 development. `internal/server` is the single-writer
+[server](server.md): it owns each configured signet, a `signet.db`, keeps its
+own state in `server.db`, serves MCP over Streamable HTTP with per-client
+authorship, and backs every database up with `internal/backup`. The
 1.x stdio MCP server (`internal/mcp`), native hook adapters (`internal/codex`,
 `internal/claudecode`), 1.x session transport, their context assembler
 (`internal/memorycontext`) and Razor Crest (`internal/razorcrest`) left the build
@@ -30,7 +31,7 @@ The 1.x Codex, Pi, Claude Code and Hermes adapters and their installer left the
 build in 2.0 (#163); [Codex](codex-native-evidence.md) and
 [Pi engineering evidence](evidence/pi/README.md) remain as historical records.
 `internal/cutover` keeps the 1.x connection discovery and disable that
-`server migrate` needs to retire old clients.
+`server migrate retire` needs to retire old clients.
 
 | Location | Responsibility |
 | --- | --- |
@@ -40,10 +41,10 @@ build in 2.0 (#163); [Codex](codex-native-evidence.md) and
 | `internal/exportreport` | Bounded source snapshots, scoped derived reports and no-replace publication |
 | `internal/retention` | Read-only explicit policy/selection metadata review; no expiry or apply |
 | `internal/api`, `internal/strictjson` | Shared operations, bounded strict schemas, receipts and errors |
-| `internal/sync` | Local checkpoints, recoverable Git synchronization, push-only backup and fast-forward reconcile |
+| `internal/sync` | Local checkpoints and recoverable Git synchronization of 2.x checkouts |
 | `internal/binding` | Local signet selection and originating-device identity |
 | `internal/foundlings` | Bounded local/Git reference observation, clone-local connections and verified selective promotion |
-| `internal/server` | Single-writer Streamable HTTP MCP server: config, authenticators, scoped tools, `memory_context`, per-installation authorship, push-only backup, status and reconcile |
+| `internal/server` | Single-writer Streamable HTTP MCP server on `signet.db` and `server.db`: config, authenticators, scoped tools, `memory_context`, per-installation authorship, the backup loop and status |
 | `internal/cutover` | 1.x clone retirement: finding and disabling 1.x native connections through each harness's own commands |
 | `internal/distribution` | Versioned assets, provenance and byte verification, owned CLI installation and phased publication |
 | `cmd/build-artifacts`, `cmd/candidate-transport`, `cmd/promote-candidate`, `cmd/release-publication` | Repository-maintainer build/verification/publication entrypoints; not memory tools |
@@ -55,8 +56,8 @@ build in 2.0 (#163); [Codex](codex-native-evidence.md) and
 
 Mandalore 3.0 replaces the Git signet with one SQLite database per signet
 and a separate server-state database ([design](design/3.0/README.md),
-[build plan](changes/283-sqlite-storage/plan.md)). Until the server switches
-to it, nothing serves these packages; the server still serves 2.x signets.
+[build plan](changes/283-sqlite-storage/plan.md)). The server serves only
+`signet.db`; a 2.x signet reaches it through `mandalore migrate from-2x`.
 
 | Location | Responsibility |
 | --- | --- |
@@ -65,7 +66,7 @@ to it, nothing serves these packages; the server still serves 2.x signets.
 | `internal/memory` (`sqlite.go`, `sqlite_engine.go`) | The 2.x engine on `signet.db`: each storage function branches to a SQLite backend that rebuilds the same 2.x objects from rows, so the 2.x rules and keyword ranking run unchanged; `record_state` and `item_ids` kept in each write's transaction; `signet check` |
 | `internal/backup` | Continuous encrypted backup: snapshots and WAL segments sealed under the write lock, Ed25519-signed and chained, age-encrypted, spooled and uploaded with a per-destination cap; restore and the restore drill |
 | `internal/migrate2x` | `migrate from-2x` and `migrate verify`: read-only preflight, the pinned tree from Git objects, the archive, the mapping (`internal/memory/import2x.go`), verification against the 2.x reader, and 2.x server state into `server.db` |
-| `internal/serverdb` | `server.db`: OAuth, owner, sessions, observations, backup state, health and schedule tables; secrets only as SHA-256 hashes |
+| `internal/serverdb` | `server.db`: OAuth, owner, sessions, observations, health and schedule tables, secrets only as SHA-256 hashes; the same schema in `backup-state.db` holds the backup's bookkeeping |
 
 ## Ownership and trust
 
@@ -145,10 +146,11 @@ within that validation, never across later service operations. Full source and
 graph checks still run. See [retrieval](retrieval.md) for quality/freshness tests,
 measured history-growth costs and the evidence required before adding an index.
 
-Git remotes are explicit dependencies. In 2.0 MCP is served only by the server
-over Streamable HTTP, behind its built-in OAuth 2.1 authorization server with
-owner passkey approval (see [server](server.md#oauth)). Every client reads the
-server's checkout, so reads are current without syncing; the remote is a backup.
+MCP is served only by the server over Streamable HTTP, behind its built-in
+OAuth 2.1 authorization server with owner passkey approval (see
+[server](server.md#oauth)). Every client reads the server's `signet.db`, so
+reads are current without syncing. Git remotes remain explicit dependencies
+of 2.x checkouts and canon sources.
 Clients fail open: an unreachable server means no memory for that turn, and
 nothing is queued on the client.
 
@@ -156,10 +158,10 @@ See [product](product.md), [migration](migration.md), and [delivery](deployment.
 
 ## Server backup
 
-The server serializes each signet's memory work and checkpoints under one
-lock. A write saves first and its receipt reports `durable: true`; the server
-then checkpoints and pushes `main` in the background, debounced and retried
-while pending. The receipt's `backup` field reports the push state. A failed
-push never fails a save. The server refuses writes when the remote is ahead or diverged, so a second
-writer can't widen the gap. No backup operation extracts facts from transcripts
-or resolves semantic conflicts automatically. See [server](server.md#git-backup).
+Each `signet.db` has one writer. A write commits first and its receipt reports
+`durable: true`; the server then seals the new commits, about every second,
+and ships them encrypted to each destination in the background, retrying while
+a destination fails. The receipt's `backup` field reports `pending`, `failing`
+or `off`. A failing backup never fails a save. No backup operation extracts
+facts from transcripts or resolves semantic conflicts automatically. See
+[server](server.md#backup).

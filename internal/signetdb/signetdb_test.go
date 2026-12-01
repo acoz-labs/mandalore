@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -232,6 +233,34 @@ func TestRequestsArePrunedNotRewritten(t *testing.T) {
 	exec(t, s, "INSERT INTO requests (request_key, tool, digest, result, at) VALUES ('k', 't', 'd', '{}', 1)")
 	refused(t, s, "UPDATE requests SET result = '{\"forged\":true}'", "never rewritten")
 	exec(t, s, "DELETE FROM requests WHERE at < 2")
+}
+
+// PruneRequests deletes only keys older than its cutoff.
+func TestPruneRequestsKeepsRecentKeys(t *testing.T) {
+	s := newStore(t, Options{})
+	now := time.Now()
+	old, recent := now.AddDate(0, 0, -RequestKeyDays-1).UnixNano(), now.AddDate(0, 0, -RequestKeyDays+1).UnixNano()
+	exec(t, s, fmt.Sprintf("INSERT INTO requests (request_key, tool, digest, result, at) VALUES ('old', 't', 'd', '{}', %d), ('recent', 't', 'd', '{}', %d)", old, recent))
+	n, err := s.PruneRequests(context.Background(), now.AddDate(0, 0, -RequestKeyDays))
+	if err != nil || n != 1 {
+		t.Fatalf("pruned %d: %v", n, err)
+	}
+	var keys []string
+	rows, err := s.Reader().Query("SELECT request_key FROM requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) != 1 || keys[0] != "recent" {
+		t.Fatalf("kept %v", keys)
+	}
 }
 
 func TestReplaceCantRewriteHistory(t *testing.T) {

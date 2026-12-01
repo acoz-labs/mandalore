@@ -9,34 +9,40 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 )
 
 // runBackup is `mandalore backup`: restore a stream by hand, or run the
-// restore drill (docs/design/3.0/03-history-and-portability.md). Until the
-// server serves signet.db, the backup's configuration is its own file.
+// restore drill (docs/design/3.0/03-history-and-portability.md). Both read
+// the backup section of the server's configuration.
 func runBackup(ctx context.Context, args []string, out io.Writer) int {
 	if len(args) == 0 {
 		return bad(out, "backup requires restore or drill")
 	}
 	f := flag.NewFlagSet("backup "+args[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	config := f.String("config", "", "Backup configuration")
+	config := f.String("config", "", "Server configuration with a backup section")
 	stream := f.String("stream", "", "Stream: a signet slug, or server")
 	dest := f.String("destination", "", "Destination name; the first when omitted")
 	// load returns the configuration and destination, or the exit code of
 	// the failure it has already reported.
+	var sc server.Config
 	load := func() (backup.Config, backup.Destination, int) {
-		cfg, err := backup.LoadConfig(*config)
+		c, err := server.LoadConfig(*config)
 		if err != nil {
-			return cfg, backup.Destination{}, emit(out, api.Failure("backup.config_invalid", err.Error(), false))
+			return backup.Config{}, backup.Destination{}, emit(out, api.Failure("backup.config_invalid", err.Error(), false))
 		}
-		for _, d := range cfg.Destinations {
+		if c.Backup == nil {
+			return backup.Config{}, backup.Destination{}, emit(out, api.Failure("backup.config_invalid", "the server configuration has no backup section", false))
+		}
+		sc = c
+		for _, d := range c.Backup.Destinations {
 			if *dest == "" || d.Name == *dest {
-				return cfg, d, -1
+				return *c.Backup, d, -1
 			}
 		}
-		return cfg, backup.Destination{}, bad(out, "no destination by that name")
+		return *c.Backup, backup.Destination{}, bad(out, "no destination by that name")
 	}
 	switch args[0] {
 	case "restore":
@@ -74,25 +80,36 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		}
 		return emit(out, api.Success(map[string]any{"path": file, "point": p}))
 	case "drill":
-		serverDB := f.String("server-db", "", "server.db holding backup state")
-		live := f.String("database", "", "The live database to compare with")
-		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *config == "" || *stream == "" || *serverDB == "" || *live == "" {
-			return bad(out, "backup drill requires --config FILE --server-db FILE --stream NAME --database FILE [--destination NAME]")
+		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *config == "" || *stream == "" {
+			return bad(out, "backup drill requires --config FILE --stream NAME [--destination NAME]")
 		}
 		cfg, d, code := load()
 		if code >= 0 {
 			return code
 		}
+		serverDB, live := sc.ServerDB(), ""
+		if *stream == "server" {
+			live = serverDB
+		}
+		for _, signet := range sc.Signets {
+			if signet.Slug == *stream {
+				live = signet.Database
+			}
+		}
+		if live == "" {
+			return bad(out, "no signet by that stream name")
+		}
 		keys, err := cfg.LoadKeys(false)
 		if err != nil {
 			return emit(out, api.Failure("backup.keys_unavailable", err.Error(), false))
 		}
-		state, err := serverdb.Open(ctx, *serverDB)
+		// The shipped point and health live in the backup's bookkeeping.
+		state, err := serverdb.Open(ctx, sc.BackupState())
 		if err != nil {
 			return emit(out, api.Failure("backup.state_unavailable", err.Error(), false))
 		}
 		defer state.Close()
-		r := backup.Drill(ctx, cfg, keys, state, d, *stream, *live, *stream != "server")
+		r := backup.Drill(ctx, cfg, keys, state, d, *stream, live, *stream != "server")
 		if !r.OK {
 			failed := api.Failure("backup.drill_failed", "The restore drill failed; see result.", false)
 			failed.Result = r

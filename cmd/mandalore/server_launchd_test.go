@@ -49,7 +49,7 @@ func launchdConfig(t *testing.T) string {
 	s := testfixture.NewServerSignet(t, "launchd")
 	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8730", "public_url": "http://127.0.0.1:8730", "state_dir": filepath.Join(t.TempDir(), "state"), "owner": map[string]any{"name": "Example"},
 		"auth": "loopback-trust", "local_scope": "read",
-		"signets": []any{map[string]any{"slug": "primary", "root": s.Root, "signet_id": s.SignetID, "device_id": s.DeviceID, "remote": s.Remote}}})
+		"signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}}})
 	path := filepath.Join(t.TempDir(), "a&b", "config.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)

@@ -1,17 +1,23 @@
 # Local server on a work laptop
 
+> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
+> [2.x branch's local deploy guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/local.md).
+
 A work laptop runs its own [Mandalore server](../server.md) on loopback. It owns
 the work signet as its only writer, and Claude Code on the same laptop connects
 to `http://127.0.0.1:8730/mcp`. Nothing listens beyond the laptop and no tunnel
-is involved. A home server that needs the work signet reads its remote as a
-canon reference; it never writes it ([2.0 design](../design/2.0.md), section 3).
+is involved. On 3.0 a home server can't yet read the work signet as a canon
+reference: canon sources are 2.x Git signets, and canon of a 3.0 signet is an
+[open question](../design/3.0/08-adopting-foundlings.md#open-questions). It
+never writes it.
 
-## 1. Prepare the signet checkout
+## 1. Prepare the signet
 
-The server needs its own checkout of the signet on `main`, with its own device
-enrolled. Create it with `mandalore server migrate init`: coming from 1.x, see
-[the cutover](../migration-2.0.md); for a new signet, see
-[A new signet](../server.md#a-new-signet). Paths under `/example/` stand for absolute paths of your choice.
+The server serves each signet from its own `signet.db`. For a new signet,
+create one with `mandalore signet create-db` ([A new signet](../server.md#a-new-signet));
+from a 2.x server, migrate it with `mandalore migrate from-2x`
+([Moving from 2.x](../server.md#moving-from-2x)). Paths under `/example/` stand
+for absolute paths of your choice.
 
 ## 2. Configure the server
 
@@ -26,12 +32,16 @@ enrolled. Create it with `mandalore server migrate init`: coming from 1.x, see
   "auth": "loopback-trust",
   "local_scope": "read-write",
   "signets": [
-    {"slug": "work", "root": "/example/mandalore/signets/work",
-     "signet_id": "signet-example", "device_id": "device-server",
-     "remote": "git@github.com:example-org/work-signet.git"}
+    {"slug": "work",
+     "database": "/example/mandalore/state/signets/work/signet.db",
+     "signet_id": "signet-example"}
   ]
 }
 ```
+
+Add a `backup` section to back the signet up ([Backup](../server.md#backup)).
+Without one, the signet lives only on the laptop and save receipts say
+`backup: "off"`.
 
 `loopback-trust` makes every loopback request that addresses the server as
 `127.0.0.1` or `localhost` the client `local`, with `local_scope`. Any process on
@@ -61,6 +71,9 @@ login and restarts it if it exits. Logs go to
 another label, for a second server or a test. If `serve` exits on its first
 start, for example because another process holds the port, install reports
 `launchd.not_running` instead of success; the log says why.
+The plist passes no environment, so a configuration with a `backup` section
+fails this way: the server can't read its backup secrets
+([launchd](../server.md#launchd)).
 
 ```sh
 launchctl print gui/$(id -u)/dev.acoz.mandalore.server   # state, pid, last exit

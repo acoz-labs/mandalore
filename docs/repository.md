@@ -35,16 +35,12 @@ Document any required deviation in `docs/development.md`.
   checks and target builds passed; cross-builds are not native acceptance.`
   It skips strict plugin validation when `claude` isn't on `PATH`, so review
   plugin changes where `claude` is installed.
-- `bin/check-old-reader` builds 2.1.2 (79b378e) and 2.2.1 (95bbf17) from
-  source in temporary worktrees and runs them against signets this tree
-  writes into, on both formats: `TestOldReaderOnTopicSignet` (topic files)
-  with 2.1.2 and `TestOldReaderOnMovedRecord` (record moves) with both. The
-  builds aren't byte-identical to the releases; the stricter run sets
-  `MANDALORE_OLD_BINARY` to a checksum-verified release asset and runs a test
-  in `cmd/mandalore` directly. It needs full history, so `bin/ci` doesn't run it;
-  run it for any change to the signet layout, intents or sync paths. Healthy:
-  exits 0 with `--- PASS: TestOldReaderOnTopicSignet` once and
-  `--- PASS: TestOldReaderOnMovedRecord` twice.
+- `bin/check-old-reader` (2.1.2 and 2.2.1 run against signets this tree
+  writes) runs on the `2.x` branch, where 2.x storage changes now happen; run
+  it there for any change to the 2.x signet layout, intents or sync paths. On
+  `main` it retired with the Git-backed server (#283 PR 5): 3.0 serves
+  `signet.db`, and `mandalore migrate verify` carries the 2.x-reader
+  comparison, reading every migrated object with the 2.x reader.
 - `bin/sdlc check`. Healthy: exits 0 and prints
   `{"version": "<version>", "conforms": true}`.
 - `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` needs no install and
@@ -225,12 +221,11 @@ Document any required deviation in `docs/development.md`.
 - Authorship counts against `memory_prime`'s byte budget. A longer harness
   or a session ID can push the oldest item out of a topic that already fills
   it (#249), so measure prime's output bytes when authorship changes.
-- A server test that outlives its server's background push fails in
-  `TempDir` cleanup under load (#259). Waiting for the server isn't enough:
-  a cancelled push returns once `git` exits, while the killed receive-pack
-  can still be finishing a write into the remote. Start servers through
-  `startServer`, `startServerUntil` or `startUntilCleanup`, which wait for
-  the server and then remove its directories with a bounded retry.
+- A server test that outlives its server's background work fails in
+  `TempDir` cleanup under load (#259, a Git push then; the backup loop on
+  3.0). Start servers through `startServer`, `startServerUntil` or
+  `startUntilCleanup`, which stop and wait for the loops, close the
+  databases, and then remove the directories with a bounded retry.
 - `signet.db`'s key guards (`<table>_no_replace`) refuse any insert whose
   key exists, so `INSERT OR IGNORE` and `ON CONFLICT DO NOTHING` on a
   history table, `blobs`, `chaincode_text` or `requests` fail instead of

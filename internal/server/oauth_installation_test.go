@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -130,10 +128,6 @@ func TestInstallationsOfOneDocumentClient(t *testing.T) {
 	if err := SetInstallationScope(e.config, firstID, "b", ScopeRead); err == nil {
 		t.Fatal("set-scope on a signet without a grant succeeded")
 	}
-	// 2.0.1 would read the client's widest installation grant.
-	if got := legacyGrants(t, e.config, docURL); got["a"] != ScopeReadWrite || len(got) != 1 {
-		t.Fatalf("2.0.1 grants %v", got)
-	}
 
 	// A replayed refresh token ends its own family only.
 	resp, rotated := e.refresh(t, docURL, first["refresh_token"].(string))
@@ -179,26 +173,6 @@ func TestInstallationsOfOneDocumentClient(t *testing.T) {
 	if got := installations(t, e.config, docURL); len(got) != 0 {
 		t.Fatalf("installations after revoking the client: %+v", got)
 	}
-	if got := legacyGrants(t, e.config, docURL); got != nil {
-		t.Fatalf("2.0.1 grants after revoking the client: %v", got)
-	}
-}
-
-// legacyGrants reads a client's grants from the saved state as 2.0.1 does.
-func legacyGrants(t *testing.T, c Config, client string) map[string]Scope {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(c.StateDir, oauthStateFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var old v1State
-	if err := json.Unmarshal(raw, &old); err != nil {
-		t.Fatal(err)
-	}
-	if cl := old.Clients[client]; cl != nil {
-		return cl.Grants
-	}
-	return nil
 }
 
 // Claude Code's logout revokes the refresh token, then the access token.
@@ -337,10 +311,7 @@ func TestMigrationKeepsVersion1Grants(t *testing.T) {
 		"tokens": tokens,
 		"owner":  map[string]any{},
 	}
-	path := filepath.Join(c.StateDir, oauthStateFile)
-	if err := writeState(path, state); err != nil {
-		t.Fatal(err)
-	}
+	import2xOAuth(t, c, state)
 
 	// The admin CLI reads the 2.0.1 file as installations before anything
 	// saves it, with the IDs the server will keep.
@@ -398,32 +369,8 @@ func TestMigrationKeepsVersion1Grants(t *testing.T) {
 		t.Fatalf("live tokens per installation after the replay: %v", live)
 	}
 
-	// Rollback: 2.0.1 reads the saved state as per-client grants, so every
-	// token it holds still has its client's grant.
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var old v1State
-	if err := json.Unmarshal(raw, &old); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"version": 2`) {
-		t.Fatal("the saved state has no version")
-	}
-	for h, tok := range old.Tokens {
-		if cl := old.Clients[tok.Client]; cl == nil || cl.Grants[tok.Signet] != ScopeReadWrite {
-			t.Fatalf("token %s has no 2.0.1 grant", h)
-		}
-	}
-	// And upgrading again after 2.0.1 rewrote the file migrates again.
-	stripped, _ := json.Marshal(old)
-	if err := os.WriteFile(path, stripped, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := ids(mustClients(t, c)); len(got[code]) != 2 || len(got[chat]) != 1 {
-		t.Fatalf("re-migrated list %v", got)
-	}
+	// Rollback to 2.x needs nothing here: 3.0 never writes oauth.json, so
+	// the 2.x server finds its own file as it left it.
 }
 
 func clientOf(name, code, chat string) string {
@@ -485,18 +432,21 @@ func TestInstallationIdentity(t *testing.T) {
 		}
 	}
 	// The installation records the hint and nothing else about the peer.
-	raw, err := os.ReadFile(filepath.Join(e.config.StateDir, oauthStateFile))
+	var columns []string
+	r, err := rows(t, e.config.ServerDB()).Query("SELECT name FROM pragma_table_info('installations') ORDER BY name")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var saved struct {
-		Installations map[string]map[string]any `json:"installations"`
+	for r.Next() {
+		var c string
+		if err := r.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, c)
 	}
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if keys := slices.Sorted(maps.Keys(saved.Installations[in.Installation])); !slices.Equal(keys, []string{"client", "first_seen", "grants", "hint", "id", "last_used"}) {
-		t.Fatalf("saved installation fields %v", keys)
+	r.Close()
+	if !slices.Equal(columns, []string{"client_id", "first_seen", "hint", "installation_id", "label", "last_used", "role"}) {
+		t.Fatalf("saved installation fields %v", columns)
 	}
 
 	// MCP use within a minute of the last write saves nothing.
@@ -573,22 +523,16 @@ func TestInstallationIdentity(t *testing.T) {
 	}
 }
 
-// Issue #217: a late failure to save last_used, the label or a prune, on a
-// read-only state directory, never refuses MCP use and changes nothing.
-func TestInstallationWritesReadOnlyState(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the read-only state directory this test uses to fail the write")
-	}
+// Issue #217: a late failure to save last_used, the label or a prune never
+// refuses MCP use and changes nothing.
+func TestInstallationWritesFailingSaves(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	docURL := serveDocument(t, e)
 	e.enrollOwner(t)
 	access := e.tokens(t, docURL, "http://127.0.0.1:7/callback", "/mcp", "", ScopeRead)["access_token"].(string)
 	before := installationOf(t, e.config, docURL)
-	if err := os.Chmod(e.config.StateDir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(e.config.StateDir, 0700) })
+	restore := failOAuth(t, "save")
 	e.clock.advance(2 * lastUsedEvery)
 	for range 3 {
 		if e.mcpStatus(t, "/mcp", access) != http.StatusOK {
@@ -596,33 +540,35 @@ func TestInstallationWritesReadOnlyState(t *testing.T) {
 		}
 	}
 	if err := LabelInstallation(e.config, before.Installation, "Synthetic desk"); err == nil {
-		t.Fatal("label saved on a read-only state directory")
+		t.Fatal("label saved while saves fail")
 	}
 	if _, err := PruneInstallations(e.config); err == nil {
-		t.Fatal("prune saved on a read-only state directory")
+		t.Fatal("prune saved while saves fail")
 	}
 	if got := installationOf(t, e.config, docURL); !got.LastUsed.Equal(before.LastUsed) || got.Label != "" {
 		t.Fatalf("a failed save changed the installation: %+v", got)
 	}
-	// Writable again, the next call past the minute saves last_used.
-	if err := os.Chmod(e.config.StateDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	// Once saves work, the next call past the minute saves last_used.
+	restore()
 	e.clock.advance(lastUsedEvery)
 	if e.mcpStatus(t, "/mcp", access) != http.StatusOK || !installationOf(t, e.config, docURL).LastUsed.Equal(e.clock.now()) {
-		t.Fatal("last_used did not recover once the state was writable")
+		t.Fatal("last_used did not recover once saves worked")
 	}
 }
 
 // Issue #217: corrupt state makes labelling, pruning and listing fail
-// without rewriting the file.
+// without rewriting it.
 func TestInstallationWritesCorruptState(t *testing.T) {
 	c := oauthConfig(t, testfixture.NewServerSignet(t, "alpha"))
-	path := filepath.Join(c.StateDir, oauthStateFile)
-	corrupt := []byte(`{"installations": corrupt`)
-	if err := os.WriteFile(path, corrupt, 0600); err != nil {
+	db, err := openServerDB(c)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.DB.Writer.Exec("INSERT INTO oauth_clients (client_id, name, kind, redirect_uris, metadata_document, registered_at) VALUES ('client-corrupt', 'Synthetic', 'claude.ai', 'corrupt', 0, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	before := oauthTables(t, c)
 	if err := LabelInstallation(c, "inst-0000000000000000", "Synthetic desk"); err == nil {
 		t.Error("labelled in corrupt state")
 	}
@@ -632,7 +578,7 @@ func TestInstallationWritesCorruptState(t *testing.T) {
 	if _, err := Clients(c); err == nil {
 		t.Error("listed corrupt state")
 	}
-	if raw, _ := os.ReadFile(path); string(raw) != string(corrupt) {
+	if oauthTables(t, c) != before {
 		t.Fatal("corrupt state was rewritten")
 	}
 }
@@ -734,9 +680,7 @@ func TestMigratedExpiredFamily(t *testing.T) {
 		},
 		"owner": map[string]any{},
 	}
-	if err := writeState(filepath.Join(c.StateDir, oauthStateFile), state); err != nil {
-		t.Fatal(err)
-	}
+	import2xOAuth(t, c, state)
 	if in := installationOf(t, c, doc); in.Status != "expired" || in.Tokens != 0 {
 		t.Fatalf("migrated expired family: %+v", in)
 	}
@@ -749,12 +693,9 @@ func TestMigratedExpiredFamily(t *testing.T) {
 	}
 }
 
-// authorOf reads the authorship of a saved revision.
 func authorOf(t *testing.T, s testfixture.ServerSignet, saved Receipt) memory.Authorship {
 	t.Helper()
-	var r memory.Revision
-	readJSON(t, filepath.Join(s.Root, "memory/records", saved.RecordID, saved.ID+".json"), &r)
-	return r.Authorship
+	return authorship(t, s.Database, "revisions", "revision_id", saved.ID)
 }
 
 // Issue #211: two installations of one metadata-document client write with
@@ -804,18 +745,15 @@ func TestInstallationsHaveTheirOwnAuthorship(t *testing.T) {
 	if devices[listed[0].Installation] == devices[listed[1].Installation] {
 		t.Fatalf("two installations share a device: %v", devices)
 	}
-	saved := map[string]string{}
-	readJSON(t, filepath.Join(e.config.StateDir, "signets", "a", "devices.json"), &saved)
+	saved := clientDevices(t, e.config, "a")
 	if want := map[string]string{docURL: shared.DeviceID, listed[0].Installation: devices[listed[0].Installation], listed[1].Installation: devices[listed[1].Installation]}; !maps.Equal(saved, want) {
-		t.Fatalf("devices.json %v, want %v", saved, want)
+		t.Fatalf("client devices %v, want %v", saved, want)
 	}
 	// Provenance names each installation, so the owner can match a device
 	// to `server clients list`.
 	for in, device := range devices {
-		var d memory.Device
-		readJSON(t, filepath.Join(a.Root, "provenance/devices", device+".json"), &d)
-		if !strings.HasPrefix(d.Label, "Synthetic Code installation "+in+" ("+kind+"), approved ") {
-			t.Fatalf("device label %q", d.Label)
+		if label := deviceLabel(t, a.Database, device); !strings.HasPrefix(label, "Synthetic Code installation "+in+" ("+kind+"), approved ") {
+			t.Fatalf("device label %q", label)
 		}
 	}
 	// The record written before 2.0.3 keeps its authorship.
@@ -862,10 +800,7 @@ func TestUpgradeFrom202KeepsGrants(t *testing.T) {
 		st.Tokens[hashSecret(f.refresh)] = &oauthToken{Kind: tokenRefresh, Client: client, Installation: in, Signet: "a", Family: id, Scope: ScopeReadWrite, Expires: issued.Add(refreshTTL)}
 		families = append(families, f)
 	}
-	path := filepath.Join(c.StateDir, oauthStateFile)
-	if err := writeState(path, st); err != nil {
-		t.Fatal(err)
-	}
+	import2xOAuth(t, c, st)
 	before := mustClients(t, c)
 
 	e := startOAuthConfig(t, c)

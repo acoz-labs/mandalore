@@ -15,6 +15,9 @@ a journey. Oversized input stops without interpreting subsequent bytes as choice
 ## Signet journeys
 
 A signet is your private memory bank, not an agent or portable session.
+These journeys act on 2.x Git checkouts. A 3.0 server refuses what they create
+until it is migrated with `mandalore migrate from-2x`; a new 3.0 signet comes
+from `mandalore signet create-db` ([A new signet](server.md#a-new-signet)).
 
 - **Create** asks for an absolute directory, a neutral name, an explicit machine
   label, writer attribution and a machine-local binding outside the bank. Labels
@@ -96,7 +99,7 @@ clone, fetch, execute source scripts or provision credentials. See
 
 ## Agent-ready equivalents
 
-Agents connect to memory through the 2.0 server, not this menu: install the
+Agents connect to memory through the server, not this menu: install the
 [Claude plugin](../plugins/claude/README.md) and point it at the server. Its
 **The Armorer** skill diagnoses that connection without a shell.
 

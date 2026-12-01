@@ -34,7 +34,7 @@ func inScope(id, summary string, scope map[string]any, recordID string, supersed
 // #250 acceptance 1, 2, 3 and 5 against a running server.
 func TestMoveOverMCP(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
-	_, h, _ := startServer(t, testConfig(t, a))
+	s, h, _ := startServer(t, testConfig(t, a))
 	writer, reader := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", readToken)
 
 	first := receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00001", "Synthetic codename", projectX, "")))
@@ -83,16 +83,26 @@ func TestMoveOverMCP(t *testing.T) {
 	receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00004", "Synthetic codename", projectY, first.RecordID, second.ID)))
 
 	// A stale head is refused.
-	before := signetFiles(t, a.Root)
+	before := signetRows(t, a.Database)
 	if e := failure(t, mustCall(t, writer, "memory_move", moveArgs("move-request-stale01", first.RecordID, projectX, []string{second.ID}, []string{m.ID}))); e.Code != "memory.stale_heads" {
 		t.Fatal(e)
 	}
-	if signetFiles(t, a.Root) != before {
-		t.Fatal("refused move wrote files")
+	if signetRows(t, a.Database) != before {
+		t.Fatal("refused move wrote rows")
 	}
-	// The withdrawn-record refusal needs format 2; this server fixture is
-	// format 1, so TestMoveRefusesAContentConflictAndAWithdrawnRecord in
-	// internal/memory covers it.
+	// A withdrawn record is refused too, writing nothing: signet.db has
+	// 2.x format 2's visibility, which the format 1 server fixture lacked.
+	w := receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00005", "Synthetic withdrawn", projectX, "")))
+	if _, err := s.signets["/mcp"].memory.ChangeVisibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: w.RecordID, ContentHeads: []string{w.ID}, VisibilityHeads: []string{}, Reason: "Synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	before = signetRows(t, a.Database)
+	if e := failure(t, mustCall(t, writer, "memory_move", moveArgs("move-request-withdrn1", w.RecordID, projectY, []string{w.ID}, []string{}))); e.Code != "input.invalid" || !strings.Contains(e.Message, "restore it before moving it") {
+		t.Fatal(e)
+	}
+	if signetRows(t, a.Database) != before {
+		t.Fatal("refused move of a withdrawn record wrote rows")
+	}
 
 	// A read-only client isn't served memory_move.
 	if _, err := reader.CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_move", Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
@@ -183,41 +193,38 @@ func writeConcurrentMove(t *testing.T, root string, author memory.Authorship, re
 }
 
 // The context hook names a move conflict, and keeps the revision count when
-// the record's revisions conflict too.
+// the record's revisions conflict too. Both come from 2.x clones, so they
+// reach signet.db by migration.
 func TestMemoryContextNamesMoveConflicts(t *testing.T) {
-	m, _ := contextService(t)
 	x, y, z := memory.Scope{Kind: "project", ID: "example-x"}, memory.Scope{Kind: "project", ID: "example-y"}, memory.Scope{Kind: "account", ID: "example-z"}
-	save := func(summary string) memory.Revision {
-		r, err := m.Remember(memory.Write{Kind: "decision", Scope: &x, Summary: summary, Body: "Synthetic body for " + summary, Basis: "user-direction", Reason: "Synthetic"})
+	var moved, both memory.Revision
+	m := migratedService(t, func(m *memory.Service) {
+		save := func(summary string) memory.Revision {
+			r, err := m.Remember(memory.Write{Kind: "decision", Scope: &x, Summary: summary, Body: "Synthetic body for " + summary, Basis: "user-direction", Reason: "Synthetic"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		moved = save("Heron release checklist")
+		author := moved.Authorship
+		if _, err := m.Move(memory.MoveWrite{RecordID: moved.RecordID, Scope: y, ContentHeads: []string{moved.ID}, MoveHeads: []string{}, Reason: "Misfiled"}); err != nil {
+			t.Fatal(err)
+		}
+		writeConcurrentMove(t, m.Root(), author, moved.RecordID, z, []string{moved.ID}, []string{})
+		both = save("Lark rollout checklist")
+		silver, err := m.Remember(memory.Write{Kind: "decision", Scope: &x, RecordID: both.RecordID, Supersedes: []string{both.ID}, Summary: "Lark rollout checklist", Body: "Silver", Basis: "user-direction", Reason: "Synthetic fork"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r
-	}
-	moved := save("Heron release checklist")
-	author := moved.Authorship
-	if _, err := m.Move(memory.MoveWrite{RecordID: moved.RecordID, Scope: y, ContentHeads: []string{moved.ID}, MoveHeads: []string{}, Reason: "Misfiled"}); err != nil {
-		t.Fatal(err)
-	}
-	writeConcurrentMove(t, m.Root(), author, moved.RecordID, z, []string{moved.ID}, []string{})
+		heads := []string{silver.ID, writeFork(t, m.Root(), silver, "Amber")}
+		writeConcurrentMove(t, m.Root(), author, both.RecordID, y, heads, []string{})
+		writeConcurrentMove(t, m.Root(), author, both.RecordID, z, heads, []string{})
+	})
 	text := contextFor(t, m, "prompt", "What is on the Heron release checklist?")
 	if want := "- Conflict: " + moved.RecordID + " has moves to 2 different scopes; inspect memory_history"; !strings.Contains(text, want) {
 		t.Fatalf("move conflict line missing:\n%s", text)
 	}
-
-	both := save("Lark rollout checklist")
-	for _, body := range []string{"Silver", "Amber"} {
-		if _, err := m.Remember(memory.Write{Kind: "decision", Scope: &x, RecordID: both.RecordID, Supersedes: []string{both.ID}, Summary: "Lark rollout checklist", Body: body, Basis: "user-direction", Reason: "Synthetic fork"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h, err := m.HistoryPage(both.RecordID, 0, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	heads := []string{h.Items[1].ID, h.Items[2].ID}
-	writeConcurrentMove(t, m.Root(), author, both.RecordID, y, heads, []string{})
-	writeConcurrentMove(t, m.Root(), author, both.RecordID, z, heads, []string{})
 	text = contextFor(t, m, "prompt", "What is on the Lark rollout checklist?")
 	if want := "- Conflict: " + both.RecordID + " has 2 competing revisions and moves to 2 different scopes;"; !strings.Contains(text, want) {
 		t.Fatalf("double conflict line missing:\n%s", text)

@@ -12,13 +12,31 @@ import (
 	signetsync "github.com/acoz-labs/mandalore/internal/sync"
 )
 
-// ServerSignet is a synthetic signet checkout on main with an empty bare
-// file:// remote, both in a new test directory.
+// ServerSignet is a synthetic signet.db, with the server's own device, in a
+// new test directory.
 type ServerSignet struct {
-	Root, SignetID, DeviceID, Remote, RemoteDir string
+	Database, SignetID, DeviceID string
 }
 
 func NewServerSignet(t testing.TB, name string) ServerSignet {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "signet.db")
+	store, err := memory.CreateDB(path, memory.CreateDBInput{Name: "Synthetic " + name, DeviceID: "device-server", DeviceLabel: "Synthetic server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	return ServerSignet{Database: path, SignetID: store.Signet.ID, DeviceID: "device-server"}
+}
+
+// GitSignet is a synthetic 2.x signet checkout on main with an empty bare
+// file:// remote, both in a new test directory: a canon source, which the
+// server still fetches over Git.
+type GitSignet struct {
+	Root, SignetID, DeviceID, Remote, RemoteDir string
+}
+
+func NewGitSignet(t testing.TB, name string) GitSignet {
 	t.Helper()
 	base := t.TempDir()
 	store, err := memory.Create(filepath.Join(base, "signet"), "Synthetic "+name, "device-server", "Synthetic server")
@@ -34,7 +52,7 @@ func NewServerSignet(t testing.TB, name string) ServerSignet {
 	}
 	remote := filepath.Join(base, "remote.git")
 	Git(t, base, "init", "--bare", "--initial-branch=main", remote)
-	return ServerSignet{Root: store.Root, SignetID: store.Signet.ID, DeviceID: "device-server", Remote: "file://" + remote, RemoteDir: remote}
+	return GitSignet{Root: store.Root, SignetID: store.Signet.ID, DeviceID: "device-server", Remote: "file://" + remote, RemoteDir: remote}
 }
 
 // Git runs git for a fixture with no user or system configuration.

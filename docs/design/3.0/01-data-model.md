@@ -787,8 +787,9 @@ under the tables above.
 - **A second writer waits.** Another process's write waits up to the
   connection's busy timeout (5 s) for the write lock, then gets the 2.x
   busy refusal. 2.x refused at once; this follows the admin CLI's
-  `busy_timeout` rule above. Issue 1's server PR sets the server's own
-  wait.
+  `busy_timeout` rule above. The server's own tool writes wait 1 s, so a
+  tool call never stalls long behind an admin command; the refusal is
+  `store.busy`, retryable with the same `request_id`.
 - **Migration IDs** take the prefix `mig`.
 - **The signet-wide scope of a migrated signet** is created by the
   creating write, not by its earliest 2.x object.
@@ -798,6 +799,30 @@ under the tables above.
 - **`server.db` hash columns** (`token_hash`, `link_hash`,
   `session_hash`, `csrf_hash`) carry a `CHECK` for 64 lowercase hex
   digits, so the database itself refuses a raw secret.
+- **No backup configured.** A save receipt says `backup: "off"` when the
+  server's configuration has no backup section. The three states above
+  describe a configured backup; `pending` would promise a backup that never
+  comes.
+- **Owner sessions** keep only hashes: `session_hash` of the cookie, and
+  `csrf_hash` of a CSRF token derived from the cookie (SHA-256 of
+  `csrf`, a zero byte and the cookie). The server can render the token
+  after a restart without storing it.
+- **OAuth changes are counted.** `server.db` schema step 4 adds
+  `oauth_meta` (one row, a version bumped by every OAuth save), so the
+  server rereads the OAuth tables only after another process (the admin
+  CLI) changed them.
+- **Backup bookkeeping** (`backup_streams`, `backup_progress`,
+  `backup_state`, drill results) is kept in `backup-state.db` beside
+  `server.db`, a file of the same schema used only for those tables, rather
+  than in `server.db` (04's table list). Recording an upload in `server.db`
+  changes `server.db`, so its stream would ship its own bookkeeping every
+  second, forever. The file isn't backed up; a restore starts a new
+  generation anyway.
+- **A stream that can't seal is failing.** When new commits can't be sealed
+  (a full or unwritable spool, a failed snapshot), every destination is
+  marked `failing` and nothing is reported shipped until a seal works.
+- **Passkey enrolment times.** A passkey enrolled on 3.0 records its time;
+  one migrated from 2.x has none, since 2.x kept none.
 
 ## Reasons
 

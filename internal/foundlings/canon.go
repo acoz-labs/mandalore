@@ -53,6 +53,9 @@ type CanonRecallResult struct {
 	Memory    memory.RecallPacket `json:"memory"`
 }
 
+// Close releases the manager's signet view.
+func (m *Manager) Close() error { return m.memory.Close() }
+
 func (m *Manager) canonRoot(create bool) (string, error) {
 	root, err := m.localRoot(create)
 	if err != nil {

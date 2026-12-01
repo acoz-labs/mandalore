@@ -8,12 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,7 +25,7 @@ const (
 	readToken  = "token-r1-read-only"
 )
 
-var fastTiming = timing{debounce: 50 * time.Millisecond, retry: 200 * time.Millisecond, push: 5 * time.Second}
+var fastTiming = timing{debounce: 50 * time.Millisecond}
 
 type syncBuffer struct {
 	mu sync.Mutex
@@ -49,7 +49,7 @@ func testConfig(t *testing.T, signets ...testfixture.ServerSignet) Config {
 	t.Helper()
 	c := Config{Listen: listen, PublicURL: "https://memory.example.com", StateDir: t.TempDir(), Owner: Owner{Name: "Synthetic Owner"}, Auth: AuthInsecureTest}
 	for i, s := range signets {
-		c.Signets = append(c.Signets, SignetConfig{Slug: string(rune('a' + i)), Root: s.Root, SignetID: s.SignetID, DeviceID: s.DeviceID, Remote: s.Remote})
+		c.Signets = append(c.Signets, SignetConfig{Slug: string(rune('a' + i)), Database: s.Database, SignetID: s.SignetID})
 	}
 	c.TestClients = []TestClient{
 		{ID: "c1", Kind: "claude-code", Scope: ScopeReadWrite, Token: writeToken, Signets: []string{"a"}},
@@ -84,15 +84,12 @@ func startUntilCleanup(t *testing.T, ctx context.Context, s *Server) {
 	t.Helper()
 	dirs := []string{s.config.StateDir}
 	for _, sc := range s.config.Signets {
-		dirs = append(dirs, sc.Root)
-		if remote, ok := strings.CutPrefix(sc.Remote, "file://"); ok {
-			dirs = append(dirs, remote)
-		}
+		dirs = append(dirs, filepath.Dir(sc.Database))
 	}
 	t.Cleanup(func() { removeSettled(t, dirs...) })
 	ctx, cancel := context.WithCancel(ctx)
 	s.Start(ctx)
-	t.Cleanup(func() { cancel(); s.wait() })
+	t.Cleanup(func() { cancel(); s.wait(); s.Close() })
 }
 
 // removeSettled removes test directories, retrying for a few seconds. A
@@ -119,62 +116,6 @@ func removeSettled(t *testing.T, dirs ...string) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-	}
-}
-
-// #259: a background push still running when a test ends finishes before the
-// test's directories are removed. The hook holds the first push until the
-// server's context ends and lingers, as a slow push under load does; then a
-// synthetic writer stands in for a killed receive-pack still finishing writes
-// into the remote's quarantine after the push returned.
-func TestServerHelpersOutlastBackgroundPush(t *testing.T) {
-	saved := pushHook
-	t.Cleanup(func() { pushHook = saved })
-	entered, done, written := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var a testfixture.ServerSignet
-	var first sync.Once
-	pushHook = func(ctx context.Context) {
-		first.Do(func() {
-			close(entered)
-			<-ctx.Done()
-			time.Sleep(200 * time.Millisecond)
-			close(done)
-			quarantine := filepath.Join(a.RemoteDir, "objects", "tmp_objdir-incoming-synthetic")
-			_ = os.Mkdir(quarantine, 0o755)
-			go func() {
-				defer close(written)
-				for i, until := 0, time.Now().Add(300*time.Millisecond); time.Now().Before(until); i++ {
-					dir := filepath.Join(quarantine, strconv.Itoa(i))
-					if os.Mkdir(dir, 0o755) == nil {
-						_ = os.WriteFile(filepath.Join(dir, "object"), []byte("synthetic"), 0o444)
-					}
-				}
-			}()
-		})
-	}
-	t.Run("server", func(t *testing.T) {
-		a = testfixture.NewServerSignet(t, "alpha")
-		c := testConfig(t, a)
-		// Registered after the directories and before the server, so it runs
-		// after the server's cleanup and before the directories are removed.
-		t.Cleanup(func() {
-			select {
-			case <-done:
-			default:
-				t.Error("background push still running when the test's directories were removed")
-			}
-		})
-		startServer(t, c)
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("background push never started")
-		}
-	})
-	select {
-	case <-written:
-	case <-time.After(5 * time.Second):
-		t.Fatal("synthetic writer never stopped")
 	}
 }
 
@@ -239,13 +180,6 @@ func rememberArgs(id, body string) map[string]any {
 	return map[string]any{"request_id": id, "record": map[string]any{"kind": "fact", "summary": "Synthetic convention", "body": body, "basis": "user-direction", "reason": "Confirmed in a synthetic test"}}
 }
 
-func remoteHead(t *testing.T, s testfixture.ServerSignet) string {
-	t.Helper()
-	out := testfixture.Git(t, s.Root, "ls-remote", s.Remote, "refs/heads/main")
-	head, _, _ := strings.Cut(out, "\t")
-	return head
-}
-
 func eventually(t *testing.T, within time.Duration, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -258,7 +192,7 @@ func eventually(t *testing.T, within time.Duration, what string, ok func() bool)
 }
 
 // Acceptance 1: a client authorized for A is refused on B, and A's writes
-// never reach B's checkout or remote.
+// never reach B's database.
 func TestSignetsAreIsolated(t *testing.T) {
 	a, b := testfixture.NewServerSignet(t, "alpha"), testfixture.NewServerSignet(t, "beta")
 	_, h, _ := startServer(t, testConfig(t, a, b))
@@ -273,15 +207,14 @@ func TestSignetsAreIsolated(t *testing.T) {
 	if code := post(t, h, "/s/b/mcp", "token-unknown-client"); code != http.StatusUnauthorized {
 		t.Fatalf("unknown token on B: status %d", code)
 	}
-	bHead := testfixture.Git(t, b.Root, "rev-parse", "HEAD")
+	bWrites := count(t, b.Database, "writes")
 	_, text := call(t, connect(t, h, "/s/a/mcp", writeToken), "memory_remember", rememberArgs("isolation-request-0001", "Alpha only marker"))
 	receipt(t, text)
-	eventually(t, 5*time.Second, "A's remote receives the write", func() bool { return grepRepo(t, a.RemoteDir, "Alpha only marker") })
-	if testfixture.Git(t, b.Root, "rev-parse", "HEAD") != bHead || testfixture.Git(t, b.Root, "status", "--porcelain") != "" {
-		t.Fatal("B's checkout changed")
+	if !containsText(t, a.Database, "Alpha only marker") {
+		t.Fatal("A's write missing from A")
 	}
-	if grepRepo(t, b.RemoteDir, "Alpha only marker") || grepRepo(t, b.Root, "Alpha only marker") {
-		t.Fatal("A's write reached B's remote")
+	if containsText(t, b.Database, "Alpha only marker") || count(t, b.Database, "writes") != bWrites {
+		t.Fatal("A's write reached B")
 	}
 }
 
@@ -301,16 +234,6 @@ func post(t *testing.T, h *httptest.Server, path, token string) int {
 	return resp.StatusCode
 }
 
-// grepRepo reports whether any commit in a bare repository contains text.
-func grepRepo(t *testing.T, repo, text string) bool {
-	t.Helper()
-	refs := testfixture.Git(t, repo, "for-each-ref", "--format=%(objectname)")
-	if refs == "" {
-		return false
-	}
-	return testfixture.Git(t, repo, "log", "--all", "-p", "--format=", "-S", text) != ""
-}
-
 // Acceptance 2: c1's revision and journal entry carry c1's enrolled device
 // and kind.
 func TestWritesRecordTheClient(t *testing.T) {
@@ -322,29 +245,37 @@ func TestWritesRecordTheClient(t *testing.T) {
 	saved := receipt(t, text)
 	_, text = call(t, session, "memory_journal_append", map[string]any{"request_id": "authorship-journal-01", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic outcome by c1."}})
 	entry := receipt(t, text)
-	var devices map[string]string
-	if err := readState(filepath.Join(c.StateDir, "signets", "a", "devices.json"), &devices); err != nil || devices["c1"] == "" {
-		t.Fatalf("c1 not enrolled: %v %v", devices, err)
+	devices := clientDevices(t, c, "a")
+	if devices["c1"] == "" {
+		t.Fatalf("c1 not enrolled: %v", devices)
 	}
-	var device memory.Device
-	readJSON(t, filepath.Join(a.Root, "provenance/devices", devices["c1"]+".json"), &device)
-	if !strings.HasPrefix(device.Label, "c1 (claude-code), approved ") {
-		t.Fatalf("device label %q", device.Label)
+	if label := deviceLabel(t, a.Database, devices["c1"]); !strings.HasPrefix(label, "c1 (claude-code), approved ") {
+		t.Fatalf("device label %q", label)
 	}
-	var r memory.Revision
-	readJSON(t, filepath.Join(a.Root, "memory/records", saved.RecordID, saved.ID+".json"), &r)
+	m := view(t, a.Database)
+	history, err := m.History(saved.RecordID)
+	if err != nil || len(history) != 1 || history[0].ID != saved.ID {
+		t.Fatalf("history %+v: %v", history, err)
+	}
 	want := memory.Authorship{DeviceID: devices["c1"], Actor: "Synthetic Owner", Harness: "claude-code"}
-	if r.Authorship != want {
-		t.Fatalf("revision authorship %+v", r.Authorship)
+	if history[0].Authorship != want {
+		t.Fatalf("revision authorship %+v", history[0].Authorship)
 	}
-	journals, _ := filepath.Glob(filepath.Join(a.Root, "memory/events/*/*", entry.ID+".json"))
-	if len(journals) != 1 {
+	journal, err := m.Journal("", nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, j := range journal {
+		if j.ID == entry.ID {
+			found = true
+			if j.Authorship != want {
+				t.Fatalf("journal authorship %+v", j.Authorship)
+			}
+		}
+	}
+	if !found {
 		t.Fatal("journal entry missing")
-	}
-	var j memory.JournalEntry
-	readJSON(t, journals[0], &j)
-	if j.Authorship != want {
-		t.Fatalf("journal authorship %+v", j.Authorship)
 	}
 }
 
@@ -398,16 +329,11 @@ func TestRequestIDReplay(t *testing.T) {
 	if strings.Count(recalled, "Use synthetic fixtures.") != 2 {
 		t.Fatalf("retries duplicated memory: %s", recalled)
 	}
-	// A restarted server returns the original receipt. Only one server may
-	// own the signet, so the first stops once its backup settles.
-	g := s.signets["/mcp"]
-	eventually(t, 5*time.Second, "first server's backup settles", func() bool {
-		g.backupMu.Lock()
-		defer g.backupMu.Unlock()
-		return !g.backup.Pending
-	})
+	// A restarted server returns the original receipt.
 	stop()
 	h.Close()
+	s.wait()
+	s.Close()
 	_, h2, _ := startServer(t, c)
 	_, text = call(t, connect(t, h2, "/mcp", writeToken), "memory_remember", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
 	if receipt(t, text).ID != first.ID {
@@ -458,96 +384,80 @@ func TestReadScopeHasNoWriteTools(t *testing.T) {
 	}
 }
 
-// Acceptance 5: a write reaches the bare remote within 5 s; with the remote
-// missing the receipt says pending and a later push succeeds.
-func TestBackupPushesAndRetries(t *testing.T) {
+// Acceptance 5 on 3.0: a write is shipped within seconds; with the
+// destination missing the receipt says failing and a later upload succeeds.
+// A restore from the destination holds the write.
+func TestBackupShipsAndRetries(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	c := testConfig(t, a)
+	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+	dest := c.Backup.Destinations[0].Path
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
 	s, h, _ := startServer(t, c)
 	session := connect(t, h, "/mcp", writeToken)
 	_, text := call(t, session, "memory_remember", rememberArgs("backup-request-00001", "First backup"))
 	if got := receipt(t, text); got.Backup != "pending" || !got.Durable {
 		t.Fatalf("receipt %+v", got)
 	}
+	shipped := func(stream string) func() bool {
+		return func() bool {
+			st, err := Status(context.Background(), c)
+			if err != nil {
+				return false
+			}
+			for _, x := range st {
+				if x.Slug == stream {
+					return len(x.Backup) == 1 && x.Backup[0].State == "shipped" && x.Backup[0].LastSnapshot != ""
+				}
+			}
+			return false
+		}
+	}
 	start := time.Now()
-	eventually(t, 5*time.Second, "push reaches the remote", func() bool {
-		return remoteHead(t, a) == testfixture.Git(t, a.Root, "rev-parse", "HEAD") && grepRepo(t, a.RemoteDir, "First backup")
-	})
-	t.Logf("pushed after %s", time.Since(start))
-	g := s.signets["/mcp"]
-	eventually(t, 5*time.Second, "backup state pushed", func() bool {
-		g.backupMu.Lock()
-		defer g.backupMu.Unlock()
-		return g.backup.State == "pushed" && !g.backup.Pending
-	})
+	eventually(t, 5*time.Second, "the signet's backup ships", shipped("a"))
+	eventually(t, 5*time.Second, "server.db's backup ships", shipped("server"))
+	t.Logf("shipped after %s", time.Since(start))
+	if got := restored(t, s, dest); !containsText(t, got, "First backup") {
+		t.Fatal("the restored signet lacks the write")
+	}
 
-	hidden := a.RemoteDir + ".away"
-	if err := os.Rename(a.RemoteDir, hidden); err != nil {
+	hidden := dest + ".away"
+	if err := os.Rename(dest, hidden); err != nil {
 		t.Fatal(err)
 	}
 	_, text = call(t, session, "memory_remember", rememberArgs("backup-request-00002", "Second backup"))
-	if got := receipt(t, text); got.Backup != "pending" {
-		t.Fatalf("receipt with missing remote %+v", got)
+	receipt(t, text)
+	eventually(t, 5*time.Second, "status reports failing", func() bool {
+		st, err := Status(context.Background(), c)
+		return err == nil && len(st[0].Backup) == 1 && st[0].Backup[0].State == "failing"
+	})
+	_, text = call(t, session, "memory_remember", rememberArgs("backup-request-00003", "Third backup"))
+	if got := receipt(t, text); got.Backup != "failing" || !got.Durable {
+		t.Fatalf("receipt with the destination missing %+v", got)
 	}
-	time.Sleep(4 * fastTiming.retry)
-	statuses, err := Status(context.Background(), c)
-	if err != nil || statuses[0].Remote != "unreachable" || !statuses[0].Backup.Pending || statuses[0].Backup.State != "pending" {
-		t.Fatalf("status while remote missing %+v: %v", statuses, err)
-	}
-	if err := os.Rename(hidden, a.RemoteDir); err != nil {
+	if err := os.Rename(hidden, dest); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 5*time.Second, "retry pushes once the remote is back", func() bool { return grepRepo(t, a.RemoteDir, "Second backup") })
-	eventually(t, 5*time.Second, "status reports pushed", func() bool {
-		st, err := Status(context.Background(), c)
-		return err == nil && st[0].Remote == "current" && st[0].Backup.State == "pushed" && !st[0].Backup.Pending && st[0].Backup.Head == st[0].Head && st[0].Backup.LastPush != ""
-	})
+	eventually(t, 5*time.Second, "the retry ships once the destination is back", shipped("a"))
+	if got := restored(t, s, dest); !containsText(t, got, "Third backup") {
+		t.Fatal("the restored signet lacks the writes made while the destination was missing")
+	}
 }
 
-// Acceptance 6: a remote ahead at startup blocks the signet until reconcile.
-func TestRemoteAheadBlocksUntilReconcile(t *testing.T) {
-	a, b := testfixture.NewServerSignet(t, "alpha"), testfixture.NewServerSignet(t, "beta")
-	c := testConfig(t, a, b)
-	testfixture.Git(t, a.Root, "push", a.Remote, "main")
-	// Another 1.x writer pushes a valid memory to A's remote.
-	other := filepath.Join(t.TempDir(), "other")
-	testfixture.Git(t, a.Root, "clone", a.Remote, other)
-	m, err := memory.OpenService(other, memory.Authorship{DeviceID: a.DeviceID, Actor: "Synthetic Owner", Harness: "cli"})
+// restored restores signet a's latest backup point into a new file.
+func restored(t *testing.T, s *Server, dest string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "restored.db")
+	store, err := backup.Destination{Name: "local", Kind: "directory", Path: dest}.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Remember(memory.Write{Kind: "fact", Summary: "Late 1.x write", Body: "Written by another clone", Basis: "user-direction", Reason: "Synthetic"}); err != nil {
+	if _, err := backup.Restore(context.Background(), store, "a", s.keys, backup.Target{}, file); err != nil {
 		t.Fatal(err)
 	}
-	testfixture.Git(t, other, "add", "memory")
-	testfixture.Git(t, other, "commit", "-m", "Late write")
-	testfixture.Git(t, other, "push", "origin", "main")
-
-	_, h, logs := startServer(t, c)
-	if !strings.Contains(logs.String(), "signet a: remote ahead: run mandalore server reconcile") {
-		t.Fatalf("log %q", logs.String())
-	}
-	if code := post(t, h, "/s/a/mcp", writeToken); code != http.StatusServiceUnavailable {
-		t.Fatalf("blocked signet served: %d", code)
-	}
-	st, err := Status(context.Background(), c)
-	if err != nil || st[0].Remote != "ahead" || st[1].Remote != "current" {
-		t.Fatalf("status %+v: %v", st, err)
-	}
-	if _, err := Reconcile(context.Background(), c, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Reconcile(context.Background(), c, "missing"); err == nil {
-		t.Fatal("unknown signet reconciled")
-	}
-	_, h2, logs2 := startServer(t, c)
-	if strings.Contains(logs2.String(), "remote ahead") {
-		t.Fatalf("still blocked after reconcile: %s", logs2.String())
-	}
-	_, text := call(t, connect(t, h2, "/s/a/mcp", readToken), "memory_recall", map[string]any{"query": "late"})
-	if !strings.Contains(text, "Late 1.x write") {
-		t.Fatalf("reconciled memory missing: %s", text)
-	}
+	return file
 }
 
 func TestLoopbackTrustAndHTTPBoundary(t *testing.T) {
@@ -584,7 +494,7 @@ func TestLoopbackTrustAndHTTPBoundary(t *testing.T) {
 			if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status %d, cache %q", w.Code, w.Header().Get("Cache-Control"))
 			}
-			if strings.Contains(w.Body.String(), a.Root) {
+			if strings.Contains(w.Body.String(), a.Database) {
 				t.Fatal("response leaked the signet path")
 			}
 		})
@@ -628,147 +538,4 @@ func TestInstructionsAreShort(t *testing.T) {
 			}
 		}
 	}
-}
-
-// cloneWriter is a second, 1.x-style writer on a clone of the signet's remote.
-func cloneWriter(t *testing.T, s testfixture.ServerSignet) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "other")
-	testfixture.Git(t, s.Root, "clone", s.Remote, dir)
-	return dir
-}
-
-func otherWrite(t *testing.T, s testfixture.ServerSignet, dir, remote, body string) {
-	t.Helper()
-	m, err := memory.OpenService(dir, memory.Authorship{DeviceID: s.DeviceID, Actor: "Synthetic Owner", Harness: "cli"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Remember(memory.Write{Kind: "fact", Summary: "Other writer", Body: body, Basis: "user-direction", Reason: "Synthetic"}); err != nil {
-		t.Fatal(err)
-	}
-	testfixture.Git(t, dir, "add", "memory")
-	testfixture.Git(t, dir, "commit", "-m", "Other writer")
-	testfixture.Git(t, dir, "push", remote, "main")
-}
-
-func remoteOf(g *signet) string {
-	g.backupMu.Lock()
-	defer g.backupMu.Unlock()
-	return g.backup.Remote
-}
-
-// A remote unreachable at startup that returns ahead pauses writes before any
-// diverge, so reconcile can still fast-forward.
-func TestRemoteAheadAtRuntimePausesWritesAndReconciles(t *testing.T) {
-	a := testfixture.NewServerSignet(t, "alpha")
-	c := testConfig(t, a)
-	testfixture.Git(t, a.Root, "push", a.Remote, "main")
-	other := cloneWriter(t, a)
-	hidden := a.RemoteDir + ".away"
-	if err := os.Rename(a.RemoteDir, hidden); err != nil {
-		t.Fatal(err)
-	}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	s, h, logs := startServerUntil(t, ctx, c)
-	if !strings.Contains(logs.String(), "remote unreachable at startup") {
-		t.Fatalf("log %q", logs.String())
-	}
-	otherWrite(t, a, other, "file://"+hidden, "Written while the server was offline")
-	if err := os.Rename(hidden, a.RemoteDir); err != nil {
-		t.Fatal(err)
-	}
-	g := s.signets["/mcp"]
-	eventually(t, 5*time.Second, "retry notices the remote is ahead", func() bool { return remoteOf(g) == "ahead" })
-	if !strings.Contains(logs.String(), "signet a: remote ahead: run mandalore server reconcile") {
-		t.Fatalf("log %q", logs.String())
-	}
-	session := connect(t, h, "/mcp", writeToken)
-	if r, text := call(t, session, "memory_remember", rememberArgs("paused-request-00001", "Must not save")); !r.IsError || !strings.Contains(text, "backup.remote_ahead") {
-		t.Fatalf("write accepted while remote ahead: %s", text)
-	}
-	if r, _ := call(t, session, "memory_recall", map[string]any{}); r.IsError {
-		t.Fatal("reads stopped while remote ahead")
-	}
-	stop()
-	h.Close()
-	if st, err := Status(context.Background(), c); err != nil || st[0].Remote != "ahead" {
-		t.Fatalf("status %+v: %v", st, err)
-	}
-	if _, err := Reconcile(context.Background(), c, "a"); err != nil {
-		t.Fatalf("reconcile after a paused signet: %v", err)
-	}
-	_, h2, _ := startServer(t, c)
-	_, text := call(t, connect(t, h2, "/mcp", writeToken), "memory_remember", rememberArgs("paused-request-00002", "Saved after reconcile"))
-	receipt(t, text)
-}
-
-// Writes on both sides while offline are a split brain: the server names it,
-// keeps refusing writes, and reconcile refuses without changing anything.
-func TestDivergedSignetStaysRefused(t *testing.T) {
-	a := testfixture.NewServerSignet(t, "alpha")
-	c := testConfig(t, a)
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	s, h, logs := startServerUntil(t, ctx, c)
-	g := s.signets["/mcp"]
-	eventually(t, 5*time.Second, "first push", func() bool { return remoteHead(t, a) != "" })
-	other := cloneWriter(t, a)
-	hidden := a.RemoteDir + ".away"
-	if err := os.Rename(a.RemoteDir, hidden); err != nil {
-		t.Fatal(err)
-	}
-	session := connect(t, h, "/mcp", writeToken)
-	_, text := call(t, session, "memory_remember", rememberArgs("diverged-request-0001", "Server wrote offline"))
-	receipt(t, text)
-	eventually(t, 5*time.Second, "push fails while offline", func() bool { return remoteOf(g) == "unreachable" })
-	otherWrite(t, a, other, "file://"+hidden, "Other writer wrote too")
-	if err := os.Rename(hidden, a.RemoteDir); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, 5*time.Second, "divergence named", func() bool { return remoteOf(g) == "diverged" })
-	if !strings.Contains(logs.String(), "signet a: diverged: local and remote both have commits; manual recovery needed") {
-		t.Fatalf("log %q", logs.String())
-	}
-	if r, text := call(t, session, "memory_remember", rememberArgs("diverged-request-0002", "Must not save")); !r.IsError || !strings.Contains(text, "backup.remote_ahead") {
-		t.Fatalf("write accepted while diverged: %s", text)
-	}
-	stop()
-	h.Close()
-	head := testfixture.Git(t, a.Root, "rev-parse", "HEAD")
-	if st, err := Status(context.Background(), c); err != nil || st[0].Remote != "diverged" {
-		t.Fatalf("status %+v: %v", st, err)
-	}
-	if _, err := Reconcile(context.Background(), c, "a"); err == nil || !strings.Contains(err.Error(), "diverged: local and remote both have commits; manual recovery needed") {
-		t.Fatalf("reconcile on diverged history: %v", err)
-	}
-	if testfixture.Git(t, a.Root, "rev-parse", "HEAD") != head || testfixture.Git(t, a.Root, "status", "--porcelain") != "" {
-		t.Fatal("refused reconcile changed the checkout")
-	}
-	_, h2, logs2 := startServer(t, c)
-	if code := post(t, h2, "/mcp", writeToken); code != http.StatusServiceUnavailable || !strings.Contains(logs2.String(), "diverged") {
-		t.Fatalf("restarted diverged signet served: %d %s", code, logs2.String())
-	}
-	// With no recorded pushed head (a fresh state_dir), startup still names the
-	// divergence rather than suggesting reconcile.
-	fresh := c
-	fresh.StateDir = t.TempDir()
-	_, h4, logs4 := startServer(t, fresh)
-	if code := post(t, h4, "/mcp", writeToken); code != http.StatusServiceUnavailable || !strings.Contains(logs4.String(), "signet a: diverged: local and remote both have commits") {
-		t.Fatalf("fresh state misreported divergence: %d %s", code, logs4.String())
-	}
-	h4.Close()
-	// The manual recovery in docs/server.md: merge, restart, and the merge pushes.
-	testfixture.Git(t, a.Root, "fetch", a.Remote, "main")
-	testfixture.Git(t, a.Root, "merge", "--no-ff", "-m", "Recover diverged history", "FETCH_HEAD")
-	_, h3, logs3 := startServer(t, c)
-	if strings.Contains(logs3.String(), "diverged") || strings.Contains(logs3.String(), "remote ahead") {
-		t.Fatalf("still blocked after manual recovery: %s", logs3.String())
-	}
-	_, text = call(t, connect(t, h3, "/mcp", writeToken), "memory_remember", rememberArgs("diverged-request-0003", "Saved after recovery"))
-	receipt(t, text)
-	eventually(t, 5*time.Second, "recovered history reaches the remote", func() bool {
-		return grepRepo(t, a.RemoteDir, "Server wrote offline") && grepRepo(t, a.RemoteDir, "Saved after recovery")
-	})
 }

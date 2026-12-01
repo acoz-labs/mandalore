@@ -191,11 +191,20 @@ CREATE TABLE backup_progress (
 ) STRICT;
 `
 
+// tablesV4 (#283 PR 5) counts OAuth state changes, so a server and the
+// admin CLI sharing server.db reload only when the other has written.
+const tablesV4 = `
+CREATE TABLE oauth_meta (
+  id      INTEGER PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL
+) STRICT;
+`
+
 // Kind is server.db's schema history.
 var Kind = sqlstore.Kind{
 	Name:          "server",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2), sqlstore.Exec(tablesV3)},
+	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2), sqlstore.Exec(tablesV3), sqlstore.Exec(tablesV4)},
 }
 
 // Store is one open server.db.
@@ -213,6 +222,16 @@ func Create(ctx context.Context, path string) (*Store, error) {
 // Open opens an existing server.db, upgrading an older schema forward.
 func Open(ctx context.Context, path string) (*Store, error) {
 	db, err := sqlstore.Open(ctx, path, Kind)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{DB: db}, nil
+}
+
+// OpenReadOnly opens an existing server.db for reading only; it changes
+// nothing, and an older schema is refused rather than upgraded.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	db, err := sqlstore.OpenReadOnly(ctx, path, Kind)
 	if err != nil {
 		return nil, err
 	}

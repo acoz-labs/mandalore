@@ -172,6 +172,10 @@ func (s *Store) validateDB() error {
 	return err
 }
 
+// ErrMigrationNotVerified refuses to serve a signet whose latest migration
+// never verified.
+var ErrMigrationNotVerified = errors.New("signet's migration is not verified")
+
 // OpenServiceDB opens a SQLite signet for an author.
 func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error) {
 	if o.Via == "" || o.ReadOnly {
@@ -198,7 +202,7 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 	if err != nil || migrated && state != signetdb.MigrationVerified {
 		s.Close()
 		if err == nil {
-			err = fmt.Errorf("signet's migration is %s, not verified; rerun or verify it first", state)
+			err = fmt.Errorf("%w: it is %s; rerun or verify it first", ErrMigrationNotVerified, state)
 		}
 		return nil, err
 	}
@@ -212,6 +216,22 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 		return nil, errors.New("invalid machine-local state directory")
 	}
 	return &Service{store: s, author: author}, nil
+}
+
+// OpenReadOnlyServiceDB opens a SQLite signet for reads with no author, for
+// a view such as canon refresh that runs beside the writer. Its LocalDir is
+// created if missing.
+func OpenReadOnlyServiceDB(path string, o DBOptions) (*Service, error) {
+	o.ReadOnly = true
+	s, err := OpenDB(path, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.db.local, 0700); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return &Service{store: s}, nil
 }
 
 // LocalDir holds the signet's machine-local state: the checkout itself for

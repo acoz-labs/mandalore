@@ -103,13 +103,13 @@ func TestTopicsOverMCP(t *testing.T) {
 		}
 	}
 	// Input errors are input.invalid with nothing written; stale heads aren't.
-	before := signetFiles(t, a.Root)
+	before := signetRows(t, a.Database)
 	bad := nameArgs("name-request-bad-0001", strings.Repeat("n", 257), label.ID)
 	if e := failure(t, mustCall(t, writer, "memory_name_scope", bad)); e.Code != "input.invalid" || e.WriteMayHaveOccurred || !strings.Contains(e.Message, "name is 257 bytes") {
 		t.Fatal(e)
 	}
-	if signetFiles(t, a.Root) != before {
-		t.Fatal("refused naming wrote files")
+	if signetRows(t, a.Database) != before {
+		t.Fatal("refused naming wrote rows")
 	}
 	if e := failure(t, mustCall(t, writer, "memory_journal_append", map[string]any{"request_id": "journal-signet-00001", "entry": map[string]any{"kind": "k", "summary": "s", "scope": map[string]any{"kind": "signet", "id": a.SignetID}}})); e.Code != "input.invalid" {
 		t.Fatal(e)
