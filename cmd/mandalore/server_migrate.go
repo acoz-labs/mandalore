@@ -14,10 +14,12 @@ import (
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/binding"
 	"github.com/acoz-labs/mandalore/internal/cutover"
-	"github.com/acoz-labs/mandalore/internal/server"
 )
 
-const migrateUsage = "Use server migrate preflight --clone PATH [--format json|text], init --config FILE --remote URL --slug S --root DIR [--preflight FILE]... [--device-lost ID --reason TEXT]..., retire --clone PATH --server URL [--native HARNESS=HOME,BINARY]..., or verify --config FILE --slug S."
+// The 1.x client steps stay. Moving 1.x clones onto a Git-backed 2.x server
+// (init and verify) left with that server: a 1.x user reaches 3.0 through a
+// 2.x release, then mandalore migrate from-2x.
+const migrateUsage = "Use server migrate preflight --clone PATH [--format json|text] or retire --clone PATH --server URL [--native HARNESS=HOME,BINARY]..."
 
 // disableLegacy is the retire step that runs native commands; tests stub it.
 var disableLegacy cutover.Disabler = cutover.DisableLegacyConnection
@@ -30,26 +32,8 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) int {
 	f.SetOutput(io.Discard)
 	clone := f.String("clone", "", "1.x clone")
 	format := f.String("format", "json", "json or text")
-	config := f.String("config", "", "Server configuration file")
-	remote := f.String("remote", "", "Signet Git remote")
-	slug := f.String("slug", "", "Signet slug")
-	root := f.String("root", "", "New server checkout")
 	serverURL := f.String("server", "", "2.0 server URL")
-	var preflights []string
-	var lost []server.LostDevice
 	var profiles []cutover.NativeProfile
-	f.Func("preflight", "Preflight receipt file", func(v string) error { preflights = append(preflights, v); return nil })
-	f.Func("device-lost", "Enrolled device marked lost", func(v string) error {
-		lost = append(lost, server.LostDevice{ID: v})
-		return nil
-	})
-	f.Func("reason", "Why the preceding --device-lost is lost", func(v string) error {
-		if len(lost) == 0 || lost[len(lost)-1].Reason != "" {
-			return errors.New("--reason follows its --device-lost")
-		}
-		lost[len(lost)-1].Reason = v
-		return nil
-	})
 	f.Func("native", "HARNESS=HOME,BINARY", func(v string) error {
 		harness, paths, _ := strings.Cut(v, "=")
 		home, binary, _ := strings.Cut(paths, ",")
@@ -61,9 +45,7 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) int {
 	})
 	allowed := map[string][]string{
 		"preflight": {"clone", "format"},
-		"init":      {"config", "remote", "slug", "root", "preflight", "device-lost", "reason"},
 		"retire":    {"clone", "server", "native"},
-		"verify":    {"config", "slug"},
 	}[args[0]]
 	ok := allowed != nil && f.Parse(args[1:]) == nil && f.NArg() == 0
 	f.Visit(func(fl *flag.Flag) { ok = ok && slices.Contains(allowed, fl.Name) })
@@ -76,15 +58,6 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) int {
 			return bad(out, migrateUsage)
 		}
 		return runPreflight(ctx, *clone, *format, out)
-	case "init":
-		if *config == "" || *remote == "" || *slug == "" || *root == "" || slices.ContainsFunc(lost, func(l server.LostDevice) bool { return l.Reason == "" }) {
-			return bad(out, "Use server migrate init --config FILE --remote URL --slug S --root DIR, with a --reason after each --device-lost.")
-		}
-		m, err := server.Init(ctx, server.MigrateInit{ConfigPath: *config, Remote: *remote, Slug: *slug, Root: *root, Preflights: preflights, Lost: lost})
-		if err != nil {
-			return migrateFailure(out, "Init", err)
-		}
-		return emit(out, api.Success(m))
 	case "retire":
 		if *clone == "" || *serverURL == "" {
 			return bad(out, "Use server migrate retire --clone PATH --server URL [--native HARNESS=HOME,BINARY]...")
@@ -94,19 +67,6 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) int {
 			return migrateFailure(out, "Retire", err)
 		}
 		return emit(out, api.Success(r))
-	case "verify":
-		if *config == "" || *slug == "" {
-			return bad(out, "Use server migrate verify --config FILE --slug S.")
-		}
-		c, err := server.LoadConfig(*config)
-		if err != nil {
-			return bad(out, err.Error())
-		}
-		v, err := server.Verify(ctx, c, *slug)
-		if err != nil {
-			return migrateFailure(out, "Verify", err)
-		}
-		return emit(out, api.Success(v))
 	}
 	return bad(out, migrateUsage)
 }
@@ -122,7 +82,7 @@ func migrateFailure(out io.Writer, command string, err error) int {
 }
 
 // runPreflight exits 0 when the clone is clean, 1 when blocked and 2 when it
-// cannot be inspected. The JSON output is the receipt init accepts.
+// cannot be inspected.
 func runPreflight(ctx context.Context, clone, format string, out io.Writer) int {
 	path, err := binding.DefaultPath()
 	if err != nil {

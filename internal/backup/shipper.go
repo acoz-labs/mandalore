@@ -463,7 +463,8 @@ func writeSynced(name string, data []byte, perm os.FileMode) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
-func syncDir(dir string) error {
+// syncDir makes a directory's entries durable; a test records its calls.
+var syncDir = func(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -492,8 +493,16 @@ func (s *Shipper) sealAndSpool(h Header, payload []byte) error {
 	}
 	// The object and its name are on disk before anything may checkpoint
 	// past the frames it holds: the spool is the only copy until upload.
-	if err := syncDir(filepath.Dir(p)); err != nil {
-		return err
+	// A generation's first object also made its folder, and maybe the
+	// stream's, so their entries are synced in their parents too.
+	dirs := []string{filepath.Dir(p)}
+	if h.Seq == 0 {
+		dirs = append(dirs, filepath.Dir(filepath.Dir(p)), s.cfg.SpoolDir)
+	}
+	for _, dir := range dirs {
+		if err := syncDir(dir); err != nil {
+			return err
+		}
 	}
 	if afterSpool != nil {
 		if err := afterSpool(); err != nil {
@@ -595,6 +604,18 @@ func (s *Shipper) setState(ctx context.Context, dest, state string, seq *uint64,
 		last_segment = coalesce(excluded.last_segment, backup_state.last_segment),
 		last_snapshot_at = coalesce(excluded.last_snapshot_at, backup_state.last_snapshot_at)`, s.src.Stream, dest, last, snap, state)
 	return err
+}
+
+// MarkFailing records every destination of the stream as failing, for a
+// seal or snapshot that failed: nothing new reaches any destination until
+// the stream seals again, and an upload of what is already spooled must
+// not report it shipped meanwhile.
+func (s *Shipper) MarkFailing(ctx context.Context) error {
+	var errs []error
+	for _, d := range s.cfg.Destinations {
+		errs = append(errs, s.setState(ctx, d.Name, "failing", nil, false))
+	}
+	return errors.Join(errs...)
 }
 
 // needs reports whether a destination still needs a spooled object.

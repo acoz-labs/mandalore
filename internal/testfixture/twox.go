@@ -134,7 +134,8 @@ func hashOf(s string) string {
 // passkey and a pending enrollment link. Secrets are hashes, as 2.x keeps
 // them.
 func syntheticOAuth(slugs []string) map[string]any {
-	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	// An hour ago, so the tokens are live when a test serves them.
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	grants := map[string]string{}
 	for _, slug := range slugs {
 		grants[slug] = "read-write"

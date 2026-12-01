@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -156,13 +155,7 @@ func journalArgs(id string) map[string]any {
 // journalAuthor reads a journal entry's authorship from the signet.
 func journalAuthor(t *testing.T, s testfixture.ServerSignet, saved Receipt) memory.Authorship {
 	t.Helper()
-	paths, _ := filepath.Glob(filepath.Join(s.Root, "memory/events/*/*", saved.ID+".json"))
-	if len(paths) != 1 {
-		t.Fatalf("journal entry %s: %v", saved.ID, paths)
-	}
-	var e memory.JournalEntry
-	readJSON(t, paths[0], &e)
-	return e.Authorship
+	return authorship(t, s.Database, "journal_entries", "entry_id", saved.ID)
 }
 
 func session(a memory.Authorship) string {
@@ -205,12 +198,7 @@ func TestWritesRecordTheTransportSession(t *testing.T) {
 			// Scope labels and moves carry it too, and reads return it.
 			_, text = call(t, s, "memory_name_scope", nameArgs("session-name-scope-01", "Atlas launch"))
 			label := receipt(t, text)
-			var l memory.ScopeLabel
-			paths, _ := filepath.Glob(filepath.Join(a.Root, "memory/scopes/*/*/labels", label.ID+".json"))
-			if len(paths) != 1 {
-				t.Fatalf("label %s: %v", label.ID, paths)
-			}
-			readJSON(t, paths[0], &l)
+			labelAuthor := authorship(t, a.Database, "bounty_labels", "label_id", label.ID)
 			first := receipt(t, mustCall(t, s, "memory_remember", inScope("session-move-record-1", "Synthetic codename", projectX, "")))
 			m := decoded[MoveReceipt](t, mustCall(t, s, "memory_move", moveArgs("session-move-request1", first.RecordID, projectY, []string{first.ID}, []string{})))
 			history := mustCall(t, s, "memory_history", map[string]any{"record_id": first.RecordID})
@@ -219,8 +207,8 @@ func TestWritesRecordTheTransportSession(t *testing.T) {
 			receipt(t, mustCall(t, s, "memory_journal_append", map[string]any{"request_id": "session-journal-scoped1", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic scoped outcome.", "scope": projectY}}))
 			prime := mustCall(t, s, "memory_prime", map[string]any{"scope": projectY})
 			want := `"session_id":"` + issued[0] + `"`
-			if session(l.Authorship) != issued[0] || !strings.Contains(history, want) || strings.Count(history, want) < 2 || !strings.Contains(journal, want) || !strings.Contains(prime, want) {
-				t.Fatalf("label %s, move %s: reads lack %s:\nhistory %s\njournal %s\nprime %s", session(l.Authorship), m.ID, want, history, journal, prime)
+			if session(labelAuthor) != issued[0] || !strings.Contains(history, want) || strings.Count(history, want) < 2 || !strings.Contains(journal, want) || !strings.Contains(prime, want) {
+				t.Fatalf("label %s, move %s: reads lack %s:\nhistory %s\njournal %s\nprime %s", session(labelAuthor), m.ID, want, history, journal, prime)
 			}
 		}
 	}
@@ -326,14 +314,10 @@ func TestSessionHeaderIsBoundedAndNeverFailsAWrite(t *testing.T) {
 	if len(issued) != 1 {
 		t.Fatalf("issued %v", issued)
 	}
-	g := s.signets["/mcp"]
-	eventually(t, 5*time.Second, "first server's backup settles", func() bool {
-		g.backupMu.Lock()
-		defer g.backupMu.Unlock()
-		return !g.backup.Pending
-	})
 	stop()
 	h.Close()
+	s.wait()
+	s.Close()
 	_, h2, _ := startServer(t, c)
 	if got := rawWrite(t, h2, a, "bounded-after-restart-1", map[string][]string{protocolVersionHeader: {old}, sessionIDHeader: {issued[0]}}); session(got) != issued[0] {
 		t.Fatalf("after restart recorded %s, want %s", session(got), issued[0])
@@ -401,11 +385,11 @@ func TestTransportSessionNeedsASessionProtocol(t *testing.T) {
 
 // #249 acceptance 3: a record and journal entry written before 2.4.0
 // (harness the client's host, no session) read back after it with their
-// authorship byte for byte, and the files are untouched by new writes.
+// authorship byte for byte, and their rows are untouched by new writes.
 func TestEarlierAuthorshipIsUnchanged(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	before := memory.Authorship{DeviceID: a.DeviceID, Actor: "Synthetic Owner", Harness: "claude.ai"}
-	m, err := memory.OpenService(a.Root, before)
+	m, err := memory.OpenServiceDB(a.Database, before, memory.DBOptions{Via: signetdb.ViaMCP, LocalDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,53 +401,25 @@ func TestEarlierAuthorshipIsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recordPath := filepath.Join(a.Root, "memory/records", r.RecordID, r.ID+".json")
-	journalPaths, _ := filepath.Glob(filepath.Join(a.Root, "memory/events/*/*", e.ID+".json"))
-	if len(journalPaths) != 1 {
-		t.Fatalf("journal entry: %v", journalPaths)
-	}
-	files := map[string][]byte{}
-	for _, p := range []string{recordPath, journalPaths[0]} {
-		files[p] = readFile(t, p)
-	}
+	m.Close()
+	recordRow := writeRow(t, a.Database, "revisions", "revision_id", r.ID)
+	journalRow := writeRow(t, a.Database, "journal_entries", "entry_id", e.ID)
 	_, h, _ := startServer(t, testConfig(t, a))
 	s, _ := sdkSession(t, h, writeToken, true, nil)
 	receipt(t, mustCall(t, s, "memory_remember", rememberArgs("after-change-write-01", "Written after 2.4.0")))
-	stored := func(p string) string {
-		var v struct {
-			Authorship json.RawMessage `json:"authorship"`
-		}
-		if err := json.Unmarshal(files[p], &v); err != nil {
-			t.Fatal(err)
-		}
-		var b bytes.Buffer
-		if err := json.Compact(&b, v.Authorship); err != nil {
-			t.Fatal(err)
-		}
-		return b.String()
+	if writeRow(t, a.Database, "revisions", "revision_id", r.ID) != recordRow || writeRow(t, a.Database, "journal_entries", "entry_id", e.ID) != journalRow {
+		t.Fatal("an earlier write's row changed")
 	}
-	for p, raw := range files {
-		if !bytes.Equal(readFile(t, p), raw) {
-			t.Fatalf("%s changed", p)
-		}
-	}
-	if want := `{"device_id":"` + a.DeviceID + `","actor":"Synthetic Owner","harness":"claude.ai","model":null,"session_id":null}`; stored(recordPath) != want {
-		t.Fatalf("stored authorship %s", stored(recordPath))
+	want := `{"device_id":"` + a.DeviceID + `","actor":"Synthetic Owner","harness":"claude.ai","model":null,"session_id":null}`
+	stored, err := json.Marshal(authorship(t, a.Database, "revisions", "revision_id", r.ID))
+	if err != nil || string(stored) != want {
+		t.Fatalf("stored authorship %s", stored)
 	}
 	history := mustCall(t, s, "memory_history", map[string]any{"record_id": r.RecordID})
 	journal := mustCall(t, s, "memory_journal", map[string]any{"query": "before 2.4.0"})
-	if !strings.Contains(history, `"authorship":`+stored(recordPath)) || !strings.Contains(journal, `"authorship":`+stored(journalPaths[0])) {
+	if !strings.Contains(history, `"authorship":`+want) || !strings.Contains(journal, `"authorship":`+want) {
 		t.Fatalf("reads changed earlier authorship:\nhistory %s\njournal %s", history, journal)
 	}
-}
-
-func readFile(t *testing.T, path string) []byte {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
 }
 
 // A metadata document's new name reaches the harness once the server

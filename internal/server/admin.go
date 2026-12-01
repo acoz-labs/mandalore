@@ -2,63 +2,121 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
-	"path/filepath"
+	"os"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
-	signetsync "github.com/acoz-labs/mandalore/internal/sync"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 )
 
 type SignetStatus struct {
 	Slug     string `json:"slug"`
-	SignetID string `json:"signet_id"`
-	Head     string `json:"head"`
-	Backup   Backup `json:"backup"`
-	// Remote is checked now: current, ahead, diverged, ahead-or-diverged or
-	// unreachable.
-	Remote string `json:"remote"`
+	SignetID string `json:"signet_id,omitempty"` // empty for server.db's own stream
+	// Backup is the signet's backup stream at each destination; empty when
+	// the configuration has no backup.
+	Backup []BackupStatus `json:"backup"`
 	// Canon is each configured canon reference's served snapshot: state,
 	// commit, age and last refresh error.
 	Canon []foundlings.CanonReceipt `json:"canon,omitempty"`
 }
 
-// Status reports each signet's head, last push and pending push from the
-// server's state, and checks each remote without fetching or writing.
+// BackupStatus is one stream's state at one destination.
+type BackupStatus struct {
+	Destination  string `json:"destination"`
+	State        string `json:"state"` // shipped, pending or failing
+	LastSegment  *int64 `json:"last_segment,omitempty"`
+	LastSnapshot string `json:"last_snapshot,omitempty"`
+	LastDrill    string `json:"last_drill,omitempty"`
+}
+
+// Status checks that each signet's database opens and holds its
+// signet_id, and reports each stream's backup state from the backup's
+// bookkeeping. It changes nothing and touches no destination; before the
+// server's first start with a backup there is no backup state.
 func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	out := []SignetStatus{}
 	for _, sc := range c.Signets {
-		g, err := signetsync.Open(sc.Root, sc.SignetID)
+		store, err := memory.OpenDB(sc.Database, memory.DBOptions{ReadOnly: true})
 		if err != nil {
-			return nil, fmt.Errorf("signet %s: cannot open checkout", sc.Slug)
+			return nil, fmt.Errorf("signet %s: database unreadable: %w", sc.Slug, err)
 		}
-		st := SignetStatus{Slug: sc.Slug, SignetID: sc.SignetID, Backup: Backup{State: "unknown", Remote: "unknown"}}
-		if st.Head, err = g.Head(ctx); err != nil {
-			return nil, fmt.Errorf("signet %s: cannot read head", sc.Slug)
+		id := store.Signet.ID
+		store.Close()
+		if id != sc.SignetID {
+			return nil, fmt.Errorf("signet %s: database holds another signet", sc.Slug)
 		}
-		if err := readState(filepath.Join(c.StateDir, "signets", sc.Slug, "backup.json"), &st.Backup); err != nil {
-			return nil, fmt.Errorf("signet %s: backup state unreadable", sc.Slug)
+	}
+	var db *serverdb.Store
+	if _, err := os.Lstat(c.BackupState()); err == nil {
+		if db, err = serverdb.OpenReadOnly(ctx, c.BackupState()); err != nil {
+			return nil, fmt.Errorf("backup state unreadable: %w", err)
 		}
-		check, cancel := context.WithTimeout(ctx, 10*time.Second)
-		st.Remote, err = g.RemoteState(check, sc.Remote, st.Backup.Head, false)
-		cancel()
-		if err != nil {
-			st.Remote = "unreachable"
+		defer db.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("backup state unreadable")
+	}
+	out := []SignetStatus{}
+	streams := []SignetStatus{}
+	for _, sc := range c.Signets {
+		streams = append(streams, SignetStatus{Slug: sc.Slug, SignetID: sc.SignetID})
+	}
+	streams = append(streams, SignetStatus{Slug: "server"})
+	for i, st := range streams {
+		st.Backup = []BackupStatus{}
+		if db != nil {
+			var err error
+			if st.Backup, err = backupStatus(ctx, db, st.Slug); err != nil {
+				return nil, err
+			}
 		}
-		if len(sc.Canon) > 0 {
-			m, err := canonManager(sc)
+		if i < len(c.Signets) && len(c.Signets[i].Canon) > 0 {
+			m, err := canonManager(c.Signets[i])
 			if err == nil {
 				st.Canon, err = m.CanonStatus(ctx)
+				m.Close()
 			}
 			if err != nil {
-				return nil, fmt.Errorf("signet %s: canon status unreadable", sc.Slug)
+				return nil, fmt.Errorf("signet %s: canon status unreadable", st.Slug)
 			}
 		}
 		out = append(out, st)
+	}
+	return out, nil
+}
+
+// backupStatus reads one stream's backup state at each destination.
+func backupStatus(ctx context.Context, db *serverdb.Store, stream string) ([]BackupStatus, error) {
+	out := []BackupStatus{}
+	rows, err := db.DB.Reader.QueryContext(ctx, "SELECT destination, state, last_segment, last_snapshot_at, last_drill_at FROM backup_state WHERE stream = ? ORDER BY destination", stream)
+	if err != nil {
+		return nil, errors.New("backup state unreadable")
+	}
+	for rows.Next() {
+		var b BackupStatus
+		var seg, snap, drill sql.NullInt64
+		if err := rows.Scan(&b.Destination, &b.State, &seg, &snap, &drill); err != nil {
+			rows.Close()
+			return nil, errors.New("backup state unreadable")
+		}
+		if seg.Valid {
+			b.LastSegment = &seg.Int64
+		}
+		if snap.Valid {
+			b.LastSnapshot = time.Unix(0, snap.Int64).UTC().Format(time.RFC3339)
+		}
+		if drill.Valid {
+			b.LastDrill = time.Unix(0, drill.Int64).UTC().Format(time.RFC3339)
+		}
+		out = append(out, b)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, errors.New("backup state unreadable")
 	}
 	return out, nil
 }
@@ -84,6 +142,7 @@ func RefreshCanon(ctx context.Context, c Config, slug string) ([]CanonRefresh, e
 		var receipts []foundlings.CanonReceipt
 		if err == nil {
 			receipts, err = m.Refresh(ctx)
+			m.Close()
 		}
 		if err != nil {
 			return nil, fmt.Errorf("signet %s: canon refresh failed", sc.Slug)
@@ -99,30 +158,9 @@ func RefreshCanon(ctx context.Context, c Config, slug string) ([]CanonRefresh, e
 // canonManager reads a signet's canon from a read-only view, as the server's
 // refresh does.
 func canonManager(sc SignetConfig) (*foundlings.Manager, error) {
-	view, err := memory.OpenReadOnlyService(sc.Root)
+	view, err := memory.OpenReadOnlyServiceDB(sc.Database, memory.DBOptions{})
 	if err != nil {
 		return nil, err
 	}
 	return foundlings.NewConfigured(view, foundlingConfig(sc)), nil
-}
-
-// Reconcile fast-forwards one signet's checkout to its remote after
-// validating it. It refuses divergent history. Restart the server afterwards.
-func Reconcile(ctx context.Context, c Config, slug string) (signetsync.Status, error) {
-	if err := c.Validate(); err != nil {
-		return signetsync.Status{}, err
-	}
-	for _, sc := range c.Signets {
-		if sc.Slug != slug {
-			continue
-		}
-		g, err := signetsync.Open(sc.Root, sc.SignetID)
-		if err != nil {
-			return signetsync.Status{}, err
-		}
-		run, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		return g.FastForward(run, sc.Remote)
-	}
-	return signetsync.Status{}, fmt.Errorf("unknown signet %q", slug)
 }

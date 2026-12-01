@@ -2,20 +2,20 @@ package server
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
@@ -41,6 +41,9 @@ type oauthState struct {
 	Installations map[string]*installation `json:"installations"`
 	Tokens        map[string]*oauthToken   `json:"tokens"`
 	Owner         ownerState               `json:"owner"`
+	// endSessions asks the save to end every owner session, as replacing
+	// the passkeys does. It is never stored.
+	endSessions bool
 }
 
 // oauthClient is one identity: a DCR registration or a client ID metadata
@@ -110,23 +113,35 @@ type storeError string
 func (e storeError) Error() string        { return string(e) }
 func (e storeError) Is(target error) bool { return target == errStore }
 
-// oauthStore is the state file in state_dir. The server and the admin CLI
-// share it: writers hold a file lock, and readers reload whenever the file
-// changes, so a revoke from the CLI takes effect on the next request.
+// oauthFault fails the store's reads ("read") or saves ("save") in tests,
+// as an unreadable or read-only oauth.json did in 2.x. Production never
+// sets it.
+var oauthFault = func(stage string) error { return nil }
+
+// oauthStore is the OAuth state in server.db. The server and the admin CLI
+// share it: each update is one write transaction, and readers reload when
+// oauth_meta's version moves, so a revoke from the CLI takes effect on the
+// next request. Tokens and links are stored only as SHA-256 hashes.
 type oauthStore struct {
-	dir string
+	db  *serverdb.Store
 	now func() time.Time
 
-	mu    sync.Mutex
-	state oauthState
-	seen  os.FileInfo
+	mu      sync.Mutex
+	state   oauthState
+	version int64
+	loaded  bool
+	owned   bool // the admin CLI's own server.db, closed with the store
 }
 
-func openOAuthStore(stateDir string, now func() time.Time) (*oauthStore, error) {
-	if err := os.MkdirAll(stateDir, 0700); err != nil {
-		return nil, errors.New("cannot create state_dir")
+// close releases the server.db an admin command opened for this store.
+func (s *oauthStore) close() {
+	if s.owned {
+		s.db.Close()
 	}
-	s := &oauthStore{dir: stateDir, now: now}
+}
+
+func openOAuthStore(db *serverdb.Store, now func() time.Time) (*oauthStore, error) {
+	s := &oauthStore{db: db, now: now}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.reload(); err != nil {
@@ -135,28 +150,29 @@ func openOAuthStore(stateDir string, now func() time.Time) (*oauthStore, error) 
 	return s, nil
 }
 
-func (s *oauthStore) path() string { return filepath.Join(s.dir, oauthStateFile) }
-
-// reload reads the file if it changed since the last read. The caller holds mu.
+// reload reads the state if another writer changed it. The caller holds mu.
 func (s *oauthStore) reload() error {
-	info, err := os.Stat(s.path())
-	if errors.Is(err, os.ErrNotExist) {
-		s.state, s.seen = oauthState{}, nil
-		s.state.init()
-		return nil
+	if err := oauthFault("read"); err != nil {
+		return err
 	}
+	// One read transaction, so a concurrent save is seen whole or not at all.
+	tx, err := s.db.DB.Reader.BeginTx(bg, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	if s.seen != nil && os.SameFile(info, s.seen) && info.ModTime().Equal(s.seen.ModTime()) && info.Size() == s.seen.Size() {
-		return nil
-	}
-	var next oauthState
-	if err := readState(s.path(), &next); err != nil {
+	defer tx.Rollback()
+	version, err := oauthVersion(tx)
+	if err != nil {
 		return err
 	}
-	next.init()
-	s.state, s.seen = next, info
+	if s.loaded && version == s.version {
+		return nil
+	}
+	st, err := loadOAuth(tx)
+	if err != nil {
+		return err
+	}
+	s.state, s.version, s.loaded = st, version, true
 	return nil
 }
 
@@ -276,23 +292,6 @@ func (st *oauthState) grantFor(t *oauthToken) Scope {
 	return in.Grants[t.Signet]
 }
 
-// writeLegacy rewrites each client's version 1 grant from its installations.
-func (st *oauthState) writeLegacy() {
-	for _, c := range st.Clients {
-		c.Legacy = nil
-		for _, in := range st.installationsOf(c.ID) {
-			for slug, scope := range in.Grants {
-				if c.Legacy == nil {
-					c.Legacy = map[string]Scope{}
-				}
-				if c.Legacy[slug] != ScopeReadWrite {
-					c.Legacy[slug] = scope
-				}
-			}
-		}
-	}
-}
-
 // view runs fn on the current state. fn must not modify it.
 func (s *oauthStore) view(fn func(*oauthState) error) error {
 	s.mu.Lock()
@@ -303,36 +302,49 @@ func (s *oauthStore) view(fn func(*oauthState) error) error {
 	return fn(&s.state)
 }
 
-// update applies fn to the latest state under the file lock and saves it if
-// fn succeeds. Expired tokens, pending clients and enrollments are pruned.
-// Once the save succeeds the update has happened, so it reports no error even
-// if rereading the saved file fails.
+// update applies fn to the latest state in one write transaction and saves
+// it if fn succeeds. Expired tokens, pending clients and enrollments are
+// pruned.
 func (s *oauthStore) update(fn func(*oauthState) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fd, err := syscall.Open(filepath.Join(s.dir, "oauth.lock"), syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	var next oauthState
+	var version int64
+	var fnErr error
+	err := s.db.DB.Transact(context.Background(), func(tx *sql.Tx) error {
+		if err := oauthFault("read"); err != nil {
+			return storeError("OAuth state unreadable")
+		}
+		cur, err := loadOAuth(tx)
+		if err != nil {
+			return storeError("OAuth state unreadable")
+		}
+		next = cur.clone()
+		if fnErr = fn(&next); fnErr != nil {
+			return fnErr
+		}
+		next.prune(s.now())
+		if err := oauthFault("save"); err != nil {
+			return storeError("cannot save OAuth state")
+		}
+		if err := saveOAuth(tx, next, s.now()); err != nil {
+			return storeError("cannot save OAuth state")
+		}
+		if version, err = bumpOAuthVersion(tx); err != nil {
+			return storeError("cannot save OAuth state")
+		}
+		return nil
+	})
+	if fnErr != nil {
+		return fnErr
+	}
 	if err != nil {
+		if errors.Is(err, errStore) {
+			return err
+		}
 		return storeError("OAuth state unavailable")
 	}
-	defer syscall.Close(fd)
-	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
-		return storeError("OAuth state unavailable")
-	}
-	defer syscall.Flock(fd, syscall.LOCK_UN)
-	if err := s.reload(); err != nil {
-		return storeError("OAuth state unreadable")
-	}
-	next := s.state.clone()
-	if err := fn(&next); err != nil {
-		return err
-	}
-	next.prune(s.now())
-	next.writeLegacy()
-	if err := writeState(s.path(), next); err != nil {
-		return storeError("cannot save OAuth state")
-	}
-	s.state, s.seen = next, nil
-	_ = s.reload() // records the saved file; on failure the next read retries
+	s.state, s.version, s.loaded = next, version, true
 	return nil
 }
 

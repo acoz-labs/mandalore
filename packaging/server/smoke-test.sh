@@ -10,20 +10,13 @@ cleanup() { docker rm -f "$run" >/dev/null 2>&1 || true; docker volume rm "$run-
 trap cleanup EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-created=$(docker run --rm -v "$run-state:/state" "$image" signet create --repository /state/signets/primary --name Synthetic --device-label server)
-field() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"][sys.argv[2]])' "$created" "$1"; }
-signet_id=$(field signet_id)
-device_id=$(field device_id)
-docker run --rm -v "$run-state:/state" --entrypoint sh "$image" -c '
-  cd /state/signets/primary && git init -q -b main && git add -A &&
-  git -c user.name=Synthetic -c user.email=synthetic@example.invalid commit -qm "Create synthetic signet" &&
-  git init -q --bare -b main /state/remote.git'
+created=$(docker run --rm -v "$run-state:/state" "$image" signet create-db --to /state/signets/primary/signet.db --name Synthetic --device-label server)
+signet_id=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["signet_id"])' "$created")
 
 docker run --rm -i --user 0 -v "$run-config:/config" --entrypoint sh "$image" -c 'cat > /config/server.json' <<EOF
 {"listen": "127.0.0.1:8730", "public_url": "http://127.0.0.1:8730", "state_dir": "/state/server",
  "owner": {"name": "Synthetic Owner"}, "auth": "loopback-trust", "local_scope": "read",
- "signets": [{"slug": "primary", "root": "/state/signets/primary", "signet_id": "$signet_id",
-   "device_id": "$device_id", "remote": "file:///state/remote.git"}]}
+ "signets": [{"slug": "primary", "database": "/state/signets/primary/signet.db", "signet_id": "$signet_id"}]}
 EOF
 
 docker run -d --name "$run" --read-only --tmpfs /tmp -v "$run-config:/config:ro" -v "$run-state:/state" "$image" >/dev/null

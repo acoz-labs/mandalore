@@ -3,7 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +18,24 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
+
+// The commands that set up or repaired a Git-backed 2.x server are gone on
+// 3.0; each is an unknown command now (they stay on the 2.x branch).
+func TestRemovedServerCommandsAreUnknown(t *testing.T) {
+	for _, args := range [][]string{{"server", "reconcile", "--config", "x"}, {"server", "migrate", "init", "--config", "x"}, {"server", "migrate", "verify", "--config", "x", "--slug", "a"}} {
+		var out, errout bytes.Buffer
+		code := run(context.Background(), args, strings.NewReader(""), &out, &errout)
+		var v struct {
+			OK    bool `json:"ok"`
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &v); err != nil || code == 0 || v.OK || v.Error.Code != "input.invalid" {
+			t.Errorf("%v: %d %s", args, code, out.String())
+		}
+	}
+}
 
 func TestServerCommandsRequireExplicitConfiguration(t *testing.T) {
 	for _, args := range [][]string{{"serve"}, {"serve", "--config"}, {"serve", "--unknown"}, {"serve", "--config", "missing", "extra"}, {"serve", "--config", "/fixture/private/missing-config"},
@@ -97,7 +120,7 @@ func TestServerConfigurationIsStrictAndDoesNotLeak(t *testing.T) {
 func TestServerOAuthAdminCommands(t *testing.T) {
 	s := testfixture.NewServerSignet(t, "admin")
 	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8730", "public_url": "https://memory.example.com", "state_dir": filepath.Join(t.TempDir(), "state"), "owner": map[string]any{"name": "Example"},
-		"signets": []any{map[string]any{"slug": "primary", "root": s.Root, "signet_id": s.SignetID, "device_id": s.DeviceID, "remote": s.Remote}}})
+		"signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}}})
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -143,6 +166,7 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		}
 	}
 
+	hashed := func(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
 	// A 2.0.1 state: one metadata-document client used by two installations,
 	// and a third whose token has expired but is not yet pruned.
 	doc := "https://client.example.com/oauth/client-metadata"
@@ -151,17 +175,31 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		"clients": map[string]any{doc: map[string]any{"id": doc, "name": "Synthetic Code", "kind": "client.example.com", "redirect_uris": []string{"http://localhost/callback"},
 			"metadata_document": true, "registered": time.Now().Add(-time.Hour), "grants": map[string]string{"primary": "read-write"}}},
 		"tokens": map[string]any{
-			"hash-one":  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-one", "scope": "read-write", "expires": expires},
-			"hash-two":  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-two", "scope": "read-write", "expires": expires},
-			"hash-gone": map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-gone", "scope": "read-write", "expires": time.Now().Add(-time.Hour)},
+			hashed("one"):  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-one", "scope": "read-write", "expires": expires},
+			hashed("two"):  map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-two", "scope": "read-write", "expires": expires},
+			hashed("gone"): map[string]any{"kind": "access", "client": doc, "signet": "primary", "family": "family-gone", "scope": "read-write", "expires": time.Now().Add(-time.Hour)},
 		},
 	})
-	var config map[string]any
-	configRaw, _ := os.ReadFile(path)
-	_ = json.Unmarshal(configRaw, &config)
-	if err := os.WriteFile(filepath.Join(config["state_dir"].(string), "oauth.json"), raw, 0600); err != nil {
+	// It reaches server.db as mandalore migrate from-2x carries it.
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "oauth.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	c, err := server.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := serverdb.Open(context.Background(), c.ServerDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.DB.Transact(context.Background(), func(tx *sql.Tx) error {
+		_, _, _, err := server.ImportMigrated2x(context.Background(), tx, old, "primary")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
 	listText := func() string {
 		var text, errout bytes.Buffer
 		if code := run(context.Background(), []string{"server", "clients", "list", "--format", "text", "--config", path}, strings.NewReader(""), &text, &errout); code != 0 {

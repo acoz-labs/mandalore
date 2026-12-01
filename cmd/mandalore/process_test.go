@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"filippo.io/age"
 	"io/fs"
 	"net"
 	"net/http"
@@ -17,7 +21,6 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
-	"github.com/acoz-labs/mandalore/internal/binding"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -62,19 +65,6 @@ func TestCompiledCLIAndServer(t *testing.T) {
 			t.Fatal(name, out.Error)
 		}
 	}
-	remote := filepath.Join(base, "remote.git")
-	for _, args := range [][]string{{"init", "--bare", "--initial-branch=main", remote}, {"-C", root, "remote", "add", "origin", remote}} {
-		command := exec.CommandContext(ctx, "git", args...)
-		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(entry, "GIT_") {
-				command.Env = append(command.Env, entry)
-			}
-		}
-		command.Env = append(command.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatal(string(output), err)
-		}
-	}
 	first := invoke(`{"kind":"fact","summary":"Project name","body":"Copper Finch","basis":"user-direction","reason":"Confirmed"}`, 0, "memory", "remember", "--binding", binding)
 	data, _ := json.Marshal(first.Result)
 	var receipt api.Receipt
@@ -104,19 +94,50 @@ func TestCompiledCLIAndServer(t *testing.T) {
 		t.Fatal("read-only CLI changed the signet")
 	}
 
-	serveCompiled(ctx, t, binary, base, root, binding, remote)
-	t.Log("Compiled CLI and server: create, bind, correction/history, cwd and selection, read-only file hashes, malformed input, serve, backup push, status and clean stop passed")
+	serveCompiled(ctx, t, binary, base)
+	t.Log("Compiled CLI and server: create, bind, correction/history, cwd and selection, read-only file hashes, malformed input, create-db, serve, backup, status, clean stop and restore passed")
 }
 
-// serveCompiled runs the compiled server on loopback over the CLI-made signet:
-// MCP reads and writes over Streamable HTTP, backup reaches the bare remote,
-// status reports it, and an interrupt stops the server cleanly.
-func serveCompiled(ctx context.Context, t *testing.T, binary, base, root, bindingPath, remote string) {
+// serveCompiled creates a signet.db with the compiled CLI and serves it on
+// loopback with a backup to a directory: MCP reads and writes over
+// Streamable HTTP, status reports the shipped backup, an interrupt stops
+// the server cleanly, and the CLI restores the write from the backup.
+func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 	t.Helper()
-	var bound binding.Binding
-	raw, err := os.ReadFile(bindingPath)
-	if err != nil || json.Unmarshal(raw, &bound) != nil {
-		t.Fatal("binding unreadable", err)
+	run := func(env []string, args ...string) api.Envelope {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = append(os.Environ(), env...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil || stderr.Len() != 0 {
+			t.Fatalf("%v: %v %s %s", args, err, stdout.String(), stderr.String())
+		}
+		var out api.Envelope
+		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil || !out.OK {
+			t.Fatalf("%v: %v %s", args, err, stdout.String())
+		}
+		return out
+	}
+	database := filepath.Join(base, "served", "signet.db")
+	if err := os.MkdirAll(filepath.Dir(database), 0700); err != nil {
+		t.Fatal(err)
+	}
+	created := run(nil, "signet", "create-db", "--to", database, "--name", "Example", "--device-label", "Example server")
+	signetID := created.Result.(map[string]any)["signet_id"].(string)
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"COMPILED_BACKUP_IDENTITY=" + id.String(), "COMPILED_BACKUP_SIGNING=" + base64.StdEncoding.EncodeToString(priv.Seed())}
+	dest := filepath.Join(base, "backup-destination")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -125,12 +146,15 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base, root, bindin
 	address := listener.Addr().String()
 	listener.Close()
 	config := filepath.Join(base, "server.json")
-	raw, _ = json.Marshal(map[string]any{"listen": address, "public_url": "http://" + address, "state_dir": filepath.Join(base, "state"), "owner": map[string]string{"name": "Example"}, "auth": "loopback-trust", "local_scope": "read-write",
-		"signets": []map[string]string{{"slug": "primary", "root": root, "signet_id": bound.SignetID, "device_id": bound.DeviceID, "remote": "file://" + remote}}})
+	raw, _ := json.Marshal(map[string]any{"listen": address, "public_url": "http://" + address, "state_dir": filepath.Join(base, "state"), "owner": map[string]string{"name": "Example"}, "auth": "loopback-trust", "local_scope": "read-write",
+		"signets": []map[string]string{{"slug": "primary", "database": database, "signet_id": signetID}},
+		"backup": map[string]any{"spool_dir": filepath.Join(base, "spool"), "recipients": []string{id.Recipient().String()}, "verification_keys": []string{base64.StdEncoding.EncodeToString(pub)},
+			"identity_env": "COMPILED_BACKUP_IDENTITY", "signing_key_env": "COMPILED_BACKUP_SIGNING", "destinations": []map[string]string{{"name": "local", "kind": "directory", "path": dest}}}})
 	if err := os.WriteFile(config, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	serve := exec.CommandContext(ctx, binary, "serve", "--config", config)
+	serve.Env = append(os.Environ(), env...)
 	var stdout, logs bytes.Buffer
 	serve.Stdout, serve.Stderr = &stdout, &logs
 	if err := serve.Start(); err != nil {
@@ -153,39 +177,49 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base, root, bindin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	result, err := session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_recall", Arguments: map[string]any{}})
-	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte("Silver Heron")) || bytes.Contains(text, []byte("Copper Finch")) {
-		t.Fatalf("server recall: %v %s", err, text)
-	}
-	result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_remember", Arguments: json.RawMessage(`{"request_id":"compiled-request-0001","record":{"kind":"fact","summary":"Compiled route","body":"Golden Trail","basis":"user-direction","reason":"Synthetic compiled test"}}`)})
+	result, err := session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_remember", Arguments: json.RawMessage(`{"request_id":"compiled-request-0001","record":{"kind":"fact","summary":"Compiled route","body":"Golden Trail","basis":"user-direction","reason":"Synthetic compiled test"}}`)})
 	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte(`"durable":true`)) || !bytes.Contains(text, []byte(`"backup":"pending"`)) {
 		t.Fatalf("server write: %v %s", err, text)
 	}
-	git := func(args ...string) string {
-		out, err := exec.CommandContext(ctx, "git", args...).Output()
-		if err != nil {
-			t.Fatal(args, err)
-		}
-		return strings.TrimSpace(string(out))
+	result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_recall", Arguments: map[string]any{}})
+	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte("Golden Trail")) {
+		t.Fatalf("server recall: %v %s", err, text)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if strings.Contains(git("--git-dir="+remote, "log", "--all", "-p", "--format="), "Golden Trail") {
+		status, _ := json.Marshal(run(nil, "server", "status", "--config", config).Result)
+		var streams []struct {
+			Slug     string `json:"slug"`
+			SignetID string `json:"signet_id"`
+			Backup   []struct {
+				State string `json:"state"`
+			} `json:"backup"`
+		}
+		_ = json.Unmarshal(status, &streams)
+		if len(streams) == 2 && streams[0].Slug == "primary" && streams[0].SignetID == signetID && len(streams[0].Backup) == 1 && streams[0].Backup[0].State == "shipped" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("backup did not reach the remote: %s", logs.String())
+			t.Fatalf("backup did not ship: %s %s", status, logs.String())
 		}
-	}
-	status := exec.CommandContext(ctx, binary, "server", "status", "--config", config)
-	out, err := status.Output()
-	if err != nil || !bytes.Contains(out, []byte(`"remote":"current"`)) || !bytes.Contains(out, []byte(git("-C", root, "rev-parse", "HEAD"))) {
-		t.Fatalf("server status: %v %s", err, out)
 	}
 	if err := serve.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}
 	if err := serve.Wait(); err != nil || stdout.Len() != 0 {
 		t.Fatalf("server stop: %v %s %s", err, stdout.String(), logs.String())
+	}
+	restoredDir := filepath.Join(base, "restored")
+	restored := run(env, "backup", "restore", "--config", config, "--stream", "primary", "--to", restoredDir)
+	path := restored.Result.(map[string]any)["path"].(string)
+	run(nil, "signet", "check", path)
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM revisions WHERE body = 'Golden Trail'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("restored signet holds %d copies of the write: %v", n, err)
 	}
 }
 

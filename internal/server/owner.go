@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -56,7 +57,12 @@ func EnrollOwner(c Config, replace bool) (string, time.Time, error) {
 	if c.auth() != AuthOAuth {
 		return "", time.Time{}, errors.New("owner passkeys exist only with auth oauth")
 	}
-	store, err := openOAuthStore(c.StateDir, time.Now)
+	db, err := openServerDB(c)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	defer db.Close()
+	store, err := openOAuthStore(db, time.Now)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -85,29 +91,48 @@ func (a *authServer) user() (ownerUser, error) {
 	return u, err
 }
 
+// csrfFor derives a session's CSRF token from its cookie value, so a
+// restarted server can render it; server.db holds only hashes of both.
+func csrfFor(cookie string) string { return hashSecret("csrf\x00" + cookie) }
+
 // session returns the owner session named by the request's cookie, if any.
+// Sessions live in server.db, so they outlast a restart.
 func (a *authServer) session(r *http.Request) *ownerSession {
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	s := a.sessions[hashSecret(cookie.Value)]
-	if s == nil || !a.now().Before(s.expires) {
+	csrf := csrfFor(cookie.Value)
+	var expires int64
+	err = a.state.DB.Reader.QueryRowContext(bg, "SELECT expires_at FROM owner_sessions WHERE session_hash = ? AND csrf_hash = ?",
+		hashSecret(cookie.Value), hashSecret(csrf)).Scan(&expires)
+	if err != nil || !a.now().Before(time.Unix(0, expires)) {
 		return nil
 	}
-	return s
+	return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
 }
 
-func (a *authServer) startSession(w http.ResponseWriter) {
+// startSession saves a new owner session, after dropping expired ones and,
+// at the bound, the one closest to expiry.
+func (a *authServer) startSession(w http.ResponseWriter) error {
 	value := secret()
-	a.mu.Lock()
-	a.prune()
-	makeRoom(a.sessions, func(s *ownerSession) time.Time { return s.expires })
-	a.sessions[hashSecret(value)] = &ownerSession{csrf: secret(), expires: a.now().Add(sessionTTL)}
-	a.mu.Unlock()
+	now := a.now()
+	err := a.state.DB.Transact(bg, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(bg, "DELETE FROM owner_sessions WHERE expires_at <= ?", now.UnixNano()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(bg, "DELETE FROM owner_sessions WHERE session_hash NOT IN (SELECT session_hash FROM owner_sessions ORDER BY expires_at DESC LIMIT ?)", maxInFlight-1); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(bg, "INSERT INTO owner_sessions (session_hash, csrf_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
+			hashSecret(value), hashSecret(csrfFor(value)), now.UnixNano(), now.Add(sessionTTL).UnixNano())
+		return err
+	})
+	if err != nil {
+		return err
+	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: int(sessionTTL.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	return nil
 }
 
 func (a *authServer) startCeremony(c *ceremony) string {
@@ -200,10 +225,9 @@ func (a *authServer) registerFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		if st.Owner.EnrollmentReplaces {
 			st.Owner.Credentials = nil
-			// Sessions started with a replaced passkey end too.
-			a.mu.Lock()
-			clear(a.sessions)
-			a.mu.Unlock()
+			// Sessions started with a replaced passkey end too, in the same
+			// transaction.
+			st.endSessions = true
 		}
 		st.Owner.Enrollment, st.Owner.EnrollmentExpires, st.Owner.EnrollmentReplaces = "", time.Time{}, false
 		st.Owner.Credentials = append(st.Owner.Credentials, *credential)
@@ -213,7 +237,10 @@ func (a *authServer) registerFinish(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusForbidden, "access_denied", err.Error())
 		return
 	}
-	a.startSession(w)
+	if err := a.startSession(w); err != nil {
+		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the owner session could not be saved; sign in again")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -257,7 +284,10 @@ func (a *authServer) loginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	a.startSession(w)
+	if err := a.startSession(w); err != nil {
+		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the owner session could not be saved; sign in again")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

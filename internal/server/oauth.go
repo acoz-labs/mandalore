@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"log"
 	"maps"
 	"mime"
@@ -33,7 +34,7 @@ const (
 	maxFormBytes   = 16384
 	registerLimit  = 10 // registrations per registerWindow, from all peers together
 	registerWindow = 10 * time.Minute
-	maxInFlight    = 64  // codes, consent requests, ceremonies or sessions held in memory
+	maxInFlight    = 64  // codes, consent requests, ceremonies or owner sessions held at once
 	maxHint        = 120 // characters of the approving browser's User-Agent kept
 	// lastUsedEvery is how stale an installation's last_used may get before
 	// an authenticated MCP request saves it, so use writes at most this often.
@@ -41,12 +42,14 @@ const (
 )
 
 // authServer is the built-in OAuth 2.1 authorization server. Clients,
-// grants, token hashes and passkeys live in state_dir; authorization codes,
-// consent requests, passkey ceremonies and owner sessions live in memory.
+// grants, token hashes, passkeys and owner sessions live in server.db;
+// authorization codes, consent requests and passkey ceremonies live in
+// memory.
 type authServer struct {
 	issuer    string
 	owner     string
 	store     *oauthStore
+	state     *serverdb.Store // owner sessions
 	documents *documents
 	webauthn  *webauthn.WebAuthn
 	signets   map[string]*signet // by slug
@@ -58,7 +61,6 @@ type authServer struct {
 	mu         sync.Mutex
 	codes      map[string]*authCode
 	requests   map[string]*authRequest
-	sessions   map[string]*ownerSession
 	ceremonies map[string]*ceremony
 	registered []time.Time          // registrations within the last registerWindow
 	touched    map[string]time.Time // installation → last attempt to save its last_used
@@ -82,8 +84,8 @@ type authRequest struct {
 	expires           time.Time
 }
 
-func newAuthServer(c Config, signets map[string]*signet, logger *log.Logger, now func() time.Time) (*authServer, error) {
-	store, err := openOAuthStore(c.StateDir, now)
+func newAuthServer(c Config, signets map[string]*signet, state *serverdb.Store, logger *log.Logger, now func() time.Time) (*authServer, error) {
+	store, err := openOAuthStore(state, now)
 	if err != nil {
 		return nil, err
 	}
@@ -92,9 +94,9 @@ func newAuthServer(c Config, signets map[string]*signet, logger *log.Logger, now
 	if err != nil {
 		return nil, errors.New("public_url cannot serve passkeys")
 	}
-	a := &authServer{issuer: c.origin(), owner: c.Owner.Name, store: store, documents: &documents{client: documentClient(), now: now, cache: map[string]document{}},
+	a := &authServer{issuer: c.origin(), owner: c.Owner.Name, store: store, state: state, documents: &documents{client: documentClient(), now: now, cache: map[string]document{}},
 		webauthn: w, signets: signets, resources: map[string]string{}, log: logger, now: now,
-		codes: map[string]*authCode{}, requests: map[string]*authRequest{}, sessions: map[string]*ownerSession{}, ceremonies: map[string]*ceremony{}, touched: map[string]time.Time{}}
+		codes: map[string]*authCode{}, requests: map[string]*authRequest{}, ceremonies: map[string]*ceremony{}, touched: map[string]time.Time{}}
 	a.endpoints = map[string]http.Handler{
 		"/.well-known/oauth-authorization-server": http.HandlerFunc(a.metadata),
 		"/register":              http.HandlerFunc(a.register),
@@ -537,7 +539,6 @@ func (a *authServer) prune() {
 	now := a.now()
 	maps.DeleteFunc(a.codes, func(_ string, c *authCode) bool { return !now.Before(c.expires) })
 	maps.DeleteFunc(a.requests, func(_ string, r *authRequest) bool { return !now.Before(r.expires) })
-	maps.DeleteFunc(a.sessions, func(_ string, s *ownerSession) bool { return !now.Before(s.expires) })
 	maps.DeleteFunc(a.ceremonies, func(_ string, c *ceremony) bool { return !now.Before(c.expires) })
 }
 

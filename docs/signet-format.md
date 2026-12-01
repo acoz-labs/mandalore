@@ -1,5 +1,11 @@
 # Signet formats
 
+This page describes the 2.x signet, a Git checkout. From 3.0 the server reads
+only `signet.db`, one SQLite database per signet ([design](design/3.0/01-data-model.md));
+a checkout reaches it through `mandalore migrate from-2x`, which keeps every
+file verbatim and checks the result against the 2.x reader. A `signet.db`
+behaves as format 2.
+
 A signet is an explicitly selected directory independent of the calling cwd.
 It stores structured evidence, not executable policy, credentials or transcripts.
 The library reads formats 1 and 2. New signets still start in format 1; format 2
@@ -201,7 +207,9 @@ as append-only evidence like everything under `memory/`. Report export reads
 them: selecting a scope selects its records, scoped entries and labels.
 
 Releases before 2.2.0 never open `memory/scopes/`. What 2.1.2 does with a
-signet that has these files (`bin/check-old-reader` asserts each):
+signet that has these files (`bin/check-old-reader` asserts each; the script
+is retired on `main` and runs on the `2.x` branch, as do the `server reconcile`
+and `server migrate` commands below):
 
 | 2.1.2 | Behaviour |
 | --- | --- |
@@ -252,7 +260,7 @@ them.
 
 Releases before 2.3.0 never open `memory/moves/`. What 2.2.1 (95bbf17) and
 2.1.2 (79b378e) do with a signet that has a move (`bin/check-old-reader`
-asserts each against both):
+asserts each against both, on the `2.x` branch):
 
 | 2.2.1 or 2.1.2 | Behaviour |
 | --- | --- |

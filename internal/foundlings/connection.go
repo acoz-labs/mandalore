@@ -116,7 +116,15 @@ func connectionFingerprint(c Connection) string {
 // overlapsSignet reports whether a reference root overlaps the signet or
 // its machine-local state (the same place for a file signet).
 func (m *Manager) overlapsSignet(root string) bool {
-	return overlapping(root, m.memory.Root()) || overlapping(root, m.memory.LocalDir())
+	signet := m.memory.Root()
+	if s, err := m.memory.Store(); err != nil {
+		return true
+	} else if s.IsDB() {
+		// A SQLite signet's root is its database file; protect the folder
+		// that holds it.
+		signet = filepath.Dir(signet)
+	}
+	return overlapping(root, signet) || overlapping(root, m.memory.LocalDir())
 }
 
 func (m *Manager) store() (*memory.Store, error) {

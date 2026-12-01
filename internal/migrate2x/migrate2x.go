@@ -84,11 +84,11 @@ const stateFilePrefix = "state_dir/"
 // migration is verified only after that.
 func FromTwoX(ctx context.Context, o Options) (Receipt, error) {
 	r := Receipt{Slug: o.Slug, Result: signetdb.MigrationFailed}
-	cfg, err := server.LoadConfig(o.Config)
+	cfg, err := loadTwoXConfig(o.Config)
 	if err != nil {
 		return r, err
 	}
-	var sc *server.SignetConfig
+	var sc *twoXSignet
 	for i := range cfg.Signets {
 		if cfg.Signets[i].Slug == o.Slug {
 			sc = &cfg.Signets[i]
@@ -247,7 +247,7 @@ func refuseRerun(ctx context.Context, target string) error {
 
 // ---- preflight ------------------------------------------------------------------
 
-func preflight(ctx context.Context, cfg server.Config, sc server.SignetConfig, noRemoteCheck string) (string, error) {
+func preflight(ctx context.Context, cfg twoXConfig, sc twoXSignet, noRemoteCheck string) (string, error) {
 	// The 2.x server holds its locks only while it writes, so a running but
 	// idle server is found by its listener: anything answering there refuses.
 	if conn, err := net.DialTimeout("tcp", cfg.Listen, 500*time.Millisecond); err == nil {
@@ -589,50 +589,23 @@ func Verify(ctx context.Context, to string) ([]SignetVerification, bool, error) 
 // later signet refuses a changed file, and this signet's client devices,
 // replaced key for key so a rerun is idempotent.
 func importServerState(ctx context.Context, to, stateDir, slug string) (*ServerStateReceipt, error) {
-	state, err := server.ReadMigrated2xState(stateDir)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := server.ReadMigrated2xDevices(stateDir, slug)
-	if err != nil {
-		return nil, err
-	}
 	path := ServerPath(to)
 	var sdb *serverdb.Store
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+	var err error
+	if _, err = os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		sdb, err = serverdb.Create(ctx, path)
-		if err != nil {
-			return nil, err
-		}
-	} else if sdb, err = serverdb.Open(ctx, path); err != nil {
+	} else {
+		sdb, err = serverdb.Open(ctx, path)
+	}
+	if err != nil {
 		return nil, err
 	}
 	defer sdb.Close()
-	out := &ServerStateReceipt{OAuthSHA256: state.SHA256, ClientDevices: len(devices)}
+	out := &ServerStateReceipt{}
 	err = sdb.DB.Transact(ctx, func(tx *sql.Tx) error {
-		var recorded string
-		switch err := tx.QueryRowContext(ctx, "SELECT sha256 FROM state_imports WHERE source = 'oauth.json'").Scan(&recorded); {
-		case err == nil:
-			if recorded != state.SHA256 {
-				return errors.New("oauth.json changed since an earlier signet's migration; migrate every signet within one stop of the 2.x server")
-			}
-		case errors.Is(err, sql.ErrNoRows):
-			if err := writeOAuth(ctx, tx, state); err != nil {
-				return err
-			}
-			out.OAuthImported = true
-		default:
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM client_devices WHERE signet_slug = ?", slug); err != nil {
-			return err
-		}
-		for key, device := range devices {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES (?, ?, ?)", slug, key, device); err != nil {
-				return err
-			}
-		}
-		return nil
+		var err error
+		out.OAuthSHA256, out.OAuthImported, out.ClientDevices, err = server.ImportMigrated2x(ctx, tx, stateDir, slug)
+		return err
 	})
 	if err != nil {
 		return nil, err

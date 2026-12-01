@@ -54,10 +54,12 @@ read-only; it is not a full installation doctor. The [interface contract](interf
 describes binding selection, stable errors, retry ambiguity and local receipts.
 It has no automatic repair, remote sync or implicit native installation.
 
-In 2.0 the [server](server.md) backs each signet up to Git; `mandalore server
-status` shows each signet's push state, and the server guide covers a remote
-that is ahead or diverged. For a 1.x clone, explicit `memory git-init` and
-`checkpoint` and the guided menu's synchronization remain
+From 3.0 the [server](server.md) backs every `signet.db` and `server.db` up,
+encrypted, to its destinations. `mandalore server status` shows each stream's
+state, `mandalore backup restore` restores one and `mandalore backup drill`
+proves it can be restored ([Backup](server.md#backup)). A failing destination
+never fails a save, and the backup retries until it ships. For a 2.x or 1.x
+clone, explicit `memory git-init` and `checkpoint` and the guided menu's synchronization remain
 ([synchronization](synchronization.md)). If sync is pending, inspect its
 phase/head and native origin/auth configuration. If conflicted, preserve both
 histories; do not force, reset, remove another writer's lock, or rewrite

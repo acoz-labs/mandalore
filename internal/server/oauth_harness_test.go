@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,6 +134,7 @@ type oauthEnv struct {
 	browser *http.Client // the owner's browser: cookie jar, no redirects followed
 	agent   *http.Client // an MCP client: no cookies
 	passkey *passkey
+	handler atomic.Value // http.Handler: the running server's, swapped by restart
 
 	mu      sync.Mutex
 	timings map[string][]time.Duration
@@ -142,7 +144,7 @@ func oauthConfig(t *testing.T, signets ...testfixture.ServerSignet) Config {
 	t.Helper()
 	c := Config{Listen: listen, PublicURL: publicURL, StateDir: t.TempDir(), Owner: Owner{Name: "Synthetic Owner"}}
 	for i, s := range signets {
-		c.Signets = append(c.Signets, SignetConfig{Slug: string(rune('a' + i)), Root: s.Root, SignetID: s.SignetID, DeviceID: s.DeviceID, Remote: s.Remote})
+		c.Signets = append(c.Signets, SignetConfig{Slug: string(rune('a' + i)), Database: s.Database, SignetID: s.SignetID})
 	}
 	return c
 }
@@ -157,6 +159,21 @@ func startOAuth(t *testing.T, signets ...testfixture.ServerSignet) *oauthEnv {
 func startOAuthConfig(t *testing.T, c Config) *oauthEnv {
 	t.Helper()
 	e := &oauthEnv{config: c, clock: &clock{t: time.Now()}, timings: map[string][]time.Duration{}}
+	e.start(t)
+	e.tls = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.handler.Load().(http.Handler).ServeHTTP(w, r)
+	}))
+	t.Cleanup(e.tls.Close)
+	jar, _ := cookiejar.New(nil)
+	e.browser = &http.Client{Jar: jar, Transport: e.transport(t), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	e.agent = &http.Client{Transport: e.transport(t)}
+	return e
+}
+
+// start runs a server on e's configuration and clock and routes the test
+// listener to it.
+func (e *oauthEnv) start(t *testing.T) {
+	t.Helper()
 	s, err := newServer(e.config, io.Discard, fastTiming)
 	if err != nil {
 		t.Fatal(err)
@@ -164,12 +181,15 @@ func startOAuthConfig(t *testing.T, c Config) *oauthEnv {
 	s.oauth.now, s.oauth.store.now, s.oauth.documents.now = e.clock.now, e.clock.now, e.clock.now
 	startUntilCleanup(t, context.Background(), s)
 	e.server = s
-	e.tls = httptest.NewTLSServer(s.Handler())
-	t.Cleanup(e.tls.Close)
-	jar, _ := cookiejar.New(nil)
-	e.browser = &http.Client{Jar: jar, Transport: e.transport(t), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	e.agent = &http.Client{Transport: e.transport(t)}
-	return e
+	e.handler.Store(s.Handler())
+}
+
+// restart stops the server and starts a new one on the same state, as a
+// process restart does; in-memory state is gone, server.db stays.
+func (e *oauthEnv) restart(t *testing.T) {
+	t.Helper()
+	e.server.Close()
+	e.start(t)
 }
 
 // transport sends memory.example.com to the test listener, trusting its

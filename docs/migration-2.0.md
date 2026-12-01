@@ -5,6 +5,12 @@ In 1.x every device holds its own Git clone of the signet. In 2.0 one
 once, with `mandalore server migrate`. Old clones are retired, never deleted.
 This follows section 6 of the [2.0 design](design/2.0.md).
 
+This guide applies to 2.x. `init` and `verify` set up a Git-backed 2.x server,
+so they are on the `2.x` branch and run with a 2.x release; a 3.0 build has
+only `preflight` and `retire`, and its server reads `signet.db`, not a
+checkout. Cut over with 2.x, then move to 3.0 with `mandalore migrate from-2x`
+([Moving from 2.x](server.md#moving-from-2x)).
+
 ## Commands
 
 ### `preflight --clone PATH [--format json|text]`

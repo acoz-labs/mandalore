@@ -18,7 +18,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -buildvcs=fal
 
 FROM debian:bookworm-slim
 ARG TARGETARCH
-# The server runs git (checkpoint and push over SSH or HTTPS); curl serves the
+# git fetches canon sources (over SSH or HTTPS); curl serves the
 # health check, since /healthz answers loopback peers only.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
     && rm -rf /var/lib/apt/lists/* \

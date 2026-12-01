@@ -16,13 +16,28 @@ name throughout.
   "state_dir": "/example/mandalore/state",
   "owner": {"name": "Owner"},
   "signets": [
-    {"slug": "primary", "root": "/example/mandalore/signets/primary",
-     "signet_id": "signet-example", "device_id": "device-server",
-     "remote": "git@github.com:example-org/signet.git"}
-  ]
+    {"slug": "primary",
+     "database": "/example/mandalore/state/signets/primary/signet.db",
+     "signet_id": "signet-example"}
+  ],
+  "backup": {
+    "spool_dir": "/example/mandalore/spool",
+    "recipients": ["age1-SERVER-RECIPIENT", "age1-OFFLINE-RECIPIENT"],
+    "verification_keys": ["BASE64-ED25519-PUBLIC-KEY"],
+    "identity_env": "MANDALORE_BACKUP_IDENTITY",
+    "signing_key_env": "MANDALORE_BACKUP_SIGNING_KEY",
+    "destinations": [
+      {"name": "nas", "kind": "directory", "path": "/srv/backup/mandalore"}
+    ]
+  }
 }
 ```
 
+- Each signet is a `signet.db` ([A new signet](../server.md#a-new-signet), or
+  [Moving from 2.x](../server.md#moving-from-2x)). `backup` ships every
+  database, encrypted, to its destinations; the secrets come from the
+  environment variables it names ([Backup](../server.md#backup)). The
+  recipients and the key are placeholders for your own.
 - `public_url` is the origin clients use. It is the OAuth issuer and the
   passkey origin, and the server answers only requests whose `Host` is its host
   name (or a loopback name on the listen port), so `cloudflared` must pass the
@@ -30,7 +45,8 @@ name throughout.
 - `auth` stays at its default, `oauth`. `loopback-trust` is refused with a public
   URL, because every tunnelled request arrives from loopback.
 - Run the server as a service: `mandalore server install-launchd` on macOS (see
-  [local.md](local.md#3-run-it-as-a-service)), or the
+  [local.md](local.md#3-run-it-as-a-service); its plist can't pass the backup
+  secrets), or the
   [Docker image](../server.md#docker) with `"listen": "0.0.0.0:8730"` and
   `-p 127.0.0.1:8730:8730`.
 

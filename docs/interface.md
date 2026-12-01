@@ -425,14 +425,19 @@ revision's own `scope` is where the record was saved.
 ## SQLite signets (3.0, in progress on `main`, not released)
 
 Mandalore 3.0 keeps each signet in one SQLite database, `signet.db`
-([design](design/3.0/README.md)). Until the server serves it (a later 3.0
-build), two commands create and check one. Their names avoid the 2.x
+([design](design/3.0/README.md)), and the [server](server.md) serves only
+that. Two commands create and check one. Their names avoid the 2.x
 `signet create`, which still makes a Git checkout; the 3.0.0 release renames
-them.
+them. The local commands for Git checkouts (`signet create` and `bind`,
+`memory` and `call` with a binding, the menu, export preview, retention
+review, the format upgrade and the 1.x conversion) are unchanged and act only
+on checkouts. A 3.0 server refuses a checkout until it is migrated with
+`mandalore migrate from-2x`.
 
 - `mandalore signet create-db --to FILE --name NAME --device-label LABEL`
   creates an empty signet with a new server device and prints its signet ID,
-  device ID and path. It refuses an existing file.
+  device ID and path. It refuses an existing file. Name it as a signet's
+  `database` in the server configuration and the server serves it.
 - `mandalore signet check FILE` checks a signet without changing it:
   SQLite's integrity and foreign-key checks, the 2.x validation of every
   record, source, device, registration, label and journal entry, and the
@@ -456,13 +461,15 @@ Migration from 2.x:
   the signet, and the result is verified against the 2.x reader before
   the migration counts as done. A failed migration leaves its
   `signet.db` for inspection; remove it to rerun. Migrate every signet of
-  a server within one stop of it.
+  a server within one stop of it, into the same `DIR`, and use `DIR` as the
+  3.0 server's `state_dir` ([Moving from 2.x](server.md#moving-from-2x)).
+  The server refuses a signet whose latest migration isn't verified.
 - `mandalore migrate verify DIR` re-runs that verification for every
   migrated signet under `DIR`, from the archived files, without changing
   anything or needing the 2.x checkout.
 
-Backup and restore (the server runs the backup itself from the 3.0 server
-build on; until then, these work on a backup a test or tool has made):
+Backup and restore read the `backup` section of the server configuration
+([Backup](server.md#backup)); the server runs the backup itself:
 
 - `mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME]
   [--destination NAME]` restores a stream (a signet slug, or `server`) into
@@ -470,15 +477,15 @@ build on; until then, these work on a backup a test or tool has made):
   refuses a gap or a tampered object while naming the last verified point,
   and reports the point it reached. It needs the age identity from the
   environment variable the configuration names, but not the signing key.
-- `mandalore backup drill --config FILE --server-db FILE --stream NAME
-  --database FILE [--destination NAME]` restores the latest point into a
-  private temporary directory, checks it, compares it with the live
-  database, records the result in `server.db`'s health, and deletes the
-  copy.
+- `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
+  restores the latest point into a private temporary directory, checks it,
+  compares it with the live database the configuration names (`server.db`
+  for `server`), records the result in `server.db`'s health, and deletes
+  the copy.
 
 A SQLite signet keeps machine-local state (foundling connections and canon
-snapshots) in a directory beside it, `FILE.local`, which a serving process
-creates on first open.
+snapshots) in a directory beside it, `signet.db.local`, which a serving
+process creates on first open.
 
 ## Binding and provenance
 
@@ -522,7 +529,7 @@ signet does **not** initialize Git in this slice; its receipt says so explicitly
 | `memory.stale_heads` | 1 | Nothing was written; reread history (or, for a topic name, `memory scopes`) and submit the current heads; for a move, both the content and move heads |
 | `request.conflict` | 1 | Server only: the `request_id` was used with different input; nothing new was written |
 | `save.incomplete` | 1 | Server only: a save may have been written; retry only identical input with the same `request_id` |
-| `store.busy` | 3 | Another writer owns the lock; retry after it finishes |
+| `store.busy` | 3 | Another writer owns the lock; retry after it finishes. A server tool waits 1 s for it, the admin CLI 5 s; retry a tool with the same `request_id` |
 | `operation.cancelled` | 130 | Cancelled before execution, or an interrupted read/server |
 | `binding.invalid`, `store.invalid` | 1 | Inspect selected configuration/data; no automatic repair |
 | `operation.io`, `output.invalid` | 1 | Inspect I/O/output failure and any possible partial write |
@@ -540,7 +547,7 @@ response may provide no envelope at all; inspect history/journal before retrying
 
 Successful CLI mutation receipts identify immutable records and say
 `durable_locally: true`, `synchronization: "not-requested"`; the server's save
-receipts say `durable` and `backup` (see [the server](server.md#git-backup)). They do not promise
+receipts say `durable` and `backup` (see [the server](server.md#backup)). They do not promise
 remote delivery or exactly-once writes. Cancellation is checked at operation
 boundaries; synchronous filesystem work already underway is not transactionally
 rolled back or instantaneously interruptible. A published write retains its

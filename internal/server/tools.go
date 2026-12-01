@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -111,8 +110,9 @@ type JournalInput struct {
 	Entry     api.JournalWrite `json:"entry"`
 }
 
-// Receipt reports a save. Durable means published in the server's checkout;
-// backup is the Git push state at the time of the receipt.
+// Receipt reports a save. Durable means committed in signet.db; backup is
+// the backup's state at the time of the receipt: pending, failing, or off
+// without a backup (2.x's pushed, pending and failed).
 type Receipt struct {
 	SignetID string `json:"signet_id"`
 	ID       string `json:"id"`
@@ -121,13 +121,13 @@ type Receipt struct {
 	Backup   string `json:"backup"`
 }
 
-// requestKey namespaces a client's request_id so clients never share keys.
-func requestKey(clientID, id string) (string, error) {
+// requestKey namespaces a request_id by client and installation, so no two
+// installations share keys (docs/design/3.0/01-data-model.md, requests).
+func requestKey(c Client, id string) (string, error) {
 	if len(id) < 16 || len(id) > 128 || strings.TrimSpace(id) != id {
 		return "", errors.New("request_id requires 16–128 characters")
 	}
-	h := sha256.Sum256([]byte("client\x00" + clientID + "\x00" + id))
-	return hex.EncodeToString(h[:]), nil
+	return signetdb.RequestKey(c.ID, c.Installation, id), nil
 }
 
 func catalog() map[string]api.Operation {
@@ -212,9 +212,6 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	if isWrite(name) && !c.CanWrite() {
 		return result(api.Failure("access.denied", "This client is read-only.", false))
 	}
-	if isWrite(name) && s.writesPaused() {
-		return result(api.Failure("backup.remote_ahead", "Writes are paused: the backup remote has commits this server lacks. Nothing was saved; the operator must reconcile (see mandalore server status).", false))
-	}
 	if name == "memory_context" {
 		var in ContextInput
 		if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
@@ -264,7 +261,7 @@ func (s *signet) remember(c Client, m *memory.Service, raw []byte) api.Envelope 
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 		return api.Failure("input.invalid", "Invalid memory_remember input.", false)
 	}
-	key, err := requestKey(c.ID, in.RequestID)
+	key, err := requestKey(c, in.RequestID)
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
@@ -280,7 +277,7 @@ func (s *signet) journal(c Client, m *memory.Service, raw []byte) api.Envelope {
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 		return api.Failure("input.invalid", "Invalid memory_journal_append input.", false)
 	}
-	key, err := requestKey(c.ID, in.RequestID)
+	key, err := requestKey(c, in.RequestID)
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
@@ -296,7 +293,7 @@ func (s *signet) nameScope(c Client, m *memory.Service, raw []byte) api.Envelope
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 		return api.Failure("input.invalid", "Invalid memory_name_scope input.", false)
 	}
-	key, err := requestKey(c.ID, in.RequestID)
+	key, err := requestKey(c, in.RequestID)
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
@@ -312,7 +309,7 @@ func (s *signet) move(c Client, m *memory.Service, raw []byte) api.Envelope {
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 		return api.Failure("input.invalid", "Invalid memory_move input.", false)
 	}
-	key, err := requestKey(c.ID, in.RequestID)
+	key, err := requestKey(c, in.RequestID)
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}

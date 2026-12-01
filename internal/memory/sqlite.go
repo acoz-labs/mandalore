@@ -58,6 +58,9 @@ type DBOptions struct {
 	// ReadOnly opens without changing anything: no schema upgrade, and
 	// every write refused.
 	ReadOnly bool
+	// WriteWait is how long a write waits for another process's write
+	// lock before ErrWriterBusy; 0 keeps the default 5 s.
+	WriteWait time.Duration
 }
 
 // CreateDBInput names a new SQLite signet and its server device.
@@ -88,7 +91,7 @@ func OpenDB(path string, o DBOptions) (*Store, error) {
 	if o.ReadOnly {
 		open = signetdb.OpenReadOnly
 	}
-	db, err := open(bg, abs, signetdb.Options{})
+	db, err := open(bg, abs, signetdb.Options{WriteWait: o.WriteWait})
 	if err != nil {
 		return nil, err
 	}

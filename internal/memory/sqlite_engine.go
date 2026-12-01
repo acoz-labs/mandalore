@@ -214,6 +214,22 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 	return &Service{store: s, author: author}, nil
 }
 
+// OpenReadOnlyServiceDB opens a SQLite signet for reads with no author, for
+// a view such as canon refresh that runs beside the writer. Its LocalDir is
+// created if missing.
+func OpenReadOnlyServiceDB(path string, o DBOptions) (*Service, error) {
+	o.ReadOnly = true
+	s, err := OpenDB(path, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.db.local, 0700); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return &Service{store: s}, nil
+}
+
 // LocalDir holds the signet's machine-local state: the checkout itself for
 // a file signet (its ignored .mandalore folder), and a directory beside
 // signet.db for a SQLite one.

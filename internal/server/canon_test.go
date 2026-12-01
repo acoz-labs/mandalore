@@ -12,6 +12,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -20,14 +21,14 @@ import (
 // remote. Only the test publishes to that remote; cleanup checks that the
 // server never moved its refs.
 type canonSource struct {
-	testfixture.ServerSignet
+	testfixture.GitSignet
 	memory *memory.Service
 	refs   string
 }
 
 func newCanonSource(t *testing.T) *canonSource {
 	t.Helper()
-	c := &canonSource{ServerSignet: testfixture.NewServerSignet(t, "canon")}
+	c := &canonSource{GitSignet: testfixture.NewGitSignet(t, "canon")}
 	var err error
 	if c.memory, err = memory.OpenService(c.Root, memory.Authorship{DeviceID: c.DeviceID, Actor: "Synthetic Canon Owner", Harness: "test"}); err != nil {
 		t.Fatal(err)
@@ -63,10 +64,11 @@ func (c *canonSource) publish(t *testing.T, body string) string {
 // locator to C's file:// remote.
 func registerCanon(t *testing.T, p testfixture.ServerSignet, c *canonSource) string {
 	t.Helper()
-	primary, err := memory.OpenService(p.Root, memory.Authorship{DeviceID: p.DeviceID, Actor: "Synthetic Owner", Harness: "test"})
+	primary, err := memory.OpenServiceDB(p.Database, memory.Authorship{DeviceID: p.DeviceID, Actor: "Synthetic Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI, LocalDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer primary.Close()
 	head := testfixture.Git(t, c.Root, "rev-parse", "HEAD")
 	reg, err := primary.WriteFoundling(memory.FoundlingWrite{Name: "Synthetic canon", Description: "Reference signet", Mode: "canon", Branch: "main", SourceSignetID: c.SignetID,
 		Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/synthetic/canon.git"}, Pin: memory.SourcePin{Algorithm: "git-sha1", Value: head}, State: "active", Reason: "Synthetic canon registration"})
@@ -266,14 +268,16 @@ func TestCanonPromotionNeedsWriteScopeAndRecordsTheClient(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &promoted); err != nil || !promoted.OK {
 		t.Fatal(text, err)
 	}
-	var devices map[string]string
-	if err := readState(filepath.Join(config.StateDir, "signets", "a", "devices.json"), &devices); err != nil || devices["c1"] == "" {
-		t.Fatalf("c1 not enrolled: %v %v", devices, err)
+	devices := clientDevices(t, config, "a")
+	if devices["c1"] == "" {
+		t.Fatalf("c1 not enrolled: %v", devices)
 	}
-	var r memory.Revision
-	readJSON(t, filepath.Join(p.Root, "memory/records", promoted.Result.RecordID, promoted.Result.ID+".json"), &r)
-	if want := (memory.Authorship{DeviceID: devices["c1"], Actor: "Synthetic Owner", Harness: "claude-code"}); r.Authorship != want || r.Body != "Adopted: synthetic fixtures only." {
-		t.Fatalf("promotion authorship %+v", r.Authorship)
+	history, err := view(t, p.Database).History(promoted.Result.RecordID)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history %+v: %v", history, err)
+	}
+	if want := (memory.Authorship{DeviceID: devices["c1"], Actor: "Synthetic Owner", Harness: "claude-code"}); history[0].Authorship != want || history[0].Body != "Adopted: synthetic fixtures only." {
+		t.Fatalf("promotion authorship %+v", history[0].Authorship)
 	}
 }
 
@@ -293,10 +297,11 @@ func TestLegacyFoundlingsReadFromConfiguredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	primary, err := memory.OpenService(p.Root, memory.Authorship{DeviceID: p.DeviceID, Actor: "Synthetic Owner", Harness: "test"})
+	primary, err := memory.OpenServiceDB(p.Database, memory.Authorship{DeviceID: p.DeviceID, Actor: "Synthetic Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI, LocalDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer primary.Close()
 	reg, err := primary.WriteFoundling(memory.FoundlingWrite{Name: "Synthetic history", Description: "Pinned notes", Source: source, Pin: view.Pin, State: "active", Reason: "Synthetic legacy registration"})
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +326,7 @@ func TestLegacyFoundlingsReadFromConfiguredRoots(t *testing.T) {
 	if !strings.Contains(text, `"ok":true`) {
 		t.Fatal(text)
 	}
-	if _, err := os.Stat(filepath.Join(p.Root, ".mandalore/foundlings")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(p.Database+".local", ".mandalore/foundlings")); !os.IsNotExist(err) {
 		t.Fatal("server wrote a local connection", err)
 	}
 }
@@ -363,10 +368,11 @@ func TestFoundlingToolsFollowConfiguration(t *testing.T) {
 func TestCanonSourcesFailIndependently(t *testing.T) {
 	p := testfixture.NewServerSignet(t, "primary")
 	healthy, failing := newCanonSource(t), newCanonSource(t)
-	primary, err := memory.OpenService(p.Root, memory.Authorship{DeviceID: p.DeviceID, Actor: "Synthetic Owner", Harness: "test"})
+	primary, err := memory.OpenServiceDB(p.Database, memory.Authorship{DeviceID: p.DeviceID, Actor: "Synthetic Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI, LocalDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer primary.Close()
 	remotes := map[string]string{}
 	ids := map[*canonSource]string{}
 	for name, c := range map[string]*canonSource{"healthy": healthy, "failing": failing} {

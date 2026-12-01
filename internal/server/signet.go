@@ -13,35 +13,29 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
-	signetsync "github.com/acoz-labs/mandalore/internal/sync"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
-// Backup is a signet's Git delivery state, persisted for `server status`.
-type Backup struct {
-	State     string `json:"state"`  // pushed, pending, failed or unknown before the first push
-	Remote    string `json:"remote"` // current, ahead, unreachable or unknown
-	Pending   bool   `json:"pending_push"`
-	Head      string `json:"pushed_head,omitempty"`
-	LastPush  string `json:"last_push,omitempty"`
-	LastError string `json:"last_error,omitempty"`
-}
-
-// signet owns one checkout. Its mutex serializes memory work and checkpoints;
-// pushes run outside it so a slow remote never blocks reads or saves.
+// signet owns one signet.db. Its mutex serializes memory work; the backup
+// loop runs outside it, so a slow destination never blocks reads or saves.
 type signet struct {
 	config SignetConfig
 	owner  string
-	state  string
 	auth   Authenticator
 	// protected serves MCP behind OAuth bearer tokens; nil for local auth.
 	protected http.Handler
 	log       *log.Logger
 	timing    timing
 	memory    *memory.Service
-	git       *signetsync.Synchronizer
-	blocked   bool
+	state     *serverdb.Store
+	// ship backs this signet up, recording its progress in backupState;
+	// both nil when the configuration has no backup.
+	ship        *backup.Shipper
+	backupState *serverdb.Store
 	// foundlings serves the configured canon and legacy references; canon
 	// refreshes them through its own read-only view, outside mu.
 	foundlings foundlings.Config
@@ -52,60 +46,88 @@ type signet struct {
 	handlers map[string]http.Handler
 	contexts contextSessions
 
-	backupMu sync.Mutex
-	backup   Backup
-	writes   uint64
-	kick     chan struct{}
+	kick chan struct{}
 }
 
+// timing is the backup loop's poll interval and canon's refresh interval.
 type timing struct {
-	debounce, retry, push, canon time.Duration
+	debounce, canon time.Duration
 }
 
 // canonTransport rewrites canon source locators to local test remotes. Only
 // tests set it; production fetches the registered locator.
 var canonTransport func(string) string
 
-// pushHook runs in a backup push just before it contacts the remote. Only
-// tests set it; production leaves it nil.
-var pushHook func(context.Context)
+// serverWriteWait is how long a tool's write waits for another process's
+// write lock (an admin command) before store.busy, which the client may
+// retry with the same request_id. It is shorter than the admin CLI's 5 s so
+// a tool call never stalls long behind one.
+const serverWriteWait = time.Second
 
-func openSignet(c Config, sc SignetConfig, logger *log.Logger, t timing) (*signet, error) {
-	m, err := memory.OpenService(sc.Root, memory.Authorship{DeviceID: sc.DeviceID, Actor: c.Owner.Name, Harness: "mandalore-server"})
+func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Logger, t timing) (*signet, error) {
+	// Machine-local state (foundling connections, canon snapshots) lives
+	// beside the database, in signet.db.local.
+	opts := memory.DBOptions{Via: signetdb.ViaMCP, WriteWait: serverWriteWait}
+	// Opened for writing first, so an older schema is upgraded before the
+	// server device is read.
+	probe, err := memory.OpenDB(sc.Database, opts)
 	if err != nil {
-		return nil, fmt.Errorf("signet %s: cannot open root as a valid signet with the server device", sc.Slug)
+		return nil, fmt.Errorf("signet %s: cannot open its database: %w", sc.Slug, err)
+	}
+	device, err := probe.DB().Meta(bg, "server_device_id")
+	probe.Close()
+	if err != nil {
+		return nil, fmt.Errorf("signet %s: database names no server device", sc.Slug)
+	}
+	m, err := memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: "mandalore-server"}, opts)
+	if err != nil {
+		return nil, fmt.Errorf("signet %s: cannot open its database for serving: %w", sc.Slug, err)
 	}
 	if m.ID() != sc.SignetID {
+		m.Close()
 		return nil, fmt.Errorf("signet %s: identity does not match signet_id", sc.Slug)
 	}
 	// The server is the signet's only writer, so reads may reuse the
-	// validated graph between its own writes.
+	// validated graph between writes; a write by another process (the admin
+	// CLI) is noticed by the store's version.
 	m.CacheReads()
-	g, err := signetsync.Open(sc.Root, sc.SignetID)
-	if err != nil {
-		return nil, fmt.Errorf("signet %s: cannot open checkout", sc.Slug)
+	// Request keys answer retries for 30 days; older ones go at each start.
+	if store, err := m.Store(); err == nil {
+		if _, err := store.DB().PruneRequests(bg, time.Now().AddDate(0, 0, -signetdb.RequestKeyDays)); err != nil {
+			logger.Printf("signet %s: cannot prune old request keys", sc.Slug)
+		}
 	}
-	s := &signet{config: sc, owner: c.Owner.Name, state: filepath.Join(c.StateDir, "signets", sc.Slug), log: logger, timing: t, memory: m, git: g,
-		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, backup: Backup{State: "unknown", Remote: "unknown"}, kick: make(chan struct{}, 1)}
+	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state,
+		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, kick: make(chan struct{}, 1)}
 	switch c.auth() {
 	case AuthLoopbackTrust:
 		s.auth = loopbackTrust{scope: c.LocalScope}
 	case AuthInsecureTest:
 		s.auth = newTestAuthenticator(c.TestClients, sc.Slug)
 	}
-	if err := os.MkdirAll(s.state, 0700); err != nil {
-		return nil, fmt.Errorf("signet %s: cannot create its state directory", sc.Slug)
-	}
-	if err := readState(filepath.Join(s.state, "devices.json"), &s.devices); err != nil {
+	rows, err := state.DB.Reader.QueryContext(bg, "SELECT device_key, device_id FROM client_devices WHERE signet_slug = ?", sc.Slug)
+	if err != nil {
+		m.Close()
 		return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
 	}
-	if err := readState(filepath.Join(s.state, "backup.json"), &s.backup); err != nil {
-		return nil, fmt.Errorf("signet %s: backup state unreadable", sc.Slug)
+	for rows.Next() {
+		var key, id string
+		if err := rows.Scan(&key, &id); err != nil {
+			rows.Close()
+			m.Close()
+			return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
+		}
+		s.devices[key] = id
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		m.Close()
+		return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
 	}
 	s.foundlings = foundlingConfig(sc)
 	if len(sc.Canon) > 0 {
-		view, err := memory.OpenReadOnlyService(sc.Root)
+		view, err := memory.OpenReadOnlyServiceDB(sc.Database, memory.DBOptions{})
 		if err != nil {
+			m.Close()
 			return nil, fmt.Errorf("signet %s: cannot open a canon refresh view", sc.Slug)
 		}
 		s.canon = foundlings.NewConfigured(view, s.foundlings)
@@ -200,21 +222,18 @@ func (s *signet) author(c Client, session *string) (memory.Authorship, error) {
 		if err != nil {
 			return memory.Authorship{}, err
 		}
-		s.devices[c.device()] = device
-		if err := writeState(filepath.Join(s.state, "devices.json"), s.devices); err != nil {
+		if _, err := s.state.DB.Writer.ExecContext(bg, `INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES (?, ?, ?)
+			ON CONFLICT (signet_slug, device_key) DO UPDATE SET device_id = excluded.device_id`, s.config.Slug, c.device(), device); err != nil {
 			return memory.Authorship{}, err
 		}
+		s.devices[c.device()] = device
 	}
 	return memory.Authorship{DeviceID: device, Actor: s.owner, Harness: cmp.Or(c.Harness, c.Kind), SessionID: session}, nil
 }
 
 // enroll records an approved client's device at approval, so provenance
-// names it before its first write. While writes are paused it waits for the
-// first write instead.
+// names it before its first write.
 func (s *signet) enroll(c Client) error {
-	if s.blocked || s.writesPaused() {
-		return nil
-	}
 	s.mu.Lock()
 	_, known := s.devices[c.device()]
 	_, err := s.author(c, nil)
@@ -225,168 +244,87 @@ func (s *signet) enroll(c Client) error {
 	return err
 }
 
-// startup refuses to serve a signet whose remote has commits the checkout
-// lacks: a surprise remote commit means another writer is still alive.
-func (s *signet) startup(ctx context.Context) {
-	s.backupMu.Lock()
-	pushed := s.backup.Head
-	s.backupMu.Unlock()
-	check, cancel := context.WithTimeout(ctx, s.timing.push)
-	defer cancel()
-	state, err := s.git.RemoteState(check, s.config.Remote, pushed, true)
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
-	// A previous run's failure is rechecked here; the first push settles it.
-	s.backup.State = "unknown"
-	if s.backup.Pending {
-		s.backup.State = "pending"
-	}
-	s.backup.Remote = "" // recheck, so a blocked signet logs why on every start
-	switch {
-	case err != nil:
-		s.backup.Remote = "unreachable"
-		s.log.Printf("signet %s: remote unreachable at startup; serving and retrying backup", s.config.Slug)
-	case state == signetsync.RemoteCurrent:
-		s.backup.Remote = state
-	default:
-		s.blocked = true
-		s.remoteMoved(state)
-	}
-	s.saveBackup()
-}
+// Backup states a receipt reports: the write is committed, and its backup
+// is pending or failing; "off" when the configuration has no backup. Only
+// server status sees a stream shipped.
+const (
+	backupOff     = "off"
+	backupPending = "pending"
+	backupFailing = "failing"
+)
 
-// remoteMoved records that the remote has commits this checkout lacks and
-// pauses writes, so a fast-forward reconcile stays possible. It logs once per
-// change. The caller holds backupMu.
-func (s *signet) remoteMoved(state string) {
-	if s.backup.Remote != state {
-		switch state {
-		case signetsync.RemoteDiverged:
-			s.log.Printf("signet %s: diverged: local and remote both have commits; manual recovery needed (see docs/server.md)", s.config.Slug)
-		case signetsync.RemoteMoved:
-			s.log.Printf("signet %s: remote ahead or diverged (no pushed head recorded): run mandalore server reconcile, which refuses diverged history (see docs/server.md)", s.config.Slug)
-		default:
-			s.log.Printf("signet %s: remote ahead: run mandalore server reconcile", s.config.Slug)
-		}
-	}
-	s.backup.State, s.backup.Remote = "failed", state
-}
-
-// writesPaused reports whether the remote is ahead or diverged, or may be. Reads continue;
-// writes would only widen what reconcile has to repair.
-func (s *signet) writesPaused() bool {
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
-	switch s.backup.Remote {
-	case signetsync.RemoteAheadOf, signetsync.RemoteDiverged, signetsync.RemoteMoved:
-		return true
-	}
-	return false
-}
-
-// wrote records a published write and schedules a debounced push. It returns
-// the backup state for the write's receipt.
+// wrote nudges the backup loop after a commit and returns the backup state
+// for the write's receipt. A failing backup never fails a save.
 func (s *signet) wrote() string {
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
-	s.writes++
-	s.backup.Pending = true
-	if s.backup.State != "failed" {
-		s.backup.State = "pending"
+	if s.ship == nil {
+		return backupOff
 	}
-	s.saveBackup()
 	select {
 	case s.kick <- struct{}{}:
 	default:
 	}
-	return s.backup.State
-}
-
-// saveBackup persists the state; the caller holds backupMu. Losing it only
-// makes `server status` stale, so a failure is logged, not fatal.
-func (s *signet) saveBackup() {
-	if err := writeState(filepath.Join(s.state, "backup.json"), s.backup); err != nil {
-		s.log.Printf("signet %s: cannot record backup state", s.config.Slug)
+	if streamFailing(s.backupState, s.config.Slug) {
+		return backupFailing
 	}
+	return backupPending
 }
 
-// deliver pushes after writes settle for the debounce interval, and retries
-// on a timer while a push is pending or the remote is not known current. A
-// failed push is never fatal: the memory is already durable in the checkout.
-func (s *signet) deliver(ctx context.Context) {
-	retry := time.NewTicker(s.timing.retry)
-	defer retry.Stop()
-	s.push(ctx)
+// streamFailing reports whether any destination of a stream is failing.
+func streamFailing(state *serverdb.Store, stream string) bool {
+	var n int
+	if err := state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM backup_state WHERE stream = ? AND state = 'failing'", stream).Scan(&n); err != nil {
+		return true
+	}
+	return n > 0
+}
+
+// walThreshold is the WAL size at which the backup loop checkpoints.
+const walThreshold = 4 << 20
+
+// deliver runs a stream's backup until ctx ends: it seals new commits
+// within about a second of them (from this process or another), uploads,
+// and checkpoints when the WAL passes walThreshold or every minute. PR 6's
+// upkeep scheduler adds the daily snapshot and the drill.
+func deliver(ctx context.Context, ship *backup.Shipper, path string, kick <-chan struct{}, logf func(string, ...any), t timing) {
+	poll := time.NewTicker(t.debounce)
+	defer poll.Stop()
+	checkpoint := time.NewTicker(time.Minute)
+	defer checkpoint.Stop()
+	failing := map[string]bool{}
+	// report logs a step when it starts failing, not on every retry.
+	report := func(what string, err error) {
+		if err != nil && !failing[what] && ctx.Err() == nil {
+			logf("backup: %s failing; retrying", what)
+		}
+		failing[what] = err != nil
+	}
+	step := func(force bool) {
+		_, err := ship.Poll(ctx)
+		report("seal", err)
+		if err != nil {
+			// The upload would report the stream shipped while its commits
+			// can't be sealed; the stream is failing until a seal works.
+			if ctx.Err() == nil {
+				report("failing state", ship.MarkFailing(ctx))
+			}
+			return
+		}
+		if info, statErr := os.Stat(path + "-wal"); force || statErr == nil && info.Size() > walThreshold {
+			_, err := ship.Checkpoint(ctx)
+			report("checkpoint", err)
+		}
+		report("upload", ship.Upload(ctx))
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.kick:
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(s.timing.debounce):
-			}
-		case <-retry.C:
-			// Retry pending pushes, and keep checking a remote not known to be
-			// current, so one that returns ahead pauses writes before the next.
-			s.backupMu.Lock()
-			idle := !s.backup.Pending && s.backup.Remote == signetsync.RemoteCurrent
-			s.backupMu.Unlock()
-			if idle {
-				continue
-			}
+		case <-kick:
+			step(false)
+		case <-poll.C:
+			step(false)
+		case <-checkpoint.C:
+			step(true)
 		}
-		s.push(ctx)
-	}
-}
-
-func (s *signet) push(ctx context.Context) {
-	s.backupMu.Lock()
-	seen := s.writes
-	s.backupMu.Unlock()
-	s.mu.Lock()
-	_, err := s.git.Checkpoint(ctx)
-	s.mu.Unlock()
-	var head, state string
-	if err == nil {
-		s.backupMu.Lock()
-		pushed := s.backup.Head
-		s.backupMu.Unlock()
-		if pushHook != nil {
-			pushHook(ctx)
-		}
-		pushCtx, cancel := context.WithTimeout(ctx, s.timing.push)
-		head, err = s.git.Push(pushCtx, s.config.Remote)
-		if errors.Is(err, signetsync.ErrRemoteAhead) {
-			if state, err = s.git.RemoteState(pushCtx, s.config.Remote, pushed, true); err == nil {
-				err = signetsync.ErrRemoteAhead
-			}
-		}
-		cancel()
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
-	defer s.saveBackup()
-	switch {
-	case errors.Is(err, signetsync.ErrRemoteAhead) && state != signetsync.RemoteCurrent:
-		s.remoteMoved(state)
-		s.backup.LastError = state
-	case err != nil:
-		s.backup.Remote, s.backup.LastError = "unreachable", "push not confirmed; retrying"
-	default:
-		s.backup.Remote, s.backup.LastError = signetsync.RemoteCurrent, ""
-		if head != "" {
-			s.backup.Head, s.backup.LastPush = head, time.Now().UTC().Format(time.RFC3339)
-		}
-		if s.writes == seen {
-			s.backup.State, s.backup.Pending = "pushed", false
-		}
-	}
-	if s.backup.Pending && s.backup.State != "failed" {
-		s.backup.State = "pending"
 	}
 }

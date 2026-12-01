@@ -12,6 +12,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
 // The no-moves goldens (#250): read outputs that 2.2.0 (main at e3c9712)
@@ -34,10 +35,18 @@ type goldenCall struct {
 	Output string `json:"output"`
 }
 
+// On 3.0 the server reads signet.db, so the format 2 fixture is also
+// migrated, as mandalore migrate from-2x does, and read from signet.db
+// against the same golden. Format 1 doesn't migrate (2.x upgrades it
+// first), so it is read with the 2.x reader only.
 func TestNoMoveReadsMatchGoldens(t *testing.T) {
 	write := os.Getenv("MANDALORE_WRITE_NOMOVE_GOLDEN") == "1"
-	for _, format := range []string{"format1", "format2"} {
-		t.Run(format, func(t *testing.T) {
+	for _, run := range []struct{ name, format string }{{"format1", "format1"}, {"format2", "format2"}, {"format2 on signet.db", "format2"}} {
+		t.Run(run.name, func(t *testing.T) {
+			format := run.format
+			if write && run.name != format {
+				t.Skip("goldens are written from the 2.x reader")
+			}
 			if write {
 				writeNoMoveFixture(t, format)
 			}
@@ -45,7 +54,36 @@ func TestNoMoveReadsMatchGoldens(t *testing.T) {
 			if err := os.CopyFS(root, os.DirFS(filepath.Join(nomoveFixtures, format))); err != nil {
 				t.Fatal(err)
 			}
-			got := noMoveReads(t, root)
+			entries, err := os.ReadDir(filepath.Join(root, "memory/records"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var records []string
+			for _, entry := range entries {
+				if entry.IsDir() {
+					records = append(records, entry.Name())
+				}
+			}
+			svc, err := memory.OpenReadOnlyService(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.name != format {
+				store, err := memory.Open(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				devices, err := store.DeviceIDs()
+				if err != nil || len(devices) == 0 {
+					t.Fatal(devices, err)
+				}
+				migrated := testfixture.MigrateCheckout(t, root, devices[0])
+				if svc, err = memory.OpenReadOnlyServiceDB(migrated.Database, memory.DBOptions{LocalDir: t.TempDir()}); err != nil {
+					t.Fatal(err)
+				}
+				defer svc.Close()
+			}
+			got := noMoveReads(t, svc, records)
 			path := filepath.Join(nomoveGoldens, format+".json")
 			if write {
 				b, err := json.MarshalIndent(got, "", "  ")
@@ -84,12 +122,8 @@ func TestNoMoveReadsMatchGoldens(t *testing.T) {
 // recall is memory recall on a verified snapshot (foundlings openCanon), and
 // canon promotion's head lookup is an exact-scope store recall, so both are
 // covered by the memory calls here on the same data.
-func noMoveReads(t *testing.T, root string) []goldenCall {
+func noMoveReads(t *testing.T, svc *memory.Service, records []string) []goldenCall {
 	t.Helper()
-	svc, err := memory.OpenReadOnlyService(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	a := api.New(svc, true)
 	var out []goldenCall
 	call := func(name, input string) {
@@ -124,7 +158,7 @@ func noMoveReads(t *testing.T, root string) []goldenCall {
 		t.Fatal(err)
 	}
 	out = append(out, goldenCall{"memory_context start", text})
-	store, err := memory.Open(root)
+	store, err := svc.Store()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,15 +176,7 @@ func noMoveReads(t *testing.T, root string) []goldenCall {
 	}
 	// History gains fields in #250, so only its pages of revisions are
 	// pinned: the items, next_offset and truncated of each page.
-	entries, err := os.ReadDir(filepath.Join(root, "memory/records"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		id := entry.Name()
-		if !entry.IsDir() {
-			continue
-		}
+	for _, id := range records {
 		for _, limit := range []int{1, 50} {
 			input := fmt.Sprintf(`{"record_id":%q,"limit":%d}`, id, limit)
 			v := a.Call(context.Background(), "memory_history", []byte(input))

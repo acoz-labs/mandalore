@@ -694,6 +694,82 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
 - The plugin (`plugins/claude/`) and `.claude-plugin/marketplace.json` are
   not touched by this or any PR in the build.
 
+**PR 5 as built.**
+
+- **Server.** `openSignet` opens `signet.db` with `ViaMCP`, reads the
+  server device from `signet_meta`, prunes request keys older than 30 days
+  and reads `client_devices`. Each signet and `server.db` get a backup
+  shipper when the configuration has a `backup` section; `Start` takes each
+  stream's snapshot, then one loop per stream seals within about a second
+  of a commit, checkpoints past 4 MiB of WAL or every minute, and uploads.
+  `Run` ends with one bounded seal and upload. A tool's save waits 1 s for
+  another process's write lock, then `store.busy` (the note records it).
+- **State.** OAuth state is `server.db` (`oauth_db.go`), reloaded through
+  `oauth_meta`'s version (schema step 4). Owner sessions are rows with a
+  CSRF token derived from the cookie, so they outlast a restart; replacing
+  the passkeys ends them in the same transaction. The 2.x import is one
+  function, `server.ImportMigrated2x`, shared by `migrate from-2x` and the
+  tests, and saves through the server's own `saveOAuth`.
+- **Configuration.** `database` replaces `root`, `device_id` and `remote`;
+  the backup section moved into the server configuration, and the backup
+  CLI reads it there (`backup drill` finds `server.db` and the database
+  from it). `migrate from-2x` reads the 2.x configuration with its own
+  strict reader.
+- **Self-review fixes.** Backup bookkeeping moved to `backup-state.db`
+  (an idle server shipped `server.db`'s own bookkeeping every poll); a
+  failed seal marks the stream `failing` instead of letting the next upload
+  report it shipped; an OAuth reload is one read transaction; a save keeps
+  an installation's role; the backup secrets leave the process environment
+  once loaded, so canon refresh's `git` and `ssh` never inherit them;
+  `server status` checks each database's `signet_id`. Tests:
+  `TestIdleServerShipsNothing`, `TestSealFailureIsFailing`,
+  `TestOAuthSaveKeepsInstallationRoles`,
+  `TestBackupSecretsLeaveTheEnvironment`, `TestStatusChangesNothing`.
+- **Deviations.** Receipts say `backup: "off"` with no backup configured
+  (note, build decisions). A served signet's local state is
+  `signet.db.local`, as the note says, not under `state_dir`. The
+  foundling root check protects the folder holding `signet.db`, since the
+  signet's root is now a file. The PR 4 review low is in: a generation's
+  first object syncs its folder and the stream's in their parents.
+- **Tests changed**, each keeping its assertion unless named:
+  - `server_test.go`: isolation and authorship read rows;
+    `TestBackupPushesAndRetries` became `TestBackupShipsAndRetries`
+    (shipped, then failing with the destination gone, a `failing`
+    receipt, recovery, and a restore holding the writes). Removed with
+    their behaviour: `TestServerHelpersOutlastBackgroundPush`, the two
+    remote-ahead tests and `TestDivergedSignetStaysRefused`.
+  - `authorship_test.go`: `journalAuthor` and labels read rows;
+    `TestEarlierAuthorshipIsUnchanged` compares the `writes` rows.
+  - `remember_input_test.go`: `signetFiles` became `signetRows`.
+    `TestRememberMidWriteFailureStaysIncomplete` became
+    `TestSecondWriterMakesASaveBusyThenRetries`: a save is one
+    transaction, so a partial save can't happen.
+  - Forks and move conflicts (`TestMemoryContextEitherOrAddsConflicts`,
+    `TestMemoryContextNamesMoveConflicts`) are written as a second clone's
+    files on a 2.x format 2 checkout and migrated: `signet.db` refuses a
+    stale `supersedes`, as 2.x format 2 does.
+  - Canon sources stay 2.x Git signets (`testfixture.NewGitSignet`):
+    canon refresh fetches them over Git.
+  - OAuth tests seed 2.x state through the import, and inject read and
+    save failures through a test hook instead of file modes.
+    `TestUpdateSavedButUnreadable` and the 2.0.1 rollback checks are
+    removed: 3.0 never rereads after a save or writes `oauth.json`.
+  - `cmd/mandalore`: the compiled test creates a `signet.db` with
+    `signet create-db`, serves it with a backup, and restores the write
+    with `backup restore`. The `server migrate` tests keep preflight and
+    retire; the init and verify tests and both old-reader tests are
+    removed.
+  - No-move goldens: the format 2 fixture is also migrated and read from
+    `signet.db`, matching the 2.2.0 goldens byte for byte; the goldens
+    are unchanged.
+  - New: `TestMigratedClientKeepsWorking`,
+    `TestNewSignetIsServedAndAnUnverifiedMigrationIsNot`,
+    `TestOwnerSessionOutlastsRestart`,
+    `TestLoadConfigRefusesA2xConfiguration`,
+    `TestRemovedServerCommandsAreUnknown`,
+    `TestPruneRequestsKeepsRecentKeys`,
+    `TestNewGenerationFoldersAreSynced`.
+
 ### PR 6: upkeep and health
 
 - **New package `internal/upkeep`**: a scheduler driven by `jobs_schedule`

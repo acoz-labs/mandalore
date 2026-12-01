@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -118,7 +120,7 @@ func TestMemoryContextAnswersInHookEnvelope(t *testing.T) {
 
 func TestMemoryContextEmptySignet(t *testing.T) {
 	s := testfixture.NewServerSignet(t, "empty")
-	m, err := memory.OpenReadOnlyService(s.Root)
+	m, err := memory.OpenReadOnlyServiceDB(s.Database, memory.DBOptions{LocalDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,10 +223,16 @@ func BenchmarkMemoryContext(b *testing.B) {
 func contextService(t *testing.T, writes ...memory.Write) (*memory.Service, []string) {
 	t.Helper()
 	s := testfixture.NewServerSignet(t, "context")
-	m, err := memory.OpenService(s.Root, memory.Authorship{DeviceID: s.DeviceID, Actor: "Synthetic server", Harness: "test"})
+	m, err := memory.OpenServiceDB(s.Database, memory.Authorship{DeviceID: s.DeviceID, Actor: "Synthetic server", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI, LocalDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { m.Close() })
+	return m, rememberAll(t, m, writes...)
+}
+
+func rememberAll(t *testing.T, m *memory.Service, writes ...memory.Write) []string {
+	t.Helper()
 	ids := []string{}
 	for _, w := range writes {
 		w.Basis, w.Reason = "observation", "Synthetic context fixture"
@@ -234,7 +242,44 @@ func contextService(t *testing.T, writes ...memory.Write) (*memory.Service, []st
 		}
 		ids = append(ids, r.RecordID)
 	}
-	return m, ids
+	return ids
+}
+
+// migratedService builds content on a 2.x format 2 checkout, where a
+// second clone can fork a record or move it again (writeFork,
+// writeConcurrentMove), then serves it from the signet.db a migration makes
+// of it: on 3.0 only a migration brings such content.
+func migratedService(t *testing.T, build func(m *memory.Service)) *memory.Service {
+	t.Helper()
+	root, device := testfixture.NewFormat2Checkout(t)
+	author := memory.Authorship{DeviceID: device, Actor: "Synthetic server", Harness: "test"}
+	old, err := memory.OpenService(root, author)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build(old)
+	s := testfixture.MigrateCheckout(t, root, device)
+	m, err := memory.OpenServiceDB(s.Database, author, memory.DBOptions{Via: signetdb.ViaCLI, LocalDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	return m
+}
+
+// writeFork writes what a second clone's correction of r's predecessors
+// would add: a revision beside r with another body.
+func writeFork(t *testing.T, root string, r memory.Revision, body string) string {
+	t.Helper()
+	r.ID, r.Body, r.ChangeReason = memory.NewID("revision"), body, "Corrected on another clone"
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "memory/records", r.RecordID, r.ID+".json"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return r.ID
 }
 
 // #227: the packer used to skip a top hit whose whole claim didn't fit and
@@ -585,18 +630,25 @@ func TestMemoryContextEitherOrOnASummaryName(t *testing.T) {
 // #264's second judgement adds a conflict as it adds a record: a forked
 // Kopia record is flagged for "kopia or borg?" as for "Kopia or Borg?".
 func TestMemoryContextEitherOrAddsConflicts(t *testing.T) {
-	m, ids := selectionService(t, memory.Write{Kind: "decision", Summary: "Kopia retention", Body: "Keep 14 daily snapshots."})
-	h, err := m.HistoryPage(ids[0], 0, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, body := range []string{"Keep 7 daily snapshots.", "Keep 30 daily snapshots."} {
-		if _, err := m.Remember(memory.Write{Kind: "decision", RecordID: ids[0], Supersedes: []string{h.Items[0].ID}, Summary: "Kopia retention", Body: body, Basis: "user-direction", Reason: "Synthetic fork"}); err != nil {
+	var record string
+	m := migratedService(t, func(m *memory.Service) {
+		writes := []memory.Write{{Kind: "decision", Summary: "Kopia retention", Body: "Keep 14 daily snapshots."}}
+		for i := range 30 { // IDF needs a signet of realistic size, as in selectionService
+			writes = append(writes, memory.Write{Kind: "project-state", Summary: fmt.Sprintf("Session notes %d", i), Body: "Checked the garden, the shed and the kitchen lights again this year."})
+		}
+		record = rememberAll(t, m, writes...)[0]
+		h, err := m.HistoryPage(record, 0, 50)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
+		r, err := m.Remember(memory.Write{Kind: "decision", RecordID: record, Supersedes: []string{h.Items[0].ID}, Summary: "Kopia retention", Body: "Keep 7 daily snapshots.", Basis: "user-direction", Reason: "Synthetic fork"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFork(t, m.Root(), r, "Keep 30 daily snapshots.")
+	})
 	for _, prompt := range []string{"Kopia or Borg?", "kopia or borg?"} {
-		if text := contextFor(t, m, "prompt", prompt); !strings.Contains(text, "- Conflict: "+ids[0]+" has 2 competing revisions") {
+		if text := contextFor(t, m, "prompt", prompt); !strings.Contains(text, "- Conflict: "+record+" has 2 competing revisions") {
 			t.Errorf("%q: conflict not flagged:\n%s", prompt, text)
 		}
 	}

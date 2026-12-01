@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,26 +39,6 @@ func preflight(t *testing.T, c testfixture.LegacyClone) (int, string) {
 		t.Fatal(err)
 	}
 	return code, path
-}
-
-// serverConfig writes a configuration with no signets yet, on a loopback port
-// nothing listens on.
-func migrateConfig(t *testing.T) (path, stateDir, root string) {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := l.Addr().String()
-	l.Close()
-	base := t.TempDir()
-	stateDir, root = filepath.Join(base, "state"), filepath.Join(base, "signets", "primary")
-	raw, _ := json.Marshal(map[string]any{"listen": listen, "public_url": "https://memory.example.com", "state_dir": stateDir, "owner": map[string]any{"name": "Example"}, "signets": []any{}})
-	path = filepath.Join(base, "config.json")
-	if err := os.WriteFile(path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return path, stateDir, root
 }
 
 // treeHash covers every path, mode and byte under root except RETIRED.md.
@@ -145,9 +124,9 @@ func TestMigrateCutoverAcceptance(t *testing.T) {
 	}
 
 	// Acceptance 1: A clean, B blocked, C clean.
-	codeA, receiptA := preflight(t, a)
+	codeA, _ := preflight(t, a)
 	codeB, receiptB := preflight(t, b)
-	codeC, receiptC := preflight(t, c)
+	codeC, _ := preflight(t, c)
 	if codeA != 0 || codeB != 1 || codeC != 0 {
 		t.Fatalf("preflight exit codes A=%d B=%d C=%d, want 0 1 0", codeA, codeB, codeC)
 	}
@@ -156,40 +135,13 @@ func TestMigrateCutoverAcceptance(t *testing.T) {
 		t.Fatalf("B receipt: %v", r)
 	}
 
-	// Acceptance 2: init refuses while B is blocked, then succeeds.
-	config, stateDir, root := migrateConfig(t)
-	before, _ := os.ReadFile(config)
-	init := func(receipts ...string) (int, string) {
-		args := []string{"init", "--config", config, "--remote", l.Remote, "--slug", "primary", "--root", root}
-		for _, r := range receipts {
-			args = append(args, "--preflight", r)
-		}
-		return migrateCLI(t, args...)
-	}
-	if code, out := init(receiptA, receiptB, receiptC); code == 0 || !strings.Contains(out, "device-b is blocked") {
-		t.Fatalf("init accepted a blocked device: %d %s", code, out)
-	}
-	if after, _ := os.ReadFile(config); !bytes.Equal(before, after) {
-		t.Fatal("refused init changed the configuration")
-	}
-	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("refused init left a checkout")
-	}
+	// B is clean once it pushes. (Moving clones onto a Git-backed 2.x
+	// server, init and verify, stays on the 2.x branch.)
 	if s, err := gb.Sync(ctx, 30*time.Second); err != nil || !s.Delivered {
 		t.Fatal(s, err)
 	}
-	if codeB, receiptB = preflight(t, b); codeB != 0 {
+	if codeB, _ = preflight(t, b); codeB != 0 {
 		t.Fatalf("B still blocked after pushing: %d", codeB)
-	}
-	code, out := init(receiptA, receiptB, receiptC)
-	if code != 0 {
-		t.Fatalf("init: %d %s", code, out)
-	}
-	if m := result(t, out); m["pushed"] != true || len(m["devices"].([]any)) != 3 {
-		t.Fatalf("init result: %v", m)
-	}
-	if _, err := os.Stat(filepath.Join(stateDir, "signets", "primary", "migration.json")); err != nil {
-		t.Fatal("init did not record the migration in server state")
 	}
 
 	for _, clone := range []testfixture.LegacyClone{a, b, c} {
@@ -210,30 +162,7 @@ func TestMigrateCutoverAcceptance(t *testing.T) {
 		}
 	}
 
-	// Acceptance 4: verify passes, and a 1.x write in a retired clone fails
-	// with a permission error.
-	var listen struct{ Listen string }
-	raw, _ = os.ReadFile(config)
-	_ = json.Unmarshal(raw, &listen)
-	serving, err := net.Listen("tcp", listen.Listen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, out = migrateCLI(t, "verify", "--config", config, "--slug", "primary")
-	serving.Close()
-	if code == 0 || !strings.Contains(out, "listening") {
-		t.Fatalf("verify wrote while the server was listening: %d %s", code, out)
-	}
-	code, out = migrateCLI(t, "verify", "--config", config, "--slug", "primary")
-	if code != 0 {
-		t.Fatalf("verify: %d %s", code, out)
-	}
-	if v := result(t, out); v["head"] != v["remote_head"] || v["canary_record_id"] == "" {
-		t.Fatalf("verify result: %v", v)
-	}
-	if testfixture.Git(t, l.RemoteDir, "rev-parse", "main") != result(t, out)["head"] {
-		t.Fatal("verify's canary is not the remote head")
-	}
+	// A 1.x write in a retired clone fails with a permission error.
 	if os.Geteuid() == 0 {
 		t.Log("running as root, which ignores file modes: the permission error is not observable here")
 		return
@@ -244,112 +173,16 @@ func TestMigrateCutoverAcceptance(t *testing.T) {
 	}
 }
 
-// Acceptance 3: --device-lost lets init proceed without that device's
-// preflight and records the reason in server state only.
-func TestMigrateInitDeviceLost(t *testing.T) {
-	l := testfixture.NewLegacySignet(t, "device-a", "device-b", "device-c")
-	_, receiptA := preflight(t, l.Clones["device-a"])
-	_, receiptB := preflight(t, l.Clones["device-b"])
-	config, stateDir, root := migrateConfig(t)
-	args := []string{"init", "--config", config, "--remote", l.Remote, "--slug", "primary", "--root", root, "--preflight", receiptA, "--preflight", receiptB}
-	if code, out := migrateCLI(t, args...); code == 0 || !strings.Contains(out, "device-c") {
-		t.Fatalf("init proceeded without C: %d %s", code, out)
-	}
-	const reason = "Synthetic laptop retired before the cutover"
-	code, out := migrateCLI(t, append(args, "--device-lost", "device-c", "--reason", reason)...)
-	if code != 0 {
-		t.Fatalf("init: %d %s", code, out)
-	}
-	state, err := os.ReadFile(filepath.Join(stateDir, "signets", "primary", "migration.json"))
-	if err != nil || !strings.Contains(string(state), reason) || !strings.Contains(string(state), `"evidence": "lost"`) {
-		t.Fatalf("lost reason not in server state: %s %v", state, err)
-	}
-	history := testfixture.Git(t, root, "log", "-p", "--all")
-	if strings.Contains(history, reason) {
-		t.Fatal("lost reason leaked into the signet history")
-	}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if data, _ := os.ReadFile(path); d.Type().IsRegular() && bytes.Contains(data, []byte(reason)) {
-			t.Fatalf("lost reason leaked into the signet: %s", path)
-		}
-		return nil
-	})
-	var c struct{ Signets []map[string]any }
-	raw, _ := os.ReadFile(config)
-	if json.Unmarshal(raw, &c) != nil || len(c.Signets) != 1 || c.Signets[0]["root"] != root || c.Signets[0]["signet_id"] != l.SignetID {
-		t.Fatalf("config entry: %s", raw)
-	}
-	for _, bad := range [][]string{
-		{"--device-lost", "device-c"},
-		{"--reason", reason},
-		{"--device-lost", "device-c", "--reason", reason, "--reason", "twice"},
-	} {
-		if code, _ := migrateCLI(t, append([]string{"init", "--config", config, "--remote", l.Remote, "--slug", "other", "--root", root + "-other"}, bad...)...); code != 2 {
-			t.Errorf("%v: exit %d, want a usage error", bad, code)
-		}
-	}
-}
-
-func TestMigrateInitRejectsForeignOrForgedReceipts(t *testing.T) {
-	l := testfixture.NewLegacySignet(t, "device-a")
-	other := testfixture.NewLegacySignet(t, "device-a")
-	config, _, root := migrateConfig(t)
-	_, foreign := preflight(t, other.Clones["device-a"])
-	_, receipt := preflight(t, l.Clones["device-a"])
-	raw, _ := os.ReadFile(receipt)
-	var envelope map[string]any
-	_ = json.Unmarshal(raw, &envelope)
-	envelope["result"].(map[string]any)["head"] = strings.Repeat("0", 40)
-	forged := filepath.Join(t.TempDir(), "forged.json")
-	raw, _ = json.Marshal(envelope)
-	if err := os.WriteFile(forged, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	for path, want := range map[string]string{foreign: "another signet", forged: "not on the remote", config: "not the JSON output"} {
-		code, out := migrateCLI(t, "init", "--config", config, "--remote", l.Remote, "--slug", "primary", "--root", root, "--preflight", path)
-		if code == 0 || !strings.Contains(out, want) {
-			t.Errorf("init with %s: %d %s, want %q", filepath.Base(path), code, out, want)
-		}
-	}
-	if code, out := migrateCLI(t, "init", "--config", config, "--remote", l.Remote, "--slug", "primary", "--root", root, "--device-lost", "device-z", "--reason", "Never enrolled"); code == 0 || !strings.Contains(out, "device-z") {
-		t.Errorf("init accepted an unenrolled lost device: %d %s", code, out)
-	}
-}
-
-// The reviewer's late-failure repro: an unwritable configuration directory is
-// now refused before anything is pushed, and an honest refusal says so.
-func TestMigrateInitRefusesUnwritableConfigBeforePushing(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the read-only directory this test relies on")
-	}
-	l := testfixture.NewLegacySignet(t, "device-a")
-	_, receipt := preflight(t, l.Clones["device-a"])
-	config, _, root := migrateConfig(t)
-	remote := testfixture.Git(t, l.RemoteDir, "rev-parse", "main")
-	if err := os.Chmod(filepath.Dir(config), 0555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(config), 0755) })
-	code, out := migrateCLI(t, "init", "--config", config, "--remote", l.Remote, "--slug", "primary", "--root", root, "--preflight", receipt)
-	var v api.Envelope
-	if err := json.Unmarshal([]byte(out), &v); err != nil || code == 0 || v.Error.WriteMayHaveOccurred || !strings.Contains(v.Error.Message, "refused") {
-		t.Fatalf("init with an unwritable configuration: %d %s", code, out)
-	}
-	if testfixture.Git(t, l.RemoteDir, "rev-parse", "main") != remote {
-		t.Fatal("refused init pushed to the remote")
-	}
-}
-
 func TestMigrateFailureEnvelopeSaysWhetherItWrote(t *testing.T) {
 	var out bytes.Buffer
-	migrateFailure(&out, "Init", &cutover.PartialError{Err: errors.New("cannot write the server configuration"), Written: "the checkout at ROOT"})
+	migrateFailure(&out, "Retire", &cutover.PartialError{Err: errors.New("cannot write the server configuration"), Written: "the checkout at ROOT"})
 	var v api.Envelope
 	if json.Unmarshal(out.Bytes(), &v) != nil || v.Error.Code != "migrate.incomplete" || !v.Error.WriteMayHaveOccurred || !v.Error.InspectBeforeRetry ||
 		!strings.Contains(v.Error.Message, "stopped after writing") || !strings.Contains(v.Error.Message, "ROOT") {
 		t.Fatalf("partial failure: %s", out.String())
 	}
 	out.Reset()
-	migrateFailure(&out, "Init", errors.New("device device-b is blocked"))
+	migrateFailure(&out, "Retire", errors.New("device device-b is blocked"))
 	if json.Unmarshal(out.Bytes(), &v) != nil || v.Error.Code != "migrate.refused" || v.Error.WriteMayHaveOccurred {
 		t.Fatalf("refusal: %s", out.String())
 	}
