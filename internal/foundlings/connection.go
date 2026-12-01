@@ -64,7 +64,7 @@ func (m *Manager) Preview(ctx context.Context, source memory.FoundlingSource, pa
 	if err != nil {
 		return Observation{}, err
 	}
-	if overlapping(root, m.memory.Root()) {
+	if m.overlapsSignet(root) {
 		return Observation{}, errors.New("reference source cannot overlap the selected signet")
 	}
 	return Observe(ctx, source, root)
@@ -113,8 +113,14 @@ func connectionFingerprint(c Connection) string {
 	return "connection-" + hash(data)
 }
 
+// overlapsSignet reports whether a reference root overlaps the signet or
+// its machine-local state (the same place for a file signet).
+func (m *Manager) overlapsSignet(root string) bool {
+	return overlapping(root, m.memory.Root()) || overlapping(root, m.memory.LocalDir())
+}
+
 func (m *Manager) store() (*memory.Store, error) {
-	s, err := memory.Open(m.memory.Root())
+	s, err := m.memory.Store()
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +134,7 @@ func (m *Manager) localRoot(create bool) (*os.Root, error) {
 	if _, err := m.store(); err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(m.memory.Root())
+	root, err := os.OpenRoot(m.memory.LocalDir())
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +288,7 @@ func (m *Manager) Inspect(ctx context.Context, id string) (Inspection, error) {
 		v.State = "unavailable"
 		return v, nil
 	}
-	if root != c.Root || overlapping(root, m.memory.Root()) {
+	if root != c.Root || m.overlapsSignet(root) {
 		v.State = "invalid_connection"
 		return v, nil
 	}
@@ -341,7 +347,7 @@ func (m *Manager) connect(ctx context.Context, id, revision, sourceRoot, expecte
 	if err != nil {
 		return result, err
 	}
-	if overlapping(root, m.memory.Root()) {
+	if m.overlapsSignet(root) {
 		return result, errors.New("reference source cannot overlap the selected signet or its local state")
 	}
 	view, err := Observe(ctx, *r.Source, root)

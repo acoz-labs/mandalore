@@ -14,6 +14,9 @@ func (s *Store) visibilityEvents() ([]VisibilityEvent, error) {
 	if err := s.checkDirectories(); err != nil {
 		return nil, err
 	}
+	if s.db != nil {
+		return s.db.visibilityEvents()
+	}
 	root := filepath.Join(s.Root, "memory/visibility")
 	info, err := os.Lstat(root)
 	if os.IsNotExist(err) {

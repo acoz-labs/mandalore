@@ -61,7 +61,8 @@ to it, nothing serves these packages; the server still serves 2.x signets.
 | Location | Responsibility |
 | --- | --- |
 | `internal/sqlstore` | Opens a Mandalore SQLite database: WAL, `synchronous=FULL`, foreign keys, one writer connection taking `BEGIN IMMEDIATE`, a read-only pool; refuses another kind of database or a newer schema; upgrades forward after a `VACUUM INTO` snapshot |
-| `internal/signetdb` | `signet.db`: the schema with its append-only triggers, provenance (one `writes` row per write transaction), IDs, blobs and the blob sweep |
+| `internal/signetdb` | `signet.db`: the schema with its append-only triggers and key guards, provenance (one `writes` row per write transaction), IDs, blobs and the blob sweep |
+| `internal/memory` (`sqlite.go`, `sqlite_engine.go`) | The 2.x engine on `signet.db`: each storage function branches to a SQLite backend that rebuilds the same 2.x objects from rows, so the 2.x rules and keyword ranking run unchanged; `record_state` and `item_ids` kept in each write's transaction; `signet check` |
 | `internal/serverdb` | `server.db`: OAuth, owner, sessions, observations, backup state, health and schedule tables; secrets only as SHA-256 hashes |
 
 ## Ownership and trust

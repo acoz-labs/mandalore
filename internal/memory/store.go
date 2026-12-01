@@ -54,13 +54,19 @@ type Store struct {
 	Root   string
 	Signet Signet
 	reads  *readCache
+	// db is set for a SQLite signet (signet.db); nil for a 2.x file signet.
+	db *sqliteStore
 }
 
 var directories = []string{".mandalore", "memory", "memory/records", "memory/events", "memory/sources", "provenance", "provenance/devices", "foundlings", "foundlings/registrations"}
 
+// idSource supplies NewID's random bytes; tests that compare two signets
+// replay one seeded stream into both.
+var idSource io.Reader = rand.Reader
+
 func NewID(prefix string) string {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := io.ReadFull(idSource, b); err != nil {
 		panic(err)
 	}
 	return prefix + "-" + hex.EncodeToString(b)
@@ -242,6 +248,10 @@ func (s *Store) WithFormatUpgradeLock(fn func() error) error {
 }
 
 func (s *Store) withExclusiveLock(allowPending bool, fn func() error) error {
+	if s.db != nil {
+		defer s.reads.drop()
+		return s.db.lock(fn)
+	}
 	if err := s.checkDirectories(); err != nil {
 		return err
 	}
@@ -274,6 +284,9 @@ func (s *Store) withExclusiveLock(allowPending bool, fn func() error) error {
 	return fn()
 }
 func (s *Store) checkDirectories() error {
+	if s.db != nil {
+		return nil
+	}
 	if err := s.checkDirectoryLayout(); err != nil {
 		return err
 	}
@@ -286,6 +299,9 @@ func (s *Store) checkDirectories() error {
 // Layout-only validation lets bounded snapshot readers own all body reads and
 // their aggregate budget; it must not pre-read every upgrade receipt unbounded.
 func (s *Store) checkDirectoryLayout() error {
+	if s.db != nil {
+		return nil
+	}
 	current, err := Open(s.Root)
 	if err != nil {
 		return err
@@ -328,13 +344,23 @@ func (s *Store) AddDevice(d Device) error {
 	if d.Version != 1 || !identifier.MatchString(d.ID) || strings.TrimSpace(d.Label) == "" {
 		return errors.New("invalid device record")
 	}
-	return s.withLock(func() error { return writeNewJSON(filepath.Join(s.Root, "provenance/devices", d.ID+".json"), d) })
+	return s.withLock(func() error {
+		if s.db != nil {
+			return s.db.putDevice(d)
+		}
+		return writeNewJSON(filepath.Join(s.Root, "provenance/devices", d.ID+".json"), d)
+	})
 }
 func (s *Store) AddSource(source Source) error {
 	if err := s.validateSource(source); err != nil {
 		return err
 	}
-	return s.withLock(func() error { return writeNewJSON(filepath.Join(s.Root, "memory/sources", source.ID+".json"), source) })
+	return s.withLock(func() error {
+		if s.db != nil {
+			return s.db.putSource(source)
+		}
+		return writeNewJSON(filepath.Join(s.Root, "memory/sources", source.ID+".json"), source)
+	})
 }
 
 func (s *Store) validateSource(source Source) error {
@@ -362,7 +388,13 @@ func (s *Store) readSource(id string, out *Source) error {
 	if !identifier.MatchString(id) {
 		return errors.New("invalid source ID")
 	}
-	if err := readJSON(filepath.Join(s.Root, "memory/sources", id+".json"), out); err != nil {
+	if s.db != nil {
+		src, err := s.db.source(id)
+		if err != nil {
+			return err
+		}
+		*out = src
+	} else if err := readJSON(filepath.Join(s.Root, "memory/sources", id+".json"), out); err != nil {
 		return err
 	}
 	if out.ID != id {
@@ -373,6 +405,9 @@ func (s *Store) readSource(id string, out *Source) error {
 
 // DeviceIDs lists the enrolled devices in provenance/devices.
 func (s *Store) DeviceIDs() ([]string, error) {
+	if s.db != nil {
+		return s.db.deviceIDs()
+	}
 	entries, err := os.ReadDir(filepath.Join(s.Root, "provenance/devices"))
 	if err != nil {
 		return nil, err
@@ -394,7 +429,12 @@ func (s *Store) deviceExists(id string) error {
 		return err
 	}
 	var d Device
-	if err := readJSON(filepath.Join(s.Root, "provenance/devices", id+".json"), &d); err != nil {
+	if s.db != nil {
+		var err error
+		if d, err = s.db.device(s.db.db.Reader(), id); err != nil {
+			return err
+		}
+	} else if err := readJSON(filepath.Join(s.Root, "provenance/devices", id+".json"), &d); err != nil {
 		return fmt.Errorf("unknown device %s: %w", id, err)
 	}
 	return validateDeviceMetadata(d, id)
@@ -418,6 +458,9 @@ func memorySchema() (*jsonschema.Schema, error) {
 }
 
 func (s *Store) revisions() ([]Revision, error) {
+	if s.db != nil {
+		return s.db.revisions()
+	}
 	if err := s.checkDirectories(); err != nil {
 		return nil, err
 	}
@@ -458,6 +501,9 @@ func (s *Store) Validate() error {
 	}
 	if err := s.validateGraph(records); err != nil {
 		return err
+	}
+	if s.db != nil {
+		return s.validateDB()
 	}
 	if err := s.validateRootFiles(); err != nil {
 		return err

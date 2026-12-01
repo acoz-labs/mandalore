@@ -422,6 +422,28 @@ The receipt adds `scope` and `moved` to `durable_locally` and
 `move_count` and `moves` on every record from 2.3.0, moved or not; a
 revision's own `scope` is where the record was saved.
 
+## SQLite signets (3.0, in progress on `main`, not released)
+
+Mandalore 3.0 keeps each signet in one SQLite database, `signet.db`
+([design](design/3.0/README.md)). Until the server serves it (a later 3.0
+build), two commands create and check one. Their names avoid the 2.x
+`signet create`, which still makes a Git checkout; the 3.0.0 release renames
+them.
+
+- `mandalore signet create-db --to FILE --name NAME --device-label LABEL`
+  creates an empty signet with a new server device and prints its signet ID,
+  device ID and path. It refuses an existing file.
+- `mandalore signet check FILE` checks a signet without changing it:
+  SQLite's integrity and foreign-key checks, the 2.x validation of every
+  record, source, device, registration, label and journal entry, and the
+  derived `record_state` and `item_ids` rebuilt from history and compared.
+  A failed check exits nonzero with code `signet.check_failed` and lists
+  what disagreed.
+
+A SQLite signet keeps machine-local state (foundling connections and canon
+snapshots) in a directory beside it, `FILE.local`, which a serving process
+creates on first open.
+
 ## Binding and provenance
 
 Selection is explicit `--binding`, then absolute `MANDALORE_BINDING`, then

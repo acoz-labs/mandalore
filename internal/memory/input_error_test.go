@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,6 +21,28 @@ func validWrite() Write {
 func written(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
+	if info, err := os.Stat(root); err == nil && info.Mode().IsRegular() {
+		// signet.db: the rows that stand for those files, and every write.
+		db, err := sql.Open("sqlite", "file:"+root+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rows, err := db.Query(`SELECT revision_id FROM revisions UNION ALL SELECT source_ref FROM evidence_sources
+			UNION ALL SELECT request_key FROM requests UNION ALL SELECT write_id FROM writes`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, id)
+		}
+		return out
+	}
 	for _, dir := range []string{"memory/records", "memory/sources", ".mandalore"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -45,6 +68,14 @@ func formatTwoService(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	return service
+}
+
+// sqliteService is formatTwoService's signet in signet.db, for tests that
+// run on every store.
+func sqliteService(t *testing.T) *Service {
+	t.Helper()
+	s := newDB(t, "")
+	return &Service{store: s, author: Authorship{DeviceID: "device-laptop", Actor: "Example", Harness: "test"}}
 }
 
 func refused(t *testing.T, s *Service, key string, in Write, target error, wants ...string) {
@@ -157,6 +188,7 @@ func TestCorrectionErrorsByFormat(t *testing.T) {
 	}{
 		{"format 1", fixture, ErrInvalidInput},
 		{"format 2", formatTwoService, ErrStaleHeads},
+		{"sqlite", sqliteService, ErrStaleHeads},
 	} {
 		t.Run(format.name, func(t *testing.T) {
 			s := format.service(t)
@@ -195,14 +227,24 @@ func TestCorrectionErrorsByFormat(t *testing.T) {
 
 // A removed stored source breaks the store, on either format.
 func TestBrokenStoreIsNotAnInputError(t *testing.T) {
-	for name, service := range map[string]func(*testing.T) *Service{"format 1": fixture, "format 2": formatTwoService} {
+	for name, service := range map[string]func(*testing.T) *Service{"format 1": fixture, "format 2": formatTwoService, "sqlite": sqliteService} {
 		t.Run(name, func(t *testing.T) {
 			s := service(t)
 			r, err := s.RememberIdempotent("first", validWrite())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(filepath.Join(s.Root(), "memory/sources", r.Evidence.SourceRefs[0]+".json")); err != nil {
+			if s.store.db != nil {
+				// Damage signet.db the way a lost file damages a checkout.
+				raw, err := sql.Open("sqlite", "file:"+s.Root())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+				if _, err := raw.Exec("DROP TRIGGER evidence_sources_no_delete; DELETE FROM evidence_sources WHERE source_ref = ?", r.Evidence.SourceRefs[0]); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Remove(filepath.Join(s.Root(), "memory/sources", r.Evidence.SourceRefs[0]+".json")); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.RememberIdempotent("second", validWrite()); err == nil || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrStaleHeads) {

@@ -51,6 +51,11 @@ func (s *Store) upgradeRecords() ([]UpgradeRecord, error) {
 }
 
 func (s *Store) validateUpgradeState() error {
+	if s.db != nil {
+		// Format upgrades are 2.x history; a migration keeps their evidence
+		// in import_files, and signet.db has no format to upgrade.
+		return nil
+	}
 	records, err := s.upgradeRecords()
 	if err != nil {
 		return err

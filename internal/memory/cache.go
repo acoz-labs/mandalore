@@ -8,6 +8,7 @@ import "sync"
 // not seen until this one writes.
 type readCache struct {
 	mu      sync.Mutex
+	version int64 // signet.db's newest write when filled
 	records []Revision
 	states  map[string]VisibilityState
 	terms   map[string]termIndex // by revision ID
@@ -50,9 +51,20 @@ func (c *readCache) index(r Revision) termIndex {
 // graph returns the validated revisions and their visibility states. Callers
 // must not modify them.
 func (s *Store) graph() ([]Revision, map[string]VisibilityState, error) {
+	var version int64
 	if c := s.reads; c != nil {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if s.db != nil {
+			// Another process (the admin CLI) may have written signet.db.
+			var err error
+			if version, err = s.db.version(); err != nil {
+				return nil, nil, err
+			}
+			if version != c.version {
+				c.records, c.states, c.terms = nil, nil, nil
+			}
+		}
 		if c.states != nil {
 			return c.records, c.states, nil
 		}
@@ -66,7 +78,7 @@ func (s *Store) graph() ([]Revision, map[string]VisibilityState, error) {
 		return nil, nil, err
 	}
 	if c := s.reads; c != nil {
-		c.records, c.states = records, states
+		c.records, c.states, c.version = records, states, version
 	}
 	return records, states, nil
 }

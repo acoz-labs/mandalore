@@ -60,6 +60,9 @@ const help = `Mandalore — durable memory across tools
   mandalore release install [--version VERSION | --candidate DIR | --retained SHA256] [--prefix DIR] [--plain]
   mandalore signet create --repository DIR --name NAME --device-label LABEL
   mandalore signet bind --repository DIR --binding FILE --device-label LABEL --actor NAME
+  mandalore signet create-db --to FILE --name NAME --device-label LABEL
+                                                 Create a 3.0 SQLite signet (signet.db; not yet served)
+  mandalore signet check FILE                    Check a SQLite signet without changing it
   mandalore memory recall --binding FILE [--query TEXT] [--scope-kind KIND --scope-id ID]
   mandalore memory scopes|history|journal|inspect --binding FILE [options]
   mandalore memory visibility-history --binding FILE --record-id ID [--offset N] [--limit N]
@@ -132,6 +135,11 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	}
 	if len(args) > 0 && args[0] == "release" {
 		return runRelease(ctx, args[1:], input, out)
+	}
+	if len(args) > 1 && args[0] == "signet" {
+		if command, ok := signetDBCommands[args[1]]; ok {
+			return command(args[2:], out)
+		}
 	}
 	if len(args) > 0 && args[0] == "migration" {
 		return runMigration(ctx, args[1:], input, out)

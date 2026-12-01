@@ -113,6 +113,7 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 	if s.store.Signet.Version != 2 {
 		return out, ErrVisibilityUpgradeRequired
 	}
+	var committed *VisibilityState
 	err = s.store.WithExclusiveLock(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -140,6 +141,15 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if s.store.db != nil {
+			// The event commits with the transaction; the receipt says so
+			// only once the lock has returned without error.
+			out.EventID, out.WriteMayHaveOccurred = e.ID, true
+			out.Notice = "Visibility publication attempted; inspect this event ID before retrying. Delivery was not requested."
+			result := next[in.RecordID]
+			committed = &result
+			return s.store.db.putVisibility(e)
 		}
 		dir := filepath.Join(s.Root(), "memory/visibility", in.RecordID)
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -176,5 +186,10 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 		out.Notice = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."
 		return ctx.Err()
 	})
+	if err == nil && committed != nil {
+		out.State = committed
+		out.DurableLocally = true
+		out.Notice = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."
+	}
 	return out, err
 }

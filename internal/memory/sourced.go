@@ -66,6 +66,10 @@ func (s *Store) putSourcedLocked(r *Revision, source Source, verify func() error
 			return err
 		}
 	}
+	if s.db != nil {
+		// One transaction: a resumed save can't arise.
+		return s.db.putSourced(*r, source)
+	}
 	dir := filepath.Join(s.Root, "memory/records", r.RecordID)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -106,6 +110,9 @@ func (s *Store) newRevisionFailure(err error, records []Revision, resume bool) e
 }
 
 func (s *Store) validateRootFiles() error {
+	if s.db != nil {
+		return nil
+	}
 	entries, err := os.ReadDir(s.Root)
 	if err != nil {
 		return err

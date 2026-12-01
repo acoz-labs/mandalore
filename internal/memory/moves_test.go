@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -19,6 +20,7 @@ var (
 func bothFormats(t *testing.T, run func(t *testing.T, s *Service)) {
 	t.Run("format1", func(t *testing.T) { run(t, fixture(t)) })
 	t.Run("format2", func(t *testing.T) { run(t, formatTwoService(t)) })
+	t.Run("sqlite", func(t *testing.T) { run(t, sqliteService(t)) })
 }
 
 // saved remembers a record in scope and returns its revision.
@@ -53,6 +55,27 @@ func moved(t *testing.T, s *Service, recordID string, to Scope, content, moves [
 func moveFiles(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
+	if info, err := os.Stat(root); err == nil && info.Mode().IsRegular() {
+		// signet.db: the move rows and stored requests stand for the files.
+		db, err := sql.Open("sqlite", "file:"+root+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rows, err := db.Query("SELECT move_id FROM record_moves UNION ALL SELECT request_key FROM requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, id)
+		}
+		return out
+	}
 	for _, dir := range []string{movesDir, ".mandalore"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && (dir == movesDir || strings.HasPrefix(d.Name(), "operation-")) {
@@ -129,23 +152,33 @@ func TestMoveKeepsTheRecordAndReadsFollowIt(t *testing.T) {
 	bothFormats(t, func(t *testing.T, s *Service) {
 		first := saved(t, s, scopeX, "Copper Finch")
 		second := corrected(t, s, scopeX, first, "Silver Heron")
-		before := hashTree(t, s.Root())
+		var before map[string][32]byte
+		if s.store.db == nil {
+			before = hashTree(t, s.Root())
+		}
 		receipt := moved(t, s, first.RecordID, scopeY, []string{second.ID}, []string{})
 		if !receipt.Moved || receipt.Scope != scopeY || receipt.RecordID != first.RecordID || !strings.HasPrefix(receipt.ID, "move-") {
 			t.Fatalf("receipt %+v", receipt)
 		}
-		// Append-only: every earlier file keeps its bytes; only the move is new.
-		after := hashTree(t, s.Root())
-		for path, sum := range before {
-			if after[path] != sum {
-				t.Fatalf("%s changed", path)
+		if s.store.db != nil {
+			// signet.db's triggers keep history append-only; the move is one new row.
+			if ids := moveFiles(t, s.Root()); len(ids) != 1 || ids[0] != receipt.ID {
+				t.Fatalf("move rows %v", ids)
 			}
-		}
-		if len(after) != len(before)+1 {
-			t.Fatalf("move wrote %d files", len(after)-len(before))
-		}
-		if _, err := os.Stat(filepath.Join(s.Root(), "memory/moves", first.RecordID, receipt.ID+".json")); err != nil {
-			t.Fatal(err)
+		} else {
+			// Append-only: every earlier file keeps its bytes; only the move is new.
+			after := hashTree(t, s.Root())
+			for path, sum := range before {
+				if after[path] != sum {
+					t.Fatalf("%s changed", path)
+				}
+			}
+			if len(after) != len(before)+1 {
+				t.Fatalf("move wrote %d files", len(after)-len(before))
+			}
+			if _, err := os.Stat(filepath.Join(s.Root(), "memory/moves", first.RecordID, receipt.ID+".json")); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if current, _ := recallIDs(t, s, scopeY); len(current) != 1 || current[0] != first.RecordID {
 			t.Fatalf("recall in the new scope: %v", current)
@@ -183,7 +216,7 @@ func TestMoveKeepsTheRecordAndReadsFollowIt(t *testing.T) {
 		}
 		third := corrected(t, s, scopeY, second, "Amber Lark")
 		var stored Revision
-		if err := readJSON(filepath.Join(s.Root(), "memory/records", third.RecordID, third.ID+".json"), &stored); err != nil || stored.Scope != scopeX {
+		if err := s.store.storedRevision(third.RecordID, third.ID, &stored); err != nil || stored.Scope != scopeX {
 			t.Fatalf("stored correction scope %v %v", stored.Scope, err)
 		}
 		p, err := s.Recall("", &scopeY, 50, 32768)
@@ -347,7 +380,15 @@ func TestMoveIdempotency(t *testing.T) {
 func concurrentMove(t *testing.T, s *Service, recordID string, to Scope, content, parents []string) RecordMove {
 	t.Helper()
 	m := RecordMove{Version: 1, ID: NewID("move"), RecordID: recordID, Scope: to, Observed: content, Parents: parents, Reason: "Moved on another clone", RecordedAt: time.Now().UTC().Format(time.RFC3339Nano), Authorship: s.author}
-	if err := s.store.publishMove(m); err != nil {
+	publish := func() error { return s.store.publishMove(m) }
+	var err error
+	if s.store.db != nil {
+		// signet.db writes only inside a write transaction.
+		err = s.store.withLock(publish)
+	} else {
+		err = publish()
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return m

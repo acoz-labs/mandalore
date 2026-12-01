@@ -80,7 +80,44 @@ func openPools(path string) (*DB, error) {
 
 // Close closes both pools.
 func (d *DB) Close() error {
+	if d.Writer == nil {
+		return d.Reader.Close()
+	}
 	return errors.Join(d.Reader.Close(), d.Writer.Close())
+}
+
+// ErrReadOnly refuses a write through a database opened read-only.
+var ErrReadOnly = errors.New("database opened read-only")
+
+// OpenReadOnly opens a database of kind k for reading only. It changes
+// nothing: no settings are applied to the file, no schema is upgraded, and a
+// schema other than the newest is refused.
+func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
+	if err := regularFile(path); err != nil {
+		return nil, err
+	}
+	if err := identify(ctx, path, k); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(busyTimeout/time.Millisecond))+")")
+	q.Add("_pragma", "foreign_keys(1)")
+	q.Add("_pragma", "query_only(1)")
+	r, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	var version int
+	if err := r.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		r.Close()
+		return nil, err
+	}
+	if version != k.version() {
+		r.Close()
+		return nil, fmt.Errorf("%s schema %d; this binary reads %d only after upgrading it", k.Name, version, k.version())
+	}
+	return &DB{Path: path, Reader: r}, nil
 }
 
 func regularFile(path string) error {
@@ -297,6 +334,9 @@ func (d *DB) snapshot(ctx context.Context, path string) error {
 
 // transact runs fn in one write transaction (BEGIN IMMEDIATE) and commits.
 func (d *DB) transact(ctx context.Context, fn func(*sql.Tx) error) error {
+	if d.Writer == nil {
+		return ErrReadOnly
+	}
 	tx, err := d.Writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err

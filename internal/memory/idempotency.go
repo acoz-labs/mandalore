@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 )
 
 // Idempotency intents are machine-local durable state. The signet volume,
@@ -41,6 +40,10 @@ func (s *Service) intent(key, operation string, payload any) (string, string, er
 	}
 	digest := sha256.Sum256(b)
 	name := sha256.Sum256([]byte(key))
+	if s.store.db != nil {
+		// signet.db keys its receipts by the same hash.
+		return hex.EncodeToString(name[:]), hex.EncodeToString(digest[:]), nil
+	}
 	// The existing store lock validates .mandalore before this is called.
 	return filepath.Join(s.Root(), ".mandalore", "operation-"+hex.EncodeToString(name[:])+".json"), hex.EncodeToString(digest[:]), nil
 }
@@ -55,24 +58,23 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 			return err
 		}
 		var intent writeIntent
-		err = readJSON(path, &intent)
+		err = s.store.readIntent(path, &intent)
 		if err == nil {
 			if intent.Digest != digest || intent.Revision == nil || intent.Source == nil || intent.Journal != nil || intent.Label != nil || intent.Move != nil {
 				return ErrRequestMismatch
 			}
 			result = *intent.Revision
 			var existing Revision
-			p := filepath.Join(s.Root(), "memory/records", result.RecordID, result.ID+".json")
-			err = readJSON(p, &existing)
+			err = s.store.storedRevision(result.RecordID, result.ID, &existing)
 			if err == nil {
-				if !reflect.DeepEqual(existing, result) {
+				if !s.store.sameDoc(existing, result) {
 					return errors.New("idempotency revision mismatch")
 				}
 				var source Source
-				if err := readJSON(filepath.Join(s.Root(), "memory/sources", intent.Source.ID+".json"), &source); err != nil {
+				if err := s.store.storedSource(intent.Source.ID, &source); err != nil {
 					return err
 				}
-				if !reflect.DeepEqual(source, *intent.Source) {
+				if !s.store.sameDoc(source, *intent.Source) {
 					return errors.New("idempotency source mismatch")
 				}
 				return nil
@@ -98,7 +100,7 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 		// putSourced prepares visibility metadata and validates the graph before
 		// persisting the intent, but invokes this callback before publishing content.
 		err = s.store.putSourcedLocked(&result, source, func() error {
-			return writeNewJSON(path, writeIntent{Digest: digest, Revision: &result, Source: &source})
+			return s.store.writeIntent(path, "remember", writeIntent{Digest: digest, Revision: &result, Source: &source})
 		}, false)
 		return err
 	})
@@ -121,7 +123,7 @@ func (s *Service) AppendJournalIdempotent(key, kind, summary string, scope *Scop
 			return err
 		}
 		var intent writeIntent
-		err = readJSON(path, &intent)
+		err = s.store.readIntent(path, &intent)
 		if err == nil {
 			if intent.Digest != digest || intent.Journal == nil || intent.Revision != nil || intent.Source != nil || intent.Label != nil || intent.Move != nil {
 				return ErrRequestMismatch
@@ -135,7 +137,7 @@ func (s *Service) AppendJournalIdempotent(key, kind, summary string, scope *Scop
 			if err = validateJournalEntry(entry, s.store.deviceExists); err != nil {
 				return err
 			}
-			if err = writeNewJSON(path, writeIntent{Digest: digest, Journal: &entry}); err != nil {
+			if err = s.store.writeIntent(path, "journal", writeIntent{Digest: digest, Journal: &entry}); err != nil {
 				return err
 			}
 		}
@@ -158,7 +160,7 @@ func (s *Service) NameScopeIdempotent(key string, in ScopeLabelWrite) (ScopeLabe
 			return err
 		}
 		var intent writeIntent
-		err = readJSON(path, &intent)
+		err = s.store.readIntent(path, &intent)
 		if err == nil {
 			if intent.Digest != digest || intent.Label == nil || intent.Revision != nil || intent.Source != nil || intent.Journal != nil || intent.Move != nil {
 				return ErrRequestMismatch
@@ -175,7 +177,7 @@ func (s *Service) NameScopeIdempotent(key string, in ScopeLabelWrite) (ScopeLabe
 			if label, err = s.prepareLabel(in, existing); err != nil {
 				return err
 			}
-			if err = writeNewJSON(path, writeIntent{Digest: digest, Label: &label}); err != nil {
+			if err = s.store.writeIntent(path, "scope-label", writeIntent{Digest: digest, Label: &label}); err != nil {
 				return err
 			}
 		}
@@ -188,9 +190,9 @@ func (s *Service) NameScopeIdempotent(key string, in ScopeLabelWrite) (ScopeLabe
 // already at its relative path. The caller holds the writer lock.
 func publishOnce[T any](s *Store, rel string, doc T, publish func(T) error) error {
 	var existing T
-	err := readJSON(filepath.Join(s.Root, rel), &existing)
+	err := s.readDoc(rel, doc, &existing)
 	if err == nil {
-		if !reflect.DeepEqual(existing, doc) {
+		if !s.sameDoc(existing, doc) {
 			return errors.New("idempotency document mismatch")
 		}
 		return nil
@@ -205,6 +207,10 @@ func publishOnce[T any](s *Store, rel string, doc T, publish func(T) error) erro
 // not completed, and a prepared but inactive format upgrade. It only reads.
 func (s *Store) PendingIntents() ([]string, error) {
 	pending := []string{}
+	if s.db != nil {
+		// An intent commits with what it publishes, so none is ever pending.
+		return pending, nil
+	}
 	if err := s.validateUpgradeState(); errors.Is(err, ErrUpgradePending) {
 		pending = append(pending, "format-upgrade")
 	} else if err != nil {

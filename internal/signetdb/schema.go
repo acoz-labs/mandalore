@@ -620,31 +620,43 @@ func guardedTables() []string {
 	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "requests")
 }
 
-// schemaV1 creates the tables, then the key guards (generated from the
-// schema just created, so every primary and UNIQUE key is covered, and the
-// rowid), then the other triggers.
+// schemaV1 creates the tables, then the key guards, then the other
+// triggers.
 func schemaV1(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, tablesV1); err != nil {
 		return err
 	}
-	var b strings.Builder
 	for _, table := range guardedTables() {
-		keys, err := tableKeys(ctx, tx, table)
-		if err != nil {
+		if err := AddKeyGuard(ctx, tx, table); err != nil {
 			return err
 		}
-		conds := []string{"EXISTS (SELECT 1 FROM " + table + " WHERE rowid = NEW.rowid)"}
-		for _, cols := range keys {
-			match := make([]string, len(cols))
-			for i, c := range cols {
-				match[i] = c + " = NEW." + c
-			}
-			conds = append(conds, "EXISTS (SELECT 1 FROM "+table+" WHERE "+strings.Join(match, " AND ")+")")
-		}
-		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_replace BEFORE INSERT ON %[1]s WHEN %[2]s BEGIN SELECT RAISE(ABORT, '%[1]s: a stored row is never replaced'); END;\n",
-			table, strings.Join(conds, " OR "))
 	}
-	_, err := tx.ExecContext(ctx, b.String()+triggersV1())
+	_, err := tx.ExecContext(ctx, triggersV1())
+	return err
+}
+
+// AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row
+// whose primary key, any UNIQUE key or rowid already exists. It reads the
+// keys from the table as created, so it covers every one. A schema step
+// that adds a history table must call it (docs/repository.md); a guarded
+// table then refuses REPLACE, INSERT OR IGNORE and ON CONFLICT DO NOTHING
+// alike, so writers skip an existing row with INSERT ... SELECT ... WHERE
+// NOT EXISTS instead.
+func AddKeyGuard(ctx context.Context, tx *sql.Tx, table string) error {
+	keys, err := tableKeys(ctx, tx, table)
+	if err != nil {
+		return err
+	}
+	conds := []string{"EXISTS (SELECT 1 FROM " + table + " WHERE rowid = NEW.rowid)"}
+	for _, cols := range keys {
+		match := make([]string, len(cols))
+		for i, c := range cols {
+			match[i] = c + " = NEW." + c
+		}
+		conds = append(conds, "EXISTS (SELECT 1 FROM "+table+" WHERE "+strings.Join(match, " AND ")+")")
+	}
+	_, err = tx.ExecContext(ctx, fmt.Sprintf("CREATE TRIGGER %[1]s_no_replace BEFORE INSERT ON %[1]s WHEN %[2]s BEGIN SELECT RAISE(ABORT, '%[1]s: a stored row is never replaced'); END;",
+		table, strings.Join(conds, " OR ")))
 	return err
 }
 

@@ -43,6 +43,9 @@ func newJournalEntry(kind, summary string, scope *Scope, author Authorship) Jour
 // publishJournal writes an entry at its canonical path. The caller holds the
 // writer lock.
 func (s *Store) publishJournal(entry JournalEntry) error {
+	if s.db != nil {
+		return s.db.putJournal(entry)
+	}
 	rel, err := journalPath(entry)
 	if err != nil {
 		return err
@@ -91,7 +94,18 @@ func (s *Store) journalEntries(query string, scope *Scope) ([]JournalEntry, erro
 		return nil, err
 	}
 	all := []JournalEntry{}
-	err = filepath.WalkDir(filepath.Join(s.Root, "memory/events"), func(path string, info fs.DirEntry, err error) error {
+	if s.db != nil {
+		// Scoped entries come from the tree, the rest from here.
+		entries, err := s.db.journal()
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.Scope == nil {
+				all = append(all, e)
+			}
+		}
+	} else if err = filepath.WalkDir(filepath.Join(s.Root, "memory/events"), func(path string, info fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -110,8 +124,7 @@ func (s *Store) journalEntries(query string, scope *Scope) ([]JournalEntry, erro
 		}
 		all = append(all, entry)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
 	all = append(all, tree.journal...)

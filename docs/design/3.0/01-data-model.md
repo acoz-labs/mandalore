@@ -767,6 +767,26 @@ under the tables above.
   it.
 - **New signet IDs** are `signet-<ULID>`; migrated signets keep their 2.x
   ID.
+- **The 2.x engine on `signet.db` (#283 PR 2).** Until issue 2 replaces the
+  2.x tools, writes through them keep 2.x's ID shapes (`revision-<hex>`,
+  `record-<hex>` and so on). They also record the MCP transport session in
+  `writes.transport_session`, which the note above reserves for migrated
+  rows, because the 2.x tools and their tests return it as
+  `authorship.session_id`. Issue 2's tools leave it NULL as designed.
+- **Times and lists, as stored.** Times are stored as UTC nanoseconds and
+  read back as UTC RFC 3339. A time that wouldn't read back the same is
+  refused, not rewritten (the engine always writes UTC; migrated rows keep
+  their original strings in `import_files`). ID lists (`supersedes`,
+  sources, observed and parent heads) come back sorted, since 2.x gives
+  them no order.
+- **`record_state.visibility`** is `withdrawn` for every state 2.x
+  withholds except a visibility conflict (`conflict`). That includes 2.x's
+  `unreviewed-content`: a record restored and then corrected by a clone
+  that hadn't seen the restore. The table keeps the note's three values,
+  and nothing withheld reads as visible.
+- **Local state.** A served `signet.db` keeps machine-local state, such as
+  foundling connections and canon snapshots, in a directory beside it,
+  `signet.db.local`. That state is never stored in the database.
 - **`server.db` hash columns** (`token_hash`, `link_hash`,
   `session_hash`, `csrf_hash`) carry a `CHECK` for 64 lowercase hex
   digits, so the database itself refuses a raw secret.

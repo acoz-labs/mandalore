@@ -174,7 +174,7 @@ func TestProvenanceRules(t *testing.T) {
 	actor := "Owner"
 	for name, p := range map[string]Provenance{
 		"no actor":                {DeviceID: "device-server", Via: ViaMCP},
-		"transport session":       {DeviceID: "device-server", Actor: &actor, Via: ViaMCP, TransportSession: "s"},
+		"transport session":       {DeviceID: "device-server", Actor: &actor, Via: ViaCLI, TransportSession: "s"},
 		"migration without ID":    {DeviceID: "device-server", Via: ViaMigration},
 		"adoption without source": {DeviceID: "device-server", Actor: &actor, Via: ViaAdoption},
 		"unknown device":          {DeviceID: "device-unknown", Actor: &actor, Via: ViaMCP},
@@ -291,11 +291,73 @@ func TestStoredReceiptCantBeReplaced(t *testing.T) {
 	}
 }
 
+// Every table with an append-only trigger, and requests, must carry a key
+// guard. The list comes from the schema itself, so a history table added by
+// a later schema step without AddKeyGuard fails here.
 func TestEveryGuardedTableRefusesReplace(t *testing.T) {
 	s := newStore(t, Options{})
-	for _, table := range guardedTables() {
-		if count(t, s, "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name = ?", table+"_no_replace") != 1 {
-			t.Errorf("%s has no key guard", table)
+	rows, err := s.Reader().Query(`SELECT DISTINCT tbl_name FROM sqlite_schema WHERE type = 'trigger'
+		AND (sql LIKE '%append-only%' OR sql LIKE '%never rewritten%' OR sql LIKE '%only a %')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var protected []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			t.Fatal(err)
 		}
+		protected = append(protected, table)
+	}
+	rows.Close()
+	if len(protected) < len(historyTables)+3 {
+		t.Fatalf("found only %d protected tables: %v", len(protected), protected)
+	}
+	for _, table := range protected {
+		if count(t, s, "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name = ?", table+"_no_replace") != 1 {
+			t.Errorf("%s has append-only triggers but no key guard", table)
+		}
+	}
+}
+
+func TestRequestKeyPartsCantCollide(t *testing.T) {
+	if RequestKey("ab", "c") == RequestKey("a", "bc") || RequestKey("a\x00", "b") == RequestKey("a", "\x00b") {
+		t.Fatal("different splits of the same bytes collide")
+	}
+	if RequestKey("client", "inst", "req") != RequestKey("client", "inst", "req") {
+		t.Fatal("not deterministic")
+	}
+}
+
+func TestTransactionRecordsOneProvenance(t *testing.T) {
+	s := newStore(t, Options{})
+	actor := "Owner"
+	before := count(t, s, "SELECT count(*) FROM writes")
+	if err := s.Transact(ctx, func(*Tx) error { return nil }); err != nil || count(t, s, "SELECT count(*) FROM writes") != before {
+		t.Fatalf("an empty transaction recorded a write: %v", err)
+	}
+	p := Provenance{DeviceID: "device-server", Actor: &actor, Via: ViaMCP, Harness: "h"}
+	err := s.Transact(ctx, func(w *Tx) error {
+		if err := w.Record(p, 5); err != nil {
+			return err
+		}
+		same := p
+		other := "Other"
+		same.Actor = &actor
+		if err := w.Record(same, 5); err != nil {
+			return err
+		}
+		if w.Record(p, 6) == nil {
+			return errors.New("a second time was accepted")
+		}
+		p2 := p
+		p2.Actor = &other
+		if w.Record(p2, 5) == nil {
+			return errors.New("a second actor was accepted")
+		}
+		return nil
+	})
+	if err != nil || count(t, s, "SELECT count(*) FROM writes") != before+1 {
+		t.Fatalf("one transaction, one write: %v", err)
 	}
 }
