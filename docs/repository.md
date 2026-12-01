@@ -223,20 +223,6 @@ Document any required deviation in `docs/development.md`.
   can still be finishing a write into the remote. Start servers through
   `startServer`, `startServerUntil` or `startUntilCleanup`, which wait for
   the server and then remove its directories with a bounded retry.
-- The requester's private recall evaluation calls `memory_context` with only
-  `event` and `prompt`, no session, so the scopes list shows on every
-  evaluation prompt; the live hook sends a session, so there only a
-  session's first prompt gets it. Measure public floors and no-answer counts
-  with no session, as `TestContextSelectionEvaluation` does (#276).
-- A rule for adding items to the hook's output must say how its unscored
-  lines behave when a new item enters: the scopes list (which grows to fill
-  the room left), conflict lines and #264's additions. On #276 a
-  "byte-identical" scopes list would have blocked every foundling line on a
-  session's first prompt (plan confirmation, finding D).
-- The engine indexes a record's scope ID among its identifiers, so in a
-  scoped recall every candidate matches it. A guard that counts matched
-  terms must leave out terms every candidate holds: on #276 a canon record
-  matching only the scope ID and "get" passed a two-term guard.
 
 ## Current delivery
 

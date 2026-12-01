@@ -1,11 +1,6 @@
 package server
 
 import (
-	"encoding/json"
-	"fmt"
-	"maps"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,20 +40,8 @@ func TestConfigValidation(t *testing.T) {
 		"canon and legacy share an ID": func(c *Config) {
 			c.Signets[0].Canon, c.Signets[0].Legacy = []string{"foundling-a"}, map[string]string{"foundling-a": "/history"}
 		},
-		"relative legacy root": func(c *Config) { c.Signets[0].Legacy = map[string]string{"foundling-a": "history"} },
-		"unclean legacy root":  func(c *Config) { c.Signets[0].Legacy = map[string]string{"foundling-a": "/history/../etc"} },
-		"recall for an unserved reference": func(c *Config) {
-			c.Signets[0].Canon, c.Signets[0].FoundlingRecall = []string{"foundling-a"}, map[string]string{"foundling-b": "consult"}
-		},
-		"unknown recall setting": func(c *Config) {
-			c.Signets[0].Canon, c.Signets[0].FoundlingRecall = []string{"foundling-a"}, map[string]string{"foundling-a": "never"}
-		},
-		"too many recall settings": func(c *Config) {
-			c.Signets[0].FoundlingRecall = map[string]string{}
-			for i := range 129 {
-				c.Signets[0].FoundlingRecall[fmt.Sprintf("foundling-%03d", i)] = "auto"
-			}
-		},
+		"relative legacy root":      func(c *Config) { c.Signets[0].Legacy = map[string]string{"foundling-a": "history"} },
+		"unclean legacy root":       func(c *Config) { c.Signets[0].Legacy = map[string]string{"foundling-a": "/history/../etc"} },
 		"canon refresh below 1 min": func(c *Config) { c.CanonRefreshMinutes = -1 },
 		"canon refresh above a day": func(c *Config) { c.CanonRefreshMinutes = 1441 },
 		"loopback trust behind a public URL": func(c *Config) {
@@ -71,43 +54,6 @@ func TestConfigValidation(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s accepted", name)
 		}
-	}
-}
-
-// #276: each served reference's recall is auto unless the config says
-// consult, so a config without foundling_recall keeps working and gets auto.
-func TestFoundlingRecallSetting(t *testing.T) {
-	c := validConfig()
-	c.Signets[0].Canon = []string{"foundling-a"}
-	c.Signets[0].Legacy = map[string]string{"foundling-b": "/history", "foundling-c": "/notes"}
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Signets[0].foundlingRecall(); !maps.Equal(got, map[string]string{"foundling-a": "auto", "foundling-b": "auto", "foundling-c": "auto"}) {
-		t.Fatal(got)
-	}
-	c.Signets[0].FoundlingRecall = map[string]string{"foundling-b": "consult", "foundling-a": "auto"}
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Signets[0].foundlingRecall(); !maps.Equal(got, map[string]string{"foundling-a": "auto", "foundling-b": "consult", "foundling-c": "auto"}) {
-		t.Fatal(got)
-	}
-	if validConfig().Signets[0].foundlingRecall() != nil {
-		t.Fatal("a signet without references lists recall settings")
-	}
-	// The strict decoder accepts the field from a file.
-	data, err := json.Marshal(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "server.json")
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := LoadConfig(path)
-	if err != nil || loaded.Signets[0].recall("foundling-b") != RecallConsult {
-		t.Fatal(loaded.Signets[0].FoundlingRecall, err)
 	}
 }
 

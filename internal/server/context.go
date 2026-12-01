@@ -4,14 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 )
 
@@ -211,20 +209,20 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // contextEntry is one record's line: its claim, which may be clipped, and
 // its provenance, which never is.
-type contextEntry struct{ prefix, claim, meta string }
+type contextEntry struct{ claim, meta string }
 
 func entryFor(r memory.Revision) contextEntry {
 	claim := oneLine(r.Summary)
 	if body := oneLine(r.Body); body != "" {
 		claim += ": " + body
 	}
-	return contextEntry{"", claim, fmt.Sprintf(" [%s, %s %s, %s, device %s]", r.Kind, r.Scope.Kind, r.Scope.ID, r.RecordID, r.Authorship.DeviceID)}
+	return contextEntry{claim, fmt.Sprintf(" [%s, %s %s, %s, device %s]", r.Kind, r.Scope.Kind, r.Scope.ID, r.RecordID, r.Authorship.DeviceID)}
 }
 
 // size is the entry's bytes on its own line, with the newline before it.
-func (e contextEntry) size() int { return len("\n- ") + len(e.prefix) + len(e.claim) + len(e.meta) }
+func (e contextEntry) size() int { return len("\n- ") + len(e.claim) + len(e.meta) }
 
-func (e contextEntry) line() string { return "- " + e.prefix + e.claim + e.meta }
+func (e contextEntry) line() string { return "- " + e.claim + e.meta }
 
 // clip shortens the claim so the entry takes at most n bytes, cutting at a
 // rune boundary, back to a word break when one is near, and marking the cut.
@@ -472,13 +470,6 @@ func choose(packets []memory.Packet) ([]memory.Revision, []memory.RevisionConfli
 // left out, and the scopes are listed once. The result says what it delivers;
 // the caller records that in the session only once the call has succeeded.
 func memoryContext(m *memory.Service, in ContextInput, session *contextSession) (contextResult, error) {
-	return memoryContextWith(m, in, session, foundlings.Prepared{})
-}
-
-// memoryContextWith is memoryContext with what this call read from the
-// signet's auto foundlings, which join a prompt's context under
-// withFoundlings's rule. Without them it is memoryContext exactly.
-func memoryContextWith(m *memory.Service, in ContextInput, session *contextSession, f foundlings.Prepared) (contextResult, error) {
 	budget := contextDefaultBytes
 	if in.BudgetBytes != nil {
 		budget = *in.BudgetBytes
@@ -486,158 +477,31 @@ func memoryContextWith(m *memory.Service, in ContextInput, session *contextSessi
 	if budget < contextMinBytes || budget > contextMaxBytes {
 		return contextResult{}, errors.New("budget_bytes requires 256–4096")
 	}
-	b, err := buildContext(m, in, session, f)
-	if err != nil {
-		return contextResult{}, err
-	}
-	return b.pack(budget), nil
-}
-
-// contextBuild is a call's context before it is packed into a budget: all
-// that the budget doesn't change.
-type contextBuild struct {
-	plan    contextPlan
-	empty   bool
-	scopes  []memory.ScopeInfo
-	session *contextSession
-	f       foundlings.Prepared
-	// primary and candidates are the shared relevance of primary revisions
-	// and canon candidates, and promoted the foundling content the signet
-	// holds as its own; set when canon references were read.
-	primary    map[string]float64
-	candidates []canonCandidate
-	promoted   map[string]bool
-}
-
-func buildContext(m *memory.Service, in ContextInput, session *contextSession, f foundlings.Prepared) (contextBuild, error) {
-	b := contextBuild{session: session, f: f}
+	out := contextHeader
+	var injected []string
+	var added [][]memory.Revision
+	var addedConflicts []memory.RevisionConflict
 	switch in.Event {
 	case "prompt":
-		b.plan.prompt = true
-		current, added, conflicts, addedConflicts, err := relevant(m, in.Prompt)
-		if err != nil {
-			return b, err
+		var p memory.Packet
+		var err error
+		if p.Current, added, p.Conflicts, addedConflicts, err = relevant(m, in.Prompt); err != nil {
+			return contextResult{}, err
 		}
-		current = session.fresh(current)
+		p.Current = session.fresh(p.Current)
 		for i := range added {
 			added[i] = session.fresh(added[i])
 		}
-		if len(current) == 0 && len(conflicts) == 0 {
+		if len(p.Current) == 0 && len(p.Conflicts) == 0 {
 			// 2.5.0 injects nothing here, so the additions have no line to keep.
-			current, conflicts, added, addedConflicts = slices.Concat(added...), addedConflicts, nil, nil
+			p.Current, p.Conflicts, added, addedConflicts = slices.Concat(added...), addedConflicts, nil, nil
 		}
-		for _, r := range current {
-			b.plan.items = append(b.plan.items, contextItem{entry: entryFor(r), ids: []string{r.ID}, rel: math.Inf(1)})
-		}
-		b.plan.conflicts, b.plan.added, b.plan.addedConflicts = conflicts, added, addedConflicts
-	case "start":
-		b.f = foundlings.Prepared{}
-	default:
-		return b, errors.New("event must be start or prompt")
-	}
-	if b.plan.prompt && len(b.plan.items) == 0 && len(b.plan.conflicts) == 0 && len(f.Canon) == 0 && len(f.Legacy) == 0 {
-		b.empty = true
-		return b, nil
-	}
-	scopes, err := m.Scopes()
-	if err != nil {
-		return b, err
-	}
-	if session == nil || !session.scopes {
-		b.scopes = scopes
-	}
-	if len(b.f.Canon) > 0 {
-		// The primary signet's context fails open: canon that can't be
-		// ranked is left out.
-		var e1, e2 error
-		b.primary, b.candidates, e1 = sharedRelevance(m, promptQueries(in.Prompt), b.f.Canon, foundlingGuard)
-		b.promoted, e2 = m.PromotedFrom()
-		if e1 != nil || e2 != nil {
-			b.f.Canon, b.primary, b.candidates = nil, nil, nil
-		}
-	}
-	return b, nil
-}
-
-// pack is the context in budget.
-func (b contextBuild) pack(budget int) contextResult {
-	if b.empty {
-		return contextResult{}
-	}
-	base := b.plan.render(budget, b.scopes, nil)
-	if !b.plan.prompt || b.f.Empty() {
-		return base.result()
-	}
-	return b.withFoundlings(budget, base)
-}
-
-// contextItem is one line's entry, the revisions it injects and, for
-// withFoundlings, whether a foundling gives it and its shared relevance.
-type contextItem struct {
-	entry     contextEntry
-	ids       []string
-	foundling bool
-	legacy    bool
-	rel       float64
-}
-
-// contextPlan is what a prompt's context may show: the records in rank
-// order, the conflicts, and #264's additions.
-type contextPlan struct {
-	prompt         bool
-	items          []contextItem
-	conflicts      []memory.RevisionConflict
-	added          [][]memory.Revision
-	addedConflicts []memory.RevisionConflict
-}
-
-// Kinds of rendered line.
-const (
-	lineItem = iota
-	lineConflict
-	lineAdded
-	lineAddedConflict
-	lineNote
-)
-
-// renderedLine is a line of context text and what it shows: for an item,
-// its index in the plan.
-type renderedLine struct {
-	kind, item int
-	text       string
-}
-
-// rendered is a plan's context text, line by line.
-type rendered struct {
-	text     string
-	lines    []renderedLine
-	injected []string
-	scopes   int // entries in the scopes list
-}
-
-func (r rendered) result() contextResult {
-	return contextResult{text: r.text, injected: r.injected, listed: r.scopes > 0}
-}
-
-// contextFit is how withFoundlings renders a plan: only what base, the
-// output without foundlings, showed of #264's additions, a skip note, and at
-// most base's scope entries, listed after everything else.
-type contextFit struct {
-	base rendered
-	note string
-}
-
-// render packs the plan into budget. With fit nil it is 2.5.1's packing.
-func (p contextPlan) render(budget int, scopes []memory.ScopeInfo, fit *contextFit) rendered {
-	var r rendered
-	out := contextHeader
-	if p.prompt {
-		if len(p.items) == 0 && len(p.conflicts) == 0 {
-			return r
+		if len(p.Current) == 0 && len(p.Conflicts) == 0 {
+			return contextResult{}, nil
 		}
 		var conflicts []string
 		reserved := 0
-		for _, c := range p.conflicts {
+		for _, c := range p.Conflicts {
 			line := conflictLine(c)
 			if reserved+1+len(line) <= (budget-len(out))/4 {
 				conflicts = append(conflicts, line)
@@ -645,95 +509,73 @@ func (p contextPlan) render(budget int, scopes []memory.ScopeInfo, fit *contextF
 			}
 		}
 		entries := []contextEntry{}
-		for _, item := range p.items {
-			entries = append(entries, item.entry)
-		}
-		add := func(kind, item int, line string, ids []string) {
-			out += "\n" + line
-			r.lines = append(r.lines, renderedLine{kind, item, line})
-			r.injected = append(r.injected, ids...)
+		for _, r := range p.Current {
+			entries = append(entries, entryFor(r))
 		}
 		top := packTop(entries[:min(len(entries), contextTopRecords)], budget-len(out)-reserved)
 		for i, e := range top {
-			add(lineItem, i, e.line(), p.items[i].ids)
+			out += "\n" + e.line()
+			injected = append(injected, p.Current[i].ID)
 		}
 		for _, line := range conflicts {
-			add(lineConflict, -1, line, nil)
+			out += "\n" + line
 		}
 		for i, e := range entries[len(top):] {
 			if len(out)+e.size() <= budget {
-				add(lineItem, len(top)+i, e.line(), p.items[len(top)+i].ids)
+				out += "\n" + e.line()
+				injected = append(injected, p.Current[len(top)+i].ID)
 			}
 		}
-		if fit != nil {
-			for _, unit := range p.added {
-				lines, ids := "", []string{}
-				for _, rev := range unit {
-					lines += "\n" + entryFor(rev).line()
-					ids = append(ids, rev.ID)
-				}
-				if len(ids) > 0 && fit.base.has(lineAdded, lines[1:]) && len(out)+len(lines) <= budget {
-					add(lineAdded, -1, lines[1:], ids)
-				}
-			}
-			for _, c := range p.addedConflicts {
-				if line := conflictLine(c); fit.base.has(lineAddedConflict, line) && len(out)+1+len(line) <= budget {
-					add(lineAddedConflict, -1, line, nil)
-				}
-			}
-			if fit.note != "" && len(out)+1+len(fit.note) <= budget {
-				add(lineNote, -1, fit.note, nil)
-			}
-		}
+	case "start":
+	default:
+		return contextResult{}, errors.New("event must be start or prompt")
 	}
-	list, listed := "Scopes:", 0
+	scopes, err := m.Scopes()
+	if err != nil {
+		return contextResult{}, err
+	}
+	if session != nil && session.scopes {
+		scopes = nil
+	}
+	list := "Scopes:"
 	for _, s := range scopes {
 		entry := fmt.Sprintf(" %s %s (%d);", s.Scope.Kind, s.Scope.ID, s.RecordCount)
-		if len(out)+1+len(list)+len(entry) > budget || fit != nil && listed == fit.base.scopes {
+		if len(out)+1+len(list)+len(entry) > budget {
 			break
 		}
 		list += entry
-		listed++
 	}
+	listed := list != "Scopes:"
 	tail := ""
-	if listed > 0 {
+	if listed {
 		tail = "\n" + strings.TrimSuffix(list, ";")
 	}
-	if fit == nil {
-		// #264's additions take only the room 2.5.0's output leaves, whole
-		// lines ahead of the scopes, so every line 2.5.0 gives stays as it was.
-		for _, unit := range p.added {
-			lines, size, ids := "", 0, []string{}
-			for _, rev := range unit {
-				e := entryFor(rev)
-				lines += "\n" + e.line()
-				size += e.size()
-				ids = append(ids, rev.ID)
-			}
-			if size > 0 && len(out)+size+len(tail) <= budget {
-				out += lines
-				r.lines = append(r.lines, renderedLine{lineAdded, -1, lines[1:]})
-				r.injected = append(r.injected, ids...)
+	// #264's additions take only the room 2.5.0's output leaves, whole lines
+	// ahead of the scopes, so every line 2.5.0 gives stays as it was.
+	for _, unit := range added {
+		lines, size := "", 0
+		for _, r := range unit {
+			e := entryFor(r)
+			lines += "\n" + e.line()
+			size += e.size()
+		}
+		if size > 0 && len(out)+size+len(tail) <= budget {
+			out += lines
+			for _, r := range unit {
+				injected = append(injected, r.ID)
 			}
 		}
-		for _, c := range p.addedConflicts {
-			if line := conflictLine(c); len(out)+1+len(line)+len(tail) <= budget {
-				out += "\n" + line
-				r.lines = append(r.lines, renderedLine{lineAddedConflict, -1, line})
-			}
+	}
+	for _, c := range addedConflicts {
+		if line := conflictLine(c); len(out)+1+len(line)+len(tail) <= budget {
+			out += "\n" + line
 		}
 	}
 	out += tail
 	if out == contextHeader {
-		return rendered{}
+		return contextResult{}, nil
 	}
-	r.text, r.scopes = out, listed
-	return r
-}
-
-// has reports whether the rendering shows this line of this kind.
-func (r rendered) has(kind int, text string) bool {
-	return slices.ContainsFunc(r.lines, func(l renderedLine) bool { return l.kind == kind && l.text == text })
+	return contextResult{text: out, injected: injected, listed: listed}, nil
 }
 
 // contextResult is the context text, the revisions it injects and whether it
