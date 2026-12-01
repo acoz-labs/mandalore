@@ -31,6 +31,9 @@ var Kind = sqlstore.Kind{
 	Steps:         []sqlstore.Step{schemaV1},
 }
 
+// OriginMigration is signet_meta's "origin" for a signet a migration made.
+const OriginMigration = "2.x migration"
+
 // Via names the path a write came in by.
 type Via string
 
@@ -51,9 +54,9 @@ type Provenance struct {
 	DeviceID         string
 	Actor            *string // nil only for migrated 2.x source evidence
 	Harness          string
-	Model            string
+	Model            *string // nil: none; 2.x may record an empty string
 	AgentSession     string
-	TransportSession string // migrated rows only
+	TransportSession *string // migrated rows, and 2.x tools' MCP writes
 	Via              Via
 	SourceID         string
 	JobID            string
@@ -98,7 +101,10 @@ func (o Options) store(db *sqlstore.DB) (*Store, error) {
 type CreateInput struct {
 	// SignetID keeps an existing signet's ID (a migrated 2.x signet);
 	// empty makes a new one.
-	SignetID    string
+	SignetID string
+	// Migrated marks a signet converted from 2.x: its server device was
+	// enrolled in 2.x, which recorded no time.
+	Migrated    bool
 	Name        string
 	DeviceID    string
 	DeviceLabel string
@@ -129,12 +135,22 @@ func Create(ctx context.Context, path string, in CreateInput, o Options) (*Store
 	}
 	at := probe.now().UnixNano()
 	db, err := sqlstore.Create(ctx, path, Kind, func(ctx context.Context, tx *sql.Tx) error {
-		for _, kv := range [][2]string{{"signet_id", signetID}, {"name", in.Name}, {"created_at", strconv.FormatInt(at, 10)}, {"server_device_id", in.DeviceID}} {
+		meta := [][2]string{{"signet_id", signetID}, {"name", in.Name}, {"created_at", strconv.FormatInt(at, 10)}, {"server_device_id", in.DeviceID}}
+		if in.Migrated {
+			// Set in the creating write, so a crash before the migration is
+			// recorded still leaves a signet nothing will serve.
+			meta = append(meta, [2]string{"origin", OriginMigration})
+		}
+		for _, kv := range meta {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO signet_meta (key, value) VALUES (?, ?)", kv[0], kv[1]); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO devices (device_id, label, enrolled_at) VALUES (?, ?, ?)", in.DeviceID, in.DeviceLabel, at); err != nil {
+		var enrolled any = at
+		if in.Migrated {
+			enrolled = nil
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO devices (device_id, label, enrolled_at) VALUES (?, ?, ?)", in.DeviceID, in.DeviceLabel, enrolled); err != nil {
 			return err
 		}
 		actor := SystemActor
@@ -263,8 +279,24 @@ func sameProvenance(a, b Provenance) bool {
 		return *p
 	}
 	ac, bc := a, b
-	ac.Actor, bc.Actor = nil, nil
-	return ac == bc && actor(a.Actor) == actor(b.Actor)
+	ac.Actor, bc.Actor, ac.Model, bc.Model, ac.TransportSession, bc.TransportSession = nil, nil, nil, nil, nil, nil
+	return ac == bc && actor(a.Actor) == actor(b.Actor) && actor(a.Model) == actor(b.Model) && actor(a.TransportSession) == actor(b.TransportSession)
+}
+
+// MigrationWrite inserts one more writes row for migrated 2.x objects and
+// returns its ID. A migration maps a whole 2.x signet in one transaction,
+// with one writes row per distinct 2.x authorship and time, so it is the
+// one caller that records several; only migration writes may.
+func (w *Tx) MigrationWrite(p Provenance, at int64) (string, error) {
+	if p.Via != ViaMigration {
+		return "", errors.New("only a migration records several writes in one transaction")
+	}
+	saved, savedAt := w.WriteID, w.At
+	defer func() { w.WriteID, w.At = saved, savedAt }()
+	if err := w.insertWrite(p, at); err != nil {
+		return "", err
+	}
+	return w.WriteID, nil
 }
 
 // DeviceID is the device the transaction's writes row names, once recorded.
@@ -284,6 +316,14 @@ func RequestKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// optional stores nil as NULL and keeps an empty string as one.
+func optional(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
+}
+
 func nullable(s string) any {
 	if s == "" {
 		return nil
@@ -298,7 +338,7 @@ func (w *Tx) insertWrite(p Provenance, at int64) error {
 	if p.Actor == nil && p.Via != ViaMigration {
 		return errors.New("only migrated writes may omit the actor")
 	}
-	if p.TransportSession != "" && p.Via != ViaMigration && p.Via != ViaMCP {
+	if p.TransportSession != nil && p.Via != ViaMigration && p.Via != ViaMCP {
 		// 2.x tools record their MCP transport session until issue 2 retires them.
 		return errors.New("only migrated and MCP writes carry a transport session")
 	}
@@ -312,7 +352,7 @@ func (w *Tx) insertWrite(p Provenance, at int64) error {
 	}
 	_, err := w.ExecContext(w.ctx, `INSERT INTO writes (write_id, at, device_id, actor, harness, model, agent_session,
 		transport_session, via, source_id, job_id, migration_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		w.WriteID, at, p.DeviceID, actor, nullable(p.Harness), nullable(p.Model), nullable(p.AgentSession),
-		nullable(p.TransportSession), string(p.Via), nullable(p.SourceID), nullable(p.JobID), nullable(p.MigrationID))
+		w.WriteID, at, p.DeviceID, actor, nullable(p.Harness), optional(p.Model), nullable(p.AgentSession),
+		optional(p.TransportSession), string(p.Via), nullable(p.SourceID), nullable(p.JobID), nullable(p.MigrationID))
 	return err
 }

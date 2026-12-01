@@ -42,7 +42,10 @@ preflight.
    visibility events; moves; journal entries; foundling registrations as
    adoption source revisions and sources.
 6. **Derive.** Build `record_state`, `item_ids` and the keyword index; queue
-   every item for embedding.
+   every item for embedding. (Build 1, #283: `record_state` and `item_ids`
+   only. Issue 2, which owns full-text search and the embedder, builds
+   `search_items` and `embed_queue`, and backfills both for every signet
+   build 1 migrated.)
 7. **Server state.** Convert `oauth.json` and each signet's `devices.json`
    into `server.db`, so installations, grants, live tokens and passkeys keep
    working and nobody approves clients again.
@@ -68,7 +71,10 @@ preflight.
   instants (3.0 stores nanoseconds in UTC, the original offset is in
   `import_files`).
 - **Search parity:** each sampled record's summary, searched with `search` in
-  its scope, returns the record.
+  its scope, returns the record. (Build 1, #283: searched with 2.x keyword
+  recall, which the served tools use until issue 2, and checked as "found
+  on both stores or on neither". A record 2.x's ranking can't find by its
+  own summary isn't a migration fault.)
 - The receipt lists every count, the sample IDs and the result, and
   `mandalore migrate verify DIR` re-runs the check at any time.
 
@@ -83,7 +89,9 @@ root) and has no recall setting: 2.x reaches foundlings only through its
 foundling tools. Migrated sources start with `in_context` on, the 3.0
 default, so adopted items can join per-prompt context within their quarter
 of the budget; the owner can turn it off per source. Credentials and local paths move into 3.0 server config,
-not the signet. Adopted items arrive with each source's first sync after
+not the signet. (Build 1 migrates the registrations and adoption sources;
+carrying each source's local path and credentials into 3.0 config belongs
+with the adapters in issue 5, which also starts syncing them.) Adopted items arrive with each source's first sync after
 cutover, not during migration. Records 2.x promoted from foundlings keep
 their citations in `evidence_sources`.
 
@@ -143,6 +151,14 @@ twice. A harness refitted to 3.0 starts with new keys.
 - **Writes after cutover on rollback.** If a rollback ever happens after real
   use, should a tool export 3.0's new records in a form a 2.x server can
   import? The requester asked for no more rollback design; noted only.
-- **Signets with several slugs on one server** migrate one at a time; the
-  first creates `server.db`, later ones add to it. Check the order holds
-  when slugs share installations.
+- **Signets with several slugs on one server** (settled in #283 PR 3).
+  They migrate one at a time.
+  - The first imports `oauth.json` into `server.db` and records the
+    file's SHA-256. Later slugs import nothing from it and refuse if it
+    changed, so all slugs must migrate within one stop of the 2.x server.
+  - Each slug replaces only its own `client_devices`. Shared
+    installations and grants come over once, with the OAuth state.
+  - A slug's server state is written only after its `signet.db`
+    verifies, and its migration is marked verified only after that. A
+    rerun removes a failed `signet.db` and repeats the server step,
+    which is idempotent.

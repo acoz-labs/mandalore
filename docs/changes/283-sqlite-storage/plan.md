@@ -28,7 +28,7 @@ plan; later PRs update this file when course changes.
 | 2 | The engine's records, revisions, visibility, moves, labels, journal, sources, devices, foundling registrations and request keys on SQLite, behind the existing engine; `mandalore signet create` and `signet check` | The 2.x rules and keyword ranking give identical results on both stores (differential tests) |
 | 3 | `migrate from-2x` and `migrate verify`, including `server.db` from 2.x server state | Acceptance 1 |
 | 4 | Encrypted backup (WAL segments and daily snapshots, age encryption, directory destination, retention), `backup restore` and the restore drill | Acceptance 3 |
-| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite. Waits for software-repo-template#45 | Acceptance 2 |
+| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite. Its gate (software-repo-template#45) is met: #287 merged the maintenance-branch release path | Acceptance 2 |
 | 6 | The upkeep scheduler and the `health` table | Upkeep scope (`10-upkeep.md`) |
 | 7 | `signet export` and `signet import` | Acceptance 4 |
 | 8 | S3-compatible and SFTP backup destinations; the note's open questions this build settled | Destinations scope; acceptance 5 closes |
@@ -302,6 +302,84 @@ both.
   canon and legacy (Git and local) registrations with several heads, a
   2.0 cutover receipt and a synthetic `oauth.json` with passkeys,
   installations, grants and tokens.
+
+**PR 3 as built.** Departures and details settled while building:
+
+- **Layout.** `migrate from-2x` writes `DIR/signets/<slug>/signet.db` and
+  `DIR/server.db`.
+- **Opening the 2.x tree.** The 2.x reader opens the pinned tree from a
+  fresh private temporary directory: the plan's fallback, since the
+  reader works on paths. `git ls-tree` and `git cat-file --batch` read
+  the commit's objects, never the worktree. Symlinks, submodules and
+  unsafe paths are refused, and sizes are capped.
+- **Preflight** also probes the 2.x server's `oauth.lock` without
+  creating it, so a migration can't overlap an admin command.
+- **The mapping** lives in `internal/memory` (`import2x.go`). It reuses
+  PR 2's SQLite backend in a migration mode:
+  - one `writes` row per distinct 2.x authorship and time, all in one
+    transaction, each naming the migration (`signetdb.Tx.MigrationWrite`);
+  - source evidence with a null actor and devices with no enrolment time,
+    as the note says;
+  - 2.x's original time strings kept as instants;
+  - foreign keys deferred to commit, because clone-made graphs need not
+    follow clock order.
+
+  The server device comes from `signetdb.Create` with `Migrated` set
+  (no enrolment time). That creating write also creates the signet-wide
+  scope, so that one scope's `created_write` is the creation, not the
+  earliest 2.x object.
+- **New migration IDs** take the prefix `mig`.
+- **Server state.** `state_imports` arrives in `server.db` as schema
+  step 2, because PR 1's step 1 is merged and steps never change. 2.x's
+  OAuth state is read by `server.ReadMigrated2xState`, which runs 2.x's
+  own decoding and in-memory conversion from the very bytes it hashes.
+- **Verification.**
+  - Search parity is "found on both stores or on neither" for each
+    sampled record in its current scope. A record 2.x's ranking can't
+    find by its own summary isn't a migration fault.
+  - `migrate verify DIR` is read-only. It reports and never changes a
+    migration's state.
+  - Verification rebuilds the 2.x side from `import_files`, so it passes
+    with the checkout deleted.
+- **Serving.** The serving open (`memory.OpenServiceDB`) refuses a
+  signet whose latest migration isn't verified. That arrives here rather
+  than in PR 5, so the rule is tested where migrations are made.
+
+- **From PR 3's self-review:**
+  - **Git config.** Every Git call passes `-c core.fsmonitor=false`
+    (and turns off the untracked cache, hooks, the ext transport, the
+    split index and automatic maintenance). A user's global
+    `core.fsmonitor=true` otherwise starts a daemon that writes under
+    `.git`.
+  - **Running server.** Preflight refuses when anything answers on the
+    2.x server's `listen` address, because 2.x holds its locks only
+    while it writes.
+  - **Reruns.** A rerun refuses leftover `-wal` and `-shm` files, and
+    the message names all three files, so a stale WAL is never replayed
+    into a new file.
+  - **`migrate verify`** passes only verified migrations.
+  - **Origin mark.** A migrated signet records `origin` in
+    `signet_meta` in its creating write, so a crash before its
+    migration is recorded still leaves a signet nothing serves.
+  - **Empty strings.** 2.x's empty-string model and session stay empty
+    strings, not NULL (`Provenance.Model` and `TransportSession` are
+    pointers).
+  - **Verification** compares every source, device, label, visibility
+    event, move and registration revision field by field, and checks
+    each adoption source against its 2.x heads with a mapping separate
+    from the import's.
+  - **The fixture** gains a legacy local source that was promoted from
+    and then disconnected, a correction carrying visibility references,
+    and a write with an empty model and session.
+  - **Import order** is time, then ID, as the note says.
+
+**PR 2's review low (b):** a second writer in another process waits up to
+the busy timeout (5 s) before `ErrWriterBusy`, where 2.x refuses at once.
+That follows the note: the admin CLI waits on `busy_timeout` instead of
+taking a separate lock. It is a deviation from 2.x, recorded in the note.
+PR 5 decides the server's own write wait, so that a tool call can't stall
+behind a long admin command; a shorter wait for MCP writes is the likely
+answer.
 
 ### PR 4: encrypted backup and restore
 
@@ -632,12 +710,12 @@ notes are written for 3.0.0 then.
    state; failure injection last.
 4. PR 4: snapshot and restore first, then segments, then the drill and
    retention.
-5. PR 5: server switch, after PRs 2–4 are on `main`. **Hard gate:** PR 5
-   does not merge until the maintenance-branch release path
-   (software-repo-template#45) has landed in this repository. That keeps a
-   2.5.x security fix shippable from the `2.x` branch until 3.0.0 (the
-   requester's ruling; no waiver). PRs 1–4 aren't gated: the server still
-   serves 2.x signets after them.
+5. PR 5: server switch, after PRs 2–4 are on `main`. **Hard gate, met:**
+   PR 5 doesn't merge until the maintenance-branch release path
+   (software-repo-template#45) has landed in this repository, so a 2.5.x
+   security fix stays shippable from the `2.x` branch until 3.0.0 (the
+   requester's ruling; no waiver). It landed as #287 (merge `001f836`,
+   SDLC 2026.11.05.9, with `2.x` declared as a maintenance branch).
 6. PR 6, PR 7 and PR 8 in that order; 7 doesn't depend on 6 and may go
    first if review capacity suits.
 
@@ -684,7 +762,8 @@ and `main` is merged in rather than rebased.
   origin/main -- plugins .claude-plugin` is empty. No live signet, server
   or backup destination is touched.
 - **2.x fixes after the switch.** A 2.5.x release from the `2.x` branch
-  needs software-repo-template#45. PR 5 waits for it (Order of work).
+  needed software-repo-template#45; it landed as #287, so 2.5.x releases
+  now ship from `2.x`.
 - **Performance.** Pure-Go SQLite is slower than cgo SQLite. The
   `memory_context` warm-path p95 (300 ms) on 1,000 records stays asserted
   in `bin/ci` from PR 5. Reads keep the in-memory graph cache, keyed on
@@ -819,13 +898,12 @@ signets with no data step, because no live data moves in this build. The
 migration never writes 2.x, so a 2.x signet stays usable by 2.x
 throughout.
 
-2.x fixes are where rollback gets harder. The lead cuts the `2.x` branch
-from v2.5.1 before PR 1 merges. 2.5.x patch releases from that branch
-need a maintenance-branch release path in the software repository
-template (software-repo-template#45). Today `bin/sdlc-release`, a
-template-managed file this build doesn't change, refuses any candidate
-that isn't on the default branch. Until #45 lands here, a 2.x security
-fix would need that path first. That is why PR 5 waits for it.
+2.x fixes are where rollback gets harder. The lead cut the `2.x` branch
+from v2.5.1 before PR 1 merged. 2.5.x patch releases from that branch
+needed a maintenance-branch release path in the software repository
+template (software-repo-template#45). It landed in this repository as
+#287 (SDLC 2026.11.05.9, `2.x` declared as a maintenance branch), so
+2.5.x releases now ship from `2.x`, and PR 5's gate is met.
 
 The 3.0.0 cutover makes undoing harder still, and this build doesn't run
 it.

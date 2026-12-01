@@ -153,11 +153,22 @@ CREATE TABLE jobs_schedule (
 ) STRICT;
 `)
 
+// tablesV2 records which 2.x state file a migration imported, by its
+// SHA-256, so a later signet's migration can refuse a changed file
+// (docs/changes/283-sqlite-storage/plan.md, PR 3).
+const tablesV2 = `
+CREATE TABLE state_imports (
+  source TEXT PRIMARY KEY,
+  sha256 TEXT NOT NULL,
+  at     INTEGER NOT NULL
+) STRICT;
+`
+
 // Kind is server.db's schema history.
 var Kind = sqlstore.Kind{
 	Name:          "server",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1)},
+	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2)},
 }
 
 // Store is one open server.db.

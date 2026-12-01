@@ -174,7 +174,7 @@ func TestProvenanceRules(t *testing.T) {
 	actor := "Owner"
 	for name, p := range map[string]Provenance{
 		"no actor":                {DeviceID: "device-server", Via: ViaMCP},
-		"transport session":       {DeviceID: "device-server", Actor: &actor, Via: ViaCLI, TransportSession: "s"},
+		"transport session":       {DeviceID: "device-server", Actor: &actor, Via: ViaCLI, TransportSession: &actor},
 		"migration without ID":    {DeviceID: "device-server", Via: ViaMigration},
 		"adoption without source": {DeviceID: "device-server", Actor: &actor, Via: ViaAdoption},
 		"unknown device":          {DeviceID: "device-unknown", Actor: &actor, Via: ViaMCP},
@@ -184,7 +184,8 @@ func TestProvenanceRules(t *testing.T) {
 			t.Errorf("%s: write accepted", name)
 		}
 	}
-	id, err := s.Write(ctx, Provenance{DeviceID: "device-server", Actor: &actor, Via: ViaMCP, Harness: "claude-code", Model: "m", AgentSession: "a"}, func(*Tx) error { return nil })
+	model := "m"
+	id, err := s.Write(ctx, Provenance{DeviceID: "device-server", Actor: &actor, Via: ViaMCP, Harness: "claude-code", Model: &model, AgentSession: "a"}, func(*Tx) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

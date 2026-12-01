@@ -142,6 +142,19 @@ CREATE TABLE jobs_schedule (
 
 Authorization codes stay in memory, as in 2.x: they live two minutes.
 
+Build 1 (#283) adds one table, as schema step 2:
+
+```sql
+CREATE TABLE state_imports (          -- which 2.x state file a migration imported
+  source TEXT PRIMARY KEY,            -- 'oauth.json'
+  sha256 TEXT NOT NULL,               -- of the file's bytes, or 'absent'
+  at     INTEGER NOT NULL
+) STRICT;
+```
+
+The first signet's migration imports `oauth.json` and records its hash; a
+later signet's migration imports nothing from it and refuses if it changed.
+
 ### From 2.x
 
 The migration reads `oauth.json` with 2.x's own state reader, which applies

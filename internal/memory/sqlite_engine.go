@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 // The helpers here route the engine's few path-addressed reads and writes
@@ -184,6 +186,22 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 		s.Close()
 		return nil, err
 	}
+	// The server refuses a signet whose latest migration isn't verified
+	// (docs/design/3.0/01-data-model.md, migrations).
+	_, state, migrated, err := s.db.db.LatestMigration(bg)
+	if err == nil && !migrated {
+		// A migrated signet whose migration was never recorded.
+		if origin, merr := s.db.db.Meta(bg, "origin"); merr == nil && origin == signetdb.OriginMigration {
+			state, migrated = "unrecorded", true
+		}
+	}
+	if err != nil || migrated && state != signetdb.MigrationVerified {
+		s.Close()
+		if err == nil {
+			err = fmt.Errorf("signet's migration is %s, not verified; rerun or verify it first", state)
+		}
+		return nil, err
+	}
 	// Foundling connections and canon snapshots live here (LocalDir).
 	if err := os.MkdirAll(s.db.local, 0700); err != nil {
 		s.Close()
@@ -214,6 +232,15 @@ func (s *Service) Store() (*Store, error) {
 		return s.store, nil
 	}
 	return Open(s.store.Root)
+}
+
+// DB is a SQLite signet's own store, for migration and checks; nil for a
+// file signet.
+func (s *Store) DB() *signetdb.Store {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.db
 }
 
 // Close releases a SQLite signet's connections.

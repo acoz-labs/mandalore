@@ -33,6 +33,12 @@ type sqliteStore struct {
 
 	mu sync.Mutex // one write at a time in this process
 	tx *signetdb.Tx
+
+	// migration is set while ImportFrom2x maps a 2.x signet: writes rows
+	// come one per 2.x authorship and time (migrationWrites), tagged with
+	// the migration, and 2.x's original time strings are kept as instants.
+	migration       string
+	migrationWrites map[string]string
 }
 
 type querier interface {
@@ -252,12 +258,45 @@ func loadWrites(q querier) (map[string]writeRow, error) {
 // record inserts (or reuses) the transaction's writes row for an author
 // and time.
 func (b *sqliteStore) record(tx *signetdb.Tx, a Authorship, at string) error {
-	ns, err := nanos(at)
+	ns, err := b.ns(at)
 	if err != nil {
 		return err
 	}
 	actor := a.Actor
-	return tx.Record(signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: derefOr(a.Model), TransportSession: derefOr(a.SessionID), Via: b.via}, ns)
+	if b.migration != "" {
+		return b.migrationRecord(tx, signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: a.Model, TransportSession: a.SessionID}, ns)
+	}
+	return tx.Record(signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: a.Model, TransportSession: a.SessionID, Via: b.via}, ns)
+}
+
+// ns parses a stored time: strictly UTC for new writes, any RFC 3339 for a
+// migration, whose original strings stay in import_files.
+func (b *sqliteStore) ns(value string) (int64, error) {
+	if b.migration == "" {
+		return nanos(value)
+	}
+	t, err := time.Parse(time.RFC3339Nano, value)
+	return t.UnixNano(), err
+}
+
+// migrationRecord points the transaction at the writes row for one 2.x
+// authorship and time, inserting it the first time.
+func (b *sqliteStore) migrationRecord(tx *signetdb.Tx, p signetdb.Provenance, ns int64) error {
+	p.Via, p.MigrationID = signetdb.ViaMigration, b.migration
+	raw, err := json.Marshal([]any{p, ns})
+	if err != nil {
+		return err
+	}
+	key := string(raw)
+	id, ok := b.migrationWrites[key]
+	if !ok {
+		if id, err = tx.MigrationWrite(p, ns); err != nil {
+			return err
+		}
+		b.migrationWrites[key] = id
+	}
+	tx.WriteID, tx.At = id, ns
+	return nil
 }
 
 func derefOr(p *string) string {
@@ -355,6 +394,12 @@ func (b *sqliteStore) putDevice(d Device) error {
 	if err != nil {
 		return err
 	}
+	if b.migration != "" {
+		// 2.x device files hold no time; the server device already exists.
+		_, err := tx.ExecContext(bg, `INSERT INTO devices (device_id, label, enrolled_at) SELECT ?, ?, NULL
+			WHERE NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1)`, d.ID, d.Label)
+		return err
+	}
 	if _, err := tx.ExecContext(bg, "INSERT INTO devices (device_id, label, enrolled_at) VALUES (?, ?, ?)", d.ID, d.Label, time.Now().UnixNano()); err != nil {
 		return err
 	}
@@ -414,7 +459,16 @@ func (b *sqliteStore) putSource(src Source) error {
 	if err != nil {
 		return err
 	}
-	if tx.WriteID == "" {
+	if b.migration != "" {
+		// 2.x source evidence recorded no actor (the note's mapping).
+		ns, err := b.ns(src.RecordedAt)
+		if err != nil {
+			return err
+		}
+		if err := b.migrationRecord(tx, signetdb.Provenance{DeviceID: src.DeviceID}, ns); err != nil {
+			return err
+		}
+	} else if tx.WriteID == "" {
 		actor := signetdb.SystemActor
 		ns, err := nanos(src.RecordedAt)
 		if err != nil {
@@ -533,13 +587,13 @@ func (b *sqliteStore) putRevision(r Revision) error {
 	if err := b.record(tx, r.Authorship, r.RecordedAt); err != nil {
 		return err
 	}
-	effective, err := nanos(r.EffectiveFrom)
+	effective, err := b.ns(r.EffectiveFrom)
 	if err != nil {
 		return err
 	}
 	var verified any
 	if r.LastVerifiedAt != nil {
-		v, err := nanos(*r.LastVerifiedAt)
+		v, err := b.ns(*r.LastVerifiedAt)
 		if err != nil {
 			return err
 		}
@@ -1019,26 +1073,31 @@ func deriveStates(q querier, signetID string) (map[string]stateRow, error) {
 	}
 	out := map[string]stateRow{}
 	for id, st := range states {
-		heads := append([]string{}, st.ContentHeads...)
-		sort.Strings(heads)
-		raw, _ := json.Marshal(heads)
-		row := stateRow{heads: string(raw), visibility: "visible", content: len(heads) > 1}
-		switch {
-		case st.State == "visibility-conflict":
-			row.visibility = "conflict"
-		case visibilityWithheld(st.State):
-			// withdrawn, unreviewed content after a restore, and anything
-			// unknown: withheld, as 2.x withholds them.
-			row.visibility = "withdrawn"
-		}
-		p := placements[id]
-		row.move = p.Conflicted()
-		if !row.move {
-			row.scope = sql.NullString{String: scopeKey(p.Scope), Valid: true}
-		}
-		out[id] = row
+		st.Placement = placements[id]
+		out[id] = stateRowFor(st)
 	}
 	return out, nil
+}
+
+// stateRowFor is a record's record_state row from its 2.x state.
+func stateRowFor(st VisibilityState) stateRow {
+	heads := append([]string{}, st.ContentHeads...)
+	sort.Strings(heads)
+	raw, _ := json.Marshal(heads)
+	row := stateRow{heads: string(raw), visibility: "visible", content: len(heads) > 1}
+	switch {
+	case st.State == "visibility-conflict":
+		row.visibility = "conflict"
+	case visibilityWithheld(st.State):
+		// withdrawn, unreviewed content after a restore, and anything
+		// unknown: withheld, as 2.x withholds them.
+		row.visibility = "withdrawn"
+	}
+	row.move = st.Placement.Conflicted()
+	if !row.move {
+		row.scope = sql.NullString{String: scopeKey(st.Placement.Scope), Valid: true}
+	}
+	return row
 }
 
 func storedStates(q querier) (map[string]stateRow, error) {

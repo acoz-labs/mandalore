@@ -12,7 +12,7 @@ const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 // prefixes name the type of a new ID (docs/design/3.0/01-data-model.md);
 // "signet" names a new signet.
 var prefixes = map[string]bool{"rec": true, "rev": true, "att": true, "todo": true, "puck": true, "blk": true,
-	"chc": true, "cit": true, "job": true, "prp": true, "wr": true, "signet": true}
+	"chc": true, "cit": true, "job": true, "prp": true, "wr": true, "signet": true, "mig": true}
 
 // NewID returns "<prefix>-<ULID in lowercase>": 48 bits of milliseconds and
 // 80 random bits. It panics on an unknown prefix, a programming error.
