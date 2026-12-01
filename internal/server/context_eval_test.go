@@ -398,6 +398,9 @@ func logReport(t *testing.T, r evalReport) {
 // 1, 2 and 4). Set MANDALORE_EVAL_REPORT to a file to write the whole report
 // as JSON for a per-case comparison between two builds.
 func TestContextSelectionEvaluation(t *testing.T) {
+	if raceEnabled {
+		t.Skip("bin/ci runs the evaluation on a plain build; it is deterministic, and slow under the race detector")
+	}
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	m.CacheReads() // as the server does
 	if os.Getenv("MANDALORE_EVAL_RANKER") == "fts5" {
