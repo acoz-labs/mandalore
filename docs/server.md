@@ -601,7 +601,9 @@ operation is given up after a minute plus a second per MiB of the object
 (for a download, its declared size), so a stalled destination holds up
 neither the others nor the server's start or stop. Restore and the drill
 refuse an object larger than twice the stream's live database plus 64 MiB,
-or 8 GiB when the live database is gone.
+at most 8 GiB, or 8 GiB when the live database is gone. `backup restore
+--max-object BYTES` raises that bound for a larger snapshot; it never lowers
+it. Restore holds an object in memory, so size the host for the bound.
 
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write
@@ -640,11 +642,14 @@ Put the server identity and the seed in the secret store, keep the offline
 identity offline, and delete the files.
 
 - `mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME]
-  [--destination NAME]` restores a stream (a signet slug, or `server`) into
+  [--destination NAME] [--max-object BYTES]` restores a stream (a signet slug, or `server`) into
   `DIR/NAME.db`, from the first destination unless one is named. `--at` takes
   an RFC 3339 time. It verifies every object's signature, place and chain,
   refuses a gap or a tampered object while naming the last verified point, and
-  reports the point it reached. It needs the age identity, not the signing key.
+  reports the point it reached. It refuses an object above the live bound
+  (twice the live database plus 64 MiB, at most 8 GiB; 8 GiB with no live
+  database) before reading it; `--max-object` raises that bound to the given
+  number of bytes and never lowers it. It needs the age identity, not the signing key.
 - `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
   restores the latest point into a private temporary directory, checks it,
   compares it with the live database the configuration names (`server.db` for

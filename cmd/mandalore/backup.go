@@ -13,6 +13,10 @@ import (
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 )
 
+// objectLimit is the live bound on a restored object; tests shrink it to
+// stand for the default cap without writing gigabytes.
+var objectLimit = backup.ObjectLimit
+
 // runBackup is `mandalore backup`: restore a stream by hand, or run the
 // restore drill (docs/design/3.0/03-history-and-portability.md). Both read
 // the backup section of the server's configuration.
@@ -48,8 +52,9 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 	case "restore":
 		to := f.String("to", "", "New directory for the restored database")
 		at := f.String("at", "", "Restore to the last point sealed at or before this RFC 3339 time")
-		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *config == "" || *stream == "" || *to == "" {
-			return bad(out, "backup restore requires --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME]")
+		maxObject := f.Int64("max-object", 0, "Largest object to read, in bytes; raises the live bound, never lowers it")
+		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *config == "" || *stream == "" || *to == "" || *maxObject < 0 {
+			return bad(out, "backup restore requires --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME] [--max-object BYTES]")
 		}
 		var target backup.Target
 		if *at != "" {
@@ -64,8 +69,8 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 			return code
 		}
 		// Objects are bounded by the stream's live database when it is
-		// still there, else by the default.
-		target.MaxObject = backup.ObjectLimit(liveDatabase(sc, *stream))
+		// still there, else by the default; --max-object only raises that.
+		target.MaxObject = max(*maxObject, objectLimit(liveDatabase(sc, *stream)))
 		keys, err := cfg.LoadKeys(false)
 		if err != nil {
 			return emit(out, api.Failure("backup.keys_unavailable", err.Error(), false))
