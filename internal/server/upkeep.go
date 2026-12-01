@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -65,6 +66,15 @@ func (u *UpkeepConfig) validate() error {
 	for _, v := range []int{u.BackupWarnMinutes, u.BackupFailMinutes, u.SnapshotFailHours, u.DiskWarnPercent, u.DiskWarnGiB, u.DiskFailPercent} {
 		if v < 0 {
 			return errors.New("upkeep thresholds can't be negative")
+		}
+	}
+	// Upper bounds keep every threshold well inside time.Duration and
+	// meaningful: a week of unshipped data, a year without a snapshot.
+	limits := []struct{ v, max int }{{u.BackupWarnMinutes, 7 * 24 * 60}, {u.BackupFailMinutes, 7 * 24 * 60}, {u.SnapshotFailHours, 365 * 24},
+		{u.DiskWarnPercent, 99}, {u.DiskFailPercent, 99}, {u.DiskWarnGiB, 1 << 20}}
+	for _, l := range limits {
+		if l.v > l.max {
+			return fmt.Errorf("an upkeep threshold is above its limit of %d", l.max)
 		}
 	}
 	t := u.thresholds()
@@ -192,11 +202,18 @@ func (s *Server) tasks() []upkeep.Task {
 			return &upkeep.Result{State: serverdb.HealthOK, Message: "daily snapshot taken; generations past retention pruned"}
 		})
 		add(taskDrill, st.name, weekly, true, func(ctx context.Context) *upkeep.Result {
-			// The drill records its own health, per destination.
+			// Each destination's drill records its own health; this result
+			// sums them up, and a failure retries within the hour.
+			failed := 0
 			for _, d := range s.config.Backup.Destinations {
-				backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet)
+				if !backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet).OK {
+					failed++
+				}
 			}
-			return nil
+			if failed > 0 {
+				return &upkeep.Result{State: serverdb.HealthFail, Message: fmt.Sprintf("%d of %d destinations failed the drill; see each backup drill check", failed, len(s.config.Backup.Destinations))}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: "every destination passed the drill"}
 		})
 		add("backup", st.name, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.backupHealth(ctx, st.name) })
 	}
@@ -227,6 +244,29 @@ func (s *Server) checks(tasks []upkeep.Task) map[[2]string]bool {
 // produces, so a configuration change can't leave a warning that nothing
 // will ever clear.
 func (s *Server) dropStale(ctx context.Context, tasks []upkeep.Task) error {
+	// Backup bookkeeping for a stream or destination no longer configured:
+	// it would keep a removed destination failing in receipts and status.
+	var streams, dests []string
+	if s.config.Backup != nil {
+		for _, g := range s.signets {
+			streams = append(streams, g.config.Slug)
+		}
+		streams = append(streams, serverdb.HealthScopeServer)
+		for _, d := range s.config.Backup.Destinations {
+			dests = append(dests, d.Name)
+		}
+	}
+	streamList, _ := json.Marshal(append([]string{}, streams...))
+	destList, _ := json.Marshal(append([]string{}, dests...))
+	for _, q := range []string{
+		"DELETE FROM backup_state WHERE stream NOT IN (SELECT value FROM json_each(?1)) OR destination NOT IN (SELECT value FROM json_each(?2))",
+		"DELETE FROM backup_progress WHERE stream NOT IN (SELECT value FROM json_each(?1)) OR destination NOT IN (SELECT value FROM json_each(?2))",
+		"DELETE FROM backup_streams WHERE stream NOT IN (SELECT value FROM json_each(?1))",
+	} {
+		if _, err := s.upkeep.DB.Writer.ExecContext(ctx, q, string(streamList), string(destList)); err != nil {
+			return err
+		}
+	}
 	keep := s.checks(tasks)
 	rows, err := s.upkeep.Health(ctx)
 	if err != nil {

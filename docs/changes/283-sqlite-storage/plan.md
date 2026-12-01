@@ -881,6 +881,15 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
     leftover sweep. The scheduler and daily-snapshot tests no longer sleep.
   - `client_observations.day` is taken to be an ISO date; nothing writes
     the table until issue 2, which must keep that format.
+- **Review round 1.** At start, backup bookkeeping for a stream or
+  destination no longer configured is deleted, and until then receipts and
+  status ignore unconfigured destinations
+  (`TestRemovedDestinationIsForgottenAtStart`, which fails without the
+  start's cleanup). Threshold overrides have upper bounds; the drill task
+  reports a failure, so it retries within the hour
+  (`TestFailedDrillRetriesWithinTheHour`); yielding uses the scheduler's
+  clock; the wrapper check's ACL limit is documented (no cgo); and the
+  interface, note 04 and the note's index name `upkeep.db`.
 
 ### PR 7: export and import
 

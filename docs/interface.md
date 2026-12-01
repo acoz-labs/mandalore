@@ -480,8 +480,8 @@ Backup and restore read the `backup` section of the server configuration
 - `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
   restores the latest point into a private temporary directory, checks it,
   compares it with the live database the configuration names (`server.db`
-  for `server`), records the result in `server.db`'s health, and deletes
-  the copy.
+  for `server`), records the result in `upkeep.db` (its health and
+  `last_drill`), and deletes the copy.
 
 A SQLite signet keeps machine-local state (foundling connections and canon
 snapshots) in a directory beside it, `signet.db.local`, which a serving

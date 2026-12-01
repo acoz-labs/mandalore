@@ -35,8 +35,9 @@ type signet struct {
 	state     *serverdb.Store
 	// ship backs this signet up, recording its progress in upkeep; nil when
 	// the configuration has no backup.
-	ship   *backup.Shipper
-	upkeep *serverdb.Store
+	ship         *backup.Shipper
+	upkeep       *serverdb.Store
+	destinations []backup.Destination
 	// foundlings serves the configured canon and legacy references; canon
 	// refreshes them through its own read-only view, outside mu.
 	foundlings foundlings.Config
@@ -265,19 +266,31 @@ func (s *signet) wrote() string {
 	case s.kick <- struct{}{}:
 	default:
 	}
-	if streamFailing(s.upkeep, s.config.Slug) {
+	if streamFailing(s.upkeep, s.config.Slug, s.destinations) {
 		return backupFailing
 	}
 	return backupPending
 }
 
-// streamFailing reports whether any destination of a stream is failing.
-func streamFailing(state *serverdb.Store, stream string) bool {
+// streamFailing reports whether any configured destination of a stream is
+// failing; a destination since removed from the configuration doesn't count.
+func streamFailing(state *serverdb.Store, stream string, dests []backup.Destination) bool {
 	var n int
-	if err := state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM backup_state WHERE stream = ? AND state = 'failing'", stream).Scan(&n); err != nil {
+	if err := state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM backup_state WHERE stream = ? AND state = 'failing' AND destination IN (SELECT value FROM json_each(?))",
+		stream, destinationNames(dests)).Scan(&n); err != nil {
 		return true
 	}
 	return n > 0
+}
+
+// destinationNames is a JSON array of destination names, for json_each.
+func destinationNames(dests []backup.Destination) string {
+	names := []string{}
+	for _, d := range dests {
+		names = append(names, d.Name)
+	}
+	raw, _ := json.Marshal(names)
+	return string(raw)
 }
 
 // walThreshold is the WAL size at which the backup loop checkpoints.

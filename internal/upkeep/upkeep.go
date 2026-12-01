@@ -176,8 +176,8 @@ func (s *Scheduler) yield(ctx context.Context) {
 	if limit == 0 {
 		limit = defaultMaxYield
 	}
-	deadline := time.Now().Add(limit)
-	for !s.Idle() && time.Now().Before(deadline) {
+	deadline := s.now().Add(limit)
+	for !s.Idle() && s.now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return

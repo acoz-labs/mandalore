@@ -139,7 +139,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 				return fail(err)
 			}
 			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite}
-			g.upkeep = s.upkeep
+			g.upkeep, g.destinations = s.upkeep, c.Backup.Destinations
 			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
 				return fail(fmt.Errorf("backup %s: cannot prepare the spool", g.config.Slug))
 			}

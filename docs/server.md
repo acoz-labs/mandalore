@@ -717,7 +717,9 @@ exec "$@"
 ```
 
 Any secret store's command works the same way. The server takes the values
-out of its environment once it has loaded them.
+out of its environment once it has loaded them. The check reads permission
+bits and owners, not macOS ACLs: give the wrapper and its folders no ACL entry
+that lets anyone else write (`ls -le` lists them).
 
 ### Docker
 

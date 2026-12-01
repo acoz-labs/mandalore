@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
@@ -82,7 +83,11 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		st.Health = []serverdb.HealthRow{}
 		if db != nil {
 			var err error
-			if st.Backup, err = backupStatus(ctx, db, st.Slug); err != nil {
+			var dests []backup.Destination
+			if c.Backup != nil {
+				dests = c.Backup.Destinations
+			}
+			if st.Backup, err = backupStatus(ctx, db, st.Slug, dests); err != nil {
 				return nil, err
 			}
 			for _, h := range health {
@@ -107,9 +112,12 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 }
 
 // backupStatus reads one stream's backup state at each destination.
-func backupStatus(ctx context.Context, db *serverdb.Store, stream string) ([]BackupStatus, error) {
+// Only configured destinations are reported, even before a restart drops a
+// removed one's rows.
+func backupStatus(ctx context.Context, db *serverdb.Store, stream string, dests []backup.Destination) ([]BackupStatus, error) {
 	out := []BackupStatus{}
-	rows, err := db.DB.Reader.QueryContext(ctx, "SELECT destination, state, last_segment, last_snapshot_at, last_drill_at FROM backup_state WHERE stream = ? ORDER BY destination", stream)
+	rows, err := db.DB.Reader.QueryContext(ctx, "SELECT destination, state, last_segment, last_snapshot_at, last_drill_at FROM backup_state WHERE stream = ? AND destination IN (SELECT value FROM json_each(?)) ORDER BY destination",
+		stream, destinationNames(dests))
 	if err != nil {
 		return nil, errors.New("backup state unreadable")
 	}

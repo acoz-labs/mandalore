@@ -160,7 +160,10 @@ func installLaunchd(ctx context.Context, config, wrapper, label, home, plist, ta
 // root) can change what launchd runs: an absolute regular file, not a
 // symlink, that this user owns and may run and that nobody else may write,
 // in folders that nobody else may write either, unless sticky. It returns
-// the path with its folders resolved, which the plist names.
+// the path with its folders resolved, which the plist names. It reads
+// permission bits and owners only: macOS ACLs need a cgo call this
+// CGO-free binary can't make, so docs/server.md asks for none that let
+// anyone else write.
 func checkWrapper(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("--secrets-wrapper needs an absolute path")

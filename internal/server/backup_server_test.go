@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/upkeep"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -531,5 +532,71 @@ func TestIdleOAuthSweepWritesNothing(t *testing.T) {
 	e.clock.advance(enrollmentTTL + time.Second)
 	if saved, err := store.sweep(); err != nil || !saved {
 		t.Fatalf("an expired enrollment wasn't swept: %v %v", saved, err)
+	}
+}
+
+// A destination removed from the configuration while failing leaves rows
+// in upkeep.db. Start drops them, and until then receipts and status ignore
+// them: a save after the start isn't "failing", and status lists only the
+// configured destination.
+func TestRemovedDestinationIsForgottenAtStart(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+	if err := os.Mkdir(c.Backup.Destinations[0].Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openUpkeep(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"INSERT INTO backup_state (stream, destination, state, last_snapshot_at) VALUES ('a', 'removed', 'failing', 1)",
+		"INSERT INTO backup_progress (stream, destination, generation, last_seq) VALUES ('a', 'removed', 'g00000000000000000001-0000000000000000', 3)",
+		"INSERT INTO backup_state (stream, destination, state) VALUES ('gone', 'local', 'failing')",
+	} {
+		if _, err := db.DB.Writer.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	_, h, _ := startServer(t, c)
+	if got := receipt(t, mustText(t, connect(t, h, "/mcp", writeToken), rememberArgs("removed-dest-request01", "Saved after the removal"))); got.Backup == "failing" {
+		t.Fatalf("receipt %+v", got)
+	}
+	st, err := Status(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range st {
+		for _, b := range x.Backup {
+			if b.Destination != "local" {
+				t.Fatalf("status lists %s for %s", b.Destination, x.Slug)
+			}
+		}
+	}
+	var n int
+	if err := rows(t, c.UpkeepDB()).QueryRow("SELECT (SELECT count(*) FROM backup_state WHERE destination = 'removed' OR stream = 'gone') + (SELECT count(*) FROM backup_progress WHERE destination = 'removed')").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("leftover rows after the start: %d %v", n, err)
+	}
+}
+
+// A failed drill fails the restore drill task, which retries within the
+// hour rather than a week later.
+func TestFailedDrillRetriesWithinTheHour(t *testing.T) {
+	c, s, _, dest := backedUp(t)
+	if err := os.Rename(dest, dest+".away"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(dest+".away", dest) })
+	if _, err := s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task = ? AND signet_slug = 'a'", taskDrill); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the drill fails", func() bool { return healthOf(t, c)["a/"+taskDrill].State == serverdb.HealthFail })
+	var next int64
+	if err := s.upkeep.DB.Reader.QueryRow("SELECT next_run_at FROM jobs_schedule WHERE task = ? AND signet_slug = 'a'", taskDrill).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	if wait := time.Until(time.Unix(0, next)); wait < 50*time.Minute || wait > upkeep.RetryFailed {
+		t.Fatalf("a failed drill retries in %s", wait)
 	}
 }
