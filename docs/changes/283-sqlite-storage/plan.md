@@ -28,7 +28,7 @@ plan; later PRs update this file when course changes.
 | 2 | The engine's records, revisions, visibility, moves, labels, journal, sources, devices, foundling registrations and request keys on SQLite, behind the existing engine; `mandalore signet create` and `signet check` | The 2.x rules and keyword ranking give identical results on both stores (differential tests) |
 | 3 | `migrate from-2x` and `migrate verify`, including `server.db` from 2.x server state | Acceptance 1 |
 | 4 | Encrypted backup (WAL segments and daily snapshots, age encryption, directory destination, retention), `backup restore` and the restore drill | Acceptance 3 |
-| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite. Waits for software-repo-template#45 | Acceptance 2 |
+| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite. Its gate (software-repo-template#45) is met: #287 merged the maintenance-branch release path | Acceptance 2 |
 | 6 | The upkeep scheduler and the `health` table | Upkeep scope (`10-upkeep.md`) |
 | 7 | `signet export` and `signet import` | Acceptance 4 |
 | 8 | S3-compatible and SFTP backup destinations; the note's open questions this build settled | Destinations scope; acceptance 5 closes |
@@ -682,12 +682,12 @@ notes are written for 3.0.0 then.
    state; failure injection last.
 4. PR 4: snapshot and restore first, then segments, then the drill and
    retention.
-5. PR 5: server switch, after PRs 2–4 are on `main`. **Hard gate:** PR 5
-   does not merge until the maintenance-branch release path
-   (software-repo-template#45) has landed in this repository. That keeps a
-   2.5.x security fix shippable from the `2.x` branch until 3.0.0 (the
-   requester's ruling; no waiver). PRs 1–4 aren't gated: the server still
-   serves 2.x signets after them.
+5. PR 5: server switch, after PRs 2–4 are on `main`. **Hard gate, met:**
+   PR 5 doesn't merge until the maintenance-branch release path
+   (software-repo-template#45) has landed in this repository, so a 2.5.x
+   security fix stays shippable from the `2.x` branch until 3.0.0 (the
+   requester's ruling; no waiver). It landed as #287 (merge `001f836`,
+   SDLC 2026.11.05.9, with `2.x` declared as a maintenance branch).
 6. PR 6, PR 7 and PR 8 in that order; 7 doesn't depend on 6 and may go
    first if review capacity suits.
 
@@ -734,7 +734,8 @@ and `main` is merged in rather than rebased.
   origin/main -- plugins .claude-plugin` is empty. No live signet, server
   or backup destination is touched.
 - **2.x fixes after the switch.** A 2.5.x release from the `2.x` branch
-  needs software-repo-template#45. PR 5 waits for it (Order of work).
+  needed software-repo-template#45; it landed as #287, so 2.5.x releases
+  now ship from `2.x`.
 - **Performance.** Pure-Go SQLite is slower than cgo SQLite. The
   `memory_context` warm-path p95 (300 ms) on 1,000 records stays asserted
   in `bin/ci` from PR 5. Reads keep the in-memory graph cache, keyed on
@@ -869,13 +870,12 @@ signets with no data step, because no live data moves in this build. The
 migration never writes 2.x, so a 2.x signet stays usable by 2.x
 throughout.
 
-2.x fixes are where rollback gets harder. The lead cuts the `2.x` branch
-from v2.5.1 before PR 1 merges. 2.5.x patch releases from that branch
-need a maintenance-branch release path in the software repository
-template (software-repo-template#45). Today `bin/sdlc-release`, a
-template-managed file this build doesn't change, refuses any candidate
-that isn't on the default branch. Until #45 lands here, a 2.x security
-fix would need that path first. That is why PR 5 waits for it.
+2.x fixes are where rollback gets harder. The lead cut the `2.x` branch
+from v2.5.1 before PR 1 merged. 2.5.x patch releases from that branch
+needed a maintenance-branch release path in the software repository
+template (software-repo-template#45). It landed in this repository as
+#287 (SDLC 2026.11.05.9, `2.x` declared as a maintenance branch), so
+2.5.x releases now ship from `2.x`, and PR 5's gate is met.
 
 The 3.0.0 cutover makes undoing harder still, and this build doesn't run
 it.
