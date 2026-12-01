@@ -15,3 +15,13 @@ MIT License (see LICENSE).
 The assistant framework, capability execution and provider integrations are not
 included. Machine-local installation is adapted separately from the memory
 engine; no predecessor assistant launcher or private configuration is imported.
+
+Third-party Go modules added for Mandalore 3.0's storage (each module's own
+licence file ships with its source in the Go module cache and applies):
+
+- modernc.org/sqlite, modernc.org/libc, modernc.org/mathutil and
+  modernc.org/memory: BSD-3-Clause. modernc.org/sqlite is a Go translation of
+  SQLite, which is in the public domain.
+- github.com/remyoudompheng/bigfft: BSD-3-Clause.
+- github.com/dustin/go-humanize, github.com/mattn/go-isatty and
+  github.com/ncruces/go-strftime: MIT.

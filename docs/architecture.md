@@ -51,6 +51,19 @@ build in 2.0 (#163); [Codex](codex-native-evidence.md) and
 | `internal/console` | Presentation-only terminal prompts, navigation and bounded-width reports |
 | `plugins/claude` | The Claude plugin: server URL, `memory_context` hook, `this-is-the-way` and `the-armorer` |
 
+### 3.0 storage (in progress on `main`, not released)
+
+Mandalore 3.0 replaces the Git signet with one SQLite database per signet
+and a separate server-state database ([design](design/3.0/README.md),
+[build plan](changes/283-sqlite-storage/plan.md)). Until the server switches
+to it, nothing serves these packages; the server still serves 2.x signets.
+
+| Location | Responsibility |
+| --- | --- |
+| `internal/sqlstore` | Opens a Mandalore SQLite database: WAL, `synchronous=FULL`, foreign keys, one writer connection taking `BEGIN IMMEDIATE`, a read-only pool; refuses another kind of database or a newer schema; upgrades forward after a `VACUUM INTO` snapshot |
+| `internal/signetdb` | `signet.db`: the schema with its append-only triggers, provenance (one `writes` row per write transaction), IDs, blobs and the blob sweep |
+| `internal/serverdb` | `server.db`: OAuth, owner, sessions, observations, backup state, health and schedule tables; secrets only as SHA-256 hashes |
+
 ## Ownership and trust
 
 The private signet owns knowledge/history, not native sessions or credentials.

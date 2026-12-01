@@ -1,0 +1,710 @@
+package signetdb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// The DDL follows docs/design/3.0/01-data-model.md: its types, keys and
+// constraints are binding. Byte limits there are tool input limits, not
+// table constraints, so they are not checked here.
+const tablesV1 = `
+CREATE TABLE signet_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE devices (
+  device_id   TEXT PRIMARY KEY,
+  label       TEXT NOT NULL,
+  enrolled_at INTEGER
+) STRICT;
+
+CREATE TABLE writes (
+  write_id      TEXT PRIMARY KEY,
+  at            INTEGER NOT NULL,
+  device_id     TEXT NOT NULL REFERENCES devices,
+  actor         TEXT,
+  harness       TEXT,
+  model         TEXT,
+  agent_session TEXT,
+  transport_session TEXT,
+  via           TEXT NOT NULL CHECK (via IN ('mcp','page','cli','adoption','migration','system')),
+  source_id     TEXT REFERENCES adoption_sources,
+  job_id        TEXT REFERENCES droid_jobs,
+  migration_id  TEXT REFERENCES migrations
+) STRICT;
+
+CREATE TABLE scopes (
+  scope         TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK (kind IN ('signet','project','account','task')),
+  id            TEXT NOT NULL,
+  created_write TEXT NOT NULL REFERENCES writes,
+  UNIQUE (kind, id)
+) STRICT;
+
+CREATE TABLE bounty_labels (
+  label_id      TEXT PRIMARY KEY,
+  scope         TEXT NOT NULL REFERENCES scopes,
+  name          TEXT NOT NULL,
+  description   TEXT NOT NULL,
+  change_reason TEXT NOT NULL,
+  write_id      TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE bounty_label_parents (
+  label_id  TEXT NOT NULL REFERENCES bounty_labels,
+  parent_id TEXT NOT NULL REFERENCES bounty_labels,
+  PRIMARY KEY (label_id, parent_id)
+) STRICT;
+
+CREATE TABLE records (
+  record_id     TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK (kind IN ('fact','preference','decision',
+                  'procedure','project-state','entity','commitment','research-claim')),
+  saved_scope   TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE revisions (
+  revision_id      TEXT PRIMARY KEY,
+  record_id        TEXT NOT NULL REFERENCES records,
+  summary          TEXT NOT NULL,
+  body             TEXT NOT NULL,
+  sensitivity      TEXT NOT NULL CHECK (sensitivity IN ('public','private','sensitive','restricted')),
+  volatility       TEXT NOT NULL CHECK (volatility IN ('stable','drift-prone','live-state')),
+  basis            TEXT NOT NULL CHECK (basis IN ('user-direction','observation','inference','import')),
+  confidence       TEXT NOT NULL CHECK (confidence IN ('low','medium','high')),
+  effective_from   INTEGER NOT NULL,
+  last_verified_at INTEGER,
+  change_reason    TEXT NOT NULL,
+  extensions       TEXT,
+  origin_schema    INTEGER NOT NULL,
+  write_id         TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE revision_parents (
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  parent_id   TEXT NOT NULL REFERENCES revisions,
+  PRIMARY KEY (revision_id, parent_id)
+) STRICT;
+
+CREATE TABLE evidence_sources (
+  source_ref      TEXT PRIMARY KEY,
+  kind            TEXT NOT NULL,
+  summary         TEXT NOT NULL,
+  external_origin TEXT,
+  write_id        TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE revision_sources (
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  source_ref  TEXT NOT NULL REFERENCES evidence_sources,
+  PRIMARY KEY (revision_id, source_ref)
+) STRICT;
+
+CREATE TABLE visibility_events (
+  event_id  TEXT PRIMARY KEY,
+  record_id TEXT NOT NULL REFERENCES records,
+  action    TEXT NOT NULL CHECK (action IN ('withdraw','restore')),
+  reason    TEXT NOT NULL,
+  write_id  TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE visibility_event_parents (
+  event_id  TEXT NOT NULL REFERENCES visibility_events,
+  parent_id TEXT NOT NULL REFERENCES visibility_events,
+  PRIMARY KEY (event_id, parent_id)
+) STRICT;
+
+CREATE TABLE visibility_event_observed (
+  event_id    TEXT NOT NULL REFERENCES visibility_events,
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  PRIMARY KEY (event_id, revision_id)
+) STRICT;
+
+CREATE TABLE revision_visibility_refs (
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  event_id    TEXT NOT NULL REFERENCES visibility_events,
+  PRIMARY KEY (revision_id, event_id)
+) STRICT;
+
+CREATE TABLE record_moves (
+  move_id   TEXT PRIMARY KEY,
+  record_id TEXT NOT NULL REFERENCES records,
+  to_scope  TEXT NOT NULL REFERENCES scopes,
+  reason    TEXT NOT NULL,
+  write_id  TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE record_move_parents (
+  move_id   TEXT NOT NULL REFERENCES record_moves,
+  parent_id TEXT NOT NULL REFERENCES record_moves,
+  PRIMARY KEY (move_id, parent_id)
+) STRICT;
+
+CREATE TABLE record_move_observed (
+  move_id     TEXT NOT NULL REFERENCES record_moves,
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  PRIMARY KEY (move_id, revision_id)
+) STRICT;
+
+CREATE TABLE record_state (
+  record_id        TEXT PRIMARY KEY REFERENCES records,
+  heads            TEXT NOT NULL,
+  current_scope    TEXT REFERENCES scopes,
+  visibility       TEXT NOT NULL CHECK (visibility IN ('visible','withdrawn','conflict')),
+  content_conflict INTEGER NOT NULL,
+  move_conflict    INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE journal_entries (
+  entry_id TEXT PRIMARY KEY,
+  scope    TEXT REFERENCES scopes,
+  kind     TEXT NOT NULL,
+  summary  TEXT NOT NULL,
+  write_id TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE blobs (
+  sha256     TEXT PRIMARY KEY,
+  size       INTEGER NOT NULL,
+  data       BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE blob_unreferenced (
+  sha256 TEXT PRIMARY KEY,
+  since  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE attachments (
+  attachment_id TEXT PRIMARY KEY,
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE attachment_versions (
+  version_id    TEXT PRIMARY KEY,
+  attachment_id TEXT NOT NULL REFERENCES attachments,
+  parent_id     TEXT UNIQUE REFERENCES attachment_versions,
+  name          TEXT NOT NULL,
+  media_type    TEXT NOT NULL,
+  blob_sha256   TEXT,
+  note          TEXT,
+  write_id      TEXT NOT NULL REFERENCES writes
+) STRICT;
+CREATE INDEX attachment_versions_by_blob ON attachment_versions(blob_sha256);
+
+CREATE TABLE todos (
+  todo_id       TEXT PRIMARY KEY,
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE todo_versions (
+  version_id TEXT PRIMARY KEY,
+  todo_id    TEXT NOT NULL REFERENCES todos,
+  parent_id  TEXT UNIQUE REFERENCES todo_versions,
+  title      TEXT NOT NULL,
+  notes      TEXT,
+  state      TEXT NOT NULL CHECK (state IN ('open','done','dropped')),
+  position   TEXT NOT NULL,
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE pucks (
+  puck_id       TEXT PRIMARY KEY,
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE puck_versions (
+  version_id TEXT PRIMARY KEY,
+  puck_id    TEXT NOT NULL REFERENCES pucks,
+  parent_id  TEXT UNIQUE REFERENCES puck_versions,
+  title      TEXT NOT NULL,
+  archived   INTEGER NOT NULL,
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE puck_blocks (
+  block_id      TEXT PRIMARY KEY,
+  puck_id       TEXT NOT NULL REFERENCES pucks,
+  type          TEXT NOT NULL CHECK (type IN ('html','board','record','todos')),
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE block_versions (
+  version_id TEXT PRIMARY KEY,
+  block_id   TEXT NOT NULL REFERENCES puck_blocks,
+  parent_id  TEXT UNIQUE REFERENCES block_versions,
+  position   TEXT NOT NULL,
+  html       TEXT,
+  record_id  TEXT REFERENCES records,
+  removed    INTEGER NOT NULL,
+  seq        INTEGER NOT NULL,
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE puck_sequences (
+  puck_id TEXT PRIMARY KEY REFERENCES pucks,
+  seq     INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE puck_refs (
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  puck_id     TEXT NOT NULL REFERENCES pucks,
+  block_id    TEXT REFERENCES puck_blocks,
+  PRIMARY KEY (revision_id, puck_id)
+) STRICT;
+
+CREATE TABLE board_elements (
+  block_id      TEXT NOT NULL REFERENCES puck_blocks,
+  element_id    TEXT NOT NULL,
+  version       INTEGER NOT NULL,
+  version_nonce INTEGER NOT NULL,
+  is_deleted    INTEGER NOT NULL,
+  element       TEXT NOT NULL,
+  seq           INTEGER NOT NULL,
+  PRIMARY KEY (block_id, element_id)
+) STRICT;
+
+CREATE TABLE board_changes (
+  block_id   TEXT NOT NULL REFERENCES puck_blocks,
+  seq        INTEGER NOT NULL,
+  element_id TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  element    TEXT NOT NULL,
+  write_id   TEXT NOT NULL REFERENCES writes,
+  PRIMARY KEY (block_id, seq, element_id)
+) STRICT;
+
+CREATE TABLE board_files (
+  block_id    TEXT NOT NULL REFERENCES puck_blocks,
+  file_id     TEXT NOT NULL,
+  blob_sha256 TEXT NOT NULL,
+  PRIMARY KEY (block_id, file_id)
+) STRICT;
+CREATE INDEX board_files_by_blob ON board_files(blob_sha256);
+
+CREATE TABLE chaincodes (
+  chaincode_id  TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK (kind IN ('page','file','pdf','image','bookmark')),
+  title         TEXT NOT NULL,
+  origin_url    TEXT,
+  origin        TEXT NOT NULL CHECK (origin IN ('fetched','supplied','imported')),
+  media_type    TEXT,
+  blob_sha256   TEXT,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+CREATE INDEX chaincodes_by_content ON chaincodes(blob_sha256);
+
+CREATE TABLE chaincode_text (
+  chaincode_id TEXT PRIMARY KEY REFERENCES chaincodes,
+  text         TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE chaincode_captures (
+  capture_id   TEXT PRIMARY KEY,
+  chaincode_id TEXT NOT NULL REFERENCES chaincodes,
+  url          TEXT,
+  final_url    TEXT,
+  http_status  INTEGER,
+  write_id     TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE chaincode_removals (
+  chaincode_id TEXT PRIMARY KEY REFERENCES chaincodes,
+  reason       TEXT NOT NULL,
+  proposal_id  TEXT REFERENCES proposals,
+  write_id     TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE citations (
+  citation_id      TEXT PRIMARY KEY,
+  chaincode_id     TEXT NOT NULL REFERENCES chaincodes,
+  revision_id      TEXT REFERENCES revisions,
+  block_version_id TEXT REFERENCES block_versions,
+  locator          TEXT NOT NULL,
+  quote            TEXT,
+  write_id         TEXT NOT NULL REFERENCES writes,
+  CHECK ((revision_id IS NULL) <> (block_version_id IS NULL))
+) STRICT;
+
+CREATE TABLE adoption_sources (
+  source_id    TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  description  TEXT NOT NULL,
+  adapter      TEXT NOT NULL CHECK (adapter IN ('signet2','git','folder','push')),
+  mode         TEXT NOT NULL CHECK (mode IN ('canon','legacy')),
+  locator      TEXT,
+  branch       TEXT,
+  expected_signet_id TEXT,
+  pin_algorithm TEXT CHECK (pin_algorithm IN ('git-sha1','git-sha256','sha256')),
+  pin          TEXT,
+  in_context   INTEGER NOT NULL,
+  state        TEXT NOT NULL CHECK (state IN ('active','paused','removed')),
+  created_write TEXT NOT NULL REFERENCES writes,
+  updated_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE adopted_items (
+  item_id        TEXT PRIMARY KEY,
+  source_id      TEXT NOT NULL REFERENCES adoption_sources,
+  external_id    TEXT NOT NULL,
+  kind           TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  body           TEXT NOT NULL,
+  source_scope   TEXT,
+  original_author TEXT,
+  original_at    INTEGER,
+  locator        TEXT,
+  content_sha256 TEXT NOT NULL,
+  generation     INTEGER NOT NULL,
+  write_id       TEXT NOT NULL REFERENCES writes,
+  UNIQUE (source_id, external_id)
+) STRICT;
+
+CREATE TABLE adoption_source_revisions (
+  revision_id    TEXT PRIMARY KEY,
+  source_id      TEXT NOT NULL REFERENCES adoption_sources,
+  schema_version INTEGER NOT NULL,
+  name           TEXT NOT NULL,
+  description    TEXT NOT NULL,
+  mode           TEXT,
+  branch         TEXT,
+  source_signet_id TEXT,
+  source_kind    TEXT,
+  locator        TEXT,
+  pin_algorithm  TEXT,
+  pin            TEXT,
+  state          TEXT NOT NULL,
+  change_reason  TEXT NOT NULL,
+  write_id       TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE adoption_source_revision_parents (
+  revision_id TEXT NOT NULL REFERENCES adoption_source_revisions,
+  parent_id   TEXT NOT NULL REFERENCES adoption_source_revisions,
+  PRIMARY KEY (revision_id, parent_id)
+) STRICT;
+
+CREATE TABLE adoption_runs (
+  run_id      TEXT PRIMARY KEY,
+  source_id   TEXT NOT NULL REFERENCES adoption_sources,
+  kind        TEXT NOT NULL CHECK (kind IN ('batch','full-replace')),
+  generation  INTEGER,
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER,
+  state       TEXT NOT NULL CHECK (state IN ('running','done','failed','aborted')),
+  counts      TEXT,
+  error       TEXT
+) STRICT;
+
+CREATE TABLE droid_jobs (
+  job_id      TEXT PRIMARY KEY,
+  type        TEXT NOT NULL,
+  scope       TEXT REFERENCES scopes,
+  inputs      TEXT NOT NULL,
+  state       TEXT NOT NULL CHECK (state IN ('queued','leased','done','failed','expired')),
+  leased_by   TEXT,
+  lease_count INTEGER NOT NULL,
+  lease_until INTEGER,
+  created_at  INTEGER NOT NULL,
+  finished_at INTEGER,
+  outcome     TEXT
+) STRICT;
+
+CREATE TABLE proposals (
+  proposal_id   TEXT PRIMARY KEY,
+  job_id        TEXT REFERENCES droid_jobs,
+  scope         TEXT REFERENCES scopes,
+  action        TEXT NOT NULL,
+  rationale     TEXT NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('open','accepted','declined','lapsed')),
+  created_write TEXT NOT NULL REFERENCES writes,
+  decided_write TEXT REFERENCES writes
+) STRICT;
+
+CREATE TABLE context_labels (
+  owner_id TEXT NOT NULL,
+  chunk    INTEGER NOT NULL,
+  label    TEXT NOT NULL,
+  write_id TEXT NOT NULL REFERENCES writes,
+  PRIMARY KEY (owner_id, chunk, write_id)
+) STRICT;
+
+CREATE TABLE probe_questions (
+  probe_id      TEXT PRIMARY KEY,
+  record_id     TEXT REFERENCES records,
+  question      TEXT NOT NULL,
+  write_id      TEXT NOT NULL REFERENCES writes,
+  retired_write TEXT REFERENCES writes
+) STRICT;
+
+CREATE TABLE requests (
+  request_key TEXT PRIMARY KEY,
+  tool        TEXT NOT NULL,
+  digest      TEXT NOT NULL,
+  result      TEXT NOT NULL,
+  at          INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE item_ids (
+  id   TEXT NOT NULL,
+  type TEXT NOT NULL,
+  PRIMARY KEY (id, type)
+) STRICT;
+
+CREATE TABLE search_items (
+  item_id      TEXT PRIMARY KEY,
+  owner_id     TEXT NOT NULL,
+  class        TEXT NOT NULL CHECK (class IN ('record','journal','adopted','puck','attachment','chaincode','todo')),
+  scope        TEXT,
+  kind         TEXT,
+  chunk        INTEGER NOT NULL,
+  heading_path TEXT,
+  label        TEXT,
+  summary      TEXT NOT NULL,
+  body         TEXT NOT NULL,
+  identifiers  TEXT NOT NULL
+) STRICT;
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  summary, body, identifiers, label,
+  content='search_items', content_rowid='rowid',
+  tokenize='porter unicode61'
+);
+
+CREATE TABLE embeddings (
+  item_id        TEXT NOT NULL,
+  model_version  TEXT NOT NULL,
+  content_sha256 TEXT NOT NULL,
+  vector         BLOB NOT NULL,
+  PRIMARY KEY (item_id, model_version)
+) STRICT;
+
+CREATE TABLE embed_queue (
+  item_id       TEXT NOT NULL,
+  model_version TEXT NOT NULL,
+  priority      INTEGER NOT NULL,
+  enqueued_at   INTEGER NOT NULL,
+  PRIMARY KEY (item_id, model_version)
+) STRICT;
+
+CREATE TABLE migrations (
+  migration_id  TEXT PRIMARY KEY,
+  from_format   INTEGER NOT NULL,
+  source_commit TEXT NOT NULL,
+  at            INTEGER NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('running','verified','failed')),
+  receipt       TEXT
+) STRICT;
+
+CREATE TABLE import_files (
+  migration_id TEXT NOT NULL REFERENCES migrations,
+  path         TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  bytes        BLOB NOT NULL,
+  PRIMARY KEY (migration_id, path)
+) STRICT;
+`
+
+// historyTables accept INSERT only: a trigger raises on UPDATE and DELETE.
+// blobs, chaincode_text and probe_questions are history tables with one
+// narrow, database-enforced exception each (see their triggers below).
+var historyTables = []string{
+	"signet_meta", "devices", "writes", "scopes", "bounty_labels", "bounty_label_parents",
+	"records", "revisions", "revision_parents", "evidence_sources", "revision_sources",
+	"visibility_events", "visibility_event_parents", "visibility_event_observed", "revision_visibility_refs",
+	"record_moves", "record_move_parents", "record_move_observed", "journal_entries",
+	"attachments", "attachment_versions", "todos", "todo_versions",
+	"pucks", "puck_versions", "puck_blocks", "block_versions", "puck_refs", "board_changes", "board_files",
+	"chaincodes", "chaincode_captures", "chaincode_removals", "citations",
+	"adoption_source_revisions", "adoption_source_revision_parents",
+	"context_labels", "import_files",
+}
+
+// nowNanos is SQLite's own clock in Unix nanoseconds.
+const nowNanos = `CAST(unixepoch('subsec') * 1000000000 AS INTEGER)`
+
+// blobSweepAge is how long a blob must stay unreferenced before the sweep
+// may delete it: 30 days, in nanoseconds.
+const blobSweepAge = int64(30 * 24 * 60 * 60 * 1_000_000_000)
+
+// liveBlob is true while anything that can name a blob does: an attachment
+// version, a chain code without a removal, or a board file used by an
+// element that isn't a tombstone. It is the single definition the sweep and
+// the delete trigger share.
+func liveBlob(hash string) string {
+	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM attachment_versions a WHERE a.blob_sha256 = %[1]s)
+ OR EXISTS (SELECT 1 FROM chaincodes c WHERE c.blob_sha256 = %[1]s
+   AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id))
+ OR EXISTS (SELECT 1 FROM board_files f JOIN board_elements e
+   ON e.block_id = f.block_id AND e.is_deleted = 0 AND %[2]s = f.file_id
+   WHERE f.blob_sha256 = %[1]s))`, hash, elementFileID("e"))
+}
+
+// elementFileID is a board element's Excalidraw fileId, or NULL when the
+// mirror row isn't valid JSON, so one bad row can't block every sweep.
+func elementFileID(e string) string {
+	return fmt.Sprintf("(CASE WHEN json_valid(%[1]s.element) THEN json_extract(%[1]s.element, '$.fileId') END)", e)
+}
+
+func triggersV1() string {
+	var b strings.Builder
+	for _, t := range historyTables {
+		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n", t)
+		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n", t)
+	}
+	// blobs: never updated; deleted only when dead for more than 30 days
+	// by SQLite's clock. The sweep is the only code that deletes.
+	b.WriteString("CREATE TRIGGER blobs_no_update BEFORE UPDATE ON blobs BEGIN SELECT RAISE(ABORT, 'blobs is append-only'); END;\n")
+	fmt.Fprintf(&b, `CREATE TRIGGER blobs_sweep_only BEFORE DELETE ON blobs
+WHEN %s OR NOT EXISTS (SELECT 1 FROM blob_unreferenced u WHERE u.sha256 = OLD.sha256 AND u.since <= %s - %d)
+BEGIN SELECT RAISE(ABORT, 'blobs: only a blob unreferenced for 30 days may be deleted'); END;
+`, liveBlob("OLD.sha256"), nowNanos, blobSweepAge)
+	// A blob that becomes live again loses its unreferenced mark at once, in
+	// the database, so a sweep can't act on a mark older than the blob's
+	// last use. Storing the bytes again also clears it.
+	b.WriteString(`CREATE TRIGGER blobs_clear_mark AFTER INSERT ON blobs
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.sha256; END;
+CREATE TRIGGER attachment_versions_clear_mark AFTER INSERT ON attachment_versions WHEN NEW.blob_sha256 IS NOT NULL
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.blob_sha256; END;
+CREATE TRIGGER chaincodes_clear_mark AFTER INSERT ON chaincodes WHEN NEW.blob_sha256 IS NOT NULL
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.blob_sha256; END;
+CREATE TRIGGER board_files_clear_mark AFTER INSERT ON board_files
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.blob_sha256; END;
+`)
+	for _, event := range []string{"INSERT", "UPDATE"} {
+		fmt.Fprintf(&b, `CREATE TRIGGER board_elements_clear_mark_%[1]s AFTER %[1]s ON board_elements WHEN NEW.is_deleted = 0
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 IN
+  (SELECT f.blob_sha256 FROM board_files f WHERE f.block_id = NEW.block_id AND f.file_id = %[2]s); END;
+`, strings.ToLower(event), elementFileID("NEW"))
+	}
+	// chaincode_text: never updated; deleted only by a removal, whose row
+	// the removal's transaction inserts first.
+	b.WriteString(`CREATE TRIGGER chaincode_text_no_update BEFORE UPDATE ON chaincode_text BEGIN SELECT RAISE(ABORT, 'chaincode_text is append-only'); END;
+CREATE TRIGGER chaincode_text_removal_only BEFORE DELETE ON chaincode_text
+WHEN NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = OLD.chaincode_id)
+BEGIN SELECT RAISE(ABORT, 'chaincode_text: only a removed chain code loses its text'); END;
+`)
+	// probe_questions: never deleted; the one update sets retired_write once.
+	b.WriteString(`CREATE TRIGGER probe_questions_no_delete BEFORE DELETE ON probe_questions BEGIN SELECT RAISE(ABORT, 'probe_questions is append-only'); END;
+CREATE TRIGGER probe_questions_retire_only BEFORE UPDATE ON probe_questions
+WHEN NOT (OLD.retired_write IS NULL AND NEW.retired_write IS NOT NULL
+  AND NEW.probe_id IS OLD.probe_id AND NEW.record_id IS OLD.record_id
+  AND NEW.question IS OLD.question AND NEW.write_id IS OLD.write_id)
+BEGIN SELECT RAISE(ABORT, 'probe_questions: only retiring a probe changes it'); END;
+`)
+	// requests: pruned after 30 days, never rewritten.
+	b.WriteString("CREATE TRIGGER requests_no_update BEFORE UPDATE ON requests BEGIN SELECT RAISE(ABORT, 'requests are never rewritten'); END;\n")
+	// blob_unreferenced: a mark is set once, never moved, and never dated in
+	// the future (beyond a second: SQLite's clock has millisecond precision), so a write can't make a fresh mark look old by moving it.
+	// The sweep's age rule still trusts the date a mark is inserted with.
+	fmt.Fprintf(&b, `CREATE TRIGGER blob_unreferenced_no_update BEFORE UPDATE ON blob_unreferenced BEGIN SELECT RAISE(ABORT, 'blob_unreferenced marks are never moved'); END;
+CREATE TRIGGER blob_unreferenced_not_future BEFORE INSERT ON blob_unreferenced WHEN NEW.since > %s + 1000000000
+BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the future'); END;
+`, nowNanos)
+	return b.String()
+}
+
+// guardedTables refuse an INSERT whose key already exists, whatever the
+// connection's settings: a REPLACE would otherwise delete the old row
+// without firing DELETE triggers unless recursive triggers are on, and
+// requests allows deletes for pruning.
+func guardedTables() []string {
+	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "requests")
+}
+
+// schemaV1 creates the tables, then the key guards (generated from the
+// schema just created, so every primary and UNIQUE key is covered, and the
+// rowid), then the other triggers.
+func schemaV1(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, tablesV1); err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, table := range guardedTables() {
+		keys, err := tableKeys(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		conds := []string{"EXISTS (SELECT 1 FROM " + table + " WHERE rowid = NEW.rowid)"}
+		for _, cols := range keys {
+			match := make([]string, len(cols))
+			for i, c := range cols {
+				match[i] = c + " = NEW." + c
+			}
+			conds = append(conds, "EXISTS (SELECT 1 FROM "+table+" WHERE "+strings.Join(match, " AND ")+")")
+		}
+		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_replace BEFORE INSERT ON %[1]s WHEN %[2]s BEGIN SELECT RAISE(ABORT, '%[1]s: a stored row is never replaced'); END;\n",
+			table, strings.Join(conds, " OR "))
+	}
+	_, err := tx.ExecContext(ctx, b.String()+triggersV1())
+	return err
+}
+
+// tableKeys lists a table's primary key and each UNIQUE key, as columns.
+func tableKeys(ctx context.Context, tx *sql.Tx, table string) ([][]string, error) {
+	var keys [][]string
+	var pk []string
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		pk = append(pk, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(pk) == 0 {
+		return nil, fmt.Errorf("%s has no primary key", table)
+	}
+	keys = append(keys, pk)
+	var unique []string
+	rows, err = tx.QueryContext(ctx, "SELECT name FROM pragma_index_list(?) WHERE \"unique\" AND origin = 'u'", table)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		unique = append(unique, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, index := range unique {
+		var cols []string
+		rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_index_info(?) ORDER BY seqno", index)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			cols = append(cols, c)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+		keys = append(keys, cols)
+	}
+	return keys, nil
+}

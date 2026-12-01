@@ -1,0 +1,771 @@
+# Plan: Mandalore 3.0 build 1 — SQLite storage, migration and backup
+
+## Issue
+
+Refs #283 (https://github.com/acoz-labs/mandalore/issues/283). Outcome: each
+signet lives in one SQLite database, `signet.db`, and the server's own state
+in `server.db`, as `docs/design/3.0/` specifies; a synthetic 2.x signet
+migrates and verifies; an encrypted backup restores in the drill; an export
+imports into an empty signet; and all 22 2.x MCP tools keep working on the
+new store with 2.x keyword ranking. Nothing is tagged, released or deployed.
+
+The contract is the issue plus the design note on `main`
+(`docs/design/3.0/`, mainly areas 1, 3, 4, 9 and 10). Where they differ the
+note wins. Every deviation below is written into the PR that makes it and
+into the note; open questions the build settles are recorded back in the
+note (acceptance item 5).
+
+The issue is XL, so it ships as **eight PRs**, each `Refs #283`, each
+reviewable alone. After every merge `main` builds, `bin/ci` passes, and the
+22 2.x tools keep working: until PR 5 the server keeps serving 2.x Git
+signets and the new code is reachable only through new CLI commands and
+tests; from PR 5 on the server serves SQLite. This PR (PR 1) carries the
+plan; later PRs update this file when course changes.
+
+| PR | Contains | Proves |
+| --- | --- | --- |
+| 1 | This plan; the `signet.db` and `server.db` schemas; opening, settings and schema upgrades; provenance rows; blobs and the blob sweep | Schema rules (history triggers, strict types, foreign keys, refusing a newer schema); part of the "blobs" scope |
+| 2 | The engine's records, revisions, visibility, moves, labels, journal, sources, devices, foundling registrations and request keys on SQLite, behind the existing engine; `mandalore signet create` and `signet check` | The 2.x rules and keyword ranking give identical results on both stores (differential tests) |
+| 3 | `migrate from-2x` and `migrate verify`, including `server.db` from 2.x server state | Acceptance 1 |
+| 4 | Encrypted backup (WAL segments and daily snapshots, age encryption, directory destination, retention), `backup restore` and the restore drill | Acceptance 3 |
+| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite. Waits for software-repo-template#45 | Acceptance 2 |
+| 6 | The upkeep scheduler and the `health` table | Upkeep scope (`10-upkeep.md`) |
+| 7 | `signet export` and `signet import` | Acceptance 4 |
+| 8 | S3-compatible and SFTP backup destinations; the note's open questions this build settled | Destinations scope; acceptance 5 closes |
+
+Acceptance 6 (merged after review, no tag, release or deploy) holds for every
+PR.
+
+Deviations from the note, each written into the note by the PR that makes
+it:
+
+- **A derived `blob_unreferenced` table** (PR 1), so the blob sweep can
+  tell how long a blob has been unused.
+- **A `state_imports` table in `server.db`** (PR 3), recording which
+  `oauth.json` was imported. 2.x rewrites `oauth.json` while it runs, so
+  all slugs must migrate within one 2.x server stop; the note says so.
+- **Search rows and the embedding queue move to issue 2** (PR 3). Issue 2
+  backfills them for migrated signets.
+- **Health shows only in `server status` and `/healthz`** (PR 6).
+  `signet_status` and `memory_context` surface it from issue 2.
+- **`server migrate init`, `server migrate verify` and `server reconcile`
+  are removed from `main`** (PR 5). Removing the local 2.x checkout
+  commands waits for the 3.0.0 release PR.
+- **Exports leave out `import_files`' `state_dir/…` rows** (PR 7).
+- **A signed, hash-chained object format for backups** (PR 4). This
+  extends the note's encryption so that restore also checks integrity. The lead cuts the `2.x` branch from v2.5.1 before PR 1 merges; this plan
+doesn't.
+
+## Files that change
+
+### PR 1: foundation
+
+- **New package `internal/signetdb`**: the `signet.db` DDL exactly as
+  `01-data-model.md` gives it, every table including those later issues
+  fill (attachments, to-dos, pucks, chain codes, adoption, droid jobs,
+  proposals, search), because the note binds their types, keys and
+  constraints now and the migration mapping needs the adoption tables.
+  `search_fts` is created too (FTS5 is in the driver); issue 2 fills it.
+  Also: `Open` (WAL, `synchronous=FULL`, `foreign_keys=ON`,
+  `busy_timeout`, one writer connection taking `BEGIN IMMEDIATE`, a reader
+  pool), `Create`, `PRAGMA user_version` with a forward-only upgrade that
+  first takes a `VACUUM INTO` snapshot beside the database and refuses a
+  newer version; a trigger on each history table that raises on `UPDATE`
+  and `DELETE`; IDs (`<prefix>-<lowercase ULID>`, checked against 2.x's
+  pattern) and the `item_ids` table; a `Write` helper that inserts the
+  `writes` row first in every write transaction; blobs (`PutBlob` with the
+  25 MiB default and 100 MiB ceiling, `Blob` reading "content removed" for a
+  swept hash, and `SweepBlobs`, the only `DELETE` on `blobs`, removing blobs
+  not live for 30 days).
+- **Blob liveness.** The note defines a live blob through attachment
+  versions, chain codes without a removal, and board files used by a
+  non-tombstone element. Those tables exist now and are empty until issues
+  3 and 4, so the liveness query covers all three from the start. "Not
+  live for 30 days" needs to know when a blob stopped being live, and the
+  note has no column for that. Plan: a derived table `blob_unreferenced
+  (sha256, since)` that the sweep maintains: set when it first finds a blob
+  dead, cleared when it finds it live, and cleared by `PutBlob` of an
+  existing hash. Deleting the table only delays sweeps. This is a
+  deviation (a new derived table), written into the note.
+- **The database enforces the sweep rule.** `blobs` doesn't get the
+  generic history delete trigger. It gets two triggers of its own:
+  - `UPDATE` always raises.
+  - `DELETE` raises unless the blob is not live (the same three-table
+    check) and its `blob_unreferenced.since` is more than 30 days before
+    SQLite's own clock.
+
+  There is no switch to turn either trigger off. `SweepBlobs` runs the
+  liveness query, the `blob_unreferenced` update and the deletes in one
+  `BEGIN IMMEDIATE` on the writer connection, so no write can re-reference
+  a blob between the check and the delete.
+- **Chain-code text** (the note's one other exception) is handled the same
+  way. Its `DELETE` trigger allows a row only when a `chaincode_removals`
+  row for that chain code already exists, which the removal transaction
+  inserts first. Issue 4 writes removals; the trigger exists from PR 1.
+- **New package `internal/serverdb`**: the `server.db` DDL from
+  `04-server-state.md`, with the same open and upgrade rules. No secrets at
+  rest: tokens, session cookies, enrollment links and ingest tokens are
+  stored as SHA-256 hashes only. A `CHECK` on each hash column (64
+  lowercase hex digits) makes the database itself refuse a raw value; this
+  is stronger than the API-only check first planned, and PR 1 builds it.
+- **Dependency**: `modernc.org/sqlite` (BSD-3-Clause, pure Go). Builds stay
+  `CGO_ENABLED=0` on all four targets (`bin/ci`,
+  `internal/distribution/build.go`, the server Dockerfile), which rules out
+  cgo drivers. It includes FTS5 and the online backup API, and Litestream
+  0.5 uses the same driver.
+- **Docs**: the note's data-model area gets a "Build decisions" list (the
+  driver, `blob_unreferenced`); `docs/architecture.md` gains a 3.0 storage
+  section marked "in progress on `main`, not released".
+
+### PR 2: engine on SQLite
+
+The 2.x engine (`internal/memory`) keeps its rules as pure functions over
+slices (`validateRevisionGraph`, `ResolveVisibility`, `ResolvePlacements`,
+`EffectiveHeads`, label heads, `rank`/`bm25`/`recallHeads`), but every load
+and publish is a method on the concrete `Store` with hard-coded paths. PR 2
+puts a small storage seam under `Store`:
+
+- **`internal/memory/backend.go` (new)**: an unexported `backend` interface
+  with the loaders the rules need (revisions, sources, devices, visibility
+  events, moves, labels, journal entries, foundling registrations, signet
+  metadata), one publish method per object, request-key lookup and store,
+  and `write(fn)` that runs `fn` as one atomic unit: the file backend takes
+  the existing `flock`; the SQLite backend takes `BEGIN IMMEDIATE` and
+  commits once.
+- **`internal/memory/file_backend.go` (new)**: today's file code, moved, not
+  changed. The file backend stays the 2.x reader (migration, canon
+  foundling snapshots, the 2.x checkout CLI commands).
+- **`internal/memory/sqlite_backend.go` (new)**: the same loaders and
+  publishers over `signetdb`. Every publish in one operation shares the
+  operation's transaction and its one `writes` row (device, actor, harness,
+  model, agent session, `via`). `record_state` is updated in the same
+  transaction; stale heads are checked inside it, so the existing
+  `ErrStaleHeads`/`memory.stale_heads` refusals hold under the single
+  writer. Write intents become rows in `requests`, keyed by the SHA-256 of
+  client, installation and `request_id` as the note says, each part
+  length-prefixed (a 4-byte big-endian length before its bytes), so
+  different splits of the same bytes can't collide. Each row holds the
+  input's digest and the original receipt.
+- **Callers inside `internal/memory`** (`store.go`, `memory.go`,
+  `journal.go`, `scope_labels.go`, `visibility_*.go`, `moves.go`,
+  `sourced.go`, `idempotency.go`, `foundlings.go`, `cache.go`,
+  `service.go`): replace direct file calls with backend calls. Rules and
+  ranking are untouched, so 2.x keyword ranking is the same code on both
+  stores.
+- **`Service.Root()`** is used outside `memory` as a directory (foundling
+  caches under `.mandalore/`). PR 2 adds `Service.CacheDir()`; for a SQLite
+  signet it is a directory beside `signet.db` that the server's state
+  directory owns, never inside the database. Canon snapshot checkouts stay
+  2.x file signets opened read-only.
+- **`mandalore signet create --to DIR`** and **`mandalore signet check
+  DIR`** (rebuild `record_state` and `item_ids` from history and compare;
+  `PRAGMA integrity_check` and `foreign_key_check`), in `cmd/mandalore`.
+- **Tests**: `internal/memory` gains a backend matrix: the existing engine
+  tests that don't inspect files run on both backends. A differential test
+  runs one scripted sequence (saves, corrections, conflicts from two
+  "clones" injected as rows, withdraw and restore, moves and move
+  conflicts, labels, scoped and unscoped journal, foundling registrations
+  and promotions, idempotent retries) on both and compares every read
+  (recall, prime, scopes, history pages, visibility history, journal
+  pages, context selection) after normalising generated IDs and times.
+
+### PR 3: migration
+
+- **New package `internal/migrate2x`** (`migrate` is taken by 1.x→2.0
+  code): `from-2x` and `verify` as `09-migration.md` specifies.
+  - Preflight, read-only. The checks:
+    - The 2.x writer lock is free. The probe opens `.mandalore/write.lock`
+      read-only without `O_CREAT` (and `O_NOFOLLOW`, `O_CLOEXEC`), takes a
+      non-blocking `flock` and releases it at once. A missing file or
+      missing `.mandalore/` means "free". The 2.x lock code
+      (`store.go`'s `withExclusiveLock`, which creates both) is never
+      called.
+    - A clean worktree on `main`, in format 2 (format 1 is refused).
+    - No pending write intents.
+    - Backup state says pushed.
+    - `git ls-remote` equals `HEAD`, or `--no-remote-check REASON` is
+      recorded in the receipt.
+    - The 2.x reader validates the signet.
+
+    Every `git` call runs with `internal/sync`'s clean environment
+    (`cleanEnvironment`, which sets `GIT_OPTIONAL_LOCKS=0`), so `git
+    status` can't rewrite `.git/index`.
+  - Pin: read every file from the `HEAD` tree with `git ls-tree -r -z` and
+    `git cat-file --batch`, never the worktree, into memory (2.x signets
+    are small; a cap refuses an implausibly large tree) and open it with
+    the 2.x reader over an in-memory file system. If the 2.x reader can't
+    take an `fs.FS` cleanly, the tree is extracted into a fresh temporary
+    directory instead; either way nothing is written in 2.x.
+  - Archive the pinned tree into `import_files`, recording the tree's
+    commit in the receipt. Per the note, the only server-state file
+    archived is the 2.0 cutover receipt (`state_dir/signets/<slug>/migration.json`).
+    `oauth.json`, `devices.json` and `backup.json` are never archived.
+  - Map in one transaction as the note's mapping table says. Derive
+    `record_state` and `item_ids`. Search rows and embedding queue entries
+    wait for issue 2, which owns full-text search and the embedder
+    (deviation). The note will say that issue 2 backfills `search_items`
+    and `embed_queue` for signets migrated by build 1.
+  - Verify: counts per object type, every record's state and every
+    bounty's names against the 2.x reader, a 200 + 200 content sample
+    rebuilt as 2.x JSON and compared field by field (lists as sets,
+    timestamps as instants), search parity using 2.x keyword recall in the
+    record's scope (FTS5 search arrives in issue 2). The receipt goes into
+    `migrations`. Verification always reads the 2.x side from
+    `import_files`, through the 2.x reader over an in-memory file system:
+    `from-2x` first checks that the archive holds exactly the pinned
+    tree's files. So `migrate verify DIR` needs no 2.x checkout, and the
+    rerun compares against the same bytes the first run did.
+  - Server state. The steps for one slug, in this order:
+    1. Map and verify `signet.db`, with its migration still `running`.
+    2. One `server.db` transaction. On the server's first migrated slug it
+       imports `oauth.json` (read with 2.x's own state reader, so 2.0.2's
+       in-memory conversion applies) and records the file's SHA-256 in a
+       new table, `state_imports (source, sha256, at)` (deviation, written
+       into the note). A later slug imports nothing; it refuses if
+       `oauth.json`'s hash differs from the recorded one. The transaction
+       then replaces this slug's `client_devices` rows with its
+       `devices.json`, key for key.
+    3. Set the migration `verified`.
+
+    Failure at each point:
+    - `signet.db` fails to verify: the migration is `failed`, and
+      `server.db` is neither created nor changed.
+    - The `server.db` step fails: the migration is `failed`.
+    - A crash between steps 2 and 3: the migration stays `running`.
+
+    The server refuses a signet in either state.
+  - Reruns: an existing `signet.db` for the slug is refused. A verified one
+    reads "already migrated". A failed or running one reads "remove it and
+    rerun", naming the file. Step 2 is idempotent, so a rerun after
+    removing that file finishes cleanly.
+- **`cmd/mandalore`**: `migrate from-2x --config FILE --slug SLUG --to DIR
+  [--no-remote-check REASON]` and `migrate verify DIR`. In 2.x, unknown
+  subcommands under `migration` return `input.invalid`; the new `migrate`
+  group follows the same rule.
+- **`internal/testfixture`**: a synthetic 2.x signet builder that covers
+  every mapped object, including content, visibility and move conflicts
+  from two clones, schema-1 and schema-2 revisions, both journal kinds,
+  canon and legacy (Git and local) registrations with several heads, a
+  2.0 cutover receipt and a synthetic `oauth.json` with passkeys,
+  installations, grants and tokens.
+
+### PR 4: encrypted backup and restore
+
+- **Build or embed** (the note's open question): write the needed subset,
+  not embed Litestream. Litestream's config reference says age encryption
+  is v0.3-only and unsupported in v0.5.x. The PR's written comparison in
+  `03-history-and-portability.md` cites sources for the two further
+  reasons, measured at v0.5.18: its LTX reads use byte ranges, which
+  whole-object encryption breaks, and its module graph is large (cloud
+  SDKs among it).
+- **New package `internal/backup`.** Its rules:
+- **Stream and generations.** Each database is one stream. A stream is a
+  sequence of *generations*. A generation is one snapshot followed by
+  segments, each continuing exactly from the one before. Nothing is ever
+  shipped across a gap: any break in continuity ends the generation, and
+  the next object is a new generation's snapshot.
+- **Snapshot.** The online backup API copies the database into a temporary
+  file (`0700` directory), which is encrypted and shipped as the
+  generation's object 0. The snapshot is copied in one read transaction,
+  and its header records the WAL salts and last frame of that read
+  transaction's snapshot. The generation's first segment continues
+  exactly from that point.
+- **Finding commits.** The shipper polls the WAL file: its header, and
+  frames past the last sealed one. It polls every second, and at once
+  when the in-process writer signals a commit. Polling is required:
+  commits from another process, such as the admin CLI, fire no hook in
+  the server. Only frames up to the last commit frame (one with a nonzero
+  database-size field) are sealed, and only after each frame's checksum
+  chain verifies from the WAL header's salts.
+- **Checkpoint rule.** No connection checkpoints automatically: every
+  connection Mandalore opens sets `wal_autocheckpoint=0`, the CLI's
+  included. The server alone checkpoints, and only while holding the
+  database's write lock (`BEGIN IMMEDIATE` on its writer connection, so no
+  process can commit). Under that lock it:
+  1. seals every committed frame not yet sealed into a signed, encrypted
+     segment in the local spool (below);
+  2. on a dedicated checkpoint connection, with no transaction open, runs
+     `PRAGMA wal_checkpoint(PASSIVE)` while the writer connection still
+     holds `BEGIN IMMEDIATE`. The checkpoint counts as complete only when
+     it returns busy 0 and the checkpointed frame count equals the WAL
+     frame count. `RESTART` and `TRUNCATE` are never used: they wait on
+     the writer the server itself holds. SQLite restarts the WAL at the
+     next write after a complete checkpoint;
+  3. if the checkpoint was complete, records the WAL's salts and last
+     frame as "fully sealed and checkpointed";
+  4. releases the lock.
+
+  A checkpoint that can't copy every frame, because a reader still needs
+  some, records nothing. SQLite restarts a WAL only after every frame has
+  been copied, so the WAL keeps growing until a later checkpoint
+  completes.
+
+  The server checkpoints when the WAL passes a size threshold (default
+  4 MiB) or after an idle interval. No read transaction pins the WAL. The
+  write lock alone ensures that nothing is checkpointed before it is
+  sealed.
+- **Local spool.** Sealed objects wait in a `0700` spool directory under
+  the server's state directory, which never sees plaintext. Each
+  destination uploads from the spool in sequence order. An object leaves
+  the spool once every destination has it. So a failing destination
+  never blocks checkpoints or saves. It only grows the spool, and health
+  reports that as the destination's backup failing. "Shipped" in
+  `backup_state` means uploaded to that destination.
+
+  The spool is capped per destination (operator config, default 1 GiB or
+  10% of the free space when the server starts, whichever is smaller).
+  When a destination's backlog passes its cap, that backlog is dropped and
+  the destination is marked `failing`. Its continuity record is cleared,
+  so once it recovers it starts with a new generation's snapshot. Objects
+  other destinations still need stay. Disk-space health counts the spool.
+  The spool never stops a save.
+- **Continuity record**, kept in `server.db` per stream and destination:
+  the generation ID, the next sequence number, the WAL's two salts, the
+  last sealed frame number and its running checksum, and the database's
+  page count. It is checked on every poll. Two things count as
+  continuous:
+  - the same salts with frames continuing from the recorded checksum;
+  - a WAL restart (new salts, frames from 1) when the record says the
+    previous WAL was fully sealed and checkpointed. The mark is cleared
+    as soon as a poll sees any frame after the marked one.
+
+  Anything else is a break and starts a new generation: different salts
+  without that mark, a shorter WAL, a checksum mismatch, or a page count
+  that doesn't follow.
+
+  A tool outside Mandalore that writes with automatic checkpoints on (an
+  operator's `sqlite3` shell, say) can still lose frames inside one poll
+  interval. The operator docs therefore say that only Mandalore may open
+  a live signet for writing.
+- **At server start, always a new generation.** While the server is down,
+  its last close checkpoints and deletes the WAL, and the migration, a
+  restore or a schema upgrade may have written the file. None of those
+  frames can be shipped. A fresh snapshot at start covers all of them
+  without trying to detect them.
+- **Objects and their authentication** (finding 2). Each object's
+  plaintext is a header, then the payload, then a signature:
+  - The header holds the format version, stream ID, generation ID,
+    sequence number, kind (snapshot or segment), the SHA-256 of the
+    previous object's plaintext (all zeros for object 0), and the point
+    the object ends at (WAL salts and frame, newest write ID and its
+    time).
+  - The signature is Ed25519 over the SHA-256 of header and payload. Its
+    private key comes from the server's environment, like the age
+    identity. The public verification keys are in config and with the
+    owner's offline copy.
+  - Rotation: config holds a list of verification keys. Rotating the
+    signing key or the age identity starts a new generation, and old keys
+    stay listed until no kept generation uses them.
+  - Encryption: the whole plaintext is encrypted with `filippo.io/age`
+    (BSD-3-Clause) to the configured X25519 recipients.
+
+  age recipients are public, so anyone who can write to the destination
+  can make valid ciphertext, but not a valid signature. Object names are
+  `<stream>/<generation>/<sequence>.age`; restore checks each name
+  against its header.
+- **Restore** picks the newest generation whose snapshot verifies and that
+  has objects at or before `--at`. It applies segments in sequence order
+  into a fresh `0700` directory, then runs `integrity_check`. What
+  restore does with a damaged or tampered object:
+  - **Forged** (bad signature): refused.
+  - **Truncated:** age's authenticated stream fails to decrypt, so it is
+    refused.
+  - **Dropped or reordered:** a sequence gap, or a previous-hash
+    mismatch, is refused.
+  - **From another stream or generation:** the header doesn't match, so
+    it is refused.
+
+  A refusal names the last verified point (write ID and time), and the
+  operator may rerun with `--at` at or before it. Restore never skips an
+  object. Every restore reports the exact point it reached.
+
+  Restore alone can't tell when the destination hides the newest objects
+  of a stream. The drill can: it checks the restored point against the
+  newest sequence the server shipped (`backup_state`), and a shortfall
+  fails. Without the server, restore also can't tell when the destination
+  hides whole newer generations, not just a tail. Each restore's reported
+  point is the operator's check.
+- **Drill.** Restore the latest point of each stream into a temporary
+  `0700` directory and verify signatures, the chain and
+  `integrity_check` and `foreign_key_check`. Then compare content, not
+  just counts:
+  - For every history table, hash the rows whose write is at or before
+    the restored newest write. The hash covers rows in primary-key order,
+    canonically encoded, and must equal the same hash over the live
+    database: history rows never change, so the live rows up to that
+    write are exactly what the backup must hold. "At or before" uses the
+    `writes` insertion order.
+  - A table without `write_id` takes its parent row's write. `devices`
+    and `signet_meta` compare whole. A `blobs` or `chaincode_text` row
+    restored but missing live counts as a match only when a sweep or
+    removal after the restored write explains it.
+  - Rebuild the derived tables (`record_state`, `item_ids`) from the
+    restored history and compare them with the restored copies.
+  - State and mirror tables, which change in place and are empty or
+    near-empty in build 1, are compared by row count and a content hash
+    when the live database's newest write equals the restored one.
+    Otherwise they are recorded as not comparable.
+
+  The result and timings go into health, and the copy is deleted.
+- **Retention.** 30 daily snapshots and the segments since the oldest kept
+  one (operator config). Pruning deletes whole older generations or
+  objects older than the oldest kept snapshot, never the middle of a
+  chain.
+- **`backup_state`** in `server.db` per stream and destination:
+  `shipped|pending|failing`, the newest shipped sequence and the
+  continuity record above.
+- **Destinations**: an interface, with the **directory** destination in
+  this PR.
+- **Config**: backup destinations, recipients, the verification public
+  key, and the names of the environment variables that hold the age
+  identity and the signing key. The secret values themselves, and any
+  destination credentials, come only from the environment (`batvault
+  exec` in the owner's deployment). Docs name the variables, never
+  values.
+- **The owner's offline key** (the note's open question): health warns
+  while the recipients include no identity other than the server's own,
+  because a restore after losing the server needs one. A setup step that
+  makes the owner re-enter the offline key's fingerprint is left to the
+  release's setup work; PR 8 records this in the note.
+- **`cmd/mandalore`**: `backup restore --to DIR [--at TIME]` and `backup
+  drill`.
+
+### PR 5: the server on SQLite
+
+- **`internal/server`**: `openSignet` opens `signet.db` through the
+  SQLite backend; the Git synchronizer, debounce-and-push loop, remote
+  checks, `backup.json` and `writesPaused` give way to the backup stream
+  from PR 4. `devices.json` becomes `client_devices`; `oauth.json` and its
+  lock become `server.db` (`oauth_store.go` and admin commands), and owner
+  sessions persist there. The server refuses a signet whose latest
+  migration isn't `verified`. A newly created signet, which has no
+  `migrations` row, is served. Receipts keep their fields:
+  - `durable: true` after commit.
+  - `backup` becomes `shipped|pending|failing`, mapped from 2.x's
+    `pushed|pending|failed` as the note says.
+  - A move that writes nothing keeps `backup: "not-needed"`.
+  - The `backup.remote_ahead` refusal goes, because there is no remote
+    to be ahead. A failing backup never refuses or fails a save, as the
+    note says.
+
+  `server status` reports the backup stream instead of Git.
+- **Before the upkeep scheduler (PR 6)**: each server start already takes
+  a fresh snapshot (a new generation, from PR 4). The OAuth store keeps
+  2.x's prune before every save (`oauthState.prune`). Request keys older
+  than 30 days are pruned at start. So nothing grows without bound on
+  `main` between PR 5 and PR 6, except segments within one server run.
+- **Config**: a signet names its `signet.db` path; `remote` goes. Old 2.x
+  config is refused with a message pointing at `migrate from-2x`.
+- **Commands**: `server migrate init` and `verify` set up a Git-backed 2.x
+  server and `server reconcile` fixes a diverged checkout; with no checkout
+  they have nothing to do on 3.0, so they are removed from `main` and stay
+  on the `2.x` branch. A bogus-subcommand probe on the built binary shows
+  each removed command returns `input.invalid`. The local 2.x checkout
+  commands (`init`, `sync`, the menu, export preview, retention, format
+  upgrade, 1.x cutover) still act only on 2.x checkouts and stay as they
+  are; their docs gain one line saying a 3.0 server refuses what they
+  create until it is migrated. Their removal belongs to the 3.0.0 release
+  PR, not this build. `mandalore call` works on either store by path.
+- **Docs sweep** for the removed commands and Git backup:
+  `docs/server.md`, `docs/deploy/local.md`, `docs/architecture.md`,
+  `docs/runbook.md` and `docs/repository.md`. A `git grep -P` for
+  `server (migrate|reconcile)` and Git-backup wording goes in the PR,
+  excluding dated evidence records by explicit path.
+- **`bin/check-old-reader`** serves this tree's server on a Git-remote
+  config (`cmd/mandalore/old_reader_moves_test.go`) and probes `server
+  reconcile` and `server migrate`. PR 5 refuses that config and removes
+  those commands, so the check retires on `main`: the script and both
+  old-reader tests are removed, and `docs/repository.md`'s entry says it
+  runs on the `2.x` branch, where 2.x storage changes now happen. Its
+  purpose on 3.0 passes to `migrate verify`, which reads every 2.x object
+  with the 2.x reader.
+- **Tests**: `testfixture.NewServerSignet` creates a migrated or newly
+  created `signet.db` instead of a Git checkout, so every existing server
+  tool test (about 77 call sites) runs on SQLite unchanged in what it
+  asserts. These tests change, and the PR lists each with why it keeps its
+  assertion or why the behaviour is gone:
+  - The tests that read signet files directly read rows instead:
+    `writeConcurrentMove`, `signetFiles`, `journalAuthor`, `grepRepo`
+    and `writeNoMoveFixture`.
+  - The two `server_test.go` checks of `"pushed"` backup state become
+    `"shipped"`, waiting on the stream.
+  - The two `backup.remote_ahead` tests and the other Git-divergence
+    tests are removed with the behaviour.
+
+  New tests:
+  - A migrated client keeps working. The synthetic `oauth.json` and
+    `devices.json` are migrated. That fixture's access token, its refresh
+    token, its installation and its grant then call the SQLite server
+    without approving again. Its writes record the 2.x device ID it had.
+  - A newly created signet is served.
+
+  The no-move goldens
+  (`internal/server/testdata/nomove-golden/`) are compared, never
+  regenerated: the 2.2.0 compat fixture is migrated to SQLite and its
+  recall, context, prime and scopes output must match byte for byte. The
+  `memory_context` latency asserts in `bin/ci` stay as they are.
+- The plugin (`plugins/claude/`) and `.claude-plugin/marketplace.json` are
+  not touched by this or any PR in the build.
+
+### PR 6: upkeep and health
+
+- **New package `internal/upkeep`**: a scheduler driven by `jobs_schedule`
+  in `server.db`; a task that overlaps itself is skipped; heavy tasks
+  (snapshot, drill, integrity check) run one at a time and yield while
+  tool calls wait. Tasks in this build: backup snapshot (daily), restore
+  drill (weekly), database checks (weekly), blob sweep (weekly), request
+  keys (daily, 30 days), OAuth sweep (hourly), observations prune (daily;
+  the table is empty until issue 2), disk space (hourly). Embedding,
+  embedder supervision, FTS upkeep, adoption syncs and droid jobs belong
+  to issues 2 and 5.
+- **`health`**: one row per check, thresholds from operator config with
+  the note's defaults, messages that never contain signet content.
+  Surfaced through `server status` and loopback-only `/healthz`.
+  Surfacing in `signet_status` and `memory_context` comes with those
+  tools in issue 2 (deviation: `memory_context` output must stay 2.x's
+  here).
+
+### PR 7: export and import
+
+- **New package `internal/portable`**: `signet export --out FILE`
+  (`.tar.zst`; `manifest.json` with format version, signet ID and name,
+  source schema version, per-file SHA-256 and row counts; one JSON Lines
+  file per history table; adopted items and sources without credentials
+  or local paths; `blobs/<sha256>`), and `signet import FILE --into DIR`
+  (new, empty signet only; every hash and count checked; derived tables
+  rebuilt). The archive format is documented in
+  `docs/signet-export-format.md`, versioned apart from the schema.
+- **`import_files`** (verbatim 2.x files) is exported, except its
+  `state_dir/…` rows. The only such row is the 2.0 cutover receipt, which
+  is server state: it holds the slug, the server device and the operator's
+  free-text reasons for lost devices. Leaving it out of exports is a
+  deviation, written into the note. The signet's own 2.x files are signet
+  data and are exported. `oauth.json`, `devices.json` and `backup.json`
+  were never archived (PR 3), and nothing from `server.db` is exported.
+- **`migrations` rows** are exported, because `import_files` has a foreign
+  key to them.
+- **The counts check.** Import's equal-counts check, and PR 7's Proof,
+  compare `import_files` without the left-out `state_dir/…` rows.
+- **Dependency** for zstd: `github.com/klauspost/compress` (BSD-3-Clause
+  and Apache-2.0 parts), unless the review prefers the standard library's
+  gzip, which the note would then record.
+
+### PR 8: remote destinations and the note
+
+- S3-compatible destination with request signing written here (no cloud
+  SDK) and an SFTP destination (`golang.org/x/crypto/ssh` and
+  `github.com/pkg/sftp`). Tests use in-process fakes. Credentials come only
+  from the environment.
+- The note: every open question this build settled, recorded in its area
+  (build or embed, point-in-time granularity measured, blob growth measure
+  from the drill's timings, slugs sharing installations).
+
+### Every PR
+
+`docs/design/3.0/` for deviations and settled questions; `NOTICE` for each
+new dependency's licence; `docs/development.md` and `docs/repository.md`
+for new commands and lessons. No `VERSION` or `plugin.json` change: a bump
+means an artifact release, and 3.0.0 releases once after issue 5. Release
+notes are written for 3.0.0 then.
+
+## Order of work
+
+1. PR 1 (this one): plan commit alone, draft PR, plan review. Then the
+   schemas, open and upgrade, provenance and blobs, with tests.
+2. PR 2: backend seam with the file backend first (no behaviour change,
+   existing tests pass untouched), then the SQLite backend and the
+   differential tests.
+3. PR 3: fixture builder first, then preflight, pin, map, verify, server
+   state; failure injection last.
+4. PR 4: snapshot and restore first, then segments, then the drill and
+   retention.
+5. PR 5: server switch, after PRs 2–4 are on `main`. **Hard gate:** PR 5
+   does not merge until the maintenance-branch release path
+   (software-repo-template#45) has landed in this repository. That keeps a
+   2.5.x security fix shippable from the `2.x` branch until 3.0.0 (the
+   requester's ruling; no waiver). PRs 1–4 aren't gated: the server still
+   serves 2.x signets after them.
+6. PR 6, PR 7 and PR 8 in that order; 7 doesn't depend on 6 and may go
+   first if review capacity suits.
+
+Each PR branches from current `main`, has its own code review (budget 3),
+and `main` is merged in rather than rebased.
+
+## Risks
+
+- **Silent data loss in migration.** Contained by archiving every file
+  verbatim, checking every record's state and every bounty's names (not a
+  sample), the field-by-field sample, and refusing to serve an unverified
+  migration.
+- **The migration writing into the 2.x source.** Contained by the
+  lock-probe and `git` environment rules in PR 3, and by the
+  byte-identical check in Proof.
+- **Porting the graph rules wrong.** Contained by keeping one copy of the
+  rules and ranking, and by the differential tests in PR 2.
+- **Backup that looks fine but can't restore.** WAL shipping has sharp
+  edges:
+  - a checkpoint racing the shipper;
+  - WAL restarts with new salts;
+  - frames of an uncommitted transaction;
+  - another process writing;
+  - writes while the server is down.
+
+  Contained by PR 4's rules: checkpoints only under the write lock after
+  shipping, the continuity record with a new generation on any break, a
+  new generation at every start, shipping only up to commit frames with
+  verified checksums, and a drill that compares content hashes. PR 4's
+  Proof holds the fault tests and the oracle.
+- **A destination that forges, drops or reorders objects.** Contained by
+  signed objects chained by hash and bound to stream, generation and
+  sequence, and by restore refusing any gap (PR 4).
+- **Secrets at rest, in backups or in exports.** The backup identity, the
+  signing key and destination credentials come only from the environment.
+  Tokens are hashed. Destinations see only ciphertext and numbered names.
+  Exports leave out `server.db` and the archived server-state file. Tests
+  plant the age identity, the signing key and token values, then scan the
+  databases, segments, archives, logs and receipts for them.
+- **Privacy in a public repository.** Synthetic fixtures only; health
+  messages and receipts carry no content or local paths.
+- **Live 2.x installs.** The plugin and marketplace on `main` are not
+  touched (#229). Each PR's validation shows `git diff --stat
+  origin/main -- plugins .claude-plugin` is empty. No live signet, server
+  or backup destination is touched.
+- **2.x fixes after the switch.** A 2.5.x release from the `2.x` branch
+  needs software-repo-template#45. PR 5 waits for it (Order of work).
+- **Performance.** Pure-Go SQLite is slower than cgo SQLite. The
+  `memory_context` warm-path p95 (300 ms) on 1,000 records stays asserted
+  in `bin/ci` from PR 5. Reads keep the in-memory graph cache, keyed on
+  the database's `data_version`, so warm reads don't reload.
+- **Size.** Eight PRs over weeks. Each is mergeable alone, and the server
+  switch (PR 5) lands only with migration and backup already merged. If
+  the build stops after PR 5 but before PR 6, the server takes a snapshot
+  at each start and prunes OAuth state and request keys itself (PR 5),
+  but nothing takes daily snapshots or runs the drill until PR 6 merges.
+
+## Proof
+
+- **PR 1**:
+  - unit tests for every history trigger (update and delete refused),
+    strict types, foreign keys, the newer-schema refusal, the upgrade
+    with its snapshot, and ID shapes;
+  - the blob rules: live through each referencing table; dead under 30
+    days kept; dead over 30 days deleted; `UPDATE` refused; a direct
+    `DELETE` of a live or recently dead blob refused by the trigger; a
+    blob dead for 31 days, then re-referenced through `PutBlob`, then
+    swept, kept; "content removed" read;
+  - the chain-code text trigger: `DELETE` refused without a removal row,
+    allowed with one.
+- **PR 2**:
+  - the backend matrix and differential tests;
+  - stale-head refusals for remember, withdraw, restore, move and name
+    scope on SQLite;
+  - a forced failure mid-operation leaves no row and no `writes` row;
+  - request keys: two splits of the same bytes give different keys;
+  - `bin/check-old-reader` passes, because the 2.x file code moves into
+    the file backend in this PR.
+- **PR 3 (acceptance 1)**:
+  - Migrate a copy of the synthetic 2.x signet and verify it.
+  - The source is byte-identical afterwards. Before and after the run,
+    the test lists every path under the checkout (`.git` included) and
+    the state directory, with type, mode and SHA-256, and the two lists
+    must be equal. A new file fails the check. It runs on a source with
+    no `.mandalore/` directory, to prove the lock probe creates none, and
+    on one with it.
+  - Preflight refusals: format 1, a dirty worktree, a pending intent, the
+    remote ahead, the lock held.
+  - Failure handling and reruns:
+    - a failure injected after mapping leaves the migration `failed` and
+      `server.db` untouched, and the server refuses the signet;
+    - a failure after the `server.db` step leaves the migration
+      `failed`;
+    - a second slug adds its devices without re-importing `oauth.json`;
+    - a second slug after `oauth.json` changed is refused;
+    - a rerun into an existing directory is refused, and after removing
+      the failed `signet.db` it succeeds.
+  - `migrate verify` detects a row altered after the fact, and passes
+    with the 2.x checkout deleted.
+- **PR 4 (acceptance 3)**:
+  - **Round trip.** An encrypted backup to a directory, which the drill
+    restores and compares, runs in `go test` under `bin/ci`.
+  - **Checkpoint placement.** A test fails if the checkpoint runs on the
+    writer connection or outside the write lock, and if an incomplete
+    `PASSIVE` result (busy, or fewer frames checkpointed than the WAL
+    holds) is recorded as complete.
+  - **Spool cap.** One destination always fails and has a small cap.
+    Saves keep succeeding, and the spool stays under the cap. When the
+    destination recovers, it starts on a new generation, which restores.
+  - **The oracle test.** Write randomly from two connections, the
+    server's writer and a second process standing in for the admin CLI.
+    Along the way, force checkpoints, restart the shipper, and restart
+    the server. Kill the shipper mid-segment. At each commit, record the
+    database's hash, taken through the backup API. Then restore to every
+    shipped point and compare each restored hash with the one recorded
+    for that point. Every point must match, and a point the backup can't
+    reach must be one that was never reported as shipped.
+  - **Continuity breaks.** Each of these starts a new generation and
+    never ships across the gap:
+    - a checkpoint from another connection with automatic checkpoints
+      on;
+    - a WAL truncated or replaced;
+    - a write while the server is down;
+    - a schema upgrade at start.
+  - **Tampering.** Restore refuses each case below and names the last
+    verified point:
+    - a forged object signed by another key;
+    - an object encrypted to the right recipient but unsigned;
+    - a dropped segment;
+    - two segments swapped;
+    - a truncated object;
+    - an object copied from another stream;
+    - an object copied from another generation.
+
+    The drill fails when the newest objects are hidden.
+  - **Other checks:**
+    - a wrong identity is refused;
+    - the destination holds no plaintext, checked with the planted-value
+      scan;
+    - health warns when only the server's own identity can decrypt;
+    - the drill's directory is `0700` and removed afterwards.
+- **PR 5 (acceptance 2)**: every existing 2.x tool test passes with
+  SQLite fixtures. The no-move goldens match, and the latency asserts
+  pass. A migrated client keeps working and keeps its device. A newly
+  created signet is served. Removed commands return `input.invalid`
+  from a built binary.
+- **PR 6**: scheduler tests with an injected clock (no sleeps); each
+  threshold's warn and fail; overlap skipped.
+- **PR 7 (acceptance 4)**: export, then import into an empty signet,
+  gives equal counts per table and equal content. Import into a
+  non-empty signet is refused, and so is a tampered archive. Exporting a
+  migrated signet whose fixture plants token hashes, passkeys,
+  installations and device keys yields an archive that contains none of
+  them and no `state_dir/…` file.
+- **PR 8**: fake S3 and SFTP round trips through the drill and the
+  tampering tests.
+- **Every PR**: `bin/ci` with `CLAUDE_CONFIG_DIR` unset, `bin/sdlc
+  check`, `govulncheck` (it must run on each PR that adds a dependency),
+  `GOFLAGS=-count=1` on receipt commands, and the `REVIEW.md` passes,
+  including the risky-change security pass (storage replacement, data
+  migration, backup and restore). `NOTICE` lists each new dependency's
+  licence, transitive `modernc.org/*` modules included.
+- **Independent verifier** on the real artifact: build the binary, create
+  a synthetic 2.x signet, run `migrate from-2x` and `verify`, serve it,
+  call all 22 tools, run a backup and `backup restore`, export and import.
+
+## Rollback
+
+Nothing is released, so rollback is a revert on `main`. Each PR can be
+reverted alone, in reverse order. Reverting PR 5 returns the server to Git
+signets with no data step, because no live data moves in this build. The
+migration never writes 2.x, so a 2.x signet stays usable by 2.x
+throughout.
+
+2.x fixes are where rollback gets harder. The lead cuts the `2.x` branch
+from v2.5.1 before PR 1 merges. 2.5.x patch releases from that branch
+need a maintenance-branch release path in the software repository
+template (software-repo-template#45). Today `bin/sdlc-release`, a
+template-managed file this build doesn't change, refuses any candidate
+that isn't on the default branch. Until #45 lands here, a 2.x security
+fix would need that path first. That is why PR 5 waits for it.
+
+The 3.0.0 cutover makes undoing harder still, and this build doesn't run
+it.
