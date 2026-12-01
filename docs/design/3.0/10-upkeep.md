@@ -5,7 +5,9 @@ drills, adoption syncs, embedding, index and database tidying, blob and
 token sweeps, and health checks. Upkeep that needs judgement goes to the
 droid ([next area](11-droid.md)). Failures surface to agents: in
 `signet_status`, and as one line in the next session's start context, so the
-agent tells the user instead of the user having to look.
+agent tells the user instead of the user having to look. (Issue 1 builds the
+scheduler and health with `server status` and `/healthz`; the surfacing to
+agents comes with those tools in issue 2. See build decisions.)
 
 ## Decision
 
@@ -15,7 +17,7 @@ agent tells the user instead of the user having to look.
 | --- | --- | --- |
 | Backup segments | Within seconds of each commit | Encrypt and ship new WAL segments ([history](03-history-and-portability.md)) |
 | Backup snapshot | Daily | Encrypted full snapshot; prune past retention |
-| Restore drill | Weekly | Restore into a temporary directory, check integrity and counts, delete |
+| Restore drill | Weekly | Restore into a temporary directory, check integrity and counts (as built, content), delete |
 | Adoption syncs | Each canon source's schedule | Pull and apply ([adopting foundlings](08-adopting-foundlings.md)) |
 | Embedding | Continuously, yielding to prompts | Drain `embed_queue` ([retrieval](02-retrieval.md)) |
 | Embedder supervision | Continuously | Health-check `llama-server`, restart with backoff |
@@ -28,9 +30,10 @@ agent tells the user instead of the user having to look.
 | Upkeep jobs | Per job type | Queue droid jobs when their triggers fire |
 | Disk space | Hourly | Warn below 10% free or 5 GiB, fail below 2% |
 
-Tasks run inside the server with the schedule in `server.db`. A task that
-overlaps itself is skipped, not doubled. Heavy tasks (snapshot, drill,
-integrity check) run one at a time and pause while prompts are waiting.
+Tasks run inside the server with the schedule in `server.db` (as built,
+`upkeep.db`). A task that overlaps itself is skipped, not doubled. Heavy
+tasks (snapshot, drill, integrity check) run one at a time and pause while
+prompts are waiting (as built, they wait before starting).
 
 ### Health
 
@@ -66,6 +69,11 @@ integrity check) run one at a time and pause while prompts are waiting.
 - **First runs.** Every task runs at the first start, except the restore
   drill, which waits an hour so something has shipped. The start snapshot
   counts as that day's snapshot.
+- **Tasks not in this build:** embedding, embedder supervision, index
+  upkeep, adoption syncs and droid jobs come with issues 2 and 5, which
+  build what they tend.
+- **A failed task retries within the hour** rather than at its next day or
+  week, so one bad night doesn't leave a daily snapshot a day stale.
 - **Backup thresholds** time unshipped data from when the server first sees
   a destination behind, in memory; a restart starts a new generation, so
   the timing starts over with it.
@@ -102,7 +110,10 @@ integrity check) run one at a time and pause while prompts are waiting.
 
 ## Open questions
 
-- **Quiet hours.** Should heavy tasks prefer a configured window, or is
-  yielding to prompts enough?
+- **Quiet hours** (partly settled in #283 PR 6). Heavy tasks yield to tool
+  calls in flight before they start, for at most 5 minutes; no window was
+  needed in this build. Whether a configured window helps waits for real
+  use with issue 2's embedding work, the first heavy task that runs for
+  long.
 - **Repeated warnings.** If the user ignores a failing backup for days,
   should the line escalate (say so in every prompt's context after a week)?

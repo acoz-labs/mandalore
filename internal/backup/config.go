@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
@@ -42,12 +43,35 @@ type Config struct {
 	Destinations  []Destination `json:"destinations"`
 }
 
-// Destination is where objects are shipped. Directory is the only kind in
-// this build; S3-compatible and SFTP come with #283's PR 8.
+// Destination is where objects are shipped: a directory (a mounted
+// volume), an S3-compatible bucket, or an SFTP server. Credentials are
+// named by environment variable, never stored here.
 type Destination struct {
 	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Path string `json:"path"`
+	Kind string `json:"kind"` // directory, s3 or sftp
+	// Path is the directory (directory) or the remote directory (sftp). It
+	// must already exist, so a missing mount or folder fails rather than
+	// quietly filling something else.
+	Path string `json:"path,omitempty"`
+
+	// S3: the endpoint's origin (https, or http on loopback only), the
+	// bucket, its region, an optional key prefix, and the variables holding
+	// the access key ID, the secret and, optionally, a session token.
+	Endpoint        string `json:"endpoint,omitempty"`
+	Bucket          string `json:"bucket,omitempty"`
+	Region          string `json:"region,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	AccessKeyEnv    string `json:"access_key_env,omitempty"`
+	SecretKeyEnv    string `json:"secret_key_env,omitempty"`
+	SessionTokenEnv string `json:"session_token_env,omitempty"`
+
+	// SFTP: host:port, the user, the server's public host key in
+	// authorized_keys form (pinned: no other key is accepted), and the
+	// variable holding the private key (OpenSSH PEM).
+	Address       string `json:"address,omitempty"`
+	User          string `json:"user,omitempty"`
+	HostKey       string `json:"host_key,omitempty"`
+	PrivateKeyEnv string `json:"private_key_env,omitempty"`
 }
 
 const (
@@ -98,8 +122,8 @@ func (c Config) Validate() error {
 			return errors.New("each destination needs a unique lowercase name")
 		}
 		seen[d.Name] = true
-		if d.Kind != "directory" || !filepath.IsAbs(d.Path) {
-			return fmt.Errorf("destination %s: kind directory with an absolute path", d.Name)
+		if err := d.validate(); err != nil {
+			return fmt.Errorf("destination %s: %w", d.Name, err)
 		}
 	}
 	return nil
@@ -144,13 +168,26 @@ type Keys struct {
 	// OnlyServer is set when no recipient but the server's own identity
 	// can decrypt: a restore after losing the server would be impossible.
 	OnlyServer bool
+	// Credentials holds each destination's credentials, read once from the
+	// environment by LoadKeys, so the server can take them out of its
+	// environment and still reopen a store (the drill does weekly).
+	Credentials map[string]string
 }
+
+// Lookup returns a destination credential LoadKeys read, by variable name.
+func (k Keys) Lookup(name string) string { return k.Credentials[name] }
 
 // LoadKeys reads the secrets from the environment the operator gives the
 // process. signing is false for a restore, which needs no signing key.
 func (c Config) LoadKeys(signing bool) (Keys, error) {
 	var k Keys
 	var err error
+	k.Credentials = map[string]string{}
+	for _, v := range c.SecretVariables()[2:] {
+		if value, ok := os.LookupEnv(v); ok {
+			k.Credentials[v] = value
+		}
+	}
 	if k.Recipients, err = c.recipients(); err != nil {
 		return k, err
 	}
@@ -211,20 +248,51 @@ func (c Config) retain() int {
 	return defaultRetain
 }
 
-// Store is a destination's object store.
+// Store is a destination's object store. Every operation ends when ctx
+// does, and a remote one also within its own deadline. Close releases any
+// connection.
 type Store interface {
-	Put(name string, data []byte) error
-	Get(name string) ([]byte, error)
-	List(prefix string) ([]string, error)
-	Delete(name string) error
+	Put(ctx context.Context, name string, data []byte) error
+	// Get refuses an object larger than limit before reading it.
+	Get(ctx context.Context, name string, limit int64) ([]byte, error)
+	List(ctx context.Context, prefix string) ([]string, error)
+	Delete(ctx context.Context, name string) error
+	Close() error
 }
 
-// Open returns a destination's store.
-func (d Destination) Open() (Store, error) {
-	if d.Kind != "directory" {
-		return nil, fmt.Errorf("destination kind %q isn't supported", d.Kind)
+// Open returns a destination's store with its credentials read from the
+// environment now; OpenWith takes them from a lookup instead. No
+// connection is made: a remote store connects on first use, and again
+// after a failure.
+func (d Destination) Open() (Store, error) { return d.OpenWith(os.Getenv) }
+
+// OpenWith opens a store whose credentials come from lookup, keyed by the
+// variable names the destination gives.
+func (d Destination) OpenWith(lookup func(string) string) (Store, error) {
+	switch d.Kind {
+	case "directory":
+		return dirStore{root: d.Path}, nil
+	case "s3":
+		return openS3(d, lookup)
+	case "sftp":
+		return openSFTP(d, lookup)
 	}
-	return dirStore{root: d.Path}, nil
+	return nil, fmt.Errorf("destination kind %q isn't supported", d.Kind)
+}
+
+// SecretVariables names every environment variable the configuration reads
+// a secret from: the identity, the signing key and each destination's
+// credentials.
+func (c Config) SecretVariables() []string {
+	out := []string{c.IdentityEnv, c.SigningKeyEnv}
+	for _, d := range c.Destinations {
+		for _, v := range []string{d.AccessKeyEnv, d.SecretKeyEnv, d.SessionTokenEnv, d.PrivateKeyEnv} {
+			if v != "" {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
 }
 
 // dirStore is a directory destination, such as a mounted volume. A put
@@ -239,7 +307,7 @@ func (d dirStore) path(name string) (string, error) {
 	return filepath.Join(d.root, filepath.FromSlash(name)), nil
 }
 
-func (d dirStore) Put(name string, data []byte) error {
+func (d dirStore) Put(_ context.Context, name string, data []byte) error {
 	p, err := d.path(name)
 	if err != nil {
 		return err
@@ -267,15 +335,31 @@ func (d dirStore) Put(name string, data []byte) error {
 	return os.Rename(f.Name(), p)
 }
 
-func (d dirStore) Get(name string) ([]byte, error) {
+func (d dirStore) Get(_ context.Context, name string, limit int64) ([]byte, error) {
 	p, err := d.path(name)
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(p)
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > limit {
+		return nil, errTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = errTooLarge
+	}
+	return data, err
 }
 
-func (d dirStore) List(prefix string) ([]string, error) {
+func (d dirStore) List(_ context.Context, prefix string) ([]string, error) {
 	if info, err := os.Stat(d.root); err != nil || !info.IsDir() {
 		return nil, errors.New("destination root missing")
 	}
@@ -302,7 +386,9 @@ func (d dirStore) List(prefix string) ([]string, error) {
 	return out, err
 }
 
-func (d dirStore) Delete(name string) error {
+func (dirStore) Close() error { return nil }
+
+func (d dirStore) Delete(_ context.Context, name string) error {
 	p, err := d.path(name)
 	if err != nil {
 		return err

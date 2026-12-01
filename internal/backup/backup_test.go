@@ -39,7 +39,14 @@ type rig struct {
 	offline  *age.X25519Identity
 	seed     string
 	ship     *Shipper
+	// destDir is where the destination's objects sit as files: the
+	// directory itself, or a fake remote's backing folder.
+	destDir string
 }
+
+// rigKind selects the rig's destination: directory, or a local fake of
+// s3 or sftp.
+var rigKind = "directory"
 
 // newRig makes a signet, a server.db for backup state, keys in the
 // environment, and a directory destination.
@@ -68,9 +75,17 @@ func newRig(t *testing.T, offline bool) *rig {
 	if err := os.MkdirAll(filepath.Join(dir, "dest"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	r.destDir = filepath.Join(dir, "dest")
+	dest := Destination{Name: "local", Kind: "directory", Path: r.destDir}
+	switch rigKind {
+	case "s3":
+		dest, r.destDir = fakeS3Destination(t)
+	case "sftp":
+		dest = fakeSFTPDestination(t, r.destDir)
+	}
 	r.cfg = Config{SpoolDir: filepath.Join(dir, "spool"), Recipients: recipients, VerificationKeys: []string{base64.StdEncoding.EncodeToString(pub)},
 		IdentityEnv: "TEST_BACKUP_IDENTITY", SigningKeyEnv: "TEST_BACKUP_SIGNING", SpoolCapBytes: 64 << 20,
-		Destinations: []Destination{{Name: "local", Kind: "directory", Path: filepath.Join(dir, "dest")}}}
+		Destinations: []Destination{dest}}
 	if err := r.cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +169,7 @@ func (r *rig) store() Store {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.t.Cleanup(func() { s.Close() })
 	return s
 }
 
@@ -432,7 +448,7 @@ func TestRestoreToEveryShippedPoint(t *testing.T) {
 	}
 	r.poll()
 	r.upload()
-	names, err := r.store().List("primary/")
+	names, err := r.store().List(ctx, "primary/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,13 +614,13 @@ func TestRestoreRefusesTamperedObjects(t *testing.T) {
 			r.poll()
 		}
 		r.upload()
-		names, err := r.store().List("primary/")
+		names, err := r.store().List(ctx, "primary/")
 		if err != nil || len(names) != 4 {
 			t.Fatalf("objects: %v %v", names, err)
 		}
 		return r, names
 	}
-	dest := func(r *rig) string { return r.cfg.Destinations[0].Path }
+	dest := func(r *rig) string { return r.destDir }
 	for name, tamper := range map[string]func(t *testing.T, r *rig, names []string){
 		"forged with another key": func(t *testing.T, r *rig, names []string) {
 			_, other, _ := ed25519.GenerateKey(nil)
@@ -667,7 +683,7 @@ func TestRestoreRefusesTamperedObjects(t *testing.T) {
 			write(t, r.signet, "next generation")
 			r.poll()
 			r.upload()
-			all, _ := r.store().List("primary/")
+			all, _ := r.store().List(ctx, "primary/")
 			newest := all[len(all)-1]
 			data, _ := os.ReadFile(filepath.Join(dest(r), newest))
 			// The newer generation's segment, put in place of the older one's.
@@ -718,13 +734,35 @@ func TestRestoreRefusesTamperedObjects(t *testing.T) {
 
 // ---- the spool cap -------------------------------------------------------------------
 
-type failingStore struct{ Store }
+// switchStore is a destination that fails while *down: the shipper keeps
+// one store open, so the switch is checked on every call.
+type switchStore struct {
+	Store
+	down *bool
+}
 
 var errDown = errors.New("destination unreachable")
 
-func (failingStore) Put(string, []byte) error          { return errDown }
-func (failingStore) List(string) ([]string, error)     { return nil, errDown }
-func (f failingStore) Get(name string) ([]byte, error) { return nil, errDown }
+func (s switchStore) Put(ctx context.Context, name string, data []byte) error {
+	if *s.down {
+		return errDown
+	}
+	return s.Store.Put(ctx, name, data)
+}
+
+func (s switchStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if *s.down {
+		return nil, errDown
+	}
+	return s.Store.List(ctx, prefix)
+}
+
+func (s switchStore) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
+	if *s.down {
+		return nil, errDown
+	}
+	return s.Store.Get(ctx, name, limit)
+}
 
 // A destination that always fails can't fill the disk or stop a save:
 // past its cap its backlog is dropped, and once it answers again it starts
@@ -732,16 +770,14 @@ func (f failingStore) Get(name string) ([]byte, error) { return nil, errDown }
 func TestSpoolCapWithAFailingDestination(t *testing.T) {
 	r := newRig(t, true)
 	r.cfg.SpoolCapBytes = 1 << 20
-	r.startShipper()
 	down := true
-	openStore = func(d Destination) (Store, error) {
-		s, err := d.Open()
-		if down {
-			return failingStore{s}, err
-		}
-		return s, err
+	saved := openStore
+	openStore = func(d Destination, k Keys) (Store, error) {
+		s, err := saved(d, k)
+		return switchStore{s, &down}, err
 	}
-	defer func() { openStore = func(d Destination) (Store, error) { return d.Open() } }()
+	defer func() { openStore = saved }()
+	r.startShipper()
 	spoolSize := func() int64 {
 		var n int64
 		filepath.WalkDir(r.cfg.SpoolDir, func(p string, e os.DirEntry, err error) error {
@@ -834,7 +870,7 @@ func TestRetentionKeepsWholeGenerations(t *testing.T) {
 		r.upload()
 	}
 	r.startShipper() // the prune runs at a generation's start
-	names, _ := r.store().List("primary/")
+	names, _ := r.store().List(ctx, "primary/")
 	gens := map[string]bool{}
 	for _, n := range names {
 		_, g, _, _ := parseName(n)
@@ -1013,7 +1049,7 @@ func TestRerunAtTheLastVerifiedPoint(t *testing.T) {
 		r.poll()
 	}
 	r.upload()
-	names, _ := r.store().List("primary/")
+	names, _ := r.store().List(ctx, "primary/")
 	os.Remove(filepath.Join(r.cfg.Destinations[0].Path, names[2]))
 	p, err := Restore(ctx, r.store(), "primary", r.keys, Target{}, filepath.Join(t.TempDir(), "a.db"))
 	if !errors.Is(err, ErrGap) || p.Seq != 1 {
@@ -1132,7 +1168,7 @@ func TestRestoreChecksIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.store().Put(ObjectName("primary", gen, 0), data); err != nil {
+	if err := r.store().Put(ctx, ObjectName("primary", gen, 0), data); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Restore(ctx, r.store(), "primary", r.keys, Target{Generation: gen}, filepath.Join(t.TempDir(), "x.db")); err == nil {

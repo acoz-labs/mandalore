@@ -147,7 +147,10 @@ tables, and it isn't backed up.
 
 Authorization codes stay in memory, as in 2.x: they live two minutes.
 
-Build 1 (#283) adds one table, as schema step 2:
+Build 1 (#283) adds three schema steps: step 2, this table; step 3,
+`backup_streams` and `backup_progress` (03's build decisions; their rows
+live in `upkeep.db`); and step 4, `oauth_meta`, which counts OAuth saves so
+a reader reloads only after a change (01's build decisions). Step 2:
 
 ```sql
 CREATE TABLE state_imports (          -- which 2.x state file a migration imported

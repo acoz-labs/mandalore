@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -324,5 +326,85 @@ func TestLaunchdBackupSecretsComeThroughAWrapper(t *testing.T) {
 	program := "\t\t<string>" + resolved + "</string>\n\t\t<string>" + executable + "</string>\n\t\t<string>serve</string>"
 	if !strings.Contains(string(written), program) || strings.Contains(string(written), "never-in-the-plist") || strings.Contains(string(written), "EnvironmentVariables") {
 		t.Fatalf("plist:\n%s", written)
+	}
+}
+
+// The wrapper and its folders may carry no ACL entry that allows anyone a
+// write; deny entries, like a home folder's "group:everyone deny delete",
+// pass. Real ACLs, on macOS.
+func TestLaunchdWrapperRefusesWriteACLs(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("ACLs are checked on macOS, where launchd runs")
+	}
+	stubLaunchd(t)
+	// An inherited entry (chmod +ai) lists as "N: who inherited allow …".
+	wrapper := func(t *testing.T, acl string, onFolder, inherited bool) string {
+		dir := filepath.Join(t.TempDir(), "wrap")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "with-secrets")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexec \"$@\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if acl != "" {
+			target := p
+			if onFolder {
+				target = dir
+			}
+			flag := "+a"
+			if inherited {
+				flag = "+ai"
+			}
+			if out, err := exec.Command("/bin/chmod", flag, acl, target).CombinedOutput(); err != nil {
+				t.Fatalf("chmod +a: %v %s", err, out)
+			}
+			// The test's folder is removed after; a deny-delete entry
+			// would stop that, so the ACL goes first.
+			t.Cleanup(func() { exec.Command("/bin/chmod", "-N", target).Run() })
+		}
+		return p
+	}
+	for name, c := range map[string]struct {
+		acl                 string
+		onFolder, inherited bool
+		ok                  bool
+	}{
+		"no ACL":                           {"", false, false, true},
+		"deny delete on the wrapper":       {"group:everyone deny delete", false, false, true},
+		"deny delete on its folder":        {"group:everyone deny delete", true, false, true},
+		"allow write on the wrapper":       {"everyone allow write,append", false, false, false},
+		"allow add_file on its folder":     {"everyone allow add_file", true, false, false},
+		"allow delete_child on its folder": {"group:staff allow delete_child", true, false, false},
+		"allow read only on the wrapper":   {"everyone allow read", false, false, true},
+		"inherited deny delete":            {"group:everyone deny delete", true, true, true},
+		"inherited allow write":            {"everyone allow write", false, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := checkWrapper(wrapper(t, c.acl, c.onFolder, c.inherited))
+			if (err == nil) != c.ok {
+				t.Fatalf("checkWrapper: %v, want ok %v", err, c.ok)
+			}
+		})
+	}
+}
+
+// An ACL listing the check can't read is refused, not passed.
+func TestLaunchdWrapperRefusesUnreadableACLs(t *testing.T) {
+	stubLaunchd(t)
+	if runtime.GOOS != "darwin" {
+		t.Skip("ACLs are checked on macOS, where launchd runs")
+	}
+	saved := listACL
+	t.Cleanup(func() { listACL = saved })
+	listACL = func(string) (string, error) {
+		return "drwx------+ 2 owner staff 64 Dec 1 12:00 x\n 0: something unexpected\n", nil
+	}
+	if err := aclRefusesWrites("/synthetic"); err == nil {
+		t.Fatal("an unreadable ACL entry passed")
+	}
+	listACL = func(string) (string, error) { return "", errors.New("ls failed") }
+	if err := aclRefusesWrites("/synthetic"); err == nil {
+		t.Fatal("an unlistable ACL passed")
 	}
 }

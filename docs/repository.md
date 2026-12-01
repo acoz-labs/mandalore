@@ -46,7 +46,10 @@ Document any required deviation in `docs/development.md`.
 - `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` needs no install and
   runs in every 2.x review. Main has no reachable standard-library
   advisories, so any reachable finding on a PR is new and blocks. GO-2026-5932
-  (`x/crypto/openpgp`) is not called and has no fix; it is known and accepted.
+  (`x/crypto/openpgp`) is not called; it is known and accepted. Its fix
+  exists only as a pseudo-version (`v0.58.1-0.2026…`), not a release.
+  `x/crypto` is a direct dependency on main (SSH, for SFTP backup), so
+  take the next tagged release rather than a pseudo-version.
 - Run receipt test commands with `GOFLAGS=-count=1` so Go doesn't serve
   results from its cache.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and

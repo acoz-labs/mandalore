@@ -56,6 +56,132 @@ it:
   extends the note's encryption so that restore also checks integrity. The lead cuts the `2.x` branch from v2.5.1 before PR 1 merges; this plan
 doesn't.
 
+## Deviations from the note, as built (PRs 1–8)
+
+Every place the build departs from the note, or decides what the note left
+open, with the PR that made it. Each is also in the note: in its area's
+build decisions, or marked inline where the Decision text said otherwise.
+
+- **PR 1 (storage foundation)**
+  - A derived `blob_unreferenced` table records since when a blob is
+    unused; triggers clear the mark on reuse, and a swept blob keeps its
+    mark (the plan's PR 1 text had the sweep clear it).
+  - Insert key guards (`<table>_no_replace`) and `recursive_triggers`, so
+    no stored row is ever replaced; `application_id` marks each kind of
+    database.
+  - Append-only exceptions: `probe_questions` may set `retired_write`
+    once; `requests` may be deleted (pruned) but never updated.
+  - `adoption_runs` is a state table, not history.
+  - New signet IDs are `signet-<ULID>`; migrated signets keep their 2.x
+    ID.
+  - `server.db`'s hash columns carry a `CHECK` for 64 hex digits.
+  - The SQLite driver is `modernc.org/sqlite` (no cgo).
+- **PR 2 (engine on SQLite)**
+  - New writes by the 2.x tools keep 2.x ID shapes and record the
+    transport session until issue 2 replaces the tools.
+  - Times are stored in UTC and a non-exact time is refused; ID lists read
+    back sorted.
+  - `record_state.visibility` is `withdrawn` for every state 2.x withholds
+    but a visibility conflict.
+  - A second writer waits for the write lock (5 s for the admin CLI, 1 s
+    for the server's tool writes, from PR 5) and then gets `store.busy`;
+    2.x refused at once.
+  - Machine-local state lives in `signet.db.local` beside the database.
+- **PR 3 (migration)**
+  - A `state_imports` table in `server.db` records the imported
+    `oauth.json`; all slugs migrate within one 2.x server stop.
+  - Search rows and the embedding queue move to issue 2, which backfills
+    them for migrated signets.
+  - Foundling local paths and credentials get their 3.0 configuration in
+    issue 5, not at migration.
+  - Server state is written after `signet.db` verifies, and the migration
+    is marked verified only after that (the note's step 7 before step 8).
+  - Search parity means a record is found on both stores or on neither,
+    with 2.x recall.
+  - Preflight also refuses while 2.x's OAuth lock is held or anything
+    answers on its `listen` address.
+  - Verification compares every source, device, label, visibility event,
+    move and registration field by field, besides the counts and sample.
+  - Empty model and session strings stay `''`.
+  - `signet_meta.origin`, migration IDs prefixed `mig`, and the creating
+    write makes the signet-wide scope.
+  - Layout: `DIR/signets/<slug>/signet.db` and `DIR/server.db`.
+- **PR 4 (encrypted backup)**
+  - Written here rather than embedding Litestream (the open question).
+  - A signed, hash-chained object format extends the note's encryption so
+    restore also checks integrity; names carry a generation ID.
+  - A snapshot is the database file copied under the write lock (about
+    5.5 ms per MiB of lock); streaming it out of the lock waits for issue
+    3.
+  - Segments are sealed under the lock; a pin and a file stamp guard
+    continuity.
+  - The spool is synced before any checkpoint; its cap excludes the
+    current snapshot; a new or dropped-backlog destination starts at a
+    generation's snapshot; a missing destination root is refused.
+  - Retention keeps 30 whole generations, not 30 daily snapshots.
+  - The drill compares every history row's content and the rebuilt
+    derived tables, not counts and the newest write.
+  - Restore takes the newest generation whose snapshot verifies and
+    reports skipped ones; `--at` stops at the last object sealed by then.
+  - The server's identity must be a recipient; health warns while no
+    offline recipient can decrypt (the setup step waits for 3.0 setup).
+  - Restore and drill take `--config FILE --stream NAME` (the server
+    configuration from PR 5).
+- **PR 5 (server on SQLite)**
+  - `server migrate init`, `server migrate verify` and `server reconcile`
+    are removed from `main` (they stay on `2.x`); removing the local 2.x
+    checkout commands waits for the 3.0.0 release PR.
+  - Receipts say `backup: "off"` with no backup configured.
+  - Backup bookkeeping, and from PR 6 the schedule and health, live in
+    `upkeep.db` beside `server.db`, not backed up.
+  - A stream that can't seal is `failing`.
+  - `server.db` schema step 4, `oauth_meta`, counts OAuth saves.
+  - Owner sessions persist, with a CSRF token derived from the cookie.
+  - A passkey enrolled on 3.0 records its time; a migrated one has none.
+  - A legacy foundling root may not overlap the folder holding
+    `signet.db`.
+- **PR 6 (upkeep and health)**
+  - Health shows in `server status` and `/healthz`; `signet_status` and
+    `memory_context` surface it from issue 2.
+  - Not built here: embedding, embedder supervision, index upkeep,
+    adoption syncs and droid jobs, and their checks (issues 2 and 5).
+  - Heavy tasks wait for tool calls before they start (at most 5 min),
+    rather than pausing mid-task.
+  - Every task runs at the first start, the drill an hour later; the start
+    snapshot counts as the day's; a failed task retries within the hour.
+  - Backup thresholds are timed in memory from when a destination is
+    first seen behind.
+  - `/healthz` answers 200 with the worst state as its body.
+- **PR 7 (export and import)**
+  - Exports leave out `requests`, `adoption_runs`, `import_files`'
+    `state_dir/…` rows and a migration receipt's `slug`, `remote_check`,
+    `server_state` and `error`; every other non-derived table is
+    exported, not only history tables.
+  - Import queues no embeddings (they arrive with issue 2).
+  - The manifest comes first and declares every entry; import builds the
+    new file in one step.
+  - The CLI is `signet export DATABASE --out ARCHIVE`.
+  - zstd via `github.com/klauspost/compress`.
+- **PR 8 (remote destinations)**
+  - S3 (path-style, Signature Version 4, https or loopback http) and SFTP
+    (pinned host key) are written here, tested against local fakes only.
+  - Remote stores connect on first use, are kept open between uploads, and
+    a destination that can't open is failing on its own.
+  - `Store` operations take a context; each remote operation has a
+    deadline (a minute plus a second per MiB, a download's from its
+    declared length), and destinations upload in parallel, so a stalled
+    one holds up no other.
+  - `Get` takes a size limit: restore and the drill refuse an object over
+    twice the live database plus 64 MiB (8 GiB with no live database)
+    before reading it (#293 review round 1).
+  - Remote credentials are read once at start with the backup keys and
+    removed from the environment; a session token lasts until it expires.
+  - Pruning runs after the next upload, not inside the snapshot; a
+    destination that refuses deletes keeps old generations and fails no
+    snapshot.
+  - SFTP needs `posix-rename@openssh.com` and asks for the pinned host
+    key's type.
+
 ## Files that change
 
 ### PR 1: foundation
@@ -971,6 +1097,47 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
 - The note: every open question this build settled, recorded in its area
   (build or embed, point-in-time granularity measured, blob growth measure
   from the drill's timings, slugs sharing installations).
+
+**PR 8 as built.**
+
+- **Destinations** (`internal/backup/remote.go`): `s3` (endpoint,
+  bucket, region, optional prefix, and the variables naming the access key,
+  secret and optional session token) and `sftp` (address, user, remote
+  path, pinned host key, and the variable naming the private key).
+  Signature Version 4 is written here and checked against AWS's published
+  example; SFTP uses `golang.org/x/crypto/ssh` and `github.com/pkg/sftp`
+  (BSD-2-Clause; `github.com/kr/fs` BSD-3-Clause), in NOTICE. `Store`
+  gains `Close` and a context on every operation; the shipper keeps one
+  store per destination, uploads to them in parallel, and one that can't
+  open or stalls is failing while the others ship. Remote operations have
+  deadlines; SFTP asks for the pinned host key's type and drops its
+  connection on a deadline or cancellation. Credentials are read once at
+  start and removed from the environment. Pruning moved from the snapshot
+  to after the next upload and skips a destination that refuses deletes.
+- **Tests:** an in-process S3 fake that checks every request's signature
+  and payload hash and pages listings, and an in-process SSH server
+  serving SFTP; the drill and every tampering case run on both
+  (`TestRemoteDestinationsDrillAndTampering`), with a store contract, wrong
+  credentials and host keys, a missing remote root, and validation. Also:
+  AWS's S3 signature examples (GET with a range, PUT, ListObjects), a
+  session token, a server with several host keys, an SFTP root of `/`, a
+  stalled and an unopenable destination beside a healthy one, a
+  destination that refuses deletes, inherited ACL entries, and the
+  credentials leaving the server's environment.
+- **The ACL check** (the lead's ruling): `checkWrapper` runs `/bin/ls
+  -led` on the wrapper and each folder above it and refuses any `allow`
+  entry with a write-class right; deny entries, such as a home folder's
+  `group:everyone deny delete`, pass, and an entry it can't read fails
+  closed. Tested with real ACLs on macOS.
+- **The note** records the questions this build settled (below) and every
+  deviation (the list above); stale Decision text is marked inline.
+- **Settled open questions:** build or embed (PR 4); slugs sharing
+  installations (PR 3); point-in-time granularity, measured (about a
+  second: the 1 s poll plus 10–15 ms to seal and ship); blob growth,
+  measured (drill restore about 3.2 ms and compare about 1.9 ms per MiB;
+  the snapshot's lock, 5.5 ms per MiB, is the first limit, near 1 GiB),
+  with the decision left to issue 3; the offline key and quiet hours,
+  partly.
 
 ### Every PR
 

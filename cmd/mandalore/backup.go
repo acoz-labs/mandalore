@@ -63,14 +63,18 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		if code >= 0 {
 			return code
 		}
+		// Objects are bounded by the stream's live database when it is
+		// still there, else by the default.
+		target.MaxObject = backup.ObjectLimit(liveDatabase(sc, *stream))
 		keys, err := cfg.LoadKeys(false)
 		if err != nil {
 			return emit(out, api.Failure("backup.keys_unavailable", err.Error(), false))
 		}
-		store, err := d.Open()
+		store, err := d.OpenWith(keys.Lookup)
 		if err != nil {
 			return emit(out, api.Failure("backup.destination_unavailable", err.Error(), false))
 		}
+		defer store.Close()
 		file := filepath.Join(*to, *stream+".db")
 		p, err := backup.Restore(ctx, store, *stream, keys, target, file)
 		if err != nil {
@@ -87,15 +91,7 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		if code >= 0 {
 			return code
 		}
-		serverDB, live := sc.ServerDB(), ""
-		if *stream == "server" {
-			live = serverDB
-		}
-		for _, signet := range sc.Signets {
-			if signet.Slug == *stream {
-				live = signet.Database
-			}
-		}
+		live := liveDatabase(sc, *stream)
 		if live == "" {
 			return bad(out, "no signet by that stream name")
 		}
@@ -118,4 +114,18 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		return emit(out, api.Success(r))
 	}
 	return bad(out, "unknown backup subcommand; use restore or drill")
+}
+
+// liveDatabase is a stream's database in the server configuration: server
+// for server.db, else the signet with that slug; "" when there is none.
+func liveDatabase(sc server.Config, stream string) string {
+	if stream == "server" {
+		return sc.ServerDB()
+	}
+	for _, signet := range sc.Signets {
+		if signet.Slug == stream {
+			return signet.Database
+		}
+	}
+	return ""
 }

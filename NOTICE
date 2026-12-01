@@ -26,5 +26,7 @@ licence file ships with its source in the Go module cache and applies):
 - github.com/dustin/go-humanize, github.com/mattn/go-isatty and
   github.com/ncruces/go-strftime: MIT.
 - filippo.io/age and filippo.io/hpke (backup encryption): BSD-3-Clause.
+- github.com/pkg/sftp (the SFTP backup destination): BSD-2-Clause;
+  github.com/kr/fs and golang.org/x/crypto (SSH): BSD-3-Clause.
 - github.com/klauspost/compress (zstd for signet exports): BSD-3-Clause, with
   zstd/internal/xxhash under MIT (its LICENSE.txt).

@@ -159,11 +159,9 @@ func installLaunchd(ctx context.Context, config, wrapper, label, home, plist, ta
 // checkWrapper accepts a secrets wrapper only if nobody but this user (or
 // root) can change what launchd runs: an absolute regular file, not a
 // symlink, that this user owns and may run and that nobody else may write,
-// in folders that nobody else may write either, unless sticky. It returns
-// the path with its folders resolved, which the plist names. It reads
-// permission bits and owners only: macOS ACLs need a cgo call this
-// CGO-free binary can't make, so docs/server.md asks for none that let
-// anyone else write.
+// in folders that nobody else may write either, unless sticky, and with no
+// ACL entry on any of them that allows a write. It returns the path with
+// its folders resolved, which the plist names.
 func checkWrapper(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("--secrets-wrapper needs an absolute path")
@@ -180,6 +178,9 @@ func checkWrapper(path string) (string, error) {
 	if info.Mode().Perm()&0100 == 0 || info.Mode().Perm()&0022 != 0 || !ownedBy(info, false) {
 		return "", errors.New("--secrets-wrapper must be yours, executable by you and writable by nobody else")
 	}
+	if err := aclRefusesWrites(path); err != nil {
+		return "", err
+	}
 	for d := dir; ; d = filepath.Dir(d) {
 		di, err := os.Lstat(d)
 		if err != nil {
@@ -188,11 +189,59 @@ func checkWrapper(path string) (string, error) {
 		if !ownedBy(di, true) || di.Mode().Perm()&0022 != 0 && di.Mode()&os.ModeSticky == 0 {
 			return "", errors.New("--secrets-wrapper must be in folders only you or root can change")
 		}
+		if err := aclRefusesWrites(d); err != nil {
+			return "", err
+		}
 		if d == filepath.Dir(d) {
 			break
 		}
 	}
 	return path, nil
+}
+
+// listACL prints a path's ACL entries as macOS's ls -le does; the binary
+// has no cgo to read them directly. Tests replace it.
+var listACL = func(path string) (string, error) {
+	out, err := exec.Command("/bin/ls", "-led", "--", path).Output()
+	return string(out), err
+}
+
+var (
+	aclEntry = regexp.MustCompile(`^\s*\d+: (\S+) (?:inherited )?(allow|deny) ([a-z_,]+)$`)
+	// writeRights are the ACL rights that let a holder change a file or
+	// what a folder holds.
+	writeRights = map[string]bool{"write": true, "append": true, "delete": true, "add_file": true, "add_subdirectory": true,
+		"delete_child": true, "writeattr": true, "writeextattr": true, "writesecurity": true, "chown": true}
+)
+
+// aclRefusesWrites refuses a path with an ACL entry that allows a
+// write-class right; deny entries (such as "group:everyone deny delete" on
+// a home folder) pass. An entry it can't read fails closed. Only macOS has
+// launchd, and its ACLs.
+func aclRefusesWrites(path string) error {
+	if !launchdSupported || runtime.GOOS != "darwin" {
+		return nil
+	}
+	out, err := listACL(path)
+	if err != nil {
+		return errors.New("--secrets-wrapper's ACLs can't be read")
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for _, line := range lines[1:] {
+		m := aclEntry.FindStringSubmatch(line)
+		if m == nil {
+			return errors.New("--secrets-wrapper has an ACL entry that can't be read")
+		}
+		if m[2] != "allow" {
+			continue
+		}
+		for _, right := range strings.Split(m[3], ",") {
+			if writeRights[right] {
+				return fmt.Errorf("--secrets-wrapper or one of its folders has an ACL entry allowing %s to %s", m[1], right)
+			}
+		}
+	}
+	return nil
 }
 
 // ownedBy reports whether this user owns a file, or root does when root may.

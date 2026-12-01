@@ -92,10 +92,11 @@ type DrillResult struct {
 func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream, live string, signet bool) DrillResult {
 	r := DrillResult{Stream: stream, Destination: dest.Name, Mismatches: []string{}}
 	err := func() error {
-		store, err := openStore(dest)
+		store, err := openStore(dest, keys)
 		if err != nil {
 			return err
 		}
+		defer store.Close()
 		// The plaintext copy lives beside the spool, never in it (the spool
 		// holds ciphertext only); a crash's leftover is swept here.
 		parent := filepath.Dir(cfg.SpoolDir)
@@ -128,7 +129,7 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 			return errors.New("no shipped point recorded")
 		}
 		start := time.Now()
-		r.Point, err = Restore(ctx, store, stream, keys, Target{}, filepath.Join(dir, "restored.db"))
+		r.Point, err = Restore(ctx, store, stream, keys, Target{MaxObject: ObjectLimit(live)}, filepath.Join(dir, "restored.db"))
 		r.Restore = time.Since(start)
 		if err != nil {
 			return err
