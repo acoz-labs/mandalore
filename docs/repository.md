@@ -72,11 +72,11 @@ Document any required deviation in `docs/development.md`.
 - The publisher needs `RELEASE_POLICY_READ_TOKEN` (`docs/deployment.md`).
   Without it, it refuses before any write: check that no draft or tag
   exists, then rerun with the token.
-- A release wrapper around `batvault exec` writes the publisher's receipt to a
-  file, because `batvault exec` swallows the wrapped command's stdout. On
-  2.1.2 the receipt was lost that way and had to be regenerated with
-  `bin/release-publication verify`.
-- Set `GH_CONFIG_DIR` inside the `batvault exec` wrapper, not only in the
+- A release script run through the release secrets wrapper writes the
+  publisher's receipt to a file, because the release secrets wrapper
+  swallows the wrapped command's stdout. On 2.1.2 the receipt was lost that
+  way and had to be regenerated with `bin/release-publication verify`.
+- Set `GH_CONFIG_DIR` inside the release secrets wrapper, not only in the
   calling shell: the wrapped environment doesn't carry it, and the publisher
   then refuses before any write with "explicit maintainer credential
   required" (2.3.0's first attempt). Check that no tag or draft exists, fix
@@ -84,7 +84,7 @@ Document any required deviation in `docs/development.md`.
 - Pass the maintainer's process-scoped `GH_TOKEN` inside that wrapper too,
   not only `GH_CONFIG_DIR`. Without it `bin/promote-local-candidate` refuses
   the same way, before any write (2.5.0's first attempt).
-- Give `batvault exec` an absolute command path in that wrapper (for example
+- Give the release secrets wrapper an absolute command path (for example
   `/bin/bash`). It refuses a relative one before anything runs (2.5.1's first
   attempt). No tag or draft existed then; check, fix the path, then rerun.
 - The release gate re-hashes the acceptance receipt's log comments. Redact
