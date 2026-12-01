@@ -429,8 +429,17 @@ mandalore eval --set PRIVATE-SET --out DIR --corrections DIR/corrections.jsonl
   `{"date":"YYYY-MM-DD","question_id":"short/3","release":"3.0.0","kind":"label","note":"…","expect":"record-…"}`.
   A `label` correction sets the question's expected record (`""` for "no
   record answers") before scoring; other kinds are kept as notes. A
-  malformed line, or a question ID the set doesn't have, refuses the run.
-  The summary lists every correction and whether it was applied.
+  question ID is a position in one set file, and `summary.json` records
+  that file's `set_sha256`; add the same `"set_sha256"` to a correction to
+  have it refused if the set file changes. A malformed line, or a
+  question or record the set doesn't have, refuses the run; a correction
+  for a held-out question is listed, not applied, on a tuning run. The
+  summary lists every correction and whether it was applied; stdout says
+  only where the report went.
+- **What it doesn't catch.** A work tree whose Git directory lives
+  elsewhere with no `.git` inside it (a dotfiles repository with
+  `core.worktree` set to your home, for example) isn't detected; keep
+  results out of such a tree yourself.
 - **Held-out split.** `--held-out` adds it. Compute it once per release on
   frozen code and never tune on it.
 - **The v2.5.1 baseline.** `internal/evaluation/testdata/baseline-2.5.1.json`

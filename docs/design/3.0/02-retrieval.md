@@ -234,7 +234,10 @@ about 1.4 s p95) are not part of 3.0.
   (`cases/<case>/<phrasing>/<wrapper>`, `<set>/<n>`). The rules gate has
   no threshold, so the curve has one point; a scored gate adds a point
   per threshold. Only `label` corrections change scoring; other kinds are
-  kept and listed.
+  kept and listed. `summary.json` records the set file's SHA-256, and a
+  correction may name it to be refused for any other file. Explicit search
+  is scored on every set with answers, not only the case trials and
+  decision pairs v2.5.1's report scored.
 - **Where results may go** (PR 2). `mandalore eval` refuses any Git
   worktree or repository, not only this repository's clones, so private
   results can't sit in a private Git repository either.
