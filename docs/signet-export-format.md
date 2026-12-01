@@ -108,7 +108,10 @@ An import writes nothing unless every check passes:
 - no entry the manifest doesn't declare;
 - the tables: exactly the importing schema's exported tables, each with
   exactly its columns and types;
-- each blob's size against its row, and one blob file per row;
+- each blob at most 100 MiB, the blob ceiling, in the manifest and in its
+  row, its file's size against the row before it is read, and one blob file
+  per row;
+- each row a single JSON object, with nothing after it;
 - `signet_meta` naming the manifest's signet;
 - after loading, each table's row count against the manifest, and every
   foreign key.

@@ -955,6 +955,12 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
   the archive. Tests compare `import_files` and `migrations` row by row,
   alter a blob without changing its length, cover each refusal and the
   value encodings.
+- **Review round 1.** Import holds a blob to the 100 MiB blob ceiling in
+  the manifest and in its row, and checks the staged file's size before
+  reading it; a row line with anything after its object is refused (both
+  in the tamper test). The server-state test has a positive control: each
+  value it looks for is first found in the migrated `server.db` or the
+  signet's archived receipts.
 
 ### PR 8: remote destinations and the note
 

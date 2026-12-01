@@ -561,6 +561,9 @@ func checkManifest(m Manifest) (int64, error) {
 			if b[1] != f.SHA256 {
 				return 0, invalid("blob %s is declared with another hash", f.Name)
 			}
+			if f.Size > signetdb.MaxBlobBytesCeiling {
+				return 0, invalid("blob %s is above the %d-byte blob ceiling", f.Name, signetdb.MaxBlobBytesCeiling)
+			}
 			blobs++
 		default:
 			return 0, invalid("unexpected file %q", f.Name)
@@ -667,6 +670,9 @@ func loadTable(ctx context.Context, tx *sql.Tx, name string, t Table, stage stri
 		if err := dec.Decode(&row); err != nil || len(row) != len(t.Columns) {
 			return invalid("table %s row %d unreadable", name, n+1)
 		}
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return invalid("table %s row %d has data after its object", name, n+1)
+		}
 		args := make([]any, 0, len(names))
 		for _, c := range t.Columns {
 			v, ok := row[c.Name]
@@ -708,12 +714,22 @@ func blobData(row map[string]any, stage string) ([]byte, error) {
 	if !blobHash.MatchString(hash) {
 		return nil, invalid("a blob row has no hash")
 	}
-	data, err := os.ReadFile(filepath.Join(stage, "blobs", hash))
-	if err != nil {
+	want, err := size.Int64()
+	if err != nil || want < 0 || want > signetdb.MaxBlobBytesCeiling {
+		return nil, invalid("blob %s's recorded size is outside the blob ceiling", hash)
+	}
+	// The size is checked before the bytes are read.
+	file := filepath.Join(stage, "blobs", hash)
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() {
 		return nil, invalid("blob %s has no file", hash)
 	}
-	if want, err := size.Int64(); err != nil || want != int64(len(data)) {
+	if info.Size() != want {
 		return nil, invalid("blob %s isn't its recorded size", hash)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || int64(len(data)) != want {
+		return nil, invalid("blob %s unreadable", hash)
 	}
 	return data, nil
 }

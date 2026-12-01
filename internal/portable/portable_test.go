@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -31,6 +32,13 @@ var ctx = context.Background()
 // so it holds every 2.x object, import_files with the 2.0 cutover receipt,
 // and a migration receipt with server state; plus a blob and a 3.0 write.
 func migrated(t *testing.T) string {
+	t.Helper()
+	path, _ := migratedWithServer(t)
+	return path
+}
+
+// migratedWithServer also returns the server.db the migration wrote.
+func migratedWithServer(t *testing.T) (string, string) {
 	t.Helper()
 	srv := testfixture.NewTwoXServer(t, false, "primary")
 	to := t.TempDir()
@@ -62,7 +70,7 @@ func migrated(t *testing.T) string {
 		t.Fatal(err)
 	}
 	m.Close()
-	return path
+	return path, migrate2x.ServerPath(to)
 }
 
 func export(t *testing.T, path string) ([]byte, Manifest) {
@@ -249,7 +257,8 @@ func entries(t *testing.T, archive []byte) map[string][]byte {
 // passkeys, installations, client device keys, the cutover receipt, what
 // the migration put in server.db) is nowhere in the archive.
 func TestExportCarriesNoServerState(t *testing.T) {
-	archive, _ := export(t, migrated(t))
+	src, serverDB := migratedWithServer(t)
+	archive, _ := export(t, src)
 	all := entries(t, archive)
 	var text strings.Builder
 	for name, data := range all {
@@ -260,12 +269,29 @@ func TestExportCarriesNoServerState(t *testing.T) {
 		text.Write(data)
 	}
 	hash := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	// The positive control: every value is in the migrated source (server.db,
+	// or the signet's archived cutover receipt and migration receipt), so
+	// its absence from the archive is the export's doing.
+	var source strings.Builder
+	for _, db := range []struct {
+		path   string
+		tables []string
+	}{{serverDB, []string{"tokens", "passkeys", "installations", "owner_enrollments", "client_devices"}}, {src, []string{"import_files", "migrations"}}} {
+		for _, table := range db.tables {
+			for _, row := range dump(t, ro(t, db.path), table) {
+				source.WriteString(row + "\n")
+			}
+		}
+	}
 	for _, secret := range []string{
 		hash("synthetic-access"), hash("synthetic-refresh"), hash("synthetic-rotated"), hash("synthetic-enrollment-link"),
 		"synthetic-credential", "inst-dcr-synthetic", "inst-synthetic-doc", "inst-synthetic-primary", "client-dcr-synthetic",
-		"state_dir/", "migration.json", `"server_state"`, `"oauth_sha256"`, `"remote_check"`, `"slug"`,
+		"state_dir/", "migration.json", `\"server_state\"`, `\"oauth_sha256\"`, `\"remote_check\"`, `\"slug\"`,
 	} {
-		if strings.Contains(text.String(), secret) {
+		if !strings.Contains(source.String(), secret) {
+			t.Errorf("the fixture doesn't hold %q, so its absence proves nothing", secret)
+		}
+		if strings.Contains(text.String(), strings.ReplaceAll(secret, `\"`, `"`)) {
 			t.Errorf("the archive holds %q", secret)
 		}
 	}
@@ -503,6 +529,35 @@ func TestImportRefusesTamperedArchives(t *testing.T) {
 			d := m.Tables["blobs"]
 			d.Columns = slices.DeleteFunc(d.Columns, func(c Column) bool { return c.Name == "size" })
 			m.Tables["blobs"] = d
+			setManifest(t, f, m)
+			return rewrite(t, f, names(f), nil)
+		},
+		"a blob declared over the ceiling": func() []byte {
+			f := clone()
+			n := blob(f)
+			m := manifestOf(t, f)
+			for i := range m.Files {
+				if m.Files[i].Name == n {
+					m.Files[i].Size = signetdb.MaxBlobBytesCeiling + 1
+				}
+			}
+			setManifest(t, f, m)
+			return rewrite(t, f, names(f), nil)
+		},
+		"a blob row over the ceiling": func() []byte {
+			f := clone()
+			row := regexp.MustCompile(`"size":[0-9]+`)
+			f["tables/blobs.jsonl"] = row.ReplaceAll(f["tables/blobs.jsonl"], []byte(fmt.Sprintf(`"size":%d`, signetdb.MaxBlobBytesCeiling+1)))
+			m := manifestOf(t, f)
+			redeclare(f, &m, "tables/blobs.jsonl")
+			setManifest(t, f, m)
+			return rewrite(t, f, names(f), nil)
+		},
+		"data after a row": func() []byte {
+			f := clone()
+			f["tables/devices.jsonl"] = bytes.Replace(f["tables/devices.jsonl"], []byte("}\n"), []byte("} {}\n"), 1)
+			m := manifestOf(t, f)
+			redeclare(f, &m, "tables/devices.jsonl")
 			setManifest(t, f, m)
 			return rewrite(t, f, names(f), nil)
 		},
