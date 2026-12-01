@@ -57,6 +57,8 @@ const help = `Mandalore — durable memory across tools
   mandalore signet create-db --to FILE --name NAME --device-label LABEL
                                                  Create a 3.0 SQLite signet (signet.db) with its server device
   mandalore signet check FILE                    Check a SQLite signet without changing it
+  mandalore signet export FILE --out ARCHIVE    Export a SQLite signet to a new portable archive (.tar.zst)
+  mandalore signet import ARCHIVE --into DIR    Import an archive into a new DIR/signet.db; never merges
   mandalore migrate from-2x --config FILE --slug SLUG --to DIR [--no-remote-check REASON]
                                                  Migrate a stopped 2.x server's signet to signet.db; writes nothing in 2.x
   mandalore migrate verify DIR                   Re-check every migrated signet under DIR against its archived 2.x files

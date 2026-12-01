@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/portable"
 )
 
 // signetDBCommands are the 3.0 SQLite signet commands. They take names that
@@ -16,6 +19,67 @@ import (
 var signetDBCommands = map[string]func([]string, io.Writer) int{
 	"create-db": runSignetCreateDB,
 	"check":     runSignetCheck,
+	"export":    runSignetExport,
+	"import":    runSignetImport,
+}
+
+// runSignetExport writes a SQLite signet to a new archive. It reads one
+// consistent snapshot, so it can run beside the server.
+func runSignetExport(args []string, out io.Writer) int {
+	usage := "signet export requires a signet.db path and --out FILE (a new file)"
+	if len(args) < 1 || args[0] == "" || args[0][0] == '-' {
+		return bad(out, usage)
+	}
+	f := flag.NewFlagSet("signet export", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	to := f.String("out", "", "New archive file")
+	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *to == "" {
+		return bad(out, usage)
+	}
+	file, err := os.OpenFile(*to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return emit(out, api.Failure("signet.export_failed", "Cannot create the archive; it must be a new file.", false))
+	}
+	// Entries are staged beside the archive, which this command owns.
+	m, err := portable.Export(context.Background(), args[0], file, filepath.Dir(*to))
+	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
+		os.Remove(*to) // only the file this command created
+		return emit(out, api.Failure("signet.export_failed", "The export failed and its file was removed: "+err.Error(), false))
+	}
+	return emit(out, api.Success(summary(m, *to)))
+}
+
+// runSignetImport loads an archive into DIR/signet.db, which must not exist.
+func runSignetImport(args []string, out io.Writer) int {
+	usage := "signet import requires an archive path and --into DIR (with no signet.db in it)"
+	if len(args) < 1 || args[0] == "" || args[0][0] == '-' {
+		return bad(out, usage)
+	}
+	f := flag.NewFlagSet("signet import", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	into := f.String("into", "", "Directory for the new signet.db")
+	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *into == "" {
+		return bad(out, usage)
+	}
+	archive, err := os.Open(args[0])
+	if err != nil {
+		return emit(out, api.Failure("signet.import_failed", "Cannot read the archive.", false))
+	}
+	defer archive.Close()
+	path := filepath.Join(*into, "signet.db")
+	m, err := portable.Import(context.Background(), archive, path)
+	if err != nil {
+		return emit(out, api.Failure("signet.import_failed", "Nothing was imported: "+err.Error(), false))
+	}
+	return emit(out, api.Success(summary(m, path)))
+}
+
+func summary(m portable.Manifest, path string) map[string]any {
+	rows := map[string]int{}
+	for name, t := range m.Tables {
+		rows[name] = t.Rows
+	}
+	return map[string]any{"path": path, "signet_id": m.SignetID, "name": m.Name, "format_version": m.FormatVersion, "rows": rows, "blobs": m.Blobs}
 }
 
 // runSignetCreateDB creates an empty SQLite signet (signet.db) with a new

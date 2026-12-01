@@ -444,6 +444,12 @@ on checkouts. A 3.0 server refuses a checkout until it is migrated with
   derived `record_state` and `item_ids` rebuilt from history and compared.
   A failed check exits nonzero with code `signet.check_failed` and lists
   what disagreed.
+- `mandalore signet export FILE --out ARCHIVE` writes the signet at `FILE` to
+  a new portable archive, from one consistent snapshot, so it can run beside
+  the server. `mandalore signet import ARCHIVE --into DIR` loads one into a
+  new `DIR/signet.db`, checking every hash and count, and never merges into an
+  existing signet. Both print the signet ID and each table's row count; the
+  format, and what it leaves out, is in [the export format](signet-export-format.md).
 
 Migration from 2.x:
 

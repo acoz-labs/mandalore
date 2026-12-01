@@ -1150,6 +1150,30 @@ func (b *sqliteStore) refreshDerived(tx *signetdb.Tx) error {
 	return nil
 }
 
+// RebuildDerived fills a SQLite signet's derived tables (record_state and
+// item_ids) from its history, inside the caller's transaction, as an import
+// does after loading the history rows.
+func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
+	want, err := deriveStates(tx, signetID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM record_state"); err != nil {
+		return err
+	}
+	for id, row := range want {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO record_state (record_id, heads, current_scope, visibility, content_conflict, move_conflict)
+			VALUES (?, ?, ?, ?, ?, ?)`, id, row.heads, row.scope, row.visibility, row.content, row.move); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM item_ids"); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs)
+	return err
+}
+
 // ---- check --------------------------------------------------------------
 
 // DBCheck is what `mandalore signet check` reports: SQLite's own checks,

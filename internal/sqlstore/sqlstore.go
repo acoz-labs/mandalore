@@ -34,6 +34,9 @@ var (
 	ErrNewerSchema = errors.New("database schema is newer than this binary supports")
 	ErrNotDatabase = errors.New("not a Mandalore database of this kind")
 	ErrExists      = errors.New("target already exists")
+	// ErrStaleSidecar refuses a new database beside an old one's WAL or
+	// shared-memory file.
+	ErrStaleSidecar = errors.New("a stale -wal or -shm file sits beside the target; move it away first")
 )
 
 // DB is one open database: a single writer connection whose transactions
@@ -160,6 +163,13 @@ func Create(ctx context.Context, path string, k Kind, init func(context.Context,
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return nil, ErrExists
 	}
+	// A WAL or shared-memory file left beside the target belongs to some
+	// earlier database; SQLite would replay it into the new one.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+			return nil, ErrStaleSidecar
+		}
+	}
 	staging, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".create-")
 	if err != nil {
 		return nil, err
@@ -172,6 +182,8 @@ func Create(ctx context.Context, path string, k Kind, init func(context.Context,
 			os.Remove(tmp + suffix)
 		}
 	}
+	// Even a panic in init leaves no staging file behind.
+	defer cleanup()
 	d, err := openPools(tmp)
 	if err != nil {
 		cleanup()
