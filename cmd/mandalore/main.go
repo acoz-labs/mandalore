@@ -39,8 +39,9 @@ const help = `Mandalore — durable memory across tools
                                                  Read-only 1.x clone check: exit 0 clean, 1 blocked, 2 error
   mandalore server migrate retire --clone PATH --server URL [--native HARNESS=HOME,BINARY]...
                                                  Disable 1.x connections, write RETIRED.md, make the clone read-only
-  mandalore server install-launchd --config FILE [--label LABEL]
-                                                 macOS: print the KeepAlive agent plist, ask, then write and load it
+  mandalore server install-launchd --config FILE [--label LABEL] [--secrets-wrapper PATH]
+                                                 macOS: print the KeepAlive agent plist, ask, then write and load it;
+                                                 a backup's secrets come through the wrapper, never the plist
   mandalore server uninstall-launchd [--label LABEL]
                                                  macOS: ask, then unload the agent and remove its plist
   mandalore menu [--plain]                       Guided setup, inspection and recovery

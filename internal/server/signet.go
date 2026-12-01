@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
@@ -32,10 +33,11 @@ type signet struct {
 	timing    timing
 	memory    *memory.Service
 	state     *serverdb.Store
-	// ship backs this signet up, recording its progress in backupState;
-	// both nil when the configuration has no backup.
-	ship        *backup.Shipper
-	backupState *serverdb.Store
+	// ship backs this signet up, recording its progress in upkeep; nil when
+	// the configuration has no backup.
+	ship         *backup.Shipper
+	upkeep       *serverdb.Store
+	destinations []backup.Destination
 	// foundlings serves the configured canon and legacy references; canon
 	// refreshes them through its own read-only view, outside mu.
 	foundlings foundlings.Config
@@ -47,11 +49,14 @@ type signet struct {
 	contexts contextSessions
 
 	kick chan struct{}
+	// inflight is the server's count of requests being served.
+	inflight *atomic.Int64
 }
 
-// timing is the backup loop's poll interval and canon's refresh interval.
+// timing is the backup loop's poll interval, canon's refresh interval and
+// how often upkeep looks for due tasks.
 type timing struct {
-	debounce, canon time.Duration
+	debounce, canon, upkeep time.Duration
 }
 
 // canonTransport rewrites canon source locators to local test remotes. Only
@@ -95,12 +100,6 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// validated graph between writes; a write by another process (the admin
 	// CLI) is noticed by the store's version.
 	m.CacheReads()
-	// Request keys answer retries for 30 days; older ones go at each start.
-	if store, err := m.Store(); err == nil {
-		if _, err := store.DB().PruneRequests(bg, time.Now().AddDate(0, 0, -signetdb.RequestKeyDays)); err != nil {
-			logger.Printf("signet %s: cannot prune old request keys", sc.Slug)
-		}
-	}
 	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state,
 		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, kick: make(chan struct{}, 1)}
 	switch c.auth() {
@@ -267,19 +266,31 @@ func (s *signet) wrote() string {
 	case s.kick <- struct{}{}:
 	default:
 	}
-	if streamFailing(s.backupState, s.config.Slug) {
+	if streamFailing(s.upkeep, s.config.Slug, s.destinations) {
 		return backupFailing
 	}
 	return backupPending
 }
 
-// streamFailing reports whether any destination of a stream is failing.
-func streamFailing(state *serverdb.Store, stream string) bool {
+// streamFailing reports whether any configured destination of a stream is
+// failing; a destination since removed from the configuration doesn't count.
+func streamFailing(state *serverdb.Store, stream string, dests []backup.Destination) bool {
 	var n int
-	if err := state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM backup_state WHERE stream = ? AND state = 'failing'", stream).Scan(&n); err != nil {
+	if err := state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM backup_state WHERE stream = ? AND state = 'failing' AND destination IN (SELECT value FROM json_each(?))",
+		stream, destinationNames(dests)).Scan(&n); err != nil {
 		return true
 	}
 	return n > 0
+}
+
+// destinationNames is a JSON array of destination names, for json_each.
+func destinationNames(dests []backup.Destination) string {
+	names := []string{}
+	for _, d := range dests {
+		names = append(names, d.Name)
+	}
+	raw, _ := json.Marshal(names)
+	return string(raw)
 }
 
 // walThreshold is the WAL size at which the backup loop checkpoints.

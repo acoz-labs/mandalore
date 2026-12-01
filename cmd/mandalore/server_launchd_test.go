@@ -225,3 +225,104 @@ func TestLaunchdRefusesBadInputBeforeAsking(t *testing.T) {
 		t.Fatal("launchctl ran", *calls)
 	}
 }
+
+// launchdBackupConfig is launchdConfig with a backup section.
+func launchdBackupConfig(t *testing.T) string {
+	t.Helper()
+	s := testfixture.NewServerSignet(t, "launchd")
+	dir := t.TempDir()
+	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8730", "public_url": "http://127.0.0.1:8730", "state_dir": filepath.Join(dir, "state"), "owner": map[string]any{"name": "Example"},
+		"auth": "loopback-trust", "local_scope": "read", "signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}},
+		"backup": map[string]any{"spool_dir": filepath.Join(dir, "spool"), "recipients": []string{"age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"},
+			"verification_keys": []string{"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="}, "identity_env": "EXAMPLE_BACKUP_IDENTITY", "signing_key_env": "EXAMPLE_BACKUP_SIGNING",
+			"destinations": []map[string]string{{"name": "local", "kind": "directory", "path": filepath.Join(dir, "dest")}}}})
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A backed-up server's agent gets its secrets through the operator's
+// wrapper: the plist runs the wrapper with serve as its arguments, and
+// holds no secret. Without a wrapper, or with an unsafe one, install
+// refuses before asking.
+func TestLaunchdBackupSecretsComeThroughAWrapper(t *testing.T) {
+	home, calls := stubLaunchd(t)
+	config := launchdBackupConfig(t)
+	t.Setenv("EXAMPLE_BACKUP_SIGNING", "never-in-the-plist")
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "with-secrets")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	loose := filepath.Join(dir, "loose")
+	if err := os.WriteFile(loose, []byte("#!/bin/sh\nexec \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0777); err != nil {
+		t.Fatal(err)
+	}
+	unsafe := func(name string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexec \"$@\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	groupWritable, notExecutable := unsafe("group-writable", 0770), unsafe("not-executable", 0600)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(wrapper, link); err != nil {
+		t.Fatal(err)
+	}
+	open := filepath.Join(t.TempDir(), "open")
+	if err := os.Mkdir(open, 0700); err != nil {
+		t.Fatal(err)
+	}
+	inOpen := filepath.Join(open, "with-secrets")
+	if err := os.WriteFile(inOpen, []byte("#!/bin/sh\nexec \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0777); err != nil { // anyone may swap the file
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"install-launchd", "--config", config},
+		{"install-launchd", "--config", config, "--secrets-wrapper", "relative/wrapper"},
+		{"install-launchd", "--config", config, "--secrets-wrapper", filepath.Join(dir, "missing")},
+		{"install-launchd", "--config", config, "--secrets-wrapper", loose},
+		{"install-launchd", "--config", config, "--secrets-wrapper", groupWritable},
+		{"install-launchd", "--config", config, "--secrets-wrapper", notExecutable},
+		{"install-launchd", "--config", config, "--secrets-wrapper", link},
+		{"install-launchd", "--config", config, "--secrets-wrapper", inOpen},
+		{"uninstall-launchd", "--secrets-wrapper", wrapper},
+	} {
+		if code, v, shown := launchdCLI(t, "y\n", args...); code == 0 || v["error"].(map[string]any)["code"] != "input.invalid" || shown != "" {
+			t.Fatalf("%v: %d %v %q", args, code, v, shown)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Fatal("launchctl ran", *calls)
+	}
+	code, v, _ := launchdCLI(t, "y\n", "install-launchd", "--config", config, "--label", "dev.example.mandalore-backup", "--secrets-wrapper", wrapper)
+	if code != 0 {
+		t.Fatalf("install: %d %v", code, v)
+	}
+	written, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", "dev.example.mandalore-backup.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, _ := os.Executable()
+	// The plist names the wrapper with its folders resolved.
+	resolved, err := filepath.EvalSymlinks(wrapper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := "\t\t<string>" + resolved + "</string>\n\t\t<string>" + executable + "</string>\n\t\t<string>serve</string>"
+	if !strings.Contains(string(written), program) || strings.Contains(string(written), "never-in-the-plist") || strings.Contains(string(written), "EnvironmentVariables") {
+		t.Fatalf("plist:\n%s", written)
+	}
+}

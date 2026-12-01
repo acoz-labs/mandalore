@@ -404,6 +404,26 @@ func (st *oauthState) prune(now time.Time) {
 	}
 }
 
+// sweep saves the state only if a prune would remove something, so an idle
+// server's hourly sweep writes nothing (and its backup ships nothing). It
+// reports whether it saved.
+func (s *oauthStore) sweep() (bool, error) {
+	s.mu.Lock()
+	if err := s.reload(); err != nil {
+		s.mu.Unlock()
+		return false, storeError("OAuth state unreadable")
+	}
+	next := s.state.clone()
+	before := [4]int{len(next.Clients), len(next.Installations), len(next.Tokens), len(next.Owner.Enrollment)}
+	next.prune(s.now())
+	after := [4]int{len(next.Clients), len(next.Installations), len(next.Tokens), len(next.Owner.Enrollment)}
+	s.mu.Unlock()
+	if before == after {
+		return false, nil
+	}
+	return true, s.update(func(*oauthState) error { return nil })
+}
+
 // evictPending makes room for one more pending client by removing the oldest
 // pending ones, so registrations that are never approved can't fill the cap
 // for good. A client with any grant is never touched. With maxPending at least

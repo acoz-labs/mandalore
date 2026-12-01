@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
@@ -22,6 +23,9 @@ type SignetStatus struct {
 	// Canon is each configured canon reference's served snapshot: state,
 	// commit, age and last refresh error.
 	Canon []foundlings.CanonReceipt `json:"canon,omitempty"`
+	// Health is each upkeep check for this signet, or for the server as a
+	// whole on the server entry; empty before the server's first start.
+	Health []serverdb.HealthRow `json:"health"`
 }
 
 // BackupStatus is one stream's state at one destination.
@@ -34,8 +38,8 @@ type BackupStatus struct {
 }
 
 // Status checks that each signet's database opens and holds its
-// signet_id, and reports each stream's backup state from the backup's
-// bookkeeping. It changes nothing and touches no destination; before the
+// signet_id, and reports each stream's backup state and each upkeep check
+// from upkeep.db. It changes nothing and touches no destination; before the
 // server's first start with a backup there is no backup state.
 func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	if err := c.Validate(); err != nil {
@@ -53,13 +57,20 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		}
 	}
 	var db *serverdb.Store
-	if _, err := os.Lstat(c.BackupState()); err == nil {
-		if db, err = serverdb.OpenReadOnly(ctx, c.BackupState()); err != nil {
+	if _, err := os.Lstat(c.UpkeepDB()); err == nil {
+		if db, err = serverdb.OpenReadOnly(ctx, c.UpkeepDB()); err != nil {
 			return nil, errors.New("backup state unreadable")
 		}
 		defer db.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("backup state unreadable")
+	}
+	var health []serverdb.HealthRow
+	if db != nil {
+		var err error
+		if health, err = db.Health(ctx); err != nil {
+			return nil, errors.New("upkeep health unreadable")
+		}
 	}
 	out := []SignetStatus{}
 	streams := []SignetStatus{}
@@ -69,10 +80,20 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	streams = append(streams, SignetStatus{Slug: "server"})
 	for i, st := range streams {
 		st.Backup = []BackupStatus{}
+		st.Health = []serverdb.HealthRow{}
 		if db != nil {
 			var err error
-			if st.Backup, err = backupStatus(ctx, db, st.Slug); err != nil {
+			var dests []backup.Destination
+			if c.Backup != nil {
+				dests = c.Backup.Destinations
+			}
+			if st.Backup, err = backupStatus(ctx, db, st.Slug, dests); err != nil {
 				return nil, err
+			}
+			for _, h := range health {
+				if h.Scope == st.Slug {
+					st.Health = append(st.Health, h)
+				}
 			}
 		}
 		if i < len(c.Signets) && len(c.Signets[i].Canon) > 0 {
@@ -91,9 +112,12 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 }
 
 // backupStatus reads one stream's backup state at each destination.
-func backupStatus(ctx context.Context, db *serverdb.Store, stream string) ([]BackupStatus, error) {
+// Only configured destinations are reported, even before a restart drops a
+// removed one's rows.
+func backupStatus(ctx context.Context, db *serverdb.Store, stream string, dests []backup.Destination) ([]BackupStatus, error) {
 	out := []BackupStatus{}
-	rows, err := db.DB.Reader.QueryContext(ctx, "SELECT destination, state, last_segment, last_snapshot_at, last_drill_at FROM backup_state WHERE stream = ? ORDER BY destination", stream)
+	rows, err := db.DB.Reader.QueryContext(ctx, "SELECT destination, state, last_segment, last_snapshot_at, last_drill_at FROM backup_state WHERE stream = ? AND destination IN (SELECT value FROM json_each(?)) ORDER BY destination",
+		stream, destinationNames(dests))
 	if err != nil {
 		return nil, errors.New("backup state unreadable")
 	}

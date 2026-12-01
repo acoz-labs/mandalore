@@ -71,13 +71,14 @@ login and restarts it if it exits. Logs go to
 another label, for a second server or a test. If `serve` exits on its first
 start, for example because another process holds the port, install reports
 `launchd.not_running` instead of success; the log says why.
-The plist passes no environment, so a configuration with a `backup` section
-fails this way: the server can't read its backup secrets
-([launchd](../server.md#launchd)).
+With a `backup` section, add `--secrets-wrapper PATH`: your own script that
+puts the backup secrets in the environment from your secret store, then runs
+its arguments. The plist names only the script, never a secret
+([launchd](../server.md#launchd) has an example).
 
 ```sh
 launchctl print gui/$(id -u)/dev.acoz.mandalore.server   # state, pid, last exit
-curl http://127.0.0.1:8730/healthz                       # alive
+curl http://127.0.0.1:8730/healthz                       # ok, warn or fail
 mandalore server status --config ~/.config/mandalore/server.json
 ```
 

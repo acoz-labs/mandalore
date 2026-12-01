@@ -24,6 +24,11 @@ func TestConfigValidation(t *testing.T) {
 	if err := validConfig().Validate(); err != nil {
 		t.Fatal(err)
 	}
+	tuned := validConfig()
+	tuned.Upkeep = &UpkeepConfig{BackupWarnMinutes: 5, BackupFailMinutes: 30, DiskWarnPercent: 15, DiskFailPercent: 5}
+	if err := tuned.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	for name, mutate := range map[string]func(*Config){
 		"unknown auth":              func(c *Config) { c.Auth = "oauth" },
 		"local scope without trust": func(c *Config) { c.LocalScope = ScopeRead },
@@ -35,20 +40,25 @@ func TestConfigValidation(t *testing.T) {
 		"shared database": func(c *Config) {
 			c.Signets = append(c.Signets, SignetConfig{Slug: "b", Database: "/signets/a/./signet.db", SignetID: "s"})
 		},
-		"relative database":           func(c *Config) { c.Signets[0].Database = "signet.db" },
-		"database is server.db":       func(c *Config) { c.Signets[0].Database = "/state/server.db" },
-		"slug server":                 func(c *Config) { c.Signets[0].Slug = "server" },
-		"missing signet id":           func(c *Config) { c.Signets[0].SignetID = "" },
-		"invalid backup":              func(c *Config) { c.Backup = &backup.Config{SpoolDir: "spool"} },
-		"bad slug":                    func(c *Config) { c.Signets[0].Slug = "A/B" },
-		"relative state":              func(c *Config) { c.StateDir = "state" },
-		"no owner":                    func(c *Config) { c.Owner.Name = " " },
-		"no signets":                  func(c *Config) { c.Signets = nil },
-		"listen without host":         func(c *Config) { c.Listen = ":8730" },
-		"non-loopback test listener":  func(c *Config) { c.Listen = "192.0.2.1:8730" },
-		"public URL with credentials": func(c *Config) { c.PublicURL = "https://user@memory.example.com" },
-		"invalid canon ID":            func(c *Config) { c.Signets[0].Canon = []string{"Not An ID"} },
-		"duplicate canon ID":          func(c *Config) { c.Signets[0].Canon = []string{"foundling-a", "foundling-a"} },
+		"relative database":            func(c *Config) { c.Signets[0].Database = "signet.db" },
+		"database is server.db":        func(c *Config) { c.Signets[0].Database = "/state/server.db" },
+		"slug server":                  func(c *Config) { c.Signets[0].Slug = "server" },
+		"missing signet id":            func(c *Config) { c.Signets[0].SignetID = "" },
+		"invalid backup":               func(c *Config) { c.Backup = &backup.Config{SpoolDir: "spool"} },
+		"backup warn after its fail":   func(c *Config) { c.Upkeep = &UpkeepConfig{BackupWarnMinutes: 90} },
+		"disk fail above its warn":     func(c *Config) { c.Upkeep = &UpkeepConfig{DiskFailPercent: 20} },
+		"negative upkeep threshold":    func(c *Config) { c.Upkeep = &UpkeepConfig{SnapshotFailHours: -1} },
+		"overflowing upkeep threshold": func(c *Config) { c.Upkeep = &UpkeepConfig{BackupFailMinutes: 1 << 50} },
+		"snapshot threshold too long":  func(c *Config) { c.Upkeep = &UpkeepConfig{SnapshotFailHours: 365*24 + 1} },
+		"bad slug":                     func(c *Config) { c.Signets[0].Slug = "A/B" },
+		"relative state":               func(c *Config) { c.StateDir = "state" },
+		"no owner":                     func(c *Config) { c.Owner.Name = " " },
+		"no signets":                   func(c *Config) { c.Signets = nil },
+		"listen without host":          func(c *Config) { c.Listen = ":8730" },
+		"non-loopback test listener":   func(c *Config) { c.Listen = "192.0.2.1:8730" },
+		"public URL with credentials":  func(c *Config) { c.PublicURL = "https://user@memory.example.com" },
+		"invalid canon ID":             func(c *Config) { c.Signets[0].Canon = []string{"Not An ID"} },
+		"duplicate canon ID":           func(c *Config) { c.Signets[0].Canon = []string{"foundling-a", "foundling-a"} },
 		"canon and legacy share an ID": func(c *Config) {
 			c.Signets[0].Canon, c.Signets[0].Legacy = []string{"foundling-a"}, map[string]string{"foundling-a": "/history"}
 		},

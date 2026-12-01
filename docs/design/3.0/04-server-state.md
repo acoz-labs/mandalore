@@ -123,7 +123,7 @@ CREATE TABLE backup_state (
 ) STRICT;
 
 CREATE TABLE health (
-  signet_slug TEXT NOT NULL,          -- '' for server-wide checks
+  signet_slug TEXT NOT NULL,          -- 'server' for server-wide checks
   check_name  TEXT NOT NULL,
   state       TEXT NOT NULL CHECK (state IN ('ok','warn','fail')),
   since       INTEGER NOT NULL,
@@ -134,11 +134,16 @@ CREATE TABLE health (
 
 CREATE TABLE jobs_schedule (
   task        TEXT NOT NULL,
-  signet_slug TEXT NOT NULL,          -- '' for server-wide tasks
+  signet_slug TEXT NOT NULL,          -- 'server' for server-wide tasks
   next_run_at INTEGER NOT NULL,
   PRIMARY KEY (task, signet_slug)
 ) STRICT;
 ```
+
+`backup_state`, `health` and `jobs_schedule`, with the backup's other
+bookkeeping, are kept in `upkeep.db` beside `server.db` (#283 PR 5 and PR 6;
+[the reason](01-data-model.md)): `upkeep.db` uses this schema but only those
+tables, and it isn't backed up.
 
 Authorization codes stay in memory, as in 2.x: they live two minutes.
 

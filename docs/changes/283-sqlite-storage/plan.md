@@ -811,6 +811,86 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
   tools in issue 2 (deviation: `memory_context` output must stay 2.x's
   here).
 
+**PR 6 as built.**
+
+- **`internal/upkeep`**: a `Scheduler` of `Task`s (name, scope, interval,
+  heavy) driven by `jobs_schedule`. A task with no row runs at once; a task
+  still running when due again is skipped; heavy tasks share one lock and
+  first wait, at most 5 minutes, until no tool call is in flight (the
+  server counts POSTs). A task stopped by shutdown isn't rescheduled, so it
+  runs at the next start.
+- **Tasks** (`internal/server/upkeep.go`): per stream `backup` (every
+  minute), `backup snapshot` (daily, heavy; the start snapshot counts as
+  the first day's) and `restore drill` (weekly, heavy; first an hour after
+  the first start); per signet `request keys` (daily; it replaces PR 5's
+  prune at start), `blob sweep` (weekly) and `database check` (weekly,
+  heavy, `memory.CheckDB`); for the server `database check`,
+  `observations` (daily), `oauth sweep` (hourly, with OAuth) and `disk
+  space` (hourly).
+- **The driving backup loop** deferred from PR 4: PR 5's loop polls and
+  checkpoints; this PR adds the daily generation (retention prunes as each
+  starts) and the weekly drill.
+- **Health**: `serverdb.SetHealth`, `Health` and `Overall` are shared with
+  the backup package. Thresholds come from an optional `upkeep` section
+  with the note's defaults. `server status` lists each entry's checks;
+  `/healthz` (loopback only) answers 200 with the worst state.
+- **`upkeep.db`** replaces PR 5's `backup-state.db` (unreleased, so no
+  migration): the schedule and health join the backup's bookkeeping there
+  rather than in `server.db` (the note's build decisions).
+- **launchd** (the lead's ruling on the PR 5 gap): `server install-launchd
+  --secrets-wrapper PATH`, required with a `backup` section. The wrapper,
+  owned by the user and writable by nobody else, puts the secrets in the
+  environment and execs its arguments; the plist names only the wrapper.
+  The compiled-binary test starts its server through such a wrapper.
+- **PR 5's review low:** the key commands in `docs/server.md` use
+  `age-keygen -pq=false` and need OpenSSL 3 or later.
+  `TestDocumentedBackupKeysAreAccepted` runs the documented block as written
+  (with `age-keygen` built from this module's age) and loads its output as
+  a backup configuration; it also shows a default post-quantum recipient is
+  refused.
+- **Tests:** `internal/upkeep` (due, persisted schedule, overlap skipped,
+  heavy one at a time after tool calls, bounded yield, stopped task);
+  `TestUpkeepRunsAtStartAndRecordsHealth`,
+  `TestDailySnapshotStartsAGeneration`, `TestBackupHealthThresholds`,
+  `TestDiskHealth`, threshold validation,
+  `TestLaunchdBackupSecretsComeThroughAWrapper`. `TestIdleServerShipsNothing`
+  found the start-day double snapshot, fixed by recording the start
+  snapshot in the schedule.
+- **Self-review fixes.**
+  - Backup health judges only configured destinations, and at each start
+    health and schedule rows that no current task, destination or check
+    produces are dropped, so a configuration change can't leave a warning
+    nothing clears.
+  - A failed task retries within the hour (`upkeep.RetryFailed`) instead
+    of waiting its day or week.
+  - The secrets wrapper is refused if it is a symlink or sits in a folder
+    anyone but its user or root can change; the plist names its resolved
+    path.
+  - A clean stop's final seal and upload come before waiting for upkeep,
+    so a long database check can't push them past a service manager's
+    kill.
+  - The OAuth sweep saves only when something expired (an idle server
+    writes nothing to `server.db`); a task's panic becomes a failure; a
+    drill sweeps only a leftover directory older than a day, since the
+    server's and an operator's drills may run at once.
+  - Tests added: the snapshot threshold with every destination current,
+    a destination never reached and one removed, stale rows dropped, the
+    first drill's hour, failing database checks on a signet and
+    `server.db`, `/healthz` at warn and fail, a real request counted in
+    flight, the quiet OAuth sweep, retries and panics, and the drill's
+    leftover sweep. The scheduler and daily-snapshot tests no longer sleep.
+  - `client_observations.day` is taken to be an ISO date; nothing writes
+    the table until issue 2, which must keep that format.
+- **Review round 1.** At start, backup bookkeeping for a stream or
+  destination no longer configured is deleted, and until then receipts and
+  status ignore unconfigured destinations
+  (`TestRemovedDestinationIsForgottenAtStart`, which fails without the
+  start's cleanup). Threshold overrides have upper bounds; the drill task
+  reports a failure, so it retries within the hour
+  (`TestFailedDrillRetriesWithinTheHour`); yielding uses the scheduler's
+  clock; the wrapper check's ACL limit is documented (no cgo); and the
+  interface, note 04 and the note's index name `upkeep.db`.
+
 ### PR 7: export and import
 
 - **New package `internal/portable`**: `signet export --out FILE`
