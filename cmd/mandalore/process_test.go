@@ -153,8 +153,26 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 	if err := os.WriteFile(config, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	serve := exec.CommandContext(ctx, binary, "serve", "--config", config)
-	serve.Env = append(os.Environ(), env...)
+	// The server starts as launchd starts it: through a secrets wrapper that
+	// reads the secrets (here from private files standing in for a secret
+	// store) and execs its arguments, with none in its own environment.
+	secrets := filepath.Join(base, "secrets")
+	if err := os.Mkdir(secrets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if err := os.WriteFile(filepath.Join(secrets, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapper := filepath.Join(base, "with-secrets")
+	script := "#!/bin/sh\nset -e\nexport COMPILED_BACKUP_IDENTITY=\"$(cat '" + secrets + "/COMPILED_BACKUP_IDENTITY')\"\n" +
+		"export COMPILED_BACKUP_SIGNING=\"$(cat '" + secrets + "/COMPILED_BACKUP_SIGNING')\"\nexec \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	serve := exec.CommandContext(ctx, wrapper, binary, "serve", "--config", config)
 	var stdout, logs bytes.Buffer
 	serve.Stdout, serve.Stderr = &stdout, &logs
 	if err := serve.Start(); err != nil {

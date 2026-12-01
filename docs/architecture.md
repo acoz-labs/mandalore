@@ -66,7 +66,8 @@ and a separate server-state database ([design](design/3.0/README.md),
 | `internal/memory` (`sqlite.go`, `sqlite_engine.go`) | The 2.x engine on `signet.db`: each storage function branches to a SQLite backend that rebuilds the same 2.x objects from rows, so the 2.x rules and keyword ranking run unchanged; `record_state` and `item_ids` kept in each write's transaction; `signet check` |
 | `internal/backup` | Continuous encrypted backup: snapshots and WAL segments sealed under the write lock, Ed25519-signed and chained, age-encrypted, spooled and uploaded with a per-destination cap; restore and the restore drill |
 | `internal/migrate2x` | `migrate from-2x` and `migrate verify`: read-only preflight, the pinned tree from Git objects, the archive, the mapping (`internal/memory/import2x.go`), verification against the 2.x reader, and 2.x server state into `server.db` |
-| `internal/serverdb` | `server.db`: OAuth, owner, sessions, observations, health and schedule tables, secrets only as SHA-256 hashes; the same schema in `backup-state.db` holds the backup's bookkeeping |
+| `internal/serverdb` | `server.db`: OAuth, owner, sessions and observations, secrets only as SHA-256 hashes; the same schema in `upkeep.db` holds the backup's bookkeeping, the upkeep schedule and health |
+| `internal/upkeep` | The upkeep scheduler: tasks due by `jobs_schedule`, overlapping runs skipped, heavy tasks one at a time after tool calls; each task's health |
 
 ## Ownership and trust
 

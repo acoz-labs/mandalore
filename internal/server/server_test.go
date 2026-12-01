@@ -25,7 +25,7 @@ const (
 	readToken  = "token-r1-read-only"
 )
 
-var fastTiming = timing{debounce: 50 * time.Millisecond}
+var fastTiming = timing{debounce: 50 * time.Millisecond, upkeep: 50 * time.Millisecond}
 
 type syncBuffer struct {
 	mu sync.Mutex

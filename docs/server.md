@@ -58,7 +58,7 @@ placeholders for your own.
 | --- | --- |
 | `listen` | Host and port to listen on. |
 | `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). With `oauth` it must be a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. |
-| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry. With a `backup` section it also holds `backup-state.db`, the backup's bookkeeping. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
+| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule and health. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
 | `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. |
@@ -68,6 +68,7 @@ placeholders for your own.
 | `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
+| `upkeep` | Optional: health thresholds. See [Upkeep and health](#upkeep-and-health). |
 
 2.x's `root`, `device_id` and `remote` are gone. A 2.x configuration (a signet
 with `root` or `remote`) is refused with "this is a 2.x server configuration (a
@@ -524,9 +525,9 @@ Claude Code's writes on its own installation, deny the connector in Claude Code
 With a `backup` section the server backs up every `signet.db` and `server.db`
 continuously, as encrypted streams named after each signet's slug and
 `server`. The backup's own bookkeeping (each stream's position, each
-destination's progress and state, drill results) is `state_dir/backup-state.db`,
-which isn't backed up: recording an upload in `server.db` would itself be the
-next change to ship. Each start begins a new generation with a snapshot, which covers
+destination's progress and state) is in `state_dir/upkeep.db`, which isn't
+backed up: recording an upload in `server.db` would itself be the next change
+to ship. Each start begins a new generation with a snapshot, which covers
 anything written while the server was stopped. Then the server seals new
 commits about every second, uploads them, and checkpoints a database when its
 WAL passes 4 MiB or every minute. A clean stop makes one last seal and upload,
@@ -569,18 +570,24 @@ among `verification_keys`. Keep the owner's offline identity off the server:
 it is what restores after losing the server.
 
 To make the keys, on a trusted machine with a private temporary directory
-(`umask 077`):
+(`umask 077`), you need age 1.4 or later and OpenSSL 3 or later. The backup
+takes classic X25519 age keys, so `-pq=false` is required: age 1.4's default
+post-quantum keys are refused. macOS's `/usr/bin/openssl` is LibreSSL, which
+has no Ed25519; use an OpenSSL 3 build. The block prints, in order, the
+server's recipient, the offline recipient, the signing seed and its public
+key (a test runs it exactly as written):
 
+<!-- backup-keys -->
 ```sh
-# The server's age identity and its recipient (age1…), with the age tool.
-age-keygen -o server-identity.txt        # the AGE-SECRET-KEY line is the identity
-age-keygen -y server-identity.txt        # its recipient, for recipients
-# The owner's offline identity, kept off the server; its recipient also goes
-# in recipients.
-age-keygen -o offline-identity.txt
+# The server's age identity (the AGE-SECRET-KEY line) and its recipient.
+age-keygen -pq=false -o server-identity.txt 2>/dev/null
+age-keygen -y server-identity.txt
+# The owner's offline identity, kept off the server; its recipient also
+# goes in recipients.
+age-keygen -pq=false -o offline-identity.txt 2>/dev/null
 age-keygen -y offline-identity.txt
-# The Ed25519 signing key with OpenSSL: the base64 seed for the server's
-# environment, and the base64 public key for verification_keys.
+# The Ed25519 signing key: the base64 seed for the server's environment,
+# and the base64 public key for verification_keys.
 openssl genpkey -algorithm ed25519 -out signing.pem
 openssl pkey -in signing.pem -outform DER | tail -c 32 | base64
 openssl pkey -in signing.pem -pubout -outform DER | tail -c 32 | base64
@@ -598,8 +605,47 @@ identity offline, and delete the files.
 - `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
   restores the latest point into a private temporary directory, checks it,
   compares it with the live database the configuration names (`server.db` for
-  `server`), records the result in the backup's bookkeeping (status's `last_drill`) and
+  `server`), records the result in `upkeep.db` (status's `last_drill` and health) and
   deletes the copy.
+
+## Upkeep and health
+
+The server runs its own upkeep on a schedule kept in `upkeep.db`
+([the design](design/3.0/10-upkeep.md)). It looks for due tasks every minute;
+each task runs at the first start (the restore drill an hour after it), then
+at its interval, across restarts. A task still running when it comes due again
+is skipped, not doubled. Heavy tasks run one at a time and wait for tool calls
+in flight to finish, at most 5 minutes, before they start.
+
+| Task | Interval | Scope | What it does |
+| --- | --- | --- | --- |
+| `backup` | Every minute | Each stream | Checks the thresholds below |
+| `backup snapshot` | Daily, heavy | Each stream | A new generation; the start snapshot counts as the first day's. Retention then prunes old generations |
+| `restore drill` | Weekly, heavy | Each stream | Restores each destination's latest point and compares it with the live database |
+| `database check` | Weekly, heavy | Each signet, `server` | Integrity and foreign-key checks; for a signet, a rebuild-and-compare of its derived state |
+| `blob sweep` | Weekly | Each signet | Deletes blobs unreferenced for 30 days |
+| `request keys` | Daily | Each signet | Deletes request keys older than 30 days |
+| `oauth sweep` | Hourly | `server` | Prunes expired tokens, installations and enrolment links |
+| `observations` | Daily | `server` | Deletes client observations older than 90 days |
+| `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
+
+Each task keeps a health row: `ok`, `warn` or `fail`, since when, its last
+success, and a one-line message that never holds signet content or a path.
+`server status` shows them, and `/healthz` (loopback only) answers with the
+worst state: `ok`, `warn` or `fail`. The thresholds can be changed in an
+optional `upkeep` section:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `backup_warn_minutes` | 10 | Something unshipped this long warns |
+| `backup_fail_minutes` | 60 | Something unshipped this long fails |
+| `snapshot_fail_hours` | 36 | No snapshot shipped to a destination for this long fails |
+| `disk_warn_percent`, `disk_warn_gib` | 10, 5 | Less free than either warns |
+| `disk_fail_percent` | 2 | Less free than this fails |
+
+A failed drill or database check fails; a destination nothing has reached
+for the warn threshold warns. Health reaches agents (`signet_status`,
+`memory_context`) with those tools' 3.0 versions.
 
 ## Moving from 2.x
 
@@ -654,10 +700,24 @@ read its log (a taken port is the usual cause), fix it and `launchctl kickstart
 asks, then runs `launchctl bootout` and removes the plist; if the agent stays
 loaded it keeps the plist. Both answer No unless you type `y`, and print a JSON
 result. [local.md](deploy/local.md#3-run-it-as-a-service) walks through it.
-The plist sets no environment variables and never will carry the backup
-secrets, so a server with a `backup` section can't start under it yet; the
-build's next step (the scheduler that drives the backup, #283 PR 6) gives the
-agent the secrets another way.
+The plist never carries a secret. A configuration with a `backup` section
+needs `--secrets-wrapper PATH`: an executable you own, writable by nobody
+else, that puts the two variables `identity_env` and `signing_key_env` name in
+the environment and then runs its arguments. The plist runs the wrapper with
+`mandalore serve --config FILE` as its arguments. For example, with the
+secrets in the login keychain (the item names are yours to choose):
+
+```sh
+#!/bin/sh
+set -e
+MANDALORE_BACKUP_IDENTITY=$(security find-generic-password -w -s mandalore-backup-identity)
+MANDALORE_BACKUP_SIGNING_KEY=$(security find-generic-password -w -s mandalore-backup-signing-key)
+export MANDALORE_BACKUP_IDENTITY MANDALORE_BACKUP_SIGNING_KEY
+exec "$@"
+```
+
+Any secret store's command works the same way. The server takes the values
+out of its environment once it has loaded them.
 
 ### Docker
 
@@ -708,9 +768,10 @@ changes on its next request.
   checks that each signet's `database` holds its `signet_id`, then reports, for each signet and for `server`, its backup stream at each
   destination: `state` (`shipped`, `pending` or `failing`), `last_segment`,
   `last_snapshot` and `last_drill`. Each signet also lists its canon
-  references' state, commit, age, last attempt and last error. It reads the
-  backup's bookkeeping and touches no destination; before the first start with
-  a `backup` section the streams are empty.
+  references' state, commit, age, last attempt and last error. Each entry's
+  `health` lists its [upkeep checks](#upkeep-and-health). It reads
+  `upkeep.db` and touches no destination; before the first start the streams
+  and checks are empty.
 - `mandalore server canon refresh --config FILE [--signet SLUG]` refreshes the
   configured canon references now, for one signet or all, and prints the
   receipts. A running server serves the new snapshots from its next canon read.

@@ -104,7 +104,7 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 			return emit(out, api.Failure("backup.keys_unavailable", err.Error(), false))
 		}
 		// The shipped point and health live in the backup's bookkeeping.
-		state, err := serverdb.Open(ctx, sc.BackupState())
+		state, err := serverdb.Open(ctx, sc.UpkeepDB())
 		if err != nil {
 			return emit(out, api.Failure("backup.state_unavailable", err.Error(), false))
 		}

@@ -29,8 +29,9 @@ done
 [[ "$health" == healthy ]] || { docker logs "$run" >&2; fail "health check status $health"; }
 echo "ok: HEALTHCHECK healthy"
 
-[[ "$(docker exec "$run" curl -fsS http://127.0.0.1:8730/healthz)" == alive ]] || fail "/healthz"
-echo "ok: /healthz alive"
+health=$(docker exec "$run" curl -fsS http://127.0.0.1:8730/healthz)
+[[ "$health" =~ ^(ok|warn|fail)$ ]] || fail "/healthz said $health"
+echo "ok: /healthz answers $health"
 
 tools=$(docker exec "$run" curl -fsS -X POST http://127.0.0.1:8730/mcp -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')

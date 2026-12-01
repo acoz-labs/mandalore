@@ -58,7 +58,10 @@ From 3.0 the [server](server.md) backs every `signet.db` and `server.db` up,
 encrypted, to its destinations. `mandalore server status` shows each stream's
 state, `mandalore backup restore` restores one and `mandalore backup drill`
 proves it can be restored ([Backup](server.md#backup)). A failing destination
-never fails a save, and the backup retries until it ships. For a 2.x or 1.x
+never fails a save, and the backup retries until it ships. The server's own
+upkeep takes a daily snapshot, drills a restore weekly and checks the databases
+and free space; `server status` shows each check's health and `/healthz` the
+worst state ([Upkeep and health](server.md#upkeep-and-health)). For a 2.x or 1.x
 clone, explicit `memory git-init` and `checkpoint` and the guided menu's synchronization remain
 ([synchronization](synchronization.md)). If sync is pending, inspect its
 phase/head and native origin/auth configuration. If conflicted, preserve both

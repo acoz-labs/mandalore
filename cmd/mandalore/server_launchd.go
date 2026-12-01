@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
@@ -51,13 +52,14 @@ func runLaunchd(ctx context.Context, install bool, args []string, input io.Reade
 	name := "server uninstall-launchd"
 	usage := "Use server uninstall-launchd [--label LABEL]."
 	if install {
-		name, usage = "server install-launchd", "Use server install-launchd --config FILE [--label LABEL]."
+		name, usage = "server install-launchd", "Use server install-launchd --config FILE [--label LABEL] [--secrets-wrapper PATH]."
 	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	config := f.String("config", "", "Server configuration file")
 	label := f.String("label", defaultLaunchdLabel, "launchd label")
-	ok := f.Parse(args) == nil && f.NArg() == 0 && (*config != "") == install && launchdLabel.MatchString(*label)
+	wrapper := f.String("secrets-wrapper", "", "Executable that puts the backup secrets in the environment, then runs its arguments")
+	ok := f.Parse(args) == nil && f.NArg() == 0 && (*config != "") == install && launchdLabel.MatchString(*label) && (install || *wrapper == "")
 	if !ok {
 		return bad(out, usage)
 	}
@@ -71,7 +73,7 @@ func runLaunchd(ctx context.Context, install bool, args []string, input io.Reade
 	plist := filepath.Join(home, "Library", "LaunchAgents", *label+".plist")
 	target := fmt.Sprintf("gui/%d", os.Getuid())
 	if install {
-		return installLaunchd(ctx, *config, *label, home, plist, target, input, out, errout)
+		return installLaunchd(ctx, *config, *wrapper, *label, home, plist, target, input, out, errout)
 	}
 	if _, err := os.Lstat(plist); err != nil {
 		return emit(out, api.Failure("launchd.not_installed", "No launchd agent "+*label+" is installed.", false))
@@ -92,11 +94,24 @@ func runLaunchd(ctx context.Context, install bool, args []string, input io.Reade
 		"notice": "Unloaded and removed. Logs stay in ~/Library/Logs/mandalore/."}))
 }
 
-func installLaunchd(ctx context.Context, config, label, home, plist, target string, input io.Reader, out, errout io.Writer) int {
-	if _, err := server.LoadConfig(config); err != nil {
+func installLaunchd(ctx context.Context, config, wrapper, label, home, plist, target string, input io.Reader, out, errout io.Writer) int {
+	c, err := server.LoadConfig(config)
+	if err != nil {
 		return bad(out, err.Error())
 	}
-	config, err := filepath.Abs(config)
+	// launchd starts the agent with no secrets. A backup's come from the
+	// operator's wrapper, which fetches them from a secret store and execs
+	// its arguments; the plist names only the wrapper, never a secret.
+	if c.Backup != nil && wrapper == "" {
+		return bad(out, "The configuration has a backup section, whose secrets launchd can't pass: give --secrets-wrapper PATH, an executable that puts "+
+			c.Backup.IdentityEnv+" and "+c.Backup.SigningKeyEnv+" in the environment and runs its arguments (docs/server.md#launchd).")
+	}
+	if wrapper != "" {
+		if wrapper, err = checkWrapper(wrapper); err != nil {
+			return bad(out, err.Error())
+		}
+	}
+	config, err = filepath.Abs(config)
 	if err != nil {
 		return bad(out, "Cannot resolve the configuration path.")
 	}
@@ -109,7 +124,11 @@ func installLaunchd(ctx context.Context, config, label, home, plist, target stri
 	}
 	logs := filepath.Join(home, "Library", "Logs", "mandalore")
 	log := filepath.Join(logs, label+".log")
-	body := launchdPlist(label, []string{executable, "serve", "--config", config}, log)
+	program := []string{executable, "serve", "--config", config}
+	if wrapper != "" {
+		program = append([]string{wrapper}, program...)
+	}
+	body := launchdPlist(label, program, log)
 	fmt.Fprintf(errout, "%s\nWrite this to %s and load it with launchctl bootstrap %s.\n", body, plist, target)
 	if !confirmed(input, errout, "Write and load it?") {
 		return emit(out, api.Failure("launchd.declined", "Nothing was written or loaded.", false))
@@ -135,6 +154,51 @@ func installLaunchd(ctx context.Context, config, label, home, plist, target stri
 	}
 	return emit(out, api.Success(map[string]any{"label": label, "plist": plist, "log": log, "loaded": true, "running": true,
 		"notice": "Loaded and running. launchd restarts it if it exits; launchctl print " + target + "/" + label + " shows its state."}))
+}
+
+// checkWrapper accepts a secrets wrapper only if nobody but this user (or
+// root) can change what launchd runs: an absolute regular file, not a
+// symlink, that this user owns and may run and that nobody else may write,
+// in folders that nobody else may write either, unless sticky. It returns
+// the path with its folders resolved, which the plist names.
+func checkWrapper(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", errors.New("--secrets-wrapper needs an absolute path")
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(filepath.Clean(path)))
+	if err != nil {
+		return "", errors.New("--secrets-wrapper must name an existing file")
+	}
+	path = filepath.Join(dir, filepath.Base(path))
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("--secrets-wrapper must name an existing file, not a symlink")
+	}
+	if info.Mode().Perm()&0100 == 0 || info.Mode().Perm()&0022 != 0 || !ownedBy(info, false) {
+		return "", errors.New("--secrets-wrapper must be yours, executable by you and writable by nobody else")
+	}
+	for d := dir; ; d = filepath.Dir(d) {
+		di, err := os.Lstat(d)
+		if err != nil {
+			return "", errors.New("--secrets-wrapper's folders must be readable")
+		}
+		if !ownedBy(di, true) || di.Mode().Perm()&0022 != 0 && di.Mode()&os.ModeSticky == 0 {
+			return "", errors.New("--secrets-wrapper must be in folders only you or root can change")
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+	return path, nil
+}
+
+// ownedBy reports whether this user owns a file, or root does when root may.
+func ownedBy(info os.FileInfo, rootToo bool) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	return int(st.Uid) == os.Getuid() || rootToo && st.Uid == 0
 }
 
 // launchdPlist renders a KeepAlive agent that runs args and logs to log.

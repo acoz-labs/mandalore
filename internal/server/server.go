@@ -18,6 +18,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/upkeep"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 )
 
@@ -30,9 +31,16 @@ type Server struct {
 	origins map[string]bool
 	oauth   *authServer
 	state   *serverdb.Store
-	// backupState is the backup's bookkeeping (backup-state.db); nil without
-	// a backup.
-	backupState *serverdb.Store
+	// upkeep is the server's operational state (upkeep.db): backup
+	// bookkeeping, the upkeep schedule and health.
+	upkeep *serverdb.Store
+	// started is when New ran; inflight counts tool calls being served,
+	// which heavy upkeep waits for; pending tracks unshipped backups.
+	started   time.Time
+	inflight  atomic.Int64
+	pending   unshipped
+	clock     func() time.Time // upkeep's clock; tests set it
+	upkeeping sync.WaitGroup
 	// serverShip backs up server.db itself; nil without a backup.
 	serverShip *backup.Shipper
 	keys       backup.Keys
@@ -42,17 +50,15 @@ type Server struct {
 	closed                 atomic.Bool
 }
 
-var defaultTiming = timing{debounce: time.Second}
+var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute}
 
 // openServerDB opens the server's state, creating it for a server that was
 // never migrated.
 func openServerDB(c Config) (*serverdb.Store, error) { return openStateDB(c.StateDir, c.ServerDB()) }
 
-// openBackupState opens the backup's own bookkeeping, creating it on first
-// use.
-func openBackupState(c Config) (*serverdb.Store, error) {
-	return openStateDB(c.StateDir, c.BackupState())
-}
+// openUpkeep opens the server's operational state (Config.Upkeep),
+// creating it on first use.
+func openUpkeep(c Config) (*serverdb.Store, error) { return openStateDB(c.StateDir, c.UpkeepDB()) }
 
 func openStateDB(dir, path string) (*serverdb.Store, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -84,7 +90,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if t.canon == 0 {
 		t.canon = c.canonInterval()
 	}
-	s := &Server{config: c, timing: t, log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
+	s := &Server{config: c, timing: t, started: time.Now(), log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
 	public, _ := url.Parse(c.PublicURL)
 	_, port, _ := net.SplitHostPort(c.Listen)
 	s.hosts[strings.ToLower(public.Host)] = true
@@ -107,12 +113,16 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		s.Close()
 		return nil, err
 	}
+	if s.upkeep, err = openUpkeep(c); err != nil {
+		return fail(errors.New("upkeep state unavailable"))
+	}
 	bySlug := map[string]*signet{}
 	for _, sc := range c.Signets {
 		g, err := openSignet(c, sc, state, s.log, t)
 		if err != nil {
 			return fail(err)
 		}
+		g.inflight = &s.inflight
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
 	if c.Backup != nil {
@@ -123,24 +133,19 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		// never see them.
 		os.Unsetenv(c.Backup.IdentityEnv)
 		os.Unsetenv(c.Backup.SigningKeyEnv)
-		// Bookkeeping lives outside server.db: recording an upload in the
-		// database being backed up would itself be the next thing to ship.
-		if s.backupState, err = openBackupState(c); err != nil {
-			return fail(errors.New("backup state unavailable"))
-		}
 		for _, g := range bySlug {
 			store, err := g.memory.Store()
 			if err != nil {
 				return fail(err)
 			}
 			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite}
-			g.backupState = s.backupState
-			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.backupState, src, nil); err != nil {
+			g.upkeep = s.upkeep
+			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
 				return fail(fmt.Errorf("backup %s: cannot prepare the spool", g.config.Slug))
 			}
 		}
 		src := backup.Source{Stream: "server", Path: c.ServerDB(), Writer: state.DB.Writer}
-		if s.serverShip, err = backup.NewShipper(*c.Backup, s.keys, s.backupState, src, nil); err != nil {
+		if s.serverShip, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
 			return fail(errors.New("backup server: cannot prepare the spool"))
 		}
 	}
@@ -174,8 +179,8 @@ func (s *Server) Close() error {
 		errs = append(errs, s.serverShip.Close())
 	}
 
-	if s.backupState != nil {
-		errs = append(errs, s.backupState.Close())
+	if s.upkeep != nil {
+		errs = append(errs, s.upkeep.Close())
 	}
 	if s.state != nil {
 		errs = append(errs, s.state.Close())
@@ -201,13 +206,26 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	if s.serverShip != nil {
 		streams = append(streams, stream{s.serverShip, s.config.ServerDB(), make(chan struct{}), "server"})
-		if err := backup.CheckOfflineKey(ctx, s.backupState, s.keys); err != nil {
+		if err := backup.CheckOfflineKey(ctx, s.upkeep, s.keys); err != nil {
 			s.log.Printf("backup: cannot record the offline key check")
 		}
 	}
+	tasks := s.tasks()
+	if err := s.dropStale(ctx, tasks); err != nil {
+		s.log.Printf("upkeep: cannot drop stale health rows")
+	}
+	sched := &upkeep.Scheduler{State: s.upkeep, Tasks: tasks, Idle: func() bool { return s.inflight.Load() == 0 },
+		Logf: s.log.Printf}
 	for _, st := range streams {
 		if err := st.ship.Start(ctx); err != nil {
 			s.log.Printf("backup %s: no snapshot at start; the loop retries", st.name)
+		} else if err := sched.Ran(ctx, taskSnapshot, st.name, daily, time.Now()); err != nil {
+			// The start snapshot is the day's snapshot.
+			s.log.Printf("backup %s: cannot record the start snapshot in the schedule", st.name)
+		}
+		// A server's first drill waits an hour, for something to have shipped.
+		if err := sched.First(ctx, taskDrill, st.name, time.Now().Add(firstDrill)); err != nil {
+			s.log.Printf("backup %s: cannot schedule the first drill", st.name)
 		}
 		s.delivering.Add(1)
 		go func() {
@@ -222,6 +240,19 @@ func (s *Server) Start(ctx context.Context) {
 			g.refreshCanon(ctx)
 		}()
 	}
+	s.upkeeping.Add(1)
+	go func() {
+		defer s.upkeeping.Done()
+		sched.Run(ctx, s.timing.upkeep)
+	}()
+}
+
+// now is upkeep's clock.
+func (s *Server) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // wait returns once every loop Start began has returned, after its context
@@ -229,6 +260,7 @@ func (s *Server) Start(ctx context.Context) {
 func (s *Server) wait() {
 	s.delivering.Wait()
 	s.refreshing.Wait()
+	s.upkeeping.Wait()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -237,7 +269,13 @@ func (s *Server) Handler() http.Handler {
 		if r.URL.Path == "/healthz" {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
 			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.Method == http.MethodGet {
-				_, _ = io.WriteString(w, "alive\n")
+				// The server answers, so it is alive; the body is the worst
+				// upkeep check, for an operator's own monitoring.
+				state := serverdb.HealthFail
+				if rows, err := s.upkeep.Health(r.Context()); err == nil {
+					state = serverdb.Overall(rows)
+				}
+				_, _ = io.WriteString(w, state+"\n")
 				return
 			}
 			http.Error(w, "not found", http.StatusNotFound)
@@ -287,6 +325,12 @@ func crossOrigin(path string) bool {
 
 // serve runs an authenticated client's MCP request.
 func (g *signet) serve(c Client, w http.ResponseWriter, r *http.Request) {
+	// A POST is a tool call or another client request; heavy upkeep waits
+	// for none to be in flight. A long-lived GET stream isn't counted.
+	if r.Method == http.MethodPost && g.inflight != nil {
+		g.inflight.Add(1)
+		defer g.inflight.Add(-1)
+	}
 	g.mu.Lock()
 	h := g.handler(c)
 	g.mu.Unlock()
@@ -335,7 +379,7 @@ func (s *Server) Run(ctx context.Context) error {
 	final, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Each stream's final seal and upload; their bookkeeping is in
-	// backup-state.db, so the order doesn't matter.
+	// upkeep.db, so the order doesn't matter.
 	var ships []*backup.Shipper
 	for _, g := range s.signets {
 		ships = append(ships, g.ship)
@@ -348,6 +392,9 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 	}
+	// Upkeep waits until after the final upload: a weekly database check
+	// can take a while, and a service manager's kill may follow a stop.
+	s.upkeeping.Wait()
 	defer s.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

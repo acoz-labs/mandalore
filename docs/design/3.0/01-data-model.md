@@ -812,9 +812,9 @@ under the tables above.
   server rereads the OAuth tables only after another process (the admin
   CLI) changed them.
 - **Backup bookkeeping** (`backup_streams`, `backup_progress`,
-  `backup_state`, drill results) is kept in `backup-state.db` beside
-  `server.db`, a file of the same schema used only for those tables, rather
-  than in `server.db` (04's table list). Recording an upload in `server.db`
+  `backup_state`), with the upkeep schedule and health, is kept in
+  `upkeep.db` beside `server.db`, a file of the same schema used only for
+  those tables, rather than in `server.db` (04's table list). Recording an upload in `server.db`
   changes `server.db`, so its stream would ship its own bookkeeping every
   second, forever. The file isn't backed up; a restore starts a new
   generation anyway.

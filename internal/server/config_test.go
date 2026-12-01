@@ -24,6 +24,11 @@ func TestConfigValidation(t *testing.T) {
 	if err := validConfig().Validate(); err != nil {
 		t.Fatal(err)
 	}
+	tuned := validConfig()
+	tuned.Upkeep = &UpkeepConfig{BackupWarnMinutes: 5, BackupFailMinutes: 30, DiskWarnPercent: 15, DiskFailPercent: 5}
+	if err := tuned.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	for name, mutate := range map[string]func(*Config){
 		"unknown auth":              func(c *Config) { c.Auth = "oauth" },
 		"local scope without trust": func(c *Config) { c.LocalScope = ScopeRead },
@@ -40,6 +45,9 @@ func TestConfigValidation(t *testing.T) {
 		"slug server":                 func(c *Config) { c.Signets[0].Slug = "server" },
 		"missing signet id":           func(c *Config) { c.Signets[0].SignetID = "" },
 		"invalid backup":              func(c *Config) { c.Backup = &backup.Config{SpoolDir: "spool"} },
+		"backup warn after its fail":  func(c *Config) { c.Upkeep = &UpkeepConfig{BackupWarnMinutes: 90} },
+		"disk fail above its warn":    func(c *Config) { c.Upkeep = &UpkeepConfig{DiskFailPercent: 20} },
+		"negative upkeep threshold":   func(c *Config) { c.Upkeep = &UpkeepConfig{SnapshotFailHours: -1} },
 		"bad slug":                    func(c *Config) { c.Signets[0].Slug = "A/B" },
 		"relative state":              func(c *Config) { c.StateDir = "state" },
 		"no owner":                    func(c *Config) { c.Owner.Name = " " },

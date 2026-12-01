@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
@@ -32,10 +33,10 @@ type signet struct {
 	timing    timing
 	memory    *memory.Service
 	state     *serverdb.Store
-	// ship backs this signet up, recording its progress in backupState;
-	// both nil when the configuration has no backup.
-	ship        *backup.Shipper
-	backupState *serverdb.Store
+	// ship backs this signet up, recording its progress in upkeep; nil when
+	// the configuration has no backup.
+	ship   *backup.Shipper
+	upkeep *serverdb.Store
 	// foundlings serves the configured canon and legacy references; canon
 	// refreshes them through its own read-only view, outside mu.
 	foundlings foundlings.Config
@@ -47,11 +48,14 @@ type signet struct {
 	contexts contextSessions
 
 	kick chan struct{}
+	// inflight is the server's count of requests being served.
+	inflight *atomic.Int64
 }
 
-// timing is the backup loop's poll interval and canon's refresh interval.
+// timing is the backup loop's poll interval, canon's refresh interval and
+// how often upkeep looks for due tasks.
 type timing struct {
-	debounce, canon time.Duration
+	debounce, canon, upkeep time.Duration
 }
 
 // canonTransport rewrites canon source locators to local test remotes. Only
@@ -95,12 +99,6 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// validated graph between writes; a write by another process (the admin
 	// CLI) is noticed by the store's version.
 	m.CacheReads()
-	// Request keys answer retries for 30 days; older ones go at each start.
-	if store, err := m.Store(); err == nil {
-		if _, err := store.DB().PruneRequests(bg, time.Now().AddDate(0, 0, -signetdb.RequestKeyDays)); err != nil {
-			logger.Printf("signet %s: cannot prune old request keys", sc.Slug)
-		}
-	}
 	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state,
 		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, kick: make(chan struct{}, 1)}
 	switch c.auth() {
@@ -267,7 +265,7 @@ func (s *signet) wrote() string {
 	case s.kick <- struct{}{}:
 	default:
 	}
-	if streamFailing(s.backupState, s.config.Slug) {
+	if streamFailing(s.upkeep, s.config.Slug) {
 		return backupFailing
 	}
 	return backupPending
