@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
@@ -71,6 +72,19 @@ func TestBackupCommands(t *testing.T) {
 	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", to}, ""); v.OK || v.Error.Code != "backup.restore_failed" || code == 0 {
 		t.Fatalf("restore over an existing file: %d %+v", code, v)
 	}
+	// An object above the cap is refused unless --max-object raises it; a
+	// flag below the live bound doesn't lower it.
+	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir(), "--max-object", "1"}, ""); code != 0 || !v.OK {
+		t.Fatalf("restore with a flag below the live bound: %d %+v", code, v.Error)
+	}
+	objectLimit = func(string) int64 { return 1 << 10 }
+	t.Cleanup(func() { objectLimit = backup.ObjectLimit })
+	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir()}, ""); v.OK || code == 0 || v.Error.Code != "backup.restore_failed" || !strings.Contains(v.Error.Message, "larger than") {
+		t.Fatalf("restore above the cap: %d %+v", code, v)
+	}
+	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir(), "--max-object", "1073741824"}, ""); code != 0 || !v.OK {
+		t.Fatalf("restore above the cap with --max-object: %d %+v", code, v.Error)
+	}
 	if v, code = cli(t, []string{"backup", "drill", "--config", config, "--stream", "primary"}, ""); code != 0 || !v.OK {
 		t.Fatalf("drill: %d %+v", code, v)
 	}
@@ -78,7 +92,7 @@ func TestBackupCommands(t *testing.T) {
 	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir()}, ""); v.OK || v.Error.Code != "backup.keys_unavailable" {
 		t.Fatalf("restore without the identity: %d %+v", code, v)
 	}
-	for _, args := range [][]string{{"backup"}, {"backup", "bogus"}, {"backup", "restore", "--stream", "primary"}, {"backup", "drill", "--config", config}, {"backup", "drill", "--config", config, "--stream", "unknown"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--at", "yesterday"}} {
+	for _, args := range [][]string{{"backup"}, {"backup", "bogus"}, {"backup", "restore", "--stream", "primary"}, {"backup", "drill", "--config", config}, {"backup", "drill", "--config", config, "--stream", "unknown"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--at", "yesterday"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--max-object", "-1"}} {
 		if v, code = cli(t, args, ""); v.OK || v.Error.Code != "input.invalid" || code != 2 {
 			t.Fatalf("%v: %d %+v", args, code, v)
 		}

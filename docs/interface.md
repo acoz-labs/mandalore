@@ -478,11 +478,15 @@ Backup and restore read the `backup` section of the server configuration
 ([Backup](server.md#backup)); the server runs the backup itself:
 
 - `mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME]
-  [--destination NAME]` restores a stream (a signet slug, or `server`) into
-  `DIR/NAME.db`. It verifies every object's signature, place and chain,
-  refuses a gap or a tampered object while naming the last verified point,
-  and reports the point it reached. It needs the age identity from the
-  environment variable the configuration names, but not the signing key.
+  [--destination NAME] [--max-object BYTES]` restores a stream (a signet
+  slug, or `server`) into `DIR/NAME.db`. It verifies every object's
+  signature, place and chain, refuses a gap or a tampered object while naming
+  the last verified point, and reports the point it reached. It refuses an
+  object above the live bound (twice the live database plus 64 MiB, at most
+  8 GiB; 8 GiB with no live database) before reading it; `--max-object`
+  raises that bound to the given number of bytes and never lowers it. It
+  needs the age identity from the environment variable the configuration
+  names, but not the signing key.
 - `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
   restores the latest point into a private temporary directory, checks it,
   compares it with the live database the configuration names (`server.db`
