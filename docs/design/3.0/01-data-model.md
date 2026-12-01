@@ -784,6 +784,14 @@ under the tables above.
   `unreviewed-content`: a record restored and then corrected by a clone
   that hadn't seen the restore. The table keeps the note's three values,
   and nothing withheld reads as visible.
+- **A second writer waits.** Another process's write waits up to the
+  connection's busy timeout (5 s) for the write lock, then gets the 2.x
+  busy refusal. 2.x refused at once; this follows the admin CLI's
+  `busy_timeout` rule above. Issue 1's server PR sets the server's own
+  wait.
+- **Migration IDs** take the prefix `mig`.
+- **The signet-wide scope of a migrated signet** is created by the
+  creating write, not by its earliest 2.x object.
 - **Local state.** A served `signet.db` keeps machine-local state, such as
   foundling connections and canon snapshots, in a directory beside it,
   `signet.db.local`. That state is never stored in the database.

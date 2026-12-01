@@ -303,6 +303,56 @@ both.
   2.0 cutover receipt and a synthetic `oauth.json` with passkeys,
   installations, grants and tokens.
 
+**PR 3 as built.** Departures and details settled while building:
+
+- **Layout.** `migrate from-2x` writes `DIR/signets/<slug>/signet.db` and
+  `DIR/server.db`.
+- **Opening the 2.x tree.** The 2.x reader opens the pinned tree from a
+  fresh private temporary directory: the plan's fallback, since the
+  reader works on paths. `git ls-tree` and `git cat-file --batch` read
+  the commit's objects, never the worktree. Symlinks, submodules and
+  unsafe paths are refused, and sizes are capped.
+- **Preflight** also probes the 2.x server's `oauth.lock` without
+  creating it, so a migration can't overlap an admin command.
+- **The mapping** lives in `internal/memory` (`import2x.go`). It reuses
+  PR 2's SQLite backend in a migration mode:
+  - one `writes` row per distinct 2.x authorship and time, all in one
+    transaction, each naming the migration (`signetdb.Tx.MigrationWrite`);
+  - source evidence with a null actor and devices with no enrolment time,
+    as the note says;
+  - 2.x's original time strings kept as instants;
+  - foreign keys deferred to commit, because clone-made graphs need not
+    follow clock order.
+
+  The server device comes from `signetdb.Create` with `Migrated` set
+  (no enrolment time). That creating write also creates the signet-wide
+  scope, so that one scope's `created_write` is the creation, not the
+  earliest 2.x object.
+- **New migration IDs** take the prefix `mig`.
+- **Server state.** `state_imports` arrives in `server.db` as schema
+  step 2, because PR 1's step 1 is merged and steps never change. 2.x's
+  OAuth state is read by `server.ReadMigrated2xState`, which runs 2.x's
+  own decoding and in-memory conversion from the very bytes it hashes.
+- **Verification.**
+  - Search parity is "found on both stores or on neither" for each
+    sampled record in its current scope. A record 2.x's ranking can't
+    find by its own summary isn't a migration fault.
+  - `migrate verify DIR` is read-only. It reports and never changes a
+    migration's state.
+  - Verification rebuilds the 2.x side from `import_files`, so it passes
+    with the checkout deleted.
+- **Serving.** The serving open (`memory.OpenServiceDB`) refuses a
+  signet whose latest migration isn't verified. That arrives here rather
+  than in PR 5, so the rule is tested where migrations are made.
+
+**PR 2's review low (b):** a second writer in another process waits up to
+the busy timeout (5 s) before `ErrWriterBusy`, where 2.x refuses at once.
+That follows the note: the admin CLI waits on `busy_timeout` instead of
+taking a separate lock. It is a deviation from 2.x, recorded in the note.
+PR 5 decides the server's own write wait, so that a tool call can't stall
+behind a long admin command; a shorter wait for MCP writes is the likely
+answer.
+
 ### PR 4: encrypted backup and restore
 
 - **Build or embed** (the note's open question): write the needed subset,

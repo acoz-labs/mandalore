@@ -47,6 +47,12 @@ func (e *OutputLimitError) Error() string {
 
 // Drop repository/config/identity redirection from the caller, but retain native
 // credential-helper environment and SSH agent access. We never persist secrets.
+// CleanEnvironment is the environment every Git call here runs with:
+// inherited GIT_ settings removed and optional locks off, so a status read
+// never rewrites the index. Readers outside this package (the 3.0
+// migration) use it too.
+func CleanEnvironment() []string { return cleanEnvironment() }
+
 func cleanEnvironment() []string {
 	env := []string{}
 	for _, entry := range os.Environ() {

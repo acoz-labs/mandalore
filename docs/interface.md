@@ -440,6 +440,26 @@ them.
   A failed check exits nonzero with code `signet.check_failed` and lists
   what disagreed.
 
+Migration from 2.x:
+
+- `mandalore migrate from-2x --config FILE --slug SLUG --to DIR
+  [--no-remote-check REASON]` migrates one signet of a stopped 2.x
+  server into `DIR/signets/SLUG/signet.db`, and its server state into
+  `DIR/server.db`. It writes nothing in 2.x: it reads the checkout's
+  pinned `HEAD` commit through Git with optional locks off, and it probes
+  the 2.x locks without creating them. Its preflight refuses a running
+  writer, a dirty checkout or one not on `main`, format 1, pending write
+  intents, an unpushed backup, and a remote `main` that differs from
+  `HEAD`. `--no-remote-check REASON` skips only the last of these, and
+  the reason is recorded in the receipt. Every file is kept verbatim in
+  the signet, and the result is verified against the 2.x reader before
+  the migration counts as done. A failed migration leaves its
+  `signet.db` for inspection; remove it to rerun. Migrate every signet of
+  a server within one stop of it.
+- `mandalore migrate verify DIR` re-runs that verification for every
+  migrated signet under `DIR`, from the archived files, without changing
+  anything or needing the 2.x checkout.
+
 A SQLite signet keeps machine-local state (foundling connections and canon
 snapshots) in a directory beside it, `FILE.local`, which a serving process
 creates on first open.

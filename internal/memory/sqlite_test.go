@@ -141,9 +141,9 @@ func copyToDB(t *testing.T, src, dst *Store) {
 
 var rfc3339 = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$`)
 
-// norm renders a result for comparison: string lists sorted (2.x gives
-// them no order and signet.db returns them sorted), generated_at dropped,
-// and, when maskTimes is set, every timestamp replaced.
+// norm renders a result for comparison: generated_at dropped and, when
+// maskTimes is set, every timestamp replaced. Lists keep the order each
+// store returns, so an ordering difference fails the comparison.
 func norm(t *testing.T, v any, maskTimes bool) string {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -163,15 +163,8 @@ func norm(t *testing.T, v any, maskTimes bool) string {
 				y[k] = walk(v)
 			}
 		case []any:
-			strs := true
 			for i, v := range y {
 				y[i] = walk(v)
-				if _, ok := y[i].(string); !ok {
-					strs = false
-				}
-			}
-			if strs && len(y) > 1 {
-				sort.Slice(y, func(i, j int) bool { return y[i].(string) < y[j].(string) })
 			}
 		case string:
 			if maskTimes && rfc3339.MatchString(y) {
@@ -248,6 +241,7 @@ func reads(t *testing.T, s *Service, queries []string) map[string]result {
 	if err == nil {
 		for _, f := range foundlings.Items {
 			out["foundling "+f.FoundlingID] = call(s.Foundling(f.FoundlingID))
+			out["foundling history "+f.FoundlingID] = call(s.FoundlingHistoryPage(f.FoundlingID, 0, 50))
 		}
 	}
 	return out
@@ -709,7 +703,8 @@ func TestRecordStateMatchesTwoXStates(t *testing.T) {
 	}
 }
 
-// A second process gets the 2.x busy refusal, not a raw SQLite error.
+// A second writer connection (to SQLite, the same as another process) gets
+// the 2.x busy refusal, not a raw SQLite error, once the busy timeout ends.
 func TestSecondWriterProcessIsBusy(t *testing.T) {
 	s := newDB(t, "")
 	held, err := sql.Open("sqlite", "file:"+s.Root+"?_pragma=busy_timeout(0)")

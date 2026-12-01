@@ -143,6 +143,14 @@ twice. A harness refitted to 3.0 starts with new keys.
 - **Writes after cutover on rollback.** If a rollback ever happens after real
   use, should a tool export 3.0's new records in a form a 2.x server can
   import? The requester asked for no more rollback design; noted only.
-- **Signets with several slugs on one server** migrate one at a time; the
-  first creates `server.db`, later ones add to it. Check the order holds
-  when slugs share installations.
+- **Signets with several slugs on one server** (settled in #283 PR 3).
+  They migrate one at a time.
+  - The first imports `oauth.json` into `server.db` and records the
+    file's SHA-256. Later slugs import nothing from it and refuse if it
+    changed, so all slugs must migrate within one stop of the 2.x server.
+  - Each slug replaces only its own `client_devices`. Shared
+    installations and grants come over once, with the OAuth state.
+  - A slug's server state is written only after its `signet.db`
+    verifies, and its migration is marked verified only after that. A
+    rerun removes a failed `signet.db` and repeats the server step,
+    which is idempotent.

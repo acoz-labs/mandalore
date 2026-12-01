@@ -98,7 +98,10 @@ func (o Options) store(db *sqlstore.DB) (*Store, error) {
 type CreateInput struct {
 	// SignetID keeps an existing signet's ID (a migrated 2.x signet);
 	// empty makes a new one.
-	SignetID    string
+	SignetID string
+	// Migrated marks a signet converted from 2.x: its server device was
+	// enrolled in 2.x, which recorded no time.
+	Migrated    bool
 	Name        string
 	DeviceID    string
 	DeviceLabel string
@@ -134,7 +137,11 @@ func Create(ctx context.Context, path string, in CreateInput, o Options) (*Store
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO devices (device_id, label, enrolled_at) VALUES (?, ?, ?)", in.DeviceID, in.DeviceLabel, at); err != nil {
+		var enrolled any = at
+		if in.Migrated {
+			enrolled = nil
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO devices (device_id, label, enrolled_at) VALUES (?, ?, ?)", in.DeviceID, in.DeviceLabel, enrolled); err != nil {
 			return err
 		}
 		actor := SystemActor
@@ -265,6 +272,22 @@ func sameProvenance(a, b Provenance) bool {
 	ac, bc := a, b
 	ac.Actor, bc.Actor = nil, nil
 	return ac == bc && actor(a.Actor) == actor(b.Actor)
+}
+
+// MigrationWrite inserts one more writes row for migrated 2.x objects and
+// returns its ID. A migration maps a whole 2.x signet in one transaction,
+// with one writes row per distinct 2.x authorship and time, so it is the
+// one caller that records several; only migration writes may.
+func (w *Tx) MigrationWrite(p Provenance, at int64) (string, error) {
+	if p.Via != ViaMigration {
+		return "", errors.New("only a migration records several writes in one transaction")
+	}
+	saved, savedAt := w.WriteID, w.At
+	defer func() { w.WriteID, w.At = saved, savedAt }()
+	if err := w.insertWrite(p, at); err != nil {
+		return "", err
+	}
+	return w.WriteID, nil
 }
 
 // DeviceID is the device the transaction's writes row names, once recorded.
