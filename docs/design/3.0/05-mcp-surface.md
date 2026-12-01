@@ -71,7 +71,7 @@ that work across every kind of item.
 | `memory_history` | Merged into `get` | One reader for any item's history |
 | `memory_visibility_history` | Merged into `get` | Visibility heads are part of a record's history |
 | `memory_journal` | Merged into `search` | `search` with `in: ["journal"]`; an empty query lists newest first |
-| `memory_context` | Kept | Same job and name; its 2.x event `start` and its hook-JSON output stay the defaults, so a 2.x hook still installed at cutover keeps working |
+| `memory_context` | Kept | Same job and name; its 2.x event `start` is still accepted and hook-JSON output stays the default, so a 2.x hook still installed at cutover keeps working |
 | `memory_remember` | Renamed `memory_save` | `_save` is the verb for every write that creates or revises |
 | `memory_journal_append` | Renamed `journal_add` | The journal is its own noun |
 | `memory_name_scope` | Renamed `bounty_save` | See `bounty_list` |

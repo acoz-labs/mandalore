@@ -2,7 +2,7 @@
 title: 'Mandalore 3.0 design: one self-hosted system for agents'
 status: Proposed (design issue #281; built through the follow-up issues in the build plan)
 created: '2026-11-30'
-source: 'acoz-labs/mandalore at a9a1415 (2.6.0, unreleased when written)'
+source: 'acoz-labs/mandalore at 4978055 (2.5.1)'
 ---
 
 # Mandalore 3.0 design
@@ -15,8 +15,8 @@ the thirteen areas of #281, one file each, every one with its decision,
 reasons, rejected alternatives and open questions. Nothing here is built
 yet; the [build plan](13-build-plan.md) lists the five follow-up issues.
 
-File and type names refer to the repository at commit `a9a1415` (version
-2.6.0, not yet released when this was written).
+File and type names refer to the repository at commit `4978055` (version
+2.5.1, the last 2.x release).
 
 ## Principles
 
@@ -97,4 +97,4 @@ or model service.
   a Git remote.
 - Clients keep their approvals and MCP URLs, but tool names change, and the
   Claude plugin goes away: each harness fits itself from the Creed.
-- Foundlings are adopted into the signet instead of consulted at recall.
+- Foundlings are adopted into the signet instead of consulted through separate tools.

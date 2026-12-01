@@ -488,7 +488,7 @@ CREATE TABLE adoption_sources (       -- state: changed only by admin commands
   expected_signet_id TEXT,            -- 'signet2' sources: the source signet's ID, checked on every sync
   pin_algorithm TEXT CHECK (pin_algorithm IN ('git-sha1','git-sha256','sha256')),
   pin          TEXT,                  -- legacy: the pin's value (commit or content digest)
-  in_context   INTEGER NOT NULL,      -- 1: items may join per-prompt context (2.x 'auto')
+  in_context   INTEGER NOT NULL,      -- 1: items may join per-prompt context; migrated sources start at 1
   state        TEXT NOT NULL CHECK (state IN ('active','paused','removed')),
   created_write TEXT NOT NULL REFERENCES writes,
   updated_write TEXT NOT NULL REFERENCES writes

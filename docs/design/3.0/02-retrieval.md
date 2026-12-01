@@ -38,7 +38,8 @@ supersedes, withdraws or deletes it, so a filter can't lag.
 
 FTS5 with the `porter unicode61` tokenizer over columns `summary`, `body`,
 `identifiers` and `label`, ranked by BM25 with column weights carried from
-2.x: identifiers 8, summary 4, body 1, label 2. Identifiers (record IDs,
+2.x (identifiers 8, summary 4, body 1) and label 2 for the new context
+labels, which 2.x doesn't have. Identifiers (record IDs,
 scope IDs, names) also go through an exact-token check so versions and
 hostnames match exactly, never by stem.
 
@@ -141,8 +142,9 @@ health ([upkeep](10-upkeep.md)).
 - The top three items that pass the gate always appear, each in an even
   share of the budget, clipped at a rune boundary with `…`, never losing
   kind, scope, ID and provenance.
-- **Adopted items** take at most a quarter of the budget and three lines, as
-  in 2.6. **Puck text** takes at most one line, and only when no own record
+- **Adopted items** take at most a quarter of the budget and three lines.
+  This is new: 2.x never puts foundlings in per-prompt context; agents
+  reach them only through the foundling tools. **Puck text** takes at most one line, and only when no own record
   is as relevant. **Journal entries, attachments and chain codes** are never
   injected per prompt; agents search them when digging.
 - Conflict lines, then further whole items, then the scopes list if room

@@ -77,9 +77,12 @@ preflight.
 2.x canon and legacy foundlings become adoption sources ([adopting
 foundlings](08-adopting-foundlings.md)): a canon reference becomes a
 `signet2` canon source, a legacy Git reference a `git` legacy source at its
-pin, and a legacy local reference a `folder` legacy source. Their 2.x
-recall setting (`auto` or `consult`) maps to whether adopted items join the
-per-prompt context. Credentials and local paths move into 3.0 server config,
+pin, and a legacy local reference a `folder` legacy source. 2.x config
+lists them per signet (`canon` IDs and a `legacy` map from ID to local
+root) and has no recall setting: 2.x reaches foundlings only through its
+foundling tools. Migrated sources start with `in_context` on, the 3.0
+default, so adopted items can join per-prompt context within their quarter
+of the budget; the owner can turn it off per source. Credentials and local paths move into 3.0 server config,
 not the signet. Adopted items arrive with each source's first sync after
 cutover, not during migration. Records 2.x promoted from foundlings keep
 their citations in `evidence_sources`.
@@ -103,10 +106,13 @@ Completed 2.x write intents (the `request_id` records under the ignored
 deduplicated. Importing them can't work: 2.x stores only a hash of its
 key, which covers the client but not the installation, and no time, so
 3.0 could neither match nor expire them. Nothing is lost by it: the 2.x
-server is stopped before migration, so no request is in flight, and a 2.x
-client retrying after cutover calls a 2.x tool name (`memory_remember`,
-`memory_journal_append`, …) that 3.0 doesn't serve, so the retry fails
-instead of writing twice. A harness refitted to 3.0 starts with new keys.
+server is stopped before migration, so no request is in flight. A 2.x
+client retrying after cutover either calls a 2.x tool name 3.0 doesn't
+serve (`memory_remember`, `memory_journal_append`, `memory_name_scope`, the
+foundling promotions), which fails, or one 3.0 keeps (`memory_withdraw`,
+`memory_restore`, `memory_move`), which needs the heads the first call
+already moved, so the retry is refused as stale heads. Neither writes
+twice. A harness refitted to 3.0 starts with new keys.
 
 ## Reasons
 

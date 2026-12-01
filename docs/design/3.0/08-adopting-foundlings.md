@@ -116,7 +116,7 @@ provenance.
 
 ## Alternatives rejected
 
-- **Query-time federation** (2.x's consulting of snapshots at recall): every
+- **Query-time federation** (what 2.x's foundling tools do: read a source's snapshot when called): every
   source becomes part of the prompt path; settled against by the requester.
 - **Adopting into the user's own records.** Mixes what the user decided with
   what a source says, and makes "remove this source" a history rewrite.
