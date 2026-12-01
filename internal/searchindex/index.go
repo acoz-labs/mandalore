@@ -17,12 +17,17 @@ import (
 	"strings"
 )
 
-// Querier is a transaction or connection the index reads and writes
-// through. Index changes need a write transaction.
-type Querier interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+// Reader is a transaction or connection the index reads through. Run
+// Check and Keyword in one read transaction for a consistent view.
+type Reader interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// Querier is a write transaction the index changes through.
+type Querier interface {
+	Reader
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // Item classes in this build. Later builds add adopted items, pucks,
@@ -58,7 +63,7 @@ func scopeID(scope sql.NullString) string {
 // is visible (record_state), none while it is withheld. A record in content
 // conflict has one piece per head, numbered in head-ID order. A record in
 // move conflict has no current scope, so its pieces have none either.
-func recordItems(ctx context.Context, q Querier, recordID string) ([]item, error) {
+func recordItems(ctx context.Context, q Reader, recordID string) ([]item, error) {
 	var heads, visibility string
 	var scope, kind sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT s.heads, s.visibility, s.current_scope, r.kind
@@ -92,7 +97,7 @@ func recordItems(ctx context.Context, q Querier, recordID string) ([]item, error
 
 // journalItem is a journal entry's one piece. Entries have a kind and a
 // summary and are never withdrawn.
-func journalItem(ctx context.Context, q Querier, entryID string) ([]item, error) {
+func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) {
 	it := item{ItemID: entryID + "#0", OwnerID: entryID, Class: ClassJournal}
 	err := q.QueryRowContext(ctx, "SELECT scope, kind, summary FROM journal_entries WHERE entry_id = ?", entryID).Scan(&it.Scope, &it.Kind, &it.Summary)
 	if err == sql.ErrNoRows {
@@ -158,7 +163,7 @@ func IndexJournal(ctx context.Context, tx Querier, entryID string) error {
 }
 
 // owners lists every record in record_state and every journal entry.
-func owners(ctx context.Context, q Querier) (records, entries []string, err error) {
+func owners(ctx context.Context, q Reader) (records, entries []string, err error) {
 	list := func(query string) ([]string, error) {
 		rows, err := q.QueryContext(ctx, query)
 		if err != nil {
@@ -220,7 +225,7 @@ func Rebuild(ctx context.Context, tx Querier) error {
 // Check compares the stored index with one derived from history. It lists
 // differences by item ID; an empty list means search_items is exact.
 // CheckFTS checks the other half, search_fts against search_items.
-func Check(ctx context.Context, q Querier) ([]string, error) {
+func Check(ctx context.Context, q Reader) ([]string, error) {
 	records, entries, err := owners(ctx, q)
 	if err != nil {
 		return nil, err

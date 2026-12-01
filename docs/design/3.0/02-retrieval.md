@@ -206,19 +206,25 @@ about 1.4 s p95) are not part of 3.0.
   unreviewed content) has none. A record in move conflict has no current
   scope, so its pieces carry none and only an all-scope search finds them.
   Effective time is applied at query time, not in the index.
-- **Identifiers match exactly** (PR 1). BM25 weighs summary 4, body 1 and
-  label 2, and gives identifiers no weight, because the porter stemmer
-  would match them by stem. Instead each hit counts the query's 2.x terms
-  found exactly among its identifiers (revision ID, record ID, scope ID),
-  and a hit with more exact identifier matches ranks ahead. Each query
+- **Identifiers match exactly** (PR 1). BM25 runs over summary (4), body
+  (1) and label (2) only, because the porter stemmer and FTS5's tokenizer
+  would match identifiers by stem or by a piece of an ID. A separate query
+  finds pieces whose identifiers (revision ID, record ID, scope ID) hold
+  one of the query's 2.x terms exactly, and a piece with more exact
+  identifier matches ranks ahead of every piece with fewer. Each query
   term is quoted as an FTS5 phrase, so prompt text is never FTS5 syntax.
 - **Measured against 2.x before anything serves it** (PR 1). On the
   public evaluation's tuning split, keyword search alone ranked the
-  expected record first for 79.5% of queries and in the top 3 for 93.2%,
-  against 2.x's 77.3% and 93.2%. It put the newer of two decisions first
-  in 0 of 6 pairs, against 2.x's 6: that is the "newer decision first"
-  soft weight, which fusion adds (PR 4). The per-prompt context was
-  unchanged; it still ranks with 2.x's scorer.
+  expected record first for 79.5% of queries (2.x: 77.3%) and in the top 3
+  for 92.0% (2.x: 93.2%, one query more). It put the newer of two
+  decisions first in 0 of 6 pairs (2.x: 6), which is the "newer decision
+  first" soft weight fusion adds. The per-prompt context was unchanged;
+  it still ranks with 2.x's scorer.
+- **The keyword list is re-scored with 2.x's scorer** (PR 4). Because
+  keyword search alone loses a top-3 place to 2.x, the keyword list that
+  fusion and the keyword-only fallback use takes FTS5's candidates and
+  ranks them with 2.x's lexical scorer, which the rules gate already
+  keeps. FTS5 finds the candidates; 2.x's scorer orders them.
 
 ## Reasons
 

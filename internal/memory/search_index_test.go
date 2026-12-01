@@ -228,13 +228,14 @@ func TestKeywordIdentifiersMatchExactly(t *testing.T) {
 	if len(got) == 0 || got[0] != inScope.RecordID || !slices.Contains(got, inBody.RecordID) {
 		t.Errorf("garden: %v, want the garden scope's record first and the body match after it", got)
 	}
-	hits, err := searchindex.Keyword(bg, s.store.db.db.Reader(), "garden", all)
-	if err != nil {
-		t.Fatal(err)
+	if slices.Contains(got, stemmed.RecordID) {
+		t.Errorf("garden matched the gardening scope's record by stem: %v", got)
 	}
-	for _, h := range hits {
-		if h.OwnerID == stemmed.RecordID && h.ExactIdentifiers != 0 {
-			t.Errorf("the gardening scope counted as an exact identifier match")
+	// "record" and "revision" are inside every record's and revision's ID,
+	// split there by FTS5's tokenizer, but no ID is exactly either word.
+	for _, q := range []string{"record", "revision", "records"} {
+		if got := keyword(t, s.store, q, all); len(got) != 0 {
+			t.Errorf("%q matched by a piece of an ID: %v", q, got)
 		}
 	}
 	if got := keyword(t, s.store, "2.5.1", all); !reflect.DeepEqual(got, []string{v1.RecordID}) {
@@ -243,8 +244,20 @@ func TestKeywordIdentifiersMatchExactly(t *testing.T) {
 	if got := keyword(t, s.store, "planted beds", all); !slices.Contains(got, inBody.RecordID) {
 		t.Errorf("stemmed prose: %v", got)
 	}
-	if got := keyword(t, s.store, inScope.RecordID, all); len(got) == 0 || got[0] != inScope.RecordID {
+	if got := keyword(t, s.store, inScope.RecordID, all); !reflect.DeepEqual(got, []string{inScope.RecordID}) {
 		t.Errorf("record ID: %v", got)
+	}
+	// A record named by its ID ranks first even when common words in the
+	// prompt match far more pieces than the text candidates hold.
+	for i := range 20 {
+		scope := Scope{Kind: "project", ID: "filler"}
+		if _, err := s.Remember(Write{Kind: "fact", Summary: fmt.Sprintf("Shed note %d", i), Body: "The shed and the beds.", Basis: "observation", Reason: "test", Scope: &scope}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	few := searchindex.Filter{AllScopes: true, Limit: 2} // 8 text candidates
+	if got := keyword(t, s.store, "shed beds "+v10.RecordID, few); len(got) == 0 || got[0] != v10.RecordID {
+		t.Errorf("record ID among common words: %v", got[:min(len(got), 3)])
 	}
 	// FTS5 syntax in a prompt is text, not a query.
 	for _, q := range []string{`"`, `garden OR`, `NEAR(garden shed)`, `col:garden`, `*`, `^garden`} {
@@ -336,8 +349,9 @@ func TestOpenRebuildsAStaleIndex(t *testing.T) {
 }
 
 // Another process holding the write lock doesn't stop a signet with an
-// exact index from opening; only the FTS5 check needed the lock.
-func TestOpenWithAnExactIndexWaitsForNoWriter(t *testing.T) {
+// exact index from opening: only the FTS5 check needed the lock, and it is
+// skipped after the write wait.
+func TestOpenWithAnExactIndexBesideAWriter(t *testing.T) {
 	s := newDB(t, "")
 	svc := &Service{store: s, author: Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}}
 	if _, err := svc.Remember(Write{Kind: "fact", Summary: "Indexed", Body: "x", Basis: "observation", Reason: "test"}); err != nil {
@@ -357,9 +371,42 @@ func TestOpenWithAnExactIndexWaitsForNoWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
-	opened, err := OpenServiceDB(s.Root, svc.author, DBOptions{Via: signetdb.ViaCLI})
+	opened, err := OpenServiceDB(s.Root, svc.author, DBOptions{Via: signetdb.ViaCLI, WriteWait: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("open beside a writer: %v", err)
 	}
 	opened.Close()
+}
+
+// A search_fts that disagrees with an exact search_items (as a rowid change
+// would leave it) fails FTS5's check, and opening rebuilds it.
+func TestOpenRebuildsADriftedFTSTable(t *testing.T) {
+	s := sqliteService(t)
+	r, err := s.Remember(Write{Kind: "fact", Summary: "Quince jelly", Body: "Set with lemon.", Basis: "observation", Reason: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.db.db.Transact(bg, func(tx *signetdb.Tx) error {
+		_, err := tx.Exec("INSERT INTO search_fts (search_fts) VALUES ('delete-all')")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if diffs, err := searchindex.Check(bg, s.store.db.db.Reader()); err != nil || len(diffs) != 0 {
+		t.Fatalf("setup: search_items should still be exact: %v %v", diffs, err)
+	}
+	if err := s.store.db.db.Transact(bg, func(tx *signetdb.Tx) error { return searchindex.CheckFTS(bg, tx) }); err == nil {
+		t.Fatal("FTS5's check missed the drift")
+	}
+	path := s.store.Root
+	s.Close()
+	opened, err := OpenServiceDB(path, s.author, DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	checkIndex(t, opened.store, "after reopening")
+	if got := keyword(t, opened.store, "quince", searchindex.Filter{AllScopes: true}); !reflect.DeepEqual(got, []string{r.RecordID}) {
+		t.Errorf("quince: %v", got)
+	}
 }

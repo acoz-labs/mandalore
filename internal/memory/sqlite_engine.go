@@ -278,7 +278,7 @@ func (s *Service) Close() error { return s.store.Close() }
 // transaction that records no write: the index is derived data
 // (docs/design/3.0/02-retrieval.md).
 func (b *sqliteStore) ensureIndex() error {
-	diffs, err := searchindex.Check(bg, b.db.Reader())
+	diffs, err := readTx(b, func(q querier) ([]string, error) { return searchindex.Check(bg, q) })
 	if err != nil {
 		return err
 	}
@@ -291,8 +291,9 @@ func (b *sqliteStore) ensureIndex() error {
 		return searchindex.Rebuild(bg, tx)
 	})
 	if len(diffs) == 0 && signetdb.IsBusy(err) {
-		// Another process holds the write lock; search_items is exact, and
-		// only the FTS5 check waited for it. Open anyway.
+		// Another process held the write lock past the write wait;
+		// search_items is exact, and only the FTS5 check needed the lock.
+		// Open anyway.
 		return nil
 	}
 	return err

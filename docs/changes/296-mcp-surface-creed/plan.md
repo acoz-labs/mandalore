@@ -111,6 +111,11 @@ Each is written into the note by the PR that makes it.
   current head of a visible record, none for a withheld one, no scope
   under a move conflict; identifiers matched exactly, not weighted in
   BM25. Recorded in the retrieval note's build decisions.
+- **The keyword list is re-scored with 2.x's scorer** (PR 4), as Risks
+  provided for: PR 1's measurement found keyword search alone one query
+  short of 2.x's top-3 on the tuning split (92.0% against 93.2%; top-1
+  79.5% against 77.3%). FTS5 supplies the candidates and 2.x's lexical
+  scorer orders them. Recorded in the retrieval note.
 - **A held-out repair computes the split a second time** (PR 4, only if
   the first computation loses), where the note says once per release;
   see "Acceptance 2: sets, baseline and rules".
