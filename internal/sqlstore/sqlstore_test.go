@@ -31,7 +31,7 @@ func create(t *testing.T, k Kind) (*DB, string) {
 func TestSettingsHoldOnEveryPooledConnection(t *testing.T) {
 	d, _ := create(t, kind(v1))
 	defer d.Close()
-	want := map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000", "recursive_triggers": "1"}
+	want := map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000", "recursive_triggers": "1", "wal_autocheckpoint": "0"}
 	check := func(name string, c *sql.Conn, extra map[string]string) {
 		for pragma, v := range extra {
 			var got string

@@ -55,6 +55,11 @@ func dsn(path string, readOnly bool) string {
 	// REPLACE deletes the conflicting row; only with recursive triggers do
 	// those deletes fire the append-only DELETE triggers.
 	q.Add("_pragma", "recursive_triggers(1)")
+	// Only the backup shipper checkpoints, under the write lock, after it
+	// has sealed every committed frame (internal/backup). A connection
+	// closing last still checkpoints; the shipper starts a new generation
+	// at every start, which covers that.
+	q.Add("_pragma", "wal_autocheckpoint(0)")
 	if readOnly {
 		q.Add("_pragma", "query_only(1)")
 	} else {

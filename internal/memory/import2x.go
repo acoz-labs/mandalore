@@ -214,6 +214,11 @@ func Verify2x(src, dst *Store, rng *rand.Rand) (MigrationReceipt, error) {
 	if src.db != nil || dst.db == nil {
 		return r, errors.New("verification compares a 2.x file signet with signet.db")
 	}
+	// The signet's identity, as the archived signet.json records it.
+	r.Compared["signet"] = 1
+	if src.Signet.ID != dst.Signet.ID || src.Signet.Name != dst.Signet.Name {
+		r.ContentMismatches = append(r.ContentMismatches, "signet "+src.Signet.ID)
+	}
 	srcRecords, err := src.revisions()
 	if err != nil {
 		return r, err

@@ -164,11 +164,38 @@ CREATE TABLE state_imports (
 ) STRICT;
 `
 
+// tablesV3 is the backup's own state (#283 PR 4): each stream's
+// continuity record, and each destination's progress through the stream.
+const tablesV3 = `
+CREATE TABLE backup_streams (
+  stream      TEXT PRIMARY KEY,
+  generation  TEXT NOT NULL,
+  next_seq    INTEGER NOT NULL,
+  prev        TEXT NOT NULL,       -- SHA-256 of the last sealed object's plaintext
+  salt1       INTEGER NOT NULL,
+  salt2       INTEGER NOT NULL,
+  frame       INTEGER NOT NULL,    -- WAL frames sealed
+  checksum1   INTEGER NOT NULL,
+  checksum2   INTEGER NOT NULL,
+  page_size   INTEGER NOT NULL,
+  marked      INTEGER NOT NULL,    -- 1: that WAL was fully sealed and checkpointed
+  updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE backup_progress (
+  stream      TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  generation  TEXT NOT NULL,
+  last_seq    INTEGER NOT NULL,    -- -1 none yet; -2 backlog dropped, waits for a later generation
+  PRIMARY KEY (stream, destination)
+) STRICT;
+`
+
 // Kind is server.db's schema history.
 var Kind = sqlstore.Kind{
 	Name:          "server",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2)},
+	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2), sqlstore.Exec(tablesV3)},
 }
 
 // Store is one open server.db.

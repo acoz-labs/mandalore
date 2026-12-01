@@ -612,6 +612,12 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 	return b.String()
 }
 
+// HistoryTables lists every history table: the append-only ones and the
+// three with one database-enforced exception each.
+func HistoryTables() []string {
+	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions")
+}
+
 // guardedTables refuse an INSERT whose key already exists, whatever the
 // connection's settings: a REPLACE would otherwise delete the old row
 // without firing DELETE triggers unless recursive triggers are on, and

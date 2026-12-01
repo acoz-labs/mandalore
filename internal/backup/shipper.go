@@ -1,0 +1,794 @@
+package backup
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+)
+
+// Source is one database the shipper backs up: a stream.
+type Source struct {
+	Stream string // "server" or a signet slug
+	Path   string // the database file
+	// Writer is the database's single-writer pool. A transaction on it
+	// holds SQLite's write lock (BEGIN IMMEDIATE), so no process commits
+	// while the shipper seals or checkpoints.
+	Writer *sql.DB
+	// Newest reads the newest write inside the shipper's lock: a signet's
+	// newest writes row. Nil for server.db, which has none.
+	Newest func(ctx context.Context, tx *sql.Tx) (id string, at int64, err error)
+}
+
+// Shipper backs up one stream. Its rules (docs/changes/283-sqlite-storage
+// /plan.md, PR 4):
+//   - Every seal and every checkpoint runs under the database's write lock,
+//     so the WAL it reads is stable and the newest write it records is
+//     exactly what the sealed frames hold.
+//   - Checkpoints are PASSIVE, on a dedicated connection with no
+//     transaction, while the writer connection holds BEGIN IMMEDIATE. One
+//     counts as complete only with busy 0 and every WAL frame
+//     checkpointed. RESTART and TRUNCATE are never used.
+//   - Each poll checks continuity: the same salts with frames continuing
+//     the recorded checksum, or a WAL restart after a complete checkpoint.
+//     Anything else starts a new generation; nothing ships across a gap.
+//   - Sealed objects wait in a spool; each destination uploads in order
+//     and has a backlog cap. A save never waits on any of this.
+type Shipper struct {
+	cfg   Config
+	keys  Keys
+	state *serverdb.Store
+	src   Source
+	now   func() time.Time
+	cap   int64
+
+	ckpt *sql.DB // dedicated checkpoint connection
+
+	// pin holds a read transaction on the WAL at the last sealed frame, as
+	// Litestream does. While it holds, no other process's checkpoint can
+	// copy past it or restart or truncate the WAL, so unsealed frames stay
+	// in the WAL. It is renewed after every seal, and after our own complete
+	// checkpoint (when it no longer holds the WAL, so a restart can go on).
+	pinDB *sql.DB
+	pin   *sql.Tx
+
+	uploadMu sync.Mutex // one upload at a time
+
+	mu         sync.Mutex
+	generation string
+	nextSeq    uint64
+	prev       string
+	pos        walPosition
+	marked     bool // pos's WAL was fully sealed and checkpointed
+	// markedFile is the database file's size and modification time when
+	// the mark was set. A WAL restart after our own complete checkpoint
+	// leaves the file untouched; a foreign checkpoint, which may have
+	// copied frames we never sealed, writes it. So a restart counts as
+	// continuous only while the file is as marked.
+	markedFile fileStamp
+}
+
+type fileStamp struct {
+	size    int64
+	modTime int64
+}
+
+func stamp(path string) (fileStamp, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}, err
+	}
+	return fileStamp{info.Size(), info.ModTime().UnixNano()}, nil
+}
+
+// Test hooks.
+var (
+	// beforeCheckpoint runs inside the write lock, just before the
+	// checkpoint; a test proves no write can commit then.
+	beforeCheckpoint func(ctx context.Context)
+	// spoolWrite writes a spool object durably; a test fails it midway.
+	spoolWrite = writeSynced
+	// openStore opens a destination; a test swaps in one that fails.
+	openStore = func(d Destination) (Store, error) { return d.Open() }
+	// afterDrillDir sees the drill's temporary directory.
+	afterDrillDir func(dir string)
+	// afterSpool fails just after the spool holds a new object, as a crash
+	// there would.
+	afterSpool func() error
+)
+
+// NewShipper opens a stream's shipper. Call Start before anything else.
+func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now func() time.Time) (*Shipper, error) {
+	if keys.Signing == nil {
+		return nil, errors.New("a shipper needs the signing key")
+	}
+	if now == nil {
+		now = time.Now
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.SpoolDir, src.Stream), 0700); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(0)")
+	q.Add("_pragma", "wal_autocheckpoint(0)")
+	ckpt, err := sql.Open("sqlite", "file:"+(&url.URL{Path: src.Path}).EscapedPath()+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	ckpt.SetMaxOpenConns(1)
+	pinDB, err := readOnly(src.Path)
+	if err != nil {
+		ckpt.Close()
+		return nil, err
+	}
+	pinDB.SetMaxOpenConns(1)
+	return &Shipper{cfg: cfg, keys: keys, state: state, src: src, now: now, cap: cfg.spoolCap(), ckpt: ckpt, pinDB: pinDB}, nil
+}
+
+// Close releases the pin and the shipper's connections.
+func (s *Shipper) Close() error {
+	s.releasePin()
+	return errors.Join(s.pinDB.Close(), s.ckpt.Close())
+}
+
+func (s *Shipper) releasePin() {
+	if s.pin != nil {
+		s.pin.Rollback()
+		s.pin = nil
+	}
+}
+
+// renewPin moves the pin to the database's current end. The caller holds
+// the write lock, so that end is exactly what was just sealed or
+// checkpointed.
+func (s *Shipper) renewPin(ctx context.Context) error {
+	s.releasePin()
+	tx, err := s.pinDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
+		tx.Rollback()
+		return err
+	}
+	s.pin = tx
+	return nil
+}
+
+// Generation is the stream's current generation.
+func (s *Shipper) Generation() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation
+}
+
+func newGeneration(now time.Time) string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("g%020d-%s", now.UnixNano(), hex.EncodeToString(b[:]))
+}
+
+// locked runs fn under the database's write lock and releases it without
+// committing anything.
+func (s *Shipper) locked(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.src.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return fn(tx)
+}
+
+// checkpoint runs a PASSIVE checkpoint on the dedicated connection. The
+// caller holds the write lock. It reports whether every frame was copied.
+func (s *Shipper) checkpoint(ctx context.Context) (bool, error) {
+	if beforeCheckpoint != nil {
+		beforeCheckpoint(ctx)
+	}
+	var busy, log, done int
+	if err := s.ckpt.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &log, &done); err != nil {
+		return false, err
+	}
+	return busy == 0 && log == done, nil
+}
+
+// Start begins a new generation: under the write lock, a complete
+// checkpoint, then the database file itself as the snapshot. After a
+// complete checkpoint with no writer able to commit, the file is exactly
+// the database at the recorded WAL point, page for page, so segments
+// replay onto it. A server always starts a new generation, which covers
+// whatever happened while it was down.
+func (s *Shipper) Start(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for attempt := 0; ; attempt++ {
+		var started bool
+		err := s.locked(ctx, func(tx *sql.Tx) error {
+			// The pin would hold back the checkpoint a snapshot needs; the
+			// write lock covers the WAL meanwhile.
+			s.releasePin()
+			complete, err := s.checkpoint(ctx)
+			if err != nil || !complete {
+				return err
+			}
+			pos, err := walEnd(s.src.Path + "-wal")
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(s.src.Path)
+			if err != nil {
+				return err
+			}
+			h := Header{Stream: s.src.Stream, Generation: newGeneration(s.now()), Seq: 0, Kind: KindSnapshot, Prev: zeroHash,
+				PageSize: pos.PageSize, Salt1: pos.Salt1, Salt2: pos.Salt2, Frame: pos.Frame}
+			if err := s.newest(ctx, tx, &h); err != nil {
+				return err
+			}
+			if err := s.sealAndSpool(h, data); err != nil {
+				return err
+			}
+			s.generation, s.pos, s.marked = h.Generation, pos, true
+			started = true
+			if s.markedFile, err = stamp(s.src.Path); err != nil {
+				return err
+			}
+			return s.renewPin(ctx)
+		})
+		if err != nil {
+			return err
+		}
+		if started {
+			// Recorded after the lock is released: server.db's own stream
+			// holds its only writer connection while locked.
+			if err := s.saveState(ctx); err != nil {
+				return err
+			}
+			return s.prune(ctx)
+		}
+		if attempt == 50 {
+			return errors.New("a reader kept the checkpoint from completing; no snapshot taken")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// walEnd is the position at the end of a WAL that has just been fully
+// checkpointed: its salts and committed frame count.
+func walEnd(path string) (walPosition, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return walPosition{}, nil
+	}
+	if err != nil {
+		return walPosition{}, err
+	}
+	h, err := readWALHeader(f)
+	f.Close()
+	if errors.Is(err, errNoWAL) {
+		return walPosition{}, nil
+	}
+	if err != nil {
+		return walPosition{}, err
+	}
+	frames, ck, err := readCommitted(path, h, 0, h.Checksum)
+	if err != nil {
+		return walPosition{}, err
+	}
+	return walPosition{Salt1: h.Salt1, Salt2: h.Salt2, Frame: uint32(len(frames)), Checksum: ck, PageSize: h.PageSize}, nil
+}
+
+func (s *Shipper) newest(ctx context.Context, tx *sql.Tx, h *Header) error {
+	h.SealedAt = s.now().UnixNano()
+	if s.src.Newest == nil {
+		return nil
+	}
+	id, at, err := s.src.Newest(ctx, tx)
+	if err != nil {
+		return err
+	}
+	h.WriteID, h.WriteAt = id, at
+	return nil
+}
+
+// Poll seals every committed frame not yet sealed, under the write lock,
+// and reports how many it sealed. A break in continuity starts a new
+// generation instead.
+func (s *Shipper) Poll(ctx context.Context) (int, error) {
+	s.mu.Lock()
+	n, broke, err := 0, false, error(nil)
+	err = s.locked(ctx, func(tx *sql.Tx) error {
+		var e error
+		n, broke, e = s.sealNew(ctx, tx)
+		return e
+	})
+	if err == nil && n > 0 {
+		err = s.saveState(ctx)
+	}
+	s.mu.Unlock()
+	if err == nil && broke {
+		return 0, s.Start(ctx)
+	}
+	return n, err
+}
+
+// Checkpoint seals every committed frame and checkpoints, all under one
+// write lock. Only a complete checkpoint records the WAL as fully sealed
+// and checkpointed, the mark that lets the next WAL restart continue the
+// generation.
+func (s *Shipper) Checkpoint(ctx context.Context) (bool, error) {
+	s.mu.Lock()
+	var complete, broke bool
+	err := s.locked(ctx, func(tx *sql.Tx) error {
+		var err error
+		if _, broke, err = s.sealNew(ctx, tx); err != nil || broke {
+			return err
+		}
+		if complete, err = s.checkpoint(ctx); err != nil || !complete {
+			return err
+		}
+		s.marked = true
+		if s.markedFile, err = stamp(s.src.Path); err != nil {
+			return err
+		}
+		return s.renewPin(ctx)
+	})
+	if err == nil && !broke {
+		err = s.saveState(ctx)
+	}
+	s.mu.Unlock()
+	if err == nil && broke {
+		return false, s.Start(ctx)
+	}
+	return complete, err
+}
+
+// sealNew reads the WAL under the lock and seals its new committed frames.
+// It reports a break in continuity rather than sealing across one.
+func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
+	if s.generation == "" {
+		return 0, true, nil
+	}
+	path := s.src.Path + "-wal"
+	// An emptied or deleted WAL lost nothing only after our own complete
+	// checkpoint, and only if nothing else has written the file since.
+	gone := func() (int, bool, error) {
+		if !s.marked {
+			return 0, s.pos.Frame > 0, nil
+		}
+		now, err := stamp(s.src.Path)
+		if err != nil {
+			return 0, false, err
+		}
+		return 0, now != s.markedFile, nil
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return gone()
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	h, err := readWALHeader(f)
+	info, statErr := f.Stat()
+	f.Close()
+	if errors.Is(err, errNoWAL) {
+		return gone()
+	}
+	if err != nil {
+		return 0, true, nil
+	}
+	if statErr != nil {
+		return 0, false, statErr
+	}
+	frameSize := int64(walFrameHeaderSize) + int64(h.PageSize)
+	var after uint32
+	var from [2]uint32
+	switch {
+	case s.pos.PageSize != 0 && h.PageSize != s.pos.PageSize:
+		return 0, true, nil
+	case h.Salt1 == s.pos.Salt1 && h.Salt2 == s.pos.Salt2 && s.pos.Salt1|s.pos.Salt2 != 0:
+		if info.Size() < walHeaderSize+int64(s.pos.Frame)*frameSize {
+			return 0, true, nil // a shorter WAL under the same salts
+		}
+		after, from = s.pos.Frame, s.pos.Checksum
+	case s.marked:
+		// A restart after our complete checkpoint continues the generation,
+		// but only if nothing else has checkpointed into the file since.
+		now, err := stamp(s.src.Path)
+		if err != nil {
+			return 0, false, err
+		}
+		if now != s.markedFile {
+			return 0, true, nil
+		}
+		after, from = 0, h.Checksum
+	default:
+		return 0, true, nil
+	}
+	frames, ck, err := readCommitted(path, h, after, from)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(frames) == 0 {
+		// Under the write lock no transaction is in progress; frames past
+		// the last commit are a rolled-back transaction's, not the log.
+		return 0, false, nil
+	}
+	var payload []byte
+	for _, fr := range frames {
+		payload = append(payload, fr.Raw...)
+	}
+	next := walPosition{Salt1: h.Salt1, Salt2: h.Salt2, Frame: after + uint32(len(frames)), Checksum: ck, PageSize: h.PageSize}
+	hd := Header{Stream: s.src.Stream, Generation: s.generation, Seq: s.nextSeq, Kind: KindSegment, Prev: s.prev,
+		PageSize: h.PageSize, Salt1: next.Salt1, Salt2: next.Salt2, Frame: next.Frame}
+	if err := s.newest(ctx, tx, &hd); err != nil {
+		return 0, false, err
+	}
+	if err := s.sealAndSpool(hd, payload); err != nil {
+		return 0, false, err
+	}
+	// The mark clears as soon as a poll sees a frame after the marked one.
+	s.pos, s.marked = next, false
+	return len(frames), false, s.renewPin(ctx)
+}
+
+// writeSynced writes a file and flushes it to disk before closing it.
+func writeSynced(name string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+// sealAndSpool seals an object and writes it to the spool. It advances the
+// chain only once the spool holds the object.
+func (s *Shipper) sealAndSpool(h Header, payload []byte) error {
+	data, sum, err := seal(h, payload, s.keys.Signing, s.keys.Recipients)
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(s.cfg.SpoolDir, filepath.FromSlash(ObjectName(h.Stream, h.Generation, h.Seq)))
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		return err
+	}
+	tmp := p + ".partial"
+	if err := spoolWrite(tmp, data, 0600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	// The object and its name are on disk before anything may checkpoint
+	// past the frames it holds: the spool is the only copy until upload.
+	if err := syncDir(filepath.Dir(p)); err != nil {
+		return err
+	}
+	if afterSpool != nil {
+		if err := afterSpool(); err != nil {
+			return err // a crash after the spool holds the object
+		}
+	}
+	s.prev, s.nextSeq = sum, h.Seq+1
+	return nil
+}
+
+func (s *Shipper) saveState(ctx context.Context) error {
+	_, err := s.state.DB.Writer.ExecContext(ctx, `INSERT INTO backup_streams (stream, generation, next_seq, prev, salt1, salt2, frame,
+		checksum1, checksum2, page_size, marked, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (stream) DO UPDATE SET generation = excluded.generation, next_seq = excluded.next_seq, prev = excluded.prev,
+		salt1 = excluded.salt1, salt2 = excluded.salt2, frame = excluded.frame, checksum1 = excluded.checksum1,
+		checksum2 = excluded.checksum2, page_size = excluded.page_size, marked = excluded.marked, updated_at = excluded.updated_at`,
+		s.src.Stream, s.generation, s.nextSeq, s.prev, s.pos.Salt1, s.pos.Salt2, s.pos.Frame, s.pos.Checksum[0], s.pos.Checksum[1],
+		s.pos.PageSize, s.marked, s.now().UnixNano())
+	return err
+}
+
+// ---- the spool and the destinations ----------------------------------------------
+
+type spooled struct {
+	name       string
+	generation string
+	seq        uint64
+	size       int64
+}
+
+func (s *Shipper) spool() ([]spooled, error) {
+	root := filepath.Join(s.cfg.SpoolDir, s.src.Stream)
+	var out []spooled
+	err := filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() || strings.HasSuffix(p, ".partial") {
+			return err
+		}
+		rel, err := filepath.Rel(s.cfg.SpoolDir, p)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		_, gen, seq, ok := parseName(name)
+		if !ok {
+			return nil
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		out = append(out, spooled{name, gen, seq, info.Size()})
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].generation != out[j].generation {
+			return out[i].generation < out[j].generation
+		}
+		return out[i].seq < out[j].seq
+	})
+	return out, err
+}
+
+// progress is where a destination stands: the generation it is in and the
+// last sequence number it holds there (-1 none; -2 backlog dropped, so it
+// needs a later generation from its snapshot).
+type progress struct {
+	generation string
+	lastSeq    int64
+}
+
+const dropped = -2
+
+func (s *Shipper) progressOf(ctx context.Context, dest string) (progress, error) {
+	var p progress
+	err := s.state.DB.Writer.QueryRowContext(ctx, "SELECT generation, last_seq FROM backup_progress WHERE stream = ? AND destination = ?", s.src.Stream, dest).Scan(&p.generation, &p.lastSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return progress{lastSeq: -1}, nil
+	}
+	return p, err
+}
+
+func (s *Shipper) setProgress(ctx context.Context, dest string, p progress) error {
+	_, err := s.state.DB.Writer.ExecContext(ctx, `INSERT INTO backup_progress (stream, destination, generation, last_seq) VALUES (?, ?, ?, ?)
+		ON CONFLICT (stream, destination) DO UPDATE SET generation = excluded.generation, last_seq = excluded.last_seq`, s.src.Stream, dest, p.generation, p.lastSeq)
+	return err
+}
+
+func (s *Shipper) setState(ctx context.Context, dest, state string, seq *uint64, snapshot bool) error {
+	var last any
+	if seq != nil {
+		last = int64(*seq)
+	}
+	var snap any
+	if snapshot {
+		snap = s.now().UnixNano()
+	}
+	_, err := s.state.DB.Writer.ExecContext(ctx, `INSERT INTO backup_state (stream, destination, last_segment, last_snapshot_at, state) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (stream, destination) DO UPDATE SET state = excluded.state,
+		last_segment = coalesce(excluded.last_segment, backup_state.last_segment),
+		last_snapshot_at = coalesce(excluded.last_snapshot_at, backup_state.last_snapshot_at)`, s.src.Stream, dest, last, snap, state)
+	return err
+}
+
+// needs reports whether a destination still needs a spooled object.
+func needs(p progress, o spooled) bool {
+	switch {
+	case o.generation > p.generation:
+		return true
+	case o.generation < p.generation || p.lastSeq == dropped:
+		return false
+	}
+	return int64(o.seq) > p.lastSeq
+}
+
+// Upload ships the spool to every destination in order. A failing
+// destination never blocks the others or a save; past its backlog cap its
+// backlog is dropped and it waits for a new generation, which starts as
+// soon as it answers again. A destination new to the stream waits for one
+// the same way.
+func (s *Shipper) Upload(ctx context.Context) error {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	return s.upload(ctx, true)
+}
+
+func (s *Shipper) upload(ctx context.Context, mayStart bool) error {
+	objects, err := s.spool()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	newGeneration := false
+	for _, d := range s.cfg.Destinations {
+		store, err := openStore(d)
+		if err != nil {
+			return err
+		}
+		p, err := s.progressOf(ctx, d.Name)
+		if err != nil {
+			return err
+		}
+		if p.generation == "" {
+			// New to the stream: it takes the current generation if the
+			// spool still holds its snapshot, else it starts at the next one.
+			p = progress{s.Generation(), dropped}
+			for _, o := range objects {
+				if o.generation == p.generation && o.seq == 0 {
+					p.lastSeq = -1
+				}
+			}
+			if err := s.setProgress(ctx, d.Name, p); err != nil {
+				return err
+			}
+		}
+		if p.lastSeq == dropped && mayStart && p.generation >= s.Generation() {
+			// Only a destination that accepts a write again gets a new
+			// generation; a listing alone proves nothing.
+			probe := s.src.Stream + "/.probe"
+			if err := store.Put(probe, []byte("probe")); err == nil {
+				store.Delete(probe)
+				newGeneration = true
+			}
+		}
+		if p.lastSeq == dropped && p.generation >= s.Generation() {
+			// It holds nothing of the current generation and waits for the
+			// next; until then it is failing, never shipped.
+			if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
+				return err
+			}
+			failures = append(failures, fmt.Errorf("destination %s: waiting for a new generation after its backlog was dropped", d.Name))
+			continue
+		}
+		// The current generation's snapshot isn't backlog: a destination
+		// that answers always gets the chance to upload it, so a database
+		// larger than the cap is still backed up.
+		var backlog int64
+		current := s.Generation()
+		for _, o := range objects {
+			if needs(p, o) && !(o.seq == 0 && o.generation == current) {
+				backlog += o.size
+			}
+		}
+		if backlog > s.cap {
+			if err := s.setProgress(ctx, d.Name, progress{s.Generation(), dropped}); err != nil {
+				return err
+			}
+			if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
+				return err
+			}
+			failures = append(failures, fmt.Errorf("destination %s: backlog over its cap, dropped", d.Name))
+			continue
+		}
+		state := "shipped"
+		for _, o := range objects {
+			if !needs(p, o) {
+				continue
+			}
+			if o.seq != 0 && o.generation != p.generation {
+				continue // a later generation starts at its snapshot
+			}
+			data, err := os.ReadFile(filepath.Join(s.cfg.SpoolDir, filepath.FromSlash(o.name)))
+			if err != nil {
+				return err
+			}
+			if err := store.Put(o.name, data); err != nil {
+				state = "failing"
+				failures = append(failures, fmt.Errorf("destination %s: %w", d.Name, err))
+				break
+			}
+			p = progress{o.generation, int64(o.seq)}
+			if err := s.setProgress(ctx, d.Name, p); err != nil {
+				return err
+			}
+			seq := o.seq
+			if err := s.setState(ctx, d.Name, "pending", &seq, o.seq == 0); err != nil {
+				return err
+			}
+		}
+		if err := s.setState(ctx, d.Name, state, nil, false); err != nil {
+			return err
+		}
+	}
+	if err := s.trimSpool(ctx, objects); err != nil {
+		return err
+	}
+	if newGeneration {
+		if err := s.Start(ctx); err != nil {
+			return err
+		}
+		return s.upload(ctx, false)
+	}
+	return errors.Join(failures...)
+}
+
+// trimSpool removes objects no destination still needs.
+func (s *Shipper) trimSpool(ctx context.Context, objects []spooled) error {
+	var all []progress
+	for _, d := range s.cfg.Destinations {
+		p, err := s.progressOf(ctx, d.Name)
+		if err != nil {
+			return err
+		}
+		all = append(all, p)
+	}
+	current := s.Generation()
+	for _, o := range objects {
+		needed := false
+		for _, p := range all {
+			if needs(p, o) {
+				needed = true
+			}
+		}
+		// The current generation's objects stay until every destination has
+		// them; older ones go once nobody needs them.
+		_ = current
+		if !needed {
+			if err := os.Remove(filepath.Join(s.cfg.SpoolDir, filepath.FromSlash(o.name))); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// prune keeps the newest generations at every destination and deletes
+// older ones whole, never the middle of a chain.
+func (s *Shipper) prune(ctx context.Context) error {
+	keep := s.cfg.retain()
+	for _, d := range s.cfg.Destinations {
+		store, err := openStore(d)
+		if err != nil {
+			return err
+		}
+		names, err := store.List(s.src.Stream + "/")
+		if err != nil {
+			continue // an unreachable destination is pruned next time
+		}
+		gens := map[string][]string{}
+		for _, n := range names {
+			if _, g, _, ok := parseName(n); ok {
+				gens[g] = append(gens[g], n)
+			}
+		}
+		var order []string
+		for g := range gens {
+			order = append(order, g)
+		}
+		sort.Strings(order)
+		for i := 0; i+keep < len(order); i++ {
+			for _, n := range gens[order[i]] {
+				if err := store.Delete(n); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}

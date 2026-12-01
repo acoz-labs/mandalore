@@ -433,7 +433,8 @@ answer.
   completes.
 
   The server checkpoints when the WAL passes a size threshold (default
-  4 MiB) or after an idle interval. No read transaction pins the WAL. The
+  4 MiB) or after an idle interval. No read transaction pins the WAL (as built, PR 4 adds a pin after its
+  self-review: see "PR 4 as built"). The
   write lock alone ensures that nothing is checkpointed before it is
   sealed.
 - **Local spool.** Sealed objects wait in a `0700` spool directory under
@@ -551,9 +552,8 @@ answer.
 - **Config**: backup destinations, recipients, the verification public
   key, and the names of the environment variables that hold the age
   identity and the signing key. The secret values themselves, and any
-  destination credentials, come only from the environment (`batvault
-  exec` in the owner's deployment). Docs name the variables, never
-  values.
+  destination credentials, come only from the process environment, given
+  from a secret store. Docs name the variables, never values.
 - **The owner's offline key** (the note's open question): health warns
   while the recipients include no identity other than the server's own,
   because a restore after losing the server needs one. A setup step that
@@ -561,6 +561,61 @@ answer.
   release's setup work; PR 8 records this in the note.
 - **`cmd/mandalore`**: `backup restore --to DIR [--at TIME]` and `backup
   drill`.
+
+**PR 4 as built.** The rules above, with these details and departures,
+also recorded in `03-history-and-portability.md` ("Build decisions"):
+
+- **Snapshot.** It is the database file copied under the write lock right
+  after a complete checkpoint, not the online backup API. That copy is page
+  for page the database at the recorded WAL point, which segments must
+  replay onto, and SQL doesn't expose a read transaction's WAL position.
+- **Segments are sealed under the write lock**, so the frames read and the
+  newest write recorded agree exactly. Polling still finds other
+  processes' commits.
+- **The continuity mark also records the database file's size and
+  modification time.** A foreign checkpoint followed by a WAL restart
+  inside one poll looked like our own restart, and would have dropped an
+  unsealed commit from the backup; this PR's continuity test found
+  it.
+- **Retention** keeps the newest 30 generations whole, which is 30 daily
+  snapshots once the scheduler starts one a day.
+- **From PR 4's self-review** (2 high, 4 medium, 9 low; all fixed):
+  - **Large databases.** The cap no longer counts the current
+    generation's snapshot. A database larger than the cap still ships,
+    and uploads don't churn generations; the spool holds at most the cap
+    plus one snapshot.
+  - **Unverifiable snapshots.** A restore passes over a newest generation
+    whose snapshot doesn't verify, and reports it.
+  - **`--at`.** It stops before a missing object past the time, and the
+    error prints the nanosecond.
+  - **A pin, as Litestream holds.** It keeps another process's checkpoint
+    from dropping unsealed frames; the file stamp alone depended on
+    modification-time resolution. The stamp is now checked on an emptied
+    or deleted WAL too.
+  - **The drill** no longer fails on a live server's later writes in
+    whole-compared tables, or on an upload during the drill. Its health
+    message carries timings and no error text, and its plaintext copy
+    lives beside the spool.
+  - **Smaller fixes.** A directory destination's root must exist; the
+    server's identity must be a recipient; a failed restore removes
+    SQLite's sidecars; uploads are serialised.
+  - **Tests** were added for every surviving mutant the review listed. The
+    oracle gains a server restart with a last-close checkpoint, foreign
+    checkpoints, a crash after the spool write, and a check that the point
+    recorded as shipped restores.
+- **The driving loop** (poll every second, checkpoint on size or
+  idleness, upload, daily generation) is PR 6's scheduler; PR 4 provides
+  the operations.
+- **The backup configuration** is its own file until PR 5 folds it into
+  the server's. The CLI is `mandalore backup restore --config FILE
+  --stream NAME --to DIR [--at TIME]` and `mandalore backup drill --config
+  FILE --server-db FILE --stream NAME --database FILE`.
+- **`server.db` schema step 3** adds `backup_streams` and
+  `backup_progress`.
+- **Also from PR 3's review:** a verification failure writes no server
+  state (tested); the 2.x working copy lives beside `signet.db` and an
+  interrupted run's copy is swept; verification compares the signet's ID
+  and name with the archived `signet.json`.
 
 ### PR 5: the server on SQLite
 
