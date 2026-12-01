@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,8 +20,8 @@ import (
 // directory and signet checkouts, each pushed to a bare remote. Every value
 // is synthetic.
 type TwoXServer struct {
-	Config, StateDir string
-	Signets          map[string]TwoXSignet
+	Config, StateDir, Listen string
+	Signets                  map[string]TwoXSignet
 }
 
 // TwoXSignet is one signet of a TwoXServer.
@@ -94,8 +96,16 @@ func NewTwoXServer(t testing.TB, keepLocal bool, slugs ...string) TwoXServer {
 	}
 	putJSON(t, filepath.Join(srv.StateDir, "oauth.json"), syntheticOAuth(slugs))
 	srv.Config = filepath.Join(base, "server.json")
+	// A port nothing listens on: the stopped server's.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	srv.Listen = "127.0.0.1:" + port
 	putJSON(t, srv.Config, map[string]any{
-		"listen": "127.0.0.1:8730", "public_url": "http://localhost:8730", "state_dir": srv.StateDir,
+		"listen": srv.Listen, "public_url": "http://localhost:" + port, "state_dir": srv.StateDir,
 		"owner": map[string]string{"name": "Synthetic owner"}, "signets": configs})
 	return srv
 }
@@ -168,6 +178,13 @@ func extend(t testing.TB, root, device, signetID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	empty := ""
+	blank := author
+	blank.Model, blank.SessionID = &empty, &empty
+	viaBlank, err := svc.As(blank)
+	if err != nil {
+		t.Fatal(err)
+	}
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -179,6 +196,9 @@ func extend(t testing.TB, root, device, signetID string) {
 	first, err := viaMCP.Remember(memory.Write{Kind: "decision", Summary: "Garden uses raised beds", Body: "Cedar beds.", Basis: "observation", Reason: "planned", Scope: &garden})
 	must(err)
 	second, err := svc.Remember(memory.Write{Kind: "decision", Summary: "Garden uses raised beds, 1.2 m wide", Body: "Cedar beds, 1.2 m.", Basis: "observation", Reason: "measured", Scope: &garden, RecordID: first.RecordID, Supersedes: []string{first.ID}})
+	must(err)
+	// 2.x accepts an empty model and session; they must stay empty strings.
+	_, err = viaBlank.AppendJournal("note", "Recorded with an empty model", nil)
 	must(err)
 	bankFact, err := svc.Remember(memory.Write{Kind: "fact", Summary: "Bank branch closes Fridays", Body: "Early close.", Basis: "observation", Reason: "seen", Scope: &bank})
 	must(err)
@@ -204,6 +224,20 @@ func extend(t testing.TB, root, device, signetID string) {
 	_, err = svc.ChangeVisibility(t.Context(), "restore", memory.VisibilityWrite{RecordID: bankFact.RecordID, ContentHeads: c, VisibilityHeads: v, Reason: "still true"})
 	must(err)
 	_, err = svc.Move(memory.MoveWrite{RecordID: misfiled.RecordID, Scope: garden, ContentHeads: []string{misfiled.ID}, MoveHeads: []string{}, Reason: "misfiled"})
+	must(err)
+	// A correction after the restore carries visibility references.
+	c, _ = heads(bankFact.RecordID)
+	_, err = svc.Remember(memory.Write{Kind: "fact", Summary: "Bank branch closes Fridays at noon", Body: "Noon close.", Basis: "observation", Reason: "checked", Scope: &bank, RecordID: bankFact.RecordID, Supersedes: c})
+	must(err)
+	// A legacy local reference: promoted from, then disconnected.
+	pin := memory.SourcePin{Algorithm: "sha256", Value: hashOf("synthetic notes")}
+	local, err := svc.WriteFoundling(memory.FoundlingWrite{Name: "Synthetic notes", Description: "A folder of synthetic notes.", Source: memory.FoundlingSource{Kind: "local", Locator: "synthetic-notes"}, Pin: pin, State: "active", Reason: "added"})
+	must(err)
+	origin := &memory.ExternalOrigin{FoundlingID: local.FoundlingID, RegistrationRevisionID: local.ID, SourceIdentity: local.Source, SourcePin: local.Pin,
+		RelativeLocator: "notes/seeds.md", ContentSHA256: hashOf("seed notes"), OriginalAuthor: "Synthetic author"}
+	_, err = svc.RememberFromFoundling(memory.Write{Kind: "fact", Summary: "Seeds come from the co-op", Body: "Heirloom seeds.", Basis: "import", Reason: "promoted", ExternalOrigin: origin, Scope: &garden}, func() error { return nil })
+	must(err)
+	_, err = svc.WriteFoundling(memory.FoundlingWrite{FoundlingID: local.FoundlingID, Name: local.Name, Description: local.Description, Source: local.Source, Pin: local.Pin, State: "disconnected", Supersedes: []string{local.ID}, Reason: "folder gone"})
 	must(err)
 
 	// What a second clone wrote before the two synced.

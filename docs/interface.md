@@ -448,7 +448,8 @@ Migration from 2.x:
   `DIR/server.db`. It writes nothing in 2.x: it reads the checkout's
   pinned `HEAD` commit through Git with optional locks off, and it probes
   the 2.x locks without creating them. Its preflight refuses a running
-  writer, a dirty checkout or one not on `main`, format 1, pending write
+  2.x server (anything answering on its `listen` address), a write in
+  progress, a dirty checkout or one not on `main`, format 1, pending write
   intents, an unpushed backup, and a remote `main` that differs from
   `HEAD`. `--no-remote-check REASON` skips only the last of these, and
   the reason is recorded in the receipt. Every file is kept verbatim in

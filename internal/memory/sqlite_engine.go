@@ -188,7 +188,14 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 	}
 	// The server refuses a signet whose latest migration isn't verified
 	// (docs/design/3.0/01-data-model.md, migrations).
-	if _, state, migrated, err := s.db.db.LatestMigration(bg); err != nil || migrated && state != signetdb.MigrationVerified {
+	_, state, migrated, err := s.db.db.LatestMigration(bg)
+	if err == nil && !migrated {
+		// A migrated signet whose migration was never recorded.
+		if origin, merr := s.db.db.Meta(bg, "origin"); merr == nil && origin == signetdb.OriginMigration {
+			state, migrated = "unrecorded", true
+		}
+	}
+	if err != nil || migrated && state != signetdb.MigrationVerified {
 		s.Close()
 		if err == nil {
 			err = fmt.Errorf("signet's migration is %s, not verified; rerun or verify it first", state)

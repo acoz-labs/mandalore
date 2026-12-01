@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"io"
+	"os"
+	"strings"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/migrate2x"
@@ -30,7 +32,10 @@ func runMigrate3(ctx context.Context, args []string, out io.Writer) int {
 		}
 		r, err := migrate2x.FromTwoX(ctx, o)
 		if err != nil {
-			failed := api.Failure("migration.failed", err.Error(), r.MigrationID != "")
+			// Once signet.db exists the migration has written, recorded or not.
+			_, statErr := os.Lstat(migrate2x.SignetPath(o.To, o.Slug))
+			wrote := r.MigrationID != "" || statErr == nil && !strings.Contains(err.Error(), "already migrated") && !strings.Contains(err.Error(), "rerun")
+			failed := api.Failure("migration.failed", err.Error(), wrote)
 			if r.MigrationID != "" {
 				failed.Result = r
 			}

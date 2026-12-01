@@ -96,7 +96,6 @@ func ImportFrom2x(src, dst *Store, migrationID string) error {
 
 type object2x struct {
 	at, id string
-	rank   int // sources before revisions at the same time
 	put    func(*sqliteStore) error
 }
 
@@ -126,42 +125,42 @@ func (s *Store) objects2x() ([]object2x, error) {
 		if err := s.readSource(id, &src); err != nil {
 			return nil, err
 		}
-		items = append(items, object2x{src.RecordedAt, src.ID, 0, func(b *sqliteStore) error { return b.putSource(src) }})
+		items = append(items, object2x{src.RecordedAt, src.ID, func(b *sqliteStore) error { return b.putSource(src) }})
 	}
 	records, err := s.revisions()
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range records {
-		items = append(items, object2x{r.RecordedAt, r.ID, 1, func(b *sqliteStore) error { return b.putRevision(r) }})
+		items = append(items, object2x{r.RecordedAt, r.ID, func(b *sqliteStore) error { return b.putRevision(r) }})
 	}
 	events, err := s.visibilityEvents()
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range events {
-		items = append(items, object2x{e.RecordedAt, e.ID, 2, func(b *sqliteStore) error { return b.putVisibility(e) }})
+		items = append(items, object2x{e.RecordedAt, e.ID, func(b *sqliteStore) error { return b.putVisibility(e) }})
 	}
 	moves, err := s.moves()
 	if err != nil {
 		return nil, err
 	}
 	for _, m := range moves {
-		items = append(items, object2x{m.RecordedAt, m.ID, 2, func(b *sqliteStore) error { return b.putMove(m) }})
+		items = append(items, object2x{m.RecordedAt, m.ID, func(b *sqliteStore) error { return b.putMove(m) }})
 	}
 	labels, err := s.ScopeLabels()
 	if err != nil {
 		return nil, err
 	}
 	for _, l := range labels {
-		items = append(items, object2x{l.RecordedAt, l.ID, 2, func(b *sqliteStore) error { return b.putLabel(l) }})
+		items = append(items, object2x{l.RecordedAt, l.ID, func(b *sqliteStore) error { return b.putLabel(l) }})
 	}
 	journal, err := s.journalEntries("", nil)
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range journal {
-		items = append(items, object2x{e.RecordedAt, e.ID, 2, func(b *sqliteStore) error { return b.putJournal(e) }})
+		items = append(items, object2x{e.RecordedAt, e.ID, func(b *sqliteStore) error { return b.putJournal(e) }})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
@@ -170,9 +169,8 @@ func (s *Store) objects2x() ([]object2x, error) {
 		if ea == nil && eb == nil && !ta.Equal(tb) {
 			return ta.Before(tb)
 		}
-		if a.rank != b.rank {
-			return a.rank < b.rank
-		}
+		// Time, then ID (the note's order for a scope's creating object).
+		// Foreign keys are checked at commit, so evidence needn't come first.
 		return a.id < b.id
 	})
 	return items, nil
@@ -191,9 +189,14 @@ type MigrationReceipt struct {
 	SampleRevisions  []string          `json:"sample_revisions"`
 	SampleJournal    []string          `json:"sample_journal_entries"`
 	SampleMismatches []string          `json:"sample_mismatches"`
-	SearchChecked    int               `json:"search_parity_checked"`
-	SearchMismatches []string          `json:"search_parity_mismatches"`
-	OK               bool              `json:"ok"`
+	// Compared counts the objects of the smaller types compared field by
+	// field: every source, device, label, visibility event, move,
+	// registration revision and adoption source.
+	Compared          map[string]int `json:"compared"`
+	ContentMismatches []string       `json:"content_mismatches"`
+	SearchChecked     int            `json:"search_parity_checked"`
+	SearchMismatches  []string       `json:"search_parity_mismatches"`
+	OK                bool           `json:"ok"`
 }
 
 // SampleSize is how many revisions, and how many journal entries, the
@@ -206,7 +209,8 @@ const SampleSize = 200
 // search parity for the sampled records. It changes nothing.
 func Verify2x(src, dst *Store, rng *rand.Rand) (MigrationReceipt, error) {
 	r := MigrationReceipt{Counts: map[string][2]int{}, StateMismatches: []string{}, NameMismatches: []string{},
-		SampleRevisions: []string{}, SampleJournal: []string{}, SampleMismatches: []string{}, SearchMismatches: []string{}}
+		SampleRevisions: []string{}, SampleJournal: []string{}, SampleMismatches: []string{}, SearchMismatches: []string{},
+		Compared: map[string]int{}, ContentMismatches: []string{}}
 	if src.db != nil || dst.db == nil {
 		return r, errors.New("verification compares a 2.x file signet with signet.db")
 	}
@@ -299,6 +303,11 @@ func Verify2x(src, dst *Store, rng *rand.Rand) (MigrationReceipt, error) {
 		}
 	}
 
+	// Every object of the smaller types, field by field.
+	if err := r.compareAll(src, dst); err != nil {
+		return r, err
+	}
+
 	// Search parity: each sampled record's summary, recalled with 2.x
 	// keyword ranking in its current scope, is found on both or neither.
 	srcSvc, dstSvc := &Service{store: src}, &Service{store: dst}
@@ -343,7 +352,7 @@ func Verify2x(src, dst *Store, rng *rand.Rand) (MigrationReceipt, error) {
 	}
 	sort.Strings(r.StateMismatches)
 	sort.Strings(r.NameMismatches)
-	r.OK = len(r.StateMismatches) == 0 && len(r.NameMismatches) == 0 && len(r.SampleMismatches) == 0 && len(r.SearchMismatches) == 0
+	r.OK = len(r.StateMismatches) == 0 && len(r.NameMismatches) == 0 && len(r.SampleMismatches) == 0 && len(r.SearchMismatches) == 0 && len(r.ContentMismatches) == 0
 	for _, c := range r.Counts {
 		if c[0] != c[1] {
 			r.OK = false
@@ -487,4 +496,187 @@ func comparable2x(doc any) any {
 		return x
 	}
 	return walk(v)
+}
+
+// compareAll compares every source, device, label, visibility event, move
+// and registration revision field by field (times as instants, ID lists as
+// sets), and checks each adoption source against its 2.x heads with a
+// mapping written here, apart from the one the import uses.
+func (r *MigrationReceipt) compareAll(src, dst *Store) error {
+	mismatch := func(kind, id string) { r.ContentMismatches = append(r.ContentMismatches, kind+" "+id) }
+	compare := func(kind string, want, got map[string]any) {
+		for id, w := range want {
+			r.Compared[kind]++
+			g, ok := got[id]
+			if !ok || !reflect.DeepEqual(comparable2x(g), comparable2x(w)) {
+				mismatch(kind, id)
+			}
+		}
+		for id := range got {
+			if _, ok := want[id]; !ok {
+				mismatch(kind, id)
+			}
+		}
+	}
+	byID := func(n int, at func(int) (string, any)) map[string]any {
+		out := map[string]any{}
+		for i := range n {
+			id, v := at(i)
+			out[id] = v
+		}
+		return out
+	}
+
+	// Sources.
+	entries, err := os.ReadDir(filepath.Join(src.Root, "memory/sources"))
+	if err != nil {
+		return err
+	}
+	wantSources := map[string]any{}
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok {
+			continue
+		}
+		var s Source
+		if err := src.readSource(id, &s); err != nil {
+			return err
+		}
+		wantSources[id] = s
+	}
+	gotSources, err := dst.db.sources()
+	if err != nil {
+		return err
+	}
+	compare("source", wantSources, byID(len(gotSources), func(i int) (string, any) { return gotSources[i].ID, gotSources[i] }))
+
+	// Devices: labels as 2.x recorded them.
+	ids, err := src.DeviceIDs()
+	if err != nil {
+		return err
+	}
+	wantDevices := map[string]any{}
+	for _, id := range ids {
+		var d Device
+		if err := readJSON(filepath.Join(src.Root, "provenance/devices", id+".json"), &d); err != nil {
+			return err
+		}
+		wantDevices[id] = d
+	}
+	gotIDs, err := dst.db.deviceIDs()
+	if err != nil {
+		return err
+	}
+	gotDevices := map[string]any{}
+	for _, id := range gotIDs {
+		d, err := dst.db.device(dst.db.db.Reader(), id)
+		if err != nil {
+			return err
+		}
+		gotDevices[id] = d
+	}
+	compare("device", wantDevices, gotDevices)
+
+	// Labels, visibility events, moves, registration revisions.
+	sl, err := src.ScopeLabels()
+	if err != nil {
+		return err
+	}
+	dl, err := dst.ScopeLabels()
+	if err != nil {
+		return err
+	}
+	compare("label", byID(len(sl), func(i int) (string, any) { return sl[i].ID, sl[i] }), byID(len(dl), func(i int) (string, any) { return dl[i].ID, dl[i] }))
+	se, err := src.visibilityEvents()
+	if err != nil {
+		return err
+	}
+	de, err := dst.visibilityEvents()
+	if err != nil {
+		return err
+	}
+	compare("visibility event", byID(len(se), func(i int) (string, any) { return se[i].ID, se[i] }), byID(len(de), func(i int) (string, any) { return de[i].ID, de[i] }))
+	sm, err := src.moves()
+	if err != nil {
+		return err
+	}
+	dm, err := dst.moves()
+	if err != nil {
+		return err
+	}
+	compare("move", byID(len(sm), func(i int) (string, any) { return sm[i].ID, sm[i] }), byID(len(dm), func(i int) (string, any) { return dm[i].ID, dm[i] }))
+	sr, err := src.FoundlingRegistrations()
+	if err != nil {
+		return err
+	}
+	dr, err := dst.FoundlingRegistrations()
+	if err != nil {
+		return err
+	}
+	compare("registration", byID(len(sr), func(i int) (string, any) { return sr[i].ID, sr[i] }), byID(len(dr), func(i int) (string, any) { return dr[i].ID, dr[i] }))
+
+	// Adoption sources: one per foundling, from its heads
+	// (docs/design/3.0/01-data-model.md, the mapping's registration row).
+	superseded := map[string]bool{}
+	for _, reg := range sr {
+		for _, p := range reg.Supersedes {
+			superseded[p] = true
+		}
+	}
+	heads := map[string][]FoundlingRegistration{}
+	for _, reg := range sr {
+		if !superseded[reg.ID] {
+			heads[reg.FoundlingID] = append(heads[reg.FoundlingID], reg)
+		}
+	}
+	want := map[string]any{}
+	for id, hs := range heads {
+		sort.Slice(hs, func(i, j int) bool { return hs[i].ID < hs[j].ID })
+		h := hs[0]
+		mode := "legacy"
+		if h.Mode == "canon" {
+			mode = "canon"
+		}
+		adapter := map[string]string{"git": "git", "local": "folder"}[h.Source.Kind]
+		if mode == "canon" {
+			adapter = "signet2"
+		}
+		state := "paused"
+		if len(hs) == 1 && h.State == "active" {
+			state = "active"
+		}
+		row := []string{adapter, mode, state}
+		if len(hs) == 1 {
+			row = append(row, h.Name, h.Description, h.Source.Locator, h.Branch, h.SourceSignetID, h.Pin.Algorithm, h.Pin.Value)
+		}
+		want[id] = row
+	}
+	rows, err := dst.db.db.Reader().QueryContext(bg, `SELECT source_id, adapter, mode, state, name, description, coalesce(locator, ''),
+		coalesce(branch, ''), coalesce(expected_signet_id, ''), coalesce(pin_algorithm, ''), coalesce(pin, ''), in_context FROM adoption_sources`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	got := map[string]any{}
+	for rows.Next() {
+		var id, name, desc, locator, branch, signet, alg, pin string
+		var inContext int
+		row := make([]string, 3)
+		if err := rows.Scan(&id, &row[0], &row[1], &row[2], &name, &desc, &locator, &branch, &signet, &alg, &pin, &inContext); err != nil {
+			return err
+		}
+		if len(heads[id]) == 1 {
+			row = append(row, name, desc, locator, branch, signet, alg, pin)
+		}
+		if inContext != 1 {
+			row = append(row, "in_context off")
+		}
+		got[id] = row
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	compare("adoption source", want, got)
+	sort.Strings(r.ContentMismatches)
+	return nil
 }

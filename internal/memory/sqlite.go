@@ -264,9 +264,9 @@ func (b *sqliteStore) record(tx *signetdb.Tx, a Authorship, at string) error {
 	}
 	actor := a.Actor
 	if b.migration != "" {
-		return b.migrationRecord(tx, signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: derefOr(a.Model), TransportSession: derefOr(a.SessionID)}, ns)
+		return b.migrationRecord(tx, signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: a.Model, TransportSession: a.SessionID}, ns)
 	}
-	return tx.Record(signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: derefOr(a.Model), TransportSession: derefOr(a.SessionID), Via: b.via}, ns)
+	return tx.Record(signetdb.Provenance{DeviceID: a.DeviceID, Actor: &actor, Harness: a.Harness, Model: a.Model, TransportSession: a.SessionID, Via: b.via}, ns)
 }
 
 // ns parses a stored time: strictly UTC for new writes, any RFC 3339 for a

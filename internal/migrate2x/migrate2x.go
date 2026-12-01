@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	mrand "math/rand/v2"
+	"net"
 	"os"
 	"os/exec"
 	"path"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
@@ -215,26 +217,38 @@ func FromTwoX(ctx context.Context, o Options) (Receipt, error) {
 // failed, running or unreadable ones must be removed before a rerun.
 func refuseRerun(ctx context.Context, target string) error {
 	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		// SQLite would replay a stale WAL into the new file.
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, err := os.Lstat(target + suffix); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s%s is left from an earlier run; remove %s, %s-wal and %s-shm, then rerun", target, suffix, target, target, target)
+			}
+		}
 		return nil
 	}
 	s, err := signetdb.OpenReadOnly(ctx, target, signetdb.Options{})
 	if err != nil {
-		return fmt.Errorf("%s exists and isn't a readable signet; remove it and rerun", target)
+		return fmt.Errorf("%s exists and isn't a readable signet; remove it and rerun (with its -wal and -shm files)", target)
 	}
 	defer s.Close()
 	_, state, ok, err := s.LatestMigration(ctx)
 	switch {
 	case err != nil || !ok:
-		return fmt.Errorf("%s exists with no migration; remove it and rerun", target)
+		return fmt.Errorf("%s exists with no migration; remove it and rerun (with its -wal and -shm files)", target)
 	case state == signetdb.MigrationVerified:
 		return fmt.Errorf("already migrated: %s", target)
 	}
-	return fmt.Errorf("%s holds a %s migration; remove it and rerun", target, state)
+	return fmt.Errorf("%s holds a %s migration; remove it and rerun (with its -wal and -shm files)", target, state)
 }
 
 // ---- preflight ------------------------------------------------------------------
 
 func preflight(ctx context.Context, cfg server.Config, sc server.SignetConfig, noRemoteCheck string) (string, error) {
+	// The 2.x server holds its locks only while it writes, so a running but
+	// idle server is found by its listener: anything answering there refuses.
+	if conn, err := net.DialTimeout("tcp", cfg.Listen, 500*time.Millisecond); err == nil {
+		conn.Close()
+		return "", fmt.Errorf("something answers on %s; stop the 2.x server first", cfg.Listen)
+	}
 	// The 2.x writer lock and the OAuth state lock are free. Neither file is
 	// created: a missing one is free.
 	for _, lock := range []string{filepath.Join(sc.Root, ".mandalore", "write.lock"), filepath.Join(cfg.StateDir, "oauth.lock")} {
@@ -244,7 +258,7 @@ func preflight(ctx context.Context, cfg server.Config, sc server.SignetConfig, n
 	}
 	top, err := git(ctx, sc.Root, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", errors.New("the signet root isn't a Git checkout")
+		return "", errors.New("the signet root isn't a Git checkout, or Git refuses it (check its owner and safe.directory)")
 	}
 	root, err := filepath.EvalSymlinks(sc.Root)
 	if err != nil {
@@ -320,7 +334,12 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 func gitBytes(ctx context.Context, dir string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// Config the user or the repository sets can't make a read write or run
+	// anything: no filesystem monitor (it starts a daemon and writes under
+	// .git), no untracked cache, no hooks, no ext transport.
+	overrides := []string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null",
+		"-c", "protocol.ext.allow=never", "-c", "core.splitIndex=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
+	cmd := exec.CommandContext(ctx, "git", append(overrides, args...)...)
 	cmd.Env = signetsync.CleanEnvironment()
 	cmd.Stdin = stdin
 	var out, errout bytes.Buffer
@@ -530,7 +549,7 @@ func Verify(ctx context.Context, to string) ([]SignetVerification, bool, error) 
 		if err != nil {
 			v.Error = err.Error()
 		}
-		if err != nil || !v.Receipt.OK {
+		if err != nil || !v.Receipt.OK || v.State != signetdb.MigrationVerified {
 			ok = false
 		}
 		out = append(out, v)

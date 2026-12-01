@@ -345,6 +345,34 @@ both.
   signet whose latest migration isn't verified. That arrives here rather
   than in PR 5, so the rule is tested where migrations are made.
 
+- **From PR 3's self-review:**
+  - **Git config.** Every Git call passes `-c core.fsmonitor=false`
+    (and turns off the untracked cache, hooks, the ext transport, the
+    split index and automatic maintenance). A user's global
+    `core.fsmonitor=true` otherwise starts a daemon that writes under
+    `.git`.
+  - **Running server.** Preflight refuses when anything answers on the
+    2.x server's `listen` address, because 2.x holds its locks only
+    while it writes.
+  - **Reruns.** A rerun refuses leftover `-wal` and `-shm` files, and
+    the message names all three files, so a stale WAL is never replayed
+    into a new file.
+  - **`migrate verify`** passes only verified migrations.
+  - **Origin mark.** A migrated signet records `origin` in
+    `signet_meta` in its creating write, so a crash before its
+    migration is recorded still leaves a signet nothing serves.
+  - **Empty strings.** 2.x's empty-string model and session stay empty
+    strings, not NULL (`Provenance.Model` and `TransportSession` are
+    pointers).
+  - **Verification** compares every source, device, label, visibility
+    event, move and registration revision field by field, and checks
+    each adoption source against its 2.x heads with a mapping separate
+    from the import's.
+  - **The fixture** gains a legacy local source that was promoted from
+    and then disconnected, a correction carrying visibility references,
+    and a write with an empty model and session.
+  - **Import order** is time, then ID, as the note says.
+
 **PR 2's review low (b):** a second writer in another process waits up to
 the busy timeout (5 s) before `ErrWriterBusy`, where 2.x refuses at once.
 That follows the note: the admin CLI waits on `busy_timeout` instead of
