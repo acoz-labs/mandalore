@@ -50,13 +50,6 @@ type snapshot struct {
 func hash(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
 
 func documentDigest(documents map[string][]byte) string {
-	digest, _ := documentDigestContext(context.Background(), documents)
-	return digest
-}
-
-// documentDigestContext is documentDigest that stops between documents once
-// ctx is done.
-func documentDigestContext(ctx context.Context, documents map[string][]byte) (string, error) {
 	names := make([]string, 0, len(documents))
 	for name := range documents {
 		names = append(names, name)
@@ -64,24 +57,10 @@ func documentDigestContext(ctx context.Context, documents map[string][]byte) (st
 	sort.Strings(names)
 	h := sha256.New()
 	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
 		fmt.Fprintf(h, "%d:%s:%d:", len(name), name, len(documents[name]))
 		_, _ = h.Write(documents[name])
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-type walkHookKey struct{}
-
-// withWalkHook makes local reference walks under ctx call hook before reading
-// each file. Only tests set a hook, to stall a walk.
-func withWalkHook(ctx context.Context, hook func(context.Context)) context.Context {
-	if hook == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, walkHookKey{}, hook)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func canonicalDirectory(root string) (string, error) {
@@ -203,12 +182,6 @@ func observeOnce(ctx context.Context, source memory.FoundlingSource, root string
 				s.View.Excluded++
 				return nil
 			}
-			if hook, ok := ctx.Value(walkHookKey{}).(func(context.Context)); ok {
-				hook(ctx)
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			data, err := readRegular(confined, name)
 			if err != nil {
 				return err
@@ -242,9 +215,7 @@ func observeOnce(ctx context.Context, source memory.FoundlingSource, root string
 	if err != nil || !os.SameFile(before, after) {
 		return nil, ErrChanged
 	}
-	if s.View.ContentSHA256, err = documentDigestContext(ctx, s.Documents); err != nil {
-		return nil, err
-	}
+	s.View.ContentSHA256 = documentDigest(s.Documents)
 	s.View.Pin = memory.SourcePin{Algorithm: "sha256", Value: s.View.ContentSHA256}
 	return s, nil
 }

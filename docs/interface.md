@@ -583,36 +583,6 @@ state at the latest verified snapshot. `foundling_canon_promote` verifies a
 selected visible head and records explicit adapted knowledge with generated
 provenance. `session_id` is optional and ignored on every canon operation.
 
-### memory_recall with foundlings
-
-From 2.6.0 the server's `memory_recall` also returns items from the canon and
-legacy references a signet serves with `foundling_recall` `auto`
-([server](server.md#recall-consults-foundlings)). The local CLI's `memory
-recall` doesn't change. With no foundling item and no skipped reference, the
-result is byte for byte what it was. Otherwise:
-
-- A canon record is an entry of `current`, in rank order among the signet's
-  own, with the usual fields plus a `foundling` object: `foundling_id`,
-  `name`, `mode` (`canon`), `registration_revision_id`, `commit`,
-  `observed_at`, `state` (`available` or `stale`), `age_seconds` and
-  `notice`. It isn't in this signet: inspect it with `foundling_canon_heads`,
-  not `memory_history`, and write tools refuse its IDs. A canon conflict is a
-  `conflicts` entry with the same object.
-- `current` and `conflicts` each still hold at most `limit` entries; a foundling entry takes a
-  slot only from a strictly less relevant signet entry. `matching_count` and
-  `conflict_count` count the signet's own records, so `conflict_count` can be
-  less than `len(conflicts)`; `truncated` is true when any of the signet's
-  matches is left out.
-- `foundling_excerpts` (only when not empty) lists legacy excerpts after
-  `current`: `foundling_id`, `name`, `registration_revision_id`, `pin`,
-  `relative_locator`, `offset`, `content_sha256`, `text`, `unreviewed`
-  (always true) and the reference `notice`, enough for `foundling_read`.
-  They carry no `record_id`.
-- `foundling_notes` (only when not empty) has one line per skipped
-  reference, such as `Foundling Team handbook (foundling-…) was skipped:
-  unavailable.`
-- An empty `query`, which lists a scope's memory, consults no foundling.
-
 Canon reads never refresh; the server refreshes on a schedule and through
 `mandalore server canon refresh`. Status, scopes and visible-head results are
 bounded and paged; use their `next_offset` values rather than treating

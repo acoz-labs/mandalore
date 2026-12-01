@@ -572,28 +572,21 @@ func canonBlobs(ctx context.Context, stage, algorithm string, files []treeFile) 
 	return docs, nil
 }
 func (m *Manager) openCanon(ctx context.Context, root string, r CanonReceipt) (*memory.Service, error) {
-	svc, _, err := m.openCanonSized(ctx, root, r)
-	return svc, err
-}
-
-// openCanonSized is openCanon that also returns the snapshot's verified
-// bytes.
-func (m *Manager) openCanonSized(ctx context.Context, root string, r CanonReceipt) (*memory.Service, int, error) {
 	if r.SourceIdentity == nil || memory.ValidateFoundlingIdentity(*r.SourceIdentity, r.Pin) != nil {
-		return nil, 0, ErrConnection
+		return nil, ErrConnection
 	}
 	if _, err := time.Parse(time.RFC3339Nano, r.ObservedAt); err != nil {
-		return nil, 0, ErrConnection
+		return nil, ErrConnection
 	}
 	if len(r.Digest) != 64 || strings.Trim(r.Digest, "0123456789abcdef") != "" || len(r.Pin.Value) < 40 || len(r.Pin.Value) > 64 || strings.Trim(r.Pin.Value, "0123456789abcdef") != "" {
-		return nil, 0, ErrConnection
+		return nil, ErrConnection
 	}
 	path := filepath.Join(root, "commit-"+r.Pin.Value+"-"+r.Digest)
 	docs := map[string][]byte{}
 	total, entries := 0, 0
 	readRoot, err := os.OpenRoot(path)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer readRoot.Close()
 	err = filepath.WalkDir(path, func(p string, d os.DirEntry, e error) error {
@@ -638,20 +631,17 @@ func (m *Manager) openCanonSized(ctx context.Context, root string, r CanonReceip
 		docs[filepath.ToSlash(rel)] = b
 		return nil
 	})
-	if err != nil {
-		return nil, 0, ErrChanged
-	}
-	if digest, err := documentDigestContext(ctx, docs); err != nil || digest != r.Digest {
-		return nil, 0, ErrChanged
+	if err != nil || documentDigest(docs) != r.Digest {
+		return nil, ErrChanged
 	}
 	svc, err := memory.OpenReadOnlyService(path)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if svc.ID() != r.SourceSignetID {
-		return nil, 0, ErrChanged
+		return nil, ErrChanged
 	}
-	return svc, total, nil
+	return svc, nil
 }
 func canonGit(parent context.Context, root string, allowFile bool, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, gitTimeout)
