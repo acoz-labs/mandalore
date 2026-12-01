@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
-VERSION = "2026.11.05.8"
+VERSION = "2026.11.05.9"
 MANIFEST = ".sdlc/managed.json"
 CONFIG = ".sdlc/config.json"
 MANAGED = [
@@ -354,29 +354,34 @@ def audit(repo, before, after):
     if not actor or gh(f"repos/{repo}/collaborators/{actor}/permission")["permission"] not in {"write", "maintain", "admin"}:
         raise Failure("Push requires an authorized repository maintainer")
     for sha in pushed_commits(repo, before, after):
+        reviewed_commit(repo, sha)
+    print("Entire pushed range has documentation authority or independent code review")
+
+def reviewed_commit(repo, sha, base=None, documentation_exempt=True):
+    """Return the merged PR that independently reviewed sha (None for exempt documentation).
+
+    base, when given, is the branch that PR must have merged into."""
+    if documentation_exempt:
         names = changed_files(repo, sha)
         if not names or classify(names) == "documentation":
+            return None
+    prs = pages(f"repos/{repo}/commits/{sha}/pulls")
+    # A normal merge can associate its interior commits; each must belong to
+    # a merged PR. The final review is bound to that PR's complete head.
+    matching = [p for p in prs if p.get("merged_at") and p["base"]["repo"]["full_name"].lower() == repo.lower()
+                and (base is None or p["base"]["ref"] == base)]
+    if not matching:
+        raise Failure("Code commit has no merged PR association (retry if indexing is pending)")
+    for pr in matching:
+        try:
+            reviews = pages(f"repos/{repo}/pulls/{pr['number']}/reviews")
+            permissions = {r["user"]["login"].lower(): gh(f"repos/{repo}/collaborators/{r['user']['login']}/permission")["permission"] for r in reviews}
+            reviewers = approval(pr, reviews, permissions)
+            published_local_evidence(repo, pr, reviewers)
+            return pr
+        except Failure:
             continue
-        prs = pages(f"repos/{repo}/commits/{sha}/pulls")
-        # A normal merge can associate its interior commits; each must belong to
-        # a merged PR. The final review is bound to that PR's complete head.
-        matching = [p for p in prs if p.get("merged_at") and p["base"]["repo"]["full_name"].lower() == repo.lower()]
-        if not matching:
-            raise Failure("Code commit has no merged PR association (retry if indexing is pending)")
-        accepted = False
-        for pr in matching:
-            try:
-                reviews = pages(f"repos/{repo}/pulls/{pr['number']}/reviews")
-                permissions = {r["user"]["login"].lower(): gh(f"repos/{repo}/collaborators/{r['user']['login']}/permission")["permission"] for r in reviews}
-                reviewers = approval(pr, reviews, permissions)
-                published_local_evidence(repo, pr, reviewers)
-                accepted = True
-                break
-            except Failure:
-                continue
-        if not accepted:
-            raise Failure("Code commit lacks independent current-head maintainer review")
-    print("Entire pushed range has documentation authority or independent code review")
+    raise Failure("Code commit lacks independent current-head maintainer review")
 
 def inventory(org):
     return sorted(r["full_name"] for r in pages(f"orgs/{org}/repos?type=all") if not r["archived"])

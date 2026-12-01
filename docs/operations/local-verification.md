@@ -88,6 +88,29 @@ bin/sdlc-release finalize --receipt /private/evidence/release-1/release.json \
   --expected-actor MAINTAINER --logs-reviewed --summary SUMMARY --close
 ```
 
+A candidate on a declared maintenance branch
+([Maintenance branches](sdlc.md#acceptance-and-release)) follows the same
+steps, run from a default-branch checkout's tools, with the branch named at
+nomination and `--root` at a clean checkout of the candidate:
+
+```sh
+bin/sdlc-release nominate --branch 2.x --repo OWNER/REPO --issue ISSUE \
+  --sha FULL_SHA --artifact IMAGE@sha256:DIGEST --pr IMPLEMENTATION_PR \
+  --expected-actor MAINTAINER --output /private/evidence/candidate.json
+bin/sdlc-evidence run --root /path/to/2.x-checkout --repo OWNER/REPO \
+  --phase acceptance --artifact IMAGE@sha256:DIGEST \
+  --candidate /private/evidence/candidate.json \
+  --report /private/evidence/acceptance-report.json \
+  --output /private/evidence/acceptance-1
+bin/sdlc-release promote --root /path/to/2.x-checkout --repo OWNER/REPO \
+  --issue ISSUE --sha FULL_SHA --artifact IMAGE@sha256:DIGEST \
+  --expected-actor MAINTAINER --output /private/evidence/release-1
+```
+
+Gate, publish and finalize take no branch flag; they read it from the
+nomination. Tag the candidate commit in its line (for example `v2.6.1`) before
+`finalize`.
+
 Images go by digest. Files use `sha256:DIGEST` plus `--artifact-file PATH`,
 hashed before and after. Hooks get `RELEASE_SHA`, `RELEASE_ARTIFACT` and
 `RELEASE_ARTIFACT_FILE` and run those bytes.
