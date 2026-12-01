@@ -231,3 +231,28 @@ scene) say why they change in place, and the board keeps a change log.
 - **Configuration.** Until the server serves `signet.db` (#283 PR 5), the
   backup's configuration is its own JSON file. It names the age identity's
   and the signing key's environment variables, never their values.
+
+### Build decisions (#283 PR 7)
+
+- **What an export leaves out besides derived tables:** the request keys
+  and the adoption run log, which are one server's operational state; the
+  archived 2.0 cutover receipt (`import_files` under `state_dir/`), which is
+  server state; and a migration receipt's server fields (`slug`,
+  `remote_check`, `server_state`). The migration row itself is exported,
+  since the archived 2.x files refer to it.
+- **Archive layout:** `manifest.json` first, then `tables/<table>.jsonl`
+  and `blobs/<sha256>`, in a zstd-compressed tar
+  (`github.com/klauspost/compress`). [The format](../../signet-export-format.md)
+  records it, version 1.
+- **Import queues no embeddings** in this build: embeddings arrive with
+  issue 2's retrieval, which computes them from history, as it will for a
+  migrated signet.
+- **The manifest declares every entry** (name, size, SHA-256) and comes
+  first, so an import refuses anything undeclared before writing it, and
+  checks free space for the declared total.
+- **A migration receipt's `error`** is left out too: on a failed migration
+  it can name local paths.
+- **Import builds the new file in one step:** the schema and every row in
+  one transaction, with foreign keys checked at commit, derived tables
+  rebuilt, and each table's count compared with the manifest, before the
+  file is linked into place. A failed import leaves nothing behind.

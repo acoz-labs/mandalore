@@ -836,6 +836,46 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
   and Apache-2.0 parts), unless the review prefers the standard library's
   gzip, which the note would then record.
 
+**PR 7 as built.**
+
+- **`internal/portable`**: `Export` reads one read transaction and writes
+  `manifest.json` (first), `tables/<table>.jsonl` for every table not in
+  `LeftOut`, and `blobs/<sha256>`, as a zstd tar. `Import` unpacks into a
+  private folder beside the target, checks every entry, hash and count,
+  then builds the new `signet.db` with `sqlstore.Create`: schema, rows
+  (foreign keys deferred to commit), `memory.RebuildDerived`, each table's
+  count against the manifest and a foreign-key check, before the file is
+  linked into place. CLI: `mandalore signet export FILE --out ARCHIVE` and
+  `mandalore signet import ARCHIVE --into DIR`.
+- **Left out** (the note's build decisions, and
+  `docs/signet-export-format.md`): derived tables, `requests`,
+  `adoption_runs`, `import_files`' `state_dir/…` rows, and a migration
+  receipt's `slug`, `remote_check` and `server_state`. `migrations` rows are
+  exported, as the plan says.
+- **The counts check** covers every exported table, `writes` included,
+  and the proof compares each with the source (`import_files` without its
+  `state_dir/…` row), content row by row, the rebuilt derived tables, and a
+  re-export byte for byte.
+- **Dependency:** `github.com/klauspost/compress` v1.20.5 (BSD-3-Clause
+  with Apache-2.0 parts), in NOTICE.
+- **Tests:** the round trip on a migrated 2.x signet with a blob and a 3.0
+  write; no server state in the archive (token hashes, passkey,
+  installations, device keys, the cutover receipt, the receipt's server
+  fields); import refused over an existing signet; eleven tampered archives
+  refused with nothing left behind; every schema table exported or left out
+  on purpose; and the CLI commands.
+- **Self-review fixes.** The manifest now declares every entry's size and
+  hash and comes first; import refuses anything undeclared before writing
+  it, caps the zstd window and each row, and checks free space. The
+  archive's tables and columns must be exactly the schema's exported ones
+  (a missing column had panicked; an FTS shadow table was accepted).
+  `sqlstore.Create` refuses a stale `-wal` or `-shm` beside the target,
+  which SQLite would have replayed, and cleans up after a panic. Export
+  refuses non-UTF-8 text, drops the receipt's `error`, and stages beside
+  the archive. Tests compare `import_files` and `migrations` row by row,
+  alter a blob without changing its length, cover each refusal and the
+  value encodings.
+
 ### PR 8: remote destinations and the note
 
 - S3-compatible destination with request signing written here (no cloud

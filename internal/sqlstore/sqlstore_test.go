@@ -156,6 +156,30 @@ func TestCreateRefusesExistingAndLeavesNothingOnFailure(t *testing.T) {
 	}
 }
 
+// A WAL or shared-memory file beside the target is another database's;
+// Create refuses rather than let SQLite replay it, and a panic in init
+// leaves no staging file behind.
+func TestCreateRefusesStaleSidecarsAndCleansUpAfterAPanic(t *testing.T) {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "new.db")
+		if err := os.WriteFile(path+suffix, []byte("stale"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Create(ctx, path, kind(v1), nil); !errors.Is(err, ErrStaleSidecar) {
+			t.Fatalf("%s beside the target: %v", suffix, err)
+		}
+	}
+	dir := t.TempDir()
+	func() {
+		defer func() { _ = recover() }()
+		Create(ctx, filepath.Join(dir, "panic.db"), kind(v1), func(context.Context, *sql.Tx) error { panic("synthetic") })
+	}()
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a panicking init left %v", entries)
+	}
+}
+
 func TestOpenRefusesOtherKindsAndLinks(t *testing.T) {
 	d, path := create(t, kind(v1))
 	d.Close()
