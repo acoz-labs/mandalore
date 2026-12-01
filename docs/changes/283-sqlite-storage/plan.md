@@ -105,8 +105,9 @@ doesn't.
 - **New package `internal/serverdb`**: the `server.db` DDL from
   `04-server-state.md`, with the same open and upgrade rules. No secrets at
   rest: tokens, session cookies, enrollment links and ingest tokens are
-  stored as SHA-256 hashes only, enforced by the store's API (it accepts
-  hashes, never raw values).
+  stored as SHA-256 hashes only. A `CHECK` on each hash column (64
+  lowercase hex digits) makes the database itself refuse a raw value; this
+  is stronger than the API-only check first planned, and PR 1 builds it.
 - **Dependency**: `modernc.org/sqlite` (BSD-3-Clause, pure Go). Builds stay
   `CGO_ENABLED=0` on all four targets (`bin/ci`,
   `internal/distribution/build.go`, the server Dockerfile), which rules out

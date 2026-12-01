@@ -717,6 +717,42 @@ are rebuilt exactly when the migration check turns rows back into 2.x JSON:
   heads): 2.x gives it no meaning, so the check compares them as sets; the
   original order is in `import_files`.
 
+### Build decisions
+
+Settled while building issue 1 (#283); each is a deviation from or a detail
+under the tables above.
+
+- **Driver.** `modernc.org/sqlite`, a pure-Go SQLite, because every release
+  build is `CGO_ENABLED=0`. It includes FTS5 and the online backup API.
+- **Kinds of database.** `PRAGMA application_id` marks each file
+  (`signet.db` and `server.db` differ), so neither opens as the other, and
+  a plain SQLite file with no schema version is refused.
+- **Schema upgrades** take their snapshot as `<file>.pre-v<N>-<time>`,
+  mode `0600`, beside the database. A failed upgrade changes nothing and
+  leaves the snapshot.
+- **`blob_unreferenced (sha256, since)`**, a new derived table. The sweep
+  marks a blob when it first finds it not live, clears the mark when it is
+  live again, and `PutBlob` of an existing hash clears it. A swept blob
+  keeps its mark, which records when it went unreferenced. Deleting the
+  table only delays sweeps.
+- **The database enforces the sweep.** `blobs` refuses `UPDATE`, and a
+  `DELETE` unless the blob is not live and was marked more than 30 days
+  before SQLite's own clock. The sweep checks, marks and deletes in one
+  write transaction, and records a system write when it deletes.
+  `chaincode_text` refuses `UPDATE`, and a `DELETE` unless the chain code
+  already has a removal.
+- **Narrow exceptions to append-only.** `probe_questions` allows only the
+  one update that sets `retired_write`. `requests` allows deletes (pruning)
+  but never an update, so a stored receipt can't be rewritten.
+- **`adoption_runs`** is a state table, not history as the comment above
+  says: a run moves from `running` to an end state in place. Issue 5 fills
+  it.
+- **New signet IDs** are `signet-<ULID>`; migrated signets keep their 2.x
+  ID.
+- **`server.db` hash columns** (`token_hash`, `link_hash`,
+  `session_hash`, `csrf_hash`) carry a `CHECK` for 64 lowercase hex
+  digits, so the database itself refuses a raw secret.
+
 ## Reasons
 
 - **SQLite** gives transactions across every kind of item, so a revision and
