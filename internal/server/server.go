@@ -94,9 +94,15 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	state, err := openServerDB(c)
 	if err != nil {
-		return nil, fmt.Errorf("server state unavailable: %w", err)
+		return nil, errors.New("server state unavailable")
 	}
 	s.state = state
+	// A request's server.db write (a token's last_used, a consent) waits for
+	// an admin command's lock as briefly as a tool's save does.
+	if err := state.DB.SetWriteWait(serverWriteWait); err != nil {
+		state.Close()
+		return nil, errors.New("server state unavailable")
+	}
 	fail := func(err error) (*Server, error) {
 		s.Close()
 		return nil, err
@@ -120,7 +126,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		// Bookkeeping lives outside server.db: recording an upload in the
 		// database being backed up would itself be the next thing to ship.
 		if s.backupState, err = openBackupState(c); err != nil {
-			return fail(fmt.Errorf("backup state unavailable: %w", err))
+			return fail(errors.New("backup state unavailable"))
 		}
 		for _, g := range bySlug {
 			store, err := g.memory.Store()
@@ -130,12 +136,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite}
 			g.backupState = s.backupState
 			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.backupState, src, nil); err != nil {
-				return fail(fmt.Errorf("backup %s: %w", g.config.Slug, err))
+				return fail(fmt.Errorf("backup %s: cannot prepare the spool", g.config.Slug))
 			}
 		}
 		src := backup.Source{Stream: "server", Path: c.ServerDB(), Writer: state.DB.Writer}
 		if s.serverShip, err = backup.NewShipper(*c.Backup, s.keys, s.backupState, src, nil); err != nil {
-			return fail(fmt.Errorf("backup server: %w", err))
+			return fail(errors.New("backup server: cannot prepare the spool"))
 		}
 	}
 	if c.auth() == AuthOAuth {
@@ -328,7 +334,8 @@ func (s *Server) Run(ctx context.Context) error {
 	s.delivering.Wait()
 	final, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// server.db goes last: the signets' final seals record their state in it.
+	// Each stream's final seal and upload; their bookkeeping is in
+	// backup-state.db, so the order doesn't matter.
 	var ships []*backup.Shipper
 	for _, g := range s.signets {
 		ships = append(ships, g.ship)

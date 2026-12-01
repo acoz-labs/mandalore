@@ -96,21 +96,24 @@ connect to it over MCP:
    sh install.sh 2.5.1
    ```
 
-   Or build the server image locally from [packaging/server](docs/server.md#docker).
+   Or build the server image locally from packaging/server on the `2.x`
+   branch ([Docker](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md#docker)).
    A published image will follow
    ([#188](https://github.com/acoz-labs/mandalore/issues/188)).
 2. **Prepare the signet.** A 2.5.1 server needs its own checkout, as the
-   server guide on the `2.x` branch describes; coming from 1.x, follow
+   [server guide on the `2.x` branch](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md) describes; coming from 1.x, follow
    [the cutover](docs/migration-2.0.md). On `main` (3.0, not
    released) a new signet is a `signet.db`
    ([A new signet](docs/server.md#a-new-signet)), and a 2.x server moves over
    with `mandalore migrate from-2x`
    ([Moving from 2.x](docs/server.md#moving-from-2x)).
-3. **Configure and run the server.** Write its [configuration](docs/server.md#configuration),
-   then run it as a service: `mandalore server install-launchd --config FILE`
-   on macOS, or the [Docker image](docs/server.md#docker).
-4. **Choose where it listens.** A [work laptop](docs/deploy/local.md) keeps it
-   on loopback; a [home server](docs/deploy/cloudflare-tunnel.md) puts it behind
+3. **Configure and run the server.** Write its 2.5.1
+   [configuration](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md#configuration), then run it as a
+   service: `mandalore server install-launchd --config FILE` on macOS, or the
+   [Docker image](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md#docker). `main`'s guides describe the
+   unreleased 3.0 configuration, which 2.5.1 rejects.
+4. **Choose where it listens.** A [work laptop](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/local.md) keeps it
+   on loopback; a [home server](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/cloudflare-tunnel.md) puts it behind
    Cloudflare Tunnel for Claude on every device.
 5. **Connect Claude.** Install the [Claude plugin](plugins/claude/README.md) with
    `/plugin install mandalore --marketplace acoz-labs/mandalore`, or add a

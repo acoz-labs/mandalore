@@ -1,5 +1,8 @@
 # Cloudflare Tunnel in front of a home server
 
+> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
+> [2.x branch's Cloudflare Tunnel guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/cloudflare-tunnel.md).
+
 A home [Mandalore server](../server.md) listens on loopback, and `cloudflared` on
 the same host carries `https://memory.example.com` to it. Nothing is exposed
 through the router, and the server's own OAuth and owner passkeys protect it

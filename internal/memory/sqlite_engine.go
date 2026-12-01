@@ -172,6 +172,10 @@ func (s *Store) validateDB() error {
 	return err
 }
 
+// ErrMigrationNotVerified refuses to serve a signet whose latest migration
+// never verified.
+var ErrMigrationNotVerified = errors.New("signet's migration is not verified")
+
 // OpenServiceDB opens a SQLite signet for an author.
 func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error) {
 	if o.Via == "" || o.ReadOnly {
@@ -198,7 +202,7 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 	if err != nil || migrated && state != signetdb.MigrationVerified {
 		s.Close()
 		if err == nil {
-			err = fmt.Errorf("signet's migration is %s, not verified; rerun or verify it first", state)
+			err = fmt.Errorf("%w: it is %s; rerun or verify it first", ErrMigrationNotVerified, state)
 		}
 		return nil, err
 	}

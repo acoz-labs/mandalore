@@ -44,7 +44,7 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	for _, sc := range c.Signets {
 		store, err := memory.OpenDB(sc.Database, memory.DBOptions{ReadOnly: true})
 		if err != nil {
-			return nil, fmt.Errorf("signet %s: database unreadable: %w", sc.Slug, err)
+			return nil, fmt.Errorf("signet %s: database unreadable", sc.Slug)
 		}
 		id := store.Signet.ID
 		store.Close()
@@ -55,7 +55,7 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	var db *serverdb.Store
 	if _, err := os.Lstat(c.BackupState()); err == nil {
 		if db, err = serverdb.OpenReadOnly(ctx, c.BackupState()); err != nil {
-			return nil, fmt.Errorf("backup state unreadable: %w", err)
+			return nil, errors.New("backup state unreadable")
 		}
 		defer db.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {

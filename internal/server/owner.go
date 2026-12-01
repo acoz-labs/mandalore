@@ -112,12 +112,25 @@ func (a *authServer) session(r *http.Request) *ownerSession {
 	return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
 }
 
-// startSession saves a new owner session, after dropping expired ones and,
-// at the bound, the one closest to expiry.
-func (a *authServer) startSession(w http.ResponseWriter) error {
+// errPasskeyGone refuses a session for a passkey that a replacement removed
+// while its sign-in was in flight.
+var errPasskeyGone = errors.New("the passkey was replaced")
+
+// startSession saves a new owner session for the passkey that signed in,
+// after dropping expired ones and, at the bound, the one closest to expiry.
+// The passkey must still be enrolled in the same transaction, so a sign-in
+// racing a passkey replacement gets no session.
+func (a *authServer) startSession(w http.ResponseWriter, credential []byte) error {
 	value := secret()
 	now := a.now()
 	err := a.state.DB.Transact(bg, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(bg, "SELECT count(*) FROM passkeys WHERE credential_id = ?", credential).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return errPasskeyGone
+		}
 		if _, err := tx.ExecContext(bg, "DELETE FROM owner_sessions WHERE expires_at <= ?", now.UnixNano()); err != nil {
 			return err
 		}
@@ -237,7 +250,7 @@ func (a *authServer) registerFinish(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusForbidden, "access_denied", err.Error())
 		return
 	}
-	if err := a.startSession(w); err != nil {
+	if err := a.startSession(w, credential.ID); err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the owner session could not be saved; sign in again")
 		return
 	}
@@ -284,7 +297,11 @@ func (a *authServer) loginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	if err := a.startSession(w); err != nil {
+	if err := a.startSession(w, credential.ID); err != nil {
+		if errors.Is(err, errPasskeyGone) {
+			oauthError(w, http.StatusForbidden, "access_denied", "this passkey was replaced; sign in with a current one")
+			return
+		}
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the owner session could not be saved; sign in again")
 		return
 	}

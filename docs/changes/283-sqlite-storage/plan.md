@@ -652,7 +652,8 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
   upgrade, 1.x cutover) still act only on 2.x checkouts and stay as they
   are; their docs gain one line saying a 3.0 server refuses what they
   create until it is migrated. Their removal belongs to the 3.0.0 release
-  PR, not this build. `mandalore call` works on either store by path.
+  PR, not this build. `mandalore call` stays on 2.x checkouts (see "PR 5
+  as built").
 - **Docs sweep** for the removed commands and Git backup:
   `docs/server.md`, `docs/deploy/local.md`, `docs/architecture.md`,
   `docs/runbook.md` and `docs/repository.md`. A `git grep -P` for
@@ -725,6 +726,28 @@ also recorded in `03-history-and-portability.md` ("Build decisions"):
   `TestIdleServerShipsNothing`, `TestSealFailureIsFailing`,
   `TestOAuthSaveKeepsInstallationRoles`,
   `TestBackupSecretsLeaveTheEnvironment`, `TestStatusChangesNothing`.
+- **Review round 1.** A path in a database error no longer reaches the
+  client (the strict-configuration test now asserts each case's own
+  message, which found it). `server.db` writes in a request wait 1 s, as a
+  tool's save does. A sign-in racing a passkey replacement gets no session:
+  the session checks its passkey in its own transaction. `signetRows`
+  counts `writes`. The server's move test covers the withdrawn-record
+  refusal. `docs/server.md` shows how to make the backup keys. README's
+  2.5.1 steps and a line atop the server and deploy guides point 2.5.1
+  users at the `2.x` branch.
+- **Known limits.**
+  - `mandalore call` opens 2.x checkouts only, not `signet.db`: an
+    accepted deferral. It lands with the 3.0.0 release PR, which replaces
+    the checkout commands.
+  - The launchd plist passes no environment, so a server with a `backup`
+    section can't start under `install-launchd`. The lead's ruling: PR 6,
+    the scheduler that drives the backup, fixes it. The secrets stay out of
+    the plist.
+  - A 3.0 signet can't yet be another's canon reference: canon sources are
+    2.x Git signets. `docs/deploy/local.md` points at note 08's open
+    question.
+  - `internal/sync`'s push code now has no production caller; it goes with
+    the 2.x checkout code in the 3.0.0 release PR.
 - **Deviations.** Receipts say `backup: "off"` with no backup configured
   (note, build decisions). A served signet's local state is
   `signet.db.local`, as the note says, not under `state_dir`. The

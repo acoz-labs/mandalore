@@ -1,10 +1,15 @@
 # Local server on a work laptop
 
+> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
+> [2.x branch's local deploy guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/local.md).
+
 A work laptop runs its own [Mandalore server](../server.md) on loopback. It owns
 the work signet as its only writer, and Claude Code on the same laptop connects
 to `http://127.0.0.1:8730/mcp`. Nothing listens beyond the laptop and no tunnel
-is involved. A home server that needs the work signet reads it as a canon
-reference; it never writes it ([2.0 design](../design/2.0.md), section 3).
+is involved. On 3.0 a home server can't yet read the work signet as a canon
+reference: canon sources are 2.x Git signets, and canon of a 3.0 signet is an
+[open question](../design/3.0/08-adopting-foundlings.md#open-questions). It
+never writes it.
 
 ## 1. Prepare the signet
 

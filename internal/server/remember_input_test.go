@@ -26,13 +26,13 @@ func failure(t *testing.T, text string) api.MemoryError {
 	return *v.Error
 }
 
-// signetRows counts what a save leaves behind: history rows and request
-// keys. A client's device enrollment isn't counted, as 2.x's file count
-// didn't count device files.
+// signetRows counts what a save leaves behind: its write, history rows and
+// request keys. Callers measure after the client's first save, which
+// enrolls its device (a write of its own).
 func signetRows(t *testing.T, database string) int {
 	t.Helper()
 	n := 0
-	for _, table := range []string{"revisions", "journal_entries", "bounty_labels", "record_moves", "evidence_sources", "requests"} {
+	for _, table := range []string{"writes", "revisions", "journal_entries", "bounty_labels", "record_moves", "evidence_sources", "requests"} {
 		n += count(t, database, table)
 	}
 	return n
@@ -43,6 +43,9 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	session := connect(t, h, "/mcp", writeToken)
+	// The client's first save enrolls its device; the refusals below are
+	// measured after it.
+	receipt(t, mustText(t, session, rememberArgs("limit-request-enrolls1", "Enrolls the client.")))
 	for _, f := range []struct {
 		field string
 		limit int
@@ -58,7 +61,7 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 			t.Fatalf("%s over its limit: %s", f.field, text)
 		}
 		if signetRows(t, a.Database) != before {
-			t.Fatalf("%s over its limit wrote files", f.field)
+			t.Fatalf("%s over its limit wrote rows", f.field)
 		}
 		// Nothing was stored, so the same request_id takes corrected input.
 		record[f.field] = strings.Repeat("x", f.limit)

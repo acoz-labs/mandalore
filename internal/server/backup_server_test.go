@@ -2,7 +2,11 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -129,5 +133,56 @@ func TestOAuthSaveKeepsInstallationRoles(t *testing.T) {
 	var role string
 	if err := db.DB.Reader.QueryRow("SELECT role FROM installations WHERE installation_id = 'inst-synthetic'").Scan(&role); err != nil || role != "droid" {
 		t.Fatalf("role after a save: %q %v", role, err)
+	}
+}
+
+// A request's server.db write waits the server's write wait for an admin
+// command's lock, then fails as the store's failure with nothing changed.
+func TestServerDBWriteWaitsBriefly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
+	e.enrollOwner(t)
+	redirect := "https://claude.ai/api/mcp/auth_callback"
+	client := e.registerClient(t, "Synthetic", redirect)
+	tok := e.tokens(t, client, redirect, "/mcp", "", ScopeReadWrite)
+	admin, err := sql.Open("sqlite", "file:"+e.config.ServerDB()+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	tx, err := admin.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	resp, out := e.postForm(t, e.agent, "/revoke", url.Values{"client_id": {client}, "token": {tok["refresh_token"].(string)}})
+	waited := time.Since(start)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || out["error"] != "temporarily_unavailable" {
+		t.Fatalf("revoke behind an admin lock: %d %v", resp.StatusCode, out)
+	}
+	if waited < serverWriteWait || waited > 4*time.Second {
+		t.Fatalf("waited %s, want about %s", waited, serverWriteWait)
+	}
+	if liveTokens(t, e.config, client) != 2 {
+		t.Fatal("a failed revocation revoked tokens")
+	}
+}
+
+// A sign-in that finishes after a replacement removed its passkey gets no
+// session: the passkey is checked in the session's own transaction.
+func TestReplacedPasskeyGetsNoSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
+	e.enrollOwner(t)
+	before := count(t, e.config.ServerDB(), "owner_sessions")
+	w := httptest.NewRecorder()
+	if err := e.server.oauth.startSession(w, []byte("synthetic-replaced-credential")); !errors.Is(err, errPasskeyGone) {
+		t.Fatalf("session for a replaced passkey: %v", err)
+	}
+	if count(t, e.config.ServerDB(), "owner_sessions") != before || len(w.Result().Cookies()) != 0 {
+		t.Fatal("a replaced passkey got a session")
 	}
 }

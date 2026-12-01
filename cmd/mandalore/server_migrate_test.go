@@ -106,8 +106,8 @@ func result(t *testing.T, out string) map[string]any {
 	return v
 }
 
-// Acceptance 1, 2 and 4: preflight, init, retire and verify on devices A, B
-// and C, where B starts with an unpushed commit.
+// Preflight and retire on devices A, B and C, where B starts with an
+// unpushed commit. (Init and verify stay on the 2.x branch.)
 func TestMigrateCutoverAcceptance(t *testing.T) {
 	ctx := context.Background()
 	l := testfixture.NewLegacySignet(t, "device-a", "device-b", "device-c")

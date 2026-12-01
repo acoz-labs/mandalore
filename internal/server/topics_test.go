@@ -109,7 +109,7 @@ func TestTopicsOverMCP(t *testing.T) {
 		t.Fatal(e)
 	}
 	if signetRows(t, a.Database) != before {
-		t.Fatal("refused naming wrote files")
+		t.Fatal("refused naming wrote rows")
 	}
 	if e := failure(t, mustCall(t, writer, "memory_journal_append", map[string]any{"request_id": "journal-signet-00001", "entry": map[string]any{"kind": "k", "summary": "s", "scope": map[string]any{"kind": "signet", "id": a.SignetID}}})); e.Code != "input.invalid" {
 		t.Fatal(e)

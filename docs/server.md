@@ -1,5 +1,8 @@
 # Mandalore server
 
+> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
+> [2.x branch's server guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md).
+
 `mandalore serve --config FILE` is Mandalore's single-writer memory server. It
 owns one or more signets and serves MCP over Streamable HTTP. From 3.0 each
 signet is one SQLite database, `signet.db`, and the server keeps its own state
@@ -565,6 +568,27 @@ identity isn't among `recipients`, or when the signing key's public key isn't
 among `verification_keys`. Keep the owner's offline identity off the server:
 it is what restores after losing the server.
 
+To make the keys, on a trusted machine with a private temporary directory
+(`umask 077`):
+
+```sh
+# The server's age identity and its recipient (age1…), with the age tool.
+age-keygen -o server-identity.txt        # the AGE-SECRET-KEY line is the identity
+age-keygen -y server-identity.txt        # its recipient, for recipients
+# The owner's offline identity, kept off the server; its recipient also goes
+# in recipients.
+age-keygen -o offline-identity.txt
+age-keygen -y offline-identity.txt
+# The Ed25519 signing key with OpenSSL: the base64 seed for the server's
+# environment, and the base64 public key for verification_keys.
+openssl genpkey -algorithm ed25519 -out signing.pem
+openssl pkey -in signing.pem -outform DER | tail -c 32 | base64
+openssl pkey -in signing.pem -pubout -outform DER | tail -c 32 | base64
+```
+
+Put the server identity and the seed in the secret store, keep the offline
+identity offline, and delete the files.
+
 - `mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME]
   [--destination NAME]` restores a stream (a signet slug, or `server`) into
   `DIR/NAME.db`, from the first destination unless one is named. `--at` takes
@@ -630,8 +654,10 @@ read its log (a taken port is the usual cause), fix it and `launchctl kickstart
 asks, then runs `launchctl bootout` and removes the plist; if the agent stays
 loaded it keeps the plist. Both answer No unless you type `y`, and print a JSON
 result. [local.md](deploy/local.md#3-run-it-as-a-service) walks through it.
-The plist sets no environment variables, so it can't give the server the
-backup secrets: a server with a `backup` section refuses to start under it.
+The plist sets no environment variables and never will carry the backup
+secrets, so a server with a `backup` section can't start under it yet; the
+build's next step (the scheduler that drives the backup, #283 PR 6) gives the
+agent the secrets another way.
 
 ### Docker
 

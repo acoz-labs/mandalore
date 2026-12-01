@@ -72,7 +72,8 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// server device is read.
 	probe, err := memory.OpenDB(sc.Database, opts)
 	if err != nil {
-		return nil, fmt.Errorf("signet %s: cannot open its database: %w", sc.Slug, err)
+		// The error may name the path, which the configuration keeps private.
+		return nil, fmt.Errorf("signet %s: cannot open its database", sc.Slug)
 	}
 	device, err := probe.DB().Meta(bg, "server_device_id")
 	probe.Close()
@@ -81,7 +82,10 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	}
 	m, err := memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: "mandalore-server"}, opts)
 	if err != nil {
-		return nil, fmt.Errorf("signet %s: cannot open its database for serving: %w", sc.Slug, err)
+		if errors.Is(err, memory.ErrMigrationNotVerified) {
+			return nil, fmt.Errorf("signet %s: its migration is not verified; run mandalore migrate verify", sc.Slug)
+		}
+		return nil, fmt.Errorf("signet %s: cannot open its database for serving", sc.Slug)
 	}
 	if m.ID() != sc.SignetID {
 		m.Close()
