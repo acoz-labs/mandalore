@@ -1,0 +1,375 @@
+package backup
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+)
+
+// governingWrite says, for each signet.db history table, which write a row
+// belongs to: the SQL for its write_id, given the row as T. "" means the
+// table has no write and compares whole (signet_meta, devices,
+// import_files, blobs). The drill hashes rows at or before the restored
+// newest write; history rows never change, so the live rows up to that
+// write are exactly what the backup must hold.
+var governingWrite = map[string]string{
+	"signet_meta": "", "devices": "", "import_files": "", "blobs": "",
+	"writes":                           "T.write_id",
+	"scopes":                           "T.created_write",
+	"bounty_labels":                    "T.write_id",
+	"bounty_label_parents":             "(SELECT write_id FROM bounty_labels x WHERE x.label_id = T.label_id)",
+	"records":                          "T.created_write",
+	"revisions":                        "T.write_id",
+	"revision_parents":                 "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
+	"evidence_sources":                 "T.write_id",
+	"revision_sources":                 "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
+	"visibility_events":                "T.write_id",
+	"visibility_event_parents":         "(SELECT write_id FROM visibility_events x WHERE x.event_id = T.event_id)",
+	"visibility_event_observed":        "(SELECT write_id FROM visibility_events x WHERE x.event_id = T.event_id)",
+	"revision_visibility_refs":         "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
+	"record_moves":                     "T.write_id",
+	"record_move_parents":              "(SELECT write_id FROM record_moves x WHERE x.move_id = T.move_id)",
+	"record_move_observed":             "(SELECT write_id FROM record_moves x WHERE x.move_id = T.move_id)",
+	"journal_entries":                  "T.write_id",
+	"attachments":                      "T.created_write",
+	"attachment_versions":              "T.write_id",
+	"todos":                            "T.created_write",
+	"todo_versions":                    "T.write_id",
+	"pucks":                            "T.created_write",
+	"puck_versions":                    "T.write_id",
+	"puck_blocks":                      "T.created_write",
+	"block_versions":                   "T.write_id",
+	"puck_refs":                        "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
+	"board_changes":                    "T.write_id",
+	"board_files":                      "(SELECT created_write FROM puck_blocks x WHERE x.block_id = T.block_id)",
+	"chaincodes":                       "T.created_write",
+	"chaincode_text":                   "(SELECT created_write FROM chaincodes x WHERE x.chaincode_id = T.chaincode_id)",
+	"chaincode_captures":               "T.write_id",
+	"chaincode_removals":               "T.write_id",
+	"citations":                        "T.write_id",
+	"adoption_source_revisions":        "T.write_id",
+	"adoption_source_revision_parents": "(SELECT write_id FROM adoption_source_revisions x WHERE x.revision_id = T.revision_id)",
+	"context_labels":                   "T.write_id",
+	"probe_questions":                  "T.write_id",
+}
+
+// stateTables change in place (state and mirror tables); the drill
+// compares them only when nothing was written since the restored point.
+var stateTables = []string{"migrations", "adoption_sources", "adoption_runs", "droid_jobs", "proposals", "adopted_items", "puck_sequences", "board_elements", "requests"}
+
+// DrillResult is one drill's outcome; health records its state and
+// message, which carry no signet content.
+type DrillResult struct {
+	Stream       string        `json:"stream"`
+	Destination  string        `json:"destination"`
+	Point        Point         `json:"point"`
+	Shipped      Point         `json:"shipped"`
+	TablesHashed int           `json:"tables_hashed"`
+	Mismatches   []string      `json:"mismatches"`
+	StateTables  string        `json:"state_tables"` // compared, or not comparable
+	Restore      time.Duration `json:"restore_ns"`
+	Compare      time.Duration `json:"compare_ns"`
+	OK           bool          `json:"ok"`
+	Error        string        `json:"error,omitempty"`
+}
+
+// Drill restores the latest point of a stream from one destination into a
+// private temporary directory, checks it, compares it with the live
+// database, records the result in server.db's health and backup state, and
+// deletes the copy. signet is set for a signet.db stream.
+func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream, live string, signet bool) DrillResult {
+	r := DrillResult{Stream: stream, Destination: dest.Name, Mismatches: []string{}}
+	err := func() error {
+		store, err := openStore(dest)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(cfg.SpoolDir, 0700); err != nil {
+			return err
+		}
+		dir, err := os.MkdirTemp(cfg.SpoolDir, ".drill-") // 0700
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		if afterDrillDir != nil {
+			afterDrillDir(dir)
+		}
+		start := time.Now()
+		r.Point, err = Restore(ctx, store, stream, keys, Target{}, filepath.Join(dir, "restored.db"))
+		r.Restore = time.Since(start)
+		if err != nil {
+			return err
+		}
+		// The destination may hide the newest objects; the server knows what
+		// it shipped there.
+		var gen string
+		var seq int64
+		if err := state.DB.Reader.QueryRowContext(ctx, "SELECT generation, last_seq FROM backup_progress WHERE stream = ? AND destination = ?", stream, dest.Name).Scan(&gen, &seq); err != nil {
+			return fmt.Errorf("no shipped point recorded: %w", err)
+		}
+		r.Shipped = Point{Generation: gen}
+		if seq >= 0 {
+			r.Shipped.Seq = uint64(seq)
+		}
+		if seq >= 0 && (gen != r.Point.Generation || uint64(seq) != r.Point.Seq) {
+			r.Mismatches = append(r.Mismatches, fmt.Sprintf("restored generation %s object %d, but generation %s object %d was shipped", r.Point.Generation, r.Point.Seq, gen, seq))
+		}
+		start = time.Now()
+		if signet {
+			if err := r.compareSignet(ctx, live, filepath.Join(dir, "restored.db")); err != nil {
+				return err
+			}
+		}
+		r.Compare = time.Since(start)
+		return nil
+	}()
+	if err != nil {
+		r.Error = err.Error()
+	}
+	r.OK = err == nil && len(r.Mismatches) == 0
+	recordDrill(ctx, state, r)
+	return r
+}
+
+func recordDrill(ctx context.Context, state *serverdb.Store, r DrillResult) {
+	now := time.Now().UnixNano()
+	health, msg := "ok", fmt.Sprintf("restore drill passed at generation %s object %d", r.Point.Generation, r.Point.Seq)
+	if !r.OK {
+		health, msg = "fail", "restore drill failed"
+		if r.Error != "" {
+			msg += ": " + firstLine(r.Error)
+		} else {
+			msg += fmt.Sprintf(": %d mismatches", len(r.Mismatches))
+		}
+	}
+	slug := r.Stream
+	if slug == "server" {
+		slug = ""
+	}
+	_ = upsertHealth(ctx, state, slug, "backup drill "+r.Destination, health, msg, now)
+	_, _ = state.DB.Writer.ExecContext(ctx, `INSERT INTO backup_state (stream, destination, last_drill_at, state) VALUES (?, ?, ?, 'pending')
+		ON CONFLICT (stream, destination) DO UPDATE SET last_drill_at = excluded.last_drill_at`, r.Stream, r.Destination, now)
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
+
+// upsertHealth sets one health check, keeping since while the state holds.
+func upsertHealth(ctx context.Context, state *serverdb.Store, slug, check, health, msg string, now int64) error {
+	var lastOK any
+	if health == "ok" {
+		lastOK = now
+	}
+	_, err := state.DB.Writer.ExecContext(ctx, `INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (signet_slug, check_name) DO UPDATE SET
+		since = CASE WHEN health.state = excluded.state THEN health.since ELSE excluded.since END,
+		last_ok_at = coalesce(excluded.last_ok_at, health.last_ok_at), state = excluded.state, message = excluded.message`,
+		slug, check, health, now, lastOK, msg)
+	return err
+}
+
+// CheckOfflineKey records a warning while no recipient but the server's own
+// identity can decrypt the backups: restoring after losing the server would
+// need one.
+func CheckOfflineKey(ctx context.Context, state *serverdb.Store, keys Keys) error {
+	if keys.OnlyServer {
+		return upsertHealth(ctx, state, "", "backup offline key", "warn", "only the server's own identity can decrypt backups; add the owner's offline recipient", time.Now().UnixNano())
+	}
+	return upsertHealth(ctx, state, "", "backup offline key", "ok", "an offline recipient can decrypt backups", time.Now().UnixNano())
+}
+
+// compareSignet compares a restored signet.db with the live one: history
+// rows up to the restored newest write, derived tables rebuilt from the
+// restored history, and state tables when nothing was written since.
+func (r *DrillResult) compareSignet(ctx context.Context, livePath, restoredPath string) error {
+	live, err := readOnly(livePath)
+	if err != nil {
+		return err
+	}
+	defer live.Close()
+	restored, err := readOnly(restoredPath)
+	if err != nil {
+		return err
+	}
+	defer restored.Close()
+	// One snapshot of each, for the whole comparison.
+	lt, err := live.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer lt.Rollback()
+	rt, err := restored.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer rt.Rollback()
+	var newestID string
+	var newest int64
+	if err := rt.QueryRowContext(ctx, "SELECT rowid, write_id FROM writes ORDER BY rowid DESC LIMIT 1").Scan(&newest, &newestID); err != nil {
+		return fmt.Errorf("restored signet has no writes: %w", err)
+	}
+	var liveRow, liveNewest int64
+	if err := lt.QueryRowContext(ctx, "SELECT rowid FROM writes WHERE write_id = ?", newestID).Scan(&liveRow); err != nil || liveRow != newest {
+		r.Mismatches = append(r.Mismatches, "the restored newest write isn't the live write at that place")
+		return nil
+	}
+	if err := lt.QueryRowContext(ctx, "SELECT max(rowid) FROM writes").Scan(&liveNewest); err != nil {
+		return err
+	}
+	tables := make([]string, 0, len(governingWrite))
+	for t := range governingWrite {
+		tables = append(tables, t)
+	}
+	sort.Strings(tables)
+	for _, table := range tables {
+		lr, err := tableRows(ctx, lt, table, governingWrite[table], newest)
+		if err != nil {
+			return err
+		}
+		rr, err := tableRows(ctx, rt, table, governingWrite[table], newest)
+		if err != nil {
+			return err
+		}
+		r.TablesHashed++
+		for row := range lr {
+			if !rr[row] {
+				r.Mismatches = append(r.Mismatches, table+": a live row is missing from the restore")
+				break
+			}
+		}
+		for row := range rr {
+			if lr[row] {
+				continue
+			}
+			if explained, err := removedSince(ctx, lt, table, row); err != nil {
+				return err
+			} else if !explained {
+				r.Mismatches = append(r.Mismatches, table+": a restored row isn't in the live signet")
+				break
+			}
+		}
+	}
+	// Derived tables, rebuilt from the restored history.
+	check, err := memory.CheckDB(restoredPath)
+	if err != nil {
+		return err
+	}
+	if len(check.RecordState) > 0 || len(check.ItemIDs) > 0 || check.Validation != "" {
+		r.Mismatches = append(r.Mismatches, "derived tables don't rebuild from the restored history")
+	}
+	if liveNewest != newest {
+		r.StateTables = "not comparable: written since the restored point"
+		return nil
+	}
+	for _, table := range stateTables {
+		lr, err := tableRows(ctx, lt, table, "", 0)
+		if err != nil {
+			return err
+		}
+		rr, err := tableRows(ctx, rt, table, "", 0)
+		if err != nil {
+			return err
+		}
+		if len(lr) != len(rr) {
+			r.Mismatches = append(r.Mismatches, table+": state rows differ")
+			continue
+		}
+		for row := range lr {
+			if !rr[row] {
+				r.Mismatches = append(r.Mismatches, table+": state rows differ")
+				break
+			}
+		}
+	}
+	r.StateTables = "compared"
+	return nil
+}
+
+// tableRows returns a table's rows in a canonical encoding: every column's
+// type and value, a BLOB as its SHA-256. With a governing write, only rows
+// whose write is at or before newest count. The first column of each
+// encoding is the row's key part used by removedSince.
+func tableRows(ctx context.Context, tx *sql.Tx, table, write string, newest int64) (map[string]bool, error) {
+	query := "SELECT * FROM " + table + " T"
+	if write != "" {
+		query = "SELECT T.* FROM " + table + " T WHERE (SELECT rowid FROM writes WHERE write_id = " + write + ") <= ?"
+	}
+	if table == "probe_questions" {
+		// Retiring a probe sets retired_write later, in place.
+		query = strings.Replace(query, "T.*", "T.probe_id, T.record_id, T.question, T.write_id", 1)
+	}
+	var rows *sql.Rows
+	var err error
+	if write != "" {
+		rows, err = tx.QueryContext(ctx, query, newest)
+	} else {
+		rows, err = tx.QueryContext(ctx, query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		var b strings.Builder
+		for _, v := range vals {
+			switch x := v.(type) {
+			case []byte:
+				sum := sha256.Sum256(x)
+				fmt.Fprintf(&b, "b:%s\x1f", hex.EncodeToString(sum[:]))
+			case nil:
+				b.WriteString("n\x1f")
+			default:
+				fmt.Fprintf(&b, "%T:%v\x1f", x, x)
+			}
+		}
+		out[b.String()] = true
+	}
+	return out, rows.Err()
+}
+
+// removedSince explains a restored row missing from the live signet: a
+// blob the sweep deleted (its unreferenced mark stays), or chain-code text
+// a removal deleted.
+func removedSince(ctx context.Context, live *sql.Tx, table, row string) (bool, error) {
+	key, _, _ := strings.Cut(row, "\x1f")
+	_, key, _ = strings.Cut(key, ":")
+	var n int
+	switch table {
+	case "blobs":
+		err := live.QueryRowContext(ctx, "SELECT count(*) FROM blob_unreferenced WHERE sha256 = ?", key).Scan(&n)
+		return n > 0, err
+	case "chaincode_text":
+		err := live.QueryRowContext(ctx, "SELECT count(*) FROM chaincode_removals WHERE chaincode_id = ?", key).Scan(&n)
+		return n > 0, err
+	}
+	return false, nil
+}

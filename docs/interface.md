@@ -461,6 +461,21 @@ Migration from 2.x:
   migrated signet under `DIR`, from the archived files, without changing
   anything or needing the 2.x checkout.
 
+Backup and restore (the server runs the backup itself from the 3.0 server
+build on; until then, these work on a backup a test or tool has made):
+
+- `mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME]
+  [--destination NAME]` restores a stream (a signet slug, or `server`) into
+  `DIR/NAME.db`. It verifies every object's signature, place and chain,
+  refuses a gap or a tampered object while naming the last verified point,
+  and reports the point it reached. It needs the age identity from the
+  environment variable the configuration names, but not the signing key.
+- `mandalore backup drill --config FILE --server-db FILE --stream NAME
+  --database FILE [--destination NAME]` restores the latest point into a
+  private temporary directory, checks it, compares it with the live
+  database, records the result in `server.db`'s health, and deletes the
+  copy.
+
 A SQLite signet keeps machine-local state (foundling connections and canon
 snapshots) in a directory beside it, `FILE.local`, which a serving process
 creates on first open.

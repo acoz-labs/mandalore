@@ -562,6 +562,34 @@ answer.
 - **`cmd/mandalore`**: `backup restore --to DIR [--at TIME]` and `backup
   drill`.
 
+**PR 4 as built.** The rules above, with these details and departures,
+also recorded in `03-history-and-portability.md` ("Build decisions"):
+
+- **Snapshot.** It is the database file copied under the write lock right
+  after a complete checkpoint, not the online backup API. That copy is page
+  for page the database at the recorded WAL point, which segments must
+  replay onto, and SQL doesn't expose a read transaction's WAL position.
+- **Segments are sealed under the write lock**, so the frames read and the
+  newest write recorded agree exactly. Polling still finds other
+  processes' commits.
+- **The continuity mark also records the database file's size and
+  modification time.** A foreign checkpoint followed by a WAL restart
+  inside one poll looked like our own restart, and would have dropped an
+  unsealed commit from the backup; this PR's continuity test found
+  it.
+- **Retention** keeps the newest 30 generations whole, which is 30 daily
+  snapshots once the scheduler starts one a day.
+- **The backup configuration** is its own file until PR 5 folds it into
+  the server's. The CLI is `mandalore backup restore --config FILE
+  --stream NAME --to DIR [--at TIME]` and `mandalore backup drill --config
+  FILE --server-db FILE --stream NAME --database FILE`.
+- **`server.db` schema step 3** adds `backup_streams` and
+  `backup_progress`.
+- **Also from PR 3's review:** a verification failure writes no server
+  state (tested); the 2.x working copy lives beside `signet.db` and an
+  interrupted run's copy is swept; verification compares the signet's ID
+  and name with the archived `signet.json`.
+
 ### PR 5: the server on SQLite
 
 - **`internal/server`**: `openSignet` opens `signet.db` through the

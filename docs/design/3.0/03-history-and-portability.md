@@ -99,12 +99,86 @@ scene) say why they change in place, and the board keeps a change log.
 
 ## Open questions
 
-- **Build or embed.** Embed Litestream's Go packages (if their encryption and
-  API fit the requirements above) or write the WAL shipping directly? The
-  first build issue decides, with a written comparison.
-- **The owner's offline key.** How does the setup make sure the owner has
-  stored the offline identity before the first backup counts as protecting
-  anything? Probably a setup step that refuses to finish until the owner
-  re-enters the key's fingerprint.
-- **Point-in-time restore granularity** is limited by how often segments are
-  shipped; "a few seconds" is the target, to be measured.
+- **Build or embed** (settled in #283 PR 4: written here, not embedded).
+  The comparison, against Litestream v0.5.18:
+  - **Encryption.** Litestream's configuration reference
+    (litestream.io/reference/config) documents age encryption for v0.3
+    only; v0.5.x has none. The design encrypts on the server before
+    anything leaves.
+  - **Reads.** Its `ReplicaClient.OpenLTXFile(ctx, level, minTXID,
+    maxTXID, offset, size)` reads LTX files by byte range (seen in the
+    package's API at v0.5.18). Ranged reads don't fit objects encrypted
+    whole, and wrapping its client to encrypt would break them.
+  - **Weight.** `go list -deps` of its root package lists 105 third-party
+    packages, and its module requires the AWS, Azure and Google Cloud
+    storage SDKs. Mandalore's build adds age (and hpke) instead.
+  - **Integrity.** It has no signature on objects; the design needs restore
+    to refuse forged, dropped and reordered objects (below).
+
+  The written subset is `internal/backup`, about 1,900 lines with comments, whose
+  rules are below.
+- **The owner's offline key** (partly settled in #283 PR 4). Health warns,
+  as "backup offline key", while no recipient but the server's own
+  identity can decrypt. A setup step that makes the owner re-enter the
+  offline key's fingerprint belongs with the 3.0 setup work.
+- **Point-in-time restore granularity.** Segments are sealed on every poll,
+  and the server's loop is meant to poll every second. So the granularity
+  is the poll interval plus the upload. The scheduler (#283 PR 6) runs the
+  loop, and the drill records restore timings in health.
+
+### Build decisions (#283 PR 4)
+
+- **Objects.** Each object is encrypted whole with age to the configured
+  X25519 recipients. Its plaintext is a header, then the payload, then an
+  Ed25519 signature over both. The header holds the format, stream,
+  generation, sequence number, kind, the previous object's plaintext
+  SHA-256, the signing key's ID, and the point the object ends at: WAL
+  salts and frame, and the newest write's ID and time.
+  - **Names** are `<stream>/<generation>/<20-digit sequence>.age`.
+    Generation IDs sort by time.
+  - **Keys.** The verification keys are a list in config, and a rotation
+    starts a new generation.
+  - **Restore** refuses a bad signature, an unknown key, a truncated
+    object, a gap, a reordering, and an object from another stream or
+    generation. It names the last verified point.
+- **Snapshots are the database file itself.** Each is taken under the
+  write lock right after a complete checkpoint, so the file is page for
+  page the database at the recorded WAL point, and segments replay onto
+  it. A `VACUUM INTO` or logical copy would renumber pages.
+- **Segments are sealed under the write lock too**, briefly. The frames
+  read and the newest write recorded then agree exactly. Polling still
+  finds commits from other processes, which fire no hook here.
+- **Continuity.**
+  - Every connection Mandalore opens sets `wal_autocheckpoint=0`.
+  - Besides the salts, frame count and running checksum, the mark that
+    lets a WAL restart continue a generation records the database file's
+    size and modification time. A restart after our own complete
+    checkpoint leaves the file untouched; a foreign checkpoint, which may
+    have copied frames nobody sealed, writes it, and starts a new
+    generation.
+  - A server start always starts a new generation.
+- **Spool.** A destination new to a stream takes the current generation if
+  the spool still holds its snapshot. A destination whose backlog passed
+  its cap is `failing`, holds nothing of the current generation, and gets
+  a new generation as soon as it answers again.
+- **Retention** keeps the newest `retain_generations` generations (30) at
+  each destination and deletes older ones whole. Generations start at
+  every server start and, with the scheduler, daily.
+- **`server.db`** gains `backup_streams` (each stream's continuity
+  record) and `backup_progress` (each destination's place in a stream), as
+  schema step 3.
+- **The drill.**
+  - **History tables** compare as row sets up to the restored newest
+    write, each row through the write that governs it.
+  - **Exceptions.** `probe_questions` compares without `retired_write`. A
+    `blobs` or `chaincode_text` row missing live passes only when a sweep
+    mark or a removal explains it.
+  - **Derived tables** are rebuilt from the restored history and
+    compared.
+  - **State and mirror tables** compare only when nothing was written
+    since the restored point.
+  - **A hidden tail** is caught by the restored point falling short of the
+    shipped one.
+- **Configuration.** Until the server serves `signet.db` (#283 PR 5), the
+  backup's configuration is its own JSON file. It names the age identity's
+  and the signing key's environment variables, never their values.

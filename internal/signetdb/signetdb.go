@@ -205,6 +205,11 @@ func IsBusy(err error) bool {
 // Close closes the store.
 func (s *Store) Close() error { return s.db.Close() }
 
+// Writer is the single-writer pool. A transaction on it holds the
+// database's write lock; the backup shipper takes it to seal and
+// checkpoint.
+func (s *Store) Writer() *sql.DB { return s.db.Writer }
+
 // Reader is the read-only connection pool.
 func (s *Store) Reader() *sql.DB { return s.db.Reader }
 

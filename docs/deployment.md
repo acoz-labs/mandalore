@@ -72,6 +72,25 @@ My Friday releases as compatible Mandalore updates just because they contain Go.
 
 ## Configuration and recovery
 
+### 3.0 backup secrets (in progress on `main`, not released)
+
+The 3.0 backup (`internal/backup`) reads two secrets from the environment
+the operator gives the process. The backup configuration names the
+variables; suggested names:
+
+- `MANDALORE_BACKUP_IDENTITY`: the server's age X25519 identity
+  (`AGE-SECRET-KEY-…`). Needed by the backup, the drill and
+  `mandalore backup restore`.
+- `MANDALORE_BACKUP_SIGNING_KEY`: the base64 Ed25519 seed that signs every
+  backup object. Needed by the backup only; restore verifies with the
+  public keys in the configuration.
+
+Both come from `batvault exec` in the owner's deployment and need Batvault
+entries before the 3.0 server runs the backup. Neither is ever written to a
+database, a log, a receipt or a destination. The owner also keeps an
+offline age identity, whose recipient the configuration lists, for a
+restore after losing the server.
+
 Current variables: `CI_RUNNER=ubuntu-latest`, `DELIVERY_PROFILE=artifact`,
 `STAGING_REQUIRED=false`, `ACCEPTANCE_COMPLETES_DELIVERY=false`,
 `ACCEPTANCE_REQUIRED_CHECKS=ci`. Deliberately configure `ACCEPTANCE_ACTORS` for

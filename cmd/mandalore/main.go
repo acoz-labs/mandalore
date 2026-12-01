@@ -66,6 +66,10 @@ const help = `Mandalore — durable memory across tools
   mandalore migrate from-2x --config FILE --slug SLUG --to DIR [--no-remote-check REASON]
                                                  Migrate a stopped 2.x server's signet to signet.db; writes nothing in 2.x
   mandalore migrate verify DIR                   Re-check every migrated signet under DIR against its archived 2.x files
+  mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME]
+                                                 Restore a 3.0 database from its encrypted backup, verifying every object
+  mandalore backup drill --config FILE --server-db FILE --stream NAME --database FILE [--destination NAME]
+                                                 Restore into a temporary directory, compare with the live database, record health
   mandalore memory recall --binding FILE [--query TEXT] [--scope-kind KIND --scope-id ID]
   mandalore memory scopes|history|journal|inspect --binding FILE [options]
   mandalore memory visibility-history --binding FILE --record-id ID [--offset N] [--limit N]
@@ -138,6 +142,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	}
 	if len(args) > 0 && args[0] == "release" {
 		return runRelease(ctx, args[1:], input, out)
+	}
+	if len(args) > 0 && args[0] == "backup" {
+		return runBackup(ctx, args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrate3(ctx, args[1:], out)
