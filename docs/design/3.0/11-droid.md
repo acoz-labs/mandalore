@@ -1,0 +1,144 @@
+# 11. The droid (upkeep jobs)
+
+Mandalore queues upkeep jobs that need judgement and publishes them through
+two tools; an agent the operator configures (any harness run headless on a
+schedule, or a local model behind one) claims a job, does it with the
+ordinary tools, and reports results. The server applies small fixes as
+labelled, reversible revisions and turns anything bigger into proposals that
+the next session on the bounty puts to the user. No AI model runs inside the
+server.
+
+## Decision
+
+### Who the droid is
+
+An installation the owner marks with the `droid` role
+([server state](04-server-state.md)). It has a read-write grant like any
+agent, plus `droid_claim` and `droid_report`. Its writes carry the job ID in
+provenance (`writes.job_id`), so everything it did can be listed and
+reverted. Scheduling the droid (how often its harness runs) is the
+operator's; the server only queues work and reports a backlog.
+
+### The job contract
+
+`droid_claim` takes the job types the droid handles and returns one job:
+
+```json
+{
+  "job_id": "job-…",
+  "type": "tidy",
+  "scope": "project:garden",
+  "lease_until": "…",
+  "instructions": "…",          // from the Creed's droid section, versioned
+  "inputs": {"items": ["rec-…", "rec-…"]},
+  "allowed": ["revise", "label", "propose"],
+  "limits": {"revisions": 10, "proposals": 10}
+}
+```
+
+- **Lease.** 20 minutes. A job not reported in time returns to the queue; a
+  job leased three times without a report is marked `failed` and shows in
+  health. One droid holds at most one job at a time.
+- **Work.** The droid reads with `get`, `search` and `bounty_prime` as usual.
+  It doesn't write through the ordinary write tools while doing a job:
+  everything goes in the report, so the server can check it against the
+  contract as a whole.
+- **Report.** `droid_report` takes the job ID and a list of actions:
+  - `revise`: a new revision of a record (supersedes its current heads),
+    with a change reason;
+  - `label`: a context label for a search piece of an attachment or puck,
+    kept as history in `context_labels`;
+  - `state`: a correction of the bounty's `project-state` record;
+  - `file`: move a record with no bounty into one (`memory_move`);
+  - `describe`: a bounty description where it has none;
+  - `probe`: synthetic questions for a record (or no-answer probes);
+  - `propose`: anything else, as a proposal with the exact action and a
+    rationale.
+- **Checks.** The server applies the report in one transaction after
+  checking every action: allowed for the job type, within limits, heads
+  still current. A stale action is dropped and counted; an action of a kind
+  only proposals may make is converted into a proposal, never applied.
+- **Never applied, always proposed:** withdrawals; any change to a
+  `decision` or `preference`, or to a record whose basis is
+  `user-direction`; merging or renaming bounties; removing a chain code;
+  anything touching adopted items (which the droid can't change at all).
+
+### Reversible and labelled
+
+Every applied fix is a new revision, label or move written with the job's
+provenance and the change reason `upkeep: <job type>`. `get` shows it like
+any change. Undoing one is an ordinary correction that supersedes it with
+the previous content; `mandalore upkeep revert JOB` does that for every fix
+of a job at once.
+
+### Proposals
+
+- Stored in `proposals` with the job, bounty, exact action and rationale.
+- **Raised by the next session on that bounty:** `bounty_prime` lists open
+  proposals, and `memory_context` at session start adds one line with how
+  many are open when the session names its bounty. The Creed's `proposals`
+  duty tells the agent to ask the user and record the answer with
+  `proposal_decide`.
+- Accepting applies the action as a write by the agent with the user's
+  decision recorded (`via = 'mcp'`, the proposal ID in the change reason).
+  Declining closes it; the droid doesn't propose the same action on the same
+  heads again. A proposal whose targets changed since it was made lapses.
+- Signet-wide proposals (no bounty) appear at any session start, at most one
+  line.
+
+### First jobs
+
+| Job | Trigger | Does | Applies | Proposes |
+| --- | --- | --- | --- | --- |
+| `tidy` | A bounty with new records since its last tidy, at most daily | Finds duplicates, contradictions, stale `project-state`, supersessions nobody marked | A revision of an older `fact` or `project-state` record saying which newer record replaces it | Withdrawing duplicates or replaced records; resolving contradictions; anything touching decisions or preferences |
+| `bounty-upkeep` | Five or more journal entries since the bounty's state record last changed | Writes the state record from the journal; files loose records into bounties; writes missing descriptions | `state`, `file` (when one bounty clearly fits), `describe` | Filing when several bounties could fit |
+| `findability` | Attachment or puck pieces without a context label | Writes a one-line label per piece saying what it is about | `label` | Nothing |
+| `organisation-audit` | Weekly | Looks for catch-all bounties, near-duplicate bounty names, records with no bounty, chain codes nothing cites | Nothing | Everything it finds |
+| `probe-questions` | New or revised records without probes | Writes questions each record answers (in other words than the record's) and near-miss questions it doesn't | `probe` | Nothing |
+
+### Limits
+
+Per job: at most 10 applied revisions and 10 proposals. Per bounty per day:
+at most 20 applied fixes. Per signet: at most 50 open proposals; above that,
+no new proposing jobs are queued until some are decided. All are operator
+config within hard maximums.
+
+### The signet's own gate test
+
+`probe-questions` builds a test from the user's own records
+(`probe_questions`). `mandalore eval --signet` runs it against the server's
+retrieval and gate and reports hits and false injections, privately, on the
+server. It tells the owner when a model or gate change would hurt their own
+signet; it never leaves the server and is never part of the public
+evaluation.
+
+## Reasons
+
+- Keeping models out of the server keeps it small and provider-neutral; any
+  harness the user already trusts can do the judgement.
+- Reporting actions in one batch lets the server enforce the contract on the
+  whole job, rather than trusting each write.
+- Labelled revisions are reversible by construction; anything that can't be
+  cheaply reversed, or that overrides the user, waits for the user.
+
+## Alternatives rejected
+
+- **A model inside the server** (or a server-run agent). Settled by the
+  requester: no built-in model; running agent sessions is out of scope.
+- **The droid writing through ordinary tools.** Each write would pass on its
+  own, and limits per job couldn't be enforced.
+- **Automatic organisation fixes.** Merging or renaming bounties guesses at
+  the user's intent; proposals only.
+- **Proposals delivered outside sessions** (a review page). The user
+  decides where the work is; a page can come later.
+
+## Open questions
+
+- **Duplicate detection.** Should the server pre-compute candidate pairs by
+  embedding similarity and hand them to `tidy`, rather than leaving the
+  droid to search? Probably yes; measure the droid's cost first.
+- **Several droids.** One droid at a time is assumed. Two (for example a
+  local model for labels, a stronger harness for tidying) would need claim
+  by job type, which the contract already allows.
+- **Proposal fatigue.** If proposals pile up undecided, should the droid
+  slow down per bounty?

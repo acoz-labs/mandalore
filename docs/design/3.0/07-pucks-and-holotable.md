@@ -1,0 +1,164 @@
+# 7. Pucks and the holotable
+
+A puck is a page belonging to a bounty, stored as an ordered list of blocks:
+sanitized HTML, Excalidraw boards, live views of records, and a bounty's
+to-dos. The holotable is how it reaches the human: an agent saves a puck
+through MCP and gives the human a link; the page, behind the owner's passkey
+sign-in, updates live over server-sent events and sends the human's edits
+back. Agent-written HTML runs no script; all behaviour comes from
+Mandalore's own page code.
+
+## Decision
+
+### What a puck is
+
+- A puck has a title, a bounty and blocks ([data model](01-data-model.md)).
+  Each block has a type and its own version chain:
+  - `html`: agent-written HTML, sanitized on save (below), at most 256 KiB.
+  - `board`: an Excalidraw scene.
+  - `record`: a live view of one record's current head.
+  - `todos`: a live view of the bounty's open to-dos.
+- Pucks are archived, never deleted. Their `html` text is indexed for search
+  and ranks below records ([retrieval](02-retrieval.md)).
+- A session's takeaways are saved as records that link back to the puck
+  (`memory_save` with `puck`, stored in `puck_refs`; `get` on a puck lists
+  them), so conclusions live in memory and the page stays the working
+  surface.
+
+### Boards (settled by the prototype)
+
+- **One stored scene per board**, keyed by element ID, with deleted elements
+  kept as tombstones (`board_elements`), and every applied version logged
+  (`board_changes`).
+- **Merge by element version**, Excalidraw's rule: a higher `version` wins; on
+  a tie, the lower `versionNonce` wins.
+- **One change sequence per puck.** Every change to a block or a board
+  element takes the puck's next sequence number (`puck_sequences`).
+- **Agents send the scene they want.** `puck_save` takes a board's elements
+  and the puck sequence number the agent last read (`base_seq`). The server
+  compares each element with the stored one and, for each change, sets
+  `version` to the stored version plus one and a new random nonce, so agents
+  never manage versions. An element the agent read and left out becomes a
+  tombstone. An element added or changed by someone else after `base_seq`
+  that the agent didn't mention is kept. An element both changed since
+  `base_seq` keeps the other change, and the receipt lists it as a conflict
+  so the agent can read and retry.
+- **Push and edit.** `GET /p/<puck>/events` is a server-sent events stream of
+  block and element changes, each tagged with the puck's sequence number;
+  a reconnect sends `Last-Event-ID` and gets what it missed. `POST
+  /p/<puck>/edits` takes the page's element changes, batched about every
+  150 ms, with the session's CSRF token, and merges them by the same rule.
+- **Restore on the page.** The page runs Excalidraw's `restoreElements` on
+  every agent-written element before `updateScene`, which fills defaults and
+  fixes ordering keys and bindings. The page also keeps the two fixes the
+  prototype needed: a scene pushed while Excalidraw mounts is queued and
+  applied after mount, and local edits are flushed before applying a push.
+- **Render.** `puck_render` (for agents, over MCP with their token) and
+  `GET /p/<puck>/render.(svg|png)` (for the page, with the owner session)
+  draw a board, including freehand strokes. The renderer is Go code
+  in the server that draws element geometry (shapes, arrows, text, freedraw
+  paths, images) as SVG with Mandalore's own fonts, then rasterizes the SVG
+  for PNG. It does not imitate the hand-drawn look; agents need positions,
+  shapes and marks, not style. It escapes all element text and never copies
+  markup from a scene into the SVG.
+- **Excalidraw's bundle and fonts** are vendored at a pinned version,
+  embedded in the binary and served by Mandalore, with their licences in
+  `NOTICE`. No CDN.
+- **Images on boards** are stored as blobs (`board_files`), at most 5 MiB
+  each.
+
+### What HTML a puck may contain
+
+- `html` blocks are sanitized on save with an allowlist sanitizer: headings,
+  paragraphs, lists, tables, `pre` and `code`, `blockquote`, `details` and
+  `summary`, `figure`, `hr`, emphasis, and links (`http`, `https` and the
+  server's own pages, opened with `rel="noopener noreferrer"`). Images only
+  from this server's blob URLs. `class` only from Mandalore's stylesheet's
+  names. No `style`, `script`, event handlers, `iframe`, `object`, `form`,
+  `input`, `svg` or `math`. Inline citations are `<cite
+  data-chaincode="chc-…">`. The save receipt lists what the sanitizer
+  removed, so the agent knows.
+- **Sandboxing.** Puck pages are served with a strict Content Security
+  Policy: `default-src 'none'`; scripts only Mandalore's own, by nonce;
+  styles, fonts and images only from the server; `connect-src 'self'`;
+  `frame-ancestors 'none'`; `base-uri 'none'`; `form-action 'self'`.
+  Sanitized HTML is inserted into the page as data, never evaluated.
+- **Serving stored files.** Blobs (board images, attachments) are served at
+  `/b/<sha256>` with the owner session, `X-Content-Type-Options: nosniff` and
+  the same policy. Only PNG, JPEG, WebP and GIF are served inline; every
+  other type, SVG included, is served as a download
+  (`Content-Disposition: attachment`), so no stored file runs as a page on
+  the server's origin.
+
+### Binding to live records
+
+A `record` block shows the record's current head (summary, body, kind,
+provenance) and updates when the record is revised, withdrawn, moved or put
+in conflict; a withdrawn record shows only that it was withdrawn. A `todos`
+block shows the bounty's open to-dos; the human can tick one off, which
+saves a to-do version written by the page. Citations render as links to the
+chain code's snapshot and locator.
+
+### Link auth for the human
+
+Puck links are `public_url/p/<puck-id>` and need the owner's session, the
+same passkey sign-in as OAuth consent. Without one, the page sends the
+browser to sign in and back. A link grants nothing by itself: anyone who
+learns it still needs the passkey. Edits from the page are written as the
+owner, with `via = 'page'`.
+
+### Several sessions on one puck
+
+- `html`, `record` and `todos` blocks use optimistic concurrency: a save
+  names the block version it read; a stale one gets `item.stale` with the
+  current block, and the agent merges and retries. The human's text edits go
+  the same way, and the page shows both versions when they collide.
+- Boards merge per element as above, so agents and the human can draw at
+  once.
+- Every open page and every agent sees the same sequence of changes, because
+  every change goes through the server's single writer.
+
+## Reasons
+
+- Blocks keep pucks agent-first: structured data agents can query and
+  change piece by piece, rendered into the page the human sees.
+- Agent-written HTML can carry text from untrusted pages. Running none of it
+  as script, inside the owner's signed-in origin, removes the largest risk;
+  every needed behaviour (boards, live records, to-dos) is Mandalore's code.
+- The board rules are what a working prototype needed: version merge,
+  server-assigned versions, server-sent events, an edit endpoint, a render
+  for agents, local assets.
+- A Go renderer avoids running a browser on the server just so agents can
+  look at a board.
+
+## Alternatives rejected
+
+- **Arbitrary HTML and script in a sandboxed iframe.** Opaque-origin iframes
+  can still phish and beacon out unless every network path is closed, and
+  can't easily post the human's edits back. Could return later on a
+  separate origin.
+- **A headless browser to render boards.** Exact pixels, but a large,
+  supervised dependency with its own attack surface, for a job geometry
+  does well enough.
+- **Requiring an open page to render** (the page uploads its own render).
+  Agents must see a board when nobody has it open.
+- **Mermaid instead of Excalidraw.** Tested: line breaks and layout break
+  down, no freehand, no shared editing.
+- **Bearer links** that open a puck without sign-in. Convenient for sharing,
+  but anyone who sees the link gets in.
+- **One HTML document per puck** edited as a whole. Two sessions would
+  overwrite each other's sections.
+
+## Open questions
+
+- **Excalidraw's styles under the policy.** Excalidraw may inject inline
+  styles; if so, the policy needs a hash or nonce for them, or
+  `'unsafe-inline'` for styles only. Settle in the build with the policy
+  tested against the real bundle.
+- **Telling an agent about human edits.** Should `memory_context` add a line
+  when the human edited a puck of the session's bounty since the agent last
+  read it, or is `get` with `since` enough?
+- **Mobile.** The prototype's live editor clipped text at high pixel density
+  on a phone-sized screen; check on real phones.
+- **Sharing a puck read-only** with someone who isn't the owner: not in
+  3.0.

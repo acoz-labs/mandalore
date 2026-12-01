@@ -92,3 +92,11 @@ self-hosted container with authenticated HTTPS ingress; Cloudflare is a referenc
 deployment integration, not a core requirement. See the
 [MVP plan](plans/146-razor-crest-mvp/README.md) for product boundaries, delivery
 sequence and acceptance. This is planned work, not released functionality.
+
+## 3.0
+
+[#281](https://github.com/acoz-labs/mandalore/issues/281) settles the
+[3.0 design](design/3.0/README.md): a SQLite signet, the Creed, pucks on the
+holotable, chain codes and adopted foundlings. Its
+[build plan](design/3.0/13-build-plan.md) lists the five follow-up issues; one
+3.0.0 release follows the last.

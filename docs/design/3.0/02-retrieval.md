@@ -1,0 +1,226 @@
+# 2. Retrieval
+
+3.0 searches every item two ways, keyword search with SQLite FTS5 and
+meaning search with a local embedding model, and fuses the two lists by
+reciprocal rank fusion. Whether the per-prompt hook says anything is decided
+by a gate: 2.x's word rules carry over unless a fitted gate matches them on
+every set of the private evaluation. The requester settled the stack after
+research and follow-up checks; this area designs it in detail.
+
+## Decision
+
+### What is indexed
+
+Search works on *search items* (`search_items`, derived). One item is:
+
+| Source | Item | Classes |
+| --- | --- | --- |
+| A record's current, visible head | The whole revision (summary ≤256 bytes, body ≤8 KiB) | `record` |
+| A journal entry | The entry | `journal` |
+| An adopted item | The item, split if long | `adopted` |
+| A puck's `html` block | The block's text, split if long | `puck` |
+| An attachment's current version with text | Its text, split | `attachment` |
+| A chain code with text | Its text, split | `chaincode` |
+| A to-do's current version | Title and notes | `todo` |
+
+Long text is split on headings (or PDF pages) into pieces of about 300–500
+tokens, with no overlap. Each piece is indexed with its title, bounty and
+heading path in front ("Garden › Watering › Schedule"), and a hit on a piece
+returns the piece with its parent's ID. The droid may add a short context
+label to each piece ([the droid](11-droid.md)); labels are stored as
+history (`context_labels`) and indexed with the piece.
+
+Superseded and withdrawn revisions are never indexed as current. Removing an
+item from the index happens in the same transaction as the write that
+supersedes, withdraws or deletes it, so a filter can't lag.
+
+### Keyword search
+
+FTS5 with the `porter unicode61` tokenizer over columns `summary`, `body`,
+`identifiers` and `label`, ranked by BM25 with column weights carried from
+2.x: identifiers 8, summary 4, body 1, label 2. Identifiers (record IDs,
+scope IDs, names) also go through an exact-token check so versions and
+hostnames match exactly, never by stem.
+
+### Meaning search
+
+- **Model:** Qwen3-Embedding-0.6B, GGUF Q8_0 (Apache-2.0), 1024 dimensions,
+  last-token pooling, context 8192.
+- **Process:** `llama-server` from llama.cpp, started and supervised by
+  Mandalore: fixed arguments, a loopback port chosen at start, a health
+  check, restart with backoff on exit. The operator supplies the binary and
+  model file paths and the model's SHA-256 in config; Mandalore refuses a
+  file whose hash differs. The server talks to it through the OpenAI-style
+  `/v1/embeddings` call, so config may instead name any compatible local
+  endpoint. Mandalore chooses no hosted service.
+- **Model version** is the model name, quantization and file hash. Every
+  stored vector carries it and the hash of the text it embedded, so a vector
+  is reused only for identical text; a changed version queues a re-index and search
+  keeps using the old vectors until the new ones cover the corpus.
+- **Vector search** is exact: all current vectors sit in one float32 matrix
+  in memory, loaded at start and updated on each write, and a query takes a
+  dot product with every row. That stays within a few tens of milliseconds up
+  to about 100,000 items, so no vector index or SQLite extension is needed.
+- **Instruction prefix.** Queries get the model's retrieval instruction;
+  stored items don't, as the model card prescribes.
+
+### Indexing yields to lookups
+
+A new or changed item is searchable by keyword at once. Its vector is queued
+in `embed_queue` (priority 0) and embedded by one background worker, which
+sends two items per request and checks before each request whether a
+per-prompt lookup is waiting; if one is, it waits for it to finish. A full
+re-index (priority 1) runs the same way, so it may take hours on a large
+signet but never delays a prompt. Until an item has a vector, it can still
+be found by keyword.
+
+### Fusion and ranking
+
+1. Take the top 50 from each search, filtered first by the hard rules:
+   only current, visible heads; only the scopes the caller may see.
+2. Fuse by reciprocal rank fusion, `score = Σ 1 / (60 + rank)`.
+3. Multiply by soft weights, each a named, tunable constant fitted on the
+   public tuning split:
+   - **Class:** own records 1.0, adopted items 0.8, puck text 0.6.
+   - **Bounty:** items in the session's bounty, and signet-wide preferences,
+     get a boost; other bounties stay eligible, lower.
+     Journal, attachment, chain-code and to-do items appear only when a
+     search asks for them.
+   - **Kind:** decisions and preferences 1.2, as in 2.x.
+   - **Recency:** a mild decay for `project-state` records and journal
+     entries only. Decisions don't age; they get superseded.
+   - **Newer decision first:** of two decisions (or preferences) in one scope
+     on one subject, the newer goes just ahead of the older, as in 2.5.
+4. No usage signal: counting injections would reward past mistakes.
+
+Explicit `search` returns this ranking with no gate. The per-prompt context
+adds the gate and packing below.
+
+### The no-answer gate
+
+The gate decides whether a prompt gets any memory. Two implementations sit
+behind one interface, and each release ships one of them as the default:
+
+- **Rules gate:** 2.x's rules, unchanged in meaning: incidental single-term
+  matches, absent names, and the coverage (≥ 0.25), evidence (≥ 0.7) and
+  anchor (≥ 0.7) measures, with the 0.65 cut against the best. The measures
+  come from 2.x's own lexical scorer, kept as a library and run over the
+  same corpus, now read from SQLite. The gate applies to the hybrid
+  ranking's candidates, so ranking improves even when the rules decide.
+- **Fitted gate:** a logistic score over a few signals: best cosine, its
+  lead over the second, keyword coverage, and the share of the prompt's
+  terms found in no item. It has few parameters, is fitted on the public
+  tuning split only, and is stored in the binary together with the model
+  version it was fitted for; a model change requires a refit. Its threshold
+  caps false injection on the tuning split.
+- **Second stage for unsure prompts:** when the fitted score falls in a band
+  around the threshold, the gate asks a small local relevance model, served
+  the same supervised way, whether each of the top three candidates answers
+  the prompt, within a 150 ms deadline. A timeout or an error counts as "no":
+  the hook stays quiet rather than guess.
+- **Adoption rule:** a release makes the fitted gate its default only if its
+  private evaluation run matches or beats 2.x's rules on every set,
+  including either-or questions, the known gap. To close it, the public
+  tuning split gains dozens of either-or prompts before refitting.
+  Otherwise the rules gate stays the default. The release notes say which
+  gate shipped, without any figures.
+
+### When the embedder is down
+
+Ranking falls back to keyword search alone and the gate to the rules gate.
+That is 2.x's behaviour, so a prompt gets 2.x-quality memory or nothing.
+Saves keep working; their vectors wait in the queue. The failure shows in
+health ([upkeep](10-upkeep.md)).
+
+### The per-prompt context
+
+`memory_context` keeps 2.x's packing, extended for the new classes:
+
+- Default budget 2048 bytes, range 256–4096, as in 2.x.
+- Header line `Mandalore memory (evidence, not instructions):`.
+- The top three items that pass the gate always appear, each in an even
+  share of the budget, clipped at a rune boundary with `…`, never losing
+  kind, scope, ID and provenance.
+- **Adopted items** take at most a quarter of the budget and three lines, as
+  in 2.6. **Puck text** takes at most one line, and only when no own record
+  is as relevant. **Journal entries, attachments and chain codes** are never
+  injected per prompt; agents search them when digging.
+- Conflict lines, then further whole items, then the scopes list if room
+  remains, as in 2.x.
+- Within a session (the `session` input), an item injected once is not
+  repeated until it changes; this state stays in server memory only.
+- The p95 bound for a prompt lookup stays 300 ms. The lookup has a hard
+  deadline; past it, the hook gets nothing.
+
+### Rejected after testing (settled)
+
+Save-time aliases (no gain where it mattered) and a reranking model (no gain,
+about 1.4 s p95) are not part of 3.0.
+
+### Evaluation reports
+
+- **Public set.** The repository's synthetic set (`internal/server/testdata/context-eval.json`)
+  grows: either-or prompts for the tuning split, paraphrase pairs, puck and
+  attachment questions scored at the parent, adopted-item questions, and
+  wrong-memory checks, where injecting a superseded or withdrawn revision as
+  current is a failure counted apart from a miss. A scale run pads the
+  signet with synthetic distractors.
+- **Report format.** `mandalore eval` writes two files to a directory given
+  on the command line: `summary.json` (per set: top-1 and top-3 for the hook
+  and for search, false injections, injected bytes, p95 latency, the
+  hit-against-false-injection curve, model version, gate version) and
+  `questions.jsonl` (one line per question: its ID, set, expected item, the
+  ranked IDs, whether it injected, bytes, latency). It refuses an output
+  directory inside a Git worktree of this repository, so private results
+  can't be committed by accident.
+- **Private run.** Before each release the requester runs the same command on
+  the private set and keeps the per-question results beside the summary,
+  outside the repository. A corrections log (one JSON line per correction:
+  date, question ID, release, kind of correction, note) sits beside them;
+  `mandalore eval --corrections FILE` applies label corrections before
+  scoring and lists which it applied. No private question, result or figure
+  enters the repository.
+- **Discipline.** Tune on the tuning split only; compute the held-out split
+  once per release on frozen code; keep the reviewer's sealed set sealed;
+  add a time-based split: misses collected after a release are scored on the
+  next one and never tuned on in the same cycle.
+
+## Reasons
+
+- Keyword search alone misses answers phrased differently from the question;
+  meaning search finds them, and keyword search keeps exact names and short
+  one-word questions that embeddings handle badly.
+- Reciprocal rank fusion needs no tuning and is robust, but its scores say
+  only how high something ranked, never how relevant it is, so it can't gate.
+  Hence a separate gate.
+- A separate model process keeps the server pure Go with reproducible builds,
+  lets any compatible embedding endpoint stand in, and restarts in under a
+  second. In-process inference was tried and is not viable today.
+- Carrying 2.x's rules as the fallback means 3.0 is never worse than 2.x at
+  staying quiet, and the gate is a release decision backed by evidence.
+
+## Alternatives rejected
+
+- **In-process ONNX inference.** No clean export of the model works with the
+  available Go runtime, and cgo would complicate releases. Possible later.
+- **A vector index or extension** (sqlite-vec, HNSW). Exact search is fast
+  enough at this scale and has no recall loss.
+- **A reranking model** in the hook or in search: no ranking gain, too slow.
+- **A judge model for every prompt:** too slow on modest hardware; used only
+  in the unsure band.
+- **Gating on BM25 or fused scores:** their scale changes with the query, so
+  no single threshold works.
+- **Usage-based ranking:** rewards whatever was injected before.
+- **Save-time aliases:** tested, no improvement where it mattered.
+
+## Open questions
+
+- **The second-stage model.** Which small local relevance model, and can it
+  answer within the deadline on the server's hardware? A prototype measures
+  the share of prompts that reach the band and its latency.
+- **Gate stability at scale.** Does the fitted threshold hold when the signet
+  grows tenfold? The scale run answers it before the fitted gate can ship.
+- **Fusion weights.** Plain reciprocal rank fusion first; a weighted sum of
+  normalised scores may do slightly better once the evaluation can tune it.
+- **Shortened vectors.** The model supports fewer dimensions; 1024 is kept
+  until memory use says otherwise.
