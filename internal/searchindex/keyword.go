@@ -97,7 +97,7 @@ func Keyword(ctx context.Context, q Reader, query string, f Filter) ([]Hit, erro
 	if len(classes) == 0 {
 		classes = []string{ClassRecord}
 	}
-	filter, filterArgs := " AND i.class IN (" + placeholders(len(classes)) + ")", []any{}
+	filter, filterArgs := " AND i.class IN ("+placeholders(len(classes))+")", []any{}
 	for _, c := range classes {
 		filterArgs = append(filterArgs, c)
 	}
