@@ -49,6 +49,9 @@ type DBOptions struct {
 	// LocalDir holds machine-local state (foundling connections and canon
 	// snapshots). The default is the database path with ".local" appended.
 	LocalDir string
+	// ReadOnly opens without changing anything: no schema upgrade, and
+	// every write refused.
+	ReadOnly bool
 }
 
 // CreateDBInput names a new SQLite signet and its server device.
@@ -75,7 +78,11 @@ func OpenDB(path string, o DBOptions) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := signetdb.Open(bg, abs, signetdb.Options{})
+	open := signetdb.Open
+	if o.ReadOnly {
+		open = signetdb.OpenReadOnly
+	}
+	db, err := open(bg, abs, signetdb.Options{})
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +122,7 @@ func (b *sqliteStore) lock(fn func() error) error {
 		return ErrWriterBusy
 	}
 	defer b.mu.Unlock()
-	return b.db.Transact(bg, func(tx *signetdb.Tx) error {
+	err := b.db.Transact(bg, func(tx *signetdb.Tx) error {
 		b.tx = tx
 		defer func() { b.tx = nil }()
 		if err := fn(); err != nil {
@@ -126,6 +133,24 @@ func (b *sqliteStore) lock(fn func() error) error {
 		}
 		return b.refreshDerived(tx)
 	})
+	if signetdb.IsBusy(err) {
+		// Another process held the write lock past the busy timeout: the
+		// same refusal a second 2.x writer gets.
+		return ErrWriterBusy
+	}
+	return err
+}
+
+// readTx runs a loader's queries in one read transaction, so they all see
+// one committed snapshot.
+func readTx[T any](b *sqliteStore, load func(querier) (T, error)) (T, error) {
+	var zero T
+	tx, err := b.db.Reader().BeginTx(bg, nil)
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	return load(tx)
 }
 
 func (b *sqliteStore) writing() (*signetdb.Tx, error) {
@@ -363,8 +388,10 @@ func (b *sqliteStore) source(id string) (Source, error) {
 	return src, err
 }
 
-func (b *sqliteStore) sources() ([]Source, error) {
-	rows, err := b.db.Reader().QueryContext(bg, "SELECT "+sourceColumns+" ORDER BY s.source_ref")
+func (b *sqliteStore) sources() ([]Source, error) { return readTx(b, loadSources) }
+
+func loadSources(q querier) ([]Source, error) {
+	rows, err := q.QueryContext(bg, "SELECT "+sourceColumns+" ORDER BY s.source_ref")
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +423,7 @@ func (b *sqliteStore) putSource(src Source) error {
 		if err := tx.Record(signetdb.Provenance{DeviceID: src.DeviceID, Actor: &actor, Via: b.via}, ns); err != nil {
 			return err
 		}
-	} else if ns, err := nanos(src.RecordedAt); err != nil || ns != tx.At {
+	} else if ns, err := nanos(src.RecordedAt); err != nil || ns != tx.At || src.DeviceID != tx.DeviceID() {
 		return errors.New("evidence and its revision must share one write")
 	}
 	var origin any
@@ -423,7 +450,7 @@ func strictDecode(raw []byte, out any) error {
 
 // ---- revisions ----------------------------------------------------------
 
-func (b *sqliteStore) revisions() ([]Revision, error) { return loadRevisions(b.db.Reader()) }
+func (b *sqliteStore) revisions() ([]Revision, error) { return readTx(b, loadRevisions) }
 
 func loadRevisions(q querier) ([]Revision, error) {
 	parents, err := links(q, "revision_parents", "revision_id", "parent_id")
@@ -536,6 +563,15 @@ func (b *sqliteStore) putRevision(r Revision) error {
 		WHERE NOT EXISTS (SELECT 1 FROM records WHERE record_id = ?1)`, r.RecordID, r.Kind, scopeKey(r.Scope), tx.WriteID); err != nil {
 		return err
 	}
+	// A revision keeps its record's kind and saved scope; the row holds them
+	// once, so a revision that disagrees would be rewritten on read.
+	var kind, saved string
+	if err := tx.QueryRowContext(bg, "SELECT kind, saved_scope FROM records WHERE record_id = ?", r.RecordID).Scan(&kind, &saved); err != nil {
+		return err
+	}
+	if kind != r.Kind || saved != scopeKey(r.Scope) {
+		return fmt.Errorf("revision %s changes its record's kind or scope", r.ID)
+	}
 	if _, err := tx.ExecContext(bg, `INSERT INTO revisions (revision_id, record_id, summary, body, sensitivity, volatility, basis,
 		confidence, effective_from, last_verified_at, change_reason, extensions, origin_schema, write_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.ID, r.RecordID, r.Summary, r.Body, r.Sensitivity, r.Volatility,
@@ -577,7 +613,7 @@ func (b *sqliteStore) putSourced(r Revision, src Source) error {
 // ---- visibility and moves ---------------------------------------------
 
 func (b *sqliteStore) visibilityEvents() ([]VisibilityEvent, error) {
-	return loadVisibilityEvents(b.db.Reader())
+	return readTx(b, loadVisibilityEvents)
 }
 
 func loadVisibilityEvents(q querier) ([]VisibilityEvent, error) {
@@ -634,7 +670,7 @@ func (b *sqliteStore) putVisibility(e VisibilityEvent) error {
 	return itemID(tx, e.ID, "visibility")
 }
 
-func (b *sqliteStore) moves() ([]RecordMove, error) { return loadMoves(b.db.Reader()) }
+func (b *sqliteStore) moves() ([]RecordMove, error) { return readTx(b, loadMoves) }
 
 func loadMoves(q querier) ([]RecordMove, error) {
 	parents, err := links(q, "record_move_parents", "move_id", "parent_id")
@@ -698,8 +734,9 @@ func (b *sqliteStore) putMove(m RecordMove) error {
 
 // ---- labels and journal -------------------------------------------------
 
-func (b *sqliteStore) labels() ([]ScopeLabel, error) {
-	q := b.db.Reader()
+func (b *sqliteStore) labels() ([]ScopeLabel, error) { return readTx(b, loadLabels) }
+
+func loadLabels(q querier) ([]ScopeLabel, error) {
 	parents, err := links(q, "bounty_label_parents", "label_id", "parent_id")
 	if err != nil {
 		return nil, err
@@ -752,8 +789,9 @@ func (b *sqliteStore) putLabel(l ScopeLabel) error {
 	return itemID(tx, l.ID, "label")
 }
 
-func (b *sqliteStore) journal() ([]JournalEntry, error) {
-	q := b.db.Reader()
+func (b *sqliteStore) journal() ([]JournalEntry, error) { return readTx(b, loadJournal) }
+
+func loadJournal(q querier) ([]JournalEntry, error) {
 	writes, err := loadWrites(q)
 	if err != nil {
 		return nil, err
@@ -810,7 +848,10 @@ func (b *sqliteStore) putJournal(e JournalEntry) error {
 // ---- foundling registrations ---------------------------------------------
 
 func (b *sqliteStore) registrations() ([]FoundlingRegistration, error) {
-	q := b.db.Reader()
+	return readTx(b, loadRegistrations)
+}
+
+func loadRegistrations(q querier) ([]FoundlingRegistration, error) {
 	parents, err := links(q, "adoption_source_revision_parents", "revision_id", "parent_id")
 	if err != nil {
 		return nil, err
@@ -982,11 +1023,13 @@ func deriveStates(q querier, signetID string) (map[string]stateRow, error) {
 		sort.Strings(heads)
 		raw, _ := json.Marshal(heads)
 		row := stateRow{heads: string(raw), visibility: "visible", content: len(heads) > 1}
-		switch st.State {
-		case "withdrawn":
-			row.visibility = "withdrawn"
-		case "visibility-conflict":
+		switch {
+		case st.State == "visibility-conflict":
 			row.visibility = "conflict"
+		case visibilityWithheld(st.State):
+			// withdrawn, unreviewed content after a restore, and anything
+			// unknown: withheld, as 2.x withholds them.
+			row.visibility = "withdrawn"
 		}
 		p := placements[id]
 		row.move = p.Conflicted()
@@ -1071,7 +1114,7 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 // CheckDB checks a SQLite signet without changing it.
 func CheckDB(path string) (DBCheck, error) {
 	c := DBCheck{Integrity: []string{}, RecordState: []string{}, ItemIDs: []string{}}
-	s, err := OpenDB(path, DBOptions{})
+	s, err := OpenDB(path, DBOptions{ReadOnly: true})
 	if err != nil {
 		return c, err
 	}
@@ -1109,7 +1152,9 @@ func CheckDB(path string) (DBCheck, error) {
 	}
 	want, err := deriveStates(q, s.Signet.ID)
 	if err != nil {
-		return c, err
+		// An invalid graph has no states to compare; Validation says why.
+		c.RecordState = append(c.RecordState, "cannot derive: "+err.Error())
+		want = map[string]stateRow{}
 	}
 	have, err := storedStates(q)
 	if err != nil {

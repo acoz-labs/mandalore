@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -171,6 +172,10 @@ func (s *Store) validateDB() error {
 
 // OpenServiceDB opens a SQLite signet for an author.
 func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error) {
+	if o.Via == "" || o.ReadOnly {
+		// A server passes ViaMCP so its writes keep the 2.x transport session.
+		return nil, errors.New("a signet service needs an explicit write path and a writable store")
+	}
 	s, err := OpenDB(path, o)
 	if err != nil {
 		return nil, err
@@ -183,6 +188,10 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 	if err := os.MkdirAll(s.db.local, 0700); err != nil {
 		s.Close()
 		return nil, err
+	}
+	if info, err := os.Lstat(s.db.local); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		s.Close()
+		return nil, errors.New("invalid machine-local state directory")
 	}
 	return &Service{store: s, author: author}, nil
 }

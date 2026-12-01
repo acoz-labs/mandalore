@@ -60,6 +60,9 @@ const help = `Mandalore — durable memory across tools
   mandalore release install [--version VERSION | --candidate DIR | --retained SHA256] [--prefix DIR] [--plain]
   mandalore signet create --repository DIR --name NAME --device-label LABEL
   mandalore signet bind --repository DIR --binding FILE --device-label LABEL --actor NAME
+  mandalore signet create-db --to FILE --name NAME --device-label LABEL
+                                                 Create a 3.0 SQLite signet (signet.db; not yet served)
+  mandalore signet check FILE                    Check a SQLite signet without changing it
   mandalore memory recall --binding FILE [--query TEXT] [--scope-kind KIND --scope-id ID]
   mandalore memory scopes|history|journal|inspect --binding FILE [options]
   mandalore memory visibility-history --binding FILE --record-id ID [--offset N] [--limit N]

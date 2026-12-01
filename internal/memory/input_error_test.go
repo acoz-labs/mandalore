@@ -21,6 +21,28 @@ func validWrite() Write {
 func written(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
+	if info, err := os.Stat(root); err == nil && info.Mode().IsRegular() {
+		// signet.db: the rows that stand for those files, and every write.
+		db, err := sql.Open("sqlite", "file:"+root+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rows, err := db.Query(`SELECT revision_id FROM revisions UNION ALL SELECT source_ref FROM evidence_sources
+			UNION ALL SELECT request_key FROM requests UNION ALL SELECT write_id FROM writes`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, id)
+		}
+		return out
+	}
 	for _, dir := range []string{"memory/records", "memory/sources", ".mandalore"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -166,6 +188,7 @@ func TestCorrectionErrorsByFormat(t *testing.T) {
 	}{
 		{"format 1", fixture, ErrInvalidInput},
 		{"format 2", formatTwoService, ErrStaleHeads},
+		{"sqlite", sqliteService, ErrStaleHeads},
 	} {
 		t.Run(format.name, func(t *testing.T) {
 			s := format.service(t)

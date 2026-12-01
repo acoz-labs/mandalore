@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // ApplicationID marks a signet.db ("MSIG").
@@ -163,6 +165,27 @@ func Open(ctx context.Context, path string, o Options) (*Store, error) {
 	return s, nil
 }
 
+// OpenReadOnly opens an existing signet.db without changing it; an older
+// schema is refused rather than upgraded.
+func OpenReadOnly(ctx context.Context, path string, o Options) (*Store, error) {
+	db, err := sqlstore.OpenReadOnly(ctx, path, Kind)
+	if err != nil {
+		return nil, err
+	}
+	return o.store(db)
+}
+
+// IsBusy reports whether err is SQLite's busy or locked refusal: another
+// connection held the write lock past the busy timeout.
+func IsBusy(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	code := se.Code() & 0xff
+	return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
+}
+
 // Close closes the store.
 func (s *Store) Close() error { return s.db.Close() }
 
@@ -243,6 +266,9 @@ func sameProvenance(a, b Provenance) bool {
 	ac.Actor, bc.Actor = nil, nil
 	return ac == bc && actor(a.Actor) == actor(b.Actor)
 }
+
+// DeviceID is the device the transaction's writes row names, once recorded.
+func (w *Tx) DeviceID() string { return w.prov.DeviceID }
 
 // RequestKey derives an idempotency request key from its parts, each
 // length-prefixed (4-byte big-endian) so different splits of the same bytes

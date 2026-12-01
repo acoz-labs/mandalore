@@ -243,3 +243,26 @@ func TestFailedUpgradeChangesNothing(t *testing.T) {
 		t.Fatalf("partial upgrade left table b: %d, %v", n, err)
 	}
 }
+
+func TestOpenReadOnlyChangesNothing(t *testing.T) {
+	d, path := create(t, kind(v1))
+	d.Close()
+	// An older schema is refused, not upgraded: no snapshot, no new table.
+	if _, err := OpenReadOnly(ctx, path, kind(v1, Exec("CREATE TABLE b (x INTEGER) STRICT"))); err == nil {
+		t.Fatal("read-only open accepted an older schema")
+	}
+	if snaps := snapshots(t, path); len(snaps) != 0 {
+		t.Fatalf("read-only open snapshotted: %v", snaps)
+	}
+	r, err := OpenReadOnly(ctx, path, kind(v1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Transact(ctx, func(*sql.Tx) error { return nil }); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("write through a read-only database: %v", err)
+	}
+	if _, err := r.Reader.Exec("INSERT INTO a VALUES (1)"); err == nil {
+		t.Fatal("read-only pool wrote")
+	}
+}

@@ -180,7 +180,17 @@ file behaviour), and `bin/check-old-reader` still passes.
   release renames these.
 - **`signetdb`**: `Transact` and `Tx.Record` let a transaction insert its
   one `writes` row from its first object; `CreateInput.SignetID` keeps a
-  migrated signet's ID.
+  migrated signet's ID; `OpenReadOnly` (no upgrade, no writes) serves
+  `signet check`; `IsBusy` maps another process's write lock to
+  `ErrWriterBusy`, as a second 2.x writer gets.
+- **Write path.** `OpenServiceDB` requires an explicit `Via`: PR 5's server
+  passes `ViaMCP`, so its writes keep the 2.x transport session, which
+  other paths refuse.
+- **`record_state.visibility`** is `withdrawn` for every state 2.x
+  withholds other than a visibility conflict (`conflict`). That includes
+  content corrected after a restore without seeing it (2.x's
+  `unreviewed-content`), so a later reader that filters on it can't
+  surface withheld content.
 - **Tests**:
   - **Fixture differential.** Both format 2 compatibility fixtures are
     copied object by object into `signet.db`. Every read the 2.x tools
@@ -616,9 +626,8 @@ notes are written for 3.0.0 then.
 
 1. PR 1 (this one): plan commit alone, draft PR, plan review. Then the
    schemas, open and upgrade, provenance and blobs, with tests.
-2. PR 2: backend seam with the file backend first (no behaviour change,
-   existing tests pass untouched), then the SQLite backend and the
-   differential tests.
+2. PR 2: the SQLite branches in the engine (file behaviour unchanged,
+   existing tests pass untouched), then the differential tests.
 3. PR 3: fixture builder first, then preflight, pin, map, verify, server
    state; failure injection last.
 4. PR 4: snapshot and restore first, then segments, then the drill and
@@ -679,7 +688,8 @@ and `main` is merged in rather than rebased.
 - **Performance.** Pure-Go SQLite is slower than cgo SQLite. The
   `memory_context` warm-path p95 (300 ms) on 1,000 records stays asserted
   in `bin/ci` from PR 5. Reads keep the in-memory graph cache, keyed on
-  the database's `data_version`, so warm reads don't reload.
+  the newest `writes` row (it changes with every committed write, from any
+  process), so warm reads don't reload.
 - **Size.** Eight PRs over weeks. Each is mergeable alone, and the server
   switch (PR 5) lands only with migration and backup already merged. If
   the build stops after PR 5 but before PR 6, the server takes a snapshot
@@ -700,13 +710,19 @@ and `main` is merged in rather than rebased.
   - the chain-code text trigger: `DELETE` refused without a removal row,
     allowed with one.
 - **PR 2**:
-  - the backend matrix and differential tests;
+  - the differential tests, and the existing move and input-error tests
+    run with a SQLite case;
+  - `record_state` agrees with the 2.x rules for every visibility state
+    (visible, content conflict, withdrawn, visibility conflict, unreviewed
+    content) and for a move conflict;
+  - a second writer process gets `ErrWriterBusy`, and a visibility
+    decision whose transaction fails isn't reported as saved;
   - stale-head refusals for remember, withdraw, restore, move and name
     scope on SQLite;
   - a forced failure mid-operation leaves no row and no `writes` row;
   - request keys: two splits of the same bytes give different keys;
-  - `bin/check-old-reader` passes, because the 2.x file code moves into
-    the file backend in this PR.
+  - `bin/check-old-reader` passes, because this PR touches the 2.x file
+    code's functions (each gains a SQLite branch).
 - **PR 3 (acceptance 1)**:
   - Migrate a copy of the synthetic 2.x signet and verify it.
   - The source is byte-identical afterwards. Before and after the run,

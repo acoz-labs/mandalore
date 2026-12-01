@@ -9,10 +9,14 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 // ---- helpers --------------------------------------------------------------
@@ -385,6 +389,9 @@ func scriptedSteps() []step {
 			c, v := heads(s, second.RecordID)
 			return call(s.ChangeVisibility(context.Background(), "restore", VisibilityWrite{RecordID: second.RecordID, ContentHeads: c, VisibilityHeads: v, Reason: "right after all"}))
 		}},
+		{"stale restore refused", func(s *Service) any {
+			return call(s.ChangeVisibility(context.Background(), "restore", VisibilityWrite{RecordID: second.RecordID, ContentHeads: []string{second.ID}, VisibilityHeads: []string{}, Reason: "stale"}))
+		}},
 		{"move", func(s *Service) any {
 			c, _ := heads(s, second.RecordID)
 			return call(s.Move(MoveWrite{RecordID: second.RecordID, Scope: other, ContentHeads: c, MoveHeads: []string{}, Reason: "misfiled"}))
@@ -428,6 +435,23 @@ func scriptedSteps() []step {
 			origin := &ExternalOrigin{FoundlingID: registration.FoundlingID, RegistrationRevisionID: registration.ID, SourceIdentity: registration.Source,
 				SourcePin: registration.Pin, RelativeLocator: "notes/seeds.md", ContentSHA256: strings.Repeat("b", 64), OriginalAuthor: "Owner"}
 			return call(s.RememberFromFoundling(Write{Kind: "fact", Summary: "Seeds come from the co-op", Body: "Heirloom seeds.", Basis: "import", Reason: "promoted", ExternalOrigin: origin, Scope: &project}, func() error { return nil }))
+		}},
+		{"re-promotion of a withdrawn origin refused", func(s *Service) any {
+			promoted, err := s.Recall("seeds", &project, 5, 8000)
+			if err != nil || len(promoted.Current) != 1 {
+				return call(0, fmt.Errorf("setup: %v %d", err, len(promoted.Current)))
+			}
+			c, v := heads(s, promoted.Current[0].RecordID)
+			if _, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: promoted.Current[0].RecordID, ContentHeads: c, VisibilityHeads: v, Reason: "wrong source"}); err != nil {
+				return call(0, fmt.Errorf("setup withdraw: %v", err))
+			}
+			origin := &ExternalOrigin{FoundlingID: registration.FoundlingID, RegistrationRevisionID: registration.ID, SourceIdentity: registration.Source,
+				SourcePin: registration.Pin, RelativeLocator: "notes/seeds.md", ContentSHA256: strings.Repeat("b", 64), OriginalAuthor: "Owner"}
+			_, err = s.RememberFromFoundling(Write{Kind: "fact", Summary: "Seeds come from the co-op", Body: "Heirloom seeds.", Basis: "import", Reason: "promoted again", ExternalOrigin: origin, Scope: &project}, func() error { return nil })
+			if !errors.Is(err, ErrVisibilityWithheld) {
+				return call(0, fmt.Errorf("want withheld, got %v", err))
+			}
+			return call(0, err)
 		}},
 		{"promotion from an unknown registration refused", func(s *Service) any {
 			origin := &ExternalOrigin{FoundlingID: registration.FoundlingID, RegistrationRevisionID: "registration-unknown", SourceIdentity: registration.Source,
@@ -533,7 +557,7 @@ func TestCachedReadsSeeAnotherProcessWrite(t *testing.T) {
 	if p, err := server.Recall("violin", nil, 10, 8000); err != nil || len(p.Current) != 0 {
 		t.Fatalf("setup: %+v %v", p, err)
 	}
-	other, err := OpenServiceDB(s.Root, author, DBOptions{})
+	other, err := OpenServiceDB(s.Root, author, DBOptions{Via: signetdb.ViaCLI})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,5 +608,153 @@ func TestNonUTCTimesAreRefusedNotRewritten(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "UTC") {
 		t.Fatalf("offset time: %v", err)
+	}
+}
+
+// record_state agrees with the 2.x rules for every visibility and move
+// state, checked against a mapping written here, not deriveStates's own.
+func TestRecordStateMatchesTwoXStates(t *testing.T) {
+	s := sqliteService(t)
+	scope := Scope{Kind: "project", ID: "states"}
+	save := func(summary string) Revision {
+		r, err := s.Remember(Write{Kind: "fact", Summary: summary, Body: summary + ".", Basis: "observation", Reason: "test", Scope: &scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// inject writes a document as another clone would, without the guards.
+	inject := func(put func() error) {
+		if err := s.store.withLock(put); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	clone := func(prev Revision, summary string, refs []string) Revision {
+		r := prev
+		r.ID, r.Summary, r.Supersedes, r.RecordedAt, r.EffectiveFrom = NewID("revision"), summary, []string{prev.ID}, now(), now()
+		r.Evidence.SourceRefs = []string{}
+		r.VisibilityRefs = &refs
+		inject(func() error { return s.store.db.putRevision(r) })
+		return r
+	}
+	event := func(recordID, action string, observed, parents []string) VisibilityEvent {
+		e := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: recordID, Action: action, Observed: observed, Parents: parents, Reason: "clone", RecordedAt: now(), Authorship: s.author}
+		inject(func() error { return s.store.db.putVisibility(e) })
+		return e
+	}
+	visible := save("Plain visible record")
+	conflicted := save("Content conflict record")
+	clone(conflicted, "Clone A", []string{})
+	clone(conflicted, "Clone B", []string{})
+	withdrawn := save("Withdrawn record")
+	event(withdrawn.RecordID, "withdraw", []string{withdrawn.ID}, []string{})
+	split := save("Visibility conflict record")
+	event(split.RecordID, "withdraw", []string{split.ID}, []string{})
+	event(split.RecordID, "restore", []string{split.ID}, []string{})
+	unreviewed := save("Unreviewed record")
+	w := event(unreviewed.RecordID, "withdraw", []string{unreviewed.ID}, []string{})
+	event(unreviewed.RecordID, "restore", []string{unreviewed.ID}, []string{w.ID})
+	clone(unreviewed, "Correction that never saw the restore", []string{})
+	moved := save("Move conflict record")
+	for _, to := range []Scope{{Kind: "project", ID: "left"}, {Kind: "project", ID: "right"}} {
+		m := RecordMove{Version: 1, ID: NewID("move"), RecordID: moved.RecordID, Scope: to, Observed: []string{moved.ID}, Parents: []string{}, Reason: "clone", RecordedAt: now(), Authorship: s.author}
+		inject(func() error { return s.store.db.putMove(m) })
+	}
+
+	records, err := s.store.revisions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, err := s.store.validateGraphState(records, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		visible.RecordID: "visible", conflicted.RecordID: "visible", withdrawn.RecordID: "withdrawn",
+		split.RecordID: "conflict", unreviewed.RecordID: "withdrawn", moved.RecordID: "visible",
+	}
+	twoX := map[string]string{
+		visible.RecordID: "visible", conflicted.RecordID: "content-conflict", withdrawn.RecordID: "withdrawn",
+		split.RecordID: "visibility-conflict", unreviewed.RecordID: "unreviewed-content", moved.RecordID: "visible",
+	}
+	stored, err := storedStates(s.store.db.db.Reader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, visibility := range want {
+		if states[id].State != twoX[id] {
+			t.Fatalf("setup: %s is %s in 2.x, want %s", id, states[id].State, twoX[id])
+		}
+		row := stored[id]
+		if row.visibility != visibility {
+			t.Errorf("%s (2.x %s): record_state visibility %s, want %s", id, twoX[id], row.visibility, visibility)
+		}
+		if row.content != (id == conflicted.RecordID) {
+			t.Errorf("%s: content_conflict %v", id, row.content)
+		}
+		if row.move != (id == moved.RecordID) || row.scope.Valid == (id == moved.RecordID) {
+			t.Errorf("%s: move_conflict %v, scope %v", id, row.move, row.scope)
+		}
+		if !row.move && row.scope.String != scopeKey(scope) {
+			t.Errorf("%s: current_scope %q", id, row.scope.String)
+		}
+		var heads []string
+		if err := json.Unmarshal([]byte(row.heads), &heads); err != nil || !reflect.DeepEqual(heads, states[id].ContentHeads) {
+			t.Errorf("%s: heads %s, want %v", id, row.heads, states[id].ContentHeads)
+		}
+	}
+	if report, err := CheckDB(s.store.Root); err != nil || !report.OK() {
+		t.Fatalf("check: %+v %v", report, err)
+	}
+}
+
+// A second process gets the 2.x busy refusal, not a raw SQLite error.
+func TestSecondWriterProcessIsBusy(t *testing.T) {
+	s := newDB(t, "")
+	held, err := sql.Open("sqlite", "file:"+s.Root+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	conn, err := held.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	svc := &Service{store: s, author: Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}}
+	if _, err := svc.Remember(Write{Kind: "fact", Summary: "Blocked", Body: "x", Basis: "observation", Reason: "test"}); !errors.Is(err, ErrWriterBusy) {
+		t.Fatalf("second writer: %v", err)
+	}
+}
+
+// A visibility decision whose transaction fails to commit isn't reported
+// as saved.
+func TestFailedVisibilityCommitIsNotDurable(t *testing.T) {
+	s := sqliteService(t)
+	r, err := s.Remember(Write{Kind: "fact", Summary: "Owns a kayak", Body: "Red.", Basis: "observation", Reason: "seen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+s.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	// The write's own derived-state update now fails, after the event insert.
+	if _, err := raw.Exec("DROP TABLE record_state"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "test"})
+	if err == nil || out.DurableLocally || out.State != nil {
+		t.Fatalf("failed commit reported %+v, %v", out, err)
+	}
+	var n int
+	if err := raw.QueryRow("SELECT count(*) FROM visibility_events").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("events after a failed commit: %d %v", n, err)
 	}
 }

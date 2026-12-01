@@ -779,6 +779,11 @@ under the tables above.
   their original strings in `import_files`). ID lists (`supersedes`,
   sources, observed and parent heads) come back sorted, since 2.x gives
   them no order.
+- **`record_state.visibility`** is `withdrawn` for every state 2.x
+  withholds except a visibility conflict (`conflict`). That includes 2.x's
+  `unreviewed-content`: a record restored and then corrected by a clone
+  that hadn't seen the restore. The table keeps the note's three values,
+  and nothing withheld reads as visible.
 - **Local state.** A served `signet.db` keeps machine-local state, such as
   foundling connections and canon snapshots, in a directory beside it,
   `signet.db.local`. That state is never stored in the database.
