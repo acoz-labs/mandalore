@@ -1,6 +1,6 @@
 # Software delivery
 
-Standard version: `2026.11.05.8`.
+Standard version: `2026.11.05.9`.
 
 Issues, the Project board and in-repo docs coordinate work; chat and local notes
 do not replace them.
@@ -110,6 +110,28 @@ the sole acceptor.
 - Artifact: validate and nominate without fictional staging, accept, publish,
   verify.
 - Non-deployable: a reviewed merge plus its receipt completes delivery.
+
+Maintenance branches: to ship fixes for an older major version, declare its
+branch on the default branch, for example `"maintenance_branches": ["2.x"]` in
+`.sdlc/config.json`, in a reviewed PR. Only `<major>.x` names are accepted.
+The declaration is read only from the default branch, and the release tool
+refuses it unless the commit on the default branch's first-parent history that
+last changed it came from a reviewed PR whose own diff made the change, and
+every merge on that history since then is a reviewed PR's own merge, made
+and signed by GitHub. That
+check relies on the default branch refusing force-pushes, as its other
+protections do. Release with `bin/sdlc-release nominate --branch 2.x`
+(the runner-free path only; the Actions release path stays default-branch only),
+using the default branch's `bin/sdlc-release` and `bin/sdlc-evidence` with
+`--root` at a clean checkout of the maintenance branch. Every code commit on
+that branch must come from a reviewed PR into it; prose-only documentation
+commits are exempt, as on the default branch. A maintenance release tags its own
+candidate commit in its own line (`2.*` or `v2.*`), never another major and
+never "latest"; promotion commands get `RELEASE_MAINTENANCE_BRANCH` to tell
+them. `finalize` refuses a candidate without an in-line version tag, with an
+out-of-line one, or while "latest" is off the default branch: correct the tag
+or "latest", then rerun `finalize`. The default branch must not release in
+that major once the maintenance branch is declared.
 
 Exercise migrations, config, permissions and integrations in isolation when
 relevant, never destructively on production data. Release-bearing PRs say `Refs

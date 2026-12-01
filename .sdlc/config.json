@@ -22,6 +22,9 @@
     "immutable-release-and-recovery"
   ],
   "delivery_runbook": "docs/delivery.md",
+  "maintenance_branches": [
+    "2.x"
+  ],
   "retained_candidates": [
     {
       "sha": "f855c5a7c05ffc9fbdb87bdb564d79c542bb26f6",
