@@ -27,13 +27,13 @@ carries the plan; later PRs update this file when course changes.
 
 | PR | Contains | Proves |
 | --- | --- | --- |
-| 1 | This plan; the search index: `search_items`, `search_fts` and `item_ids` kept in the write's own transaction for records and journal entries; a backfill for migrated and imported signets; FTS5 keyword search with 2.x's column weights and the exact-identifier check, as a library nothing serves yet | The index never lags a write (supersede, withdraw, restore, move); a backfill equals the incremental index; FTS5's keyword ranking measured against 2.x's per evaluation set |
-| 2 | The evaluation report format: `mandalore eval` writing `summary.json` and `questions.jsonl`, refusing an output directory inside a Git worktree of this repository, `--corrections`; v2.5.1's per-set results committed as the baseline; dozens of either-or prompts added to the tuning split; `bin/ci` compares every tuning set with the baseline | The report-format and tuning-data scope; the yardstick for acceptance 2 |
-| 3 | The embedder: configuration, the supervised `llama-server` (hash check, loopback, health check, restart with backoff) or a named compatible local endpoint; `embeddings` and `embed_queue`; one background worker that yields to prompt lookups; the in-memory vector matrix; model-version re-index; the embedder health check; a fake embedder for tests; an opt-in real-model run pinned by hash | The embedder scope; saves and the 2.x tools keep working with the embedder absent, slow or crashing |
+| 1 | This plan; the search index: `search_items`, `search_fts` and `item_ids` kept in the write's own transaction for records and journal entries; a backfill for migrated and imported signets; FTS5 keyword search with 2.x's column weights and the exact-identifier check, as a library nothing serves yet | The index never lags a write (supersede, withdraw, restore, move); a backfill equals the incremental index; the index survives a `VACUUM INTO` snapshot; FTS5's keyword ranking measured against 2.x's per evaluation set through the existing evaluation test |
+| 2 | The evaluation report format: `mandalore eval` writing `summary.json` and `questions.jsonl`, refusing an output directory inside any Git worktree, `--corrections`; v2.5.1's per-set results committed as the baseline; dozens of either-or prompts added to the tuning split; `bin/ci` compares every tuning set with the baseline | The report-format and tuning-data scope; the yardstick for acceptance 2 |
+| 3 | The embedder: configuration, the supervised `llama-server` (hash check, a private Unix socket or a confirmed loopback listener, the key in the environment, health check, restart with backoff) or a named compatible loopback endpoint; `embeddings` and `embed_queue`; one background worker that yields to prompt lookups; the in-memory vector matrix; model-version re-index; the embedder health check; a fake embedder for tests; an opt-in real-model run pinned by hash | The embedder scope; a port squatter never receives the key or signet text; saves and the 2.x tools keep working with the embedder absent, slow or crashing |
 | 4 | Hybrid ranking and the gate: fusion and the soft weights; the gate interface with the rules gate as default; the fitted gate and its second stage behind configuration, off; the per-prompt deadline and keyword-only fallback; per-prompt packing for the new classes; the 2.x `memory_recall` and `memory_context` switched onto it | Acceptance 2: keyword-only in `bin/ci` on every tuning set, and hybrid in the real-model run, both per question; the held-out split computed once on this frozen ranking |
-| 5 | The 3.0 tools beside the 2.x ones: `memory_context` (new events, `shape`, `creed_version`), `search`, `get`, `bounty_list`, `bounty_prime`, `memory_save` (with `derived_from`), `memory_withdraw`, `memory_restore`, `memory_move`, `journal_add`, `bounty_save`; new writes get typed IDs (`rec-`, `rev-`, …) and no transport session | Each new tool's contract, including grants, idempotent retries and stale heads; the replacement rows of acceptance 1 |
+| 5 | The 3.0 tools beside the 2.x ones: `memory_context` (new events, `shape`, `creed_version`), `search`, `get`, `bounty_list`, `bounty_prime`, `memory_save`, `memory_withdraw`, `memory_restore`, `memory_move`, `journal_add`, `bounty_save`; new writes get typed IDs (`rec-`, `rev-`, …) and no transport session | Each new tool's contract, including grants, idempotent retries and stale heads; the replacement rows of acceptance 1 |
 | 6 | The Creed and client observations: the Creed text, `creed_version` and `revision`, server instructions under 600 bytes, `creed_get`, the `mandalore://creed` resource and the `/creed` owner page; `client_observations` and `installation_fit`; `signet_status`; session-start lines for failing checks, recovery and a changed Creed; the 13 2.x memory tools removed | Acceptance 1 (the mapping table, a test per row), 3 (a harness fitted only from the Creed) and 4 (every tool answers with the embedder stopped) |
-| 7 | The droid contract and proposals: marking an installation as the droid, `droid_claim`, `droid_report`, leases, limits, the report checks, `writes.job_id`, `proposals`, `proposal_decide`, proposals in `bounty_prime` and session-start context, `mandalore upkeep revert`, and the `tidy` job with its trigger | Part of acceptance 5: `tidy` end to end; a withdrawal arrives as a proposal and is never applied |
+| 7 | The droid contract and proposals: marking an installation as the droid, `droid_claim`, `droid_report`, refusing every ordinary write tool and `proposal_decide` to the droid, leases, limits, the report checks, `writes.job_id`, `proposals`, `proposal_decide`, proposals in `bounty_prime` and session-start context, `mandalore upkeep revert`, and the `tidy` job with its trigger | Part of acceptance 5: `tidy` end to end; a withdrawal arrives as a proposal and is never applied, and the droid can't apply or accept one by any other tool |
 | 8 | The `bounty-upkeep`, `organisation-audit` and `probe-questions` jobs and their triggers; the droid health checks; `mandalore eval --signet`; the note's open questions this build settled | Acceptance 5 complete |
 
 Acceptance items, by the PR that proves them:
@@ -41,8 +41,8 @@ Acceptance items, by the PR that proves them:
 | # | Acceptance item | Proved by |
 | --- | --- | --- |
 | 1 | Every 2.x memory tool's job reachable through the new surface, a test per row; the 9 foundling tools still pass | PR 5 writes a test per row against the new tool; PR 6 adds the table test that removes the 2.x tools. Every PR runs the foundling tool tests unchanged |
-| 2 | The public evaluation, rules gate, meets or beats 2.5.1 on every set, per question | PR 2 sets the baseline and the per-question report; PR 4 proves it (tuning sets in `bin/ci`, held-out once, hybrid in the real-model run); every later PR keeps the tuning check green |
-| 3 | A harness configured only from the Creed passes a scripted session | PR 6 |
+| 2 | The public evaluation, rules gate, meets or beats 2.5.1 on every set, per question | PR 2 sets the baseline and the per-question report; PR 4 proves it (tuning sets in `bin/ci`, held-out once, hybrid in the real-model run); every later PR keeps the tuning check green, and one that touches retrieval or context code reruns the real-model run (see "Acceptance 2: sets, baseline and rules") |
+| 3 | A harness configured only from the Creed passes a scripted session | PR 6, over the real Streamable HTTP transport with an OAuth installation |
 | 4 | With the embedder stopped every tool answers, keyword-only, and `signet_status` says so | PR 3 (the 2.x tools), PR 4 (ranking), PR 6 (every 3.0 tool and `signet_status`) |
 | 5 | The droid claims, performs and reports each of the four jobs on a synthetic signet; a withdrawal arrives as a proposal | PR 7 (`tidy`, withdrawal as proposal), PR 8 (the other three) |
 | 6 | The lead hands over the merged commit and local commands for the private run | Not a PR deliverable: PR 3 and PR 4 document the commands in `docs/development.md` that the lead hands over |
@@ -56,14 +56,47 @@ Each is written into the note by the PR that makes it.
   `puck_render`, `todo_save`, `attachment_save` and `chaincode_capture`
   arrive with builds 3 and 4, so build 2's Creed has no `show` or `cite`
   duty. Each later build adds its duties and raises `creed_version`.
-- **`memory_save` takes `derived_from` but not yet `cites` or `puck`**
-  (PR 5). Chain codes and pucks have no rows until builds 4 and 3; each
-  build adds its input.
-- **`search`'s `in` lists only `record`, `journal` and `adopted`** (PR 5).
-  Each later build adds its class to the schema when it fills
-  `search_items` with it, rather than accepting a class that can only
-  return nothing. Adopted items are searchable from migrated rows and test
-  fixtures; their syncs arrive with build 5.
+- **`memory_save` takes none of `cites`, `puck` or `derived_from` yet**
+  (PR 5). Chain codes, pucks and adopted items have no rows until builds
+  4, 3 and 5; each build adds its input. For the same reason `search`
+  takes no `source` filter until build 5.
+- **`search`'s `in` lists only `record` and `journal`, and its default is
+  records alone** (PR 5). Nothing on `main` writes `adopted_items` (the 2.x
+  migration doesn't fill it), so adopted items join the later classes:
+  build 5 adds `adopted` to `search` and `get`, indexes adopted rows, and
+  restores the note's default of records plus adopted items. Each later
+  build adds its class to the schema when it fills `search_items` with
+  it, rather than accepting a class that can only return nothing. The
+  per-prompt packing rules for adopted items and puck text exist as an
+  interface in PR 4, tested with synthetic search items, not with stored
+  rows.
+- **The droid can't use the ordinary write tools or `proposal_decide`**
+  (PR 7). The note gives the droid "a read-write grant like any agent"
+  and says it doesn't write through ordinary tools while doing a job. The
+  build enforces it: a droid installation's handler lists no ordinary
+  write tool (`memory_save`, `memory_withdraw`, `memory_restore`,
+  `memory_move`, `journal_add`, `bounty_save`, the two foundling
+  promotions) and no `proposal_decide`, and the call path refuses each
+  with `access.denied` whatever the listing, at any time, leased or not.
+  Its only writes are `droid_report`, so "proposals only" can't be
+  bypassed, and it can't accept its own proposal.
+- **The embedder listens on a Unix socket in a private directory** (PR
+  3), not a loopback port, when the pinned `llama-server` supports one; a
+  port could be taken by another local process first. If it doesn't, the
+  fallback is a loopback port confirmed as the child's own listener
+  before anything is sent (see PR 3).
+- **With no embedder configured, the `embedder` check is `ok`** with the
+  message "not configured; keyword-only" and `signet_status` reports
+  `embedder: off` (PR 3, PR 6). Keyword-only by choice is not a fault;
+  the 5-minute warning applies only to a configured embedder.
+- **The local CLI's memory commands stay** (PR 6). `mandalore
+  memory_recall`, `memory_scopes`, `memory_history`,
+  `memory_visibility_history`, `memory_journal` and `memory_withheld`
+  are local admin reads through `internal/api`, not MCP tools; they and
+  the memory half of the `internal/api` catalog stay until the 3.0.0
+  release PR, which retires them with the local 2.x checkout commands.
+  From PR 4 they read the new ranking, keyword-only (the CLI starts no
+  embedder). PR 6 removes only the MCP serving of the 13 2.x tools.
 - **The droid's `label` action is refused in build 2** (PR 7). Only
   `findability` uses it, and that job lands with builds 3 and 4.
 - **Observation counts are flushed to `server.db` once a minute and at
@@ -74,6 +107,45 @@ Each is written into the note by the PR that makes it.
   same supervision and an OpenAI-compatible local endpoint, tested with a
   fake, and stays off. Which model, and whether it meets 150 ms, is the
   note's open question for 3.0.0 acceptance.
+
+### Acceptance 2: sets, baseline and rules
+
+- **A set** is one group of the public evaluation file, split where the
+  file splits it: the case trials (each case's phrasings, alone and in
+  each wrapper) as tuning and held-out; `no_memory` tuning and held-out;
+  and the tuning-only groups `short`, `collisions`, `filler_short`,
+  `generic_two_word`, `generic_guard`, `named_guard`, `either_or_limit`,
+  `newer_decisions` (newer and `older_only`), the scripted `session`, and
+  PR 2's new `either_or_choice` group (which of two options was chosen).
+- **Meeting or beating** a set means each of its measures is no worse
+  than v2.5.1's: hook and search top-1 and top-3 counts where the set has
+  answers, injected prompts and bytes where it has none. Per-question
+  results are reported for every set; a single question may differ, the
+  set's measures may not fall.
+- **The baseline runs v2.5.1's own code on the grown file.**
+  `bin/eval-baseline` checks out v2.5.1 in a temporary worktree and copies
+  PR 2's set file over its `internal/server/testdata/context-eval.json`.
+  v2.5.1's loader (`json.Unmarshal`, unknown keys ignored) accepts it
+  unchanged, so v2.5.1's own `TestContextSelectionEvaluation` runs
+  unmodified on every group it knows and writes its per-trial report
+  through `MANDALORE_EVAL_REPORT`. For the one group it doesn't know
+  (`either_or_choice`), the script adds one new test file to the worktree
+  that calls v2.5.1's unchanged `memory_recall` and `memory_context` code
+  on those prompts; no v2.5.1 file is edited. The PR states this, and the
+  baseline file records the tag's commit and the added file's hash.
+- **Tuning sets** are compared in `bin/ci` on every PR from PR 2.
+- **The held-out split** is computed once, in PR 4, on the frozen ranking,
+  with `MANDALORE_EVAL_HELDOUT=1`. If any held-out set loses to v2.5.1, the
+  build stops and the lead gets the per-question report. The only allowed
+  repair is to write fresh tuning prompts for the failure's shape, fix the
+  cause on the tuning split, and compute the held-out split a second time,
+  with both computations and the cause recorded in the PR. A second loss
+  escalates to the requester; no third computation.
+- **The hybrid real-model run** (opt-in, PR 3's pinned model) is posted in
+  PR 4, rules gate, per set and per question. Any later PR that changes
+  `internal/retrieval`, `internal/embedder`, `internal/server/context.go`
+  or the tools' packing reruns it and posts the result, or states in its
+  Validation section why its change can't move ranking.
 
 ## Files that change
 
@@ -98,6 +170,17 @@ Each is written into the note by the PR that makes it.
 - **`internal/migrate2x` and the import path**: no change beyond calling
   the same backfill, so their tests show a migrated and an imported
   signet come out searchable.
+- **Measuring FTS5 against 2.x before PR 2**: a test-only switch in the
+  existing `TestContextSelectionEvaluation`
+  (`MANDALORE_EVAL_RANKER=fts5`) ranks `memory_recall`'s candidates by the
+  new keyword search instead of 2.x's scorer and logs the same per-set
+  report. The PR posts both runs per set. Nothing served uses it.
+- **Snapshot safety of the index**: `search_fts` maps to `search_items`
+  by implicit rowid, which plain `VACUUM` may renumber. A test indexes,
+  deletes, takes a `VACUUM INTO` snapshot (the pre-upgrade path), opens the
+  copy and checks the hits. If it fails, the fix is a schema step giving
+  `search_items` an explicit `INTEGER PRIMARY KEY`, with its rollback
+  note. PR 3's nightly sampled index check catches any drift later.
 - **Docs**: the retrieval note's build decisions; `docs/retrieval.md`
   gains a 3.0 section.
 
@@ -112,20 +195,22 @@ Each is written into the note by the PR that makes it.
   curve, model version, gate version). Corrections are applied before
   scoring and listed in the summary.
 - **`cmd/mandalore`**: `mandalore eval --set FILE --out DIR
-  [--corrections FILE] [--held-out]`. It refuses `DIR` when `DIR` or any
-  parent is inside a Git worktree whose origin is this repository, and
-  refuses an existing non-empty `DIR`. It writes only `summary.json` and
+  [--corrections FILE] [--held-out]`. It resolves symlinks in `DIR` and
+  refuses it when it or any parent is inside any Git worktree or bare
+  repository (whatever its remotes, so forks, renamed remotes and copies
+  with no remote are refused too), and refuses an existing non-empty
+  `DIR`. It writes only `summary.json` and
   `questions.jsonl`.
-- **`internal/server/testdata/context-eval.json`**: dozens of new
-  synthetic either-or prompts in the tuning split (which of two options
-  was chosen), each naming its answer.
+- **`internal/server/testdata/context-eval.json`**: a new tuning-only
+  group, `either_or_choice`: dozens of synthetic either-or prompts (which
+  of two options was chosen), each naming its answer.
 - **New `internal/evaluation/testdata/baseline-2.5.1.json`**: v2.5.1's
-  results per set and per question on the same public set, produced by a
-  checked-in script (`bin/eval-baseline`) that runs v2.5.1's own ranking
-  in a temporary worktree of the tag. The file is synthetic-only output.
+  results per set and per question on the grown public set, produced by
+  `bin/eval-baseline` as "Acceptance 2: sets, baseline and rules"
+  describes. The file is synthetic-only output.
 - **`bin/ci`**: the evaluation test compares every tuning set with the
-  baseline: no set's top-1 or top-3 below v2.5.1's, no set's false
-  injections above it. The existing floors stay as they are.
+  baseline by the rule in that section. The existing floors stay as they
+  are.
 - **Docs**: `docs/development.md` (how to run `mandalore eval`, the
   corrections log format, the private-run rule that results stay outside
   the repository), the retrieval note.
@@ -134,15 +219,29 @@ Each is written into the note by the PR that makes it.
 
 - **New package `internal/embedder`**:
   - configuration: `binary`, `model`, `model_sha256`, or instead
-    `endpoint` (a loopback URL to a compatible server); context 8192,
-    last-token pooling and the query instruction prefix fixed in code;
+    `endpoint`, a compatible server at `http://127.0.0.1`, `http://[::1]`
+    or `http://localhost` (any port) or a Unix socket path; any other
+    host, scheme or userinfo is refused at start. Context 8192, last-token
+    pooling and the query instruction prefix are fixed in code;
   - the supervisor: refuses a model whose SHA-256 differs before starting;
     starts `llama-server` with fixed arguments (no shell, no extra
-    arguments from config), `--host 127.0.0.1`, a port chosen at start, a
-    random per-start API key; checks `/health`; restarts with backoff
+    arguments from config); a random per-start API key passed in the
+    child's environment (`LLAMA_API_KEY`, confirmed on the pinned
+    version), never in argv; checks `/health`; restarts with backoff
     (capped); stops the child by its own PID on shutdown;
+  - where it listens: a Unix socket inside a directory the server
+    creates with mode 0700 under its state directory, so no other user
+    can connect and no process can take the address first. If the pinned
+    `llama-server` can't listen on a Unix socket, a loopback port instead,
+    and the embedder counts as up only once the child is confirmed as the
+    port's listener: the child is alive, it has logged that it is
+    listening on that port, and the OS reports the listening socket as
+    owned by the child's PID (`/proc` on Linux, `libproc` on macOS).
+    Until then nothing is sent: not the key, not any text. A failed
+    confirmation kills the child and retries on a new port;
   - the client: `/v1/embeddings`, two items per request, a per-request
-    deadline, vectors checked for length 1024 and finite values;
+    deadline, no redirects followed, response bodies size-capped, vectors
+    checked for length 1024 and finite values;
   - the worker: drains `embed_queue` by priority, checks before each
     request whether a prompt lookup is waiting and waits for it;
   - the matrix: all current vectors as one float32 matrix loaded at start
@@ -153,12 +252,15 @@ Each is written into the note by the PR that makes it.
 - **`internal/retrieval`**: queuing an item's embedding in the index
   write's transaction.
 - **`internal/server`**: start and stop the supervisor and worker with
-  the server; the `embedder` health check (down 5 minutes warns) through
-  `internal/serverdb/health.go`; an `upkeep` task for nightly index upkeep
+  the server; the `embedder` health check through
+  `internal/serverdb/health.go` (a configured embedder down 5 minutes
+  warns; none configured is `ok` with "not configured; keyword-only"); an `upkeep` task for nightly index upkeep
   (FTS5 `optimize`, a sampled index check against history).
 - **Test helper `internal/embedder/fakeembed`**: a small Go program that
-  speaks `/health` and `/v1/embeddings` with deterministic vectors, and
-  can be told to crash, hang or answer wrongly. Tests build it into a
+  speaks `/health` and `/v1/embeddings` with deterministic vectors on a
+  Unix socket or a port, reads its key from the environment as
+  `llama-server` does, and can be told to crash, hang, redirect or answer
+  wrongly. Tests build it into a
   temporary directory; nothing downloads.
 - **New `bin/fetch-embedder`**: opt-in, outside `bin/ci`. Downloads the
   Qwen3-Embedding-0.6B Q8_0 GGUF from a pinned revision into a cache
@@ -188,8 +290,9 @@ Each is written into the note by the PR that makes it.
   - fallback: with no embedder, or past the vector half's sub-deadline,
     ranking is keyword alone and the gate is the rules gate.
 - **`internal/server/context.go`**: packing extended per the note
-  (adopted items at most a quarter and three lines, puck text one line as
-  an interface, journal and others never per prompt), the hard deadline
+  (adopted items at most a quarter and three lines, puck text at most one
+  line, both as interfaces tested with synthetic search items until their
+  builds store rows; journal and others never per prompt), the hard deadline
   for the whole lookup, the in-memory per-session repeat rule kept.
 - **The 2.x `memory_recall` and `memory_context`** call the new ranking,
   so the evaluation measures it before the 3.0 tools exist.
@@ -205,18 +308,17 @@ Each is written into the note by the PR that makes it.
 - **`internal/server/tools3.go`** (new) and **`tools.go`**: the eleven
   tools with their schemas, descriptions, grants and read-only hints:
   - `search` (`query` ≤2048 bytes, `in`, `scope`, `source`, `limit`
-    1–50, `budget_bytes`; empty query lists newest first for the journal);
+    1–50, `budget_bytes`; empty query lists newest first for the journal;
+    no `source` until build 5);
   - `get` (`id`, optional `type`, `offset`, `limit`; a 32 KiB page; any
-    record, journal entry or adopted item; `input.invalid` naming the
-    types when an ID is ambiguous);
+    record or journal entry; `input.invalid` naming the types when an ID
+    is ambiguous);
   - `bounty_list` and `bounty_prime` (2.x's scopes and prime, plus open
     proposals once PR 7 lands);
   - `memory_context` with `session-start` (and `start`), `prompt`,
     `pre-compact`, `budget_bytes`, `session`, `bounty`, `creed_version`
     and `shape` (`hook-json` default, `text`);
-  - `memory_save` (2.x's record input plus `derived_from`, stored as an
-    `evidence_sources` row naming source, item and hash, checked against
-    the adopted item's current hash), `memory_withdraw`,
+  - `memory_save` (2.x's record input), `memory_withdraw`,
     `memory_restore`, `memory_move`, `journal_add`, `bounty_save`, each
     with `request_id` and 2.x's receipts and error codes.
 - **`internal/memory`**: new writes from the 3.0 tools mint typed IDs and
@@ -236,15 +338,18 @@ Each is written into the note by the PR that makes it.
   policy; observation counting per installation, signet, UTC day, tool and
   event, flushed once a minute; `installation_fit`; a daily upkeep task
   deleting observation rows older than 90 days; `signet_status` (health
-  checks with state and message, backup, adoption sources and last sync,
-  embedder state, upkeep backlog, and the caller's observed duties, Creed
+  checks with state and message, backup, adoption sources and their last
+  sync (none syncs until build 5), embedder state (`off` when none is
+  configured), upkeep backlog, and the caller's observed duties, Creed
   version and error counts); session-start lines (one per failing check,
   one summary line for warnings, one-time recovered lines, the Creed
   change line, once a day per installation for a harness that sends no
   version).
 - **Removal**: the 13 2.x memory tools leave the served list, their
   descriptions and dispatch; the 2.x server tests that drove them move to
-  the 3.0 tools. The foundling tools and their `api` catalog stay.
+  the 3.0 tools. The foundling tools and their `api` catalog stay, and
+  so do the local CLI's memory commands and the memory half of the `api`
+  catalog they use (see the deviations).
 - **Owner page**: per-installation observations on the existing owner
   pages.
 - **Docs**: `docs/interface.md`, `docs/server.md`, the Creed and
@@ -256,7 +361,7 @@ Each is written into the note by the PR that makes it.
 - **`cmd/mandalore` and `internal/server/oauth_*`**: `mandalore server
   clients role --installation ID --role droid|agent`, stored in the
   existing `installations.role`; the per-installation handler cache key
-  includes the role.
+  includes the role, so a role change takes effect on the next request.
 - **New package `internal/droid`**: job queue on `droid_jobs` (queued,
   leased, done, failed, expired), 20-minute leases, failed after three
   unreported leases, one job per droid; report checks (action allowed for
@@ -267,9 +372,13 @@ Each is written into the note by the PR that makes it.
   same heads; per-bounty daily and per-signet open-proposal limits from
   config within hard maximums.
 - **`internal/server`**: `droid_claim` and `droid_report`, listed and
-  callable only for a droid installation with a read-write grant;
-  `proposal_decide` (read-write; accept applies the action as a write by
-  the calling agent with the proposal ID in the change reason);
+  callable only for a droid installation with a read-write grant; for a
+  droid installation, the ordinary write tools and `proposal_decide` are
+  neither listed nor callable (the call path refuses them with
+  `access.denied`, checked from the installation's current role, not
+  only from the listing); `proposal_decide` (read-write, agents only;
+  accept applies the action as a write by the calling agent with the
+  proposal ID in the change reason);
   `bounty_prime` lists open proposals; session-start context adds the
   proposal lines. The Creed gains its `proposals` duty and droid section
   and raises `creed_version`.
@@ -345,8 +454,13 @@ dependencies allow.
     shell, no config-supplied flags, and the model file's hash checked
     before every start;
   - another local process could take the port or call the embedder: it
-    binds loopback only, a start whose port is taken fails and retries on
-    another, and the per-start API key keeps other local callers out;
+    listens on a Unix socket in a 0700 directory, or else on a loopback
+    port confirmed as owned by the child's PID before the key or any text
+    is sent (tested with a squatter on the port); the per-start key is in
+    the child's environment, not its argv, so `ps` doesn't show it;
+  - the `endpoint` option can't name a remote or hosted service: only
+    loopback hosts and Unix sockets are accepted, and redirects aren't
+    followed;
   - a hostile or broken embedder answer: vectors are length- and
     finiteness-checked, bodies size-capped, and a bad answer means
     keyword-only, never a failed tool call;
@@ -358,19 +472,21 @@ dependencies allow.
   write tool; the droid tools are listed and callable only for a droid
   installation; `get` and `search` never return withdrawn or superseded
   content as current; every input keeps 2.x's byte limits and strict
-  decoding; `derived_from` is checked against the adopted item's current
-  hash; idempotent retries return the original receipt and a changed
+  decoding; idempotent retries return the original receipt and a changed
   input under the same `request_id` gets `request.conflict`.
 - **The droid** (security pass): it can't change adopted items,
   decisions, preferences or `user-direction` records, or withdraw
-  anything; those arrive as proposals. Limits are checked over the whole
+  anything; those arrive as proposals. This holds whatever the droid
+  does: its installation can call no ordinary write tool and not
+  `proposal_decide`, so its only write is `droid_report`, and it can't
+  accept its own proposal. Limits are checked over the whole
   report before anything applies; a stale action is dropped and counted.
   Every applied fix carries the job ID and is revertable as a job.
 - **Privacy.** Observations hold counts by tool and event only; tests
   call every tool with planted sentinel strings in every argument and
   scan `server.db` and logs for them. Health lines and `signet_status`
-  carry no signet content. Evaluation output can't be written inside a
-  worktree of this repository; no private set, result or figure enters it.
+  carry no signet content. Evaluation output can't be written inside any
+  Git worktree, including forks and copies without this remote; no private set, result or figure enters it.
   All fixtures are synthetic.
 - **`/creed` is a new public HTTP path.** Owner-session only and inert
   rendering; the 3.0.0 release notes add it to the firewall allowlist
@@ -391,18 +507,32 @@ dependencies allow.
   withdraw, restore, move, journal) equal a fresh backfill; a write whose
   transaction fails leaves no index change; a withdrawn or superseded
   revision is never a keyword hit; identifiers match exactly, not by stem;
-  a migrated and an imported synthetic signet come out searchable; the
-  per-set comparison of FTS5 and 2.x ranking in the PR.
+  a migrated and an imported synthetic signet come out searchable; index,
+  delete, `VACUUM INTO`, open the copy, and the hits are correct; the
+  per-set comparison of FTS5 and 2.x ranking (the evaluation test with
+  and without `MANDALORE_EVAL_RANKER=fts5`) in the PR.
 - **PR 2**: `mandalore eval` on the public set writes both files with
-  every field the note lists; refuses a directory inside this repository's
-  worktree (and a subdirectory of one), an existing non-empty directory,
-  and a malformed corrections line; applies and lists corrections; the
-  baseline file regenerates byte-identically from `bin/eval-baseline`;
+  every field the note lists; refuses a directory inside a Git worktree
+  (and a subdirectory of one) in each of these cases: a clone of this
+  repository, a fork-like clone whose remote points elsewhere, a clone
+  with its remote renamed, a worktree with no remote, a symlink from
+  outside into a worktree, and a bare repository; also refuses an
+  existing non-empty directory and a malformed corrections line; applies and lists corrections; the
+  baseline file regenerates byte-identically from `bin/eval-baseline`,
+  which edits no v2.5.1 file (its worktree's `git status` shows only the
+  copied set file and the one added test file);
   `bin/ci` fails when a tuning set falls below the baseline (shown with a
   deliberately weakened ranking in a test).
 - **PR 3**: with the fake embedder: start, health, embed, crash and
   restart with backoff, hang past the deadline, wrong vector length, wrong
-  model hash refused before start, no child left after stop; the worker
+  model hash refused before start, no child left after stop; with a
+  squatter already on the port (the fallback path), the squatter receives
+  no request, no key and no text, and the start retries elsewhere; the
+  Unix socket's directory is mode 0700; the key is in the child's
+  environment and absent from its argv; an `endpoint` with a non-loopback
+  host, another scheme or userinfo is refused at start, and a redirecting
+  endpoint is not followed; with no embedder configured the check is `ok`
+  and says keyword-only; the worker
   waits while a lookup is pending (a fetch hook, not a sleep); a model
   version change re-indexes while search keeps old vectors; saves and all
   22 2.x tools work with the embedder absent; the health check goes `warn`
@@ -412,7 +542,9 @@ dependencies allow.
   2.x's on the whole public set with the embedder absent; every tuning set
   meets or beats the baseline in `bin/ci`; the held-out split computed
   once, in the PR; the real-model hybrid run, rules gate, per set and per
-  question, in the PR; the fitted gate and second stage are off unless
+  question, in the PR; if a held-out set loses, the procedure in
+  "Acceptance 2: sets, baseline and rules"; the fitted gate and second
+  stage are off unless
   configured, and a second-stage timeout counts as no; the p95 assertion
   holds with the fake embedder.
 - **PR 5**: per tool: read grant refusals, schema limits, idempotent
@@ -428,7 +560,10 @@ dependencies allow.
   - a scripted harness given only the server instructions and
     `creed_get`'s duties JSON, wiring each duty mechanically: primes a
     bounty, gets context on a prompt, saves a decision, reads it back
-    with `search` and `get`;
+    with `search` and `get`. It runs over the real Streamable HTTP MCP
+    transport with an OAuth installation, as the server tests' `connect`
+    helper does, not by calling handlers; the Go SDK client opens with
+    `server/discover`, so the test also covers that path;
   - with the embedder stopped, every served tool answers and
     `signet_status` reports the embedder check;
   - observations hold counts only (the sentinel scan); 90-day prune;
@@ -441,6 +576,14 @@ dependencies allow.
   as a proposal, not applied); `proposal_decide` accepts and declines;
   a lapsed proposal; lease expiry and the third-lease failure; limits;
   a non-droid installation neither sees nor can call the droid tools;
+  a droid installation calling each ordinary write tool (`memory_save`
+  on a decision and on a fact, `memory_withdraw`, `memory_restore`,
+  `memory_move`, `journal_add`, `bounty_save`, both foundling
+  promotions) and `proposal_decide` on its own proposal is refused on
+  the call path with `access.denied`, with a raw `tools/call` that
+  bypasses the listing, leased and not leased; an installation whose role
+  changes from agent to droid (and back) is refused (and allowed) on its
+  next request through the cached handler;
   `mandalore upkeep revert` restores the previous content.
 - **PR 8 (acceptance 5)**: the other three jobs end to end on the same
   synthetic signet; `organisation-audit` applies nothing; `eval
