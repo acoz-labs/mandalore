@@ -45,6 +45,19 @@ func evalBaseline(t *testing.T) evaluation.Baseline {
 	if hex.EncodeToString(sum[:]) != b.SetSHA256 {
 		t.Fatal("the public set changed since the baseline was written; run bin/eval-baseline and commit the result")
 	}
+	// The harness decides which questions exist and what they measure, so
+	// a baseline written with another harness compares different things.
+	h := sha256.New()
+	for _, f := range []string{"set.go", "run.go", "testdata/v2.5.1-harness/evaluation.go", "testdata/v2.5.1-harness/zz_eval_baseline_test.go"} {
+		data, err := os.ReadFile(filepath.Join("..", "evaluation", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write(data)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != b.HarnessSHA256 {
+		t.Fatal("the evaluation harness changed since the baseline was written; run bin/eval-baseline and commit the result")
+	}
 	return b
 }
 

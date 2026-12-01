@@ -39,7 +39,21 @@ func TestEvalWritesTheReportOutsideRepositories(t *testing.T) {
 	if v["ok"] != true {
 		t.Fatalf("eval: %v", v)
 	}
-	summary := v["result"].(map[string]any)["summary"].(map[string]any)
+	result := v["result"].(map[string]any)
+	if _, ok := result["summary"]; ok || len(result["sets"].([]any)) == 0 || result["corrections"] != 1.0 {
+		t.Errorf("stdout carries more than where the report went: %v", result)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary map[string]any
+	if err := json.Unmarshal(data, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary["set_sha256"].(string)) != 64 {
+		t.Errorf("summary names no set file: %v", summary["set_sha256"])
+	}
 	if summary["gate_version"] != "rules-2.x" || summary["model_version"] != "none" || len(summary["sets"].(map[string]any)) == 0 || len(summary["curve"].([]any)) != 1 {
 		t.Errorf("summary: %v", summary)
 	}

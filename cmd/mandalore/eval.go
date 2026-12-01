@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
@@ -17,7 +18,7 @@ const evalUsage = "eval requires --set FILE and --out DIR, and takes [--correcti
 // runEval is `mandalore eval`: load a set into a temporary signet, run it
 // through the server's retrieval, and write the report to a new directory
 // outside any Git repository (docs/design/3.0/02-retrieval.md). The output
-// carries no prompt text; the result lists the per-set measures.
+// carries no prompt text, and stdout only where it went and which sets ran.
 func runEval(args []string, out io.Writer) int {
 	f := flag.NewFlagSet("eval", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -54,7 +55,7 @@ func runEval(args []string, out io.Writer) int {
 	}
 	defer m.Close()
 	m.CacheReads() // as the server does
-	questions, applied, err := evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), log)
+	questions, applied, err := evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), evaluation.Questions(&set, true), set.RecordIDs(), set.SHA256, log)
 	if err != nil {
 		return emit(out, api.Failure("input.invalid", err.Error(), false))
 	}
@@ -63,7 +64,7 @@ func runEval(args []string, out io.Writer) int {
 		return emit(out, api.Failure("eval.failed", err.Error(), false))
 	}
 	sets := evaluation.Summarize(results)
-	summary := evaluation.Summary{ModelVersion: server.EvaluationModelVersion, GateVersion: server.EvaluationGateVersion,
+	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: server.EvaluationModelVersion, GateVersion: server.EvaluationGateVersion,
 		HeldOut: *heldOut, Sets: sets, Curve: evaluation.Curve(sets), Corrections: applied}
 	if err := evaluation.Write(*dir, summary, results); err != nil {
 		code := "eval.failed"
@@ -72,5 +73,12 @@ func runEval(args []string, out io.Writer) int {
 		}
 		return emit(out, api.Failure(code, err.Error(), false))
 	}
-	return emit(out, api.Success(map[string]any{"out": *dir, "questions": len(results), "summary": summary}))
+	// The figures and correction notes stay in the files: stdout tends to
+	// be pasted into logs and pull requests.
+	names := make([]string, 0, len(sets))
+	for name := range sets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return emit(out, api.Success(map[string]any{"out": *dir, "questions": len(results), "sets": names, "corrections": len(applied)}))
 }

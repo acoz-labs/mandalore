@@ -47,6 +47,9 @@ type CurvePoint struct {
 
 // Summary is summary.json.
 type Summary struct {
+	// SetSHA256 names the set file the question IDs refer to: an ID is a
+	// position in that file, so an edited file renumbers later questions.
+	SetSHA256    string                `json:"set_sha256"`
 	ModelVersion string                `json:"model_version"`
 	GateVersion  string                `json:"gate_version"`
 	HeldOut      bool                  `json:"held_out"`
@@ -171,10 +174,13 @@ func Compare(baseline, got map[string]SetSummary) []string {
 // Correction is one line of a corrections log: a fix to a question's label
 // found after a run. Only "label" corrections change scoring: they set the
 // question's expected record (empty for "no record answers"). Other kinds
-// are notes, kept and listed.
+// are notes, kept and listed. A question ID is a position in one set file;
+// a correction that names the file's SHA-256 is refused for any other file,
+// so editing the set can't silently move a correction to another question.
 type Correction struct {
 	Date       string  `json:"date"`
 	QuestionID string  `json:"question_id"`
+	SetSHA256  string  `json:"set_sha256,omitempty"`
 	Release    string  `json:"release"`
 	Kind       string  `json:"kind"`
 	Note       string  `json:"note"`
@@ -223,22 +229,34 @@ func ReadCorrections(path string) ([]Correction, error) {
 	return out, sc.Err()
 }
 
-// ApplyCorrections relabels questions before scoring. A correction naming
-// a question the set doesn't have refuses the run, so a typo can't pass
-// silently. It returns the corrections with Applied set.
-func ApplyCorrections(questions []Question, corrections []Correction) ([]Question, []Correction, error) {
+// ApplyCorrections relabels the questions being run before scoring. all is
+// every question of the set, held-out ones included, and records are its
+// record IDs. A correction naming a question the set doesn't have, a
+// record it doesn't have, or another set file (setSHA256) refuses the run,
+// so a typo can't pass silently. A correction for a question not being run
+// (a held-out one on a tuning run) is listed, not applied. It returns the
+// corrections with Applied set.
+func ApplyCorrections(run, all []Question, records map[string]bool, setSHA256 string, corrections []Correction) ([]Question, []Correction, error) {
+	known := map[string]bool{}
+	for _, q := range all {
+		known[q.ID] = true
+	}
 	index := map[string]int{}
-	for i, q := range questions {
+	for i, q := range run {
 		index[q.ID] = i
 	}
-	out := append([]Question{}, questions...)
+	out := append([]Question{}, run...)
 	listed := make([]Correction, 0, len(corrections))
 	for _, c := range corrections {
-		i, ok := index[c.QuestionID]
-		if !ok {
+		switch {
+		case !known[c.QuestionID]:
 			return nil, nil, fmt.Errorf("correction for unknown question %q", c.QuestionID)
+		case c.SetSHA256 != "" && c.SetSHA256 != setSHA256:
+			return nil, nil, fmt.Errorf("correction for %q names another set file", c.QuestionID)
+		case c.Expect != nil && *c.Expect != "" && !records[*c.Expect]:
+			return nil, nil, fmt.Errorf("correction for %q expects unknown record %q", c.QuestionID, *c.Expect)
 		}
-		if c.Kind == "label" {
+		if i, ok := index[c.QuestionID]; ok && c.Kind == "label" {
 			out[i].Expect = *c.Expect
 			c.Applied = true
 		}
@@ -333,12 +351,25 @@ func isRepository(d string) bool {
 }
 
 // Write checks dir and writes summary.json and questions.jsonl into it,
-// creating it if needed, readable by the owner only.
+// creating it if needed, readable by the owner only. It checks the path it
+// creates (".." is resolved as text first, so a symlink before it can't
+// redirect the directory), then checks again where the created directory
+// actually is before writing.
 func Write(dir string, summary Summary, results []Result) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
 	if err := CheckOutputDir(dir); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return err
+	}
+	if err := CheckOutputDir(dir); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(summary, "", "  ")

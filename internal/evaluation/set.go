@@ -6,6 +6,8 @@
 package evaluation
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -95,6 +97,17 @@ type Set struct {
 	} `json:"records"`
 	// Scopes maps each record ID to its scope in the loaded signet.
 	Scopes map[string]memory.Scope `json:"-"`
+	// SHA256 is the set file's hash; question IDs are positions in it.
+	SHA256 string `json:"-"`
+}
+
+// RecordIDs are the set's record IDs.
+func (s *Set) RecordIDs() map[string]bool {
+	ids := map[string]bool{}
+	for _, r := range s.Records {
+		ids[r.Record] = true
+	}
+	return ids
 }
 
 // Prompt is a prompt and the record that answers it.
@@ -121,8 +134,18 @@ func Load(path string) (Set, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return s, fmt.Errorf("set %s: %w", path, err)
 	}
+	sum := sha256.Sum256(data)
+	s.SHA256 = hex.EncodeToString(sum[:])
 	if len(s.Records) == 0 {
 		return s, fmt.Errorf("set %s has no records", path)
+	}
+	// Question IDs name cases, so two cases with one name would share IDs.
+	names := map[string]bool{}
+	for _, c := range s.Cases {
+		if names[c.Name] {
+			return s, fmt.Errorf("set %s has two cases named %q", path, c.Name)
+		}
+		names[c.Name] = true
 	}
 	return s, nil
 }

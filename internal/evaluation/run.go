@@ -113,9 +113,11 @@ func Questions(s *Set, heldOut bool) []Question {
 			add(Question{ID: fmt.Sprintf("%s/%d", set, i), Set: set, Prompt: p})
 		}
 	}
+	// Every answered question is also searched, bare, in its record's
+	// scope, so a search regression shows on every set that has answers.
 	answered := func(set string, prompts []Prompt, wrap string) {
 		for i, p := range prompts {
-			add(Question{ID: fmt.Sprintf("%s/%d", set, i), Set: set, Prompt: strings.ReplaceAll(wrap, "{q}", p.Prompt), Expect: p.Expect})
+			add(Question{ID: fmt.Sprintf("%s/%d", set, i), Set: set, Prompt: strings.ReplaceAll(wrap, "{q}", p.Prompt), Expect: p.Expect, Query: p.Prompt, Scope: s.Scopes[p.Expect]})
 		}
 	}
 	plain(SetNoMemoryTune, s.NoMemory.Tune)

@@ -144,15 +144,19 @@ Each is written into the note by the PR that makes it.
   set's measures may not fall.
 - **The baseline runs v2.5.1's own code on the grown file.**
   `bin/eval-baseline` checks out v2.5.1 in a temporary worktree and copies
-  PR 2's set file over its `internal/server/testdata/context-eval.json`.
+  this tree's set file over its `internal/server/testdata/context-eval.json`;
   v2.5.1's loader (`json.Unmarshal`, unknown keys ignored) accepts it
-  unchanged, so v2.5.1's own `TestContextSelectionEvaluation` runs
-  unmodified on every group it knows and writes its per-trial report
-  through `MANDALORE_EVAL_REPORT`. For the one group it doesn't know
-  (`either_or_choice`), the script adds one new test file to the worktree
-  that calls v2.5.1's unchanged `memory_recall` and `memory_context` code
-  on those prompts; no v2.5.1 file is edited. The PR states this, and the
-  baseline file records the tag's commit and the added file's hash.
+  unchanged. It adds the evaluation harness (`set.go`, `run.go`, a copy of
+  the server adapter frozen for v2.5.1, and a driver test), which runs
+  every question through v2.5.1's unchanged `memory_recall` and
+  `memory_context`. v2.5.1's own `TestContextSelectionEvaluation` also
+  runs, unmodified, as a check. No v2.5.1 file is edited (checked before
+  and after the runs). The baseline records the tag's commit, the set
+  file's hash and the harness's hash, and `bin/ci` refuses a baseline
+  whose set or harness hash differs from the tree's.
+- **Search is scored on every set with answers**, each answered question
+  searched bare in its record's scope; v2.5.1's own report scored search
+  only for the case trials and the decision pairs.
 - **Tuning sets** are compared in `bin/ci` on every PR from PR 2.
 - **The held-out split** is computed once, in PR 4, on the frozen ranking,
   with `MANDALORE_EVAL_HELDOUT=1`. If any held-out set loses to v2.5.1, the

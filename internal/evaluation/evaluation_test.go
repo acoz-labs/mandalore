@@ -191,7 +191,9 @@ func TestCorrectionsRelabelBeforeScoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	qs := []Question{{ID: "short/0", Set: SetShort, Expect: "record-a"}, {ID: "short/1", Set: SetShort, Expect: "record-c"}}
-	got, listed, err := ApplyCorrections(qs, cs)
+	all := append(append([]Question{}, qs...), Question{ID: "no_memory.held_out/0", Set: SetNoMemoryHeldOut})
+	records := map[string]bool{"record-a": true, "record-b": true, "record-c": true}
+	got, listed, err := ApplyCorrections(qs, all, records, "set-hash", cs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,8 +203,57 @@ func TestCorrectionsRelabelBeforeScoring(t *testing.T) {
 	if len(listed) != 2 || !listed[0].Applied || listed[1].Applied {
 		t.Errorf("listed: %+v", listed)
 	}
-	if _, _, err := ApplyCorrections(qs, []Correction{{QuestionID: "short/9", Kind: "note"}}); err == nil {
-		t.Error("a correction for an unknown question was accepted")
+	// One log serves tuning and held-out runs: a held-out question's
+	// correction on a tuning run is listed, not applied.
+	none := ""
+	heldOut := Correction{QuestionID: "no_memory.held_out/0", Kind: "label", Expect: &none}
+	if _, listed, err := ApplyCorrections(qs, all, records, "set-hash", []Correction{heldOut}); err != nil || len(listed) != 1 || listed[0].Applied {
+		t.Errorf("held-out correction on a tuning run: %+v %v", listed, err)
+	}
+	typo := "record-typo"
+	for name, c := range map[string]Correction{
+		"unknown question": {QuestionID: "short/9", Kind: "note"},
+		"unknown record":   {QuestionID: "short/0", Kind: "label", Expect: &typo},
+		"another set file": {QuestionID: "short/0", Kind: "note", SetSHA256: "other-hash"},
+	} {
+		if _, _, err := ApplyCorrections(qs, all, records, "set-hash", []Correction{c}); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, _, err := ApplyCorrections(qs, all, records, "set-hash", []Correction{{QuestionID: "short/0", Kind: "note", SetSHA256: "set-hash"}}); err != nil {
+		t.Errorf("a correction naming this set file: %v", err)
+	}
+}
+
+func TestLoadRefusesDuplicateCaseNames(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "set.json")
+	os.WriteFile(p, []byte(`{"records":[{"record":"record-a","kind":"fact","scope":{"kind":"project","id":"x"},"summary":"A","body":"A.","recorded_at":"2026-01-01T00:00:00Z"}],
+		"cases":[{"name":"same","expect":"record-a"},{"name":"same","expect":"record-a"}]}`), 0600)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "two cases") {
+		t.Errorf("duplicate case names: %v", err)
+	}
+}
+
+// ".." after a symlink is resolved as text, so neither the check nor the
+// directory creation follows the symlink into a repository.
+func TestWriteDoesNotFollowASymlinkBeforeDotDot(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	os.MkdirAll(filepath.Join(repo, "sub"), 0700)
+	git(t, repo, "init", "-q")
+	outside := filepath.Join(base, "x")
+	os.MkdirAll(outside, 0700)
+	if err := os.Symlink(filepath.Join(repo, "sub"), filepath.Join(outside, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(filepath.Join(outside, "link", "..", "out"), Summary{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "out")); !os.IsNotExist(err) {
+		t.Errorf("a directory was created inside the repository: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "out", "summary.json")); err != nil {
+		t.Errorf("the report isn't where the cleaned path says: %v", err)
 	}
 }
 

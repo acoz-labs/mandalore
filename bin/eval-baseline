@@ -35,17 +35,22 @@ cp internal/evaluation/set.go internal/evaluation/run.go "$tree/internal/evaluat
 cp internal/evaluation/testdata/v2.5.1-harness/evaluation.go \
   internal/evaluation/testdata/v2.5.1-harness/zz_eval_baseline_test.go "$tree/internal/server/"
 
-# Only the copied set file differs from v2.5.1; the rest is new.
-changed=$(git -C "$tree" status --porcelain --untracked-files=no)
-if [ "$changed" != " M $set_file" ]; then
-  echo "eval-baseline: v2.5.1 files changed beyond the set file:" >&2
-  echo "$changed" >&2
-  exit 1
-fi
-
+# Only the copied set file differs from v2.5.1; the rest is new. Checked
+# before and after the runs, so nothing they change goes unnoticed.
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ "$changed" != " M $set_file" ]; then
+    echo "eval-baseline: v2.5.1 files changed beyond the set file:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
 (cd "$tree" && GOFLAGS=-count=1 go test ./internal/server -run '^TestContextSelectionEvaluation$' >/dev/null)
 (cd "$tree" && GOFLAGS=-count=1 MANDALORE_BASELINE_OUT="$work/questions.jsonl" \
   go test ./internal/server -run '^TestEvaluationBaselineRun$' >/dev/null)
+unchanged
 
 harness_sha=$(cat "${harness[@]}" | shasum -a 256 | cut -d' ' -f1)
 set_sha=$(shasum -a 256 "$set_file" | cut -d' ' -f1)
