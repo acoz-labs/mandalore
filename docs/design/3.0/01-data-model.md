@@ -727,14 +727,23 @@ under the tables above.
 - **Kinds of database.** `PRAGMA application_id` marks each file
   (`signet.db` and `server.db` differ), so neither opens as the other, and
   a plain SQLite file with no schema version is refused.
-- **Schema upgrades** take their snapshot as `<file>.pre-v<N>-<time>`,
-  mode `0600`, beside the database. A failed upgrade changes nothing and
-  leaves the snapshot.
+- **Recursive triggers on.** Every connection sets `recursive_triggers`,
+  because without it a `REPLACE` deletes the old row without firing the
+  append-only `DELETE` triggers and so rewrites history.
+- **Schema upgrades** hold the write lock for both the snapshot and the
+  steps, so no write lands between them, and a second process that finds
+  the upgrade done carries on. The snapshot is `<file>.pre-v<N>-<time>`,
+  created `0600` before any content is copied into it. A failed upgrade
+  changes nothing and leaves the snapshot. A file that isn't this kind of
+  database is refused before any setting can change it.
 - **`blob_unreferenced (sha256, since)`**, a new derived table. The sweep
-  marks a blob when it first finds it not live, clears the mark when it is
-  live again, and `PutBlob` of an existing hash clears it. A swept blob
-  keeps its mark, which records when it went unreferenced. Deleting the
-  table only delays sweeps.
+  marks a blob when it first finds it not live. Triggers clear the mark as
+  soon as the blob is used again: storing it, an attachment version or
+  chain code naming it, a board file naming it, or a board element that
+  uses it becoming (or staying) not deleted. A swept blob keeps its mark,
+  which records when it went unreferenced. Deleting the table only delays
+  sweeps. A board element whose JSON is invalid names no file, so it can't
+  block a sweep.
 - **The database enforces the sweep.** `blobs` refuses `UPDATE`, and a
   `DELETE` unless the blob is not live and was marked more than 30 days
   before SQLite's own clock. The sweep checks, marks and deletes in one

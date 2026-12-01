@@ -541,8 +541,14 @@ func liveBlob(hash string) string {
  OR EXISTS (SELECT 1 FROM chaincodes c WHERE c.blob_sha256 = %[1]s
    AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id))
  OR EXISTS (SELECT 1 FROM board_files f JOIN board_elements e
-   ON e.block_id = f.block_id AND e.is_deleted = 0 AND json_extract(e.element, '$.fileId') = f.file_id
-   WHERE f.blob_sha256 = %[1]s))`, hash)
+   ON e.block_id = f.block_id AND e.is_deleted = 0 AND %[2]s = f.file_id
+   WHERE f.blob_sha256 = %[1]s))`, hash, elementFileID("e"))
+}
+
+// elementFileID is a board element's Excalidraw fileId, or NULL when the
+// mirror row isn't valid JSON, so one bad row can't block every sweep.
+func elementFileID(e string) string {
+	return fmt.Sprintf("(CASE WHEN json_valid(%[1]s.element) THEN json_extract(%[1]s.element, '$.fileId') END)", e)
 }
 
 func triggersV1() string {
@@ -558,6 +564,24 @@ func triggersV1() string {
 WHEN %s OR NOT EXISTS (SELECT 1 FROM blob_unreferenced u WHERE u.sha256 = OLD.sha256 AND u.since <= %s - %d)
 BEGIN SELECT RAISE(ABORT, 'blobs: only a blob unreferenced for 30 days may be deleted'); END;
 `, liveBlob("OLD.sha256"), nowNanos, blobSweepAge)
+	// A blob that becomes live again loses its unreferenced mark at once, in
+	// the database, so a sweep can't act on a mark older than the blob's
+	// last use. Storing the bytes again also clears it.
+	b.WriteString(`CREATE TRIGGER blobs_clear_mark AFTER INSERT ON blobs
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.sha256; END;
+CREATE TRIGGER attachment_versions_clear_mark AFTER INSERT ON attachment_versions WHEN NEW.blob_sha256 IS NOT NULL
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.blob_sha256; END;
+CREATE TRIGGER chaincodes_clear_mark AFTER INSERT ON chaincodes WHEN NEW.blob_sha256 IS NOT NULL
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.blob_sha256; END;
+CREATE TRIGGER board_files_clear_mark AFTER INSERT ON board_files
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 = NEW.blob_sha256; END;
+`)
+	for _, event := range []string{"INSERT", "UPDATE"} {
+		fmt.Fprintf(&b, `CREATE TRIGGER board_elements_clear_mark_%[1]s AFTER %[1]s ON board_elements WHEN NEW.is_deleted = 0
+BEGIN DELETE FROM blob_unreferenced WHERE sha256 IN
+  (SELECT f.blob_sha256 FROM board_files f WHERE f.block_id = NEW.block_id AND f.file_id = %[2]s); END;
+`, strings.ToLower(event), elementFileID("NEW"))
+	}
 	// chaincode_text: never updated; deleted only by a removal, whose row
 	// the removal's transaction inserts first.
 	b.WriteString(`CREATE TRIGGER chaincode_text_no_update BEFORE UPDATE ON chaincode_text BEGIN SELECT RAISE(ABORT, 'chaincode_text is append-only'); END;

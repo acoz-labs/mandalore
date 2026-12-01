@@ -178,3 +178,65 @@ func TestChainCodeTextGoesOnlyWithARemoval(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestReplaceCantRewriteABlob(t *testing.T) {
+	s := newStore(t, Options{})
+	hash := put(t, s, "content")
+	refused(t, s, "INSERT OR REPLACE INTO blobs (sha256, size, data, created_at) VALUES ('"+hash+"', 1, x'00', 0)", "only a blob unreferenced")
+	if got, err := s.Blob(ctx, hash); err != nil || string(got) != "content" {
+		t.Fatalf("blob rewritten: %q, %v", got, err)
+	}
+}
+
+// An element restored and deleted again between two sweeps was live in
+// between, so its blob's old mark must not survive.
+func TestBoardImageUsedBetweenSweepsIsKept(t *testing.T) {
+	c := &clock{offset: -31 * day}
+	s := newStore(t, Options{Now: c.now})
+	hash := put(t, s, "image")
+	for _, q := range strings.Split(puckRows, "; ") {
+		exec(t, s, q)
+	}
+	exec(t, s,
+		"INSERT INTO board_files (block_id, file_id, blob_sha256) VALUES ('blk-one', 'file-a', '"+hash+"')",
+		`INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES ('blk-one', 'el-a', 1, 1, 1, '{"fileId":"file-a"}', 1)`)
+	sweep(t, s) // marked dead 31 days ago
+	c.offset = 0
+	exec(t, s, "UPDATE board_elements SET is_deleted = 0, version = 2 WHERE element_id = 'el-a'",
+		"UPDATE board_elements SET is_deleted = 1, version = 3 WHERE element_id = 'el-a'")
+	if r := sweep(t, s); r.Deleted != 0 || !present(t, s, hash) {
+		t.Fatalf("image swept on a stale mark: %+v", r)
+	}
+}
+
+func TestBlobStoredDirectlyAfterASweepLosesItsOldMark(t *testing.T) {
+	c := &clock{offset: -31 * day}
+	s := newStore(t, Options{Now: c.now})
+	hash := put(t, s, "returns")
+	sweep(t, s)
+	c.offset = 0
+	sweep(t, s) // deleted; its mark stays
+	if present(t, s, hash) {
+		t.Fatal("setup: blob not swept")
+	}
+	// A later import or migration may insert without PutBlob.
+	exec(t, s, "INSERT INTO blobs (sha256, size, data, created_at) VALUES ('"+hash+"', 7, CAST('returns' AS BLOB), 0)")
+	if r := sweep(t, s); r.Deleted != 0 || !present(t, s, hash) {
+		t.Fatalf("re-stored blob swept on its old mark: %+v", r)
+	}
+}
+
+func TestMalformedBoardElementDoesntBlockTheSweep(t *testing.T) {
+	c := &clock{offset: -31 * day}
+	s := newStore(t, Options{Now: c.now})
+	hash := put(t, s, "old")
+	for _, q := range strings.Split(puckRows, "; ") {
+		exec(t, s, q)
+	}
+	exec(t, s, `INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES ('blk-one', 'el-bad', 1, 1, 0, 'not json', 1)`)
+	sweep(t, s)
+	c.offset = 0
+	if r := sweep(t, s); r.Deleted != 1 || present(t, s, hash) {
+		t.Fatalf("sweep with a malformed element: %+v", r)
+	}
+}

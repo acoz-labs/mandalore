@@ -231,3 +231,13 @@ func TestRequestsArePrunedNotRewritten(t *testing.T) {
 	refused(t, s, "UPDATE requests SET result = '{\"forged\":true}'", "never rewritten")
 	exec(t, s, "DELETE FROM requests WHERE at < 2")
 }
+
+func TestReplaceCantRewriteHistory(t *testing.T) {
+	s := newStore(t, Options{})
+	exec(t, s, "INSERT INTO journal_entries (entry_id, kind, summary, write_id) VALUES ('entry-one', 'note', 'original', '$W')")
+	refused(t, s, "REPLACE INTO journal_entries (entry_id, kind, summary, write_id) VALUES ('entry-one', 'note', 'forged', '$W')", "append-only")
+	refused(t, s, "INSERT OR REPLACE INTO signet_meta (key, value) VALUES ('name', 'forged')", "append-only")
+	if count(t, s, "SELECT count(*) FROM journal_entries WHERE summary = 'original'") != 1 {
+		t.Fatal("history rewritten")
+	}
+}

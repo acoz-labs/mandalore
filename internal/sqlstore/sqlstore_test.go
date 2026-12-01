@@ -28,19 +28,115 @@ func create(t *testing.T, k Kind) (*DB, string) {
 	return d, path
 }
 
-func TestSettings(t *testing.T) {
+func TestSettingsHoldOnEveryPooledConnection(t *testing.T) {
 	d, _ := create(t, kind(v1))
 	defer d.Close()
-	for name, pool := range map[string]*sql.DB{"writer": d.Writer, "reader": d.Reader} {
-		for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000"} {
+	want := map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000", "recursive_triggers": "1"}
+	check := func(name string, c *sql.Conn, extra map[string]string) {
+		for pragma, v := range extra {
 			var got string
-			if err := pool.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
-				t.Errorf("%s %s = %q, %v; want %q", name, pragma, got, err, want)
+			if err := c.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got); err != nil || got != v {
+				t.Errorf("%s %s = %q, %v; want %q", name, pragma, got, err, v)
 			}
 		}
 	}
-	if _, err := d.Reader.Exec("INSERT INTO a VALUES (1)"); err == nil {
-		t.Fatal("reader pool wrote")
+	// Pin four reader connections at once, so each is a distinct one.
+	var held []*sql.Conn
+	for i := range 4 {
+		c, err := d.Reader.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+		check("reader "+string(rune('0'+i)), c, want)
+		check("reader", c, map[string]string{"query_only": "1"})
+		if _, err := c.ExecContext(ctx, "INSERT INTO a VALUES (1)"); err == nil {
+			t.Fatal("reader connection wrote")
+		}
+	}
+	for _, c := range held {
+		c.Close()
+	}
+	w, err := d.Writer.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("writer", w, want)
+	w.Close()
+}
+
+func TestWriterTransactionsBeginImmediate(t *testing.T) {
+	d, path := create(t, kind(v1))
+	defer d.Close()
+	tx, err := d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// No statement has run in tx, so only BEGIN IMMEDIATE holds the lock.
+	other, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.Exec("BEGIN IMMEDIATE"); err == nil || !strings.Contains(err.Error(), "locked") && !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("a second writer got the lock: %v", err)
+	}
+}
+
+func journalMode(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var mode string
+	if err := raw.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	return mode
+}
+
+func TestRefusedFileIsLeftUnchanged(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "plain.db")
+	raw, err := sql.Open("sqlite", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("CREATE TABLE t (x)"); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	if _, err := Open(ctx, plain, kind(v1)); !errors.Is(err, ErrNotDatabase) {
+		t.Fatalf("plain SQLite file: %v", err)
+	}
+	if mode := journalMode(t, plain); mode != "delete" {
+		t.Fatalf("refused file's journal mode became %q", mode)
+	}
+}
+
+func TestConcurrentUpgradesBothSucceedOnce(t *testing.T) {
+	d, path := create(t, kind(v1))
+	d.Close()
+	v2 := kind(v1, Exec("CREATE TABLE b (x INTEGER) STRICT"))
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			d, err := Open(ctx, path, v2)
+			if err == nil {
+				d.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent upgrade: %v", err)
+		}
+	}
+	if snaps := snapshots(t, path); len(snaps) != 1 {
+		t.Fatalf("want one snapshot, got %v", snaps)
 	}
 }
 
@@ -66,18 +162,6 @@ func TestOpenRefusesOtherKindsAndLinks(t *testing.T) {
 	other := Kind{Name: "other", ApplicationID: 1, Steps: []Step{v1}}
 	if _, err := Open(ctx, path, other); !errors.Is(err, ErrNotDatabase) {
 		t.Fatalf("other kind: %v", err)
-	}
-	plain := filepath.Join(t.TempDir(), "plain.db")
-	raw, err := sql.Open("sqlite", plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec("CREATE TABLE t (x)"); err != nil {
-		t.Fatal(err)
-	}
-	raw.Close()
-	if _, err := Open(ctx, plain, kind(v1)); !errors.Is(err, ErrNotDatabase) {
-		t.Fatalf("plain SQLite file: %v", err)
 	}
 	link := filepath.Join(t.TempDir(), "link.db")
 	if err := os.Symlink(path, link); err != nil {

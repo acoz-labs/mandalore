@@ -52,6 +52,9 @@ func dsn(path string, readOnly bool) string {
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(FULL)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// REPLACE deletes the conflicting row; only with recursive triggers do
+	// those deletes fire the append-only DELETE triggers.
+	q.Add("_pragma", "recursive_triggers(1)")
 	if readOnly {
 		q.Add("_pragma", "query_only(1)")
 	} else {
@@ -138,6 +141,9 @@ func Create(ctx context.Context, path string, k Kind, init func(context.Context,
 		err = os.Link(tmp, path)
 	}
 	cleanup()
+	if err == nil {
+		err = syncDir(filepath.Dir(path))
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return nil, ErrExists
@@ -154,6 +160,11 @@ func Open(ctx context.Context, path string, k Kind) (*DB, error) {
 	if err := regularFile(path); err != nil {
 		return nil, err
 	}
+	// Identify the file before any setting can change it: the pools'
+	// pragmas would turn a refused plain SQLite file into WAL mode.
+	if err := identify(ctx, path, k); err != nil {
+		return nil, err
+	}
 	d, err := openPools(path)
 	if err != nil {
 		return nil, err
@@ -163,6 +174,31 @@ func Open(ctx context.Context, path string, k Kind) (*DB, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func identify(ctx context.Context, path string, k Kind) error {
+	probe, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro&_pragma=busy_timeout("+strconv.Itoa(int(busyTimeout/time.Millisecond))+")")
+	if err != nil {
+		return err
+	}
+	defer probe.Close()
+	var app int32
+	if err := probe.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
+		return err
+	}
+	if app != k.ApplicationID {
+		return fmt.Errorf("%w (%s)", ErrNotDatabase, k.Name)
+	}
+	return nil
 }
 
 func (d *DB) check(ctx context.Context, k Kind) error {
@@ -186,33 +222,64 @@ func (d *DB) check(ctx context.Context, k Kind) error {
 }
 
 func (d *DB) upgrade(ctx context.Context, k Kind, from int) error {
-	snapshot := fmt.Sprintf("%s.pre-v%d-%d", d.Path, k.version(), time.Now().UnixNano())
-	if _, err := os.Lstat(snapshot); !errors.Is(err, os.ErrNotExist) {
-		return ErrExists
+	// Hold the write lock for the snapshot and the steps, so no write lands
+	// between them and two processes can't both upgrade.
+	tx, err := d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	if _, err := d.Writer.ExecContext(ctx, "VACUUM INTO ?", snapshot); err != nil {
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == k.version() {
+		return nil // another process upgraded first
+	}
+	if version != from {
+		return fmt.Errorf("%s schema changed during upgrade", k.Name)
+	}
+	snapshot := fmt.Sprintf("%s.pre-v%d-%d", d.Path, k.version(), time.Now().UnixNano())
+	if err := d.snapshot(ctx, snapshot); err != nil {
 		return fmt.Errorf("snapshot before upgrade: %w", err)
 	}
-	if err := os.Chmod(snapshot, 0600); err != nil {
-		return err
-	}
-	return d.transact(ctx, func(tx *sql.Tx) error {
-		// Recheck inside the write lock: another process may have upgraded.
-		var version int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	for _, step := range k.Steps[from:] {
+		if err := step(ctx, tx); err != nil {
 			return err
 		}
-		if version != from {
-			return fmt.Errorf("%s schema changed during upgrade", k.Name)
-		}
-		for _, step := range k.Steps[from:] {
-			if err := step(ctx, tx); err != nil {
-				return err
-			}
-		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", k.version()))
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", k.version())); err != nil {
 		return err
-	})
+	}
+	return tx.Commit()
+}
+
+// snapshot copies the committed database into a new file, created 0600
+// before any content is written. It reads through its own connection while
+// the caller holds the write lock.
+func (d *DB) snapshot(ctx context.Context, path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	err = func() error {
+		r, err := sql.Open("sqlite", dsn(d.Path, false))
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		_, err = r.ExecContext(ctx, "VACUUM INTO ?", path)
+		return err
+	}()
+	if err == nil {
+		err = syncDir(filepath.Dir(path))
+	}
+	if err != nil {
+		// This operation owns only the snapshot file it just created.
+		os.Remove(path)
+	}
+	return err
 }
 
 // transact runs fn in one write transaction (BEGIN IMMEDIATE) and commits.
