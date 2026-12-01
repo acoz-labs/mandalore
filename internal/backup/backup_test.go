@@ -757,11 +757,11 @@ func (s switchStore) List(ctx context.Context, prefix string) ([]string, error) 
 	return s.Store.List(ctx, prefix)
 }
 
-func (s switchStore) Get(ctx context.Context, name string) ([]byte, error) {
+func (s switchStore) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	if *s.down {
 		return nil, errDown
 	}
-	return s.Store.Get(ctx, name)
+	return s.Store.Get(ctx, name, limit)
 }
 
 // A destination that always fails can't fill the disk or stop a save:

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -335,10 +336,13 @@ func testStoreContract(t *testing.T) {
 	if err := s.Put(ctx, "a/1", []byte("replaced")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Get(ctx, "a/1"); err != nil || string(got) != "replaced" {
+	if got, err := s.Get(ctx, "a/1", 1<<20); err != nil || string(got) != "replaced" {
 		t.Fatalf("get after a replacing put: %q %v", got, err)
 	}
-	if _, err := s.Get(ctx, "a/missing"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := s.Get(ctx, "a/1", 7); !errors.Is(err, errTooLarge) {
+		t.Fatalf("get of an object over the limit: %v", err)
+	}
+	if _, err := s.Get(ctx, "a/missing", 1<<20); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("get of a missing object: %v", err)
 	}
 	got, err := s.List(ctx, "a/")
@@ -744,5 +748,87 @@ func TestPruneSkipsADestinationThatRefusesDeletes(t *testing.T) {
 	}
 	if n := gens(other); n < 3 {
 		t.Fatalf("the append-only destination keeps %d generations", n)
+	}
+}
+
+// slowS3 serves every GET as size bytes at rate bytes a second, declaring
+// the length unless chunked; it checks no signature.
+func slowS3(t *testing.T, size, rate int, chunked bool) Destination {
+	t.Helper()
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !chunked {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+		}
+		w.WriteHeader(http.StatusOK)
+		chunk := make([]byte, rate/10)
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := w.Write(chunk[:min(len(chunk), size-sent)]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}))
+	t.Cleanup(h.Close)
+	t.Setenv("TEST_S3_ACCESS", "synthetic-access")
+	t.Setenv("TEST_S3_SECRET", "synthetic-secret")
+	return Destination{Name: "slow", Kind: "s3", Endpoint: h.URL, Bucket: "synthetic-backups", Region: "us-east-1",
+		AccessKeyEnv: "TEST_S3_ACCESS", SecretKeyEnv: "TEST_S3_SECRET"}
+}
+
+// An S3 download gets the deadline's second per MiB as an upload does: 3
+// MiB at 1 MiB/s finishes under a 1 s base deadline (4 s in all).
+func TestS3DownloadDeadlineScalesWithSize(t *testing.T) {
+	saved := remoteOpTimeout
+	remoteOpTimeout = time.Second
+	t.Cleanup(func() { remoteOpTimeout = saved })
+	s, err := slowS3(t, 3<<20, 1<<20, false).Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	data, err := s.Get(ctx, "primary/g/0", 8<<20)
+	if err != nil || len(data) != 3<<20 {
+		t.Fatalf("slow download: %d bytes, %v", len(data), err)
+	}
+}
+
+// A declared length over the limit is refused before the body is read; an
+// undeclared one is refused once it passes the limit.
+func TestS3RefusesAnObjectOverTheLimit(t *testing.T) {
+	for name, chunked := range map[string]bool{"declared": false, "chunked": true} {
+		t.Run(name, func(t *testing.T) {
+			s, err := slowS3(t, 3<<20, 1<<20, chunked).Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			start := time.Now()
+			if _, err := s.Get(ctx, "primary/g/0", 1<<20); !errors.Is(err, errTooLarge) {
+				t.Fatalf("an object over the limit: %v", err)
+			}
+			if took := time.Since(start); !chunked && took > 500*time.Millisecond {
+				t.Fatalf("refusing a declared length took %s", took)
+			}
+		})
+	}
+}
+
+// The drill bounds objects by the live database; with no readable
+// database the bound is the default.
+func TestObjectLimit(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "live.db")
+	if err := os.WriteFile(p, make([]byte, 1<<20), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ObjectLimit(p); got != 2<<20+64<<20 {
+		t.Fatalf("limit %d", got)
+	}
+	if got := ObjectLimit(filepath.Join(t.TempDir(), "absent.db")); got != DefaultMaxObject {
+		t.Fatalf("limit without a database %d", got)
 	}
 }

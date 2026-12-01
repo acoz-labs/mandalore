@@ -253,7 +253,8 @@ func (c Config) retain() int {
 // connection.
 type Store interface {
 	Put(ctx context.Context, name string, data []byte) error
-	Get(ctx context.Context, name string) ([]byte, error)
+	// Get refuses an object larger than limit before reading it.
+	Get(ctx context.Context, name string, limit int64) ([]byte, error)
 	List(ctx context.Context, prefix string) ([]string, error)
 	Delete(ctx context.Context, name string) error
 	Close() error
@@ -334,12 +335,28 @@ func (d dirStore) Put(_ context.Context, name string, data []byte) error {
 	return os.Rename(f.Name(), p)
 }
 
-func (d dirStore) Get(_ context.Context, name string) ([]byte, error) {
+func (d dirStore) Get(_ context.Context, name string, limit int64) ([]byte, error) {
 	p, err := d.path(name)
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(p)
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > limit {
+		return nil, errTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = errTooLarge
+	}
+	return data, err
 }
 
 func (d dirStore) List(_ context.Context, prefix string) ([]string, error) {

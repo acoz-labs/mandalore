@@ -597,8 +597,11 @@ The destination kinds:
 A destination whose credentials are missing, or that can't be reached, is
 `failing` in status and receipts; the others still ship, and a save never
 waits for any of them. Destinations upload in parallel, and each remote
-operation is given up after a minute plus a second per MiB, so a stalled
-destination holds up neither the others nor the server's start or stop.
+operation is given up after a minute plus a second per MiB of the object
+(for a download, its declared size), so a stalled destination holds up
+neither the others nor the server's start or stop. Restore and the drill
+refuse an object larger than twice the stream's live database plus 64 MiB,
+or 8 GiB when the live database is gone.
 
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write

@@ -19,6 +19,33 @@ type Target struct {
 	At         time.Time
 	Generation string
 	Seq        *uint64
+	// MaxObject refuses any object larger than this before it is read, so
+	// a broken or hostile destination can't exhaust memory; zero means
+	// DefaultMaxObject. ObjectLimit gives one from the live database.
+	MaxObject int64
+}
+
+// DefaultMaxObject bounds an object when no live database gives a better
+// bound: a restore after losing the server.
+const DefaultMaxObject = int64(8) << 30
+
+// ObjectLimit bounds a stream's objects by its live database: a snapshot
+// is the database plus encryption and signing overhead, and a segment is
+// smaller. Twice the size plus 64 MiB leaves room for growth since the
+// snapshot; without a readable database it is DefaultMaxObject.
+func ObjectLimit(live string) int64 {
+	info, err := os.Stat(live)
+	if err != nil || live == "" {
+		return DefaultMaxObject
+	}
+	return min(2*info.Size()+64<<20, DefaultMaxObject)
+}
+
+func (t Target) maxObject() int64 {
+	if t.MaxObject > 0 {
+		return t.MaxObject
+	}
+	return DefaultMaxObject
 }
 
 // ErrGap is a missing or out-of-order object a restore would have to skip.
@@ -63,7 +90,7 @@ func Restore(ctx context.Context, store Store, stream string, keys Keys, target 
 		if !ok {
 			continue // a generation whose snapshot never arrived
 		}
-		raw, err := store.Get(ctx, first)
+		raw, err := store.Get(ctx, first, target.maxObject())
 		if err != nil {
 			return none, err
 		}
@@ -127,7 +154,7 @@ func replay(ctx context.Context, store Store, objects map[uint64]string, snap He
 		if !exists {
 			return reached.point(), fmt.Errorf("%w: object %d is missing; the last verified point is %s", ErrGap, seq, describe(reached))
 		}
-		raw, err := store.Get(ctx, name)
+		raw, err := store.Get(ctx, name, target.maxObject())
 		if err != nil {
 			return reached.point(), err
 		}

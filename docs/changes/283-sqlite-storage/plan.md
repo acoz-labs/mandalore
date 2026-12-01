@@ -168,8 +168,12 @@ build decisions, or marked inline where the Decision text said otherwise.
   - Remote stores connect on first use, are kept open between uploads, and
     a destination that can't open is failing on its own.
   - `Store` operations take a context; each remote operation has a
-    deadline (a minute plus a second per MiB), and destinations upload in
-    parallel, so a stalled one holds up no other.
+    deadline (a minute plus a second per MiB, a download's from its
+    declared length), and destinations upload in parallel, so a stalled
+    one holds up no other.
+  - `Get` takes a size limit: restore and the drill refuse an object over
+    twice the live database plus 64 MiB (8 GiB with no live database)
+    before reading it (#293 review round 1).
   - Remote credentials are read once at start with the backup keys and
     removed from the environment; a session token lasts until it expires.
   - Pruning runs after the next upload, not inside the snapshot; a

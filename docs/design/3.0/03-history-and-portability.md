@@ -161,8 +161,13 @@ scene) say why they change in place, and the board keeps a change log.
     credentials are missing or that can't be reached is failing on its
     own; the others still ship, and no save waits.
   - **Deadlines.** Every remote operation ends with its context and
-    within a minute plus a second per MiB; an SFTP dial and handshake
-    within 30 s. Destinations upload in parallel, so a stalled one holds
+    within a minute plus a second per MiB of the object, a download's
+    taken from its declared length (S3's `Content-Length`, SFTP's file
+    size) once that arrives; an SFTP dial and handshake within 30 s.
+  - **Object size.** Restore and the drill refuse an object larger than
+    twice the stream's live database plus 64 MiB before reading it, or
+    8 GiB when no live database is there (a restore after losing the
+    server), so a broken or hostile destination can't exhaust memory. Destinations upload in parallel, so a stalled one holds
     up no other.
   - **Credentials** are read once at start with the backup keys and then
     removed from the server's environment, as the keys are; the drill

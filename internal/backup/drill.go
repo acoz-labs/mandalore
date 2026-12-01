@@ -129,7 +129,7 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 			return errors.New("no shipped point recorded")
 		}
 		start := time.Now()
-		r.Point, err = Restore(ctx, store, stream, keys, Target{}, filepath.Join(dir, "restored.db"))
+		r.Point, err = Restore(ctx, store, stream, keys, Target{MaxObject: ObjectLimit(live)}, filepath.Join(dir, "restored.db"))
 		r.Restore = time.Since(start)
 		if err != nil {
 			return err

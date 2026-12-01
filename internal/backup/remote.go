@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -98,13 +99,12 @@ var (
 
 func opTimeout(size int) time.Duration { return remoteOpTimeout + time.Duration(size>>20)*time.Second }
 
-// Response bodies other than an object's are capped; an object is capped
-// at the blob ceiling's worth of snapshot, and a larger one fails rather
-// than being cut short.
-const (
-	maxSmallBody   = 1 << 20
-	maxObjectBytes = int64(64) << 30
-)
+// Response bodies other than an object's are capped at maxSmallBody. An
+// object is capped by the limit its reader passes to Get, and a larger one
+// is refused before it is read, never cut short.
+const maxSmallBody = 1 << 20
+
+var errTooLarge = errors.New("object larger than this stream's limit")
 
 // ---- S3 -------------------------------------------------------------------
 
@@ -144,10 +144,25 @@ func (s *s3Store) key(name string) (string, error) {
 
 // do sends one signed request for an object key (or the bucket, when key is
 // empty), within ctx and the operation's deadline, and returns the status
-// and body. limit caps the body; a longer one is an error.
+// and body. The deadline starts at opTimeout of the request body and, once
+// the response headers arrive, is set again from opTimeout of the response
+// body's length, so a download gets the same time per MiB as an upload.
+// limit caps the body: a longer one is refused, before it is read when the
+// length is declared.
 func (s *s3Store) do(ctx context.Context, method, key string, query url.Values, body []byte, limit int64) (int, []byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, opTimeout(len(body)))
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var expired atomic.Bool
+	deadline := time.AfterFunc(opTimeout(len(body)), func() { expired.Store(true); cancel() })
+	defer deadline.Stop()
+	status, data, err := s.send(ctx, deadline, method, key, query, body, limit)
+	if err != nil && expired.Load() {
+		err = fmt.Errorf("s3: no answer within the operation's deadline: %w", context.DeadlineExceeded)
+	}
+	return status, data, err
+}
+
+func (s *s3Store) send(ctx context.Context, deadline *time.Timer, method, key string, query url.Values, body []byte, limit int64) (int, []byte, error) {
 	u := *s.endpoint
 	u.Path = "/" + s.d.Bucket
 	if key != "" {
@@ -169,9 +184,15 @@ func (s *s3Store) do(ctx context.Context, method, key string, query url.Values, 
 	if resp.StatusCode/100 != 2 {
 		limit = maxSmallBody
 	}
+	if resp.ContentLength > limit {
+		return resp.StatusCode, nil, errTooLarge
+	}
+	if resp.ContentLength > 0 && !deadline.Reset(opTimeout(int(resp.ContentLength))) {
+		return resp.StatusCode, nil, context.DeadlineExceeded // it had already fired
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err == nil && int64(len(data)) > limit {
-		err = errors.New("s3: response larger than expected")
+		err = errTooLarge
 	}
 	return resp.StatusCode, data, err
 }
@@ -212,12 +233,12 @@ func (s *s3Store) Put(ctx context.Context, name string, data []byte) error {
 	return nil
 }
 
-func (s *s3Store) Get(ctx context.Context, name string) ([]byte, error) {
+func (s *s3Store) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	key, err := s.key(name)
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := s.do(ctx, http.MethodGet, key, nil, nil, maxObjectBytes)
+	status, body, err := s.do(ctx, http.MethodGet, key, nil, nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +593,7 @@ func unsupported(err error) bool {
 	return errors.As(err, &se) && se.FxCode() == sftp.ErrSSHFxOpUnsupported
 }
 
-func (s *sftpStore) Get(ctx context.Context, name string) ([]byte, error) {
+func (s *sftpStore) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	p, err := s.path(name)
 	if err != nil {
 		return nil, err
@@ -586,8 +607,8 @@ func (s *sftpStore) Get(ctx context.Context, name string) ([]byte, error) {
 			}
 			return err
 		}
-		if info.Size() > maxObjectBytes {
-			return errors.New("sftp: object larger than expected")
+		if info.Size() > limit {
+			return errTooLarge
 		}
 		s.raw.SetDeadline(time.Now().Add(opTimeout(int(info.Size()))))
 		f, err := c.Open(p)
