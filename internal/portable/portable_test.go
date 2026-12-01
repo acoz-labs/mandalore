@@ -21,6 +21,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/migrate2x"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"github.com/klauspost/compress/zstd"
@@ -173,7 +174,9 @@ func TestExportImportsWithEqualCountsAndContent(t *testing.T) {
 			t.Errorf("%s: content differs", name)
 		}
 	}
-	for _, derived := range []string{"record_state", "item_ids"} {
+	// The migrated source was indexed as it was mapped; the import rebuilds
+	// the same index.
+	for _, derived := range []string{"record_state", "item_ids", "search_items"} {
 		x, y := dump(t, a, derived), dump(t, b, derived)
 		sort.Strings(x)
 		sort.Strings(y)
@@ -183,6 +186,11 @@ func TestExportImportsWithEqualCountsAndContent(t *testing.T) {
 	}
 	if c, err := memory.CheckDB(dst); err != nil || !c.OK() {
 		t.Fatalf("signet check on the import: %+v %v", c, err)
+	}
+	for _, db := range []*sql.DB{a, b} {
+		if diffs, err := searchindex.Check(context.Background(), db); err != nil || len(diffs) != 0 {
+			t.Errorf("search index: %v %v", diffs, err)
+		}
 	}
 	_, again := export(t, dst)
 	if !slices.Equal(again.Files, m.Files) {

@@ -1,4 +1,4 @@
-# Plan: Mandalore 3.0 build 2 — MCP surface, the Creed, hybrid retrieval and the droid
+# Plan: 3.0 build 2 — MCP surface, the Creed, hybrid retrieval, the droid
 
 ## Issue
 
@@ -103,6 +103,17 @@ Each is written into the note by the PR that makes it.
   shutdown** (PR 6), not on every call: every `server.db` write is shipped
   by its backup stream, and a write per prompt would keep it busy. A crash
   loses at most a minute of counts, which only feed fitting hints.
+- **The evaluation output guard refuses any Git worktree** (PR 2), not
+  only clones of this repository, so private results can't sit in a
+  private Git repository either. The lead tells the requester at
+  handover.
+- **The index's pieces and identifiers, as built** (PR 1): one piece per
+  current head of a visible record, none for a withheld one, no scope
+  under a move conflict; identifiers matched exactly, not weighted in
+  BM25. Recorded in the retrieval note's build decisions.
+- **A held-out repair computes the split a second time** (PR 4, only if
+  the first computation loses), where the note says once per release;
+  see "Acceptance 2: sets, baseline and rules".
 - **The second stage has no chosen model** (PR 4). It is built against the
   same supervision and an OpenAI-compatible local endpoint, tested with a
   fake, and stays off. Which model, and whether it meets 150 ms, is the
@@ -151,30 +162,41 @@ Each is written into the note by the PR that makes it.
 
 ### PR 1: the search index
 
-- **New package `internal/retrieval`**: the derived-index code.
-  `IndexRecord`, `IndexJournal` and `Unindex` write `search_items` (and,
-  through its triggers or explicit statements, `search_fts`) inside the
-  caller's `*signetdb.Tx`; `Backfill` rebuilds the index of a signet from
-  history; `Keyword` runs FTS5 BM25 with weights identifiers 8, summary 4,
-  body 1, label 2, plus the exact-token check on identifiers, and returns
-  the top 50 visible current items in the caller's scopes.
+- **New package `internal/searchindex`** (as built; the plan named it
+  `internal/retrieval`, but the engine's dependency rule allows it only
+  storage packages, so the index is its own storage-only package and
+  ranking, fusion and the gate go in `internal/retrieval` from PR 4):
+  `IndexRecord` and `IndexJournal` write `search_items` and `search_fts`
+  by explicit statements inside the caller's transaction; `Rebuild`
+  rebuilds the index from history; `Check` compares it with history and
+  `CheckFTS` runs FTS5's own check of `search_fts` against `search_items`
+  (FTS5 runs that as an `INSERT`, so it needs a write transaction);
+  `Keyword` runs FTS5 BM25 with weights summary 4, body 1, label 2 and no
+  weight on identifiers, which are matched exactly instead, and returns
+  the top 50 pieces in the caller's scopes and classes.
 - **`internal/memory/sqlite.go` and the engine's write paths**: each
   write that creates, supersedes, withdraws, restores or moves a record,
   and each journal append, updates the index in the same transaction.
   Only current visible heads are indexed; a conflict indexes every visible
   head.
-- **`internal/signetdb`**: a schema step only if an index is needed (for
-  example on `search_items(owner_id)`), with its rollback note; the open
-  path runs `Backfill` when the index is empty and records exist, which
-  covers migrated (#283 PR 3) and imported (#283 PR 7) signets.
-- **`internal/migrate2x` and the import path**: no change beyond calling
-  the same backfill, so their tests show a migrated and an imported
-  signet come out searchable.
+- **`internal/memory`**: `refreshDerived` reindexes each record whose
+  `record_state` row changed, and `RebuildDerived` (import) rebuilds the
+  index. Migration maps through the same write path, so a migrated signet
+  is indexed as it is mapped. `OpenServiceDB` checks the index and
+  rebuilds it in one transaction when it differs, which covers signets
+  written before the index existed. No schema step was needed. `signet
+  check` (and so the restore drill) doesn't check the index yet; PR 3's
+  nightly index upkeep does.
+- **Tests**: the import round trip compares the rebuilt index with the
+  migrated source's and checks both.
 - **Measuring FTS5 against 2.x before PR 2**: a test-only switch in the
   existing `TestContextSelectionEvaluation`
-  (`MANDALORE_EVAL_RANKER=fts5`) ranks `memory_recall`'s candidates by the
+  (`MANDALORE_EVAL_RANKER=fts5`) ranks `memory_recall`'s queries by the
   new keyword search instead of 2.x's scorer and logs the same per-set
-  report. The PR posts both runs per set. Nothing served uses it.
+  report. The evaluation's file signet is format 1, which migration
+  refuses, so `testfixture.WriteEvaluationDB` writes the same records
+  into a SQLite copy with the engine's own writes. The PR posts both runs.
+  Nothing served uses it.
 - **Snapshot safety of the index**: `search_fts` maps to `search_items`
   by implicit rowid, which plain `VACUUM` may renumber. A test indexes,
   deletes, takes a `VACUUM INTO` snapshot (the pre-upgrade path), opens the
@@ -254,7 +276,8 @@ Each is written into the note by the PR that makes it.
 - **`internal/server`**: start and stop the supervisor and worker with
   the server; the `embedder` health check through
   `internal/serverdb/health.go` (a configured embedder down 5 minutes
-  warns; none configured is `ok` with "not configured; keyword-only"); an `upkeep` task for nightly index upkeep
+  warns; none configured is `ok` with "not configured; keyword-only");
+  an `upkeep` task for nightly index upkeep
   (FTS5 `optimize`, a sampled index check against history).
 - **Test helper `internal/embedder/fakeembed`**: a small Go program that
   speaks `/health` and `/v1/embeddings` with deterministic vectors on a
@@ -486,7 +509,8 @@ dependencies allow.
   call every tool with planted sentinel strings in every argument and
   scan `server.db` and logs for them. Health lines and `signet_status`
   carry no signet content. Evaluation output can't be written inside any
-  Git worktree, including forks and copies without this remote; no private set, result or figure enters it.
+  Git worktree, including forks and copies without this remote; no
+  private set, result or figure enters it.
   All fixtures are synthetic.
 - **`/creed` is a new public HTTP path.** Owner-session only and inert
   rendering; the 3.0.0 release notes add it to the firewall allowlist
@@ -517,7 +541,8 @@ dependencies allow.
   repository, a fork-like clone whose remote points elsewhere, a clone
   with its remote renamed, a worktree with no remote, a symlink from
   outside into a worktree, and a bare repository; also refuses an
-  existing non-empty directory and a malformed corrections line; applies and lists corrections; the
+  existing non-empty directory and a malformed corrections line;
+  applies and lists corrections; the
   baseline file regenerates byte-identically from `bin/eval-baseline`,
   which edits no v2.5.1 file (its worktree's `git status` shows only the
   copied set file and the one added test file);

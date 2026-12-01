@@ -10,11 +10,12 @@ import (
 )
 
 // The 3.0 SQLite store is the one repository dependency memory may have:
-// signetdb and the opener it uses are storage only, and the second loop
-// holds them to the same rule.
+// signetdb, the opener it uses and the search index it keeps are storage
+// only, and the second loop holds them to the same rule.
 var storagePackages = map[string]string{
-	"github.com/acoz-labs/mandalore/internal/signetdb": "../signetdb",
-	"github.com/acoz-labs/mandalore/internal/sqlstore": "../sqlstore",
+	"github.com/acoz-labs/mandalore/internal/signetdb":    "../signetdb",
+	"github.com/acoz-labs/mandalore/internal/sqlstore":    "../sqlstore",
+	"github.com/acoz-labs/mandalore/internal/searchindex": "../searchindex",
 }
 
 func TestMemoryDependencyBoundary(t *testing.T) {

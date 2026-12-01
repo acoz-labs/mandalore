@@ -187,6 +187,39 @@ about 1.4 s p95) are not part of 3.0.
   add a time-based split: misses collected after a release are scored on the
   next one and never tuned on in the same cycle.
 
+### Build decisions (issue 2, #296)
+
+- **The index package** (PR 1). `internal/searchindex` keeps
+  `search_items` and `search_fts` and runs keyword search. It is storage
+  only, like `signetdb`, so the engine can call it inside its write
+  transactions; ranking, fusion and the gate come in a separate package.
+- **When the index changes** (PR 1). A record's pieces are rewritten in
+  the write transaction that changes its `record_state` row; a journal
+  entry is indexed in the transaction that appends it; import rebuilds the
+  whole index with the other derived tables. Opening a signet to serve
+  checks the index against history (and `search_fts` against
+  `search_items`) and rebuilds it in one transaction when they differ, so
+  signets written before the index existed get one.
+- **A record's pieces** (PR 1). A visible record has one piece per current
+  head: one normally, one per head, in head-ID order, while its content is
+  in conflict. A withheld record (withdrawn, visibility conflict,
+  unreviewed content) has none. A record in move conflict has no current
+  scope, so its pieces carry none and only an all-scope search finds them.
+  Effective time is applied at query time, not in the index.
+- **Identifiers match exactly** (PR 1). BM25 weighs summary 4, body 1 and
+  label 2, and gives identifiers no weight, because the porter stemmer
+  would match them by stem. Instead each hit counts the query's 2.x terms
+  found exactly among its identifiers (revision ID, record ID, scope ID),
+  and a hit with more exact identifier matches ranks ahead. Each query
+  term is quoted as an FTS5 phrase, so prompt text is never FTS5 syntax.
+- **Measured against 2.x before anything serves it** (PR 1). On the
+  public evaluation's tuning split, keyword search alone ranked the
+  expected record first for 79.5% of queries and in the top 3 for 93.2%,
+  against 2.x's 77.3% and 93.2%. It put the newer of two decisions first
+  in 0 of 6 pairs, against 2.x's 6: that is the "newer decision first"
+  soft weight, which fusion adds (PR 4). The per-prompt context was
+  unchanged; it still ranks with 2.x's scorer.
+
 ## Reasons
 
 - Keyword search alone misses answers phrased differently from the question;
