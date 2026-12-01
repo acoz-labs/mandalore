@@ -564,6 +564,7 @@ func TestVerifyFindsChangedObjectsOfEveryType(t *testing.T) {
 		"DROP TRIGGER visibility_events_no_update; UPDATE visibility_events SET reason = 'changed' WHERE rowid = (SELECT min(rowid) FROM visibility_events)",
 		"DROP TRIGGER record_moves_no_update; UPDATE record_moves SET reason = 'changed' WHERE rowid = (SELECT min(rowid) FROM record_moves)",
 		"DROP TRIGGER adoption_source_revisions_no_update; UPDATE adoption_source_revisions SET description = 'changed' WHERE rowid = (SELECT min(rowid) FROM adoption_source_revisions)",
+		"DROP TRIGGER signet_meta_no_update; UPDATE signet_meta SET value = 'changed' WHERE key = 'name'",
 		"UPDATE adoption_sources SET state = 'active' WHERE adapter = 'folder'",
 		"UPDATE adoption_sources SET adapter = 'git' WHERE adapter = 'folder'",
 	} {
@@ -600,5 +601,50 @@ func TestUnrecordedMigrationIsNotServed(t *testing.T) {
 	_, err = memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-server", Actor: "x", Harness: "x"}, memory.DBOptions{Via: signetdb.ViaCLI})
 	if err == nil || !strings.Contains(err.Error(), "unrecorded") {
 		t.Fatalf("an unrecorded migration opened for serving: %v", err)
+	}
+}
+
+// A signet that fails verification gets no server state.
+func TestVerificationFailureWritesNoServerState(t *testing.T) {
+	srv := testfixture.NewTwoXServer(t, false, "primary")
+	to := t.TempDir()
+	afterMap = func() error {
+		raw, err := sql.Open("sqlite", "file:"+SignetPath(to, "primary"))
+		if err != nil {
+			return err
+		}
+		defer raw.Close()
+		_, err = raw.Exec("DROP TRIGGER bounty_labels_no_update; UPDATE bounty_labels SET name = 'mapped wrong'")
+		return err
+	}
+	r, err := FromTwoX(ctx, options(srv, "primary", to))
+	afterMap = nil
+	if err == nil || r.Result != signetdb.MigrationFailed || r.Verification.OK || !strings.Contains(err.Error(), "verification") {
+		t.Fatalf("a wrong mapping passed: %+v %v", r, err)
+	}
+	if _, err := os.Lstat(ServerPath(to)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("server.db written for a signet that failed verification")
+	}
+}
+
+// The working copy of the 2.x files lives beside signet.db, never in the
+// shared temporary directory, and an interrupted run's copy is swept.
+func TestWorkingCopyStaysBesideTheSignetAndIsSwept(t *testing.T) {
+	srv := testfixture.NewTwoXServer(t, false, "primary")
+	to := t.TempDir()
+	leftover := filepath.Join(filepath.Dir(SignetPath(to, "primary")), extractPrefix+"interrupted", "signet")
+	if err := os.MkdirAll(leftover, 0700); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	if _, err := FromTwoX(ctx, options(srv, "primary", to)); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(SignetPath(to, "primary")), extractPrefix+"*")); len(left) != 0 {
+		t.Fatalf("working copies left: %v", left)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Fatalf("the migration used the shared temporary directory: %v", entries)
 	}
 }

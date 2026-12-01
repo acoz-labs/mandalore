@@ -128,7 +128,15 @@ func FromTwoX(ctx context.Context, o Options) (Receipt, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return r, err
 	}
-	src, cleanup, err := extract(files)
+	// The working copy lives beside signet.db, not in a shared temporary
+	// directory; a crash's leftover is swept here on the next run.
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		return r, err
+	}
+	if err := sweepExtracts(filepath.Dir(target)); err != nil {
+		return r, err
+	}
+	src, cleanup, err := extract(filepath.Dir(target), files)
 	if err != nil {
 		return r, err
 	}
@@ -145,9 +153,6 @@ func FromTwoX(ctx context.Context, o Options) (Receipt, error) {
 	}
 
 	// 3–4. Create signet.db, start the receipt, archive every file.
-	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-		return r, err
-	}
 	created, err := signetdb.Create(ctx, target, signetdb.CreateInput{SignetID: sc.SignetID, Migrated: true, Name: src.Signet.Name, DeviceID: sc.DeviceID, DeviceLabel: label}, signetdb.Options{})
 	if err != nil {
 		return r, err
@@ -426,10 +431,13 @@ func validPath(p string) bool {
 		!strings.HasPrefix(p, stateFilePrefix) && !strings.Contains(p, "\\")
 }
 
+const extractPrefix = ".extract-"
+
 // extract writes the signet's files (not the server-state ones) into a
-// fresh private directory and opens them with the 2.x reader.
-func extract(files []signetdb.ImportFile) (*memory.Store, func(), error) {
-	dir, err := os.MkdirTemp("", "mandalore-migrate-")
+// fresh private directory beside signet.db and opens them with the 2.x
+// reader.
+func extract(beside string, files []signetdb.ImportFile) (*memory.Store, func(), error) {
+	dir, err := os.MkdirTemp(beside, extractPrefix)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -455,6 +463,23 @@ func extract(files []signetdb.ImportFile) (*memory.Store, func(), error) {
 		return nil, nil, err
 	}
 	return s, cleanup, nil
+}
+
+// sweepExtracts removes working copies an interrupted run left beside
+// signet.db. It owns only directories it names with extractPrefix.
+func sweepExtracts(dir string) error {
+	leftovers, err := filepath.Glob(filepath.Join(dir, extractPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	for _, p := range leftovers {
+		if info, err := os.Lstat(p); err == nil && info.IsDir() {
+			if err := os.RemoveAll(p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func sameFiles(a, b []signetdb.ImportFile) bool {
@@ -494,7 +519,7 @@ func verifyArchive(ctx context.Context, dst *memory.Store, migrationID string) (
 	if err != nil {
 		return memory.MigrationReceipt{}, err
 	}
-	src, cleanup, err := extract(files)
+	src, cleanup, err := extract(filepath.Dir(dst.Root), files)
 	if err != nil {
 		return memory.MigrationReceipt{}, err
 	}
