@@ -62,7 +62,7 @@ const help = `Mandalore — durable memory across tools
   mandalore migrate from-2x --config FILE --slug SLUG --to DIR [--no-remote-check REASON]
                                                  Migrate a stopped 2.x server's signet to signet.db; writes nothing in 2.x
   mandalore migrate verify DIR                   Re-check every migrated signet under DIR against its archived 2.x files
-  mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME]
+  mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME] [--max-object BYTES]
                                                  Restore a 3.0 database from its encrypted backup, verifying every object
   mandalore backup drill --config FILE --stream NAME [--destination NAME]
                                                  Restore into a temporary directory, compare with the live database, record health

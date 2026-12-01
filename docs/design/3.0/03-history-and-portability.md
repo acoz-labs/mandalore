@@ -165,9 +165,11 @@ scene) say why they change in place, and the board keeps a change log.
     taken from its declared length (S3's `Content-Length`, SFTP's file
     size) once that arrives; an SFTP dial and handshake within 30 s.
   - **Object size.** Restore and the drill refuse an object larger than
-    twice the stream's live database plus 64 MiB before reading it, or
-    8 GiB when no live database is there (a restore after losing the
-    server), so a broken or hostile destination can't exhaust memory. Destinations upload in parallel, so a stalled one holds
+    twice the stream's live database plus 64 MiB, at most 8 GiB, before
+    reading it, or 8 GiB when no live database is there (a restore after
+    losing the server), so a broken or hostile destination can't exhaust
+    memory. `backup restore --max-object BYTES` raises the bound for a
+    larger snapshot (#294); it never lowers it. Destinations upload in parallel, so a stalled one holds
     up no other.
   - **Credentials** are read once at start with the backup keys and then
     removed from the server's environment, as the keys are; the drill
@@ -289,7 +291,7 @@ scene) say why they change in place, and the board keeps a change log.
   the scheduler (#283 PR 6) adds the daily new generation and the weekly
   drill.
 - **The CLI.** `mandalore backup restore --config FILE --stream NAME --to
-  DIR [--at TIME] [--destination NAME]` and `mandalore backup drill
+  DIR [--at TIME] [--destination NAME] [--max-object BYTES]` and `mandalore backup drill
   --config FILE --stream NAME [--destination NAME]` read the backup section
   of the server's configuration (#283 PR 5).
 - **How long a snapshot holds the lock** is measured below; streaming the
