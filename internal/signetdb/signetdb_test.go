@@ -2,6 +2,7 @@ package signetdb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"regexp"
@@ -235,9 +236,66 @@ func TestRequestsArePrunedNotRewritten(t *testing.T) {
 func TestReplaceCantRewriteHistory(t *testing.T) {
 	s := newStore(t, Options{})
 	exec(t, s, "INSERT INTO journal_entries (entry_id, kind, summary, write_id) VALUES ('entry-one', 'note', 'original', '$W')")
-	refused(t, s, "REPLACE INTO journal_entries (entry_id, kind, summary, write_id) VALUES ('entry-one', 'note', 'forged', '$W')", "append-only")
-	refused(t, s, "INSERT OR REPLACE INTO signet_meta (key, value) VALUES ('name', 'forged')", "append-only")
+	refused(t, s, "REPLACE INTO journal_entries (entry_id, kind, summary, write_id) VALUES ('entry-one', 'note', 'forged', '$W')", "never replaced")
+	refused(t, s, "INSERT OR REPLACE INTO signet_meta (key, value) VALUES ('name', 'forged')", "never replaced")
 	if count(t, s, "SELECT count(*) FROM journal_entries WHERE summary = 'original'") != 1 {
 		t.Fatal("history rewritten")
+	}
+}
+
+// The key guards refuse REPLACE whatever the connection's settings: here a
+// plain connection with recursive triggers at their default, off.
+func TestReplaceRefusedOnAPlainConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	s, err := Create(ctx, path, CreateInput{Name: "Synthetic", DeviceID: "device-server", DeviceLabel: "Server"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, s, "INSERT INTO journal_entries (entry_id, kind, summary, write_id) VALUES ('entry-one', 'note', 'original', '$W')")
+	s.Close()
+	plain, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	var on int
+	if err := plain.QueryRow("PRAGMA recursive_triggers").Scan(&on); err != nil || on != 0 {
+		t.Fatalf("setup: recursive_triggers = %d, %v", on, err)
+	}
+	for _, q := range []string{
+		"REPLACE INTO journal_entries (entry_id, kind, summary, write_id) SELECT 'entry-one', 'note', 'forged', write_id FROM writes LIMIT 1",
+		"INSERT OR REPLACE INTO signet_meta (key, value) VALUES ('name', 'forged')",
+		"REPLACE INTO scopes (scope, kind, id, created_write) SELECT 'project:other', kind, id, created_write FROM scopes WHERE kind = 'signet'",
+		"REPLACE INTO journal_entries (rowid, entry_id, kind, summary, write_id) SELECT 1, 'entry-new', 'note', 'forged', write_id FROM writes LIMIT 1",
+	} {
+		if _, err := plain.Exec(q); err == nil || !strings.Contains(err.Error(), "never replaced") {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+	var summary, name string
+	if err := plain.QueryRow("SELECT summary FROM journal_entries WHERE entry_id = 'entry-one'").Scan(&summary); err != nil || summary != "original" {
+		t.Fatalf("history rewritten: %q, %v", summary, err)
+	}
+	if err := plain.QueryRow("SELECT value FROM signet_meta WHERE key = 'name'").Scan(&name); err != nil || name != "Synthetic" {
+		t.Fatalf("metadata rewritten: %q, %v", name, err)
+	}
+}
+
+func TestStoredReceiptCantBeReplaced(t *testing.T) {
+	s := newStore(t, Options{})
+	exec(t, s, `INSERT INTO requests (request_key, tool, digest, result, at) VALUES ('k', 't', 'd', '{"id":"rec-one"}', 1)`)
+	refused(t, s, `INSERT OR REPLACE INTO requests (request_key, tool, digest, result, at) VALUES ('k', 't', 'd', '{"forged":true}', 2)`, "never replaced")
+	refused(t, s, `REPLACE INTO requests (request_key, tool, digest, result, at) VALUES ('k', 't', 'd', '{"forged":true}', 2)`, "never replaced")
+	if count(t, s, `SELECT count(*) FROM requests WHERE result = '{"id":"rec-one"}'`) != 1 {
+		t.Fatal("receipt rewritten")
+	}
+}
+
+func TestEveryGuardedTableRefusesReplace(t *testing.T) {
+	s := newStore(t, Options{})
+	for _, table := range guardedTables() {
+		if count(t, s, "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name = ?", table+"_no_replace") != 1 {
+			t.Errorf("%s has no key guard", table)
+		}
 	}
 }

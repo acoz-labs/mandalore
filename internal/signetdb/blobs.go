@@ -25,7 +25,7 @@ func (w *Tx) PutBlob(data []byte) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
-	if _, err := w.ExecContext(w.ctx, "INSERT INTO blobs (sha256, size, data, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (sha256) DO NOTHING",
+	if _, err := w.ExecContext(w.ctx, "INSERT INTO blobs (sha256, size, data, created_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE sha256 = ?1)",
 		hash, len(data), data, w.At); err != nil {
 		return "", err
 	}

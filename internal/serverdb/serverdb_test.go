@@ -3,6 +3,7 @@ package serverdb
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"path/filepath"
@@ -37,7 +38,11 @@ func TestServerDatabaseStoresOnlyHashes(t *testing.T) {
 		"owner_enrollments": "INSERT INTO owner_enrollments (link_hash, expires_at, replaces) VALUES (?, 1, 0)",
 	}
 	for table, q := range insert {
-		for _, raw := range []string{"mcp-token-not-a-hash", strings.ToUpper(hash("x")), hash("x")[:63]} {
+		// The CHECK tells a raw secret from a hash only by shape: 2.x secrets
+		// are 32 random bytes in unpadded base64url (43 characters, see
+		// secret() in internal/server/oauth_store.go). A hex secret format of
+		// 64 characters would pass it, so this case pins that dependency.
+		for _, raw := range []string{base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "mcp-token-not-a-hash", strings.ToUpper(hash("x")), hash("x")[:63]} {
 			if _, err := w.Exec(q, raw); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
 				t.Errorf("%s accepted %q: %v", table, raw, err)
 			}

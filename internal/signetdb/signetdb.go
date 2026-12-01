@@ -23,7 +23,7 @@ const ApplicationID int32 = 0x4d534947
 var Kind = sqlstore.Kind{
 	Name:          "signet",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1 + triggersV1())},
+	Steps:         []sqlstore.Step{schemaV1},
 }
 
 // Via names the path a write came in by.

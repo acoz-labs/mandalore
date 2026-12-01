@@ -15,7 +15,10 @@ import (
 const ApplicationID int32 = 0x4d535256
 
 // sha256Hex constrains a column to a lowercase hex SHA-256, so a raw
-// token, cookie or link secret can't be stored where its hash belongs.
+// token, cookie or link secret can't be stored where its hash belongs. It
+// tells them apart by shape only: secrets are 43-character base64url
+// (secret() in internal/server/oauth_store.go). A secret format of 64 hex
+// digits would pass this check; serverdb's tests pin the dependency.
 func sha256Hex(column string) string {
 	return "CHECK (length(" + column + ") = 64 AND " + column + " NOT GLOB '*[^0-9a-f]*')"
 }

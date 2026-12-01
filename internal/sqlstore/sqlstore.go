@@ -176,6 +176,14 @@ func Open(ctx context.Context, path string, k Kind) (*DB, error) {
 	return d, nil
 }
 
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
 func syncDir(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
@@ -272,6 +280,11 @@ func (d *DB) snapshot(ctx context.Context, path string) error {
 		_, err = r.ExecContext(ctx, "VACUUM INTO ?", path)
 		return err
 	}()
+	if err == nil {
+		// SQLite doesn't fsync a VACUUM INTO file; the snapshot is the only
+		// way back, so it must be on disk before the upgrade commits.
+		err = syncFile(path)
+	}
 	if err == nil {
 		err = syncDir(filepath.Dir(path))
 	}

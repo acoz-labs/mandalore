@@ -727,9 +727,13 @@ under the tables above.
 - **Kinds of database.** `PRAGMA application_id` marks each file
   (`signet.db` and `server.db` differ), so neither opens as the other, and
   a plain SQLite file with no schema version is refused.
-- **Recursive triggers on.** Every connection sets `recursive_triggers`,
-  because without it a `REPLACE` deletes the old row without firing the
-  append-only `DELETE` triggers and so rewrites history.
+- **No row is ever replaced.** Each history table, `blobs`,
+  `chaincode_text` and `requests` has a `BEFORE INSERT` trigger that refuses
+  a row whose primary key, any `UNIQUE` key or rowid already exists. It runs
+  before conflict resolution, so a `REPLACE` is refused on any connection,
+  whatever its settings. Mandalore's own connections also set
+  `recursive_triggers`, so a `REPLACE`'s delete would fire the `DELETE`
+  triggers too, as a second layer.
 - **Schema upgrades** hold the write lock for both the snapshot and the
   steps, so no write lands between them, and a second process that finds
   the upgrade done carries on. The snapshot is `<file>.pre-v<N>-<time>`,
@@ -740,7 +744,11 @@ under the tables above.
   marks a blob when it first finds it not live. Triggers clear the mark as
   soon as the blob is used again: storing it, an attachment version or
   chain code naming it, a board file naming it, or a board element that
-  uses it becoming (or staying) not deleted. A swept blob keeps its mark,
+  uses it becoming (or staying) not deleted. A mark is never updated and
+  can't be dated more than a second in the future, but the 30-day age rule
+  trusts the date a mark is inserted with: liveness, which protects
+  content in use, is the part the database enforces fully. A swept blob
+  keeps its mark,
   which records when it went unreferenced. Deleting the table only delays
   sweeps. A board element whose JSON is invalid names no file, so it can't
   block a sweep.
@@ -752,7 +760,8 @@ under the tables above.
   already has a removal.
 - **Narrow exceptions to append-only.** `probe_questions` allows only the
   one update that sets `retired_write`. `requests` allows deletes (pruning)
-  but never an update, so a stored receipt can't be rewritten.
+  but never an update, and its key guard refuses a `REPLACE`, so a stored
+  receipt can't be rewritten; it can only be pruned.
 - **`adoption_runs`** is a state table, not history as the comment above
   says: a run moves from `running` to an end state in place. Issue 5 fills
   it.

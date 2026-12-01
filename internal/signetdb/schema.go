@@ -1,6 +1,9 @@
 package signetdb
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -599,5 +602,109 @@ BEGIN SELECT RAISE(ABORT, 'probe_questions: only retiring a probe changes it'); 
 `)
 	// requests: pruned after 30 days, never rewritten.
 	b.WriteString("CREATE TRIGGER requests_no_update BEFORE UPDATE ON requests BEGIN SELECT RAISE(ABORT, 'requests are never rewritten'); END;\n")
+	// blob_unreferenced: a mark is set once, never moved, and never dated in
+	// the future (beyond a second: SQLite's clock has millisecond precision), so a write can't make a fresh mark look old by moving it.
+	// The sweep's age rule still trusts the date a mark is inserted with.
+	fmt.Fprintf(&b, `CREATE TRIGGER blob_unreferenced_no_update BEFORE UPDATE ON blob_unreferenced BEGIN SELECT RAISE(ABORT, 'blob_unreferenced marks are never moved'); END;
+CREATE TRIGGER blob_unreferenced_not_future BEFORE INSERT ON blob_unreferenced WHEN NEW.since > %s + 1000000000
+BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the future'); END;
+`, nowNanos)
 	return b.String()
+}
+
+// guardedTables refuse an INSERT whose key already exists, whatever the
+// connection's settings: a REPLACE would otherwise delete the old row
+// without firing DELETE triggers unless recursive triggers are on, and
+// requests allows deletes for pruning.
+func guardedTables() []string {
+	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "requests")
+}
+
+// schemaV1 creates the tables, then the key guards (generated from the
+// schema just created, so every primary and UNIQUE key is covered, and the
+// rowid), then the other triggers.
+func schemaV1(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, tablesV1); err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, table := range guardedTables() {
+		keys, err := tableKeys(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		conds := []string{"EXISTS (SELECT 1 FROM " + table + " WHERE rowid = NEW.rowid)"}
+		for _, cols := range keys {
+			match := make([]string, len(cols))
+			for i, c := range cols {
+				match[i] = c + " = NEW." + c
+			}
+			conds = append(conds, "EXISTS (SELECT 1 FROM "+table+" WHERE "+strings.Join(match, " AND ")+")")
+		}
+		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_replace BEFORE INSERT ON %[1]s WHEN %[2]s BEGIN SELECT RAISE(ABORT, '%[1]s: a stored row is never replaced'); END;\n",
+			table, strings.Join(conds, " OR "))
+	}
+	_, err := tx.ExecContext(ctx, b.String()+triggersV1())
+	return err
+}
+
+// tableKeys lists a table's primary key and each UNIQUE key, as columns.
+func tableKeys(ctx context.Context, tx *sql.Tx, table string) ([][]string, error) {
+	var keys [][]string
+	var pk []string
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		pk = append(pk, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(pk) == 0 {
+		return nil, fmt.Errorf("%s has no primary key", table)
+	}
+	keys = append(keys, pk)
+	var unique []string
+	rows, err = tx.QueryContext(ctx, "SELECT name FROM pragma_index_list(?) WHERE \"unique\" AND origin = 'u'", table)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		unique = append(unique, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, index := range unique {
+		var cols []string
+		rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_index_info(?) ORDER BY seqno", index)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			cols = append(cols, c)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+		keys = append(keys, cols)
+	}
+	return keys, nil
 }

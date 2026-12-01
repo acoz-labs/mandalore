@@ -103,7 +103,8 @@ func TestSweepKeepsLiveAndRecentAndDeletesOld(t *testing.T) {
 		t.Fatalf("first sweep %+v", r)
 	}
 	// "recent" is re-marked as if it died yesterday.
-	exec(t, s, "UPDATE blob_unreferenced SET since = "+itoa(time.Now().Add(-day).UnixNano())+" WHERE sha256 = '"+recent+"'")
+	exec(t, s, "DELETE FROM blob_unreferenced WHERE sha256 = '"+recent+"'",
+		"INSERT INTO blob_unreferenced (sha256, since) VALUES ('"+recent+"', "+itoa(time.Now().Add(-day).UnixNano())+")")
 	c.offset = 0
 	writes := count(t, s, "SELECT count(*) FROM writes")
 	if r := sweep(t, s); r.Deleted != 3 {
@@ -182,7 +183,7 @@ func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 func TestReplaceCantRewriteABlob(t *testing.T) {
 	s := newStore(t, Options{})
 	hash := put(t, s, "content")
-	refused(t, s, "INSERT OR REPLACE INTO blobs (sha256, size, data, created_at) VALUES ('"+hash+"', 1, x'00', 0)", "only a blob unreferenced")
+	refused(t, s, "INSERT OR REPLACE INTO blobs (sha256, size, data, created_at) VALUES ('"+hash+"', 1, x'00', 0)", "never replaced")
 	if got, err := s.Blob(ctx, hash); err != nil || string(got) != "content" {
 		t.Fatalf("blob rewritten: %q, %v", got, err)
 	}
@@ -238,5 +239,16 @@ func TestMalformedBoardElementDoesntBlockTheSweep(t *testing.T) {
 	c.offset = 0
 	if r := sweep(t, s); r.Deleted != 1 || present(t, s, hash) {
 		t.Fatalf("sweep with a malformed element: %+v", r)
+	}
+}
+
+func TestUnreferencedMarksCantBeMovedOrFutureDated(t *testing.T) {
+	s := newStore(t, Options{})
+	hash := put(t, s, "dead")
+	sweep(t, s)
+	refused(t, s, "UPDATE blob_unreferenced SET since = 0", "never moved")
+	refused(t, s, "INSERT INTO blob_unreferenced (sha256, since) VALUES ('x', "+itoa(time.Now().Add(day).UnixNano())+")", "future")
+	if !present(t, s, hash) {
+		t.Fatal("blob gone")
 	}
 }
