@@ -28,7 +28,7 @@ plan; later PRs update this file when course changes.
 | 2 | The engine's records, revisions, visibility, moves, labels, journal, sources, devices, foundling registrations and request keys on SQLite, behind the existing engine; `mandalore signet create` and `signet check` | The 2.x rules and keyword ranking give identical results on both stores (differential tests) |
 | 3 | `migrate from-2x` and `migrate verify`, including `server.db` from 2.x server state | Acceptance 1 |
 | 4 | Encrypted backup (WAL segments and daily snapshots, age encryption, directory destination, retention), `backup restore` and the restore drill | Acceptance 3 |
-| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite | Acceptance 2 |
+| 5 | The server serves `signet.db` and `server.db`; OAuth, installations and client devices on `server.db`; receipts report backup state; every 2.x tool test runs on SQLite. Waits for software-repo-template#45 | Acceptance 2 |
 | 6 | The upkeep scheduler and the `health` table | Upkeep scope (`10-upkeep.md`) |
 | 7 | `signet export` and `signet import` | Acceptance 4 |
 | 8 | S3-compatible and SFTP backup destinations; the note's open questions this build settled | Destinations scope; acceptance 5 closes |
@@ -42,7 +42,8 @@ it:
 - **A derived `blob_unreferenced` table** (PR 1), so the blob sweep can
   tell how long a blob has been unused.
 - **A `state_imports` table in `server.db`** (PR 3), recording which
-  `oauth.json` was imported.
+  `oauth.json` was imported. 2.x rewrites `oauth.json` while it runs, so
+  all slugs must migrate within one 2.x server stop; the note says so.
 - **Search rows and the embedding queue move to issue 2** (PR 3). Issue 2
   backfills them for migrated signets.
 - **Health shows only in `server status` and `/healthz`** (PR 6).
@@ -264,7 +265,10 @@ puts a small storage seam under `Store`:
   the next object is a new generation's snapshot.
 - **Snapshot.** The online backup API copies the database into a temporary
   file (`0700` directory), which is encrypted and shipped as the
-  generation's object 0.
+  generation's object 0. The snapshot is copied in one read transaction,
+  and its header records the WAL salts and last frame of that read
+  transaction's snapshot. The generation's first segment continues
+  exactly from that point.
 - **Finding commits.** The shipper polls the WAL file: its header, and
   frames past the last sealed one. It polls every second, and at once
   when the in-process writer signals a commit. Polling is required:
@@ -279,9 +283,15 @@ puts a small storage seam under `Store`:
   process can commit). Under that lock it:
   1. seals every committed frame not yet sealed into a signed, encrypted
      segment in the local spool (below);
-  2. runs a checkpoint that copies them all into the database;
-  3. records the WAL's salts and last frame as "fully sealed and
-     checkpointed";
+  2. on a dedicated checkpoint connection, with no transaction open, runs
+     `PRAGMA wal_checkpoint(PASSIVE)` while the writer connection still
+     holds `BEGIN IMMEDIATE`. The checkpoint counts as complete only when
+     it returns busy 0 and the checkpointed frame count equals the WAL
+     frame count. `RESTART` and `TRUNCATE` are never used: they wait on
+     the writer the server itself holds. SQLite restarts the WAL at the
+     next write after a complete checkpoint;
+  3. if the checkpoint was complete, records the WAL's salts and last
+     frame as "fully sealed and checkpointed";
   4. releases the lock.
 
   A checkpoint that can't copy every frame, because a reader still needs
@@ -300,6 +310,14 @@ puts a small storage seam under `Store`:
   never blocks checkpoints or saves. It only grows the spool, and health
   reports that as the destination's backup failing. "Shipped" in
   `backup_state` means uploaded to that destination.
+
+  The spool is capped per destination (operator config, default 1 GiB or
+  10% of the free space when the server starts, whichever is smaller).
+  When a destination's backlog passes its cap, that backlog is dropped and
+  the destination is marked `failing`. Its continuity record is cleared,
+  so once it recovers it starts with a new generation's snapshot. Objects
+  other destinations still need stay. Disk-space health counts the spool.
+  The spool never stops a save.
 - **Continuity record**, kept in `server.db` per stream and destination:
   the generation ID, the next sequence number, the WAL's two salts, the
   last sealed frame number and its running checksum, and the database's
@@ -307,11 +325,17 @@ puts a small storage seam under `Store`:
   continuous:
   - the same salts with frames continuing from the recorded checksum;
   - a WAL restart (new salts, frames from 1) when the record says the
-    previous WAL was fully sealed and checkpointed.
+    previous WAL was fully sealed and checkpointed. The mark is cleared
+    as soon as a poll sees any frame after the marked one.
 
   Anything else is a break and starts a new generation: different salts
   without that mark, a shorter WAL, a checksum mismatch, or a page count
   that doesn't follow.
+
+  A tool outside Mandalore that writes with automatic checkpoints on (an
+  operator's `sqlite3` shell, say) can still lose frames inside one poll
+  interval. The operator docs therefore say that only Mandalore may open
+  a live signet for writing.
 - **At server start, always a new generation.** While the server is down,
   its last close checkpoints and deletes the WAL, and the migration, a
   restore or a schema upgrade may have written the file. None of those
@@ -326,8 +350,11 @@ puts a small storage seam under `Store`:
     time).
   - The signature is Ed25519 over the SHA-256 of header and payload. Its
     private key comes from the server's environment, like the age
-    identity. The public verification key is in config and with the
+    identity. The public verification keys are in config and with the
     owner's offline copy.
+  - Rotation: config holds a list of verification keys. Rotating the
+    signing key or the age identity starts a new generation, and old keys
+    stay listed until no kept generation uses them.
   - Encryption: the whole plaintext is encrypted with `filippo.io/age`
     (BSD-3-Clause) to the configured X25519 recipients.
 
@@ -354,7 +381,9 @@ puts a small storage seam under `Store`:
   Restore alone can't tell when the destination hides the newest objects
   of a stream. The drill can: it checks the restored point against the
   newest sequence the server shipped (`backup_state`), and a shortfall
-  fails.
+  fails. Without the server, restore also can't tell when the destination
+  hides whole newer generations, not just a tail. Each restore's reported
+  point is the operator's check.
 - **Drill.** Restore the latest point of each stream into a temporary
   `0700` directory and verify signatures, the chain and
   `integrity_check` and `foreign_key_check`. Then compare content, not
@@ -365,6 +394,10 @@ puts a small storage seam under `Store`:
     database: history rows never change, so the live rows up to that
     write are exactly what the backup must hold. "At or before" uses the
     `writes` insertion order.
+  - A table without `write_id` takes its parent row's write. `devices`
+    and `signet_meta` compare whole. A `blobs` or `chaincode_text` row
+    restored but missing live counts as a match only when a sweep or
+    removal after the restored write explains it.
   - Rebuild the derived tables (`record_state`, `item_ids`) from the
     restored history and compare them with the restored copies.
   - State and mirror tables, which change in place and are empty or
@@ -508,6 +541,10 @@ puts a small storage seam under `Store`:
   deviation, written into the note. The signet's own 2.x files are signet
   data and are exported. `oauth.json`, `devices.json` and `backup.json`
   were never archived (PR 3), and nothing from `server.db` is exported.
+- **`migrations` rows** are exported, because `import_files` has a foreign
+  key to them.
+- **The counts check.** Import's equal-counts check, and PR 7's Proof,
+  compare `import_files` without the left-out `state_dir/…` rows.
 - **Dependency** for zstd: `github.com/klauspost/compress` (BSD-3-Clause
   and Apache-2.0 parts), unless the review prefers the standard library's
   gzip, which the note would then record.
@@ -649,6 +686,13 @@ and `main` is merged in rather than rebased.
 - **PR 4 (acceptance 3)**:
   - **Round trip.** An encrypted backup to a directory, which the drill
     restores and compares, runs in `go test` under `bin/ci`.
+  - **Checkpoint placement.** A test fails if the checkpoint runs on the
+    writer connection or outside the write lock, and if an incomplete
+    `PASSIVE` result (busy, or fewer frames checkpointed than the WAL
+    holds) is recorded as complete.
+  - **Spool cap.** One destination always fails and has a small cap.
+    Saves keep succeeding, and the spool stays under the cap. When the
+    destination recovers, it starts on a new generation, which restores.
   - **The oracle test.** Write randomly from two connections, the
     server's writer and a second process standing in for the admin CLI.
     Along the way, force checkpoints, restart the shipper, and restart
