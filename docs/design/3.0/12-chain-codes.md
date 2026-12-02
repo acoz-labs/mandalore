@@ -238,6 +238,75 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   about 14 MB to the server binary (55.8 to 69.8 MB on darwin/arm64),
   accepted by the requester with the conditions above. The 3.0.0 release
   notes list it.
+### Build decisions (issue 4, #330 PR 4)
+
+- **The fetcher** (`internal/fetch`, a library until PR 5 calls it). Every
+  check is an allow-list:
+  - **Addresses.** IPv4 is public only outside every IANA
+    special-purpose block (this network, private, shared, loopback,
+    link-local, IETF protocol assignments, documentation, AS112, AMT,
+    the 6to4 relay, benchmarking, multicast, reserved and broadcast).
+    IPv6 is public only inside `2000::/3` and outside `2001::/23`,
+    `2001:db8::/32`, `2002::/16`, `2620:4f:8000::/48` and `3fff::/20`.
+    `2001::/23` is refused whole, Teredo, benchmarking and ORCHID among
+    it. Every form that embeds an IPv4 address (mapped, compatible,
+    NAT64) lies outside `2000::/3`, so it's refused, never unwrapped. An
+    address with a zone is refused.
+  - **The server's own networks.** An address inside any of the
+    machine's interface networks, read at each dial, is refused, as are
+    the machine's own addresses. Those can be public: every IPv6 network
+    is, so without this a redirect could reach the router or the server
+    itself. A NAT router that answers on its public IPv4 address from
+    inside (hairpin) is outside this check; that address is on no
+    interface of the server's.
+  - **Host forms, before any lookup.** Refused: `localhost` and
+    `*.localhost` (trailing dot or not), an IPv6 literal with a zone, and
+    any host the WHATWG URL rule reads as IPv4 (a last label of digits
+    or `0x` hex) that isn't a canonical dotted quad. So `2130706433`,
+    `0x7f.1`, `127.1` and `0177.0.0.1` never reach a resolver that might
+    read them as an address.
+  - **Connections.** The transport's dialer resolves the name once
+    through an injected resolver, refuses the whole name if any answer
+    isn't reachable, and connects to the checked address, never to the
+    name. Answers in IPv4-mapped form are read as IPv4 (Go's resolver
+    returns hosts-file entries so); a URL's own literal never is. Each
+    address gets its own 5 s attempt, so one that drops packets leaves
+    time for the next. The socket's `Control` hook checks the address
+    again as it connects.
+  - **Requests.** No proxy (the environment's is ignored), no cookie
+    jar, `Authorization`, `Cookie` and `Referer` stripped on every
+    redirect (a tokenised URL isn't leaked to the next host), URLs with
+    user info refused, and `Accept-Encoding: identity`. Every value of
+    `Content-Encoding` other than `identity` is refused (nothing is
+    decompressed), as is a second `Content-Type`.
+  - **Bounds.**
+    - Response headers: at most 64 KiB.
+    - Body: read through a 10 MiB + 1 limit; a larger body, or a larger
+      declared `Content-Length`, is refused as a size limit, never cut.
+    - A 15 s deadline over the whole exchange.
+    - At most 5 redirects, each URL checked like the first.
+    - At most 4 fetches at once.
+  - **Types.** The allow-list is checked on the declared type and the
+    body. A PDF or image must start with its magic bytes. A text type's
+    body must hold no NUL byte and its start must sniff as text, so gzip,
+    ZIP and other binary bodies declared as text are refused. With no
+    declared type, the sniffed one is used if it's on the list. A charset
+    is kept only if the decoder knows it, by its canonical name (UTF-7 is
+    dropped). The served snapshot is a download whatever its type, and
+    the extractor's own bounds cover what a PDF decompresses to.
+- **Errors.**
+  - **Refused** means retrying can't help: the tool will answer
+    `input.invalid`, or `limit.exceeded` when `Limit` marks a size
+    refusal. That covers a scheme, port, host or address, a type,
+    redirects, a content coding, and an HTTP status other than 2xx
+    except 429 and 5xx.
+  - **Failed** may work later (`capture.failed`): a timeout, a
+    connection or resolution failure, 429 or 5xx, or a busy fetcher.
+- **Tests** reach only local servers. A resolver the test controls hands
+  out public-looking addresses, and the test's dial routes each one to a
+  local listener, failing the test if anything non-public is ever
+  dialled. The host-form rows run through the production resolver to
+  show it's never asked.
 
 ## Reasons
 
