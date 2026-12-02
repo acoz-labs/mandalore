@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -320,5 +321,48 @@ func TestFetcherConfigFromChainCodes(t *testing.T) {
 		if err := bad.validate(); err == nil {
 			t.Errorf("%+v accepted", bad)
 		}
+	}
+}
+
+// No refusal or failure an agent sees names what a host resolved to, the
+// address dialled, or the networks the server refuses: a prompt-injected
+// page could otherwise map the inside network through the tool. The
+// server's log keeps the detail (#339 review M1).
+func TestCaptureRefusalsRevealNoAddresses(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "capture-quiet")
+	s, h, w := captureServer(t, testConfig(t, sig), site())
+	var logged strings.Builder
+	s.log = log.New(&logged, "", 0)
+	secrets := map[string]string{
+		"printer.example": "10.20.30.40",
+		"router.example":  "fd12:3456::1",
+		"mixed.example":   "192.168.7.9",
+		"refused.example": "203.0.113.7",
+		"closed.example":  "198.51.100.9",
+	}
+	for name, a := range secrets {
+		w.names[name] = []netip.Addr{netip.MustParseAddr(a)}
+	}
+	w.names["mixed.example"] = append([]netip.Addr{netip.MustParseAddr("93.184.216.34")}, w.names["mixed.example"]...)
+	// A public address whose connection fails: the dial error names it,
+	// and the local port it was routed to.
+	w.routes[netip.MustParseAddr("198.51.100.9")] = "127.0.0.1:1"
+	s.fetcher = fetch.New(fetch.Config{Resolver: w, Dial: w.dial, Refused: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}})
+	session := connect(t, h, "/mcp", writeToken)
+	i := 0
+	for name, a := range secrets {
+		i++
+		_, text := call(t, session, "chaincode_capture", map[string]any{"request_id": fmt.Sprintf("capture-quiet-%04d", i), "url": "http://" + name + "/"})
+		for _, leak := range []string{a, "203.0.113", "127.0.0.1", "networks", "resolves"} {
+			if strings.Contains(text, leak) {
+				t.Errorf("%s: the agent saw %q: %s", name, leak, text)
+			}
+		}
+		if !strings.Contains(logged.String(), name) {
+			t.Errorf("%s: nothing logged", name)
+		}
+	}
+	if !strings.Contains(logged.String(), "10.20.30.40") || !strings.Contains(logged.String(), "203.0.113.7") {
+		t.Fatalf("the log lacks the detail: %s", logged.String())
 	}
 }

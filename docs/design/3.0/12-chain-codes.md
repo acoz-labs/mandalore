@@ -306,6 +306,15 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     except 429 and 5xx.
   - **Failed** may work later (`capture.failed`): a timeout, a
     connection or resolution failure, 429 or 5xx, or a busy fetcher.
+  - **What the agent sees** repeats only what it sent or what the remote
+    server answered (a scheme, a port, a literal address, a status, a
+    type). A host refused for what it resolved to, or for an address
+    it connected to, gets one reason, "the URL's host isn't a public
+    address this server may fetch", and a failed connection or request
+    gets a fixed phrase. The resolved address, the server's own or
+    refused networks, and the connection error go only to the server's
+    log, so a prompt-injected page can't map the inside network
+    through the tool (#339 review M1).
 - **Tests** reach only local servers. A resolver the test controls hands
   out public-looking addresses, and the test's dial routes each one to a
   local listener, failing the test if anything non-public is ever

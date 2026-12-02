@@ -47,8 +47,13 @@ type Error struct {
 	Refused bool
 	// Limit marks a refusal for size (over MaxBytes), which the tool
 	// answers as limit.exceeded.
-	Limit  bool
+	Limit bool
+	// Reason is safe to show the caller: it repeats only what the caller
+	// sent or what the remote server answered. Detail, when set, holds
+	// what the caller must not learn (a resolved address, this machine's
+	// networks, a connection error) and goes only to the server's log.
 	Reason string
+	Detail string
 }
 
 func (e *Error) Error() string {
@@ -58,8 +63,28 @@ func (e *Error) Error() string {
 	return "fetch failed: " + e.Reason
 }
 
+// Logged is Error with its detail, for the server's log only.
+func (e *Error) Logged() string {
+	if e.Detail == "" {
+		return e.Error()
+	}
+	return e.Error() + " (" + e.Detail + ")"
+}
+
 func refused(format string, args ...any) *Error {
 	return &Error{Refused: true, Reason: fmt.Sprintf(format, args...)}
+}
+
+// notPublic is the caller's whole answer for a host that resolves, or
+// connects, to an address the fetcher won't reach; why stays in Detail.
+const notPublic = "the URL's host isn't a public address this server may fetch"
+
+func refusedAddress(format string, args ...any) *Error {
+	return &Error{Refused: true, Reason: notPublic, Detail: fmt.Sprintf(format, args...)}
+}
+
+func failedQuietly(reason, format string, args ...any) *Error {
+	return &Error{Reason: reason, Detail: fmt.Sprintf(format, args...)}
 }
 
 func failed(format string, args ...any) *Error {
@@ -187,7 +212,7 @@ func (f *Fetcher) reachable(a netip.Addr) string {
 func control(network, address string, _ syscall.RawConn) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil || !Public(ap.Addr()) {
-		return refused("a connection to %s, which isn't a public address", address)
+		return refusedAddress("a connection to %s, which isn't a public address", address)
 	}
 	return nil
 }
@@ -285,7 +310,7 @@ func (f *Fetcher) dialChecked(ctx context.Context, network, address string) (net
 	}
 	for _, a := range addrs {
 		if why := f.reachable(a); why != "" {
-			return nil, refused("%s resolves to %s, which %s", host, a, why)
+			return nil, refusedAddress("%s resolves to %s, which %s", host, a, why)
 		}
 	}
 	var last error
@@ -302,7 +327,7 @@ func (f *Fetcher) dialChecked(ctx context.Context, network, address string) (net
 		}
 		last = err
 	}
-	return nil, failed("couldn't connect to %s: %v", host, last)
+	return nil, failedQuietly("couldn't connect to the URL's host", "couldn't connect to %s: %v", host, last)
 }
 
 // Fetch gets rawURL. It fails rather than return a partial page: past the
@@ -365,7 +390,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*Response, error) {
 		if ctx.Err() != nil {
 			return nil, failed("past the %v deadline", f.cfg.timeout)
 		}
-		return nil, failed("%v", err)
+		return nil, failedQuietly("the request failed", "%v", err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -392,7 +417,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*Response, error) {
 		if ctx.Err() != nil {
 			return nil, failed("past the %v deadline", f.cfg.timeout)
 		}
-		return nil, failed("reading the body: %v", err)
+		return nil, failedQuietly("reading the body failed", "reading the body: %v", err)
 	}
 	if len(body) > MaxBytes {
 		return nil, &Error{Refused: true, Limit: true, Reason: fmt.Sprintf("over the %d-byte limit", MaxBytes)}
