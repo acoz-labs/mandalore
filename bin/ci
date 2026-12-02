@@ -57,6 +57,8 @@ done
 [[ -z "$(gofmt -l internal cmd)" ]] || { echo "Run gofmt on internal/ and cmd/." >&2; exit 1; }
 # The puck page's vendored assets: sums, exact list, reviewed URLs.
 bin/check-holotable-assets
+# The extractor's vendored PDFium module matches its pin (bin/vendor-pdfium).
+(cd internal/extract/pdfium && shasum -a 256 --quiet -c SHA256SUMS) || { echo "internal/extract/pdfium/pdfium.wasm doesn't match SHA256SUMS: rerun bin/vendor-pdfium" >&2; exit 1; }
 # The skills describe the 2.0 server; 1.x sync, session, binding and
 # connection guidance must not come back (#163 acceptance 4).
 if grep -r -n -i -E 'memory_sync|session_sync|binding|connection\.json' plugins/claude/skills; then
@@ -99,6 +101,12 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
 go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet)$' ./internal/memory/
+# The extractor's page-set scores, its hostile-input table and its
+# end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
+# when the race detector instruments it; single-goroutine, so they skip
+# under -race and run here (#330 PR 1). TestPlainStepRunsThePlainOnlyTests
+# fails if this pattern misses one.
+go test -count=1 -run '^(TestPageSet|TestHeldOutPages|TestHostileInputsEndWithinBounds|TestRunnerExtractsEachType)$' ./internal/extract/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

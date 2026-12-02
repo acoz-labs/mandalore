@@ -1,0 +1,9 @@
+@font-face { font-family: "Liberation Sans"; src: url("../../../../../holotable/assets/excalidraw/fonts/Liberation/LiberationSans-Regular.woff2"); }
+@font-face { font-family: "Assistant"; src: url("../../../../../holotable/assets/excalidraw/fonts/Assistant/Assistant-Regular.woff2"); }
+@font-face { font-family: "Assistant"; font-weight: bold; src: url("../../../../../holotable/assets/excalidraw/fonts/Assistant/Assistant-Bold.woff2"); }
+body { font-family: "Liberation Sans"; font-size: 12pt; margin: 0; }
+h1, h2, h3 { font-weight: normal; }
+@page { size: A4; margin: 20mm; }
+.columns { column-count: 2; column-gap: 10mm; }
+.break { break-before: page; }
+td { padding: 2pt 8pt; }

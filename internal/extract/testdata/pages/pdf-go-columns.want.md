@@ -1,0 +1,2 @@
+Rye dough behaves nothing like wheat dough. It never becomes smooth or elastic, and kneading it only makes a sticky mess. The structure comes from starches and gums rather than gluten, so the method is closer to mixing a thick paste than to working a dough.
+A dirty chain wears out the cassette and chainrings along with itself, and those parts cost far more than a chain. Grit mixed with old lubricant forms a grinding paste that eats metal every time you pedal.
