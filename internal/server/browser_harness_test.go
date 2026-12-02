@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,8 +95,17 @@ func TestServeForBrowser(t *testing.T) {
 	done := make(chan struct{})
 	var once sync.Once
 	inner := e.handler.Load().(http.Handler)
+	edits := newEditControls(t, e)
 	e.handler.Store(http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/canary/edits/") && mode == "both":
+			edits.control(w, r)
+		case strings.HasSuffix(r.URL.Path, "/edits") && strings.HasPrefix(r.URL.Path, "/p/"):
+			rec := &statusRecorder{ResponseWriter: w}
+			inner.ServeHTTP(rec, r)
+			if rec.code == http.StatusServiceUnavailable {
+				edits.refused.Add(1)
+			}
 		case r.URL.Path == "/canary/report":
 			mu.Lock()
 			out, _ := json.Marshal(hits)
@@ -199,6 +210,16 @@ func TestServeForBrowser(t *testing.T) {
 				map[string]any{"id": "agent-image", "type": "image", "x": 300, "y": 40, "width": 80, "height": 60, "fileId": "agentpic1", "status": "saved"},
 			}, "files": map[string]string{"agentpic1": base64.StdEncoding.EncodeToString(img.Bytes())}}}}})
 		board = map[string]string{"puck": r["puck_id"].(string), "block": r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)}
+		// A page for the edit bounds' steps (#346): an html block and a
+		// board with two elements an agent will change.
+		r = tool(t, e, "puck_save", map[string]any{"request_id": "browser-edits-000001", "puck": map[string]any{"scope": orchardScope, "title": "Edits",
+			"blocks": []any{map[string]any{"type": "html", "html": "<p>edit me</p>"}, map[string]any{"type": "board", "elements": []any{
+				map[string]any{"id": "omit-1", "type": "rectangle", "x": 300, "y": 100, "width": 60, "height": 40},
+				map[string]any{"id": "omit-2", "type": "rectangle", "x": 400, "y": 100, "width": 60, "height": 40},
+			}}}}})
+		board["edits_puck"] = r["puck_id"].(string)
+		board["edits_html"] = r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+		board["edits_board"] = r["blocks"].([]any)[1].(map[string]any)["block_id"].(string)
 	}
 	e.enrollOwner(t)
 	u, _ := url.Parse(publicURL)
@@ -227,3 +248,89 @@ func unescapedChaincode(w io.Writer, p holotable.ChaincodePage) error {
 	_, err := io.WriteString(w, "<!doctype html><title>chain code</title><pre>"+p.Before+p.Marked+p.After+"</pre>")
 	return err
 }
+
+// editControls are the browser test's handles on the edit bounds (#346),
+// under /canary/edits/: hold or free every large edit slot, lower the
+// answer caps, hold edit replies for a time or changed-element events
+// until freed, and count the edits refused with 503, as the server sends
+// them (a browser can see a refused upload as a reset).
+type editControls struct {
+	e        *oauthEnv
+	refused  atomic.Int64
+	replyMS  atomic.Int64
+	mu       sync.Mutex
+	slots    []func()
+	events   sync.Mutex
+	eventsOn bool
+}
+
+func newEditControls(t *testing.T, e *oauthEnv) *editControls {
+	c := &editControls{e: e}
+	editReplyHeld = func() { time.Sleep(time.Duration(c.replyMS.Load()) * time.Millisecond) }
+	pageEventHeld = func() { c.events.Lock(); c.events.Unlock() }
+	small, large := smallReplyCap, largeReplyCap
+	t.Cleanup(func() { editReplyHeld, pageEventHeld, smallReplyCap, largeReplyCap = nil, nil, small, large })
+	return c
+}
+
+func (c *editControls) control(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch strings.TrimPrefix(r.URL.Path, "/canary/edits/") {
+	case "report":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"refused":%d,"large_free":%d}`, c.refused.Load(), maxLargeEdits-len(c.e.server.bodies.edits))
+		return
+	case "slots":
+		for q.Get("hold") == "1" && len(c.slots) < maxLargeEdits {
+			release, ok := c.e.server.bodies.takeEdit()
+			if !ok {
+				break
+			}
+			c.slots = append(c.slots, release)
+		}
+		if q.Get("hold") == "0" {
+			for _, release := range c.slots {
+				release()
+			}
+			c.slots = nil
+		}
+	case "cap":
+		n, _ := strconv.Atoi(q.Get("bytes"))
+		if n == 0 {
+			n, smallReplyCap = maxEditBytes, maxMCPBodyBytes
+		} else {
+			smallReplyCap = n
+		}
+		largeReplyCap = n
+	case "replies":
+		ms, _ := strconv.ParseInt(q.Get("ms"), 10, 64)
+		c.replyMS.Store(ms)
+	case "events":
+		if hold := q.Get("hold") == "1"; hold && !c.eventsOn {
+			c.events.Lock()
+			c.eventsOn = true
+		} else if !hold && c.eventsOn {
+			c.events.Unlock()
+			c.eventsOn = false
+		}
+	default:
+		http.Error(w, "unknown control", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// statusRecorder notes a reply's status and passes everything through.
+type statusRecorder struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.code = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }

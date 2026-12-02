@@ -28,6 +28,16 @@
 //     rewrites some input, an upper-case colour or link host, and stores
 //     it a version on: an owner's delete or move made before that copy
 //     arrived used to tie it and lose half the time.)
+//   - While a batch is in flight, pushes wait for its answer: the
+//     server writes the answer after the batch's own change is pushed
+//     (#346), and that push is the owner's change as stored, not a newer
+//     copy to reapply it on.
+//   - A batch the server couldn't take (a 5xx, often 503 while its edit
+//     slots are busy, or no answer) is sent again after 2 s, doubling to
+//     30 s while it keeps failing, and never sooner than the server's
+//     Retry-After. An element the answer lists under omitted (it lost,
+//     but its stored copy didn't fit the answer) stays unsaved and goes
+//     again, until an answer carries its stored copy.
 //   - Links on elements open in a new tab, never in the page's own.
 import "./asset-path.js";
 import { createElement as h, useEffect } from "react";
@@ -37,6 +47,7 @@ import { CaptureUpdateAction, Excalidraw, reconcileElements, restoreElements } f
 
 const BATCH_MS = 150;
 const RETRY_MS = 2000;
+const RETRY_MAX_MS = 30000;
 const PAUSE_MS = 10000;
 // The server's allowlist and bounds (internal/holotable/board).
 const KEPT = new Set(["rectangle", "diamond", "ellipse", "line", "arrow", "freedraw", "text", "image", "frame"]);
@@ -120,6 +131,9 @@ function mount(container, { send, say, nonce }) {
   let timer = null;
   let sending = false;
   let again = false;
+  // Pushes that came while a batch was in flight, and the retries in a row.
+  const heldPushes = [];
+  let retries = 0;
   let refusedNote = "";
   // Elements the server refused, by id, at the version it refused; and
   // images it refused.
@@ -184,11 +198,14 @@ function mount(container, { send, say, nonce }) {
     let r;
     try { r = await send(sent, batch.files); } catch { r = { result: "retry" }; }
     sending = false;
+    if (r.result !== "retry") retries = 0;
     switch (r.result) {
       case "ok": {
         const lost = new Set((r.current || []).map((e) => e.id));
+        const omitted = new Set(r.omitted || []);
+        if (omitted.size) again = true;
         for (const e of sent) {
-          if (!lost.has(e.id)) {
+          if (!lost.has(e.id) && !omitted.has(e.id)) {
             learn(e);
             base.set(e.id, e);
           }
@@ -213,9 +230,15 @@ function mount(container, { send, say, nonce }) {
       case "stop":
         stopped = true;
         return;
-      default:
-        if (!timer) timer = setTimeout(flush, RETRY_MS);
+      default: {
+        // Not before then, even if a push asks for a flush meanwhile.
+        const wait = Math.min(RETRY_MAX_MS, Math.max(RETRY_MS * 2 ** retries, (r.after || 0) * 1000));
+        pausedUntil = Date.now() + wait;
+        retries++;
+        if (!timer) timer = setTimeout(flush, wait);
+      }
     }
+    for (const [data, whole] of heldPushes.splice(0)) apply(data, whole);
     if (again) { again = false; schedule(); }
   }
 
@@ -319,6 +342,7 @@ function mount(container, { send, say, nonce }) {
   return {
     push(data, whole) {
       if (!ready) queue.push([data, whole]);
+      else if (sending) heldPushes.push([data, whole]);
       else apply(data, whole);
     },
     // flush sends what's waiting now; the browser test uses it.

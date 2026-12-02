@@ -23,8 +23,11 @@ body is read until its reply is written:
   sign-in keeps its edits in flight. Each holds a body of at most 64 KiB,
   its decoded copy, and a reply of at most 64 KiB, `omitted` IDs
   included: about 16 × 192 KiB = 3 MiB.
-- **The ceiling**: about 147 MiB for every owner edit in flight at once,
-  whatever the number of connections or sessions. A small edit whose reply
+- **The ceiling**: about 148 MiB for every owner edit in flight at once,
+  whatever the number of connections or sessions. That allows a small
+  edit's reply of up to about 112 KiB, written anyway when another
+  writer changed the board between the check and the write and no large
+  slot is free (below): 16 × (64 KiB + 64 KiB + 112 KiB) = 3.75 MiB. A small edit whose reply
   turns out large takes a large slot as well (below); it still counts once
   in each figure, so the ceiling holds.
 - **Under the lock**, one edit per signet at a time loads what the write
@@ -104,7 +107,12 @@ memory without bound: 8 connections reading only the status line held
     If the first loser and the `omitted` IDs together don't fit 64 KiB,
     the reply counts as large and needs the large slot above. The
     post-write cap holds even if another writer, such as the CLI, changed
-    the board between the check and the write.
+    the board between the check and the write. If such a change makes a
+    small edit's reply need a large slot after the writes and none is
+    free, the edit can't be refused any more: it is written anyway with
+    the first loser forced in, at most one element (48 KiB) and the
+    `omitted` IDs (at most the 64 KiB body's) over the small cap, about
+    112 KiB in all; the ceiling below allows for it.
 - **The places** (`internal/server/bodies.go`), server-wide and never
   waited for:
   - 16 small places (`maxSmallEdits`): an edit declaring at most 64 KiB
@@ -139,13 +147,19 @@ memory without bound: 8 connections reading only the status line held
   refusal, as now).
 - **Docs**: `docs/server.md`, the edit endpoint's row (the slot, the 503,
   the 400 for a repeated board, `omitted`, the reply's write deadline) and
-  the request-body paragraph (edits have their own 4 slots, apart from
-  the upload slot). `docs/repository.md` gets the lesson: never write a
+  the request-body paragraph (edits have their own 4 large slots and 16
+  small places, apart from the upload slot). `docs/repository.md` gets the lesson: never write a
   reply while holding a signet's lock; build it, release, then write.
-- **The test hooks** (test files only): a hook in the edit handler that
-  holds a reply until the test releases it, to force an edit's own event
-  to reach the page first; counters of the edits refused for lack of a
-  place, read by the browser harness.
+- **The test hooks**: each is a production variable, nil (or its
+  production value) by default and set only by tests, as `bodyGate.waited`
+  is: `editReplyHeld`, run before an edit's reply is written, which tests
+  use to hold a reply so the edit's own event reaches the page first;
+  `pageEventHeld`, run before the event stream sends changed elements,
+  which the browser test uses to hold them so the page edits without
+  knowing a newer stored copy; the reply caps (`smallReplyCap`,
+  `largeReplyCap`) and the deadline's rate (`largeRate`, beside
+  `largeGrace`), which tests lower. The browser harness counts the edits
+  refused with 503 in its own wrapper, a test file.
 - **Tests** (`internal/server/edits_reply_test.go`, the browser harness
   `internal/server/browser_harness_test.go`, `web/holotable/browser-test.mjs`,
   `internal/memory/board_test.go`), and the wall-clock test's name in
@@ -207,6 +221,14 @@ memory without bound: 8 connections reading only the status line held
   randomized test under `-race` without a failure, on the final head, are
   the further check, with the count posted. The fix never loosens the
   server's element check.
+  Found in step 1: the model, given its own write's copy (stored a
+  version on when the server rewrites a colour) before the reply,
+  reapplied its change on top of it; on a deletion, the stored tombstone
+  carries no position, so the reapplied element had none. The board
+  module does the same reapply (its `restoreElements` fills a position
+  in, so the server takes it), and sends the change again for nothing,
+  once per such push. Both now hold pushes while a batch is in flight and
+  apply them after its answer.
 - **A tie with the release**: this must land before 3.0.0; no tag,
   release or deploy here.
 

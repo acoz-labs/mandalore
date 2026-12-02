@@ -498,6 +498,50 @@ func (s *Service) ApplyBoardEdits(puckID, blockID string, elements []BoardElemen
 	return out, err
 }
 
+// BoardLoser is one of the page's elements that would lose to the stored
+// one, and the size of the stored JSON its edit's answer would carry.
+type BoardLoser struct {
+	ID    string
+	Bytes int
+}
+
+// boardLoserQuery reads one stored element by the board's primary key.
+const boardLoserQuery = `SELECT version, version_nonce, length(CAST(element AS BLOB)) FROM board_elements WHERE block_id = ? AND element_id = ?`
+
+// BoardLosers reads, without writing, which of the page's elements would
+// lose to the stored ones by ApplyBoardEdits' rule (planPage), in the
+// order given, with each stored copy's size. It reads only the listed
+// elements, so its cost doesn't grow with the board (#346).
+func (s *Service) BoardLosers(blockID string, elements []BoardElement) ([]BoardLoser, error) {
+	if s.store.db == nil {
+		return nil, errors.New("boards need a signet.db signet")
+	}
+	return readTx(s.store.db, func(q querier) ([]BoardLoser, error) {
+		stored := map[string]storedElement{}
+		size := map[string]int{}
+		for _, e := range elements {
+			var st storedElement
+			var n int
+			switch err := q.QueryRowContext(bg, boardLoserQuery, blockID, e.ID).Scan(&st.version, &st.nonce, &n); {
+			case errors.Is(err, sql.ErrNoRows):
+				continue
+			case err != nil:
+				return nil, err
+			}
+			stored[e.ID], size[e.ID] = st, n
+		}
+		_, stale, err := planPage(stored, elements)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]BoardLoser, 0, len(stale))
+		for _, id := range stale {
+			out = append(out, BoardLoser{ID: id, Bytes: size[id]})
+		}
+		return out, nil
+	})
+}
+
 // BoardElements reads a board's elements set after since (0 for all),
 // tombstones included when withDeleted, in element ID order.
 func (s *Service) BoardElements(blockID string, since int64, withDeleted bool) ([]BoardElement, error) {
