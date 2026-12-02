@@ -1,6 +1,8 @@
 package memory
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -168,4 +170,56 @@ func (s *Store) sourceCheck(pending map[string]Source, device func(string) error
 		}
 		return s.validateSourceWithDevice(source, device)
 	}
+}
+
+// ValidateGraph validates a SQLite signet's whole revision graph through
+// tx, by the 2.x rules a save checks per record: every revision, its
+// device and sources, and every record's visibility events and moves. An
+// import runs it before committing, so an archive with a graph fault, such
+// as a parent in another record, loads nothing (#301).
+func ValidateGraph(ctx context.Context, tx *sql.Tx, signetID string) error {
+	revisions, err := loadRevisions(tx)
+	if err != nil {
+		return err
+	}
+	events, err := loadVisibilityEvents(tx)
+	if err != nil {
+		return err
+	}
+	moves, err := loadMoves(tx)
+	if err != nil {
+		return err
+	}
+	regs, err := loadRegistrations(tx)
+	if err != nil {
+		return err
+	}
+	device := memoizeDeviceValidation(func(id string) error {
+		if err := ValidateDeviceID(id); err != nil {
+			return err
+		}
+		d := Device{Version: 1, ID: id}
+		if err := tx.QueryRowContext(ctx, "SELECT label FROM devices WHERE device_id = ?", id).Scan(&d.Label); err != nil {
+			return fmt.Errorf("device %s: %w", id, err)
+		}
+		return validateDeviceMetadata(d, id)
+	})
+	source := func(id string) error {
+		src, err := scanSource(tx.QueryRowContext(ctx, "SELECT "+sourceColumns+" WHERE s.source_ref = ?", id))
+		if err != nil {
+			return fmt.Errorf("source %s: %w", id, err)
+		}
+		if err := validateSourceMetadata(src, device); err != nil {
+			return err
+		}
+		return validateOriginAgainst(src.ExternalOrigin, regs)
+	}
+	if err := validateRevisionGraph(revisions, signetID, 2, device, source); err != nil {
+		return err
+	}
+	if _, err := ResolveVisibility(revisions, events, device); err != nil {
+		return err
+	}
+	_, err = ResolvePlacements(revisions, moves, signetID, device)
+	return err
 }

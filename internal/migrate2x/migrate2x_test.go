@@ -648,3 +648,31 @@ func TestWorkingCopyStaysBesideTheSignetAndIsSwept(t *testing.T) {
 		t.Fatalf("the migration used the shared temporary directory: %v", entries)
 	}
 }
+
+// Verify validates the migrated signet's whole graph, which a save no
+// longer does beyond its own record (#301).
+func TestVerifyValidatesTheMigratedGraph(t *testing.T) {
+	srv := testfixture.NewTwoXServer(t, false, "primary")
+	copyDir := t.TempDir()
+	if _, err := FromTwoX(ctx, options(srv, "primary", copyDir)); err != nil {
+		t.Fatal(err)
+	}
+	results, ok, err := Verify(ctx, copyDir)
+	if err != nil || !ok || !results[0].Receipt.GraphValid {
+		t.Fatalf("a clean migration: %+v %v %v", results, ok, err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+SignetPath(copyDir, "primary"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty summary, with every count unchanged: only graph validation
+	// and the content sample see it.
+	if _, err := raw.Exec("DROP TRIGGER revisions_no_update; UPDATE revisions SET summary = '' WHERE rowid = (SELECT min(rowid) FROM revisions)"); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	results, ok, err = Verify(ctx, copyDir)
+	if err != nil || ok || results[0].Receipt.GraphValid {
+		t.Fatalf("a graph fault passed verification: %+v %v %v", results, ok, err)
+	}
+}

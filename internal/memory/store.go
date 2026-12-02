@@ -250,6 +250,9 @@ func (s *Store) WithFormatUpgradeLock(fn func() error) error {
 func (s *Store) withExclusiveLock(allowPending bool, fn func() error) error {
 	if s.db != nil {
 		c, err := s.db.lock(fn)
+		if afterCommit != nil {
+			afterCommit()
+		}
 		s.advanceReads(c, err)
 		return err
 	}

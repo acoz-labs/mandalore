@@ -83,6 +83,10 @@ func (s *Store) graph() ([]Revision, map[string]VisibilityState, error) {
 	return records, states, nil
 }
 
+// afterCommit runs between a write's commit and its cache advance, in
+// tests only, to land another process's write there.
+var afterCommit func()
+
 // advanceReads keeps a sole writer's validated graph across its own write
 // instead of reloading it (#301). The cache advances only when it was
 // current when the write took the write lock; it is then stamped with the

@@ -646,7 +646,7 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 	}
 	scopes, err := m.Scopes()
 	if err != nil {
-		return contextResult{}, err
+		return contextResult{}, unreadableError{err}
 	}
 	if session != nil && session.scopes {
 		scopes = nil
@@ -705,6 +705,18 @@ var hookEvents = map[string]string{"prompt": "UserPromptSubmit", "start": "Sessi
 
 // preCompactLine is pre-compact's reminder: compaction loses what wasn't
 // saved.
+// unreadableError is a context answer that failed reading the signet, as
+// when the whole-graph check refuses an invalid graph. A session start still
+// delivers its notices then (#301); other failures stay errors.
+type unreadableError struct{ err error }
+
+func (e unreadableError) Error() string { return e.err.Error() }
+func (e unreadableError) Unwrap() error { return e.err }
+
+// unreadableLine replaces a start context the signet couldn't be read for.
+// The error itself can quote signet content, so it isn't shown.
+const unreadableLine = "Mandalore couldn't read this signet's memory for this session; signet_status has details. Tell the user."
+
 const preCompactLine = "Before compacting: save confirmed decisions, preferences and facts with memory_save (correcting, not duplicating), and the work's outcome with journal_add in its bounty."
 
 // hookOutput wraps context text in Claude Code's hook output envelope. An

@@ -61,11 +61,11 @@ func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 	s := scalingService(t)
 	seedRecords(t, s, 40)
 	ctx := context.Background()
+	if _, _, err := s.store.graph(); err != nil { // fill it once
+		t.Fatal(err)
+	}
 	requireCurrentCache := func(step string) {
 		t.Helper()
-		if _, _, err := s.store.graph(); err != nil { // fill it once
-			t.Fatal(err)
-		}
 		requireCurrentCache(t, s.store, step)
 	}
 	requireCurrentCache("seeded")
@@ -182,15 +182,20 @@ func TestCacheReloadsAfterAnotherProcessWrites(t *testing.T) {
 		t.Fatal("the cache missed a write another process made before this one")
 	}
 	requireCurrentCache(t, s.store, "after reload")
-	// The other write lands after this one's.
+	// The other write lands after this one's commit, before its cache
+	// advances.
+	var second Revision
+	afterCommit = func() {
+		afterCommit = nil
+		if second, err = other.Remember(syntheticWrite(203)); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterCommit = nil })
 	if _, err := s.RememberIdempotent("mine again", syntheticWrite(202)); err != nil {
 		t.Fatal(err)
 	}
-	second, err := other.Remember(syntheticWrite(203))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !has(second.RecordID) {
+	if second.RecordID == "" || !has(second.RecordID) {
 		t.Fatal("the cache missed a write another process made after this one")
 	}
 }
