@@ -18,12 +18,13 @@ The contract is the issue plus the design note on `main`
 written into the PR that makes it and folded back into the note, in the
 area's build decisions as #283 did.
 
-The issue is XL, so it ships as **eight PRs** (nine since PR 4 split into
-4a and 4b, the lead's decision during PR 4), each `Refs #296`, each
-reviewable alone. After every merge `main` builds, `bin/ci` passes, and the
-9 2.x foundling tools pass their tests unchanged. Until PR 6 the 13 2.x
-memory tools keep working too: PRs 1–4 change what sits under them, PR 5
-adds the 3.0 tools beside them, and PR 6 removes them. This PR (PR 1)
+The issue is XL, so it ships as **eight PRs** (ten since PR 4 split into
+4a and 4b and PR 6 into 6a and 6b, the lead's decisions), each
+`Refs #296`, each reviewable alone. After every merge `main` builds,
+`bin/ci` passes, and the 9 2.x foundling tools pass their tests
+unchanged. Until PR 6b the 13 2.x memory tools keep working too: PRs 1–4
+change what sits under them, PR 5 adds the 3.0 tools beside them, and
+PR 6b removes them. This PR (PR 1)
 carries the plan; later PRs update this file when course changes.
 
 | PR | Contains | Proves |
@@ -34,7 +35,8 @@ carries the plan; later PRs update this file when course changes.
 | 4a | Hybrid ranking and the gate interface with the rules gate as default; meaning search's vector-hit filter; the per-prompt deadlines and keyword-only fallback; packing limits for the later classes; the per-prompt context and the evaluation's search on hybrid ranking; `mandalore eval --embedder` | Acceptance 2: keyword-only identical to v2.5.1 per question in `bin/ci`; hybrid in the real-model run meeting or beating it on every set, per question; the held-out split computed once on this frozen ranking |
 | 4b | The fitted gate and its second stage, behind configuration and off by default; the opt-in fitting run on the tuning split with the real model, never in `bin/ci` | The fitted gate's build and fitting run (its adoption is decided at 3.0.0 acceptance) |
 | 5 | The 3.0 tools beside the 2.x ones: `memory_context` (new events, `shape`, `creed_version`), `search`, `get`, `bounty_list`, `bounty_prime`, `memory_save`, `memory_withdraw`, `memory_restore`, `memory_move`, `journal_add`, `bounty_save`; new writes get typed IDs (`rec-`, `rev-`, …) and no transport session | Each new tool's contract, including grants, idempotent retries and stale heads; the replacement rows of acceptance 1 |
-| 6 | The Creed and client observations: the Creed text, `creed_version` and `revision`, server instructions under 600 bytes, `creed_get`, the `mandalore://creed` resource and the `/creed` owner page; `client_observations` and `installation_fit`; `signet_status`; session-start lines for failing checks, recovery and a changed Creed; the 13 2.x memory tools removed | Acceptance 1 (the mapping table, a test per row), 3 (a harness fitted only from the Creed) and 4 (every tool answers with the embedder stopped) |
+| 6a | The Creed and client observations: the Creed text, `creed_version` and `revision`, server instructions under 600 bytes, `creed_get`, the `mandalore://creed` resource and the `/creed` owner page; `client_observations` and `installation_fit`; `signet_status`; session-start lines for failing checks, recovery and a changed Creed | Acceptance 3 (a harness fitted only from the Creed) and 4 (every tool answers with the embedder stopped) |
+| 6b | The 13 2.x memory tools removed from MCP; the server tests that drove them moved to the 3.0 tools, each keeping what it asserted; `request_id` on `memory_withdraw` and `memory_restore` | Acceptance 1 (the mapping table, a test per row, on 3.0 tools alone) |
 | 7 | The droid contract and proposals: marking an installation as the droid, `droid_claim`, `droid_report`, refusing every ordinary write tool and `proposal_decide` to the droid, leases, limits, the report checks, `writes.job_id`, `proposals`, `proposal_decide`, proposals in `bounty_prime` and session-start context, `mandalore upkeep revert`, and the `tidy` job with its trigger | Part of acceptance 5: `tidy` end to end; a withdrawal arrives as a proposal and is never applied, and the droid can't apply or accept one by any other tool |
 | 8 | The `bounty-upkeep`, `organisation-audit` and `probe-questions` jobs and their triggers; the droid health checks; `mandalore eval --signet`; the note's open questions this build settled | Acceptance 5 complete |
 
@@ -42,10 +44,10 @@ Acceptance items, by the PR that proves them:
 
 | # | Acceptance item | Proved by |
 | --- | --- | --- |
-| 1 | Every 2.x memory tool's job reachable through the new surface, a test per row; the 9 foundling tools still pass | PR 5 writes a test per row against the new tool; PR 6 adds the table test that removes the 2.x tools. Every PR runs the foundling tool tests unchanged |
+| 1 | Every 2.x memory tool's job reachable through the new surface, a test per row; the 9 foundling tools still pass | PR 5 writes a test per row against the new tool; PR 6b removes the 2.x tools and makes the table test check that each 2.x name is gone and each row passes on 3.0 tools alone. Every PR runs the foundling tool tests unchanged |
 | 2 | The public evaluation, rules gate, meets or beats 2.5.1 on every set, per question | PR 2 sets the baseline and the per-question report; PR 4a proves it (tuning sets in `bin/ci`, held-out once, hybrid in the real-model run); every later PR keeps the tuning check green, and one that touches retrieval or context code reruns the real-model run (see "Acceptance 2: sets, baseline and rules") |
-| 3 | A harness configured only from the Creed passes a scripted session | PR 6, over the real Streamable HTTP transport with an OAuth installation |
-| 4 | With the embedder stopped every tool answers, keyword-only, and `signet_status` says so | PR 3 (the 2.x tools), PR 4a (ranking), PR 6 (every 3.0 tool and `signet_status`) |
+| 3 | A harness configured only from the Creed passes a scripted session | PR 6a, over the real Streamable HTTP transport with an OAuth installation |
+| 4 | With the embedder stopped every tool answers, keyword-only, and `signet_status` says so | PR 3 (the 2.x tools), PR 4a (ranking), PR 6a (every served tool and `signet_status`); PR 6b keeps the test with the 2.x rows gone |
 | 5 | The droid claims, performs and reports each of the four jobs on a synthetic signet; a withdrawal arrives as a proposal | PR 7 (`tidy`, withdrawal as proposal), PR 8 (the other three) |
 | 6 | The lead hands over the merged commit and local commands for the private run | Not a PR deliverable: PR 3 and PR 4a document the commands in `docs/development.md` that the lead hands over |
 | 7 | Merged after review; no tag, release or deploy | Every PR |
@@ -54,7 +56,7 @@ Acceptance items, by the PR that proves them:
 
 Each is written into the note by the PR that makes it.
 
-- **Only served tools are in the Creed** (PR 6). `puck_save`,
+- **Only served tools are in the Creed** (PR 6a). `puck_save`,
   `puck_render`, `todo_save`, `attachment_save` and `chaincode_capture`
   arrive with builds 3 and 4, so build 2's Creed has no `show` or `cite`
   duty. Each later build adds its duties and raises `creed_version`.
@@ -93,21 +95,21 @@ Each is written into the note by the PR that makes it.
   the new ones cover every piece, then dropped.
 - **With no embedder configured, the `embedder` check is `ok`** with the
   message "not configured; keyword-only" and `signet_status` reports
-  `embedder: off` (PR 3, PR 6). Keyword-only by choice is not a fault;
+  `embedder: off` (PR 3, PR 6a). Keyword-only by choice is not a fault;
   the 5-minute warning applies only to a configured embedder.
-- **The local CLI's memory commands stay** (PR 6). `mandalore
+- **The local CLI's memory commands stay** (PR 6b). `mandalore
   memory_recall`, `memory_scopes`, `memory_history`,
   `memory_visibility_history`, `memory_journal` and `memory_withheld`
   are local admin reads through `internal/api`, not MCP tools; they and
   the memory half of the `internal/api` catalog stay until the 3.0.0
   release PR, which retires them with the local 2.x checkout commands.
   They keep 2.x's ranking (the CLI starts no embedder, and keyword-only
-  ranking is 2.x's from PR 4a on). PR 6 removes only the MCP serving of the
+  ranking is 2.x's from PR 4a on). PR 6b removes only the MCP serving of the
   13 2.x tools.
 - **The droid's `label` action is refused in build 2** (PR 7). Only
   `findability` uses it, and that job lands with builds 3 and 4.
 - **Observation counts are flushed to `server.db` once a minute and at
-  shutdown** (PR 6), not on every call: every `server.db` write is shipped
+  shutdown** (PR 6a), not on every call: every `server.db` write is shipped
   by its backup stream, and a write per prompt would keep it busy. A crash
   loses at most a minute of counts, which only feed fitting hints.
 - **The baseline harness** (PR 2): `bin/eval-baseline` adds four harness
@@ -455,8 +457,8 @@ fitted gate and its second stage, off by default.
   weights matter once adopted items and pucks are indexed (builds 3–5),
   and the bounty weight once `search` and `memory_context` take a bounty
   (PR 5).
-- **Deviation:** the 2.x `memory_recall` tool keeps 2.x ranking until PR 6
-  removes it; the evaluation measures `hybridSearch`, which `search`
+- **Deviation:** the 2.x `memory_recall` tool keeps 2.x ranking until PR 6b
+  removes it (6b closes this deviation); the evaluation measures `hybridSearch`, which `search`
   serves.
 - **Deadlines**: meaning search's 150 ms, past which the lookup is
   keyword-only; a hard deadline of 1 s on the whole per-prompt lookup, past
@@ -531,7 +533,7 @@ calibration tuned on too.
   for records and revisions only; `search` one scope at a time, journal
   through 2.x's search; `get` for records and journal entries;
   `pre-compact`'s output; `request_id` on `memory_withdraw` and
-  `memory_restore` from PR 6.
+  `memory_restore` from PR 6b.
 - **Tests** (`tools3_test.go`): grants; `memory_save`'s typed IDs, no
   transport session, idempotent retry, changed retry, stale correction
   and limits; `get` including a shared ID; `search` for records and the
@@ -552,35 +554,82 @@ calibration tuned on too.
   fails without the filter.
 - **Docs**: `docs/interface.md` (the 3.0 tools), the MCP-surface note.
 
-### PR 6: the Creed, observations and removal of the 2.x memory tools
+### PR 6a: the Creed and observations (as built)
+
+The lead split PR 6 in two: the Creed and observations here, the removal
+of the 2.x tools in 6b, so neither review carries the other.
 
 - **New package `internal/creed`**: the Creed as Markdown compiled into
-  the binary, with `creed_version` and `revision`; the duties block also
-  emitted as JSON; a test that every tool the Creed names is served and
-  every served tool is in the Creed.
-- **`internal/server`**: server instructions under 600 bytes (tested);
-  `creed_get`; the resource `mandalore://creed`; `GET /creed` behind the
-  owner session, rendered as escaped Markdown under the existing page
-  policy; observation counting per installation, signet, UTC day, tool and
-  event, flushed once a minute; `installation_fit`; a daily upkeep task
-  deleting observation rows older than 90 days; `signet_status` (health
-  checks with state and message, backup, adoption sources and their last
-  sync (none syncs until build 5), embedder state (`off` when none is
-  configured), upkeep backlog, and the caller's observed duties, Creed
-  version and error counts); session-start lines (one per failing check,
-  one summary line for warnings, one-time recovered lines, the Creed
-  change line, once a day per installation for a harness that sends no
-  version).
+  the binary (`creed.md`), `Version` 1 and `Revision` 1, the duties as Go
+  values emitted as the JSON block, the instructions, and the list of
+  tools the Creed names. Five duties: `session-start`, `prompt`,
+  `decision`, `pre-compact`, `work-outcome`.
+- **`internal/server/creed.go`**: `creed_get`; the resource
+  `mandalore://creed`; observation counting per installation (its
+  installation, else its client ID), signet, UTC day, tool and event, with
+  errors, flushed once a minute and at shutdown, a failed flush keeping
+  its counts; the reported `creed_version` and last Creed read in
+  `installation_fit`; `signet_status`; the session-start lines, placed
+  after the context's header line. The server instructions come from the
+  Creed; the 2.x instructions are gone.
+- **Owner page**: `GET /creed` behind the owner session, under the
+  existing page policy: the Creed text, then per installation and signet
+  the reported Creed version, calls, errors and duties seen over 14 days.
+- **Already on `main`** from #283: the two tables and the daily task that
+  deletes observation rows older than 90 days (now tested).
+- **Deviations** (in the Creed note's build decisions): foundling tools
+  served outside the Creed until build 5; a duty counts as seen from its
+  call (a 2.x `start` hook counts for `session-start`); the daily pointer
+  and recovered lines kept in memory, so a restart can repeat or drop one;
+  unknown tool names count as `other`; `signet_status`'s `backup` is the
+  receipt's single state.
+- **Tests** (`creed_test.go` in both packages): the Creed names every
+  tool it lists and every duty's call; every Creed tool is served and every
+  served tool outside the 2.x and foundling sets is in the Creed;
+  `creed_get` and the resource agree and record the read; counts by tool,
+  event and error, a sentinel scan of every `server.db` table, a failed
+  flush keeping its counts, the flush loop, the 90-day prune;
+  `signet_status` (this signet's checks only, embedder `off`, the
+  caller's duties and Creed version, another installation's counts
+  apart); the session-start lines (failing, warnings, recovered once,
+  Creed change, the daily pointer across a day); `/creed` refused without
+  an owner session, escaped, `GET` only; acceptance 3 and 4 below.
+- **Acceptance 3** (`TestHarnessFittedFromTheCreedAlone`): an OAuth
+  installation over Streamable HTTP reads the instructions, calls
+  `creed_get`, and from the duties JSON alone runs session start, names
+  and primes a bounty, saves a decision, gets context on a prompt that
+  holds it, reads it back with `get` and `search`, runs pre-compact and
+  adds a journal entry; `signet_status` then shows it fitted to the
+  current Creed with every duty seen.
+- **Acceptance 4** (`TestEveryToolAnswersWithTheEmbedderDown`): with the
+  configured embedder down, every served tool (the 2.x ones included
+  until 6b) answers, the test failing if a served tool has no call, and
+  `signet_status` reports the embedder `down` and search keyword-only.
+- **Docs**: `docs/interface.md`, `docs/server.md` (the Creed and
+  observations), the Creed note, and `docs/repository.md` (`/creed` joins
+  the firewall allowlist at the 3.0.0 rollout).
+
+### PR 6b: removal of the 2.x memory tools
+
 - **Removal**: the 13 2.x memory tools leave the served list, their
-  descriptions and dispatch; the 2.x server tests that drove them move to
-  the 3.0 tools. The foundling tools and their `api` catalog stay, and
-  so do the local CLI's memory commands and the memory half of the `api`
-  catalog they use (see the deviations).
-- **Owner page**: per-installation observations on the existing owner
-  pages.
-- **Docs**: `docs/interface.md`, `docs/server.md`, the Creed and
-  MCP-surface notes; `docs/repository.md` gains the rule that `/creed` is
-  a new public path for the 3.0.0 release notes' firewall step.
+  descriptions and dispatch; `memory_move`, `memory_withdraw` and
+  `memory_restore` stay under their names as 3.0 tools. The foundling
+  tools and their `api` catalog stay, and so do the local CLI's memory
+  commands and the memory half of the `api` catalog they use (see the
+  deviations).
+- **Tests moved**: every server test that drove a removed tool drives the
+  3.0 tool that does its job, asserting the same behaviour; none is
+  weakened or dropped. The PR lists any assertion that can't carry over
+  and why.
+- **`request_id`** required on `memory_withdraw` and `memory_restore`,
+  idempotent as on the other writes.
+- **Acceptance 1**: the table test checks each 2.x name is no longer
+  listed or callable and each row passes on 3.0 tools alone (withdraw,
+  restore and move included); acceptance 4's test drops its 2.x rows.
+- **Closes the 4a deviation**: with `memory_recall` gone, no MCP tool
+  ranks the 2.x way; the CLI's local reads keep it (see the deviations).
+- **Docs**: `docs/interface.md` and `docs/server.md` lose the 2.x tool
+  sections; the MCP-surface note records the removal.
 
 ### PR 7: the droid contract, proposals and `tidy`
 
@@ -651,8 +700,9 @@ this build.
    real-model run and the held-out computation. PR 4b (the fitted gate and
    second stage, off by default) after 4a, beside PR 5.
 5. PR 5 after PR 4a merges (the tools serve 4a's ranking).
-6. PR 6 after PR 5 merges.
-7. PR 7 after PR 6 merges (the Creed gains a duty); PR 8 after PR 7.
+6. PR 6a after PR 5 merges, then PR 6b; PR 4b after 6b, or beside 6b's
+   review (it blocks nothing).
+7. PR 7 after PR 6b merges (the Creed gains a duty); PR 8 after PR 7.
 
 Each PR branches from current `main`, has its own code review (budget
 3), and `main` is merged in rather than rebased, so reviewed SHAs stay
@@ -726,7 +776,7 @@ dependencies allow.
   real-model script pins the file by SHA-256 and refuses any other.
 - **Size.** Eight PRs over weeks. Each is mergeable alone; if the build
   stops after PR 4a the per-prompt context runs on the new ranking, and if it stops
-  after PR 6 the droid moves into build 3 as `13-build-plan.md` allows.
+  after PR 6b the droid moves into build 3 as `13-build-plan.md` allows.
 
 ## Proof
 
@@ -784,7 +834,7 @@ dependencies allow.
   event and shape (a 2.x hook body with `start` and no `shape` gets 2.x's
   output); one test per acceptance-1 row driving the job through the new
   tool.
-- **PR 6 (acceptances 1, 3, 4)**:
+- **PR 6a (acceptances 3, 4) and PR 6b (acceptance 1)**:
   - the mapping table as a table test: for each 2.x memory tool, the 3.0
     tool that does its job, and the 2.x name is no longer listed;
   - the foundling tool tests unchanged and passing;

@@ -6,12 +6,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/creed"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
@@ -336,8 +339,12 @@ func (a *authServer) consentPage(w http.ResponseWriter, req *authRequest, id, cs
 }
 
 type (
-	errorPage   struct{ Message string }
-	enrollPage  struct{}
+	errorPage  struct{ Message string }
+	enrollPage struct{}
+	creedPage  struct {
+		Text          string
+		Installations []installationRow
+	}
 	loginPage   struct{ Client string }
 	consentPage struct {
 		Client, Publisher, Host, Signet, Request, CSRF string
@@ -366,6 +373,8 @@ func (a *authServer) page(w http.ResponseWriter, status int, data any) {
 		name = "login"
 	case consentPage:
 		name = "consent"
+	case creedPage:
+		name = "creed"
 	}
 	var body strings.Builder
 	if err := pages.ExecuteTemplate(&body, name, data); err != nil {
@@ -432,6 +441,14 @@ for (const [id, fn] of [["enroll", enroll], ["login", login]]) {
 
 {{define "error"}}<h1>Mandalore</h1><p>{{.Message}}</p>{{end}}
 
+{{define "creed"}}<h1>What agents are told</h1>
+<p>The Creed this server gives every harness (creed_get), and what it has seen of each installation over the last 14 days: counts of calls by tool and event, never what was sent.</p>
+<pre>{{.Text}}</pre>
+<h2>Installations</h2>
+{{if .Installations}}<table><tr><th>Installation</th><th>Signet</th><th>Creed</th><th>Calls</th><th>Errors</th><th>Duties seen</th></tr>
+{{range .Installations}}<tr><td>{{.Installation}}</td><td>{{.Signet}}</td><td>{{.Creed}}</td><td>{{.Calls}}</td><td>{{.Errors}}</td><td>{{.Duties}}</td></tr>
+{{end}}</table>{{else}}<p>No calls seen yet.</p>{{end}}{{end}}
+
 {{define "enroll"}}<h1>Register the owner passkey</h1>
 <p>This one-time link adds a passkey that approves applications for this Mandalore server.</p>
 <button id="enroll" class="primary">Create passkey</button><p id="status" role="status"></p>{{end}}
@@ -455,3 +472,59 @@ for (const [id, fn] of [["enroll", enroll], ["login", login]]) {
 <button name="decision" value="approve" class="primary">Approve</button><button name="decision" value="deny">Deny</button>
 </form>{{end}}
 `))
+
+// installationRow is one installation's line on the /creed page.
+type installationRow struct {
+	Installation, Signet, Creed, Duties string
+	Calls, Errors                       int
+}
+
+// creedPageHandler serves GET /creed to the signed-in owner: the Creed as
+// agents get it, and per installation and signet what the server has seen
+// over the last 14 days (06-creed-and-armorer.md). /creed is a new public
+// path, so the 3.0.0 release adds it to the firewall allowlist.
+func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if a.session(r) == nil {
+		a.page(w, http.StatusForbidden, errorPage{Message: "Sign in as the owner to read this page."})
+		return
+	}
+	data := creedPage{Text: creed.Text()}
+	since := a.now().Add(-observeWindow).UTC().Format(time.DateOnly)
+	rows, err := a.state.DB.Reader.QueryContext(r.Context(), `SELECT o.installation_id, o.signet_slug, sum(o.calls), sum(o.errors),
+		group_concat(DISTINCT o.tool || CASE WHEN o.event <> '' THEN ':' || o.event ELSE '' END), f.creed_version
+		FROM client_observations o LEFT JOIN installation_fit f ON f.installation_id = o.installation_id AND f.signet_slug = o.signet_slug
+		WHERE o.day >= ? GROUP BY o.installation_id, o.signet_slug ORDER BY o.installation_id, o.signet_slug`, since)
+	if err != nil {
+		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+		return
+	}
+	for rows.Next() {
+		var row installationRow
+		var tools string
+		var version sql.NullInt64
+		if err := rows.Scan(&row.Installation, &row.Signet, &row.Calls, &row.Errors, &tools, &version); err != nil {
+			rows.Close()
+			a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+			return
+		}
+		row.Creed = "none reported"
+		if version.Valid {
+			row.Creed = fmt.Sprintf("v%d", version.Int64)
+		}
+		seen := strings.Split(tools, ",")
+		var duties []string
+		for _, d := range creed.Duties {
+			if slices.ContainsFunc(dutyEvidence[d.ID], func(n string) bool { return slices.Contains(seen, n) }) {
+				duties = append(duties, d.ID)
+			}
+		}
+		row.Duties = strings.Join(duties, ", ")
+		data.Installations = append(data.Installations, row)
+	}
+	rows.Close()
+	a.page(w, http.StatusOK, data)
+}

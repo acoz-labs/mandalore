@@ -17,7 +17,7 @@ import (
 // the 2.x memory tools until #296 PR 6 removes those; memory_context,
 // memory_withdraw, memory_restore and memory_move keep their names.
 var (
-	readTools3  = []string{"search", "get", "bounty_list", "bounty_prime"}
+	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime"}
 	writeTools3 = []string{"memory_save", "journal_add", "bounty_save"}
 )
 

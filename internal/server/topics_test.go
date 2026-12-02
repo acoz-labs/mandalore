@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"github.com/acoz-labs/mandalore/internal/creed"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -174,7 +175,9 @@ func TestMemoryContextIgnoresTopicData(t *testing.T) {
 	call(t, writer, "memory_remember", scopedRemember("context-topic-0001", "fact", "Atlas checklist lives in the synthetic tracker"))
 	call(t, writer, "memory_remember", rememberArgs("context-topic-0002", "The zebrafinch build cache rotates on Tuesdays."))
 	events := []map[string]any{
-		{"event": "start"},
+		// A fitted harness's start: an unversioned one gets the Creed
+		// pointer once a day, which isn't topic data.
+		{"event": "start", "creed_version": creed.Version},
 		{"event": "prompt", "prompt": "Where does the Atlas launch checklist live?"},
 		{"event": "prompt", "prompt": "When does the zebrafinch cache rotate?"},
 	}

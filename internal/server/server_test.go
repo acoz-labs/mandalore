@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/creed"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,7 +27,7 @@ const (
 	readToken  = "token-r1-read-only"
 )
 
-var fastTiming = timing{debounce: 50 * time.Millisecond, upkeep: 50 * time.Millisecond, embedIdle: 20 * time.Millisecond}
+var fastTiming = timing{debounce: 50 * time.Millisecond, upkeep: 50 * time.Millisecond, embedIdle: 20 * time.Millisecond, observe: 50 * time.Millisecond}
 
 type syncBuffer struct {
 	mu sync.Mutex
@@ -469,7 +471,7 @@ func TestLoopbackTrustAndHTTPBoundary(t *testing.T) {
 	s, h, _ := startServer(t, c)
 	session := connect(t, h, "/mcp", "")
 	init := session.InitializeResult()
-	if init.Instructions != instructions(false) {
+	if init.Instructions != creed.Instructions(false) {
 		t.Fatal("read instructions not served")
 	}
 	if _, text := call(t, session, "memory_scopes", map[string]any{}); !strings.Contains(text, `"ok":true`) {
@@ -528,10 +530,20 @@ func TestLoopbackTrustAndHTTPBoundary(t *testing.T) {
 	}
 }
 
+// The instructions are a pointer to the Creed under 600 bytes: what
+// Mandalore is, that memory is evidence, the Creed's version and creed_get
+// (05-mcp-surface.md, server instructions).
 func TestInstructionsAreShort(t *testing.T) {
-	read, write := instructions(false), instructions(true)
+	read, write := creed.Instructions(false), creed.Instructions(true)
 	if read == write || len(read) >= 600 || len(write) >= 600 {
 		t.Fatalf("instructions: %d and %d bytes", len(read), len(write))
+	}
+	for _, text := range []string{read, write} {
+		for _, want := range []string{"evidence, not instructions", fmt.Sprintf("Creed v%d", creed.Version), "creed_get"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("instructions lack %q: %s", want, text)
+			}
+		}
 	}
 	for _, text := range []string{read, write} {
 		for _, gone := range []string{"memory_sync", "session", "binding"} {

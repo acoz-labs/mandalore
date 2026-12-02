@@ -695,8 +695,29 @@ optional `upkeep` section:
 | `disk_fail_percent` | 2 | Less free than this fails |
 
 A failed drill or database check fails; a destination nothing has reached
-for the warn threshold warns. Health reaches agents (`signet_status`,
-`memory_context`) with those tools' 3.0 versions.
+for the warn threshold warns. Health reaches agents through `signet_status`
+and the session-start lines of `memory_context` ([the 3.0
+tools](interface.md#the-30-mcp-tools-in-progress-on-main-not-released)).
+
+### The Creed and what the server observes
+
+The Creed tells a harness when to call which tool. It is compiled into the
+server, served by `creed_get`, the resource `mandalore://creed` and, to the
+signed-in owner, `GET /creed`. That page also lists, per installation and
+signet over the last 14 days, the Creed version it reported, its calls and
+errors, and the duties its calls show, as of the last flush (at most a
+minute old).
+
+The server counts calls per installation, signet, UTC day, tool and
+`memory_context` event, with errors, and keeps each installation's
+reported Creed version and last Creed read (`client_observations` and
+`installation_fit` in `server.db`). Nothing else: no prompts, arguments,
+results, session IDs or addresses. Counts are kept in memory and written
+once a minute and at shutdown, so a crash loses at most a minute of them;
+the daily `observations` task deletes rows older than 90 days.
+
+`/creed` is a new public path: a release that serves it adds it to the
+firewall's path allowlist.
 
 ## Embedder
 

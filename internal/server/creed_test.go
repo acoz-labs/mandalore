@@ -1,0 +1,608 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/creed"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/testfixture"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+)
+
+// Every tool the Creed names is served to a write grant, and every served
+// tool is in the Creed except the foundling tools (build 5 folds them into
+// search, get and signet_status) and the 2.x memory tools (#296 PR 6b
+// removes them).
+func TestCreedToolsAreServed(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "creedtools")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	served := toolNamesOf(t, connect(t, h, "/mcp", writeToken))
+	for _, name := range creed.Tools() {
+		if !slices.Contains(served, name) {
+			t.Errorf("the Creed names %s, which isn't served", name)
+		}
+	}
+	twoX := []string{"memory_scopes", "memory_prime", "memory_recall", "memory_history", "memory_journal", "memory_visibility_history", "memory_remember", "memory_journal_append", "memory_name_scope"}
+	for _, name := range served {
+		if !slices.Contains(creed.Tools(), name) && !slices.Contains(twoX, name) && !strings.HasPrefix(name, "foundling_") {
+			t.Errorf("%s is served but not in the Creed", name)
+		}
+	}
+}
+
+// creed_get and mandalore://creed serve the same Creed, and each read is
+// recorded for the installation.
+func TestCreedGetAndResource(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "creedget")
+	s, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", readToken)
+	if failCode(t, session, "creed_get", map[string]any{"version": 1}) != "input.invalid" {
+		t.Error("creed_get took an input")
+	}
+	r := okResult(t, session, "creed_get", map[string]any{})
+	if r["creed_version"] != float64(creed.Version) || r["revision"] != float64(creed.Revision) || r["text"] != creed.Text() || len(r["duties"].([]any)) != len(creed.Duties) {
+		t.Fatalf("creed_get: %v", r)
+	}
+	res, err := session.ReadResource(context.Background(), &sdk.ReadResourceParams{URI: CreedURI})
+	if err != nil || len(res.Contents) != 1 || res.Contents[0].Text != creed.Text() || res.Contents[0].MIMEType != "text/markdown" {
+		t.Fatalf("resource: %v %+v", err, res)
+	}
+	if _, readAt := s.observations.fitted(context.Background(), s.state, "r1", "a"); readAt == nil {
+		t.Fatal("the Creed read wasn't recorded")
+	}
+}
+
+// Calls are counted per installation, signet, day, tool and event, with
+// errors, and flushed to server.db; nothing a client sent is stored, and an
+// unknown tool name counts as "other".
+func TestObservationsCountCallsNotContent(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "observe")
+	s, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	okResult(t, session, "memory_save", saveArgs("observe-request-0001", "Synthetic secret-free summary"))
+	call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "sentinel-prompt-7f3a", "creed_version": 1})
+	call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "again"})
+	// An unknown event is client text: it counts as "invalid", and the
+	// failed call's Creed version isn't kept.
+	call(t, session, "memory_context", map[string]any{"event": "sentinel-event-9c2b", "creed_version": 7})
+	failCode(t, session, "get", map[string]any{"id": "rec-nothing-like-this"})
+	// The SDK refuses an unknown tool before dispatch; counted anyway, it
+	// would be "other".
+	s.signets["/mcp"].observe(Client{ID: "c1"}, "no_such_tool_xyz", nil, nil)
+	if err := s.observations.flush(context.Background(), s.state); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.state.DB.Reader.Query("SELECT installation_id, signet_slug, day, tool, event, calls, errors FROM client_observations ORDER BY tool, event")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][2]int{}
+	for rows.Next() {
+		var inst, slug, day, tool, event string
+		var calls, errs int
+		if err := rows.Scan(&inst, &slug, &day, &tool, &event, &calls, &errs); err != nil {
+			t.Fatal(err)
+		}
+		if inst != "c1" || slug != "a" || day != s.now().UTC().Format(time.DateOnly) {
+			t.Errorf("row keys: %s %s %s", inst, slug, day)
+		}
+		got[tool+":"+event] = [2]int{calls, errs}
+	}
+	rows.Close()
+	want := map[string][2]int{"memory_save:": {1, 0}, "memory_context:prompt": {2, 0}, "get:": {1, 1}, "other:": {1, 1}, "memory_context:invalid": {1, 1}}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %v, want %v (all %v)", k, got[k], v, got)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("rows %v", got)
+	}
+	if v, _ := s.observations.fitted(context.Background(), s.state, "c1", "a"); v == nil || *v != 1 {
+		t.Errorf("reported version %v", v)
+	}
+	// Nothing the client sent reaches server.db: scan every column of
+	// every table for the prompt, the unknown tool name and the summary.
+	for _, table := range serverTables(t, s) {
+		for _, sentinel := range []string{"sentinel-prompt-7f3a", "sentinel-event-9c2b", "no_such_tool_xyz", "Synthetic secret-free summary"} {
+			if rowHas(t, s, table, sentinel) {
+				t.Errorf("%s holds %q", table, sentinel)
+			}
+		}
+	}
+	// A failed flush keeps the counts for the next. Its own observations,
+	// so the server's flush loop can't take the count first.
+	o := newObservations()
+	o.record("c1", "a", "search", "", false, s.now())
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if o.flush(cancelled, s.state) == nil {
+		t.Fatal("a cancelled flush succeeded")
+	}
+	if err := o.flush(context.Background(), s.state); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	s.state.DB.Reader.QueryRow("SELECT calls FROM client_observations WHERE tool = 'search'").Scan(&n)
+	if n != 1 {
+		t.Errorf("search calls after a failed flush: %d", n)
+	}
+}
+
+// The flush loop writes counts within its interval, and once more when the
+// server stops.
+func TestObservationsFlushOnTheirOwn(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "flush")
+	s, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", readToken)
+	okResult(t, session, "creed_get", map[string]any{})
+	eventually(t, 5*time.Second, "a flushed count", func() bool {
+		var n int
+		s.state.DB.Reader.QueryRow("SELECT count(*) FROM client_observations WHERE tool = 'creed_get'").Scan(&n)
+		return n == 1
+	})
+}
+
+// upkeepSettled waits until every upkeep task has recorded its check once,
+// so a test's own health rows aren't overwritten by a first run.
+func upkeepSettled(t *testing.T, s *Server) {
+	t.Helper()
+	want := len(s.checks(s.tasks()))
+	eventually(t, 10*time.Second, "every check's first run", func() bool {
+		rows, err := s.upkeep.Health(context.Background())
+		return err == nil && len(rows) >= want
+	})
+}
+
+// signet_status reports this signet's checks and the server's, the
+// embedder (off without one), the queue, and the caller's fit: duties seen
+// and missing, the Creed version it reported, and calls and errors.
+func TestSignetStatus(t *testing.T) {
+	a, b := testfixture.NewServerSignet(t, "status-a"), testfixture.NewServerSignet(t, "status-b")
+	s, h, _ := startServer(t, testConfig(t, a, b))
+	upkeepSettled(t, s)
+	ctx, now := context.Background(), s.now().UnixNano()
+	s.upkeep.SetHealth(ctx, "a", "blob sweep", serverdb.HealthWarn, "synthetic warning", now)
+	s.upkeep.SetHealth(ctx, "b", "blob sweep", serverdb.HealthFail, "the other signet's failure", now)
+	session := connect(t, h, "/s/a/mcp", writeToken)
+	if failCode(t, session, "signet_status", map[string]any{"verbose": true}) != "input.invalid" {
+		t.Error("signet_status took an input")
+	}
+	okResult(t, session, "memory_save", saveArgs("status-request-00001", "A decision to count"))
+	call(t, session, "memory_context", map[string]any{"event": "session-start", "creed_version": creed.Version})
+	r := okResult(t, session, "signet_status", map[string]any{})
+	if r["signet_id"] != a.SignetID || r["backup"] != backupOff || r["embedder"].(map[string]any)["state"] != "off" {
+		t.Errorf("status: %v", r)
+	}
+	health := asJSON(r["health"])
+	if !strings.Contains(health, "synthetic warning") || strings.Contains(health, "the other signet's failure") {
+		t.Errorf("health: %s", health)
+	}
+	if r["overall"] != serverdb.HealthWarn {
+		t.Errorf("overall %v", r["overall"])
+	}
+	fit := r["installation"].(map[string]any)
+	if fit["creed_version"] != float64(creed.Version) || fit["fitted_to_current"] != true {
+		t.Errorf("fit: %v", fit)
+	}
+	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
+		t.Errorf("observed %s", got)
+	}
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome"]` {
+		t.Errorf("missing %s", got)
+	}
+	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
+		t.Errorf("calls %v", fit["calls"])
+	}
+	// Another installation's calls aren't this one's.
+	other := okResult(t, connect(t, h, "/s/a/mcp", readToken), "signet_status", map[string]any{})["installation"].(map[string]any)
+	if other["calls"].(map[string]any)["memory_save"] != nil || other["fitted_to_current"] != false {
+		t.Errorf("the read client sees %v", other)
+	}
+}
+
+// Session start carries one line per failing check, one line for all
+// warnings, a recovered line once, the Creed-change line while the harness
+// reports an older Creed, and for a harness that reports none, a pointer to
+// the Creed once a day.
+func TestSessionStartNotices(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "notices")
+	// The clock is set before the server starts, so no loop reads it as
+	// it changes.
+	s, err := newServer(testConfig(t, sig), io.Discard, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 23:50, so the advance below reaches a new UTC day without an hourly
+	// task coming due and changing the planted checks.
+	clk := &clock{t: time.Date(2026, 12, 2, 23, 50, 0, 0, time.UTC)}
+	s.clock = clk.now
+	startUntilCleanup(t, context.Background(), s)
+	h := httptest.NewServer(s.Handler())
+	t.Cleanup(h.Close)
+	upkeepSettled(t, s)
+	session := connect(t, h, "/mcp", writeToken)
+	start := func(version any) string {
+		in := map[string]any{"event": "session-start", "shape": "text"}
+		if version != nil {
+			in["creed_version"] = version
+		}
+		_, text := call(t, session, "memory_context", in)
+		return text
+	}
+	ctx := context.Background()
+	s.upkeep.SetHealth(ctx, "a", "database check", serverdb.HealthFail, "integrity errors: 1", clk.now().UnixNano())
+	s.upkeep.SetHealth(ctx, "a", "blob sweep", serverdb.HealthWarn, "w", clk.now().UnixNano())
+	s.upkeep.SetHealth(ctx, serverdb.HealthScopeServer, "disk space", serverdb.HealthWarn, "w", clk.now().UnixNano())
+	first := start(nil)
+	for _, want := range []string{
+		"Mandalore: database check failing since 2026-12-02 (integrity errors: 1). Tell the user.",
+		"Mandalore: 2 checks warn (blob sweep, disk space); signet_status has details.",
+		"Mandalore has a Creed (v1)",
+	} {
+		if !strings.Contains(first, want) {
+			t.Errorf("first start lacks %q:\n%s", want, first)
+		}
+	}
+	if !strings.HasPrefix(first, contextHeader+"\nMandalore: ") {
+		t.Errorf("notices aren't after the header:\n%s", first)
+	}
+	if strings.Contains(start(nil), "Mandalore has a Creed") {
+		t.Error("the Creed pointer came twice in a day")
+	}
+	clk.advance(20 * time.Minute)
+	if !strings.Contains(start(nil), "Mandalore has a Creed") {
+		t.Error("no Creed pointer the next day")
+	}
+	if text := start(0); !strings.Contains(text, "input.invalid") {
+		t.Errorf("creed_version 0: %s", text)
+	}
+	if text := start(creed.Version); strings.Contains(text, "Creed") {
+		t.Errorf("a fitted harness was told about the Creed:\n%s", text)
+	}
+	s.upkeep.SetHealth(ctx, "a", "database check", serverdb.HealthOK, "clean", clk.now().UnixNano())
+	// Another installation was never told it failed, so isn't told it
+	// recovered, and doesn't spend this one's line.
+	if _, text := call(t, connect(t, h, "/mcp", readToken), "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": creed.Version}); strings.Contains(text, "recovered") {
+		t.Errorf("another installation: %s", text)
+	}
+	recovered := start(creed.Version)
+	if !strings.Contains(recovered, "Mandalore: database check has recovered.") || strings.Contains(recovered, "failing") {
+		t.Errorf("recovery:\n%s", recovered)
+	}
+	if strings.Contains(start(creed.Version), "recovered") {
+		t.Error("the recovered line came twice")
+	}
+	// Prompts carry no notices.
+	if _, text := call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "anything", "shape": "text"}); strings.Contains(text, "Mandalore:") {
+		t.Errorf("prompt notices: %s", text)
+	}
+}
+
+// An older Creed version gets the change line.
+func TestSessionStartCreedChange(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "creedchange")
+	s, _, _ := startServer(t, testConfig(t, sig))
+	old := creed.Version - 1
+	lines := s.signets["/mcp"].startNotices(context.Background(), Client{ID: "c1"}, ContextInput{CreedVersion: &old})
+	want := fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", old, creed.Version)
+	if !slices.Contains(lines, want) {
+		t.Fatalf("lines %v", lines)
+	}
+}
+
+// The owner's /creed page shows the Creed and each installation's counts
+// to a signed-in owner only.
+func TestCreedPage(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "creedpage")
+	e := startOAuth(t, sig)
+	anon, err := e.agent.Get(publicURL + "/creed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(anon.Body)
+	anon.Body.Close()
+	if anon.StatusCode != http.StatusForbidden || strings.Contains(string(body), "Duties") {
+		t.Fatalf("anonymous /creed: %d", anon.StatusCode)
+	}
+	e.enrollOwner(t)
+	e.server.observations.record("inst-<script>", "a", "memory_save", "", false, e.server.now())
+	e.server.observations.reportVersion("inst-<script>", "a", creed.Version)
+	if err := e.server.observations.flush(context.Background(), e.server.state); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.browser.Get(publicURL + "/creed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	page := string(body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Fatalf("/creed: %d %v", resp.StatusCode, resp.Header)
+	}
+	for _, want := range []string{"The Mandalore Creed, version 1", "inst-&lt;script&gt;", "<td>v1</td>", "<td>decision</td>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "inst-<script>") {
+		t.Error("an installation name wasn't escaped")
+	}
+	if post, _ := e.browser.Post(publicURL+"/creed", "text/plain", nil); post.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /creed: %d", post.StatusCode)
+	}
+}
+
+// Acceptance 3: a harness configured only from the Creed (no plugin, no
+// skill) passes a scripted session over Streamable HTTP with an OAuth
+// installation. It reads the server instructions, follows them to
+// creed_get, and from the duties alone primes a bounty, gets context on a
+// prompt, saves a decision and reads it back; signet_status then shows it
+// fitted with every duty seen.
+func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "acceptance3")
+	e := startOAuth(t, sig)
+	e.enrollOwner(t)
+	h, err := auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
+		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
+			ClientName: "Synthetic Harness", RedirectURIs: []string{"http://127.0.0.1:43123/callback"}, GrantTypes: []string{"authorization_code", "refresh_token"}}},
+		AuthorizationCodeFetcher: e.fetcher(t, ScopeReadWrite), RequestRefreshToken: true, Client: e.agent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := e.connect(t, "/mcp", h)
+
+	// What the harness knows: the instructions, then the Creed they point to.
+	if !strings.Contains(session.InitializeResult().Instructions, "creed_get") {
+		t.Fatalf("instructions: %s", session.InitializeResult().Instructions)
+	}
+	var fitted struct {
+		CreedVersion int `json:"creed_version"`
+		Duties       []struct {
+			ID   string         `json:"id"`
+			Call string         `json:"call"`
+			Args map[string]any `json:"args"`
+		} `json:"duties"`
+	}
+	raw, _ := json.Marshal(okResult(t, session, "creed_get", map[string]any{}))
+	if err := json.Unmarshal(raw, &fitted); err != nil {
+		t.Fatal(err)
+	}
+	duty := func(id string, extra map[string]any) (string, map[string]any) {
+		for _, d := range fitted.Duties {
+			if d.ID == id {
+				args := map[string]any{}
+				for k, v := range d.Args {
+					args[k] = v
+				}
+				for k, v := range extra {
+					args[k] = v
+				}
+				return d.Call, args
+			}
+		}
+		t.Fatalf("the Creed has no %s duty", id)
+		return "", nil
+	}
+	bounty := map[string]any{"kind": "project", "id": "orchard"}
+
+	// The harness's hooks, wired from the duties.
+	name, args := duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
+	if _, text := call(t, session, name, args); strings.Contains(text, "Creed") || strings.Contains(text, "input.invalid") {
+		t.Fatalf("session start: %s", text)
+	}
+	okResult(t, session, "bounty_save", map[string]any{"request_id": "acc3-request-0000001", "label": map[string]any{"scope": bounty, "name": "Orchard", "description": "Fruit trees.", "reason": "Named in a test"}})
+	if r := okResult(t, session, "bounty_prime", map[string]any{"scope": bounty}); !strings.Contains(asJSON(r), "Fruit trees.") {
+		t.Fatalf("bounty_prime: %v", r)
+	}
+	name, args = duty("decision", map[string]any{"request_id": "acc3-request-0000002", "record": map[string]any{"kind": "decision", "summary": "Prune the plum trees in summer",
+		"body": "Prune the plum trees in summer, not winter.", "basis": "user-direction", "reason": "Confirmed by the user", "scope": bounty}})
+	saved := okResult(t, session, name, args)
+	name, args = duty("prompt", map[string]any{"prompt": "When should the plum trees be pruned?", "shape": "text"})
+	if _, text := call(t, session, name, args); !strings.Contains(text, "Prune the plum trees in summer") {
+		t.Fatalf("prompt context: %s", text)
+	}
+	if r := okResult(t, session, "get", map[string]any{"id": saved["record_id"]}); !strings.Contains(asJSON(r), "not winter") {
+		t.Fatalf("read back: %v", r)
+	}
+	if r := okResult(t, session, "search", map[string]any{"query": "plum pruning", "scope": bounty}); !strings.Contains(asJSON(r["records"]), saved["record_id"].(string)) {
+		t.Fatalf("search: %v", r)
+	}
+	name, args = duty("pre-compact", map[string]any{"shape": "text"})
+	if _, text := call(t, session, name, args); !strings.Contains(text, "memory_save") {
+		t.Fatalf("pre-compact: %s", text)
+	}
+	name, args = duty("work-outcome", map[string]any{"request_id": "acc3-request-0000003", "entry": map[string]any{"kind": "outcome", "summary": "Set the pruning plan", "scope": bounty}})
+	okResult(t, session, name, args)
+
+	fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any)
+	if fit["fitted_to_current"] != true || asJSON(fit["duties_missing"]) != "[]" || len(fit["duties_observed"].([]any)) != len(creed.Duties) {
+		t.Fatalf("fit: %v", fit)
+	}
+	if fit["creed_read_at"] == nil {
+		t.Error("the Creed read wasn't recorded")
+	}
+}
+
+// Acceptance 4: with the embedder stopped, every served tool answers and
+// signet_status says search is keyword-only.
+func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "acceptance4")
+	f := newFakeEndpoint(t)
+	f.down.Store(true)
+	_, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
+	session := connect(t, h, "/mcp", writeToken)
+	garden := map[string]any{"kind": "project", "id": "garden"}
+	save := saveArgs("acc4-request-0000001", "Garden beds are cedar")
+	save["record"].(map[string]any)["scope"] = garden
+	rec := okResult(t, session, "memory_save", save)["record_id"].(string)
+	heads := func() (c, v, m []any) {
+		r := okResult(t, session, "get", map[string]any{"id": rec})
+		st := r["visibility"].(map[string]any)["visibility"].(map[string]any)
+		return st["content_heads"].([]any), st["visibility_heads"].([]any), r["record"].(map[string]any)["move_heads"].([]any)
+	}
+	label := func(id, project string) map[string]any {
+		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Garden", "description": "The garden.", "reason": "Named in a test"}}
+	}
+	twoXSave := rememberArgs("acc4-request-0000002", "Saved through 2.x with the embedder down")
+	calls := []struct {
+		name string
+		args func() map[string]any
+		text bool // memory_context answers hook output, not an envelope
+	}{
+		{"creed_get", func() map[string]any { return map[string]any{} }, false},
+		{"signet_status", func() map[string]any { return map[string]any{} }, false},
+		{"memory_context", func() map[string]any {
+			return map[string]any{"event": "prompt", "prompt": "Which beds are cedar?", "shape": "text"}
+		}, true},
+		{"search", func() map[string]any { return map[string]any{"query": "cedar beds"} }, false},
+		{"get", func() map[string]any { return map[string]any{"id": rec} }, false},
+		{"bounty_save", func() map[string]any { return label("acc4-request-0000003", "garden") }, false},
+		{"bounty_list", func() map[string]any { return map[string]any{"query": "garden"} }, false},
+		{"bounty_prime", func() map[string]any { return map[string]any{"scope": garden} }, false},
+		{"memory_save", func() map[string]any { return saveArgs("acc4-request-0000004", "A second record") }, false},
+		{"journal_add", func() map[string]any {
+			return map[string]any{"request_id": "acc4-request-0000005", "entry": map[string]any{"kind": "note", "summary": "Built the beds", "scope": garden}}
+		}, false},
+		{"memory_move", func() map[string]any {
+			c, _, m := heads()
+			return map[string]any{"request_id": "acc4-request-0000006", "move": map[string]any{"record_id": rec, "scope": map[string]any{"kind": "project", "id": "allotment"}, "expected_content_heads": c, "expected_move_heads": m, "reason": "Moved in a test"}}
+		}, false},
+		{"memory_withdraw", func() map[string]any {
+			c, v, _ := heads()
+			return map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"}
+		}, false},
+		{"memory_restore", func() map[string]any {
+			c, v, _ := heads()
+			return map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"}
+		}, false},
+		// The 2.x memory tools, served until #296 PR 6b.
+		{"memory_scopes", func() map[string]any { return map[string]any{} }, false},
+		{"memory_prime", func() map[string]any { return map[string]any{"scope": garden} }, false},
+		{"memory_recall", func() map[string]any { return map[string]any{"query": "cedar beds"} }, false},
+		{"memory_history", func() map[string]any { return map[string]any{"record_id": rec} }, false},
+		{"memory_journal", func() map[string]any { return map[string]any{"query": "beds"} }, false},
+		{"memory_visibility_history", func() map[string]any { return map[string]any{"record_id": rec} }, false},
+		{"memory_remember", func() map[string]any { return twoXSave }, false},
+		{"memory_journal_append", func() map[string]any {
+			return map[string]any{"request_id": "acc4-request-0000007", "entry": map[string]any{"kind": "note", "summary": "A 2.x entry", "scope": garden}}
+		}, false},
+		{"memory_name_scope", func() map[string]any { return label("acc4-request-0000008", "orchard") }, false},
+	}
+	served := toolNamesOf(t, session)
+	covered := map[string]bool{}
+	for _, c := range calls {
+		covered[c.name] = true
+		res, text := call(t, session, c.name, c.args())
+		if res.IsError {
+			t.Errorf("%s: %s", c.name, text)
+			continue
+		}
+		if c.text {
+			if !strings.Contains(text, "Garden beds are cedar") {
+				t.Errorf("%s: %s", c.name, text)
+			}
+			continue
+		}
+		if ok, _, code := envelope(t, text); !ok {
+			t.Errorf("%s: %s", c.name, code)
+		}
+	}
+	for _, name := range served {
+		if !covered[name] {
+			t.Errorf("%s is served but not called with the embedder down", name)
+		}
+	}
+	emb := okResult(t, session, "signet_status", map[string]any{})["embedder"].(map[string]any)
+	if emb["state"] != "down" || !strings.Contains(emb["message"].(string), "keyword-only") {
+		t.Errorf("embedder: %v", emb)
+	}
+}
+
+func serverTables(t *testing.T, s *Server) []string {
+	t.Helper()
+	rows, err := s.state.DB.Reader.Query("SELECT name FROM sqlite_schema WHERE type = 'table'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		rows.Scan(&name)
+		out = append(out, name)
+	}
+	return out
+}
+
+// rowHas reports whether any column of any row of table contains text.
+func rowHas(t *testing.T, s *Server, table, text string) bool {
+	t.Helper()
+	rows, err := s.state.DB.Reader.Query(`SELECT * FROM "` + table + `"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		rows.Scan(ptrs...)
+		for _, v := range vals {
+			if strings.Contains(fmt.Sprint(v), text) {
+				return true
+			}
+			if b, ok := v.([]byte); ok && strings.Contains(string(b), text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The daily observations task deletes rows older than 90 days and keeps
+// the rest.
+func TestObservationsArePrunedAfter90Days(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "prune")
+	s, _, _ := startServer(t, testConfig(t, sig))
+	today := s.now().UTC()
+	for _, days := range []int{observationDays + 1, observationDays} {
+		if _, err := s.state.DB.Writer.Exec("INSERT INTO client_observations VALUES ('c1', 'a', ?, 'search', '', 1, 0)", today.AddDate(0, 0, -days).Format(time.DateOnly)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, task := range s.tasks() {
+		if task.Name == "observations" {
+			if r := task.Run(context.Background()); r.State != serverdb.HealthOK {
+				t.Fatalf("prune: %+v", r)
+			}
+		}
+	}
+	var days []string
+	rows, _ := s.state.DB.Reader.Query("SELECT day FROM client_observations WHERE tool = 'search'")
+	for rows.Next() {
+		var d string
+		rows.Scan(&d)
+		days = append(days, d)
+	}
+	rows.Close()
+	if want := today.AddDate(0, 0, -observationDays).Format(time.DateOnly); len(days) != 1 || days[0] != want {
+		t.Fatalf("kept %v, want [%s]", days, want)
+	}
+}

@@ -500,7 +500,7 @@ process creates on first open.
 ## The 3.0 MCP tools (in progress on `main`, not released)
 
 From #296 PR 5 the server serves the 3.0 memory tools beside the 2.x ones,
-which PR 6 removes ([the design](design/3.0/05-mcp-surface.md)):
+which PR 6b removes ([the design](design/3.0/05-mcp-surface.md)):
 
 | Tool | Grant | Does |
 | --- | --- | --- |
@@ -508,7 +508,9 @@ which PR 6 removes ([the design](design/3.0/05-mcp-surface.md)):
 | `get` | read | A record (revisions, moves, visibility decisions and current heads) or a journal entry by ID; an ID two items share needs `type` |
 | `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
 | `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`) |
-| `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted |
+| `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted. A session start begins with notices: one line per failing check, one for all warnings, a one-time line when a reported check recovers, the Creed-change line while `creed_version` is older than the server's, and once a day a pointer to the Creed for a harness that sends no version |
+| `creed_get` | read | The Creed: `creed_version`, `revision`, the Markdown text and the duties as JSON. The resource `mandalore://creed` holds the same text |
+| `signet_status` | read | This signet's and the server's health checks with their worst state, backup, the embedder (`up`, `down`, `refused` or `off`), adoption sources, the vector queue, and the calling installation's fit over 14 days: duties seen and missing, the Creed version it reported, calls and errors by tool |
 | `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
@@ -516,6 +518,11 @@ which PR 6 removes ([the design](design/3.0/05-mcp-surface.md)):
 
 The 3.0 writes record no transport session, take a `request_id` and
 return 2.x's receipts and error codes.
+
+The server instructions are under 600 bytes: what Mandalore is, that
+memory is evidence, the Creed's version and a pointer to `creed_get`
+([the Creed](design/3.0/06-creed-and-armorer.md)). The Creed is compiled
+into the server; an upgrade changes it.
 
 ## Binding and provenance
 
