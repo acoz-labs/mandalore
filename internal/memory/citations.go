@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"unicode"
@@ -507,6 +508,24 @@ func (s *Service) CitationsPage(id string, block bool, offset, limit int) (Citat
 			out.NextOffset = &next
 		}
 		return out, rows.Err()
+	})
+}
+
+// CitationByID reads one citation; os.ErrNotExist if there is none.
+func (s *Service) CitationByID(id string) (Citation, error) {
+	if s.store.db == nil {
+		return Citation{}, os.ErrNotExist
+	}
+	return readTx(s.store.db, func(q querier) (Citation, error) {
+		rows, err := q.QueryContext(bg, "SELECT citation_id, chaincode_id, locator, quote FROM citations WHERE citation_id = ?", id)
+		if err != nil {
+			return Citation{}, err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			return Citation{}, errors.Join(os.ErrNotExist, rows.Err())
+		}
+		return scanCitation(rows)
 	})
 }
 

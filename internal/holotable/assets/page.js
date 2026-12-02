@@ -137,6 +137,7 @@
       // The block's HTML without the page's own link labels.
       const copy = box ? box.cloneNode(true) : el("div");
       for (const label of copy.querySelectorAll("span.host-label")) label.remove();
+      for (const link of copy.querySelectorAll("a.cite-link")) link.replaceWith(...link.childNodes);
       openEditor(section, copy.innerHTML);
     }
   });
