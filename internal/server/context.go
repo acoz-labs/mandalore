@@ -670,20 +670,31 @@ func fuseKept(records []memory.Revision, vector []string) []memory.Revision {
 	byRecord := map[string]memory.Revision{}
 	keyword := make([]string, 0, len(records))
 	for _, r := range records {
+		if _, dup := byRecord[r.RecordID]; dup {
+			// Two kept revisions of one record (a conflicted record goes to
+			// the conflicts, so this can't happen today): keep the unfused
+			// order rather than lose one.
+			return records
+		}
 		byRecord[r.RecordID] = r
 		keyword = append(keyword, r.RecordID)
 	}
-	var kept []string
-	for _, id := range vector {
-		if _, ok := byRecord[id]; ok {
-			kept = append(kept, id)
-		}
-	}
 	// Fusion takes each list's first ListLimit; any further kept records
-	// stay after them in their own order.
+	// stay after them in their own order, and meaning search reorders only
+	// the records being fused.
 	rest := []string{}
 	if len(keyword) > retrieval.ListLimit {
 		keyword, rest = keyword[:retrieval.ListLimit], keyword[retrieval.ListLimit:]
+	}
+	fused := map[string]bool{}
+	for _, id := range keyword {
+		fused[id] = true
+	}
+	var kept []string
+	for _, id := range vector {
+		if fused[id] {
+			kept = append(kept, id)
+		}
 	}
 	out := make([]memory.Revision, 0, len(records))
 	for _, id := range append(retrieval.Fuse(keyword, kept), rest...) {

@@ -49,13 +49,16 @@ type CurvePoint struct {
 type Summary struct {
 	// SetSHA256 names the set file the question IDs refer to: an ID is a
 	// position in that file, so an edited file renumbers later questions.
-	SetSHA256    string                `json:"set_sha256"`
-	ModelVersion string                `json:"model_version"`
-	GateVersion  string                `json:"gate_version"`
-	HeldOut      bool                  `json:"held_out"`
-	Sets         map[string]SetSummary `json:"sets"`
-	Curve        []CurvePoint          `json:"curve"`
-	Corrections  []Correction          `json:"corrections"`
+	SetSHA256    string `json:"set_sha256"`
+	ModelVersion string `json:"model_version"`
+	GateVersion  string `json:"gate_version"`
+	// MeaningFallbacks counts queries a hybrid run ranked keyword-only
+	// because the embedder failed them; 0 in a sound hybrid run.
+	MeaningFallbacks int                   `json:"meaning_fallbacks"`
+	HeldOut          bool                  `json:"held_out"`
+	Sets             map[string]SetSummary `json:"sets"`
+	Curve            []CurvePoint          `json:"curve"`
+	Corrections      []Correction          `json:"corrections"`
 }
 
 // Summarize computes the per-set measures and the curve.

@@ -410,3 +410,62 @@ func TestOpenRebuildsADriftedFTSTable(t *testing.T) {
 		t.Errorf("quince: %v", got)
 	}
 }
+
+// RecallableRecords holds exactly what explicit search may return in a
+// scope: no content conflict, no head that isn't in effect yet, nothing
+// withdrawn, nothing moved elsewhere (#296 PR 4a review).
+func TestRecallableRecords(t *testing.T) {
+	s := sqliteService(t)
+	scope := Scope{Kind: "project", ID: "states"}
+	save := func(summary string) Revision {
+		r, err := s.Remember(Write{Kind: "fact", Summary: summary, Body: summary + ".", Basis: "observation", Reason: "test", Scope: &scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	inject := func(put func() error) {
+		if err := s.store.withLock(put); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339Nano) }
+	clone := func(prev Revision, summary string, effective string) Revision {
+		r := prev
+		r.ID, r.Summary, r.Supersedes, r.RecordedAt, r.EffectiveFrom = NewID("revision"), summary, []string{prev.ID}, at(0), effective
+		r.Evidence.SourceRefs = []string{}
+		refs := []string{}
+		r.VisibilityRefs = &refs
+		inject(func() error { return s.store.db.putRevision(r) })
+		return r
+	}
+	plain := save("Plain")
+	conflicted := save("Conflicted")
+	clone(conflicted, "Conflicted A", at(0))
+	clone(conflicted, "Conflicted B", at(0))
+	future := save("Future")
+	// A record corrected by a revision that takes effect tomorrow: the
+	// index holds tomorrow's text, recall today's.
+	clone(future, "Future, effective tomorrow", at(24*time.Hour))
+	withdrawn := save("Withdrawn")
+	wh, _ := s.VisibilityHistory(withdrawn.RecordID, 0, 10)
+	if _, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: withdrawn.RecordID, ContentHeads: wh.State.ContentHeads, VisibilityHeads: wh.State.VisibilityHeads, Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	moved := save("Moved")
+	mh, _ := s.VisibilityHistory(moved.RecordID, 0, 10)
+	if _, err := s.Move(MoveWrite{RecordID: moved.RecordID, Scope: Scope{Kind: "project", ID: "elsewhere"}, ContentHeads: mh.State.ContentHeads, MoveHeads: []string{}, Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecallableRecords(&scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got[plain.RecordID] || len(got) != 1 {
+		t.Errorf("recallable: %v; want only %s (conflicted %s, future %s, withdrawn %s, moved %s)", got, plain.RecordID, conflicted.RecordID, future.RecordID, withdrawn.RecordID, moved.RecordID)
+	}
+	elsewhere, _ := s.RecallableRecords(&Scope{Kind: "project", ID: "elsewhere"})
+	if !elsewhere[moved.RecordID] {
+		t.Errorf("the moved record in its new scope: %v", elsewhere)
+	}
+}

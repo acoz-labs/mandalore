@@ -322,6 +322,38 @@ func (s *Service) RecallScope(query string, scope *Scope) (Packet, error) {
 	return s.store.Recall(Query{Text: query, Scope: s.scope(scope), ExactScope: true, Limit: int(^uint(0) >> 1)}, time.Now())
 }
 
+// RecallableRecords are the records explicit search may return in one
+// scope by meaning at this moment: visible, with one effective head (no
+// content or move conflict) that is also the head the search index holds
+// (no revision waiting to take effect), placed in the scope. A meaning-only hit outside this set is dropped (#296 PR 4a review):
+// recall shows a conflicted record only among its conflicts, and never a
+// revision before it takes effect.
+func (s *Service) RecallableRecords(scope *Scope) (map[string]bool, error) {
+	selected := s.scope(scope)
+	if err := s.validateScope(selected); err != nil {
+		return nil, err
+	}
+	records, states, err := s.store.graph()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for id, heads := range RecallableHeads(records, states, time.Now()) {
+		if len(heads) != 1 || states[id].Placement.Conflicted() || heads[0].Scope != selected {
+			continue
+		}
+		// The search index holds the record's content heads, which can
+		// include a revision not yet in effect; a meaning hit would then rank
+		// the record by text that isn't in effect, so it's left to keyword
+		// search until the index and the effective head agree.
+		if ch := states[id].ContentHeads; len(ch) != 1 || ch[0] != heads[0].ID {
+			continue
+		}
+		out[id] = true
+	}
+	return out, nil
+}
+
 func (s *Service) Scopes() ([]ScopeInfo, error) { return s.store.Scopes() }
 func (s *Service) History(recordID string) ([]Revision, error) {
 	return s.store.History(recordID)

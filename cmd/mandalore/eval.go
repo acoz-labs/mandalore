@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
@@ -70,6 +72,21 @@ func runEval(args []string, out io.Writer) int {
 			return emit(out, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
 		}
 		defer stop()
+		// Interrupted, the run still stops its llama-server (macOS has no
+		// parent-death signal) and removes its working directory.
+		interrupted, finished := make(chan os.Signal, 1), make(chan struct{})
+		signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
+		defer func() { signal.Stop(interrupted); close(finished) }()
+		go func() {
+			select {
+			case <-interrupted:
+				stop()
+				m.Close()
+				os.RemoveAll(work)
+				os.Exit(130)
+			case <-finished:
+			}
+		}()
 	}
 	questions, applied, err := evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), evaluation.Questions(&set, true), set.RecordIDs(), set.SHA256, log)
 	if err != nil {
@@ -80,7 +97,11 @@ func runEval(args []string, out io.Writer) int {
 		return emit(out, api.Failure("eval.failed", err.Error(), false))
 	}
 	sets := evaluation.Summarize(results)
-	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: model, GateVersion: server.EvaluationGateVersion,
+	fallbacks := 0
+	if f, ok := engine.(interface{ Fallbacks() int }); ok {
+		fallbacks = f.Fallbacks()
+	}
+	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: model, MeaningFallbacks: fallbacks, GateVersion: server.EvaluationGateVersion,
 		HeldOut: *heldOut, Sets: sets, Curve: evaluation.Curve(sets), Corrections: applied}
 	if err := evaluation.Write(*dir, summary, results); err != nil {
 		code := "eval.failed"

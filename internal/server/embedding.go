@@ -471,23 +471,24 @@ func (g *signet) vectorRanks(ctx context.Context, query string, allow func(scope
 	if err != nil {
 		return nil
 	}
-	return rankByMeaning(ctx, client, g.matrix, store.DB().Reader(), query, allow)
+	ids, _ := rankByMeaning(ctx, client, g.matrix, store.DB().Reader(), query, allow, vectorDeadline)
+	return ids
 }
 
-// rankByMeaning embeds query (within vectorDeadline) and returns the
-// records of the matrix's best pieces whose text still matches their
-// vector, whose class is a record and whose scope allow accepts, best
-// first, each record once, at most retrieval.ListLimit. Any failure, a
-// missed deadline included, returns nil: keyword search alone.
-func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB, query string, allow func(scope string) bool) []string {
+// rankByMeaning embeds query (within deadline) and returns the records of
+// the matrix's best pieces whose text still matches their vector, whose
+// class is a record and whose scope allow accepts, best first, each record
+// once, at most retrieval.ListLimit. A failed embedding, a missed deadline
+// included, returns nil and the error: the caller ranks by keyword alone.
+func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB, query string, allow func(scope string) bool, deadline time.Duration) ([]string, error) {
 	if matrix.Len() == 0 {
-		return nil
+		return nil, nil
 	}
-	qctx, cancel := context.WithTimeout(ctx, vectorDeadline)
+	qctx, cancel := context.WithTimeout(ctx, deadline)
 	q, err := client.Query(qctx, query)
 	cancel()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// More hits than a list needs, since scope and staleness filter some.
 	hits := matrix.Search(q, 4*retrieval.ListLimit)
@@ -513,7 +514,7 @@ func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedde
 			break
 		}
 	}
-	return out
+	return out, nil
 }
 
 // embedAll fills matrix with a vector for every piece in db, as the worker

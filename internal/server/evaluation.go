@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
@@ -30,7 +34,25 @@ type evalEngine struct {
 	m *memory.Service
 	// vectors ranks records by meaning; nil keeps ranking keyword-only.
 	vectors func(query string, allow func(scope string) bool) []string
+	// fallbacks counts queries meaning search couldn't rank (the embedder
+	// failed or missed evalVectorDeadline), which then ranked keyword-only.
+	fallbacks *atomic.Int64
 }
+
+// Fallbacks is how many queries fell back to keyword-only ranking; a
+// report records it, so a hybrid figure never silently mixes in keyword-only
+// answers.
+func (e evalEngine) Fallbacks() int {
+	if e.fallbacks == nil {
+		return 0
+	}
+	return int(e.fallbacks.Load())
+}
+
+// evalVectorDeadline is the evaluation's deadline for one query's
+// embedding: generous, unlike a prompt's 150 ms, so a slow machine measures
+// the same ranking as a fast one.
+const evalVectorDeadline = 30 * time.Second
 
 func (e evalEngine) Search(query string, scope memory.Scope) ([]string, error) {
 	return hybridSearch(e.m, e.vectors, query, scope, 5, 8192)
@@ -49,13 +71,18 @@ func EvaluationEngineHybrid(ctx context.Context, m *memory.Service, client *embe
 	if err := embedAll(ctx, client, matrix, db); err != nil {
 		return nil, err
 	}
-	return evalEngine{m: m, vectors: func(query string, allow func(string) bool) []string {
-		return rankByMeaning(ctx, client, matrix, db, query, allow)
+	fallbacks := &atomic.Int64{}
+	return evalEngine{m: m, fallbacks: fallbacks, vectors: func(query string, allow func(string) bool) []string {
+		ids, err := rankByMeaning(ctx, client, matrix, db, query, allow, evalVectorDeadline)
+		if err != nil {
+			fallbacks.Add(1)
+		}
+		return ids
 	}}, nil
 }
 
 // hybridSearch ranks record IDs for an explicit search in one scope, at
-// most limit. Without meaning search it is 2.x's recall exactly (its own
+// most limit. Callers apply budget to what they return. Without meaning search it is 2.x's recall exactly (its own
 // limit and byte budget); with it, 2.x's whole ranking in the scope is the
 // keyword list, fused with meaning search's by reciprocal rank fusion,
 // then the newer of two records on one subject goes just ahead of the older
@@ -77,10 +104,23 @@ func hybridSearch(m *memory.Service, vectors func(query string, allow func(strin
 		}
 		return ids, nil
 	}
+	// Recall's own limits, so both paths refuse the same input.
+	if limit < 1 || limit > 50 || budget < 1024 || budget > 32768 {
+		return nil, errors.New("search requires limit 1–50 and budget_bytes 1024–32768")
+	}
 	p, err := m.RecallScope(query, &scope)
 	if err != nil {
 		return nil, err
 	}
+	// A record meaning search alone found must be one recall could show as
+	// current in this scope: no conflict, no head waiting to take effect
+	// (memory.RecallableRecords). The index's own checks (still indexed,
+	// in scope, unchanged text) already ran in rankByMeaning.
+	recallable, err := m.RecallableRecords(&scope)
+	if err != nil {
+		return nil, err
+	}
+	vector = slices.DeleteFunc(vector, func(id string) bool { return !recallable[id] })
 	keyword := make([]string, 0, len(p.Current))
 	matching := map[string]bool{}
 	for _, r := range p.Current {
