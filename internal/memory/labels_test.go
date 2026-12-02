@@ -32,7 +32,9 @@ func TestPuckPieceLabels(t *testing.T) {
 	if err := s.Batch(func(b *Batch) error { return b.LabelPuckPiece(block, 0, "bv-unknown", "Bird damage") }); !errors.Is(err, ErrStaleHeads) {
 		t.Errorf("a version that isn't current: %v", err)
 	}
-	if err := s.Batch(func(b *Batch) error { return b.LabelPuckPiece(block, 0, pieces[0].VersionID, "Bird damage to cabbages") }); err != nil {
+	if err := s.Batch(func(b *Batch) error {
+		return b.LabelPuckPiece(block, 0, pieces[0].VersionID, "Bird damage to cabbages")
+	}); err != nil {
 		t.Fatal(err)
 	}
 	indexExact(t, s)
