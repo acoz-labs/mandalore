@@ -110,7 +110,9 @@ func TestSecondWriterMakesASaveBusyThenRetries(t *testing.T) {
 	session := connect(t, h, "/mcp", writeToken)
 	// The client's device is enrolled by its first save.
 	receipt(t, mustText(t, session, rememberArgs("busy-request-enrolls01", "Enrolls the client.")))
-	admin, err := sql.Open("sqlite", "file:"+a.Database+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	// The test's own lock may wait for a brief writer (the server's upkeep
+	// queues droid jobs at start); the server's save is what must be busy.
+	admin, err := sql.Open("sqlite", "file:"+a.Database+"?_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		t.Fatal(err)
 	}
