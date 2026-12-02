@@ -498,6 +498,16 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	if size < 0 {
 		size = maxEditBytes
 	}
+	// A large edit takes one of the server's few edit slots before its
+	// body is read, and keeps it until its reply is written (#345).
+	if size > maxMCPBodyBytes {
+		release, ok := s.bodies.takeEdit()
+		if !ok {
+			earlyRefusal(w, http.StatusServiceUnavailable, "too many large edits are in progress")
+			return
+		}
+		defer release()
+	}
 	rc := http.NewResponseController(w)
 	if !readDeadline(w, rc, largeDeadline(size)) {
 		return
@@ -532,19 +542,62 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	writeEditReply(w, rc, s.applyEdits(g, session, id, in))
+}
+
+// editReply is an edit's answer: made while the signet's lock is held and
+// written after it's released (#346), so a client that stops reading
+// can't hold the lock. body is the 200's JSON; text an error's message.
+type editReply struct {
+	code int
+	text string
+	body []byte
+}
+
+func editError(code int, text string) editReply { return editReply{code: code, text: text} }
+
+// writeEditReply writes an edit's answer under a write deadline counting
+// its size, as the body's read deadline does, so a client that stops
+// reading gives the edit's slot back.
+func writeEditReply(w http.ResponseWriter, rc *http.ResponseController, r editReply) {
+	if r.code == http.StatusNoContent {
+		w.WriteHeader(r.code)
+		return
+	}
+	body := r.body
+	if body == nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		body = []byte(r.text + "\n")
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	// The read deadline was set through the same writer, so this one can
+	// be too.
+	_ = rc.SetWriteDeadline(time.Now().Add(largeDeadline(int64(len(body)))))
+	w.WriteHeader(r.code)
+	_, _ = w.Write(body)
+	// Flushed under the deadline; cleared only once the reply is out, so
+	// the connection's next request doesn't inherit it.
+	if rc.Flush() == nil {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+}
+
+// applyEdits checks and writes an edit under the signet's lock and
+// returns its answer, unwritten.
+func (s *Server) applyEdits(g *signet, session *ownerSession, id string, in editRequest) editReply {
 	// The signet's writes queue on its mutex, as agents' tool calls do
 	// (dispatch), rather than race for the store's try-lock.
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m, err := g.pageAuthor()
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
+		return editError(http.StatusServiceUnavailable, "unavailable")
 	}
 	c, err := g.memory.PuckChangesSince(id, 0)
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
+		return editError(http.StatusServiceUnavailable, "unavailable")
 	}
 	block := func(bid string) *memory.Block {
 		for i := range c.Blocks {
@@ -570,19 +623,16 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		switch {
 		case op.Op == "tick" && b != nil && b.Type == "todos":
 			if op.TodoID == "" || op.BaseVersion == "" {
-				http.Error(w, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i), http.StatusBadRequest)
-				return
+				return editError(http.StatusBadRequest, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i))
 			}
 			ticks = append(ticks, op)
 		case op.Op == "html" && b != nil && b.Type == "html":
 			res, err := g.sanitizer.Sanitize(op.HTML)
 			if err != nil {
-				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusUnprocessableEntity)
-				return
+				return editError(http.StatusUnprocessableEntity, fmt.Sprintf("ops[%d]: %v", i, err))
 			}
 			if err := readable(res.HTML); err != nil {
-				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusRequestEntityTooLarge)
-				return
+				return editError(http.StatusRequestEntityTooLarge, fmt.Sprintf("ops[%d]: %v", i, err))
 			}
 			text := res.HTML
 			var removed []memory.Removal
@@ -594,28 +644,24 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		case op.Op == "elements" && b != nil && b.Type == "board":
 			elements, files, status, msg := s.pageBoard(g, op)
 			if status != 0 {
-				http.Error(w, fmt.Sprintf("ops[%d]: %s", i, msg), status)
-				return
+				return editError(status, fmt.Sprintf("ops[%d]: %s", i, msg))
 			}
 			boards = append(boards, boardEdit{op.BlockID, elements, files})
 		default:
-			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
-			return
+			return editError(http.StatusBadRequest, fmt.Sprintf("ops[%d]: not an edit this page can make", i))
 		}
 	}
 	for _, op := range ticks {
 		if _, err := m.TickTodo(c.Scope, op.TodoID, op.BaseVersion); err != nil {
 			g.wrote()
-			pageEditFailure(w, err)
-			return
+			return editFailure(err)
 		}
 	}
 	if len(html) > 0 {
 		key := signetdb.RequestKey("page", session.csrf, in.EditID)
 		if _, err := m.SavePuckIdempotent(key, memory.PuckWrite{PuckID: id, Blocks: html}); err != nil {
 			g.wrote()
-			pageEditFailure(w, err)
-			return
+			return editFailure(err)
 		}
 	}
 	// Board edits merge by Excalidraw's version rule, so a batch sent
@@ -628,8 +674,7 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		r, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files)
 		if err != nil {
 			g.wrote()
-			pageEditFailure(w, err)
-			return
+			return editFailure(err)
 		}
 		if len(r.Current) > 0 {
 			current[be.block] = append(current[be.block], r.Current...)
@@ -637,11 +682,13 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	}
 	g.wrote()
 	if len(current) == 0 {
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return editReply{code: http.StatusNoContent}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"stale": current})
+	body, err := json.Marshal(map[string]any{"stale": current})
+	if err != nil {
+		return editError(http.StatusInternalServerError, "saved; the reply couldn't be made")
+	}
+	return editReply{code: http.StatusOK, body: append(body, '\n')}
 }
 
 // pageBoard checks the page's board elements and images. Images arrive as
@@ -683,18 +730,18 @@ func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memor
 	return elements, files, 0, ""
 }
 
-func pageEditFailure(w http.ResponseWriter, err error) {
+func editFailure(err error) editReply {
 	switch {
 	case errors.Is(err, memory.ErrLimitExceeded):
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return editError(http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, memory.ErrItemStale):
-		http.Error(w, "changed since it was read", http.StatusConflict)
+		return editError(http.StatusConflict, "changed since it was read")
 	case errors.Is(err, memory.ErrInvalidInput), errors.Is(err, memory.ErrRequestMismatch):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		return editError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, memory.ErrWriterBusy):
-		http.Error(w, "busy; retry", http.StatusServiceUnavailable)
+		return editError(http.StatusServiceUnavailable, "busy; retry")
 	default:
-		http.Error(w, "not saved", http.StatusInternalServerError)
+		return editError(http.StatusInternalServerError, "not saved")
 	}
 }
 
