@@ -151,10 +151,10 @@ owner, with `via = 'page'`.
 
 ## Open questions
 
-- **Excalidraw's styles under the policy.** Excalidraw may inject inline
-  styles; if so, the policy needs a hash or nonce for them, or
-  `'unsafe-inline'` for styles only. Settle in the build with the policy
-  tested against the real bundle.
+- **Excalidraw's styles under the policy.** Settled in #312 PR 6: none
+  needed. Excalidraw and React set styles through the DOM, which the
+  policy allows, and the browser test opened Excalidraw's popovers, menu,
+  dialog and sidebar with no violation.
 - **Telling an agent about human edits.** Should `memory_context` add a line
   when the human edited a puck of the session's bounty since the agent last
   read it, or is `get` with `since` enough?
@@ -414,3 +414,80 @@ owner, with `via = 'page'`.
   `TestAgentAndPageConvergeOnOneBoard`: an agent over MCP and the page's
   own requests edit one board in random interleavings and end with the
   same scene, nothing either added lost.
+
+### Build decisions (#312 PR 6)
+
+- **The bundle.** Excalidraw 0.18.1, React and React DOM 18.3.1 and the
+  page's board module, bundled into one script with no code splitting
+  (`bin/vendor-holotable`; `docs/development.md`), beside Excalidraw's
+  stylesheet and all its fonts. The page script loads the bundle by its
+  own nonce when the first board event arrives, so pages without a board
+  never fetch it. The binary grows by about 16 MiB (36.2 to 52.1 MiB for
+  `cmd/mandalore`); 12 MiB of that is Xiaolai, the handwriting font
+  Excalidraw loads only for Chinese, Japanese and Korean text. It stays,
+  since Excalidraw loads it; dropping it would draw such text in a
+  system font.
+- **Changes to Excalidraw's code**, made by the build and each checked
+  to apply exactly once. Excalidraw lists a public font CDN after
+  `EXCALIDRAW_ASSET_PATH` as a fallback; the build drops it, so fonts load
+  only from `/h/`. The font-subsetting worker (used on export) never
+  starts. The image resizer (pica, which Excalidraw runs on every
+  inserted image) is asked for plain script only, in Excalidraw's call
+  and in the defaults of both copies of pica the bundle holds, so it
+  never compiles WebAssembly or starts a worker, for any input. The
+  policy therefore needs neither `worker-src` nor `'wasm-unsafe-eval'`;
+  the browser test fails if the page so much as constructs a worker
+  (#312 PR 6 review: it drops a 3,600 × 2,400 image, which the resizer
+  scales down). Mermaid import and languages other than English are left
+  out.
+- **The board's settings.** Embeds are off (`validateEmbeddable`), AI
+  tools are off, and loading, saving and exporting files are hidden: the
+  server holds the scene. Only the element types the server keeps are
+  sent, and only elements within its bounds. Anything else stays on the
+  page with a note.
+- **The page's board code** follows the note. A push goes through
+  `restoreElements`, then `reconcileElements`, which applies Excalidraw's
+  rule and keeps an element the owner is editing. A push that arrives
+  before Excalidraw has loaded waits in a queue. Local edits go out about
+  every 150 ms, and any waiting edits are sent before a push is applied.
+  A send waits while the owner is mid-gesture (drawing, dragging,
+  typing), so half-made elements aren't saved. A connect's scene drops an
+  element the page had synced that the server no longer holds. Images
+  come from `/b/` and are handed to Excalidraw as data URLs. An inserted
+  image is sent only once it has its fileId: Excalidraw sets the fileId
+  after resizing the file, without a new version, so an image sent
+  before then would never be sent again with its file (#312 PR 6
+  review: images of about 1,400 pixels or more, whose resize outlasts a
+  batch, never saved).
+- **Refusals and losses.** An element or image the server refuses is
+  named in the refusal (`elements[j] (<id>)`, or `files`). The page holds
+  it aside, with a note, until it changes, so it never stops the rest
+  saving. Any other refusal pauses sending for 10 s, and a signed-out
+  session stops it. An element the page sent that lost to the stored one
+  comes back in the edit's response (200 with `stale`, the stored forms,
+  instead of 204), because nothing changed to stream it; the page adopts
+  it. Links on elements open in a new tab without the page as opener:
+  Excalidraw would open a link it takes for local (any containing the
+  page's origin) in the page's own tab. Styles that Excalidraw's popovers
+  add carry the page's nonce.
+- **Conflicts (PR 5 review).** An element an agent sends back unchanged
+  since `base_seq` is no conflict. The check reads the element's last
+  change at or before `base_seq` from `board_changes`, finding it from
+  the log's key columns, then reading only the matching rows. It still
+  scans the block's log up to `base_seq`, once per agent save that meets
+  a change made since: about 12 ms on a board with 100,000 logged
+  changes. An index on `(block_id, element_id, seq)` would bound it; it
+  needs a schema step and waits for board-history compaction (note 01's
+  open question).
+- **The policy** gains `data:` and `blob:` in `img-src`. Excalidraw's
+  stylesheet uses `data:` images, Excalidraw draws every board image from
+  a data URL, and it previews an inserted image through a `blob:` URL.
+  Neither loads anything from the network, and the sanitizer still keeps
+  only `/b/` images in HTML blocks. Nothing else was needed: no
+  `worker-src` (no worker ever starts, above), no style exceptions.
+- **Acceptance 1 in a real browser.** The browser test's board run draws
+  each element type with Excalidraw's own tools while an agent saves over
+  MCP, and the page and the server end with the same scene. It also
+  records what the page sent for each element, which the board package
+  checks the allowlist keeps unchanged, and the freehand stroke PR 7's
+  renderer draws (acceptance 2).

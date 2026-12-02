@@ -2,12 +2,15 @@ package holotable
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"html/template"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -52,7 +55,7 @@ func TestAssets(t *testing.T) {
 			t.Errorf("%s: %q", name, f.ContentType)
 		}
 	}
-	for _, need := range []string{"page.js", "page.css"} {
+	for _, need := range []string{"page.js", "page.css", "excalidraw/board.js", "excalidraw/excalidraw.css", "excalidraw/fonts/Excalifont/Excalifont-Regular-a88b72a24fb54c9f94e3b5fdaa7481c9.woff2"} {
 		if _, ok := a.Files[need]; !ok {
 			t.Errorf("no %s", need)
 		}
@@ -140,5 +143,38 @@ func TestPageEscapesSignetText(t *testing.T) {
 	out := b.String()
 	if strings.Count(out, "<script") != 1 || !strings.Contains(out, `<p>kept</p>`) {
 		t.Fatalf("page: %s", out)
+	}
+}
+
+// The served set is exactly SHA256SUMS: a changed byte, an unlisted file,
+// a listed file that's missing and an extension outside the table are
+// each refused.
+func TestAssetsMatchTheirSums(t *testing.T) {
+	sum := func(b string) string { s := sha256.Sum256([]byte(b)); return hex.EncodeToString(s[:]) }
+	good := func() fstest.MapFS {
+		return fstest.MapFS{
+			"a/page.js":       {Data: []byte("x")},
+			"a/fonts/f.woff2": {Data: []byte("y")},
+			"a/SHA256SUMS":    {Data: []byte(sum("y") + "  fonts/f.woff2\n" + sum("x") + "  page.js\n")},
+		}
+	}
+	if a, err := loadAssets(good(), "a"); err != nil || len(a.Files) != 2 {
+		t.Fatalf("good set: %v", err)
+	}
+	for name, change := range map[string]func(fstest.MapFS){
+		"a changed byte":   func(m fstest.MapFS) { m["a/page.js"] = &fstest.MapFile{Data: []byte("z")} },
+		"an unlisted file": func(m fstest.MapFS) { m["a/extra.js"] = &fstest.MapFile{Data: []byte("x")} },
+		"a missing file":   func(m fstest.MapFS) { delete(m, "a/fonts/f.woff2") },
+		"no sums":          func(m fstest.MapFS) { delete(m, "a/SHA256SUMS") },
+		"a listed type outside the table": func(m fstest.MapFS) {
+			m["a/x.html"] = &fstest.MapFile{Data: []byte("x")}
+			m["a/SHA256SUMS"] = &fstest.MapFile{Data: append(m["a/SHA256SUMS"].Data, []byte(sum("x")+"  x.html\n")...)}
+		},
+	} {
+		m := good()
+		change(m)
+		if _, err := loadAssets(m, "a"); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
 	}
 }

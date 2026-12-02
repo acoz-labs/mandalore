@@ -1,9 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +28,12 @@ import (
 // session cookie and the pucks on a line starting BROWSER_HARNESS, records
 // every request to /canary/…, answers /canary/report with them, and ends
 // at /canary/done or after ten minutes.
+//
+// In "both" it also saves a board (#312 PR 6): an agent's rectangle, a text
+// element holding hostile rows 1 and 6, and an image. POST /canary/mcp/<tool>
+// calls that MCP tool as the agent with the body as its arguments and
+// answers its result, so the browser test can act as an agent beside the
+// page.
 //
 // MANDALORE_BROWSER_MODE picks the layers (the plan's layer-failure runs):
 // "both" as shipped; "policy" stores and serves each row's raw HTML, the
@@ -83,6 +94,11 @@ func TestServeForBrowser(t *testing.T) {
 			_, _ = w.Write(out)
 		case r.URL.Path == "/canary/done":
 			once.Do(func() { close(done) })
+		case strings.HasPrefix(r.URL.Path, "/canary/mcp/") && r.Method == http.MethodPost && mode == "both":
+			args, _ := io.ReadAll(r.Body)
+			res := e.server.signets["/mcp"].call(r.Context(), pageAgent, strings.TrimPrefix(r.URL.Path, "/canary/mcp/"), args)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, textOf(res))
 		case strings.HasPrefix(r.URL.Path, "/canary/"):
 			mu.Lock()
 			hits[r.URL.Path]++
@@ -125,6 +141,28 @@ func TestServeForBrowser(t *testing.T) {
 		}
 		pucks = append(pucks, built{row.Row, puck})
 	}
+	var board map[string]string
+	if mode == "both" {
+		var img bytes.Buffer
+		pic := image.NewRGBA(image.Rect(0, 0, 40, 30))
+		for i := range pic.Pix {
+			pic.Pix[i] = 0x80
+		}
+		_ = png.Encode(&img, pic)
+		hostile := ""
+		for _, row := range rows {
+			if row.Row == 1 || row.Row == 6 {
+				hostile += row.HTML + "\n"
+			}
+		}
+		r := tool(t, e, "puck_save", map[string]any{"request_id": "browser-board-0000001", "puck": map[string]any{"scope": orchardScope, "title": "Board",
+			"blocks": []any{map[string]any{"type": "board", "elements": []any{
+				map[string]any{"id": "agent-1", "type": "rectangle", "x": 40, "y": 40, "width": 160, "height": 90, "strokeColor": "#1e1e1e"},
+				map[string]any{"id": "hostile-text", "type": "text", "x": 40, "y": 180, "width": 400, "height": 50, "text": hostile, "originalText": hostile, "fontSize": 16, "fontFamily": 5},
+				map[string]any{"id": "agent-image", "type": "image", "x": 300, "y": 40, "width": 80, "height": 60, "fileId": "agentpic1", "status": "saved"},
+			}, "files": map[string]string{"agentpic1": base64.StdEncoding.EncodeToString(img.Bytes())}}}}})
+		board = map[string]string{"puck": r["puck_id"].(string), "block": r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)}
+	}
 	e.enrollOwner(t)
 	u, _ := url.Parse(publicURL)
 	var cookie *http.Cookie
@@ -137,7 +175,7 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatal("no session cookie")
 	}
 	_, port, _ := strings.Cut(strings.TrimPrefix(e.tls.URL, "https://"), ":")
-	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks})
+	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board})
 	fmt.Printf("BROWSER_HARNESS %s\n", line)
 	select {
 	case <-done:

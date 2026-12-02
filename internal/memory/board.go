@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -186,6 +187,7 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		return nil
 	}
 	keptRead := false
+	var later []BoardElement
 	for _, e := range want {
 		if mentioned[e.ID] {
 			return out, invalidInput("element %s is listed twice", e.ID)
@@ -205,7 +207,9 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		case st.deleted == e.IsDeleted && sameContent(st.json, e.JSON):
 			continue
 		case st.seq > baseSeq:
-			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: st.seq})
+			// Someone else changed it since base_seq: their change stands.
+			// It's a conflict only if the agent changed it too (below).
+			later = append(later, e)
 		default:
 			if err := put(e.ID, e.JSON, st.version+1, e.IsDeleted); err != nil {
 				return out, err
@@ -213,6 +217,18 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			if e.IsDeleted {
 				out.deleted(e.ID)
 			}
+		}
+	}
+	if len(later) > 0 {
+		base, err := elementsAt(tx, blockID, baseSeq, later)
+		if err != nil {
+			return out, err
+		}
+		for _, e := range later {
+			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameContent(b.json, e.JSON) {
+				continue // sent back as it was at base_seq: not the agent's change
+			}
+			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: stored[e.ID].seq})
 		}
 	}
 	if partial {
@@ -233,6 +249,51 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			return out, err
 		}
 		out.deleted(id)
+	}
+	return out, nil
+}
+
+// elementsAt reads the given elements as they stood at seq, from the
+// board's change log. It finds each one's last change at or before seq
+// from the log's key columns alone (never reading the stored JSON of other
+// rows), then reads just those rows by primary key. Only elements someone
+// else changed after base_seq come here.
+func elementsAt(tx *signetdb.Tx, blockID string, seq int64, want []BoardElement) (map[string]storedElement, error) {
+	args := []any{blockID, seq}
+	marks := make([]string, len(want))
+	for i, e := range want {
+		marks[i] = "?"
+		args = append(args, e.ID)
+	}
+	rows, err := tx.QueryContext(bg, `SELECT element_id, max(seq) FROM board_changes WHERE block_id = ? AND seq <= ? AND element_id IN (`+
+		strings.Join(marks, ", ")+`) GROUP BY element_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	last := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		last[id] = at
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := map[string]storedElement{}
+	for id, at := range last {
+		var raw string
+		if err := tx.QueryRowContext(bg, `SELECT element FROM board_changes WHERE block_id = ? AND seq = ? AND element_id = ?`, blockID, at, id).Scan(&raw); err != nil {
+			return nil, err
+		}
+		var head struct {
+			IsDeleted bool `json:"isDeleted"`
+		}
+		_ = json.Unmarshal([]byte(raw), &head)
+		out[id] = storedElement{json: raw, deleted: head.IsDeleted}
 	}
 	return out, nil
 }
@@ -370,6 +431,9 @@ type BoardEditReceipt struct {
 	Seq     int64    `json:"seq"`
 	Applied []string `json:"applied"`
 	Stale   []string `json:"stale"`
+	// Current holds the stored JSON of each stale element, which won: the
+	// page adopts it, since nothing changed to stream it.
+	Current []json.RawMessage `json:"current,omitempty"`
 }
 
 // ApplyBoardEdits merges the page's element changes and images into a
@@ -407,6 +471,9 @@ func (s *Service) ApplyBoardEdits(puckID, blockID string, elements []BoardElemen
 			return err
 		}
 		out.Seq, out.Applied, out.Stale = p.Seq, []string{}, stale
+		for _, id := range stale {
+			out.Current = append(out.Current, json.RawMessage(stored[id].json))
+		}
 		if out.Stale == nil {
 			out.Stale = []string{}
 		}

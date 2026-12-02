@@ -8,8 +8,12 @@ import (
 	"fmt"
 	"image"
 	gopng "image/png"
+	"io"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +92,22 @@ func (p *pageScene) apply(ev sseEvent) {
 	}
 }
 
+// adopt takes the stored form of elements the page sent that lost, from
+// an edit's response, as the page does.
+func (p *pageScene) adopt(resp *http.Response) {
+	var d struct {
+		Stale map[string][]map[string]any `json:"stale"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&d) != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, e := range d.Stale[p.block] {
+		p.els[e["id"].(string)] = e
+	}
+}
+
 // local applies what the page itself sent, as Excalidraw holds its own
 // edits before the server echoes them.
 func (p *pageScene) local(batch []any) {
@@ -117,8 +137,19 @@ func (p *pageScene) live() map[string]map[string]any {
 // once and converge to one scene, in random interleavings. The page side
 // is the page's own protocol: the session cookie, the CSRF token, the
 // event stream and element batches with Excalidraw's versions.
+//
+// Both sides edit the base elements, so those merge under contention. Each
+// side deletes only its own elements, which the other never edits, so
+// every deletion must hold: a deleted element must be gone from the board
+// and from the page's view. Each side deletes at least one (round 5), and
+// the agent moves every element of its own each round, so dropping
+// tombstones or the server's version bump fails on every seed
+// (CONVERGE_SEED repeats one).
 func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
+	if v := os.Getenv("CONVERGE_SEED"); v != "" {
+		seed, _ = strconv.ParseUint(v, 10, 64)
+	}
 	t.Logf("seed %d", seed)
 	sig := testfixture.NewServerSignet(t, "converge")
 	e := startOAuth(t, sig)
@@ -144,12 +175,17 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 		for i := range rounds {
 			els, seq := boardScene(t, e, block)
 			var want []any
-			for id, el := range els {
-				if strings.HasPrefix(id, "agent-") && rng.IntN(4) == 0 && len(agentAdded) > 2 {
+			for _, id := range sortedKeys(els) {
+				el := els[id]
+				mine := strings.HasPrefix(id, "agent-")
+				if mine && (i == 5 && id == "agent-0" || rng.IntN(4) == 0 && len(agentAdded) > 2) {
 					agentDeleted[id] = true // left out: the agent deletes its own
 					continue
 				}
-				if rng.IntN(3) == 0 {
+				switch {
+				case mine:
+					el["x"] = el["x"].(float64) + 1
+				case strings.HasPrefix(id, "base-") && rng.IntN(3) == 0:
 					el["x"] = el["x"].(float64) + 1
 				}
 				want = append(want, el)
@@ -174,8 +210,8 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			var batch []any
 			inBatch := map[string]bool{}
 			for id, el := range scene.live() {
-				if rng.IntN(3) != 0 {
-					continue
+				if strings.HasPrefix(id, "agent-") || i == 5 && id == "page-0" || rng.IntN(3) != 0 {
+					continue // the agent's own elements are the agent's
 				}
 				inBatch[id] = true
 				c := map[string]any{}
@@ -190,7 +226,7 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			// The page also deletes its own elements, and sends colours the
 			// server writes in another form (M1: the page must adopt it).
 			for id, el := range scene.live() {
-				if strings.HasPrefix(id, "page-") && rng.IntN(6) == 0 && !inBatch[id] {
+				if strings.HasPrefix(id, "page-") && (i == 5 && id == "page-0" || rng.IntN(6) == 0) && !inBatch[id] {
 					c := map[string]any{}
 					for k, v := range el {
 						c[k] = v
@@ -208,7 +244,11 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			scene.local(batch)
 			resp := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("converge-page-%08d", i), "ops": []any{
 				map[string]any{"op": "elements", "block_id": block, "elements": batch}}}, "X-CSRF-Token", csrf)
-			if resp.StatusCode != http.StatusNoContent {
+			switch resp.StatusCode {
+			case http.StatusNoContent:
+			case http.StatusOK:
+				scene.adopt(resp)
+			default:
 				t.Errorf("page round %d: %d", i, resp.StatusCode)
 				return
 			}
@@ -236,6 +276,19 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 		p, ok := seen[id]
 		if !ok || p["version"] != el["version"] || p["versionNonce"] != el["versionNonce"] || p["x"] != el["x"] || p["y"] != el["y"] || p["strokeColor"] != el["strokeColor"] {
 			t.Fatalf("element %s: page %v, board %v", id, p, el)
+		}
+	}
+	if len(agentDeleted) == 0 || len(pageDeleted) == 0 {
+		t.Fatalf("deletions: agent %d, page %d", len(agentDeleted), len(pageDeleted))
+	}
+	for _, deleted := range []map[string]bool{agentDeleted, pageDeleted} {
+		for id := range deleted {
+			if _, ok := stored[id]; ok {
+				t.Errorf("%s was deleted but the board still holds it", id)
+			}
+			if _, ok := seen[id]; ok {
+				t.Errorf("%s was deleted but the page still shows it", id)
+			}
 		}
 	}
 	for id := range pageAdded {
@@ -353,5 +406,50 @@ func TestBoardPathsEndToEnd(t *testing.T) {
 	svg := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
 	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "board-page-00000003", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{}, "files": map[string]string{"f3": svg}}}}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("an SVG image from the page: %d", r.StatusCode)
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PR 6 attack review L1: an element the page sends that loses to the
+// stored one comes back in the response, so the page can adopt it, and a
+// refused element is named so the page can hold it aside.
+func TestPageEditReturnsLosingElements(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "boardstale")
+	e := startOAuth(t, sig)
+	r := tool(t, e, "puck_save", map[string]any{"request_id": "board-stale-puck-01", "puck": map[string]any{"scope": orchardScope, "title": "Board",
+		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("x1", 5)}}}}})
+	puck, block := r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+	e.enrollOwner(t)
+	// The stored x1 is version 1; the page sends version 1 with the
+	// highest nonce, which loses the tie.
+	lose := rect("x1", 99)
+	lose["version"], lose["versionNonce"] = 1, 2147483647
+	resp := pageEdit(t, e, puck, map[string]any{"edit_id": "board-stale-edit-01", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{lose}}}})
+	var body struct {
+		Stale map[string][]map[string]any `json:"stale"`
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || len(body.Stale[block]) != 1 || body.Stale[block][0]["x"] != float64(5) {
+		t.Fatalf("a losing edit: %d %s", resp.StatusCode, raw)
+	}
+	win := rect("x1", 7)
+	win["version"], win["versionNonce"] = 2, 1
+	if resp := pageEdit(t, e, puck, map[string]any{"edit_id": "board-stale-edit-02", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{win}}}}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("a winning edit: %d", resp.StatusCode)
+	}
+	far := rect("far-1", 5)
+	far["x"], far["version"], far["versionNonce"] = 5e6, 1, 1
+	resp = pageEdit(t, e, puck, map[string]any{"edit_id": "board-stale-edit-03", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{win, far}}}})
+	text, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(text), "elements[1] (far-1)") {
+		t.Fatalf("a refused element: %d %s", resp.StatusCode, text)
 	}
 }

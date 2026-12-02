@@ -32,7 +32,7 @@ import (
 var (
 	puckRoute  = regexp.MustCompile(`^/p/(puck-[0-9a-hjkmnp-tv-z]{26})(/events|/edits)?$`)
 	blobRoute  = regexp.MustCompile(`^/b/([0-9a-f]{64})$`)
-	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9._-]+)$`)
+	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)$`)
 )
 
 // pagePath reports whether a path belongs to the pages.
@@ -53,7 +53,7 @@ var heartbeat = 25 * time.Second
 // pagePolicy is a puck page's content security policy (the plan's
 // "Script in the owner's signed-in origin", layer 2).
 func pagePolicy(nonce string) string {
-	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self'; " +
+	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self' data: blob:; " +
 		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }
 
@@ -571,15 +571,28 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	}
 	// Board edits merge by Excalidraw's version rule, so a batch sent
 	// twice changes nothing the second time.
+	// Elements the page sent that lost (the stored one won) come back in
+	// the response with their stored form, for the page to adopt: nothing
+	// changed on the server, so no event carries them.
+	current := map[string][]json.RawMessage{}
 	for _, be := range boards {
-		if _, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files); err != nil {
+		r, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files)
+		if err != nil {
 			g.wrote()
 			pageEditFailure(w, err)
 			return
 		}
+		if len(r.Current) > 0 {
+			current[be.block] = append(current[be.block], r.Current...)
+		}
 	}
 	g.wrote()
-	w.WriteHeader(http.StatusNoContent)
+	if len(current) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stale": current})
 }
 
 // pageBoard checks the page's board elements and images. Images arrive as
@@ -593,7 +606,7 @@ func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memor
 			if errors.Is(err, board.ErrTooLarge) {
 				status = http.StatusRequestEntityTooLarge
 			}
-			return nil, nil, status, fmt.Sprintf("elements[%d]: %v", j, err)
+			return nil, nil, status, fmt.Sprintf("elements[%d] (%s): %v", j, elementID(raw), err)
 		}
 		elements = append(elements, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
 	}
@@ -683,4 +696,16 @@ func imageType(b []byte) string {
 		return "image/webp"
 	}
 	return ""
+}
+
+// elementID is a refused element's id, for the page to hold it aside;
+// only an id of the element pattern's characters is echoed.
+func elementID(raw json.RawMessage) string {
+	var e struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &e) != nil || !fileIDPattern.MatchString(e.ID) {
+		return ""
+	}
+	return e.ID
 }

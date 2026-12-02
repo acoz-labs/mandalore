@@ -10,6 +10,11 @@
   const status = document.getElementById("status");
   const puck = main.dataset.puck;
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  // This script's nonce and directory: the board module loads beside it.
+  const self = document.currentScript;
+  if (!(self instanceof HTMLScriptElement)) throw new Error("the page script must load as a script file");
+  const nonce = self.nonce;
+  const assetBase = new URL(".", self.src).href;
   let seq = Number(main.dataset.seq) || 0;
 
   const say = (text) => { status.textContent = text; };
@@ -92,13 +97,7 @@
         section.replaceChildren(renderHTML(b.html || ""), button);
       }
     }
-    else if (b.type === "board" && !section.firstChild) {
-      const note = el("p", "board-note", "Board: ");
-      note.append(el("span", "board-count", "0"), document.createTextNode(" elements."));
-      const box = el("div", "board");
-      box.append(note);
-      section.replaceChildren(box);
-    } else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
+    else if (b.type === "board" && !section.firstChild) section.replaceChildren(el("div", "board")); else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
     place(section);
   }
 
@@ -182,22 +181,82 @@
     document.title = p.title;
     if (ev.lastEventId) seq = Number(ev.lastEventId);
   });
-  // Boards: each board's scene, kept by Excalidraw's rule (a higher
-  // version wins; on a tie, the lower nonce). The board's editor reads it
-  // (#312 PR 6); until then the page shows the element count.
-  const scenes = new Map();
+  // Boards: Excalidraw (the board module, bundled with it) on each board
+  // block. The module loads by this script's nonce when the first board
+  // event arrives; pushes for a board wait in its queue until it mounts.
+  const boards = new Map();
+  let moduleLoading = null;
+  function loadBoardModule() {
+    if (!moduleLoading) {
+      moduleLoading = new Promise((resolve, reject) => {
+        const css = el("link");
+        css.rel = "stylesheet";
+        css.href = assetBase + "excalidraw/excalidraw.css";
+        const script = el("script");
+        script.nonce = nonce;
+        script.src = assetBase + "excalidraw/board.js";
+        script.onload = () => (window.MandaloreBoard && typeof window.MandaloreBoard.mount === "function"
+          ? resolve(window.MandaloreBoard) : reject(new Error("The board didn't start; reload the page.")));
+        script.onerror = () => reject(new Error("The board didn't load; reload the page."));
+        document.head.append(css, script);
+      });
+    }
+    return moduleLoading;
+  }
+  function boardOf(blockId, section) {
+    let b = boards.get(blockId);
+    if (b) return b;
+    b = { pending: [], handle: null };
+    boards.set(blockId, b);
+    loadBoardModule().then((mod) => {
+      const box = section.querySelector(".board") || section.appendChild(el("div", "board"));
+      box.replaceChildren();
+      b.handle = mod.mount(box, { send: (elements, files) => sendBoard(blockId, elements, files), say, nonce });
+      for (const [data, whole] of b.pending.splice(0)) b.handle.push(data, whole);
+    }, (err) => say(err.message));
+    return b;
+  }
+  // sendBoard posts one board batch and says what became of it (the board
+  // module's send): ok, with the stored form of elements that lost;
+  // retry; refused, naming the element or that an image was; pause;
+  // stop, when the session has ended.
+  async function sendBoard(blockId, elements, files) {
+    let r;
+    try {
+      r = await fetch("/p/" + encodeURIComponent(puck) + "/edits", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ edit_id: crypto.randomUUID(), ops: [{ op: "elements", block_id: blockId, elements, files }] }),
+      });
+    } catch {
+      say("Board not saved yet; retrying.");
+      return { result: "retry" };
+    }
+    if (r.status === 200) {
+      const body = await r.json().catch(() => ({}));
+      return { result: "ok", current: (body.stale && body.stale[blockId]) || [] };
+    }
+    if (r.ok) return { result: "ok" };
+    if (r.status === 401 || r.status === 403) { say("Signed out; reload the page to sign in again. Board changes since aren't saved."); return { result: "stop" }; }
+    if (r.status === 503 || r.status >= 500) { say("Board not saved yet; retrying."); return { result: "retry" }; }
+    const text = (await r.text()).slice(0, 300);
+    const named = text.match(/elements\[\d+\] \(([A-Za-z0-9_-]+)\)/);
+    if ((r.status === 400 || r.status === 413) && (named || /^ops\[\d+\]: files/.test(text))) {
+      say("A board element wasn't saved: " + text.replace(/^ops\[\d+\]: /, ""));
+      return named ? { result: "refused", id: named[1] } : { result: "refused", files: true };
+    }
+    say("Board change not saved (" + r.status + "); trying again shortly.");
+    return { result: "pause" };
+  }
   function applyElements(data, whole) {
     const section = sectionOf(data.block_id);
     if (!section) return;
-    let scene = scenes.get(data.block_id);
-    if (whole || !scene) { scene = new Map(); scenes.set(data.block_id, scene); }
-    for (const e of data.elements) {
-      const have = scene.get(e.id);
-      if (!have || e.version > have.version || (e.version === have.version && e.versionNonce < have.versionNonce)) scene.set(e.id, e);
-    }
-    const count = section.querySelector(".board-count");
-    if (count) count.textContent = String([...scene.values()].filter((e) => !e.isDeleted).length);
+    const b = boardOf(data.block_id, section);
+    if (b.handle) b.handle.push(data, whole);
+    else b.pending.push([data, whole]);
   }
+  // The browser test reads and flushes boards through this.
+  window.__mandaloreBoards = boards;
   source.addEventListener("scene", (ev) => applyElements(JSON.parse(ev.data), true));
   source.addEventListener("elements", (ev) => applyElements(JSON.parse(ev.data), false));
   source.addEventListener("record", (ev) => applyLive("record", JSON.parse(ev.data)));

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Rebuilds the puck page's vendored assets (docs/development.md): installs
+# web/holotable's locked dependencies with no install scripts, bundles the
+# board module with Excalidraw into internal/holotable/assets/excalidraw/,
+# and rewrites internal/holotable/assets/SHA256SUMS. Needs Node (mise.toml)
+# and the npm registry; bin/ci never runs this, it checks the result
+# (bin/check-holotable-assets).
+#
+#   bin/vendor-holotable          rebuild the bundle and the sums
+#   bin/vendor-holotable --sums   rewrite only the sums (after editing the
+#                                 page's own page.js or page.css)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+assets=internal/holotable/assets
+if [[ "${1:-}" != "--sums" ]]; then
+  want="$(sed -n 's/^node = "\(.*\)"/\1/p' mise.toml)"
+  have="$(node --version)"
+  [[ "v$want" == "$have" ]] || { echo "node $have isn't the pinned v$want: mise install" >&2; exit 2; }
+  (cd web/holotable && npm ci --ignore-scripts --no-audit --no-fund)
+  node web/holotable/build.mjs "$PWD/$assets/excalidraw"
+fi
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+(cd "$assets" && find . -type f ! -name SHA256SUMS ! -name '.*' | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do
+  shasum -a 256 "$f"
+done) > "$tmp"
+mv "$tmp" "$assets/SHA256SUMS"
+echo "wrote $assets/SHA256SUMS ($(wc -l < "$assets/SHA256SUMS" | tr -d ' ') files)"

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Checks the puck page's embedded assets (bin/ci; docs/development.md):
+# every file matches internal/holotable/assets/SHA256SUMS, the folder holds
+# exactly the listed files, and every http(s) URL in them is one
+# web/holotable/allowed-urls.txt lists. No network, no npm.
+set -euo pipefail
+cd "$(dirname "$0")/../internal/holotable/assets"
+shasum -a 256 --quiet -c SHA256SUMS || { echo "holotable assets don't match SHA256SUMS: rerun bin/vendor-holotable" >&2; exit 1; }
+listed="$(sed 's/^[0-9a-f]\{64\}  //' SHA256SUMS | LC_ALL=C sort)"
+present="$(find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)"
+if [[ "$listed" != "$present" ]]; then
+  echo "holotable assets differ from SHA256SUMS's list:" >&2
+  diff <(echo "$listed") <(echo "$present") >&2 || true
+  exit 1
+fi
+allowed="$(grep -v -E '^(#|$)' ../../../web/holotable/allowed-urls.txt | LC_ALL=C sort -u)"
+# Advisory: a static scan can't see a URL built from pieces; the browser
+# test, which fails on any request off the server, is the gate for loads.
+found="$(grep -a -h -o -i -E '(https?|wss?)://[A-Za-z0-9./_@?=&%#:-]+' $(sed 's/^[0-9a-f]\{64\}  //' SHA256SUMS | grep -E '\.(js|css|json)$') | LC_ALL=C sort -u)"
+unlisted="$(LC_ALL=C comm -23 <(echo "$found") <(echo "$allowed"))"
+if [[ -n "$unlisted" ]]; then
+  echo "URLs in the holotable assets that web/holotable/allowed-urls.txt doesn't list:" >&2
+  echo "$unlisted" >&2
+  exit 1
+fi
+echo "holotable assets: $(wc -l < SHA256SUMS | tr -d ' ') files match SHA256SUMS; every URL reviewed"

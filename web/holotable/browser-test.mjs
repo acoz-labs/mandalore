@@ -19,14 +19,30 @@
 //   sanitizer  sanitized rows, no policy header: no canary of either kind.
 // No mode but the calibration may load anything from another origin; a
 // request the policy blocks before it leaves counts as not loaded.
+//
+// In "both" it then opens a board (#312 PR 6) with the real Excalidraw:
+// every request must go to the server, with no policy violation and no
+// worker; fonts load from /h/; the agent's elements (hostile text among
+// them) and image show; the test draws a freehand stroke and each other
+// kind of element with Excalidraw's own tools while an agent saves over
+// MCP, and the page and the server must end with the same scene.
+// --record writes what the page sent for each element, as Excalidraw
+// made it, to internal/holotable/board/testdata/excalidraw-elements.json
+// (the board package's tests and PR 7's renderer read it).
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
+import { join } from "node:path";
 import puppeteer from "puppeteer-core";
 
 const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const modes = (process.argv[2] || "neither,both,policy,sanitizer").split(",");
+const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+const record = process.argv.includes("--record");
+// --board-only skips the hostile rows (while working on the board).
+const boardOnly = process.argv.includes("--board-only");
+const modes = (args[0] || "neither,both,policy,sanitizer").split(",");
 // Rows whose script ran with both layers off (filled by the calibration).
 let ranScript = null;
 
@@ -58,7 +74,7 @@ async function runMode(mode) {
   const failures = [];
   const perRow = [];
   try {
-    for (const { row, puck } of info.rows) {
+    for (const { row, puck } of boardOnly ? [] : info.rows) {
       const page = await browser.newPage();
       await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
       const offsite = [];
@@ -119,6 +135,7 @@ async function runMode(mode) {
       perRow.push({ row, violations: violations.length });
       await page.close();
     }
+    if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
@@ -148,6 +165,240 @@ async function runMode(mode) {
     }
   }
   return failures;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A synthetic 24 × 16 PNG the owner inserts from disk, built here.
+function ownerPNG(width = 24, height = 16) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const stride = 1 + width * 3;
+  const rows = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) rows.fill((x * 7 + y * 3) & 0xff, y * stride + 1 + x * 3, y * stride + 4 + x * 3);
+  }
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+async function boardRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const fail = (m) => failures.push("board: " + m);
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 1000 });
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const requests = [];
+  const sent = new Map(); // element id -> the last form the page sent
+  const problems = [];
+  page.on("request", (r) => {
+    requests.push(r.url());
+    if (r.method() === "POST" && r.url().endsWith("/edits")) {
+      for (const op of JSON.parse(r.postData() || "{}").ops || []) for (const e of op.elements || []) sent.set(e.id, e);
+    }
+  });
+  // data: and blob: URLs are the page's own bytes, never a network load.
+  const offServer = (u) => !u.startsWith(origin + "/") && !u.startsWith("data:") && !u.startsWith("blob:" + origin + "/");
+  page.on("requestfailed", (r) => { if (offServer(r.url())) problems.push("request off the server: " + r.url()); });
+  page.on("requestfinished", (r) => { if (offServer(r.url())) problems.push("request off the server: " + r.url()); });
+  page.on("workercreated", (w) => problems.push("a worker started: " + w.url().slice(0, 80)));
+  page.on("pageerror", (e) => problems.push("page error: " + e.message));
+  await page.evaluateOnNewDocument(() => {
+    window.__violations = [];
+    document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
+    // A tripwire on every worker the page tries to start, whether or not
+    // the policy would let it: the page must start none.
+    window.__workers = [];
+    for (const name of ["Worker", "SharedWorker"]) {
+      const real = window[name];
+      if (!real) continue;
+      window[name] = new Proxy(real, {
+        construct(target, args) {
+          window.__workers.push(name + " " + String(args[0]).slice(0, 60));
+          return Reflect.construct(target, args);
+        },
+      });
+    }
+  });
+  await page.goto(origin + "/p/" + info.board.puck, { waitUntil: "load", timeout: 15000 });
+  const mcp = (tool, args) => page.evaluate(async (tool, args) => {
+    const r = await fetch("/canary/mcp/" + tool, { method: "POST", body: JSON.stringify(args) });
+    return r.json();
+  }, tool, args);
+  const live = () => page.evaluate(() => {
+    const b = [...window.__mandaloreBoards.values()][0];
+    if (!b || !b.handle) return null;
+    const held = new Set(b.handle.held());
+    return b.handle.elements().filter((e) => !held.has(e.id)).map((e) => ({ id: e.id, type: e.type, version: e.version, versionNonce: e.versionNonce, x: e.x }));
+  });
+  const flush = () => page.evaluate(() => [...window.__mandaloreBoards.values()][0].handle.flush());
+  const stored = async () => {
+    const r = await mcp("get", { id: info.board.block });
+    if (!r.ok) throw new Error("get: " + JSON.stringify(r.error));
+    return { seq: r.result.block.seq, elements: r.result.block.elements };
+  };
+  try {
+    await page.waitForFunction(() => {
+      const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0];
+      return b && b.handle && b.handle.elements().length >= 3;
+    }, { timeout: 20000 });
+  } catch {
+    fail("the board never showed the agent's three elements: " + JSON.stringify(await live().catch(() => null)));
+    await page.close();
+    return;
+  }
+  const canvas = await page.$("canvas.interactive");
+  const box = await canvas.boundingBox();
+  const at = (x, y) => [box.x + x, box.y + y];
+  const tool = async (name) => {
+    await page.click(`[data-testid="toolbar-${name}"]`);
+    await sleep(100);
+  };
+  const drag = async (from, to, steps = 8) => {
+    await page.mouse.move(...at(...from));
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i++) await page.mouse.move(...at(from[0] + ((to[0] - from[0]) * i) / steps, from[1] + ((to[1] - from[1]) * i) / steps));
+    await page.mouse.up();
+    await sleep(150);
+  };
+  // Everything is drawn right of x 280: a drawing tool opens Excalidraw's
+  // properties panel over the left of the canvas.
+  // A freehand stroke: a wave left to right.
+  await tool("freedraw");
+  await page.mouse.move(...at(300, 420));
+  await page.mouse.down();
+  for (let i = 1; i <= 40; i++) await page.mouse.move(...at(300 + i * 8, 420 + Math.round(40 * Math.sin(i / 4))));
+  await page.mouse.up();
+  await sleep(200);
+  // Each other kind of element Excalidraw draws from its toolbar.
+  await tool("rectangle"); await drag([300, 260], [380, 330]);
+  await tool("diamond"); await drag([420, 260], [500, 340]);
+  await tool("ellipse"); await drag([540, 260], [640, 330]);
+  await tool("arrow"); await drag([300, 500], [450, 570]);
+  await tool("line"); await drag([500, 520], [700, 560]);
+  await tool("text");
+  await page.mouse.click(...at(450, 160));
+  await sleep(150);
+  await page.keyboard.type("drawn on the page");
+  await page.keyboard.press("Escape");
+  await sleep(200);
+  // An image from the owner's disk, dropped on the board (Excalidraw's
+  // image tool opens the File System Access picker, which a test can't
+  // drive; a drop takes the same insert path).
+  const drop = (b64, name, type, x, y) => page.evaluate(async (b64, name, type, x, y) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const data = new DataTransfer();
+    data.items.add(new File([bytes], name, { type }));
+    const target = document.querySelector(".excalidraw .excalidraw-container") || document.querySelector(".excalidraw");
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }));
+    }
+  }, b64, name, type, x, y);
+  await drop(ownerPNG().toString("base64"), "owner.png", "image/png", ...at(720, 300));
+  await sleep(1000);
+  // A photo-sized image, which Excalidraw resizes before it saves: the
+  // resize outlasts a 150 ms batch, so it must save once it has a fileId.
+  await drop(ownerPNG(3600, 2400).toString("base64"), "photo.png", "image/png", ...at(760, 420));
+  await sleep(3000);
+  // An SVG image the server doesn't keep: held on the page with a note,
+  // and the edits after it still save (the rectangle checked below).
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#888"/></svg>';
+  await drop(Buffer.from(svg).toString("base64"), "owner.svg", "image/svg+xml", ...at(760, 200));
+  await sleep(1000);
+  await tool("rectangle");
+  await drag([620, 160], [700, 220]);
+  await sleep(400);
+  const note = await page.evaluate(() => document.getElementById("status").textContent);
+  if (!/aren't saved/.test(note)) fail(`no note for the held SVG image: ${JSON.stringify(note)}`);
+  await flush();
+  // An agent saves while the page draws: five rounds, each a rectangle
+  // on the page and an ellipse plus a move of the agent's rectangle over
+  // MCP, without waiting for either to land.
+  for (let i = 0; i < 5; i++) {
+    await tool("rectangle");
+    const drawing = drag([300 + i * 100, 600], [370 + i * 100, 660]);
+    const agent = (async () => {
+      const { seq, elements } = await stored();
+      const mine = elements.find((e) => e.id === "agent-1");
+      const r = await mcp("puck_save", { request_id: `browser-agent-${String(i).padStart(8, "0")}`, puck: { puck_id: info.board.puck, blocks: [{ block_id: info.board.block, base_seq: seq, partial: true,
+        elements: [{ ...mine, x: mine.x + 10 }, { id: `agent-e${i}`, type: "ellipse", x: 120 + i * 150, y: 780, width: 80, height: 50 }] }] } });
+      if (!r.ok) fail(`agent save ${i}: ${JSON.stringify(r.error)}`);
+    })();
+    await Promise.all([drawing, agent]);
+  }
+  await sleep(500);
+  await flush();
+  // Converged: the same live elements, versions and nonces on both sides.
+  let same = false;
+  let pageEls = [];
+  let server = [];
+  for (let tries = 0; tries < 20 && !same; tries++) {
+    await sleep(500);
+    pageEls = await live();
+    server = (await stored()).elements;
+    const key = (e) => `${e.id}@${e.version}/${e.versionNonce}`;
+    same = JSON.stringify(pageEls.map(key).sort()) === JSON.stringify(server.map(key).sort());
+  }
+  if (!same) fail(`the page and the server differ: page ${JSON.stringify(pageEls.map((e) => e.id + "@" + e.version).sort())}, server ${JSON.stringify(server.map((e) => e.id + "@" + e.version).sort())}`);
+  const types = new Set(server.map((e) => e.type));
+  for (const t of ["freedraw", "rectangle", "diamond", "ellipse", "arrow", "line", "text", "image"]) if (!types.has(t)) fail(`no ${t} element on the server`);
+  for (let i = 0; i < 5; i++) if (!pageEls.some((e) => e.id === `agent-e${i}`)) fail(`the agent's ellipse ${i} isn't on the page`);
+  const agentRect = server.find((e) => e.id === "agent-1");
+  if (!agentRect || agentRect.x !== 90) fail(`the agent's five moves: x is ${agentRect && agentRect.x}, want 90`);
+  // agent-1, the page's first rectangle, five rounds and the one drawn
+  // after the held SVG.
+  if (server.filter((e) => e.type === "rectangle").length < 8) fail("the page's rectangles didn't all reach the server");
+  const held = await page.evaluate(() => [...window.__mandaloreBoards.values()][0].handle.held().length);
+  if (held !== 1) fail(`elements held on the page: ${held}, want the SVG image only`);
+  const stroke = server.find((e) => e.type === "freedraw");
+  if (!stroke || stroke.points.length < 20) fail(`the freehand stroke: ${stroke ? stroke.points.length + " points" : "missing"}`);
+  if (!requests.some((u) => u.startsWith(origin + "/h/") && u.includes("/excalidraw/fonts/"))) fail("no font loaded from /h/");
+  if (!requests.some((u) => /\/b\/[0-9a-f]{64}$/.test(u))) fail("the agent's image wasn't fetched");
+  const pageImages = server.filter((e) => e.type === "image" && e.id !== "agent-image");
+  if (pageImages.length !== 2) fail(`the owner's images on the server: ${pageImages.length}, want the two PNGs`);
+  const workers = await page.evaluate(() => window.__workers);
+  if (workers.length) fail("the page started workers: " + workers.join("; "));
+  const files = (await mcp("get", { id: info.board.block })).result.block.files || {};
+  for (const pageImage of pageImages) {
+    if (!/^\/b\/[0-9a-f]{64}$/.test(files[pageImage.fileId] || "")) fail(`the owner's image didn't reach the server: ${JSON.stringify(pageImage)} ${JSON.stringify(files)}`);
+  }
+  // Open Excalidraw's own UI (a colour popover, the main menu, the
+  // help dialog, the library sidebar), which injects styles and portals.
+  let opened = 0;
+  await tool("rectangle");
+  for (const selector of [".App-menu__left .color-picker__button.active-color", ".dropdown-menu-button", ".help-icon", ".sidebar-trigger"]) {
+    const handle = await page.$(selector);
+    if (!handle) { fail(`no ${selector} to open`); continue; }
+    await handle.click().catch((e) => fail(`${selector}: ${e.message}`));
+    await sleep(400);
+    opened++;
+    await page.keyboard.press("Escape");
+    await sleep(200);
+  }
+  const violations = await page.evaluate(() => window.__violations);
+  if (violations.length) fail("policy violations: " + [...new Set(violations)].join("; "));
+  for (const p of [...new Set(problems)]) fail(p);
+  console.log(`board: ${server.length} elements converged (${[...types].sort().join(", ")}); stroke of ${stroke ? stroke.points.length : 0} points; ` +
+    `${requests.filter((u) => u.includes("/excalidraw/fonts/")).length} font request(s) to /h/; ${opened} panels opened; ${violations.length} policy violations`);
+  if (record) {
+    const out = {
+      note: "Elements as Excalidraw 0.18.1 made them and the page sent them, recorded by bin/holotable-browser-test --record (#312 PR 6). Synthetic.",
+      elements: [...sent.values()].filter((e) => !e.isDeleted && !e.id.startsWith("agent") && e.id !== "hostile-text").sort((a, b) => (a.type + a.id).localeCompare(b.type + b.id)),
+    };
+    mkdirSync(join(repo, "internal/holotable/board/testdata"), { recursive: true });
+    writeFileSync(join(repo, "internal/holotable/board/testdata/excalidraw-elements.json"), JSON.stringify(out, null, 1) + "\n");
+    console.log(`board: recorded ${out.elements.length} elements`);
+  }
+  await page.close();
 }
 
 let failed = false;
