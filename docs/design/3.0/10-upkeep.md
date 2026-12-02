@@ -86,6 +86,23 @@ prompts are waiting (as built, they wait before starting).
   or `fail`), so a container's health check, which only needs the server
   to answer, keeps working while a check fails.
 
+### Build decisions (issue 2, #296 PR 3)
+
+- **Embedding and its supervision** run in their own worker and
+  supervisor, not as scheduled tasks: the worker drains the queue
+  continuously, and the supervisor restarts `llama-server` with backoff
+  (1 s doubling to a minute) after an exit or three failed health checks
+  (every 15 s). A scheduled `embedder` task, every minute, records health:
+  `ok` while up or with none configured (keyword-only by choice isn't a
+  fault), `warn` after 5 minutes down or when the server refused to start
+  the model (its file's hash differs).
+- **Index upkeep** (`search index`, daily, heavy, per signet) checks the
+  whole index against history rather than a sample, since it is cheap at
+  this scale, and rebuilds it when it differs: the index is derived, so a
+  rebuild repairs nothing that holds evidence. It also optimizes FTS5 and
+  prunes vectors of removed items and, once the configured model covers
+  every item, of older models.
+
 ## Reasons
 
 - Every one of these tasks is mechanical and safe to run without asking;

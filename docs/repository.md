@@ -166,6 +166,12 @@ Document any required deviation in `docs/development.md`.
   single-threaded tests (the public evaluation, latency) in a plain-build
   `bin/ci` step and skip them under the race detector (`raceEnabled`), or
   split the package's slow tests.
+- A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
+  there is already about 95, so tests that start the embedder use
+  `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
+  killed mid-run (a timeout, a stopped `bin/ci`) skips its cleanups and
+  leaves fake `llama-server` children and `/tmp/me*` directories: check
+  with `ps` and stop each by its PID (#296 PR 3).
 - Latency asserts in `bin/ci` assert only the bound the spec sets (the warm
   path); everything else gets a loose tripwire. Post-write p95 runs near
   300 ms under load.

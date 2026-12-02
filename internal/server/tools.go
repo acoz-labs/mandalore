@@ -204,6 +204,11 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	if len(raw) == 0 {
 		raw = []byte(`{}`)
 	}
+	if name == "memory_context" && s.lookups != nil {
+		// Embedding waits while a prompt lookup is waiting or running.
+		s.lookups.Add(1)
+		defer s.lookups.Add(-1)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil {

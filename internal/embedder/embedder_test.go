@@ -5,13 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,64 +17,21 @@ import (
 	"syscall"
 	"testing"
 	"time"
-)
 
-var (
-	fakeOnce sync.Once
-	fakeDir  string
-	fakeErr  error
+	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
 )
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if fakeDir != "" {
-		os.RemoveAll(fakeDir)
-	}
+	embedtest.Cleanup()
 	os.Exit(code)
 }
 
-// fakeBinary builds fakeembed once and copies it to dir/llama-server, so
-// each test has its own mode file beside its own binary.
 func fakeBinary(t *testing.T, dir string, m map[string]any) string {
-	t.Helper()
-	fakeOnce.Do(func() {
-		fakeDir, fakeErr = os.MkdirTemp("", "fakeembed")
-		if fakeErr == nil {
-			out, err := exec.Command("go", "build", "-o", filepath.Join(fakeDir, "fakeembed"), "./fakeembed").CombinedOutput()
-			if err != nil {
-				fakeErr = errors.New(string(out))
-			}
-		}
-	})
-	if fakeErr != nil {
-		t.Fatal(fakeErr)
-	}
-	raw, err := os.ReadFile(filepath.Join(fakeDir, "fakeembed"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, "llama-server")
-	if err := os.WriteFile(bin, raw, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if m != nil {
-		data, _ := json.Marshal(m)
-		os.WriteFile(bin+".mode", data, 0600)
-	}
-	return bin
+	return embedtest.Binary(t, dir, m)
 }
 
-// shortDir is a test directory short enough for a Unix socket path under
-// it; t.TempDir() on macOS is too long.
-func shortDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "me")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
+func shortDir(t *testing.T) string { return embedtest.ShortDir(t) }
 
 func fakeModel(t *testing.T, dir string) (string, string) {
 	t.Helper()

@@ -454,3 +454,34 @@ mandalore eval --set PRIVATE-SET --out DIR --corrections DIR/corrections.jsonl
   temporary worktree, adds the harness, edits no v2.5.1 file, and runs
   v2.5.1's own ranking) and commit the regenerated file. It is
   byte-identical on rerun.
+
+## A 3.0 server and its embedder, locally
+
+The private evaluation and any hands-on check of meaning search need the
+real model on a development machine. Nothing here touches a live server or
+signet; use synthetic or copied signets only.
+
+```sh
+bin/fetch-embedder ~/mandalore-embedder        # outside any repository; prints the "embedder" object
+go build -o ~/mandalore-dev/mandalore ./cmd/mandalore
+~/mandalore-dev/mandalore signet create-db --to ~/mandalore-dev/signets/dev/signet.db --name Dev --device-label "Dev server"
+# Write ~/mandalore-dev/server.json (docs/server.md, Configuration) with the
+# signet and the "embedder" object, and a short state_dir such as ~/mandalore-dev/state.
+~/mandalore-dev/mandalore server status --config ~/mandalore-dev/server.json
+~/mandalore-dev/mandalore serve --config ~/mandalore-dev/server.json
+```
+
+- `bin/fetch-embedder` downloads llama.cpp build b12909's release asset
+  for this platform and Qwen3-Embedding-0.6B Q8_0 from a pinned revision,
+  refusing either unless its SHA-256 matches. It refuses a directory
+  inside a Git repository. `bin/ci` never runs it, and no test needs it:
+  tests use a fake `llama-server` (`internal/embedder/fakeembed`) or a
+  loopback test endpoint.
+- The server's health (`server status`) shows `embedder` as `ok` once the
+  model is up; it warns if the embedder has been down 5 minutes.
+- The opt-in smoke test runs the real model under supervision:
+
+  ```sh
+  MANDALORE_EMBEDDER_BINARY=… MANDALORE_EMBEDDER_MODEL=… MANDALORE_EMBEDDER_SHA256=… \
+    go test -count=1 -run TestRealModelSmoke -v ./internal/embedder
+  ```

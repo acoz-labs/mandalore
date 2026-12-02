@@ -21,6 +21,13 @@ type Matrix struct {
 // NewMatrix is an empty matrix.
 func NewMatrix() *Matrix { return &Matrix{index: map[string]int{}} }
 
+// Reset empties the matrix.
+func (m *Matrix) Reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ids, m.shas, m.data, m.index = nil, nil, nil, map[string]int{}
+}
+
 // Len is the number of vectors.
 func (m *Matrix) Len() int {
 	m.mu.RLock()

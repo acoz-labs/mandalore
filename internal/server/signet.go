@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
@@ -49,14 +50,17 @@ type signet struct {
 	contexts contextSessions
 
 	kick chan struct{}
-	// inflight is the server's count of requests being served.
-	inflight *atomic.Int64
+	// inflight is the server's count of requests being served; lookups its
+	// count of per-prompt lookups, which embedding yields to.
+	inflight, lookups *atomic.Int64
+	// matrix holds this signet's vectors for the configured model.
+	matrix *embedder.Matrix
 }
 
 // timing is the backup loop's poll interval, canon's refresh interval and
 // how often upkeep looks for due tasks.
 type timing struct {
-	debounce, canon, upkeep time.Duration
+	debounce, canon, upkeep, embedIdle time.Duration
 }
 
 // canonTransport rewrites canon source locators to local test remotes. Only

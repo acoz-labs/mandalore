@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
@@ -42,6 +43,9 @@ type Config struct {
 	Backup *backup.Config `json:"backup,omitempty"`
 	// Upkeep overrides the health thresholds; see UpkeepConfig.
 	Upkeep *UpkeepConfig `json:"upkeep,omitempty"`
+	// Embedder is meaning search's model (docs/server.md); without it the
+	// server runs keyword-only.
+	Embedder *embedder.Config `json:"embedder,omitempty"`
 }
 
 // ServerDB is the server's own state database, in state_dir, where
@@ -207,6 +211,16 @@ func (c Config) Validate() error {
 	}
 	if err := c.Upkeep.validate(); err != nil {
 		return err
+	}
+	if c.Embedder != nil {
+		if err := c.Embedder.Validate(); err != nil {
+			return fmt.Errorf("embedder: %w", err)
+		}
+		if c.Embedder.Supervised() {
+			if _, err := embedder.SocketPath(c.StateDir); err != nil {
+				return fmt.Errorf("embedder: %w", err)
+			}
+		}
 	}
 	if c.CanonRefreshMinutes != 0 && (c.CanonRefreshMinutes < 1 || c.CanonRefreshMinutes > 1440) {
 		return errors.New("canon_refresh_minutes requires 1–1440")

@@ -105,8 +105,9 @@ const (
 // observationDays is how long client observation rows are kept.
 const observationDays = 90
 
-// tasks is this build's upkeep. Embedding, index upkeep, adoption syncs and
-// droid jobs come with issues 2 and 5.
+// tasks is this build's upkeep. Embedding itself runs in its own worker
+// (embedding.go); adoption syncs and droid jobs come with later PRs and
+// issue 5.
 func (s *Server) tasks() []upkeep.Task {
 	var out []upkeep.Task
 	add := func(name, scope string, every time.Duration, heavy bool, run func(context.Context) *upkeep.Result) {
@@ -140,6 +141,7 @@ func (s *Server) tasks() []upkeep.Task {
 			}
 			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("marked %d, cleared %d, deleted %d blobs", r.Marked, r.Cleared, r.Deleted)}
 		})
+		add("search index", slug, daily, true, func(ctx context.Context) *upkeep.Result { return s.indexUpkeep(ctx, g) })
 		path := g.config.Database
 		add("database check", slug, weekly, true, func(ctx context.Context) *upkeep.Result {
 			c, err := memory.CheckDB(path)
@@ -189,6 +191,9 @@ func (s *Server) tasks() []upkeep.Task {
 		})
 	}
 	add("disk space", server, hourly, false, func(context.Context) *upkeep.Result { return s.diskHealth() })
+	add("embedder", server, time.Minute, false, func(ctx context.Context) *upkeep.Result {
+		return embedderHealth(s.embed.Status(), s.now(), s.embedBacklog(ctx))
+	})
 	if s.serverShip != nil {
 		streams = append(streams, stream{server, s.config.ServerDB(), s.serverShip, false})
 	}

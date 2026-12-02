@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -35,6 +36,10 @@ type Supervisor struct {
 	cfg    Config
 	socket string
 
+	// Logf receives each failure's detail, which may name local paths;
+	// Status.Message carries only fixed phrases, since health reaches agents.
+	Logf func(format string, args ...any)
+
 	// Timings; tests shorten them.
 	startTimeout, healthEvery, healthTimeout, minBackoff, maxBackoff, stopGrace time.Duration
 
@@ -44,8 +49,9 @@ type Supervisor struct {
 	pid      int
 	verified fileStamp
 
-	stop chan struct{}
-	done chan struct{}
+	started atomic.Bool
+	stop    chan struct{}
+	done    chan struct{}
 }
 
 // fileStamp is what the model file looked like when its hash last matched,
@@ -122,7 +128,7 @@ func (s *Supervisor) set(up bool, client *Client, msg string) {
 
 // Start runs the supervision loop until Stop.
 func (s *Supervisor) Start() {
-	if !s.status.Configured {
+	if !s.status.Configured || s.started.Swap(true) {
 		return
 	}
 	go s.loop()
@@ -135,7 +141,9 @@ func (s *Supervisor) Stop() {
 	default:
 		close(s.stop)
 	}
-	<-s.done
+	if s.started.Load() {
+		<-s.done
+	}
 }
 
 func (s *Supervisor) stopped() bool {
@@ -186,12 +194,21 @@ func (s *Supervisor) loop() {
 // errRefused marks a failure restarting can't fix.
 var errRefused = errors.New("refused")
 
+// fail logs a failure's cause, which may name local paths, and returns an
+// error with only the public phrase.
+func (s *Supervisor) fail(public string, cause error) error {
+	if s.Logf != nil && cause != nil {
+		s.Logf("embedder: %s: %v", public, cause)
+	}
+	return errors.New(public)
+}
+
 // checkModel compares the model file's SHA-256 with the configured one,
 // hashing again only when the file changed.
 func (s *Supervisor) checkModel() error {
 	info, err := os.Stat(s.cfg.Model)
 	if err != nil {
-		return fmt.Errorf("model file: %w", err)
+		return s.fail("the model file can't be read", err)
 	}
 	stamp := fileStamp{size: info.Size(), mtime: info.ModTime()}
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
@@ -202,12 +219,12 @@ func (s *Supervisor) checkModel() error {
 	}
 	f, err := os.Open(s.cfg.Model)
 	if err != nil {
-		return fmt.Errorf("model file: %w", err)
+		return s.fail("the model file can't be read", err)
 	}
 	defer f.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("model file: %w", err)
+		return s.fail("the model file can't be read", err)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != s.cfg.ModelSHA256 {
 		return fmt.Errorf("%w: the model file's SHA-256 isn't model_sha256; not starting it", errRefused)
@@ -230,11 +247,11 @@ func (s *Supervisor) runChild() error {
 		return err
 	}
 	if err := privateDir(filepath.Dir(s.socket)); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errRefused, s.fail("the embedder's directory isn't private", err))
 	}
 	if info, err := os.Lstat(s.socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("%w: %s exists and isn't a socket", errRefused, s.socket)
+			return fmt.Errorf("%w: %v", errRefused, s.fail("something other than a socket is at the embedder's socket path", nil))
 		}
 		os.Remove(s.socket)
 	}
@@ -252,7 +269,7 @@ func (s *Supervisor) runChild() error {
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting llama-server: %w", err)
+		return s.fail("llama-server can't be started", err)
 	}
 	s.mu.Lock()
 	s.pid = cmd.Process.Pid
@@ -329,7 +346,7 @@ func (s *Supervisor) watch(c *Client, exited <-chan struct{}, waitErr *error) er
 				continue
 			}
 			if failures++; failures >= 3 {
-				return fmt.Errorf("llama-server failed three health checks: %v", err)
+				return s.fail("the embedder failed three health checks in a row", err)
 			}
 		}
 	}
@@ -355,13 +372,13 @@ func (s *Supervisor) kill(p *os.Process, exited <-chan struct{}) {
 func (s *Supervisor) watchEndpoint() error {
 	client, err := EndpointClient(s.cfg.Endpoint)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errRefused, err)
+		return fmt.Errorf("%w: %v", errRefused, s.fail("the endpoint is invalid", err))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.healthTimeout)
 	err = client.Health(ctx)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("endpoint health check: %v", err)
+		return s.fail("the endpoint doesn't answer its health check", err)
 	}
 	s.set(true, client, "up")
 	var none error

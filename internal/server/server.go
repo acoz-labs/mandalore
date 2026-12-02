@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -48,9 +49,16 @@ type Server struct {
 	// its backup loops.
 	refreshing, delivering sync.WaitGroup
 	closed                 atomic.Bool
+	// embed runs meaning search's model, or reports none configured; the
+	// worker that fills vectors waits while lookups counts per-prompt
+	// lookups in flight. yielded is a test hook, called while it waits.
+	embed     *embedder.Supervisor
+	lookups   atomic.Int64
+	yielded   func()
+	embedding sync.WaitGroup
 }
 
-var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute}
+var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle}
 
 // openServerDB opens the server's state, creating it for a server that was
 // never migrated.
@@ -98,6 +106,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		s.hosts[host+":"+port] = true
 		s.origins["http://"+host+":"+port] = true
 	}
+	embed, err := embedder.NewSupervisor(c.Embedder, c.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("embedder: %w", err)
+	}
+	embed.Logf = s.log.Printf
+	s.embed = embed
 	state, err := openServerDB(c)
 	if err != nil {
 		return nil, errors.New("server state unavailable")
@@ -122,7 +136,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		if err != nil {
 			return fail(err)
 		}
-		g.inflight = &s.inflight
+		g.inflight, g.lookups, g.matrix = &s.inflight, &s.lookups, embedder.NewMatrix()
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
 	if c.Backup != nil {
@@ -165,6 +179,10 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 func (s *Server) Close() error {
 	if s.closed.Swap(true) {
 		return nil
+	}
+	// The model process stops first, by its own PID; nothing outlives Close.
+	if s.embed != nil {
+		s.embed.Stop()
 	}
 	var errs []error
 	for _, g := range s.signets {
@@ -246,6 +264,19 @@ func (s *Server) Start(ctx context.Context) {
 		defer s.upkeeping.Done()
 		sched.Run(ctx, s.timing.upkeep)
 	}()
+	if s.embed.Version() != "" {
+		s.embed.Start()
+		for _, g := range s.signets {
+			if err := s.loadVectors(ctx, g); err != nil {
+				s.log.Printf("embedding %s: cannot load vectors; they are rebuilt from the queue", g.config.Slug)
+			}
+		}
+		s.embedding.Add(1)
+		go func() {
+			defer s.embedding.Done()
+			s.embedLoop(ctx)
+		}()
+	}
 }
 
 // now is upkeep's clock.
@@ -262,6 +293,7 @@ func (s *Server) wait() {
 	s.delivering.Wait()
 	s.refreshing.Wait()
 	s.upkeeping.Wait()
+	s.embedding.Wait()
 }
 
 func (s *Server) Handler() http.Handler {

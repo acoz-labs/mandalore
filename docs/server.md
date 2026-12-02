@@ -69,6 +69,7 @@ placeholders for your own.
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
 | `upkeep` | Optional: health thresholds. See [Upkeep and health](#upkeep-and-health). |
+| `embedder` | Optional: meaning search's model. See [Embedder](#embedder). Without it, search is keyword-only. |
 
 2.x's `root`, `device_id` and `remote` are gone. A 2.x configuration (a signet
 with `root` or `remote`) is refused with "this is a 2.x server configuration (a
@@ -676,6 +677,8 @@ in flight to finish, at most 5 minutes, before they start.
 | `oauth sweep` | Hourly | `server` | Prunes expired tokens, installations and enrolment links |
 | `observations` | Daily | `server` | Deletes client observations older than 90 days |
 | `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
+| `embedder` | Every minute | `server` | `ok` while the embedder is up (with how many items wait for vectors) or none is configured; `warn` once a configured one has been down 5 minutes, or the server refused to start it |
+| `search index` | Daily, heavy | Each signet | Checks the search index against history and FTS5's own check, rebuilding it (and warning) if either differs; optimizes FTS5; drops vectors of removed items, and of an older model once the current one covers every item |
 
 Each task keeps a health row: `ok`, `warn` or `fail`, since when, its last
 success, and a one-line message that never holds signet content or a path.
@@ -694,6 +697,56 @@ optional `upkeep` section:
 A failed drill or database check fails; a destination nothing has reached
 for the warn threshold warns. Health reaches agents (`signet_status`,
 `memory_context`) with those tools' 3.0 versions.
+
+## Embedder
+
+Meaning search embeds every searchable item with Qwen3-Embedding-0.6B
+(GGUF Q8_0) in a `llama-server` process the server supervises
+([the design](design/3.0/02-retrieval.md)). The operator supplies the binary
+and the model file; `bin/fetch-embedder DIR` downloads both, pinned by
+SHA-256, and prints this section:
+
+```json
+"embedder": {
+  "binary": "/opt/llama/llama-server",
+  "model": "/opt/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+  "model_sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"
+}
+```
+
+- **The binary** must be llama.cpp build b12909 or later: the server starts
+  it listening on a Unix socket (`state_dir/embedder/embed.sock`, in a
+  0700 directory), which older builds can't, and refuses to supervise one
+  that doesn't listen there. `state_dir` must be short enough for that
+  path to fit a Unix socket (103 bytes); the configuration is refused
+  otherwise.
+- **The model's hash** is checked before every start; a different file is
+  refused and the server stays keyword-only until the configuration
+  changes.
+- **The process** gets fixed arguments (`--offline`, `--log-disable`, no
+  web UI) and a minimal environment: a key generated at each start
+  (`LLAMA_API_KEY`), so no other local caller can use it, and nothing of
+  the server's own environment, since `llama-server` reads `LLAMA_ARG_*`
+  variables as arguments. It is restarted with backoff (1 s doubling to a
+  minute) when it exits or fails three health checks in a row, and stopped
+  by its own PID when the server stops.
+- **Instead of a supervised process**, `"endpoint"` names a compatible
+  server already running on this machine, with `"model_version"` naming
+  its model (name, quantization and file hash): `http://127.0.0.1:PORT`,
+  `http://[::1]:PORT`, `http://localhost:PORT` or
+  `unix:///ABSOLUTE/PATH.sock`. A host name must resolve to loopback at
+  every connection, and redirects aren't followed. Mandalore calls no
+  hosted service.
+
+A new or changed item is searchable by keyword at once and queued for a
+vector; one background worker embeds the queue two items at a time and
+waits while a prompt lookup is in flight. Vectors are kept in `signet.db`
+(`embeddings`) with the model version and the hash of the text they
+embedded, so a restart or an unchanged item is never embedded again. A
+changed model version queues every item again; the old version's vectors
+are dropped once the new ones cover every item. With the embedder absent,
+stopped or crashing, every tool still answers and saves still work;
+search is keyword-only until it is back.
 
 ## Moving from 2.x
 
