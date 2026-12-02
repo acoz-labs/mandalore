@@ -584,3 +584,13 @@ owner, with `via = 'page'`.
   the label, so a puck can be found by what it is about as well as by
   its words. A label counts only while the block's text is the one it
   was written for (11-droid.md, build decisions #312 PR 8).
+- **An edit before the echo of a normalized element can lose.** When the
+  server rewrites a page element (a key dropped, a colour's case), it
+  stores it a version on with a new nonce (#312 PR 5). An edit the page
+  makes to its own copy before that version streams back ties it, and
+  Excalidraw's rule (the lower nonce) settles the tie either way. Elements
+  the real Excalidraw makes are kept unchanged (the recorded elements'
+  test), so this arises only for an element the server normalizes. The
+  convergence test's page deletes only elements whose server copy it
+  holds; a flaky `bin/ci` run (one seed in many, under the race detector)
+  showed the race.

@@ -61,6 +61,23 @@ type pageScene struct {
 	block string
 	els   map[string]map[string]any
 	last  time.Time
+	// echoed marks an element whose copy here came from the server (the
+	// stream or an edit's response), not from the page's own unechoed edit.
+	echoed map[string]bool
+}
+
+// seen reports whether the page holds the server's copy of an element.
+func (p *pageScene) seen(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.echoed[id]
+}
+
+func (p *pageScene) mark(id string, server bool) {
+	if p.echoed == nil {
+		p.echoed = map[string]bool{}
+	}
+	p.echoed[id] = server
 }
 
 func (p *pageScene) apply(ev sseEvent) {
@@ -89,6 +106,9 @@ func (p *pageScene) apply(ev sseEvent) {
 		if !ok || v > hv || v == hv && e["versionNonce"].(float64) < have["versionNonce"].(float64) {
 			p.els[e["id"].(string)] = e
 		}
+		if have, ok := p.els[e["id"].(string)]; ok && have["version"] == e["version"] && have["versionNonce"] == e["versionNonce"] {
+			p.mark(e["id"].(string), true)
+		}
 	}
 }
 
@@ -105,6 +125,7 @@ func (p *pageScene) adopt(resp *http.Response) {
 	defer p.mu.Unlock()
 	for _, e := range d.Stale[p.block] {
 		p.els[e["id"].(string)] = e
+		p.mark(e["id"].(string), true)
 	}
 }
 
@@ -118,6 +139,7 @@ func (p *pageScene) local(batch []any) {
 		var e map[string]any
 		_ = json.Unmarshal(raw, &e)
 		p.els[e["id"].(string)] = e
+		p.mark(e["id"].(string), false)
 	}
 }
 
@@ -226,7 +248,11 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			// The page also deletes its own elements, and sends colours the
 			// server writes in another form (M1: the page must adopt it).
 			for id, el := range scene.live() {
-				if strings.HasPrefix(id, "page-") && (i == 5 && id == "page-0" || rng.IntN(6) == 0) && !inBatch[id] {
+				// The page deletes only an element whose server copy it has:
+				// one the server normalized (the colour below) is stored a
+				// version on, and deleting the page's unechoed copy ties that
+				// version, which Excalidraw's rule may settle either way.
+				if strings.HasPrefix(id, "page-") && (i >= 5 && len(pageDeleted) == 0 || rng.IntN(6) == 0) && !inBatch[id] && scene.seen(id) {
 					c := map[string]any{}
 					for k, v := range el {
 						c[k] = v
