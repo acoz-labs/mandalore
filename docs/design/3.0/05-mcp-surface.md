@@ -263,7 +263,11 @@ that work across every kind of item.
 
   Text is extracted in the extraction child, outside the signet's lock,
   only for bytes the attachment has no text for yet. A media-type change
-  alone extracts the current bytes. The write's fields and its
+  alone extracts the current bytes if they have no text. Text follows the
+  bytes, not the type: bytes that already have text keep it when retyped,
+  so `text/plain` retyped as `text/markdown` keeps unmarked headings, and
+  HTML retyped as `application/octet-stream` stays searchable as HTML.
+  New bytes are extracted under their own type. The write's fields and its
   `base_version` are checked before extracting, so a refused save never
   uses the extractor. The receipt's `text` says whether:
   - `extracted`: new text stored;
