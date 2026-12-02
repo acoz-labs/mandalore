@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"time"
 )
@@ -14,9 +16,10 @@ import (
 //     connection is closed after idleDeadline (httpServer);
 //   - every request without a credential (the OAuth and owner endpoints,
 //     the health check, and a page request with no owner session) gets a
-//     read deadline of unauthBodyDeadline from its handler's start and a
-//     body of at most maxFormBytes (boundUnauthenticated). The deadline
-//     also bounds net/http's own read of an unread body after the reply.
+//     read deadline of unauthBodyDeadline from its handler's start until
+//     its body ends, and a body of at most maxFormBytes
+//     (boundUnauthenticated). The deadline also bounds net/http's own read
+//     of an unread body after the reply.
 //
 // MCP requests are bounded by bodies.go once authenticated; a refused one
 // has its connection closed unread.
@@ -36,13 +39,38 @@ func (s *Server) httpServer() *http.Server {
 
 // boundUnauthenticated gives a request without a credential its read
 // deadline and size cap, or refuses it when the connection can't take a
-// deadline, and then returns false.
+// deadline, and then returns false. The deadline ends when the body does:
+// net/http then reads the connection in the background, and a deadline
+// passing there would cancel the request's context while the handler
+// still works (bodies.go clears its deadline for the same reason). A
+// request with no body gets none: there's nothing to read.
 func boundUnauthenticated(w http.ResponseWriter, r *http.Request) bool {
-	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(unauthBodyDeadline)); err != nil {
+	// Zero is no body; a chunked one is -1.
+	if r.ContentLength == 0 {
+		return true
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(unauthBodyDeadline)); err != nil {
 		w.Header().Set("Connection", "close")
 		http.Error(w, "cannot bound this request's read", http.StatusInternalServerError)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	r.Body = &deadlineBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxFormBytes), rc: rc}
 	return true
+}
+
+// deadlineBody clears the read deadline once its body is in.
+type deadlineBody struct {
+	io.ReadCloser
+	rc  *http.ResponseController
+	end bool
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) && !b.end {
+		b.end = true
+		_ = b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }

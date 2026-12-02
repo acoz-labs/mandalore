@@ -155,13 +155,15 @@ provider. All endpoints are on `public_url`:
 | `/owner/*` | Passkey enrollment and sign-in. |
 
 **Request bounds.** Every request's header must arrive within 5 s, at most
-16 KiB, and an idle connection closes after 60 s. A request that carries no
-credential (these endpoints, the health check, and a page request with no
-owner session) must also send its body within 10 s of its header, at most
-16 KiB; a slower or larger body is refused and its connection closed. The
-10 s also bounds anything the server reads of a body its handler left
-unread. An MCP request has its own bounds once authenticated, and none of
-these. There's no whole-request timeout, so event streams stay open.
+16 KiB (net/http allows 4 KiB of slack), and an idle connection closes
+after 60 s. A request that carries no valid credential (these endpoints,
+the health check, and a page request with no owner session) must also
+send its body within 10 s of its header, at most 16 KiB; a slower or
+larger body is refused and its connection closed. The same 10 s bounds
+anything the server reads of a body its handler left unread. An MCP
+request is bounded by its own body rules once authenticated (see
+[Tools](#tools)), and a refused one is closed unread. There's no
+whole-request timeout, so event streams stay open.
 
 **Clients.** A `client_id` is either a DCR registration or an HTTPS URL naming a
 client ID metadata document (such as Claude Code's). The document is fetched at

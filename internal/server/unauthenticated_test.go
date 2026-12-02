@@ -26,8 +26,22 @@ func serveHTTP(t *testing.T, s *Server) string {
 	}
 	srv := s.httpServer()
 	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	stopHTTP(t, srv)
 	return ln.Addr().String()
+}
+
+// stopHTTP stops srv at cleanup once its handlers have returned, before
+// the cleanups registered ahead of it (the server it serves, shortened
+// bounds). Connections a test opened later are closed first.
+func stopHTTP(t *testing.T, srv *http.Server) {
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("handlers still running at cleanup: %v", err)
+			_ = srv.Close()
+		}
+	})
 }
 
 // shorten sets a read bound for one test.
@@ -299,4 +313,40 @@ func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
 		t.Fatalf("an authenticated upload couldn't take the large-body slot: %v", err)
 	}
 	release()
+}
+
+// Once an unauthenticated body is in, or when there is none, the read
+// deadline no longer applies: a handler still working past it keeps its
+// request's context.
+func TestUnauthenticatedHandlerOutlivesTheDeadline(t *testing.T) {
+	shorten(t, &unauthBodyDeadline, 200*time.Millisecond)
+	errs := make(chan error, 1)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !boundUnauthenticated(w, r) {
+			return
+		}
+		if _, err := io.ReadAll(r.Body); err != nil {
+			errs <- err
+			return
+		}
+		// Past the deadline, as a slow metadata fetch would run.
+		time.Sleep(3 * unauthBodyDeadline)
+		errs <- r.Context().Err()
+	}), ReadHeaderTimeout: headerDeadline}
+	go func() { _ = srv.Serve(ln) }()
+	stopHTTP(t, srv)
+	for name, body := range map[string]io.Reader{"with a body": strings.NewReader("grant_type=x"), "with none": nil} {
+		resp, err := http.Post("http://"+ln.Addr().String()+"/token", "application/x-www-form-urlencoded", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if err := <-errs; err != nil {
+			t.Fatalf("%s: the handler lost its request: %v", name, err)
+		}
+	}
 }
