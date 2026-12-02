@@ -470,6 +470,21 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   and fails on any use. A calibration run with a request and a lookup
   added to the import trips both.
 
+### Build decisions (issue 4, #330 PR 8)
+
+- **"Cited" means cited now**: by a record's unwithdrawn current head
+  (a record in visibility conflict counts), or by the current version of
+  a live block in an unarchived puck. The note's two removal rules and
+  its 7-day rule become one: a chain code no current version cites, at
+  least 7 days old, is proposed, whether it was never cited, cited only
+  by superseded versions, by withdrawn records, by removed blocks or by
+  archived pucks. Note 11's build decisions (#330 PR 8) give the audit's
+  inputs, the proposal's key and its lapse check.
+- **Accepting** removes the text (and its search pieces) and stops `/b/`
+  serving the snapshot at once; the metadata, captures and citations
+  stay, and the chain-code page says the content was removed. The bytes
+  go with the weekly blob sweep, 30 days after it marks them.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep
