@@ -57,7 +57,9 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 	// The droid upkeep queues tidy for the bounty with new records.
 	for _, g := range s.signets {
 		// tidy for the bounty, and the signet-wide audit and probe questions.
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.Contains(r.Message, "3 jobs queued (3 new)") {
+		// The total, not how many this run added: the scheduled run at
+		// start may have queued some already.
+		if r := s.droidUpkeep(g); r.State != "ok" || !strings.HasPrefix(r.Message, "3 jobs queued") {
 			t.Fatalf("droid upkeep: %+v", r)
 		}
 	}
@@ -307,7 +309,8 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 		okResult(t, agent, "journal_add", map[string]any{"request_id": fmt.Sprintf("jobs-journal-%07d", i), "entry": map[string]any{"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": garden}})
 	}
 	g := s.signets["/mcp"]
-	if r := s.droidUpkeep(g); !strings.Contains(r.Message, "4 jobs queued (4 new)") {
+	// The total: the scheduled run at start may have queued some already.
+	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "4 jobs queued") {
 		t.Fatalf("droid upkeep: %+v", r)
 	}
 	claim := func(jobType string) (string, map[string]any) {
