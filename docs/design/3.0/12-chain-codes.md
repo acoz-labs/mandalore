@@ -518,8 +518,9 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 
 - **Readable-text extraction quality.** Settled in the build (#330 PR 1;
   see build decisions).
-- **Screenshots' text.** Images have no text unless an agent supplies a
-  description. Should `chaincode_capture` accept one, indexed as the
-  image's text?
+- **Screenshots' text.** Settled by the requester (#330 PR 5): an image
+  captured with `chaincode_capture` may carry an agent-written
+  `description`, kept as its text (`text_source: agent`) and indexed;
+  without one an image has no text.
 - **Licences of captured content.** Snapshots are for the owner's private
   use; an export carries them. Nothing more is designed.

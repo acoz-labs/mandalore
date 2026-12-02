@@ -137,6 +137,26 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   gain `puck_render`, to see what the user drew on a board. The duty's
   call stays `puck_save`, and its evidence in `signet_status` too.
 
+### Build decisions (issue 4, #330 PR 2)
+
+- `creed_version` 5: "Work on a bounty" gains `todo_save`, which keeps
+  the bounty's to-dos, and `attachment_save`, which keeps its working
+  files; "Find" says `search` covers to-dos and attachment text on
+  request. No duty changes.
+
+### Build decisions (issue 4, #330 PRs 5 and 6)
+
+- `creed_version` 6, one version for both PRs (neither was released
+  alone): a "Keep sources" capability with `chaincode_capture` (PR 5),
+  and `memory_save`'s and `puck_save`'s `cites` with the `cite` duty
+  (PR 6).
+- **The `cite` duty**: when an answer relies on an outside source,
+  `chaincode_capture` it, then cite it with `cites`, quoting the passage.
+  Its call is `chaincode_capture`, and `signet_status` counts it seen on
+  that call, as every duty counts its own call. #342's review asked
+  whether citing (a save with `cites`) should count instead; it was kept
+  on the duty's call, which is what an installation's tool counts show.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

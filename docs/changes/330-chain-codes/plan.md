@@ -523,19 +523,29 @@ Every acceptance item, and the merged PR and merge commit that proved it:
 | 11 | Each extraction has a deadline and a page cap; a PDF that hits a limit leaves no partial text, and a capture stores none | PR 1, #332 (`0b03028`): `TestEachBoundEndsTheChild`, `ErrPDFLimit`. PR 5, #339 (`598b889`): `TestChaincodeCapturePDFs` (nothing stored) |
 | 12 | Hostile PDFs end within those bounds, time asserted only in the plain step | PR 1, #332 (`0b03028`): `TestHostileInputsEndWithinBounds` |
 
-Every deviation in the table above is in its note:
+Every deviation in the table above is in its note, checked note by
+note against the deviation rows (#347 review M1):
 
-- **Note 12** (build decisions for PRs 1 and 4–8): the extractors and their
-  set, the fetcher, chain codes and capture, citations and the page, the
-  bookmark import, and removal.
-- **Note 05** (PRs 2, 3 and 5): the item tools, large request bodies and
-  their refusals, capture.
-- **Note 06**: Creed version 6 with chain codes and the `cite` duty.
-- **Note 07**: cite links on puck pages (PR 6).
-- **Note 11** (#330 PR 8): findability for attachment and chain-code
-  pieces, and removal proposals.
-- **Note 01** (#330 PR 8): context labels keyed by attachment version and
-  chain code; `/b/` refusing removed snapshots.
+- **Note 01**: schema 5's `attachment_text` (PR 2); every chain code
+  has a capture, claimed captures (PR 5); context labels by owner and
+  removed snapshots (PR 8).
+- **Note 02** (build decisions #330 PR 2): to-dos and attachments
+  searched by keyword only, embedding by allow-list, the evaluation set
+  unchanged.
+- **Note 05** (build decisions #330 PRs 2, 3, 5 and 6, and the settled
+  "Large uploads"): the item tools, large request bodies and their
+  refusals, capture and `capture.failed`, `cites` and citation paging.
+- **Note 06** (build decisions #330 PR 2, and PRs 5 and 6): Creed
+  versions 5 and 6, and the `cite` duty counted on `chaincode_capture`.
+- **Note 07** (Citations): cite links to `/c/` only for chain codes the
+  block's version cites (PR 6).
+- **Note 11** (build decisions #330 PR 8): findability for attachment
+  and chain-code pieces, and removal proposals.
+- **Note 12** (build decisions for PRs 1 and 4–8, and the settled open
+  questions on extraction and screenshots' text): the extractors, the
+  fetcher, chain codes and capture, limits, citations and the page,
+  the bookmark import, and removal.
+- **Note 13** (New public paths): `/c/`.
 
 Still open, for later builds:
 
