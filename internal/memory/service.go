@@ -114,6 +114,9 @@ type Write struct {
 	// Puck is memory_save's puck, given beside the record: the puck the
 	// takeaway came from (puck_refs).
 	Puck *PuckLink `json:"-"`
+	// Cites is memory_save's cites, given beside the record: nil keeps the
+	// parents' citations, an empty list clears them.
+	Cites *[]CiteWrite `json:"-"`
 }
 
 func (s *Service) scope(selected *Scope) Scope {
@@ -233,9 +236,16 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 		Evidence:   Evidence{Basis: input.Basis, Confidence: input.Confidence, SourceRefs: []string{source.ID}},
 		Supersedes: input.Supersedes, ChangeReason: input.Reason,
 		Puck: input.Puck,
+		cite: &citeSpec{cites: input.Cites},
 	}
 	if input.Puck != nil && s.store.db == nil {
 		return Revision{}, Source{}, invalidInput("puck needs a signet.db signet")
+	}
+	if input.Cites != nil && s.store.db == nil {
+		return Revision{}, Source{}, invalidInput("cites needs a signet.db signet")
+	}
+	if err := checkCites(input.Cites); err != nil {
+		return Revision{}, Source{}, err
 	}
 	if err := checkRevisionInput(r); err != nil {
 		return Revision{}, Source{}, err

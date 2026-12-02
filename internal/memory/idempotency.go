@@ -71,8 +71,15 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 		// A takeaway's puck joins the digest only when given, so every
 		// earlier digest stays the same.
 		var payload any = input
-		if input.Puck != nil {
-			payload = []any{input, *input.Puck}
+		if input.Puck != nil || input.Cites != nil {
+			parts := []any{input}
+			if input.Puck != nil {
+				parts = append(parts, *input.Puck)
+			}
+			if input.Cites != nil {
+				parts = append(parts, map[string]any{"cites": *input.Cites})
+			}
+			payload = parts
 		}
 		path, digest, err := s.intent(key, "remember", payload)
 		if err != nil {
@@ -98,13 +105,19 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 				if !s.store.sameDoc(source, *intent.Source) {
 					return errors.New("idempotency source mismatch")
 				}
-				return nil
+				// A replay names what the save dropped, as the first call did.
+				result.cite = &citeSpec{cites: input.Cites}
+				if input.Cites == nil && s.store.db != nil {
+					result.cite.dropped, err = readTx(s.store.db, func(q querier) ([]string, error) { return droppedCitations(q, result) })
+				}
+				return err
 			}
 			if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			// The intent is already written, so a resumed save never reports
 			// invalid input or stale heads; break the error chain.
+			result.cite = &citeSpec{cites: input.Cites}
 			if err := s.store.putSourcedLocked(&result, *intent.Source, nil, true); err != nil {
 				return fmt.Errorf("resume save: %v", err)
 			}

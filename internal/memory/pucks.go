@@ -50,13 +50,14 @@ type PuckWrite struct {
 // BlockWrite adds a block (no block_id; type required) or changes one
 // (block_id and the base_version read from get).
 type BlockWrite struct {
-	BlockID     string  `json:"block_id,omitempty" jsonschema:"The block to change (blk-…); omit to add one."`
-	Type        string  `json:"type,omitempty" jsonschema:"New blocks: html, record, todos or board. A block keeps its type."`
-	BaseVersion string  `json:"base_version,omitempty" jsonschema:"Changes: the block's version from get; a stale one is item.stale with the current block."`
-	After       *string `json:"after,omitempty" jsonschema:"Place the block after this block ID, or first when empty. Omitted: new blocks go last, changed ones stay."`
-	HTML        *string `json:"html,omitempty" jsonschema:"html blocks: the HTML, at most 256 KiB, sanitized on save; the receipt lists what was removed."`
-	RecordID    *string `json:"record_id,omitempty" jsonschema:"record blocks: the record to show live."`
-	Remove      bool    `json:"remove,omitempty" jsonschema:"Remove the block from the page (its history stays)."`
+	BlockID     string       `json:"block_id,omitempty" jsonschema:"The block to change (blk-…); omit to add one."`
+	Type        string       `json:"type,omitempty" jsonschema:"New blocks: html, record, todos or board. A block keeps its type."`
+	BaseVersion string       `json:"base_version,omitempty" jsonschema:"Changes: the block's version from get; a stale one is item.stale with the current block."`
+	After       *string      `json:"after,omitempty" jsonschema:"Place the block after this block ID, or first when empty. Omitted: new blocks go last, changed ones stay."`
+	HTML        *string      `json:"html,omitempty" jsonschema:"html blocks: the HTML, at most 256 KiB, sanitized on save; the receipt lists what was removed."`
+	RecordID    *string      `json:"record_id,omitempty" jsonschema:"record blocks: the record to show live."`
+	Remove      bool         `json:"remove,omitempty" jsonschema:"Remove the block from the page (its history stays)."`
+	Cites       *[]CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes this block's new version cites (at most 20). Omitted: a changed block keeps its citations; [] clears them."`
 	// Board blocks: the scene you want and the puck seq you read it at.
 	Elements []map[string]any  `json:"elements,omitempty" jsonschema:"board blocks: the Excalidraw elements you want (the whole scene as you want it): the server sets versions; an element you read and left out is deleted; one changed by someone else since base_seq is kept and listed as a conflict."`
 	Partial  bool              `json:"partial,omitempty" jsonschema:"board blocks: elements lists only the elements to change; none left out is deleted (delete one by sending it with isDeleted: true). For a board too large to send whole in one call."`
@@ -95,6 +96,9 @@ type BlockReceipt struct {
 	// whole scene, or sent with isDeleted); DeletedCount counts them all.
 	Deleted      []string `json:"deleted,omitempty"`
 	DeletedCount int      `json:"deleted_count,omitempty"`
+	// DroppedCitations names chain codes the version's carried citations
+	// left out because they were removed since.
+	DroppedCitations []string `json:"dropped_citations,omitempty"`
 }
 
 // Puck is a puck as get shows it: its live blocks in page order.
@@ -359,6 +363,12 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 // saveBlock applies one block change to p (whose Blocks it updates) and
 // writes its new version at p.Seq.
 func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (BlockReceipt, error) {
+	if err := checkCites(w.Cites); err != nil {
+		return BlockReceipt{}, invalidInput("blocks[%d]: %s", i, err.Error())
+	}
+	if w.Cites != nil && w.Remove {
+		return BlockReceipt{}, invalidInput("blocks[%d]: a removed block cites nothing", i)
+	}
 	sortBlocks(p.Blocks)
 	var cur *Block
 	if w.BlockID != "" {
@@ -391,6 +401,9 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		return BlockReceipt{}, invalidInput("blocks[%d]: elements, files and base_seq are for board blocks", i)
 	}
 	if typ == "board" && cur != nil && w.BaseVersion == "" {
+		if w.Cites != nil {
+			return BlockReceipt{}, invalidInput("blocks[%d]: cites makes a new version of the block; give its base_version from get", i)
+		}
 		// Elements only: the board's scene changes, the block doesn't.
 		r := BlockReceipt{BlockID: cur.BlockID, VersionID: cur.VersionID}
 		return r, s.mergeBoard(tx, p, cur.BlockID, *w.BaseSeq, w, &r)
@@ -466,7 +479,7 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		if err := itemID(tx, next.BlockID, "block"); err != nil {
 			return BlockReceipt{}, err
 		}
-	} else if !w.Remove && next.Position == cur.Position && equalPtr(next.HTML, cur.HTML) && equalPtr(next.RecordID, cur.RecordID) {
+	} else if !w.Remove && next.Position == cur.Position && equalPtr(next.HTML, cur.HTML) && equalPtr(next.RecordID, cur.RecordID) && w.Cites == nil {
 		if typ == "board" && boardChange(w) {
 			// The block stays; its scene changes.
 			r := BlockReceipt{BlockID: cur.BlockID, VersionID: cur.VersionID}
@@ -491,6 +504,22 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		p.Blocks = append(p.Blocks, next)
 	}
 	r := BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.Removed, Sanitized: w.Sanitized}
+	// A removed block's version cites nothing; any other carries its
+	// parent's citations unless cites is given.
+	if !next.Removed {
+		var parents []citeOwner
+		if cur != nil {
+			parents = []citeOwner{{blockVersion: parent.(string)}}
+		}
+		dropped, err := putCitations(tx, citeOwner{blockVersion: next.VersionID}, w.Cites, parents)
+		if errors.Is(err, ErrInvalidInput) {
+			return BlockReceipt{}, invalidInput("blocks[%d]: %s", i, err.Error())
+		}
+		if err != nil {
+			return BlockReceipt{}, err
+		}
+		r.DroppedCitations = dropped
+	}
 	if typ == "board" && boardChange(w) && !next.Removed {
 		base := int64(0) // a new board has nothing to have read
 		if w.BaseSeq != nil {
