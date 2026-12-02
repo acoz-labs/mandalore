@@ -317,7 +317,7 @@ Every run loads **each row as its own page load** (one puck per row), so
 a row that navigates away (28's meta refresh) or swallows the rest of the
 page (33's `<plaintext>`) can't hide the next row.
 - **Policy alone:** the server serves the raw hostile rows with the
-  sanitizer bypassed (a hook only in `_test.go`). Every script canary must
+  sanitizer bypassed (a hook variable that only `_test.go` files set). Every script canary must
   stay silent, and the page must report a policy violation for each
   script row. Same-origin `src` canaries may arrive in this run, since
   `img-src 'self'` allows them by design; the run reports them and

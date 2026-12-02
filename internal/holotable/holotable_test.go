@@ -117,7 +117,7 @@ func TestHubLimits(t *testing.T) {
 // paths don't.
 func TestLabelLinks(t *testing.T) {
 	got := LabelLinks(`<p><a href="https://x.example/a" rel="noopener noreferrer">bank.example</a> and <a href="/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8" rel="noopener noreferrer">here</a></p>`)
-	want := `<p><a href="https://x.example/a" rel="noopener noreferrer">bank.example</a> (x.example) and <a href="/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8" rel="noopener noreferrer">here</a></p>`
+	want := `<p><a href="https://x.example/a" rel="noopener noreferrer">bank.example</a><span class="host-label">x.example</span> and <a href="/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8" rel="noopener noreferrer">here</a></p>`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

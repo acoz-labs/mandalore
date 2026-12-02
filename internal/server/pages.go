@@ -297,15 +297,23 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 		return true
 	}
 	update := func(first bool) bool {
-		c, err := g.memory.PuckChangesSince(id, since)
+		// One read: the changes and the live blocks come from one snapshot,
+		// so a block's live state never goes out before the block does.
+		c, err := g.memory.PuckChangesSince(id, -1)
 		if err != nil {
 			return false
+		}
+		if first && since > c.Seq {
+			since = c.Seq // a resume point from the future resumes now
 		}
 		// A stream that names no sequence number starts from the current
 		// one; one that does gets every change after it: blocks, then the
 		// puck's own state, the last carrying the new sequence number.
 		if since > 0 && c.Seq > since {
 			for _, b := range c.Blocks {
+				if b.Seq <= since {
+					continue
+				}
 				ev := blockEvent{BlockID: b.BlockID, Type: b.Type, VersionID: b.VersionID, Position: b.Position, Removed: b.Removed}
 				if b.Type == "html" && !b.Removed {
 					ev.HTML = string(g.pageBlock(c.Scope, b).HTML)
@@ -320,18 +328,17 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 		}
 		since = max(since, c.Seq)
 		// Live blocks: every one on a connect, then whichever changed.
-		all, err := g.memory.PuckChangesSince(id, 0)
-		if err != nil {
-			return false
-		}
-		for _, b := range all.Blocks {
+		for _, b := range c.Blocks {
+			if b.Removed {
+				continue
+			}
 			var event string
 			var data any
 			switch b.Type {
 			case "record":
-				event, data = "record", map[string]any{"block_id": b.BlockID, "view": g.pageBlock(all.Scope, b).Record}
+				event, data = "record", map[string]any{"block_id": b.BlockID, "view": g.pageBlock(c.Scope, b).Record}
 			case "todos":
-				event, data = "todos", map[string]any{"block_id": b.BlockID, "todos": g.pageBlock(all.Scope, b).Todos}
+				event, data = "todos", map[string]any{"block_id": b.BlockID, "todos": g.pageBlock(c.Scope, b).Todos}
 			default:
 				continue
 			}
@@ -459,6 +466,10 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 			res, err := g.sanitizer.Sanitize(op.HTML)
 			if err != nil {
 				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusUnprocessableEntity)
+				return
+			}
+			if err := readable(res.HTML); err != nil {
+				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusRequestEntityTooLarge)
 				return
 			}
 			text := res.HTML

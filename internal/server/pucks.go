@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
@@ -53,8 +54,8 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 		case err != nil:
 			return api.Failure("input.invalid", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
 		}
-		if n := encodedLen(res.HTML); n > maxReadableHTML {
-			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: the sanitized html is "+itoa(n)+" bytes as JSON; the limit is "+itoa(maxReadableHTML)+" so get can return it; nothing was saved.", false)
+		if err := readable(res.HTML); err != nil {
+			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
 		}
 		raw := *b.HTML
 		b.HTML, b.RawHTML = &res.HTML, &raw
@@ -95,6 +96,15 @@ const getPuckBytes = api.MaxOutputBytes - 1024
 // make it several times longer), so a block saved over MCP always fits a
 // page of its own with the puck's other fields.
 const maxReadableHTML = getPuckBytes - 16<<10
+
+// readable refuses sanitized HTML that get couldn't return over MCP. Both
+// write paths, puck_save and the page's edits, check it.
+func readable(sanitized string) error {
+	if n := encodedLen(sanitized); n > maxReadableHTML {
+		return fmt.Errorf("the sanitized html is %d bytes as JSON; the limit is %d so get can return it", n, maxReadableHTML)
+	}
+	return nil
+}
 
 // encodedLen is how long s is as a JSON string.
 func encodedLen(s string) int {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -132,7 +133,7 @@ func TestPuckPageSessionAndPolicy(t *testing.T) {
 	if !strings.Contains(csp, "form-action 'none'") || strings.Contains(csp, "unsafe") {
 		t.Fatalf("policy: %s", csp)
 	}
-	for _, want := range []string{"Autumn &lt;work&gt;", "Mulch the quince", "Buy &lt;mulch&gt;", `the guide</a> (x.example)`, `nonce="` + nonce + `"`} {
+	for _, want := range []string{"Autumn &lt;work&gt;", "Mulch the quince", "Buy &lt;mulch&gt;", `the guide</a><span class="host-label">x.example</span>`, `nonce="` + nonce + `"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -572,4 +573,81 @@ func TestDuplicatePuckAcrossSignets(t *testing.T) {
 	if !found {
 		t.Fatalf("no health line: %+v", rows)
 	}
+}
+
+// #312 PR 4 attack review M1: record blocks added in a burst while a
+// stream is open each get their live state, and never before their block
+// event (the page drops a live state for a block it doesn't have yet).
+func TestBlocksAddedInABurstGetTheirLiveState(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "pageburst")
+	e := startOAuth(t, sig)
+	puck, record, _ := pagePuck(t, e)
+	e.enrollOwner(t)
+	announced := map[string]bool{blockOf(t, e, puck, "record"): true} // on the rendered page
+	s := openEvents(t, e, puck, "Last-Event-ID", "1")
+	s.next(t, eventIs("record", "Mulch the quince"))
+	const n = 30
+	for i := range n {
+		tool(t, e, "puck_save", map[string]any{"request_id": fmt.Sprintf("page-burst-%08d", i), "puck": map[string]any{"puck_id": puck, "blocks": []any{
+			map[string]any{"type": "record", "record_id": record}}}})
+	}
+	live := map[string]bool{}
+	deadline := time.After(10 * time.Second)
+	for len(live) < n {
+		select {
+		case ev, open := <-s.events:
+			if !open {
+				t.Fatal("the stream ended")
+			}
+			var d struct {
+				BlockID string `json:"block_id"`
+			}
+			_ = json.Unmarshal([]byte(ev.Data), &d)
+			switch ev.Event {
+			case "block":
+				announced[d.BlockID] = true
+			case "record":
+				if !announced[d.BlockID] {
+					t.Fatalf("live state for %s before its block event", d.BlockID)
+				}
+				live[d.BlockID] = true
+			}
+		case <-deadline:
+			t.Fatalf("%d of %d added blocks got their live state", len(live)-1, n)
+		}
+	}
+}
+
+// #312 PR 4 attack review M2: a page edit is held to the same readable
+// size as puck_save, so it can't make the puck unreadable over MCP.
+func TestPageEditKeepsThePuckReadable(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "pagebig")
+	e := startOAuth(t, sig)
+	puck, _, _ := pagePuck(t, e)
+	e.enrollOwner(t)
+	html := blockOf(t, e, puck, "html")
+	var version string
+	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {
+		if b.(map[string]any)["block_id"] == html {
+			version = b.(map[string]any)["version_id"].(string)
+		}
+	}
+	big := "<p>" + strings.Repeat("quince ", 20000) + "</p>"
+	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-big-0000000001", "ops": []any{map[string]any{"op": "html", "block_id": html, "base_version": version, "html": big}}}); r.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a block get couldn't return: %d", r.StatusCode)
+	}
+	tool(t, e, "get", map[string]any{"id": puck})
+}
+
+// #312 PR 4 attack review L2: a resume point past the puck's sequence
+// number resumes from now, so later changes still arrive.
+func TestFutureResumePointStillGetsChanges(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "pagefuture")
+	e := startOAuth(t, sig)
+	puck, _, _ := pagePuck(t, e)
+	e.enrollOwner(t)
+	s := openEvents(t, e, puck, "Last-Event-ID", "999999999")
+	s.next(t, eventIs("record", ""))
+	tool(t, e, "puck_save", map[string]any{"request_id": "page-future-0000001", "puck": map[string]any{"puck_id": puck, "title": "Later"}})
+	s.next(t, eventIs("puck", "Later"))
 }

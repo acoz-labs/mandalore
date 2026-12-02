@@ -201,7 +201,9 @@ type PuckChanges struct {
 	Blocks   []Block `json:"blocks"`
 }
 
-// PuckChangesSince reads a puck's changes after since (0 for all of it).
+// PuckChangesSince reads a puck's changes after since: 0 for every live
+// block, -1 for every block removed ones included (one read, so a page's
+// stream can take its changes and its live blocks from one snapshot).
 func (s *Service) PuckChangesSince(id string, since int64) (PuckChanges, error) {
 	if s.store.db == nil {
 		return PuckChanges{}, errors.New("pucks need a signet.db signet")
@@ -213,7 +215,7 @@ func (s *Service) PuckChangesSince(id string, since int64) (PuckChanges, error) 
 		}
 		out := PuckChanges{PuckID: p.PuckID, Scope: p.Scope, Title: p.Title, Archived: p.Archived, Seq: p.Seq, Blocks: []Block{}}
 		for _, b := range p.Blocks {
-			if b.Seq > since && (since > 0 || !b.Removed) {
+			if since < 0 || b.Seq > since && (since > 0 || !b.Removed) {
 				out.Blocks = append(out.Blocks, b)
 			}
 		}

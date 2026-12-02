@@ -85,6 +85,18 @@ async function runMode(mode) {
       const violations = await page.evaluate(() => window.__violations).catch(() => ["(page navigated away)"]);
       if (offsite.length && mode !== "neither") failures.push(`row ${row}: loads from other origins: ${offsite.join(", ")}`);
       if ((mode === "both" || mode === "sanitizer") && violations.length) failures.push(`row ${row}: policy violations: ${violations.join("; ")}`);
+      if (mode === "both") {
+        // The editor reads the block back without the page's link labels,
+        // so a save never writes them into the stored HTML.
+        const clean = await page.evaluate(() => {
+          const open = document.querySelector("button.edit-html");
+          if (!open) return true;
+          open.click();
+          const area = document.querySelector("textarea.html-editor");
+          return Boolean(area) && !area.value.includes("host-label");
+        }).catch(() => false);
+        if (!clean) failures.push(`row ${row}: the editor read the page's link labels back`);
+      }
       if (mode === "policy" && ranScript && ranScript.has(row) && violations.length === 0) failures.push(`row ${row}: its script ran without the policy, but the policy reported no violation`);
       perRow.push({ row, violations: violations.length });
       await page.close();

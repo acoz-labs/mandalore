@@ -83,9 +83,14 @@
     section.dataset.version = b.version_id;
     section.dataset.position = b.position;
     if (b.type === "html") {
-      const button = el("button", "edit-html", "Edit");
-      button.type = "button";
-      section.replaceChildren(renderHTML(b.html || ""), button);
+      if (section.querySelector("textarea.html-editor")) {
+        // Keep the owner's unsaved text; saving it now is refused as stale.
+        say("This block changed elsewhere; copy your text, then reload.");
+      } else {
+        const button = el("button", "edit-html", "Edit");
+        button.type = "button";
+        section.replaceChildren(renderHTML(b.html || ""), button);
+      }
     }
     else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
     place(section);
@@ -120,9 +125,14 @@
     const open = ev.target.closest("button.edit-html");
     if (open) {
       const section = open.closest("section");
+      const existing = section.querySelector("textarea.html-editor");
+      if (existing) { existing.focus(); return; }
       const box = section.querySelector(".content");
+      // The block's HTML without the page's own link labels.
+      const copy = box ? box.cloneNode(true) : el("div");
+      for (const label of copy.querySelectorAll("span.host-label")) label.remove();
       const area = el("textarea", "html-editor");
-      area.value = box ? box.innerHTML : "";
+      area.value = copy.innerHTML;
       const save = el("button", "save-html", "Save");
       save.type = "button";
       save.addEventListener("click", () => {
@@ -156,5 +166,8 @@
   source.addEventListener("record", (ev) => applyLive("record", JSON.parse(ev.data)));
   source.addEventListener("todos", (ev) => applyLive("todos", JSON.parse(ev.data)));
   source.addEventListener("open", () => say(""));
-  source.addEventListener("error", () => say("Reconnecting…"));
+  source.addEventListener("error", () => {
+    // A stream the server refused (a session ended) doesn't come back.
+    say(source.readyState === EventSource.CLOSED ? "Disconnected; reload the page to sign in again." : "Reconnecting…");
+  });
 })();

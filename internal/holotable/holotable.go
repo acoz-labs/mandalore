@@ -109,9 +109,12 @@ type Page struct {
 // Render writes a puck page.
 func Render(w io.Writer, p Page) error { return page.Execute(w, p) }
 
-// LabelLinks adds each external link's host as text after it, so a link's
-// text can't pass for another destination. Its input is the sanitizer's
-// output; it parses it as the browser will and writes it back.
+// LabelLinks adds each external link's host after it, in a span of class
+// host-label, so a link's text can't pass for another destination. The
+// sanitizer keeps no such class, so agent HTML can't forge a label, and
+// the page's editor drops these spans before it reads a block back. Its
+// input is the sanitizer's output; it parses it as the browser will and
+// writes it back.
 func LabelLinks(sanitized string) string {
 	nodes, err := html.ParseFragment(strings.NewReader(sanitized), &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div})
 	if err != nil {
@@ -130,7 +133,8 @@ func LabelLinks(sanitized string) string {
 				continue
 			}
 			if u, err := url.Parse(a.Val); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-				label := &html.Node{Type: html.TextNode, Data: " (" + u.Host + ")"}
+				label := &html.Node{Type: html.ElementNode, Data: "span", DataAtom: atom.Span, Attr: []html.Attribute{{Key: "class", Val: "host-label"}}}
+				label.AppendChild(&html.Node{Type: html.TextNode, Data: u.Host})
 				n.Parent.InsertBefore(label, n.NextSibling)
 			}
 		}

@@ -331,8 +331,18 @@ owner, with `via = 'page'`.
   the `todo` search class, the tick must update their index rows.
 - **Page writes** are the owner on the signet's server device, harness
   `mandalore-page`, `via = 'page'`. An `html` edit from the page goes
-  through the same sanitizer as `puck_save` and is idempotent by the
-  page's `edit_id`, namespaced by session.
+  through the same sanitizer and the same readable-size check as
+  `puck_save` (413 past it), so a page edit can't make a puck unreadable
+  over MCP, and is idempotent by the page's `edit_id`, namespaced by
+  session.
+- **Link labels** are a span of class `host-label` after each external
+  link, which the sanitizer's class list can't produce, so agent HTML
+  can't forge one; the page's editor drops them before it reads a block
+  back, so a save never stores them.
+- **One snapshot per stream update.** A stream takes a puck's changes and
+  its live blocks from one read, so a live block's state never goes out
+  before the block itself; a resume point past the puck's sequence number
+  resumes from now.
 - **Citations** render as the validated `chc-` ID without a link until
   build 4 adds chain codes and their pages.
 - **Live updates** put an `html` block's sanitized HTML into a
