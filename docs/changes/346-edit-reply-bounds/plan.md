@@ -39,7 +39,7 @@ body is read until its reply is written:
   refuse it), and its images decoded (about 9 MiB of a 12 MiB edit's
   base64). So the figures above are what edits hold waiting and
   answering; add up to about 80 MiB per signet for the one edit each is
-  checking. Bounding that is outside #346 and #345.
+  checking. Bounding that is outside #346 and #345; it is filed as #352.
 
 ### What happens today
 
