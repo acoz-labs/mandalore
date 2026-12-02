@@ -192,6 +192,12 @@ func (s *Scheduler) Ran(ctx context.Context, name, scope string, every time.Dura
 	return schedule(ctx, s.State, name, scope, at.Add(every))
 }
 
+// DueNow makes a task due at once, whatever its schedule said, as a
+// signet's whole-graph check runs at every server start.
+func (s *Scheduler) DueNow(ctx context.Context, name, scope string) error {
+	return schedule(ctx, s.State, name, scope, s.now())
+}
+
 // First schedules a task's first run at the given time, unless it already
 // has one, as a drill waits for something to have shipped.
 func (s *Scheduler) First(ctx context.Context, name, scope string, at time.Time) error {

@@ -218,27 +218,10 @@ func (s *Store) validateGraphState(records []Revision, pending map[string]Source
 	// One graph validation shares successful device checks between revisions
 	// and their sources. Do not retain this memo on Store/Service: every later
 	// read or write must check current provenance again (a sole writer's
-	// CacheReads reuses a validated graph only until its next write). Multi-file reads do
+	// CacheReads keeps a validated graph, advanced per write). Multi-file reads do
 	// not claim atomic snapshots against uncoordinated external filesystem edits.
 	device := memoizeDeviceValidation(s.deviceExists)
-	err := validateRevisionGraph(records, s.Signet.ID, s.Signet.Version, device, func(id string) error {
-		source, exists := pending[id]
-		if !exists && s.db != nil {
-			var err error
-			if source, err = s.db.source(id); err != nil {
-				return err
-			}
-		} else if !exists {
-			if err := readJSON(filepath.Join(s.Root, "memory/sources", id+".json"), &source); err != nil {
-				return fmt.Errorf("source %s: %w", id, err)
-			}
-		}
-		if source.ID != id {
-			return errors.New("source ID mismatch")
-		}
-		return s.validateSourceWithDevice(source, device)
-	})
-	if err != nil {
+	if err := validateRevisionGraph(records, s.Signet.ID, s.Signet.Version, device, s.sourceCheck(pending, device)); err != nil {
 		return nil, err
 	}
 	return s.visibilityStates(records)
@@ -345,6 +328,9 @@ func (s *Store) Put(r Revision) error {
 		r.Evidence.SourceRefs = []string{}
 	}
 	return s.withLock(func() error {
+		if s.db != nil {
+			return s.putRecordRevision(&r, nil, nil, false)
+		}
 		records, err := s.revisions()
 		if err != nil {
 			return err

@@ -196,7 +196,10 @@ type MigrationReceipt struct {
 	ContentMismatches []string       `json:"content_mismatches"`
 	SearchChecked     int            `json:"search_parity_checked"`
 	SearchMismatches  []string       `json:"search_parity_mismatches"`
-	OK                bool           `json:"ok"`
+	// GraphValid says the migrated signet's whole graph passes 2.x
+	// validation, which saves no longer check beyond their own record (#301).
+	GraphValid bool `json:"graph_valid"`
+	OK         bool `json:"ok"`
 }
 
 // SampleSize is how many revisions, and how many journal entries, the
@@ -214,6 +217,9 @@ func Verify2x(src, dst *Store, rng *rand.Rand) (MigrationReceipt, error) {
 	if src.db != nil || dst.db == nil {
 		return r, errors.New("verification compares a 2.x file signet with signet.db")
 	}
+	// The migrated graph, whole: the receipt says so even when a later
+	// comparison stops on the same fault.
+	r.GraphValid = dst.Validate() == nil
 	// The signet's identity, as the archived signet.json records it.
 	r.Compared["signet"] = 1
 	if src.Signet.ID != dst.Signet.ID || src.Signet.Name != dst.Signet.Name {
@@ -357,7 +363,7 @@ func Verify2x(src, dst *Store, rng *rand.Rand) (MigrationReceipt, error) {
 	}
 	sort.Strings(r.StateMismatches)
 	sort.Strings(r.NameMismatches)
-	r.OK = len(r.StateMismatches) == 0 && len(r.NameMismatches) == 0 && len(r.SampleMismatches) == 0 && len(r.SearchMismatches) == 0 && len(r.ContentMismatches) == 0
+	r.OK = r.GraphValid && len(r.StateMismatches) == 0 && len(r.NameMismatches) == 0 && len(r.SampleMismatches) == 0 && len(r.SearchMismatches) == 0 && len(r.ContentMismatches) == 0
 	for _, c := range r.Counts {
 		if c[0] != c[1] {
 			r.OK = false

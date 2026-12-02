@@ -36,7 +36,7 @@ entries.
   "format_version": 1,
   "signet_id": "signet-…",
   "name": "Example",
-  "schema_version": 1,
+  "schema_version": 2,
   "exported_at": "2026-12-01T12:00:00Z",
   "tables": {
     "writes": {
@@ -114,7 +114,11 @@ An import writes nothing unless every check passes:
 - each row a single JSON object, with nothing after it;
 - `signet_meta` naming the manifest's signet;
 - after loading, each table's row count against the manifest, and every
-  foreign key.
+  foreign key;
+- after rebuilding the derived tables, the whole revision graph by the 2.x
+  rules: every revision, its device and sources, and every record's
+  visibility events and moves. An archive of a signet with a graph fault,
+  such as a parent in another record, is refused (#301).
 
 It builds the new `signet.db` in one transaction, rebuilds the derived tables,
 and only then links the file into place; it also refuses a target with a

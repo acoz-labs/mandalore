@@ -40,13 +40,23 @@ func runSignetExport(args []string, out io.Writer) int {
 	if err != nil {
 		return emit(out, api.Failure("signet.export_failed", "Cannot create the archive; it must be a new file.", false))
 	}
+	// The whole-graph check runs first, but never stops the export: an
+	// export is the owner's way out of a damaged signet, and import refuses
+	// an invalid graph (#301). Its error can quote content, so the result
+	// only says whether it passed.
+	validation := "clean"
+	if check, err := memory.CheckDB(args[0]); err != nil || !check.OK() {
+		validation = "failed; run mandalore signet check on the signet"
+	}
 	// Entries are staged beside the archive, which this command owns.
 	m, err := portable.Export(context.Background(), args[0], file, filepath.Dir(*to))
 	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
 		os.Remove(*to) // only the file this command created
 		return emit(out, api.Failure("signet.export_failed", "The export failed and its file was removed: "+err.Error(), false))
 	}
-	return emit(out, api.Success(summary(m, *to)))
+	result := summary(m, *to)
+	result["validation"] = validation
+	return emit(out, api.Success(result))
 }
 
 // runSignetImport loads an archive into DIR/signet.db, which must not exist.

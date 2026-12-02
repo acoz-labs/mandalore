@@ -247,7 +247,17 @@ func TestBrokenStoreIsNotAnInputError(t *testing.T) {
 			} else if err := os.Remove(filepath.Join(s.Root(), "memory/sources", r.Evidence.SourceRefs[0]+".json")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.RememberIdempotent("second", validWrite()); err == nil || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrStaleHeads) {
+			next := validWrite()
+			if s.store.db != nil {
+				// A SQLite save checks its own record's history (#301): a
+				// save into another record succeeds, and the scheduled
+				// whole-graph check reports the damage.
+				if _, err := s.RememberIdempotent("other", validWrite()); err != nil {
+					t.Fatal(err)
+				}
+				next.RecordID, next.Supersedes = r.RecordID, []string{r.ID}
+			}
+			if _, err := s.RememberIdempotent("second", next); err == nil || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrStaleHeads) {
 				t.Fatalf("a broken store was blamed on the caller: %v", err)
 			}
 		})

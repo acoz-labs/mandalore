@@ -453,6 +453,14 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		r, err := memoryContextGated(s.memory, in, session, func(string) meaning { return vec }, gate)
 		// Delivered only if the caller still takes the answer.
 		if settled.CompareAndSwap(false, true) {
+			var unreadable unreadableError
+			if in.Event == "start" && errors.As(err, &unreadable) {
+				// The session still hears why, with any failing check's
+				// line; nothing counts as delivered, so the next start
+				// tries again.
+				done <- answer{withNotices(contextHeader+"\n"+unreadableLine, s.startNotices(ctx, c, in)), nil}
+				return
+			}
 			// The notices are worked out only for an answer that is
 			// delivered, so a dropped one spends no one-time line.
 			if err == nil && in.Event == "start" {

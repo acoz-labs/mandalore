@@ -272,6 +272,14 @@ func (s *Store) placeCorrection(r *Revision, records []Revision) error {
 	if err != nil {
 		return err
 	}
+	return placeCorrectionWith(r, records, placements)
+}
+
+// placeCorrectionWith is placeCorrection given the records' placements.
+func placeCorrectionWith(r *Revision, records []Revision, placements map[string]Placement) error {
+	if len(r.Supersedes) == 0 {
+		return nil
+	}
 	p, ok := placements[r.RecordID]
 	if !ok || p.Moves == 0 {
 		return nil

@@ -260,6 +260,15 @@ Document any required deviation in `docs/development.md`.
   reads the protected tables from the schema and fails until it does
   (#283 PR 1 review).
 
+- A SQLite save validates only its own record's history (#301); the whole
+  graph is validated by `CheckDB` (the daily and start-time `database
+  check`), import and `migrate verify`. A new rule that spans records goes
+  there, or into the save's per-record check (`record_write.go`) if a single
+  save can break it. A query a write runs must read by an indexed column:
+  `TestSaveWorkDoesNotGrowWithSignet` counts the rows a save loads, but only
+  `TestSaveCostDoesNotGrowWithSignet` (the 2× ratio) catches an unindexed
+  scan inside SQLite.
+
 ## Current delivery
 
 Profile: `artifact`. Follow [the local delivery runbook](delivery.md)

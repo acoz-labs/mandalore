@@ -140,7 +140,7 @@ func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
 	}
 	if version != k.version() {
 		r.Close()
-		return nil, fmt.Errorf("%s schema %d; this binary reads %d only after upgrading it", k.Name, version, k.version())
+		return nil, fmt.Errorf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version())
 	}
 	return &DB{Path: path, Reader: r}, nil
 }
