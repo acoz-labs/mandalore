@@ -254,7 +254,7 @@ func TestEncryptedBackupRestoresInTheDrill(t *testing.T) {
 	}
 	r.poll()
 	r.upload()
-	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 	if !res.OK || res.TablesHashed != len(governingWrite) || res.StateTables != "compared" || res.Point.Seq < 2 {
 		t.Fatalf("drill: %+v", res)
 	}
@@ -304,7 +304,7 @@ func TestServerDatabaseIsItsOwnStream(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM jobs_schedule").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("restored server.db: %d %v", n, err)
 	}
-	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "server", src.Path, false); res.Error != "" {
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "server", src.Path, false, 0); res.Error != "" {
 		t.Fatalf("server drill: %+v", res)
 	}
 }
@@ -708,7 +708,7 @@ func TestRestoreRefusesTamperedObjects(t *testing.T) {
 		if _, _, err := restoreLatest(t, r); err != nil {
 			t.Fatalf("a hidden tail restores (only the drill can tell): %v", err)
 		}
-		res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+		res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 		if res.OK || len(res.Mismatches) == 0 {
 			t.Fatalf("the drill missed a hidden tail: %+v", res)
 		}
@@ -894,7 +894,7 @@ func TestNoSecretOrContentLeaves(t *testing.T) {
 	r.upload()
 	write(t, r.signet, canary+" spooled")
 	r.poll()
-	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 	raw, _ := json.Marshal(res)
 	secrets := []string{canary, r.identity.String(), r.seed}
 	for _, root := range []string{r.cfg.Destinations[0].Path, r.cfg.SpoolDir} {
@@ -952,7 +952,7 @@ func TestDrillDirectoryIsPrivateAndRemoved(t *testing.T) {
 		}
 	}
 	defer func() { afterDrillDir = nil }()
-	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK {
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0); !res.OK {
 		t.Fatalf("%+v", res)
 	}
 	if seen == "" {
@@ -990,7 +990,7 @@ func TestDrillFindsChangedContent(t *testing.T) {
 	if _, err := raw.Exec("DROP TRIGGER journal_entries_no_update; UPDATE journal_entries SET summary = 'changed since'"); err != nil {
 		t.Fatal(err)
 	}
-	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 	if res.OK || len(res.Mismatches) == 0 || !strings.Contains(strings.Join(res.Mismatches, " "), "journal_entries") {
 		t.Fatalf("the drill missed changed content: %+v", res)
 	}
@@ -1101,7 +1101,7 @@ func TestDrillToleratesWritesAfterTheShippedPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, r.signet, "unshipped")
-	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK || res.StateTables == "compared" {
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0); !res.OK || res.StateTables == "compared" {
 		t.Fatalf("drill with later writes: %+v", res)
 	}
 }
@@ -1132,7 +1132,7 @@ func TestDrillExplainsARemovalSince(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK {
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0); !res.OK {
 		t.Fatalf("a removal since was reported: %+v", res)
 	}
 }
@@ -1151,7 +1151,7 @@ func TestDrillChecksDerivedTables(t *testing.T) {
 	}
 	r.poll()
 	r.upload()
-	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 	if res.OK || !strings.Contains(strings.Join(res.Mismatches, " "), "derived") {
 		t.Fatalf("derived tables not checked: %+v", res)
 	}
@@ -1360,7 +1360,7 @@ func TestDrillFindsARestoredRowMissingLive(t *testing.T) {
 	if _, err := raw.Exec("DROP TRIGGER journal_entries_no_delete; DELETE FROM journal_entries WHERE summary = 'backed up, then lost live'"); err != nil {
 		t.Fatal(err)
 	}
-	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 	if res.OK || !strings.Contains(strings.Join(res.Mismatches, " "), "journal_entries: a restored row isn't in the live signet") {
 		t.Fatalf("a row lost live wasn't found: %+v", res)
 	}
@@ -1435,7 +1435,7 @@ func TestDrillSweepsOnlyStaleLeftovers(t *testing.T) {
 	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK {
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0); !res.OK {
 		t.Fatalf("drill: %+v", res)
 	}
 	if _, err := os.Stat(fresh); err != nil {

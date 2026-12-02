@@ -66,7 +66,7 @@ const help = `Mandalore — durable memory across tools
   mandalore migrate verify DIR                   Re-check every migrated signet under DIR against its archived 2.x files
   mandalore backup restore --config FILE --stream NAME --to DIR [--at TIME] [--destination NAME] [--max-object BYTES]
                                                  Restore a 3.0 database from its encrypted backup, verifying every object
-  mandalore backup drill --config FILE --stream NAME [--destination NAME]
+  mandalore backup drill --config FILE --stream NAME [--destination NAME] [--max-object BYTES]
                                                  Restore into a temporary directory, compare with the live database, record health
   mandalore eval --set FILE --out DIR [--corrections FILE] [--held-out] [--embedder FILE]
                                                  Run an evaluation set; write summary.json and questions.jsonl to a new DIR outside any Git repository

@@ -88,8 +88,9 @@ type DrillResult struct {
 // Drill restores the latest point of a stream from one destination into a
 // private temporary directory, checks it, compares it with the live
 // database, records the result in server.db's health and backup state, and
-// deletes the copy. signet is set for a signet.db stream.
-func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream, live string, signet bool) DrillResult {
+// deletes the copy. signet is set for a signet.db stream. maxObject bounds
+// each object as Target.MaxObject does; zero means ObjectLimit(live).
+func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream, live string, signet bool, maxObject int64) DrillResult {
 	r := DrillResult{Stream: stream, Destination: dest.Name, Mismatches: []string{}}
 	err := func() error {
 		store, err := openStore(dest, keys)
@@ -128,8 +129,11 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 		if err := state.DB.Reader.QueryRowContext(ctx, "SELECT generation, last_seq FROM backup_progress WHERE stream = ? AND destination = ?", stream, dest.Name).Scan(&gen, &seq); err != nil {
 			return errors.New("no shipped point recorded")
 		}
+		if maxObject <= 0 {
+			maxObject = ObjectLimit(live)
+		}
 		start := time.Now()
-		r.Point, err = Restore(ctx, store, stream, keys, Target{MaxObject: ObjectLimit(live)}, filepath.Join(dir, "restored.db"))
+		r.Point, err = Restore(ctx, store, stream, keys, Target{MaxObject: maxObject}, filepath.Join(dir, "restored.db"))
 		r.Restore = time.Since(start)
 		if err != nil {
 			return err
