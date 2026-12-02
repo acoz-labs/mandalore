@@ -36,6 +36,16 @@ licence file ships with its source in the Go module cache and applies):
   and image scaling for the board renderer): BSD-3-Clause.
 - github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef (stroking
   and filling for the board renderer): BSD-3-Clause.
+- github.com/klippa-app/go-pdfium v1.21.5 (PDF text for chain codes and
+  attachments): MIT. It embeds PDFium (https://pdfium.googlesource.com/pdfium)
+  compiled to WebAssembly: BSD-3-Clause and Apache-2.0, with the third-party
+  libraries PDFium builds with, among them FreeType (FreeType License),
+  libjpeg-turbo (IJG and BSD-3-Clause) and OpenJPEG (BSD-2-Clause).
+- github.com/tetratelabs/wazero v1.12.0 (runs the PDFium module): Apache-2.0.
+- github.com/jolestar/go-commons-pool/v2 (go-pdfium's instance pool):
+  Apache-2.0; github.com/google/uuid: BSD-3-Clause.
+- golang.org/x/net's charset detection and golang.org/x/text (decoding pages
+  in legacy charsets): BSD-3-Clause.
 
 The puck page's board (internal/holotable/assets/excalidraw), bundled by
 bin/vendor-holotable from web/holotable/package-lock.json:

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Vendors PDFium's WebAssembly module (internal/extract/pdfium) from the
+# go-pdfium version go.mod pins, and records its sha256. bin/ci checks the
+# file against SHA256SUMS, and the extraction child refuses a module whose
+# hash differs from the one compiled in (internal/extract/pdf.go), so
+# nothing is fetched at build or run time and a changed module fails the
+# build. Rerun after raising go-pdfium in go.mod, then update pdfiumSHA256.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version="$(go list -m -f '{{.Version}}' github.com/klippa-app/go-pdfium)"
+go mod download github.com/klippa-app/go-pdfium@"$version"
+src="$(go list -m -f '{{.Dir}}' github.com/klippa-app/go-pdfium)/internal/pdfium_wasm/pdfium.wasm"
+install -m 0644 "$src" internal/extract/pdfium/pdfium.wasm
+(cd internal/extract/pdfium && shasum -a 256 pdfium.wasm > SHA256SUMS)
+echo "vendored PDFium from go-pdfium $version: $(cat internal/extract/pdfium/SHA256SUMS)"

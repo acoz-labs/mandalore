@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Configuring the scheduler — Example Widget Docs</title></head>
+<body>
+<nav class="docs-top"><a href="/">Example Widget</a> <a href="/docs">Docs</a> <a href="/api">API</a> <a href="/blog">Blog</a> <a href="https://example.com/repo">Source</a></nav>
+<div class="layout">
+<nav class="sidebar" aria-label="Table of contents">
+<p class="caption">Getting started</p>
+<ul><li><a href="/docs/install">Installing</a></li><li><a href="/docs/quickstart">Quick start</a></li></ul>
+<p class="caption">Guides</p>
+<ul><li><a href="/docs/scheduler" class="current">Configuring the scheduler</a></li><li><a href="/docs/storage">Storage backends</a></li><li><a href="/docs/metrics">Metrics</a></li></ul>
+</nav>
+<main role="main">
+<div class="breadcrumbs"><a href="/docs">Docs</a> › <a href="/docs/guides">Guides</a> › Configuring the scheduler</div>
+<h1>Configuring the scheduler</h1>
+<p>The scheduler decides when each widget job runs. It reads its settings from the <code>[scheduler]</code> section of the configuration file and applies them at start-up.</p>
+<h2>Settings</h2>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>workers</code></td><td>4</td><td>How many jobs run at once</td></tr>
+<tr><td><code>interval</code></td><td>30s</td><td>How often the queue is checked</td></tr>
+<tr><td><code>retry_limit</code></td><td>3</td><td>Attempts before a job is marked failed</td></tr>
+</tbody>
+</table>
+<h2>An example</h2>
+<p>This configuration runs eight workers and checks the queue every ten seconds:</p>
+<pre><code>[scheduler]
+workers = 8
+interval = "10s"
+retry_limit = 5
+</code></pre>
+<div class="admonition note"><p class="admonition-title">Note</p><p>Changing <code>workers</code> needs a restart; the other settings are reloaded when the file changes.</p></div>
+<h2>Troubleshooting</h2>
+<p>If jobs pile up, raise <code>workers</code> before lowering <code>interval</code>. A shorter interval only helps when the queue is often empty.</p>
+<div class="pager"><a href="/docs/quickstart">← Quick start</a> <a href="/docs/storage">Storage backends →</a></div>
+</main>
+</div>
+<footer class="docs-footer">Example Widget is released under an open licence. Edit this page. Last updated three weeks ago.</footer>
+</body>
+</html>
