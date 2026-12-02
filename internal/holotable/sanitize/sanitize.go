@@ -139,12 +139,20 @@ var formatting = map[string]bool{"a": true, "b": true, "big": true, "code": true
 const fmtPrefix = "mdl-fmt-"
 
 // prepare rewrites the input's tokens so the parser's work is linear in
-// the input, whatever it would do with end tags:
+// the input, whatever it would do with end tags. It writes every token
+// from its parsed parts, never from the input's bytes, so its output
+// tokenizes back to exactly the tokens it meant (a dropped tag can't let
+// the text around it join into a new one):
+//   - text is written re-escaped from its decoded form, so it holds no
+//     '<' that could start a tag; the contents of a raw-text element
+//     (script, style and the like), which the tokenizer returns as written,
+//     are written as they are, between the element's own start and end
+//     tags, where no tag can start.
 //   - every formatting element's start and end tag is renamed to a custom
 //     element (fmtPrefix + name), which the parser treats as an ordinary
 //     element: it keeps no list of active formatting elements and never
-//     copies one. A name that already has the prefix is renamed out of the
-//     way.
+//     copies one. A prefixed name that isn't a formatting element's is
+//     renamed out of the way.
 //   - svg and math are dropped with everything up to their matching end
 //     tag. In foreign content the parser stops its tokenizer treating
 //     style, title and the like as raw text, which a tokenizer alone can't
@@ -152,20 +160,26 @@ const fmtPrefix = "mdl-fmt-"
 //     Outside foreign content this tokenizer and the parser's agree (the
 //     parser runs with scripting on, so noscript is raw text in both).
 //   - html, head, body and frameset start tags, which the fragment parser
-//     ignores, are dropped and reported with their attributes.
+//     ignores, comments and doctypes are dropped and reported.
 //
-// The output is a token stream the parser reads to a tree whose formatting
-// elements carry the prefix.
+// Every other tag is written from its name and attributes. Running prepare
+// on its own output changes nothing.
 func prepare(in string, report map[string]int) string {
 	t := html.NewTokenizer(strings.NewReader(in))
 	var b strings.Builder
 	b.Grow(len(in))
 	drop, dropDepth := "", 0 // the foreign element being dropped
+	rawNext := false         // the next text token is a raw-text element's contents
 	for {
 		tt := t.Next()
 		if tt == html.ErrorToken {
+			if drop != "" {
+				report["content after an unclosed "+drop]++
+			}
 			return b.String()
 		}
+		raw := rawNext && tt == html.TextToken
+		rawNext = false
 		if drop != "" {
 			switch tt {
 			case html.StartTagToken:
@@ -182,6 +196,12 @@ func prepare(in string, report map[string]int) string {
 			continue
 		}
 		switch tt {
+		case html.TextToken:
+			if raw {
+				b.Write(t.Raw())
+			} else {
+				b.WriteString(html.EscapeString(string(t.Text())))
+			}
 		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
 			tok := t.Token()
 			name := tok.Data
@@ -192,7 +212,7 @@ func prepare(in string, report map[string]int) string {
 					drop, dropDepth = name, 1
 				}
 				continue
-			case (name == "svg" || name == "math"):
+			case name == "svg" || name == "math":
 				continue // a stray end tag
 			case name == "html" || name == "head" || name == "body" || name == "frameset":
 				if tt != html.EndTagToken {
@@ -204,21 +224,29 @@ func prepare(in string, report map[string]int) string {
 				continue
 			case formatting[name]:
 				tok.Data = fmtPrefix + name
-			case strings.HasPrefix(name, fmtPrefix):
+			case strings.HasPrefix(name, fmtPrefix) && !formatting[strings.TrimPrefix(name, fmtPrefix)]:
 				tok.Data = "mdl-reserved"
-			default:
-				b.Write(t.Raw())
-				continue
 			}
+			// The tokenizer reads a raw-text element's contents raw after
+			// its start tag, self-closing or not; so will the parser.
+			rawNext = tt != html.EndTagToken && rawText[tok.Data]
 			writeTag(&b, tt, tok)
-		default:
-			b.Write(t.Raw())
+		case html.CommentToken:
+			report["comment"]++
+		case html.DoctypeToken:
+			report["doctype"]++
 		}
 	}
 }
 
-// writeTag writes a renamed tag: the name, then each attribute quoted and
-// escaped (an end tag's attributes are dropped, as the parser drops them).
+// rawText are the elements whose contents the tokenizer returns as
+// written (textarea and title are decoded, so their text is re-escaped).
+var rawText = map[string]bool{"script": true, "style": true, "xmp": true, "iframe": true, "noembed": true,
+	"noframes": true, "noscript": true, "plaintext": true}
+
+// writeTag writes a tag from its parts: the name, then each attribute
+// quoted and escaped (an end tag's attributes are dropped, as the parser
+// drops them).
 func writeTag(b *strings.Builder, tt html.TokenType, tok html.Token) {
 	b.WriteByte('<')
 	if tt == html.EndTagToken {

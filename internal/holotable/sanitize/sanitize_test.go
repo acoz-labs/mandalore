@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -314,7 +315,11 @@ func FuzzSanitize(f *testing.F) {
 	f.Add(`<a href="https://a.example" title="y">x</a>`)
 	f.Add(`<p><a title="y" href="https://a.example">x</a></p>`)
 	f.Add(`<svg><style></svg><b a=1><marquee></b></marquee></style><p>x`)
+	f.Add("x <<svg/>b a=1>y<<body>b a=2><<math></math>script>z")
 	f.Fuzz(func(t *testing.T, in string) {
+		if utf8.ValidString(in) {
+			checkPrepared(t, in)
+		}
 		got, err := testZ.Sanitize(in)
 		if err != nil {
 			// ErrUnstable fails the fuzz: no input may reach it (#316 M1).
@@ -358,6 +363,16 @@ func formattingAttacks() map[string]string {
 	out := map[string]string{
 		"distinct attributes": tail(distinct.String()+"</p>", "<p>x"),
 		"plain":               tail(strings.Repeat("<b>", 500), "<p>x"),
+	}
+	// A removed tag between a text '<' and text that reads as a tag's name
+	// must not join them into a tag the prepass never renamed (#316
+	// review round 2).
+	for _, sep := range []string{"<svg/>", "<body>", "<math></math>", "<html>", "<!---->", "<!doctype html>", "<head>", "<frameset>"} {
+		var b strings.Builder
+		for i := range 250 {
+			fmt.Fprintf(&b, "<div><%sb a=%d></div>", sep, i)
+		}
+		out["joined by "+sep] = tail(b.String(), "<p>x")
 	}
 	for name, oc := range map[string][2]string{
 		"marquee":  {"<marquee>", "</marquee>"},
@@ -410,6 +425,59 @@ func TestOpenFormattingIsBounded(t *testing.T) {
 	}
 	if _, err := testZ.Sanitize(fine.String()); err != nil {
 		t.Fatalf("a well-formed %d-byte block is refused: %v", fine.Len(), err)
+	}
+}
+
+// forbiddenInPrepared are the tags the parser must never get from prepare:
+// a formatting element under its own name, foreign content, and the
+// document tags.
+var forbiddenInPrepared = map[string]bool{"svg": true, "math": true, "html": true, "head": true, "body": true, "frameset": true}
+
+// checkPrepared tokenizes prepare's output: it holds no tag the parser
+// must not get, and prepare changes nothing on it.
+func checkPrepared(t *testing.T, in string) {
+	t.Helper()
+	out := prepare(in, map[string]int{})
+	tok := html.NewTokenizer(strings.NewReader(out))
+	for {
+		tt := tok.Next()
+		if tt == html.ErrorToken {
+			break
+		}
+		if tt == html.StartTagToken || tt == html.SelfClosingTagToken || tt == html.EndTagToken {
+			name, _ := tok.TagName()
+			if formatting[string(name)] || forbiddenInPrepared[string(name)] {
+				t.Fatalf("prepare(%q) = %q holds <%s>", in, out, name)
+			}
+		}
+	}
+	if again := prepare(out, map[string]int{}); again != out {
+		t.Fatalf("prepare isn't idempotent: %q -> %q -> %q", in, out, again)
+	}
+}
+
+// The joins the round-2 review found, and their kin, come out as text.
+func TestPrepareNeverJoinsText(t *testing.T) {
+	for in, want := range map[string]string{
+		"x <<svg/>b a=1>y":           "x &lt;b a=1&gt;y",
+		"x <<body>b a=1>y":           "x &lt;b a=1&gt;y",
+		"<<math></math>script>x":     "&lt;script&gt;x",
+		"<<!---->b>y":                "&lt;b&gt;y",
+		"<<body>svg>x":               "&lt;svg&gt;x",
+		"<<body>style>x":             "&lt;style&gt;x",
+		"a &amp; b &lt;c&gt;":        "a &amp; b &lt;c&gt;",
+		"<style>a<b</style><p>x</p>": "<style>a<b</style><p>x</p>",
+	} {
+		if got := prepare(in, map[string]int{}); got != want {
+			t.Errorf("prepare(%q) = %q, want %q", in, got, want)
+		}
+		checkPrepared(t, in)
+	}
+	// An svg left open drops the rest of the block, and the report says so
+	// (#316 review L4).
+	got, err := testZ.Sanitize(`a<svg><style><b>x</svg>y`)
+	if err != nil || got.HTML != "a" || !strings.Contains(fmt.Sprint(got.Removed), "content after an unclosed svg") {
+		t.Fatalf("unclosed svg: %q %+v %v", got.HTML, got.Removed, err)
 	}
 }
 

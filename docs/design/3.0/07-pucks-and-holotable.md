@@ -218,13 +218,25 @@ owner, with `via = 'page'`.
     took up to 2.4 GiB. The prepass tokenizes the input alone, which
     agrees with the parser everywhere outside foreign content, so `svg`
     and `math` are dropped with everything up to their end tag before
-    parsing (a misread there can only drop more). A link inside a link is
+    parsing (a misread there can only drop more). The prepass writes every
+    token from its parsed parts, never from the input's bytes: text is
+    re-escaped, so it holds no `<` that could start a tag, and a raw-text
+    element's contents stay between its own start and end tags; so a
+    dropped tag can't let the text around it join into a tag the prepass
+    never saw (#316 review round 2), and running the prepass on its own
+    output changes nothing. Comments and doctypes are dropped there and
+    reported. Renaming means misnested formatting renders as the
+    sanitizer's tree, not as a browser would repair the input:
+    `<b><p>x</b>y` keeps `y` bold, where a browser would split the `b`.
+    The output is consistent and safe; only the input's misnesting is
+    read differently. A link inside a link is
     removed, as the parser would split them. The parsed tree is also
     capped at 200,000 nodes, and the output is written through a buffer
     that stops at 256 KiB. Every error is one of the package's sentinels.
   - **Reported** besides what the walker removes: `html`, `head`, `body`
     and `frameset` start tags and their attributes, which the fragment
-    parser drops by itself, and `svg` and `math`.
+    parser drops by itself, `svg` and `math`, and "content after an
+    unclosed svg" (or math) when one never closes.
   - `details`' `open` is kept whatever its value and written empty.
   - **Fixed point**: the output sanitizes to itself and parses to the same
     tree in a `div` and in a `template`. The sanitizer runs extra passes
