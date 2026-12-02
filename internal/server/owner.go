@@ -181,7 +181,6 @@ func ownerPost(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	return true
 }
 

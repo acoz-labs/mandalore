@@ -384,6 +384,9 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/healthz" {
+			if !boundUnauthenticated(w, r) {
+				return
+			}
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
 			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.Method == http.MethodGet {
 				// The server answers, so it is alive; the body is the worst
@@ -427,6 +430,9 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if endpoint != nil {
+			if !boundUnauthenticated(w, r) {
+				return
+			}
 			endpoint.ServeHTTP(w, r)
 			return
 		}
@@ -490,7 +496,7 @@ func (s *Server) Run(ctx context.Context) error {
 	delivery, stop := context.WithCancel(context.Background())
 	defer stop()
 	s.Start(delivery)
-	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	server := s.httpServer()
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	s.log.Printf("serving %d signet(s) on %s", len(s.signets), s.config.Listen)

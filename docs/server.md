@@ -154,6 +154,15 @@ provider. All endpoints are on `public_url`:
 | `POST /revoke` | RFC 7009 revocation, form-encoded, so a client's logout ends its server tokens. The client names itself with `client_id`, as at `/token`. Revoking either token of a pair ends the authorization's whole token family, and it stays dead. The client's own expired token still ends its family until it is pruned. A token that is unknown or another client's gets the same empty 200 and changes nothing. `token_type_hint` is ignored. With no `client_id`, it answers `400 invalid_request`; with an unknown one, `401 invalid_client`. If the OAuth state can't be read or saved, it answers `503 temporarily_unavailable` and revokes nothing. |
 | `/owner/*` | Passkey enrollment and sign-in. |
 
+**Request bounds.** Every request's header must arrive within 5 s, at most
+16 KiB, and an idle connection closes after 60 s. A request that carries no
+credential (these endpoints, the health check, and a page request with no
+owner session) must also send its body within 10 s of its header, at most
+16 KiB; a slower or larger body is refused and its connection closed. The
+10 s also bounds anything the server reads of a body its handler left
+unread. An MCP request has its own bounds once authenticated, and none of
+these. There's no whole-request timeout, so event streams stay open.
+
 **Clients.** A `client_id` is either a DCR registration or an HTTPS URL naming a
 client ID metadata document (such as Claude Code's). The document is fetched at
 authorization time only: HTTPS, no proxy, no redirects, 5 s timeout, 16 KiB cap,
