@@ -505,7 +505,7 @@
     "expect": "record-eval-tidepool-migrations"
    },
    {
-    "prompt": "Are request logs kept for 30 days or 90 days?",
+    "prompt": "Do we hold on to API request logs for a month or a quarter?",
     "expect": "record-eval-tidepool-log-retention"
    },
    {
@@ -513,11 +513,11 @@
     "expect": "record-eval-tidepool-task-queue-2"
    },
    {
-    "prompt": "Does Lanternfish ship a minor release every six weeks or every quarter?",
+    "prompt": "Is Lanternfish on a quarterly or six-weekly schedule for new versions?",
     "expect": "record-eval-lanternfish-release-cadence"
    },
    {
-    "prompt": "Is Lanternfish licensed under Apache-2.0 or MIT?",
+    "prompt": "For the Lanternfish code, was it Apache-2.0 or GPL in the end?",
     "expect": "record-eval-lanternfish-license"
    },
    {
@@ -533,11 +533,11 @@
     "expect": "record-eval-lanternfish-telemetry"
    },
    {
-    "prompt": "Which tomatoes went in the south bed, Sungold or Brandywine?",
+    "prompt": "Did we plant Sungold or Brandywine this year?",
     "expect": "record-eval-orchard-tomatoes"
    },
    {
-    "prompt": "Is the orchard planner built on SvelteKit or Next.js?",
+    "prompt": "Did the fruit-tree planning app end up on SvelteKit or Next.js?",
     "expect": "record-eval-orchard-stack"
    },
    {
@@ -545,11 +545,11 @@
     "expect": "record-eval-mail-newsletters"
    },
    {
-    "prompt": "Should my mail signature be a single line or include my phone number?",
+    "prompt": "Do I sign emails with one short line or a full block with my title?",
     "expect": "record-eval-mail-signature"
    },
    {
-    "prompt": "Does old mail move to the Archive folder after one year or two?",
+    "prompt": "Is mail older than a year archived, or only after two?",
     "expect": "record-eval-mail-archive"
    },
    {
@@ -569,11 +569,11 @@
     "expect": "record-eval-release-freeze"
    },
    {
-    "prompt": "Does the platform team or the app team hold the Q4 release captain role?",
+    "prompt": "For the fourth-quarter release, is platform or the app team leading?",
     "expect": "record-eval-release-captain"
    },
    {
-    "prompt": "Should an answer lead with the result or with the evidence?",
+    "prompt": "When you answer me, do results come first or does the supporting evidence?",
     "expect": "record-eval-answer-structure"
    },
    {
@@ -589,7 +589,7 @@
     "expect": "record-eval-units"
    },
    {
-    "prompt": "Do I indent with spaces or tabs?",
+    "prompt": "Should indentation use tab characters or space characters?",
     "expect": "record-eval-editor"
    },
    {

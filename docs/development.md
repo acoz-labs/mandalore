@@ -441,7 +441,11 @@ mandalore eval --set PRIVATE-SET --out DIR --corrections DIR/corrections.jsonl
   `core.worktree` set to your home, for example) isn't detected; keep
   results out of such a tree yourself.
 - **Held-out split.** `--held-out` adds it. Compute it once per release on
-  frozen code and never tune on it.
+  frozen code and never tune on it. A new tuning prompt must not reword a
+  held-out question about the same record:
+  `TestTuningPromptsStayAwayFromHeldOut` fails above a content-word
+  overlap of 0.40. Reword the prompt by its overlap alone; don't run the
+  held-out split to choose wording.
 - **The v2.5.1 baseline.** `internal/evaluation/testdata/baseline-2.5.1.json`
   holds v2.5.1's results on the public set, per set and per question.
   `bin/ci` fails when any tuning set does worse

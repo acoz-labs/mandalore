@@ -153,6 +153,23 @@ func TestOutputDirRefusesAnyRepository(t *testing.T) {
 	}
 }
 
+// A dangling symlink outside any repository is followed: the report goes
+// where it points, as docs/development.md says.
+func TestWriteFollowsADanglingSymlink(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "reports", "run-1")
+	link := filepath.Join(base, "latest")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(link, Summary{}, nil); err != nil {
+		t.Fatalf("write through a dangling symlink: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "summary.json")); err != nil {
+		t.Errorf("the report isn't at the link's target: %v", err)
+	}
+}
+
 func TestWriteMakesOwnerOnlyFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "report")
 	results := []Result{{ID: "short/0", Set: SetShort, Expect: "record-a", Context: []string{"record-a"}, Injected: true, Bytes: 10}}
