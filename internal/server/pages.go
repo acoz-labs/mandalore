@@ -478,8 +478,33 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
 		return
 	}
+	// The body declares its length and must arrive within a deadline
+	// counting it, as a large MCP body does (bodies.go). The deadline ends
+	// once the body is in, so it can't cancel the write.
+	if r.ContentLength < 0 {
+		earlyRefusal(w, http.StatusLengthRequired, "an edit needs Content-Length")
+		return
+	}
+	if r.ContentLength > maxEditBytes {
+		earlyRefusal(w, http.StatusRequestEntityTooLarge, "the edit is over 12 MiB")
+		return
+	}
+	rc := http.NewResponseController(w)
+	if !readDeadline(w, rc, largeDeadline(r.ContentLength)) {
+		return
+	}
+	// Read as it arrives, not into a buffer of the declared size: a body
+	// that never comes costs nothing.
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		earlyRefusal(w, http.StatusRequestTimeout, "the edit didn't arrive in time")
+		return
+	}
+	if !readDeadline(w, rc, 0) {
+		return
+	}
 	var in editRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEditBytes))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&in) != nil || len(in.EditID) < 16 || len(in.EditID) > 128 || len(in.Ops) == 0 || len(in.Ops) > maxEditOps {
 		http.Error(w, "invalid edit", http.StatusBadRequest)
