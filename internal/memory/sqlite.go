@@ -477,6 +477,18 @@ func scanSource(row interface{ Scan(...any) error }) (Source, error) {
 		if err := strictDecode([]byte(origin.String), src.ExternalOrigin); err != nil {
 			return src, err
 		}
+		// Only the form putSource writes: foundling promotion finds origins
+		// by SQLite's json_extract, which reads keys and duplicates
+		// differently from Go, so another form could hide a withheld
+		// record from it. Import and the database check read sources here,
+		// so they refuse such a row (#320 review).
+		canonical, err := json.Marshal(src.ExternalOrigin)
+		if err != nil {
+			return src, err
+		}
+		if string(canonical) != origin.String {
+			return src, fmt.Errorf("source %s: stored external origin isn't in its canonical form", src.ID)
+		}
 	}
 	return src, nil
 }

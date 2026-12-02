@@ -73,9 +73,12 @@ The derive after the write is already per record (#301).
   `origins`: the source rows the promotion lookup matches. The existing
   counters already cover revisions, events, moves, sources, registrations,
   `record_state` rows and derived records.
-- **Tests.**
-  - `internal/memory/write_path_test.go`: the work-count guard and the ratio
-    guard for the four writes (Proof).
+- **Tests.** (As built, the new tests are in
+  `internal/memory/history_write_test.go`; the step 4 upgrade test is in
+  `internal/memory/schema_upgrade_test.go` beside steps 2 and 3.)
+  - `internal/memory/history_write_test.go`: the work-count guard and the
+    ratio guard for the four writes (Proof), the cross-record refusals, and
+    the query-plan test for the promotion lookup.
   - `internal/memory/write_scaling_test.go`: `seedRecords` gains the row
     kinds it lacks (below); the measurement test
     (`TestWholeGraphWriteTimes`, renamed `TestHistoryWriteTimes`) adds
@@ -83,8 +86,13 @@ The derive after the write is already per record (#301).
   - `internal/memory/record_write_test.go`: refusal tests for the cross-record
     invariants, and the row tests' expectations for the changed behaviour
     (What is weakened).
-  - `internal/signetdb`: the step 4 upgrade test, and a query-plan test for
-    the promotion lookup.
+  - `internal/memory/schema_upgrade_test.go`: the step 4 upgrade test.
+- **Stored origins** (`scanSource`, `internal/memory/sqlite.go`), added in
+  code review: a stored external origin must be exactly the JSON the store
+  writes. The lookup reads origins with SQLite's JSON functions, which read
+  key case and duplicate keys differently from Go, so another form (only
+  possible from an imported archive or a hand edit) could hide a withheld
+  record from it. Import and the database check now refuse such a row.
 - **`bin/ci`.** The plain-build step's pattern gains the two new guards.
 - **Docs.**
   - The data model's schema section (`docs/design/3.0/01-data-model.md`):
@@ -275,10 +283,12 @@ synthetic project scopes, seeded in bulk.
     record is refused with `ErrVisibilityWithheld`; after a restore it
     succeeds;
   - row 9: promoting into a withdrawn record is refused.
-- **Stored faults.** The row tests from #301 cover all four writes, as "What
-  is weakened" lists: refused when a touched record (for promotion, a
-  withheld candidate) is faulty, accepted when the fault is elsewhere;
-  `CheckDB` still reports the fault.
+- **Stored faults.** The row tests from #301 cover withdraw, restore and
+  move across every fault row. Promotion's test
+  (`TestPromotionValidatesOnlyItsCandidates`) covers a withheld candidate
+  with a schema fault, a second root or a move cycle. Each is refused when a
+  touched record (for promotion, a withheld candidate) is faulty, and
+  accepted when the fault is elsewhere; `CheckDB` still reports the fault.
 - **Equivalence.** After mixed saves, withdrawals, restores, moves and
   promotions, `CheckDB` reports no mismatch and the advanced read cache
   equals a fresh whole-graph validation (`TestAdvancedCacheMatchesFreshValidation`

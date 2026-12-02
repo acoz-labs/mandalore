@@ -269,8 +269,13 @@ Document any required deviation in `docs/development.md`.
   must read by an indexed column: the `…WorkDoesNotGrowWithSignet` guards
   count the rows a write loads, but only the `…CostDoesNotGrowWithSignet`
   ratio guards, or an `EXPLAIN QUERY PLAN` test, catch an unindexed scan
-  inside SQLite. An expression index is used only when the query repeats
-  its expression and any partial-index condition exactly.
+  inside SQLite. A ratio misses a scan that is small beside the write (a
+  lost promotion index costs about 2 ms at 5,000 records), so an index a
+  write depends on gets a query-plan test. An expression index is used only
+  when the query repeats its expression and any partial-index condition
+  exactly. SQLite's JSON functions read key case and duplicate keys
+  differently from Go, so a query on stored JSON needs that JSON in the one
+  form the store writes, checked on read (#320).
 - A work-count guard proves nothing for a row kind its seed lacks: the
   count is zero at both sizes. `seedRecords` holds every row kind the
   guarded writes read, and the guard requires each counter to count

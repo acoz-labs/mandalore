@@ -216,19 +216,29 @@ func moveCycle(revisionID string) []string {
 // with invalid history refuses it. A fault in a record that doesn't cite
 // it doesn't (#320).
 func TestPromotionValidatesOnlyItsCandidates(t *testing.T) {
-	p := newPromotionSignet(t)
-	e, err := p.promote(p.origin(4), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.withdraw(t, e.RecordID)
-	corrupt(t, p.s, moveCycle(e.ID)...)
-	p.refused(t, nil, p.origin(4), "")
-	if _, err := p.promote(p.origin(5), ""); err != nil {
-		t.Fatalf("a promotion with a fault in an unrelated record: %v", err)
-	}
-	if check, err := CheckDB(p.s.Root()); err != nil || check.Validation == "" {
-		t.Fatalf("signet check missed the fault: %+v %v", check, err)
+	for name, fault := range map[string]func(e Revision) []string{
+		"a stored revision fails the schema": func(e Revision) []string {
+			return append(copyRevision(e.ID, "revision-badschema", "''"), "INSERT INTO revision_parents (revision_id, parent_id) VALUES ('revision-badschema', '"+e.ID+"')")
+		},
+		"a second root": func(e Revision) []string { return copyRevision(e.ID, "revision-secondroot", "summary") },
+		"a move cycle":  func(e Revision) []string { return moveCycle(e.ID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPromotionSignet(t)
+			e, err := p.promote(p.origin(4), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.withdraw(t, e.RecordID)
+			corrupt(t, p.s, fault(e)...)
+			p.refused(t, nil, p.origin(4), "")
+			if _, err := p.promote(p.origin(5), ""); err != nil {
+				t.Fatalf("a promotion with a fault in an unrelated record: %v", err)
+			}
+			if check, err := CheckDB(p.s.Root()); err != nil || check.Validation == "" {
+				t.Fatalf("signet check missed the fault: %+v %v", check, err)
+			}
+		})
 	}
 }
 
@@ -390,8 +400,10 @@ func TestHistoryWriteWorkDoesNotGrowWithSignet(t *testing.T) {
 
 // Each of the four writes at 5,000 records costs within twice its cost at
 // 500 (#320). A ratio of medians over interleaved rounds, not a wall-clock
-// limit; it catches what a row count can't, such as an unindexed scan
-// inside SQLite.
+// limit; it catches what a row count can't, such as a scan inside SQLite
+// that costs a write more than its own work. A lost origin index costs
+// promotion too little at these sizes to show here (about 2 ms at 5,000
+// records); TestPromotionLookupUsesItsIndexes holds those indexes.
 func TestHistoryWriteCostDoesNotGrowWithSignet(t *testing.T) {
 	if raceEnabled {
 		t.Skip("run on a plain build by bin/ci's write-scaling step")
@@ -435,5 +447,53 @@ func TestHistoryWriteCostDoesNotGrowWithSignet(t *testing.T) {
 		if ratio > 2 {
 			t.Errorf("a %s at 5,000 records costs %.1f× one at 500 (%s vs %s)", write, ratio, medians[1], medians[0])
 		}
+	}
+}
+
+// A stored external origin in any form but the one the store writes is
+// refused by the database check and by import's graph validation:
+// promotion's lookup reads origins with SQLite's JSON functions, which
+// read key case and duplicate keys differently from Go, so such a row could
+// hide a withheld record from it (#320 review).
+func TestStoredOriginMustBeCanonical(t *testing.T) {
+	p := newPromotionSignet(t)
+	a, err := p.promote(p.origin(6), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.withdraw(t, a.RecordID)
+	ref := a.Evidence.SourceRefs[0]
+	var stored string
+	if err := p.s.store.db.db.Reader().QueryRowContext(bg, "SELECT external_origin FROM evidence_sources WHERE source_ref = ?", ref).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	corrupt(t, p.s, "DROP TRIGGER evidence_sources_no_update")
+	set := func(origin string) {
+		t.Helper()
+		corrupt(t, p.s, "UPDATE evidence_sources SET external_origin = '"+strings.ReplaceAll(origin, "'", "''")+"' WHERE source_ref = '"+ref+"'")
+	}
+	for name, origin := range map[string]string{
+		"a key in another case": strings.Replace(stored, `"content_sha256"`, `"Content_SHA256"`, 1),
+		"a duplicate key":       `{"content_sha256":"` + strings.Repeat("0", 64) + `",` + stored[1:],
+		"spacing":               " " + stored,
+	} {
+		t.Run(name, func(t *testing.T) {
+			set(origin)
+			defer set(stored)
+			if check, err := CheckDB(p.s.Root()); err != nil || check.Validation == "" {
+				t.Fatalf("the database check accepted it: %+v %v", check, err)
+			}
+			tx, err := p.s.store.db.db.Reader().BeginTx(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := ValidateGraph(context.Background(), tx, p.s.ID()); err == nil || !strings.Contains(err.Error(), "canonical") {
+				t.Fatalf("import's graph validation: %v", err)
+			}
+		})
+	}
+	if check, err := CheckDB(p.s.Root()); err != nil || !check.OK() {
+		t.Fatalf("the stored form back: %+v %v", check, err)
 	}
 }
