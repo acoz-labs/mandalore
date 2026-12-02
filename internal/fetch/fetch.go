@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/html/charset"
 )
 
 // Limits (note 12, "Fetching a URL safely" and Limits).
@@ -28,6 +30,9 @@ const (
 	// MaxConcurrent is how many fetches run at once, server-wide.
 	MaxConcurrent  = 4
 	maxHeaderBytes = 64 << 10
+	// attemptTimeout bounds one connection attempt, so an address that
+	// drops packets leaves time for the next.
+	attemptTimeout = 5 * time.Second
 )
 
 // Types is the media-type allow-list.
@@ -79,8 +84,11 @@ type Config struct {
 	// dial connects to an address already checked; tests route it to a
 	// local listener. The default dials with the Control hook.
 	dial func(ctx context.Context, ap netip.AddrPort) (net.Conn, error)
-	// timeout replaces Timeout (tests).
-	timeout time.Duration
+	// timeout and attempt replace Timeout and attemptTimeout (tests).
+	timeout, attempt time.Duration
+	// localPrefixes lists the networks of this machine's interfaces; the
+	// default reads them at each dial.
+	localPrefixes func() []netip.Prefix
 }
 
 // Response is a fetched page: the URL after redirects, its status, its
@@ -109,6 +117,12 @@ func New(cfg Config) *Fetcher {
 	if cfg.timeout == 0 {
 		cfg.timeout = Timeout
 	}
+	if cfg.attempt == 0 {
+		cfg.attempt = attemptTimeout
+	}
+	if cfg.localPrefixes == nil {
+		cfg.localPrefixes = interfacePrefixes
+	}
 	if cfg.dial == nil {
 		d := &net.Dialer{Control: control}
 		cfg.dial = func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
@@ -116,6 +130,47 @@ func New(cfg Config) *Fetcher {
 		}
 	}
 	return &Fetcher{cfg: cfg, slot: make(chan struct{}, MaxConcurrent)}
+}
+
+// interfacePrefixes are the networks this machine's interfaces are on,
+// with each interface's own address. Their addresses can be public (any
+// IPv6 network, or a host with a public IPv4 address), and reaching them
+// is reaching the server's own network.
+func interfacePrefixes() []netip.Prefix {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(ipnet.IP)
+		if !ok {
+			continue
+		}
+		ones, _ := ipnet.Mask.Size()
+		if p, err := ip.Unmap().Prefix(ones); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// reachable says whether the fetcher may connect to a: a public address
+// on none of this machine's networks.
+func (f *Fetcher) reachable(a netip.Addr) bool {
+	if !Public(a) {
+		return false
+	}
+	for _, p := range f.cfg.localPrefixes() {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
 }
 
 // control runs as each socket connects and refuses any address that isn't
@@ -189,15 +244,25 @@ func (f *Fetcher) dialChecked(ctx context.Context, network, address string) (net
 		if err != nil || len(addrs) == 0 {
 			return nil, failed("%s didn't resolve", host)
 		}
+		// Go's own resolver returns hosts-file IPv4 entries in mapped
+		// form; an answer is an address, so it's read as one. A URL's
+		// literal is never unmapped.
+		answers := addrs
+		addrs = make([]netip.Addr, len(answers))
+		for i, a := range answers {
+			addrs[i] = a.Unmap()
+		}
 	}
 	for _, a := range addrs {
-		if !Public(a) {
-			return nil, refused("%s resolves to %s, which isn't a public address", host, a)
+		if !f.reachable(a) {
+			return nil, refused("%s resolves to %s, which isn't a public address off this machine's networks", host, a)
 		}
 	}
 	var last error
 	for _, a := range addrs {
-		conn, err := f.cfg.dial(ctx, netip.AddrPortFrom(a, uint16(port)))
+		attempt, cancel := context.WithTimeout(ctx, f.cfg.attempt)
+		conn, err := f.cfg.dial(attempt, netip.AddrPortFrom(a, uint16(port)))
+		cancel()
 		if err == nil {
 			return conn, nil
 		}
@@ -250,6 +315,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*Response, error) {
 			}
 			req.Header.Del("Authorization")
 			req.Header.Del("Cookie")
+			req.Header.Del("Referer")
 			return nil
 		},
 	}
@@ -278,8 +344,15 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (*Response, error) {
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return nil, refused("HTTP %d", resp.StatusCode)
 	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-		return nil, refused("the content coding %q (nothing is decompressed)", enc)
+	for _, value := range resp.Header.Values("Content-Encoding") {
+		for _, enc := range strings.Split(value, ",") {
+			if enc = strings.TrimSpace(enc); enc != "" && !strings.EqualFold(enc, "identity") {
+				return nil, refused("the content coding %q (nothing is decompressed)", enc)
+			}
+		}
+	}
+	if len(resp.Header.Values("Content-Type")) > 1 {
+		return nil, refused("more than one Content-Type")
 	}
 	if resp.ContentLength > MaxBytes {
 		return nil, &Error{Refused: true, Limit: true, Reason: fmt.Sprintf("%d bytes, over the %d-byte limit", resp.ContentLength, MaxBytes)}
@@ -346,16 +419,15 @@ func allowedType(declared string, body []byte) (string, *Error) {
 		}
 		return t, nil
 	}
-	for _, check := range magic {
-		if check(body) {
-			return "", refused("the body is binary, declared as %s", t)
-		}
-	}
-	if sniffed := http.DetectContentType(body); sniffed == "application/octet-stream" && len(body) > 0 {
+	// A text type's body is text throughout: no NUL byte anywhere, and its
+	// start sniffs as text.
+	if len(body) > 0 && (bytes.IndexByte(body, 0) >= 0 || !strings.HasPrefix(http.DetectContentType(body), "text/")) {
 		return "", refused("the body is binary, declared as %s", t)
 	}
-	if cs := params["charset"]; cs != "" {
-		return mime.FormatMediaType(t, map[string]string{"charset": cs}), nil
+	// Only a charset the decoder knows is kept, by its canonical name; an
+	// unknown one (UTF-7 among them) is dropped.
+	if _, name := charset.Lookup(params["charset"]); name != "" {
+		return mime.FormatMediaType(t, map[string]string{"charset": name}), nil
 	}
 	return t, nil
 }

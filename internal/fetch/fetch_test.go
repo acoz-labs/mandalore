@@ -138,7 +138,9 @@ func TestNonPublicAddressesAreRefused(t *testing.T) {
 			}
 			for _, u := range []string{"http://inside.example/", "http://mixed.example/", "http://" + host + "/", "http://outside.example/"} {
 				_, err := f.Fetch(context.Background(), u)
-				refusedErr(t, err)
+				if e := refusedErr(t, err); !strings.Contains(e.Reason, "public") {
+					t.Errorf("%s: refused for %q, not for its address", u, e.Reason)
+				}
 			}
 			for _, ap := range w.dialed {
 				if ap.Addr() == addr {
@@ -427,12 +429,15 @@ func TestConcurrencyIsCapped(t *testing.T) {
 			_, _ = f.Fetch(context.Background(), "http://slow.example/")
 		}()
 	}
-	for {
+	for give := time.Now().Add(time.Minute); ; {
 		mu.Lock()
 		n := inside
 		mu.Unlock()
 		if n == MaxConcurrent {
 			break
+		}
+		if time.Now().After(give) {
+			t.Fatalf("only %d fetches started", n)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -456,5 +461,155 @@ func TestAllowedTypeForSuppliedFiles(t *testing.T) {
 	}
 	if _, err := AllowedType("application/x-sh", []byte("#!/bin/sh")); err == nil {
 		t.Error("a shell script was allowed")
+	}
+}
+
+// The server's own networks are refused even when their addresses are
+// public, as every IPv6 network's are: a redirect can't reach the router
+// or the machine itself.
+func TestTheServersOwnNetworksAreRefused(t *testing.T) {
+	w := newWorld(t)
+	lan := netip.MustParsePrefix("2a02:db8:1234:5678::/64")
+	inside := netip.MustParseAddr("2a02:db8:1234:5678::1")
+	if !Public(inside) {
+		t.Fatal("the test's network isn't public")
+	}
+	w.names["router.example"] = []netip.Addr{inside}
+	w.serve("bounce.example", publicA, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		http.Redirect(rw, r, "http://[2a02:db8:1234:5678::1]/", http.StatusFound)
+	}))
+	f := w.fetcher()
+	f.cfg.localPrefixes = func() []netip.Prefix { return []netip.Prefix{lan} }
+	for _, u := range []string{"http://router.example/", "http://[2a02:db8:1234:5678::1]/", "http://bounce.example/"} {
+		e := refusedErr(t, mustFail(f.Fetch(context.Background(), u)))
+		if !strings.Contains(e.Reason, "networks") && !strings.Contains(e.Reason, "public") {
+			t.Errorf("%s: %q", u, e.Reason)
+		}
+	}
+	for _, ap := range w.dialed {
+		if lan.Contains(ap.Addr()) {
+			t.Fatalf("dialled %s", ap)
+		}
+	}
+	if len(interfacePrefixes()) == 0 {
+		t.Error("no interface networks read on this machine")
+	}
+}
+
+func mustFail(_ *Response, err error) error { return err }
+
+// A resolver answer in IPv4-mapped form (Go's resolver returns hosts-file
+// entries so) is read as the IPv4 address it is.
+func TestMappedAnswersAreReadAsIPv4(t *testing.T) {
+	w := newWorld(t)
+	w.serve("mapped.example", publicA, page("<p>ok</p>"))
+	w.names["mapped.example"] = []netip.Addr{netip.AddrFrom16(publicA.As16())}
+	if _, err := w.fetcher().Fetch(context.Background(), "http://mapped.example/"); err != nil {
+		t.Fatal(err)
+	}
+	w.names["mapped-local.example"] = []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1")}
+	refusedErr(t, mustFail(w.fetcher().Fetch(context.Background(), "http://mapped-local.example/")))
+}
+
+// An address that never answers uses up only its own attempt; the next
+// address is tried.
+func TestAStalledAddressLeavesTimeForTheNext(t *testing.T) {
+	w := newWorld(t)
+	w.serve("two.example", publicB, page("<p>second</p>"))
+	w.names["two.example"] = []netip.Addr{publicA, publicB}
+	f := w.fetcher()
+	f.cfg.attempt = 100 * time.Millisecond
+	inner := f.cfg.dial
+	f.cfg.dial = func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
+		if ap.Addr() == publicA {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return inner(ctx, ap)
+	}
+	resp, err := f.Fetch(context.Background(), "http://two.example/")
+	if err != nil || !strings.Contains(string(resp.Body), "second") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// The default dialer runs the Control check: it refuses a loopback
+// socket even when called directly.
+func TestTheDefaultDialerChecksTheSocket(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	f := New(Config{})
+	conn, err := f.cfg.dial(context.Background(), netip.MustParseAddrPort(ln.Addr().String()))
+	if err == nil {
+		conn.Close()
+		t.Fatal("the default dialer connected to loopback")
+	}
+}
+
+// Headers that leak or mislabel are handled: Referer isn't sent on a
+// redirect, every Content-Encoding value counts, a second Content-Type is
+// refused, and an unknown charset is dropped.
+func TestHeadersThatLeakOrMislabel(t *testing.T) {
+	w := newWorld(t)
+	var referers []string
+	w.serve("hdr.example", publicA, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		referers = append(referers, r.Header.Get("Referer"))
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(rw, r, "/end", http.StatusFound)
+		case "/end":
+			rw.Header().Set("Content-Type", "text/plain")
+			fmt.Fprint(rw, "ok")
+		case "/two-encodings":
+			rw.Header().Set("Content-Type", "text/plain")
+			rw.Header().Add("Content-Encoding", "identity")
+			rw.Header().Add("Content-Encoding", "br")
+			fmt.Fprint(rw, "x")
+		case "/two-types":
+			rw.Header().Add("Content-Type", "text/plain")
+			rw.Header().Add("Content-Type", "text/html")
+			fmt.Fprint(rw, "x")
+		case "/utf7":
+			rw.Header().Set("Content-Type", "text/plain; charset=utf-7")
+			fmt.Fprint(rw, "x")
+		}
+	}))
+	f := w.fetcher()
+	if _, err := f.Fetch(context.Background(), "http://hdr.example/start?token=secret"); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range referers {
+		if r != "" {
+			t.Errorf("Referer %q sent", r)
+		}
+	}
+	refusedErr(t, mustFail(f.Fetch(context.Background(), "http://hdr.example/two-encodings")))
+	refusedErr(t, mustFail(f.Fetch(context.Background(), "http://hdr.example/two-types")))
+	if resp, err := f.Fetch(context.Background(), "http://hdr.example/utf7"); err != nil || resp.MediaType != "text/plain" {
+		t.Errorf("utf-7: %v %+v", err, resp)
+	}
+}
+
+// A text type's body must be text throughout.
+func TestBinaryDeclaredAsText(t *testing.T) {
+	for name, body := range map[string][]byte{
+		"gzip":            []byte("\x1f\x8b\x08\x00rest"),
+		"zip":             []byte("PK\x03\x04rest"),
+		"text then a NUL": append([]byte(strings.Repeat("a", 600)), 0, 1, 2),
+		"png":             []byte("\x89PNG\r\n\x1a\nrest"),
+	} {
+		for _, declared := range []string{"text/plain", "text/html"} {
+			if _, err := AllowedType(declared, body); err == nil {
+				t.Errorf("%s declared %s was allowed", name, declared)
+			}
+		}
+	}
+	for _, ok := range []string{`{"a": 1}`, "<?xml version=\"1.0\"?><a/>", "plain words", ""} {
+		if _, err := AllowedType("text/plain", []byte(ok)); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
 	}
 }

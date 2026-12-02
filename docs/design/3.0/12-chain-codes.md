@@ -119,6 +119,13 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     it. Every form that embeds an IPv4 address (mapped, compatible,
     NAT64) lies outside `2000::/3`, so it's refused, never unwrapped. An
     address with a zone is refused.
+  - **The server's own networks.** An address inside any of the
+    machine's interface networks, read at each dial, is refused, as are
+    the machine's own addresses. Those can be public: every IPv6 network
+    is, so without this a redirect could reach the router or the server
+    itself. A NAT router that answers on its public IPv4 address from
+    inside (hairpin) is outside this check; that address is on no
+    interface of the server's.
   - **Host forms, before any lookup.** Refused: `localhost` and
     `*.localhost` (trailing dot or not), an IPv6 literal with a zone, and
     any host the WHATWG URL rule reads as IPv4 (a last label of digits
@@ -127,12 +134,18 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     read them as an address.
   - **Connections.** The transport's dialer resolves the name once
     through an injected resolver, refuses the whole name if any answer
-    isn't public, and connects to the checked address, never to the name.
-    The socket's `Control` hook checks the address again as it connects.
+    isn't reachable, and connects to the checked address, never to the
+    name. Answers in IPv4-mapped form are read as IPv4 (Go's resolver
+    returns hosts-file entries so); a URL's own literal never is. Each
+    address gets its own 5 s attempt, so one that drops packets leaves
+    time for the next. The socket's `Control` hook checks the address
+    again as it connects.
   - **Requests.** No proxy (the environment's is ignored), no cookie
-    jar, `Authorization` and `Cookie` stripped on every redirect, URLs
-    with user info refused, `Accept-Encoding: identity`, and any other
-    content coding refused (nothing is decompressed).
+    jar, `Authorization`, `Cookie` and `Referer` stripped on every
+    redirect (a tokenised URL isn't leaked to the next host), URLs with
+    user info refused, and `Accept-Encoding: identity`. Every value of
+    `Content-Encoding` other than `identity` is refused (nothing is
+    decompressed), as is a second `Content-Type`.
   - **Bounds.**
     - Response headers: at most 64 KiB.
     - Body: read through a 10 MiB + 1 limit; a larger body, or a larger
@@ -141,9 +154,13 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     - At most 5 redirects, each URL checked like the first.
     - At most 4 fetches at once.
   - **Types.** The allow-list is checked on the declared type and the
-    body. A PDF or image must start with its magic bytes; a text type
-    whose body is binary is refused; with no declared type, the sniffed
-    one is used if it's on the list.
+    body. A PDF or image must start with its magic bytes. A text type's
+    body must hold no NUL byte and its start must sniff as text, so gzip,
+    ZIP and other binary bodies declared as text are refused. With no
+    declared type, the sniffed one is used if it's on the list. A charset
+    is kept only if the decoder knows it, by its canonical name (UTF-7 is
+    dropped). The served snapshot is a download whatever its type, and
+    the extractor's own bounds cover what a PDF decompresses to.
 - **Errors.**
   - **Refused** means retrying can't help: the tool will answer
     `input.invalid`, or `limit.exceeded` when `Limit` marks a size
