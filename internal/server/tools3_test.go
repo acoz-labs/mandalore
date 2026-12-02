@@ -204,6 +204,18 @@ func TestMemoryContextThreeZeroInputs(t *testing.T) {
 	if !strings.Contains(twoX, `"hookEventName":"SessionStart"`) {
 		t.Errorf("2.x start: %s", twoX)
 	}
+	// session-start with the default shape answers hook JSON for
+	// SessionStart, as 2.x's start does.
+	_, hook := call(t, session, "memory_context", map[string]any{"event": "session-start"})
+	var out struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(hook), &out); err != nil || out.HookSpecificOutput.HookEventName != "SessionStart" || !strings.HasPrefix(out.HookSpecificOutput.AdditionalContext, contextHeader) {
+		t.Errorf("session-start hook JSON: %v %s", err, hook)
+	}
 	_, three := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text"})
 	if !strings.HasPrefix(three, contextHeader) {
 		t.Errorf("session-start text: %s", three)
@@ -247,6 +259,11 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 		r := okResult(t, session, "get", map[string]any{"id": rec})
 		st := r["visibility"].(map[string]any)["visibility"].(map[string]any)
 		return st["content_heads"].([]any), st["visibility_heads"].([]any), r["record"].(map[string]any)["move_heads"].([]any)
+	}
+	// inScope reports whether search in scope finds the record.
+	inScope := func(scope map[string]any) bool {
+		r := okResult(t, session, "search", map[string]any{"query": "cedar beds", "scope": scope})
+		return strings.Contains(asJSON(r["records"]), rec)
 	}
 	rows := []struct {
 		twoX, threeZero string
@@ -295,6 +312,9 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 		{"memory_move", "memory_move", func(t *testing.T) {
 			c, _, m := heads()
 			okResult(t, session, "memory_move", map[string]any{"request_id": "acc1-request-0000004", "move": map[string]any{"record_id": rec, "scope": map[string]any{"kind": "project", "id": "allotment"}, "expected_content_heads": c, "expected_move_heads": m, "reason": "Misfiled in a test"}})
+			if !inScope(map[string]any{"kind": "project", "id": "allotment"}) || inScope(garden) {
+				t.Error("the record isn't in its new scope alone")
+			}
 		}},
 		{"memory_withdraw", "memory_withdraw", func(t *testing.T) {
 			c, v, _ := heads()
@@ -306,6 +326,9 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 		{"memory_restore", "memory_restore", func(t *testing.T) {
 			c, v, _ := heads()
 			okResult(t, session, "memory_restore", map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"})
+			if !inScope(map[string]any{"kind": "project", "id": "allotment"}) {
+				t.Error("the restored record isn't found again")
+			}
 		}},
 		{"memory_context", "memory_context", func(t *testing.T) {
 			_, text := call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "Which garden beds are cedar?", "shape": "text"})

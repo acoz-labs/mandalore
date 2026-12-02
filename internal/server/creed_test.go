@@ -453,7 +453,9 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 	}{
 		{"creed_get", func() map[string]any { return map[string]any{} }, false},
 		{"signet_status", func() map[string]any { return map[string]any{} }, false},
-		{"memory_context", func() map[string]any { return map[string]any{"event": "prompt", "prompt": "Which beds are cedar?", "shape": "text"} }, true},
+		{"memory_context", func() map[string]any {
+			return map[string]any{"event": "prompt", "prompt": "Which beds are cedar?", "shape": "text"}
+		}, true},
 		{"search", func() map[string]any { return map[string]any{"query": "cedar beds"} }, false},
 		{"get", func() map[string]any { return map[string]any{"id": rec} }, false},
 		{"bounty_save", func() map[string]any { return label("acc4-request-0000003", "garden") }, false},
