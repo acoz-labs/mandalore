@@ -226,23 +226,32 @@ const largeRate = 256 << 10
 // largeGrace is the large body's deadline before its size is counted.
 var largeGrace = 30 * time.Second
 
+// largeDeadline is the read deadline of a body declaring n bytes. The
+// owner's page edits (puckEdits) get it too.
+func largeDeadline(n int64) time.Duration {
+	return largeGrace + time.Duration(n)*time.Second/largeRate
+}
+
+// readDeadline sets a request's read deadline d from now, or clears it
+// when d is 0. A writer that can't set one would leave the read unbounded:
+// it refuses the request instead and returns false.
+func readDeadline(w http.ResponseWriter, rc *http.ResponseController, d time.Duration) bool {
+	var at time.Time
+	if d > 0 {
+		at = time.Now().Add(d)
+	}
+	if err := rc.SetReadDeadline(at); err != nil {
+		earlyRefusal(w, http.StatusInternalServerError, "cannot bound this request's read")
+		return false
+	}
+	return true
+}
+
 // readBody reads a POST's body under the rules above, or answers the
 // request itself and returns false.
 func (s *Server) readBody(c Client, w http.ResponseWriter, r *http.Request) (bodyRead, bool) {
 	rc := http.NewResponseController(w)
-	deadline := func(d time.Duration) bool {
-		var at time.Time
-		if d > 0 {
-			at = time.Now().Add(d)
-		}
-		if err := rc.SetReadDeadline(at); err != nil {
-			// A writer that can't set a deadline would leave the read
-			// unbounded: refuse rather than read on.
-			earlyRefusal(w, http.StatusInternalServerError, "cannot bound this request's read")
-			return false
-		}
-		return true
-	}
+	deadline := func(d time.Duration) bool { return readDeadline(w, rc, d) }
 	if !deadline(prefixDeadline) {
 		return bodyRead{}, false
 	}
@@ -275,7 +284,7 @@ func (s *Server) readBody(c Client, w http.ResponseWriter, r *http.Request) (bod
 			earlyRefusal(w, http.StatusServiceUnavailable, err.Error())
 			return bodyRead{}, false
 		}
-		if !deadline(largeGrace + time.Duration(r.ContentLength)*time.Second/largeRate) {
+		if !deadline(largeDeadline(r.ContentLength)) {
 			release()
 			return bodyRead{}, false
 		}

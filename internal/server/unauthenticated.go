@@ -9,8 +9,9 @@ import (
 
 // Read bounds for requests no credential admits yet (#337). The server
 // sets no whole-request read timeout: it would also cut off the
-// authenticated large uploads, which set their own deadlines (bodies.go),
-// and the long-lived event streams. Instead:
+// authenticated large uploads and the owner's page edits, which set their
+// own deadlines (bodies.go, puckEdits), and the long-lived event streams.
+// Instead:
 //
 //   - every request's header gets headerDeadline, server-wide, and an idle
 //     connection is closed after idleDeadline (httpServer);

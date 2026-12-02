@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,11 +21,18 @@ import (
 // listener as behind a tunnel, and returns its address.
 func serveHTTP(t *testing.T, s *Server) string {
 	t.Helper()
+	return serveHTTPWrapped(t, s, func(h http.Handler) http.Handler { return h })
+}
+
+// serveHTTPWrapped is serveHTTP with the server's handler wrapped.
+func serveHTTPWrapped(t *testing.T, s *Server, wrap func(http.Handler) http.Handler) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := s.httpServer()
+	srv.Handler = wrap(srv.Handler)
 	go func() { _ = srv.Serve(ln) }()
 	stopHTTP(t, srv)
 	return ln.Addr().String()
@@ -58,6 +66,13 @@ func shorten(t *testing.T, v *time.Duration, d time.Duration) {
 // the server closed.
 func trickle(t *testing.T, addr, head string, body int, interval time.Duration) (int, time.Duration) {
 	t.Helper()
+	sent, after, _ := trickleReply(t, addr, head, body, interval)
+	return sent, after
+}
+
+// trickleReply is trickle that also returns what the server sent back.
+func trickleReply(t *testing.T, addr, head string, body int, interval time.Duration) (int, time.Duration, string) {
+	t.Helper()
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -68,9 +83,10 @@ func trickle(t *testing.T, addr, head string, body int, interval time.Duration) 
 	}
 	start := time.Now()
 	closed := make(chan time.Duration, 1)
+	var reply bytes.Buffer
 	go func() {
 		// Reads any reply and then waits for the close.
-		_, _ = io.Copy(io.Discard, conn)
+		_, _ = io.Copy(&reply, conn)
 		closed <- time.Since(start)
 	}()
 	tick := time.NewTicker(interval)
@@ -82,7 +98,7 @@ func trickle(t *testing.T, addr, head string, body int, interval time.Duration) 
 	for {
 		select {
 		case d := <-closed:
-			return sent, d
+			return sent, d, reply.String()
 		case <-failsafe.C:
 			t.Fatalf("the server still held the connection after %d of %d bytes", sent, body)
 		case <-tick.C:
@@ -261,10 +277,23 @@ func TestAuthenticatedBodyIsNotCappedAsUnauthenticated(t *testing.T) {
 // count of bodies being read: an authenticated large upload takes the
 // server's slot at once while they trickle. An authenticated trickler,
 // sent last, shows the count is observed: it holds its device's place.
+// The counts are read only once every sender has reached the point where
+// it would hold a place: its handler began reading its body or its reply,
+// or returned. (A place taken and given back before then isn't seen; one
+// kept is.)
 func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	shorten(t, &largeSlotWait, 50*time.Millisecond)
-	addr := serveHTTP(t, e.server)
+	reached := make(chan string, 64)
+	addr := serveHTTPWrapped(t, e.server, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var once sync.Once
+			signal := func() { once.Do(func() { reached <- r.URL.Path }) }
+			r.Body = &firstRead{ReadCloser: r.Body, read: signal}
+			defer signal()
+			h.ServeHTTP(&replyStarted{ResponseWriter: w, started: signal}, r)
+		})
+	})
 	e.enrollOwner(t)
 	client := e.registerClient(t, "Synthetic Code", "http://127.0.0.1:7/callback")
 	token := e.tokens(t, client, "http://127.0.0.1:7/callback", "/mcp", "", ScopeReadWrite)["access_token"].(string)
@@ -280,32 +309,31 @@ func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	senders := 0
 	for range 3 {
 		for _, head := range unauthenticatedRequests(body) {
 			open(head)
+			senders++
 		}
 	}
 	open(fmt.Sprintf("POST /mcp HTTP/1.1\r\nHost: memory.example.com\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %d\r\n\r\n", token, body))
+	senders++
+	timeout := time.After(30 * time.Second)
+	for n := 0; n < senders; n++ {
+		select {
+		case <-reached:
+		case <-timeout:
+			t.Fatalf("only %d of %d senders reached the server", n, senders)
+		}
+	}
 	g := e.server.bodies
-	counts := func() (int, int) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		n := 0
-		for _, c := range g.inflight {
-			n += c
-		}
-		return n, len(g.large)
+	g.mu.Lock()
+	inflight, large := 0, len(g.large)
+	for _, c := range g.inflight {
+		inflight += c
 	}
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		if n, _ := counts(); n > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the authenticated trickler never began its body")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if inflight, large := counts(); inflight != 1 || large != 0 || len(g.global) != 0 {
+	g.mu.Unlock()
+	if inflight != 1 || large != 0 || len(g.global) != 0 {
 		t.Fatalf("bodies in flight %d (want only the authenticated one), device slots %d, server slot %d", inflight, large, len(g.global))
 	}
 	release, err := g.takeLarge(context.Background(), "dev-synthetic")
@@ -314,6 +342,35 @@ func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
 	}
 	release()
 }
+
+// firstRead calls read on its body's first Read.
+type firstRead struct {
+	io.ReadCloser
+	read func()
+}
+
+func (b *firstRead) Read(p []byte) (int, error) {
+	b.read()
+	return b.ReadCloser.Read(p)
+}
+
+// replyStarted calls started when its reply begins.
+type replyStarted struct {
+	http.ResponseWriter
+	started func()
+}
+
+func (w *replyStarted) WriteHeader(code int) {
+	w.started()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *replyStarted) Write(p []byte) (int, error) {
+	w.started()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *replyStarted) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // Once an unauthenticated body is in, or when there is none, the read
 // deadline no longer applies: a handler still working past it keeps its
