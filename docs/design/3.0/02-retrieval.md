@@ -303,11 +303,32 @@ about 1.4 s p95) are not part of 3.0.
   tuning prompts from rewording held-out questions about the same record
   (content-word overlap at most 0.40), so tuning on them isn't partly
   tuning on the held-out split.
-- **The keyword list is re-scored with 2.x's scorer** (PR 4). Because
-  keyword search alone loses a top-3 place to 2.x, the keyword list that
-  fusion and the keyword-only fallback use takes FTS5's candidates and
-  ranks them with 2.x's lexical scorer, which the rules gate already
-  keeps. FTS5 finds the candidates; 2.x's scorer orders them.
+- **The keyword list is 2.x's own recall** (PR 4a). Because keyword
+  search alone loses a top-3 place to 2.x, the keyword list that fusion
+  and the keyword-only fallback use is 2.x's lexical scorer over every
+  visible current head (its recall, from the read cache), not FTS5's
+  candidates. Keyword-only ranking is then 2.x's exactly, which `bin/ci`
+  checks question by question. FTS5 serves the classes 2.x never ranked
+  and the exact-identifier check.
+- **Fusion's constants** (PR 4a), fitted on the tuning split only: k = 60
+  for the vector list and k = 15 for the keyword list, both weights 1.
+  With k = 60 for both, a record second by keyword and first by meaning
+  overtook a clear keyword winner meaning search didn't rank, and one set
+  fell below v2.5.1; every keyword k from 10 to 15 lost no set.
+- **The rules gate decides, meaning search orders** (PR 4a). Which records
+  the per-prompt context keeps is 2.x's rules on 2.x's measures, as
+  before; a vector ranking reorders the kept records by fusion, before
+  the newer-first rule. Meaning search never adds a record the rules
+  didn't keep, so false injections are 2.x's.
+- **Explicit search** (PR 4a) is 2.x's recall without a vector ranking,
+  and with one, 2.x's whole ranking in the scope fused with meaning
+  search's; the newer of two records on a subject goes ahead of the older
+  only when it also matches by keyword, as in 2.x. The 2.x `memory_recall`
+  tool keeps 2.x's ranking until it is removed (PR 6); `search` serves the
+  hybrid one from PR 5.
+- **Deadlines** (PR 4a): a query's embedding gets 150 ms, past which the
+  lookup is keyword-only; the whole per-prompt lookup has a hard deadline
+  of 1 s, past which the hook gets nothing.
 
 ## Reasons
 

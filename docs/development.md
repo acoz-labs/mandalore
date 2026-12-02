@@ -446,6 +446,12 @@ mandalore eval --set PRIVATE-SET --out DIR --corrections DIR/corrections.jsonl
   `TestTuningPromptsStayAwayFromHeldOut` fails above a content-word
   overlap of 0.40. Reword the prompt by its overlap alone; don't run the
   held-out split to choose wording.
+- **Hybrid.** `--embedder FILE` ranks with meaning search: FILE holds a
+  server configuration's `embedder` object (the one `bin/fetch-embedder`
+  prints). The command starts the embedder in its temporary directory,
+  embeds the set's records, runs the questions and stops it; the summary's
+  `model_version` names the model. Without it the run is keyword-only,
+  which is 2.x's ranking.
 - **The v2.5.1 baseline.** `internal/evaluation/testdata/baseline-2.5.1.json`
   holds v2.5.1's results on the public set, per set and per question.
   `bin/ci` fails when any tuning set does worse
