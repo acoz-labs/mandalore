@@ -108,6 +108,7 @@ func checkCites(cites *[]CiteWrite) error {
 // stored range.
 type citedText struct {
 	text    string
+	kind    string
 	removed bool
 	has     bool
 	runes   int // the text's length in code points
@@ -121,7 +122,7 @@ type citedText struct {
 
 func loadCitedText(q querier, id string) (*citedText, error) {
 	out := &citedText{}
-	err := q.QueryRowContext(bg, `SELECT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM chaincodes c WHERE c.chaincode_id = ?`, id).Scan(&out.removed)
+	err := q.QueryRowContext(bg, `SELECT c.kind, EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM chaincodes c WHERE c.chaincode_id = ?`, id).Scan(&out.kind, &out.removed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, invalidInput("cites names a chain code this signet doesn't have")
 	}
@@ -192,7 +193,9 @@ func byteAt(s string, cp int) int {
 }
 
 // region is a page's or a heading section's span of the text, in bytes;
-// the whole text without either.
+// the whole text without either. A PDF's text has pages, one more than
+// its form feeds, so a one-page PDF has page 1 (#342 review M1); other
+// text has pages only if it has form feeds.
 func (t *citedText) region(page int, heading []string) (int, int, error) {
 	if page > 0 {
 		start, n := 0, 1
@@ -205,7 +208,7 @@ func (t *citedText) region(page int, heading []string) (int, int, error) {
 				start = i + 1
 			}
 		}
-		if n == page && n > 1 {
+		if n == page && (n > 1 || t.kind == "pdf") {
 			return start, len(t.text), nil
 		}
 		return 0, 0, invalidInput("the chain code has no page %d", page)
