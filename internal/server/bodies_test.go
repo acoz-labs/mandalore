@@ -203,12 +203,12 @@ func TestLargeBodySlots(t *testing.T) {
 func TestLargeCallReadsTheFirstFields(t *testing.T) {
 	cases := map[string]bool{
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"attachment_save","arguments":{"a":1}}}`:   true,
-		`{"method":"tools/call","jsonrpc":"2.0","params":{"_meta":{"k":[1,2]},"name":"chaincode_capture","argu`:   true,
-		`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"memory_save","arguments":{}}}`:                     false,
-		`{"jsonrpc":"2.0","method":"tools/list","params":{"name":"attachment_save"}}`:                               false,
-		`{"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"a":"` + strings.Repeat("x", 100):            false,
-		`[{"jsonrpc":"2.0","method":"tools/call","params":{"name":"attachment_save"}}]`:                             false,
-		`{"jsonrpc":"2.0","method":"tools/call","params":"attachment_save","name":"attachment_save"}`:               false,
+		`{"method":"tools/call","jsonrpc":"2.0","params":{"_meta":{"k":[1,2]},"name":"chaincode_capture","argu`:    true,
+		`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"memory_save","arguments":{}}}`:                   false,
+		`{"jsonrpc":"2.0","method":"tools/list","params":{"name":"attachment_save"}}`:                              false,
+		`{"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"a":"` + strings.Repeat("x", 100):           false,
+		`[{"jsonrpc":"2.0","method":"tools/call","params":{"name":"attachment_save"}}]`:                            false,
+		`{"jsonrpc":"2.0","method":"tools/call","params":"attachment_save","name":"attachment_save"}`:              false,
 		`  {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attachment_save","arguments":{"request`: true,
 	}
 	for body, want := range cases {
