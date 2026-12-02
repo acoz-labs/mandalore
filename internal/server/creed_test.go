@@ -515,6 +515,11 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 		{"puck_save", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000011", "puck": map[string]any{"scope": garden, "title": "Beds", "blocks": []any{map[string]any{"type": "html", "html": "<p>Cedar beds.</p>"}}}}
 		}, false},
+		{"puck_render", func() map[string]any {
+			r := okResult(t, session, "puck_save", map[string]any{"request_id": "acc4-request-0000012", "puck": map[string]any{"scope": garden, "title": "Layout",
+				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "bed1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20}}}}}})
+			return map[string]any{"puck_id": r["puck_id"]}
+		}, false},
 	}
 	served := toolNamesOf(t, session)
 	covered := map[string]bool{}

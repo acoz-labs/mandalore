@@ -491,3 +491,73 @@ owner, with `via = 'page'`.
   records what the page sent for each element, which the board package
   checks the allowlist keeps unchanged, and the freehand stroke PR 7's
   renderer draws (acceptance 2).
+
+### Build decisions (#312 PR 7)
+
+- **The renderer** (`internal/holotable/render`) builds one geometry per
+  element type, which both outputs draw:
+  - rectangles (rounded when Excalidraw rounds them), diamonds and
+    ellipses, stroked and filled;
+  - lines, arrows (with simple arrowheads) and freehand strokes as
+    polylines;
+  - text in the Go font, line by line, aligned as the element says;
+  - images in their box, with a frame's name above it.
+  Each element is rotated about its centre (a line's, arrow's or
+  stroke's is the centre of its points, as in Excalidraw), and elements
+  draw in Excalidraw's order: the fractional index, with elements that
+  have none kept in stored order. Fill styles all draw solid,
+  dashed and dotted strokes draw dashed, and the hand-drawn wobble isn't
+  imitated. In the PNG, rotated text is drawn level at its rotated
+  position; the SVG rotates it.
+- **SVG** writes only numbers it formats, colours parsed to RGBA again
+  (anything but a `#` hex colour or a known name becomes the default),
+  fixed attribute values, and text escaped as XML. Images are decoded and
+  written back as PNG data, at most 1,024 pixels a side, once per file
+  and placed by reference. **PNG** is rasterized from the same geometry
+  with `rasterx` (strokes and fills) and `x/image` (text and images), with
+  no SVG parser. Each shape rasterizes within its own box, and points
+  closer than half a pixel to the last are skipped. The tests check that
+  the PNG has the SVG's size and keeps its ink inside the SVG's box; they
+  don't rasterize the SVG itself.
+- **Bounds:**
+  - **Size and area:** the PNG is at most 4,096 pixels on its longer side,
+    and the drawn area is the scene's bounds plus a margin, clipped to
+    ±1,000,000.
+  - **Text:** at most 200,000 characters per render.
+  - **Images:**
+    - only PNG, JPEG, WebP or GIF by their bytes, with the header checked
+      (8,192 a side, 16 Mpx) before decoding;
+    - GIFs draw their first frame;
+    - a JPEG with more than 64 scans isn't decoded (each progressive scan
+      is a decoding pass);
+    - at most 64 Mpx are decoded per render;
+    - anything else, or a missing file, draws a placeholder.
+  - **Work:** the store's caps don't bound drawing on their own: a board
+    of 10,000 full-canvas shapes, or of 2,000-point zigzags across the
+    coordinate range, or one small image drawn huge many times, fits
+    them (the PR 7 attacker review). So each render has a budget,
+    `render.MaxWork`, of 128 Mi output pixels. It counts:
+    - each shape's box, twice when the shape is both filled and stroked,
+      plus four times its stroke's length;
+    - eight times each image's drawn box;
+    - each text run's glyph area.
+    Off-canvas text costs nothing. A shape that would cut into more than
+    10,000 dashes is stroked solid. Each image is decoded once per render.
+    An SVG stops at 32 MiB. A render that reaches its bound stops there,
+    writes a note on the image, and says `partial` (in `puck_render`'s
+    receipt and as `X-Render-Partial` on the render paths). On a plain
+    build, a board at the store's bounds renders in about 0.4 s, and each
+    of the review's boards in under 1.5 s.
+  - **Time:** one render at a time across the server, each within 30 s,
+    its wait for the slot included. The renderer checks for cancellation
+    between elements, so a dropped call frees the slot.
+- **`rasterx` is pinned at its 2022 version** (`v0.0.0-20220730225603`),
+  the one other projects have used for years. A commit from four days
+  before this build adds Möbius transforms and CI, which the renderer
+  doesn't need, and hasn't had that use.
+- **Acceptance 2.** The 42-point freehand stroke the real Excalidraw drew
+  in PR 6's browser test renders with ink within a pixel of every point,
+  and nowhere outside its box (`TestFreehandStrokeRendersWhereItWasDrawn`).
+- **The owner's render paths**, `/p/<puck>/render.png` and `.svg`, sit
+  under `/p/`, which the web firewall already allows: no new path
+  prefix.

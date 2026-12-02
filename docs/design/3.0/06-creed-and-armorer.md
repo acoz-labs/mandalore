@@ -131,6 +131,12 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   the user" capability. `puck_render` joins the duty when it is served
   (#312 PR 7).
 
+### Build decisions (issue 3, #312 PR 7)
+
+- `creed_version` 4: the `show` duty and the "Show the user" capability
+  gain `puck_render`, to see what the user drew on a board. The duty's
+  call stays `puck_save`, and its evidence in `signet_status` too.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

@@ -70,6 +70,8 @@ it.
 | PNG renders are rasterized from the renderer's own geometry, not by parsing its SVG; one geometry layer feeds both outputs, so the server has no SVG parser | 07, "Boards", Render | 7 |
 | Excalidraw 0.18.1 ships only ES modules that import their dependencies by bare name, so it is bundled locally with a pinned `esbuild` from an integrity-pinned lockfile; the committed output is what's embedded and checked | 07, "Boards", Excalidraw's bundle | 6 |
 | Page assets (Mandalore's page script and stylesheet, Excalidraw's bundle, stylesheet and fonts) are served at `/h/<digest>/<file>`, a third new public path beside `/p/` and `/b/` | 07, "Boards"; 13, "New public paths" | 4 |
+| `puck_render` returns a PNG as an MCP image (at most 4 MiB, drawn smaller until it fits) and SVG only when it fits a tool result; the renderer draws fills solid and rotated PNG text level | 05 and 07, build decisions (#312 PR 7) | 7 |
+| `rasterx` is pinned at its 2022 version, not the latest commit, made days before this build | 07, build decisions (#312 PR 7) | 7 |
 | Citations render as the validated `chc-` ID without a link until build 4 adds chain codes and their snapshot pages; build 4 makes them links | 07, "Binding to live records" | 4 |
 | Build 3 has a minimal to-do store (read a bounty's open to-dos, tick one done); `todo_save` and to-do creation stay in build 4, which reuses it. Until then to-dos exist only in tests (direct inserts) | 13, row 3 and row 4 | 4 |
 | The page policy adds `frame-src 'none'`, `object-src 'none'` and `form-action 'none'` (the note says `'self'`; the in-place sign-in posts JSON, not a form), plus whatever PR 6 shows the real bundle needs, each with its reason | 07, "Sandboxing" | 4, 6 |

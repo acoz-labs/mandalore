@@ -30,7 +30,7 @@ import (
 // matched exactly and needs the owner's passkey session; only a page path
 // answers an unsigned request with the sign-in page.
 var (
-	puckRoute  = regexp.MustCompile(`^/p/(puck-[0-9a-hjkmnp-tv-z]{26})(/events|/edits)?$`)
+	puckRoute  = regexp.MustCompile(`^/p/(puck-[0-9a-hjkmnp-tv-z]{26})(/events|/edits|/render\.svg|/render\.png)?$`)
 	blobRoute  = regexp.MustCompile(`^/b/([0-9a-f]{64})$`)
 	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)$`)
 )
@@ -92,6 +92,10 @@ func (s *Server) servePages(w http.ResponseWriter, r *http.Request) {
 			s.puckEvents(w, r, session, m[1])
 		case "/edits":
 			s.puckEdits(w, r, session, m[1])
+		case "/render.svg":
+			s.puckRenderPage(w, r, session, m[1], "svg")
+		case "/render.png":
+			s.puckRenderPage(w, r, session, m[1], "png")
 		}
 		return
 	}

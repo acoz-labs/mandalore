@@ -338,3 +338,28 @@ func (s *Service) ReadBoard(blockID string) (BoardRead, error) {
 		return out, err
 	})
 }
+
+// BoardOfPuck names the board block a render of a puck draws: blockID if
+// it is a live board of the puck, or the puck's first live board when
+// blockID is empty.
+func (s *Service) BoardOfPuck(puckID, blockID string) (string, error) {
+	if s.store.db == nil {
+		return "", errors.New("pucks need a signet.db signet")
+	}
+	return readTx(s.store.db, func(q querier) (string, error) {
+		p, _, err := loadPuck(q, puckID)
+		if err != nil {
+			return "", err
+		}
+		for _, b := range p.Blocks {
+			if b.Type != "board" || b.Removed || (blockID != "" && b.BlockID != blockID) {
+				continue
+			}
+			return b.BlockID, nil
+		}
+		if blockID != "" {
+			return "", invalidInput("block_id isn't a board on this puck")
+		}
+		return "", invalidInput("this puck has no board")
+	})
+}

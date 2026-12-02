@@ -206,6 +206,21 @@ that work across every kind of item.
   is `input.invalid` and nothing is saved. It joins the request digest
   only when given, so earlier digests are unchanged.
 
+### Build decisions (issue 3, #312 PR 7)
+
+- **`puck_render`** takes `puck_id`, optional `block_id` (a board of the
+  puck; the first board when omitted), `format` (`png`, the default, or
+  `svg`) and `max_side` (64–4,096 pixels, default 1,600). A PNG comes as
+  an MCP image beside the JSON receipt (puck, block, `seq`,
+  `element_count`, bytes, link, and `partial` when the render's work
+  budget left part of the board undrawn); a PNG over 4 MiB is drawn again
+  at two thirds the size, at most twice. SVG comes in the receipt as text, and an
+  SVG larger than a tool result is `limit.exceeded`, pointing to `png`.
+  A puck with no board, or a block that isn't one of its boards, is
+  `input.invalid`. It reads the board under the signet's lock and draws
+  outside it; renders run one at a time across the server, within 30 s,
+  and a cancelled call frees its slot.
+
 ### Build decisions (issue 3, #312 PR 5)
 
 - **Boards in `puck_save`.** A block of type `board` takes `elements` (the
