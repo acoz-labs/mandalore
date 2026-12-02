@@ -50,12 +50,15 @@ type item struct {
 	ItemID, OwnerID, Class string
 	Scope, Kind            sql.NullString
 	Chunk                  int
-	Summary, Body          string
-	Identifiers            string
+	// Label is the droid's one-line context label for the piece, if it has
+	// a current one (puck pieces, from the findability job).
+	Label         sql.NullString
+	Summary, Body string
+	Identifiers   string
 }
 
 func (i item) key() string {
-	return fmt.Sprintf("%s|%s|%s|%v|%v|%d|%q|%q|%q", i.ItemID, i.OwnerID, i.Class, i.Scope, i.Kind, i.Chunk, i.Summary, i.Body, i.Identifiers)
+	return fmt.Sprintf("%s|%s|%s|%v|%v|%d|%v|%q|%q|%q", i.ItemID, i.OwnerID, i.Class, i.Scope, i.Kind, i.Chunk, i.Label, i.Summary, i.Body, i.Identifiers)
 }
 
 // scopeID is the ID part of a '<kind>:<id>' scope key.
@@ -120,17 +123,18 @@ func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) 
 
 // puckBlockItems are an html block's pieces: its text, split into chunks,
 // under its puck's title, while the block is live and the puck isn't
-// archived. Other block types have no text of their own.
+// archived, each with its current context label. Other block types have
+// no text of their own.
 func puckBlockItems(ctx context.Context, q Reader, blockID string) ([]item, error) {
-	var puckID, typ, title string
+	var puckID, typ, title, versionWrite string
 	var scope sql.NullString
 	var html sql.NullString
 	var removed, archived bool
-	err := q.QueryRowContext(ctx, `SELECT b.puck_id, b.type, p.scope, v.html, v.removed, pv.title, pv.archived
+	err := q.QueryRowContext(ctx, `SELECT b.puck_id, b.type, p.scope, v.html, v.removed, pv.title, pv.archived, v.write_id
 		FROM puck_blocks b JOIN pucks p ON p.puck_id = b.puck_id
 		JOIN block_versions v ON v.block_id = b.block_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
 		JOIN puck_versions pv ON pv.puck_id = b.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = pv.version_id)
-		WHERE b.block_id = ?`, blockID).Scan(&puckID, &typ, &scope, &html, &removed, &title, &archived)
+		WHERE b.block_id = ?`, blockID).Scan(&puckID, &typ, &scope, &html, &removed, &title, &archived, &versionWrite)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -140,12 +144,39 @@ func puckBlockItems(ctx context.Context, q Reader, blockID string) ([]item, erro
 	if typ != "html" || removed || archived || !html.Valid {
 		return nil, nil
 	}
+	labels, err := pieceLabels(ctx, q, blockID, versionWrite)
+	if err != nil {
+		return nil, err
+	}
 	var out []item
 	for n, chunk := range chunks(HTMLText(html.String), puckChunkBytes) {
 		out = append(out, item{ItemID: fmt.Sprintf("%s#%d", blockID, n), OwnerID: blockID, Class: ClassPuck, Scope: scope, Chunk: n,
-			Summary: title, Body: chunk, Identifiers: strings.TrimSpace(blockID + " " + puckID + " " + scopeID(scope))})
+			Label: labels[n], Summary: title, Body: chunk, Identifiers: strings.TrimSpace(blockID + " " + puckID + " " + scopeID(scope))})
 	}
 	return out, nil
+}
+
+// pieceLabels are a block's current context labels by chunk: the latest
+// label of each chunk written after the block's current version, since a
+// label describes the text it was written for. An empty label (a reverted
+// one) is none.
+func pieceLabels(ctx context.Context, q Reader, blockID, versionWrite string) (map[int]sql.NullString, error) {
+	rows, err := q.QueryContext(ctx, `SELECT l.chunk, l.label FROM context_labels l JOIN writes w ON w.write_id = l.write_id
+		WHERE l.owner_id = ? AND w.rowid > (SELECT rowid FROM writes WHERE write_id = ?) ORDER BY w.rowid`, blockID, versionWrite)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]sql.NullString{}
+	for rows.Next() {
+		var chunk int
+		var label string
+		if err := rows.Scan(&chunk, &label); err != nil {
+			return nil, err
+		}
+		out[chunk] = sql.NullString{String: label, Valid: label != ""}
+	}
+	return out, rows.Err()
 }
 
 // puckChunkBytes is the most text one puck piece holds: about a long
@@ -258,12 +289,12 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 	for _, it := range items {
 		var rowid int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO search_items (item_id, owner_id, class, scope, kind, chunk, heading_path, label, summary, body, identifiers)
-			VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?) RETURNING rowid`,
-			it.ItemID, it.OwnerID, it.Class, it.Scope, it.Kind, it.Chunk, it.Summary, it.Body, it.Identifiers).Scan(&rowid); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?) RETURNING rowid`,
+			it.ItemID, it.OwnerID, it.Class, it.Scope, it.Kind, it.Chunk, it.Label, it.Summary, it.Body, it.Identifiers).Scan(&rowid); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO search_fts (rowid, summary, body, identifiers, label) VALUES (?, ?, ?, ?, NULL)",
-			rowid, it.Summary, it.Body, it.Identifiers); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO search_fts (rowid, summary, body, identifiers, label) VALUES (?, ?, ?, ?, ?)",
+			rowid, it.Summary, it.Body, it.Identifiers, it.Label); err != nil {
 			return err
 		}
 		// A new or changed piece is searchable by keyword at once; its
@@ -467,7 +498,7 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 			return nil, err
 		}
 	}
-	rows, err := q.QueryContext(ctx, `SELECT item_id, owner_id, class, scope, kind, chunk, summary, body, identifiers FROM search_items
+	rows, err := q.QueryContext(ctx, `SELECT item_id, owner_id, class, scope, kind, chunk, label, summary, body, identifiers FROM search_items
 		WHERE class IN ('record', 'journal', 'puck')`)
 	if err != nil {
 		return nil, err
@@ -475,7 +506,7 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 	have := map[string]string{}
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.ItemID, &it.OwnerID, &it.Class, &it.Scope, &it.Kind, &it.Chunk, &it.Summary, &it.Body, &it.Identifiers); err != nil {
+		if err := rows.Scan(&it.ItemID, &it.OwnerID, &it.Class, &it.Scope, &it.Kind, &it.Chunk, &it.Label, &it.Summary, &it.Body, &it.Identifiers); err != nil {
 			rows.Close()
 			return nil, err
 		}

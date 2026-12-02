@@ -72,6 +72,7 @@ it.
 | Page assets (Mandalore's page script and stylesheet, Excalidraw's bundle, stylesheet and fonts) are served at `/h/<digest>/<file>`, a third new public path beside `/p/` and `/b/` | 07, "Boards"; 13, "New public paths" | 4 |
 | `puck_render` returns a PNG as an MCP image (at most 4 MiB, drawn smaller until it fits) and SVG only when it fits a tool result; the renderer draws fills solid and rotated PNG text level | 05 and 07, build decisions (#312 PR 7) | 7 |
 | `rasterx` is pinned at its 2022 version, not the latest commit, made days before this build | 07, build decisions (#312 PR 7) | 7 |
+| A context label counts only while its block is unchanged (labels are tied to the text they describe); findability runs every 6 hours on at most 20 pieces and 40 KiB of input, and its labels don't count against the revision limits | 11, build decisions (issue 3, #312 PR 8) | 8 |
 | Citations render as the validated `chc-` ID without a link until build 4 adds chain codes and their snapshot pages; build 4 makes them links | 07, "Binding to live records" | 4 |
 | Build 3 has a minimal to-do store (read a bounty's open to-dos, tick one done); `todo_save` and to-do creation stay in build 4, which reuses it. Until then to-dos exist only in tests (direct inserts) | 13, row 3 and row 4 | 4 |
 | The page policy adds `frame-src 'none'`, `object-src 'none'` and `form-action 'none'` (the note says `'self'`; the in-place sign-in posts JSON, not a form), plus whatever PR 6 shows the real bundle needs, each with its reason | 07, "Sandboxing" | 4, 6 |
@@ -694,6 +695,38 @@ element, a missing or over-long `id`, a non-integer `version`.
   synthetic signet with an OAuth owner: the hostile puck in a real
   browser, an agent and the browser on one board, a render of the
   browser's stroke, and the snapshot measurement rerun.
+
+## Closing (PR 8)
+
+Every acceptance item, and the merged PR that proved it:
+
+| # | Acceptance item | Proved by |
+| --- | --- | --- |
+| 1 | An agent and a browser edit one board at once and converge | #325 (protocol level in `bin/ci`, `TestAgentAndPageConvergeOnOneBoard`, with tombstone and version-bump mutations failing on every seed after #326's fixes) and #326 (the real Excalidraw in a real browser, `bin/holotable-browser-test`'s board run, output on the PR) |
+| 2 | The renderer shows a freehand mark drawn in the browser | #327 (`TestFreehandStrokeRendersWhereItWasDrawn`, on the stroke #326's browser test recorded) |
+| 3 | A hostile HTML block renders inert | #316 (the sanitizer, row by row) and #323 (served under the policy in a real browser, each layer alone) |
+| 4 | A puck page live-updates when an agent saves a record its block shows | #323 |
+| 5 | A snapshot of a signet with blobs no longer blocks writes for the whole copy, measured | #313 |
+| 6 | Merged after review; no tag, release or deploy | Every PR: #313, #316, #322, #323, #325, #326, #327 and this one |
+
+Every deviation is in the table above and in the named note's build
+decisions, written by the PR that made it. Notes 01, 03, 05, 06, 07 and 11
+carry them.
+
+Settled by this build:
+
+- Excalidraw's styles under the page policy (note 07): none needed.
+- Workers under the policy (plan review L3): none start, for any input,
+  so the policy has no `worker-src`.
+
+Still open, for later builds:
+
+- Note 07: telling an agent about the human's edits; mobile; sharing a
+  puck read-only.
+- Note 01: board history grows without compaction; the conflict check's
+  scan of a block's change log waits for an index on `(block_id,
+  element_id, seq)` with that compaction.
+- Note 11: `findability` for attachment pieces (build 4).
 
 ## Rollback
 

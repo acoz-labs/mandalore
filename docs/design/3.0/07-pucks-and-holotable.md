@@ -561,3 +561,11 @@ owner, with `via = 'page'`.
 - **The owner's render paths**, `/p/<puck>/render.png` and `.svg`, sit
   under `/p/`, which the web firewall already allows: no new path
   prefix.
+
+### Build decisions (#312 PR 8)
+
+- **Finding a puck later.** The droid's `findability` job writes a
+  one-line context label for each piece of an `html` block. Search weighs
+  the label, so a puck can be found by what it is about as well as by
+  its words. A label counts only while the block's text is the one it
+  was written for (11-droid.md, build decisions #312 PR 8).

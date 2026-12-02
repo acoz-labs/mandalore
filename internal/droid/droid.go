@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,13 +21,14 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 )
 
-// Job types (11-droid.md, first jobs); findability comes with builds 3
-// and 4, which index the pieces it labels.
+// Job types (11-droid.md, first jobs). findability labels puck pieces
+// (build 3); build 4 adds attachment pieces.
 const (
 	TypeTidy              = "tidy"
 	TypeBountyUpkeep      = "bounty-upkeep"
 	TypeOrganisationAudit = "organisation-audit"
 	TypeProbeQuestions    = "probe-questions"
+	TypeFindability       = "findability"
 )
 
 // Lease is how long a claimed job is the droid's; MaxLeases is how many
@@ -52,6 +54,8 @@ const (
 	// KindNote is a finding with no action to apply, proposals only: the
 	// audit's catch-all bounties, near-duplicate names and the like.
 	KindNote = "note"
+	// KindLabel writes a one-line context label for a puck piece.
+	KindLabel = "label"
 )
 
 // allowed lists, per job type, the action kinds a report may hold. A
@@ -62,11 +66,12 @@ var allowed = map[string][]string{
 	TypeBountyUpkeep:      {KindState, KindFile, KindDescribe, KindPropose},
 	TypeOrganisationAudit: {KindPropose},
 	TypeProbeQuestions:    {KindProbe},
+	TypeFindability:       {KindLabel},
 }
 
 // Types are the job types this build runs.
 func Types() []string {
-	return []string{TypeTidy, TypeBountyUpkeep, TypeOrganisationAudit, TypeProbeQuestions}
+	return []string{TypeTidy, TypeBountyUpkeep, TypeOrganisationAudit, TypeProbeQuestions, TypeFindability}
 }
 
 // Allowed is the action kinds a job type's report may hold.
@@ -141,6 +146,10 @@ type Action struct {
 	Description string `json:"description,omitempty"`
 	// Questions are a probe's questions.
 	Questions []string `json:"questions,omitempty"`
+	// ItemID and Label make a label action: the piece (one of the job's
+	// inputs) and its one-line label.
+	ItemID string `json:"item_id,omitempty"`
+	Label  string `json:"label,omitempty"`
 	// Proposal and Rationale make a propose action: the action proposed
 	// (revise or withdraw) and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
@@ -311,6 +320,8 @@ type Outcome struct {
 	OverOpen int `json:"over_open_limit"`
 	// Probes are the probe questions written.
 	Probes []string `json:"probes"`
+	// Labels are the puck pieces labelled.
+	Labels []string `json:"labels"`
 }
 
 // target is a record's current state, as the checks need it.
@@ -413,6 +424,28 @@ const (
 	maxQuestionBytes  = 512
 )
 
+// Findability's batch: at most FindabilityBatch pieces per job, and as
+// many as FindabilityBytes of input (so a claim fits a tool result), every
+// FindabilityEvery.
+const (
+	FindabilityBatch = 20
+	FindabilityBytes = 40 << 10
+	FindabilityEvery = 6 * time.Hour
+)
+
+// pieces are a findability job's inputs.
+func pieces(job *Job) map[string]memory.PuckPiece {
+	var in struct {
+		Items []memory.PuckPiece `json:"items"`
+	}
+	_ = json.Unmarshal(job.Inputs, &in)
+	out := map[string]memory.PuckPiece{}
+	for _, p := range in.Items {
+		out[p.ItemID] = p
+	}
+	return out
+}
+
 // validate checks one action's shape, before any state is read.
 func validate(job *Job, a Action) error {
 	if !slices.Contains(allowed[job.Type], a.Kind) {
@@ -448,7 +481,13 @@ func validate(job *Job, a Action) error {
 		return fmt.Errorf("%w: a describe action names the bounty and describes it", ErrInvalid)
 	case in.Kind == KindProbe && (len(in.Questions) == 0 || len(in.Questions) > MaxProbeQuestions):
 		return fmt.Errorf("%w: a probe action has 1–%d questions", ErrInvalid, MaxProbeQuestions)
-	case strings.TrimSpace(in.Reason) == "" && strings.TrimSpace(a.Rationale) == "" && in.Kind != KindProbe:
+	case in.Kind == KindLabel && pieces(job)[in.ItemID].ItemID == "":
+		return fmt.Errorf("%w: a label's item_id must be one of the job's inputs", ErrInvalid)
+	case in.Kind == KindLabel && memory.CheckLabel(in.Label) != nil:
+		return fmt.Errorf("%w: %v", ErrInvalid, memory.CheckLabel(in.Label))
+	case in.Kind != KindLabel && (in.ItemID != "" || in.Label != ""):
+		return fmt.Errorf("%w: item_id and label belong to a label action", ErrInvalid)
+	case strings.TrimSpace(in.Reason) == "" && strings.TrimSpace(a.Rationale) == "" && in.Kind != KindProbe && in.Kind != KindLabel:
 		return fmt.Errorf("%w: every action gives a reason", ErrInvalid)
 	}
 	for _, q := range in.Questions {
@@ -466,7 +505,7 @@ func validate(job *Job, a Action) error {
 // action naming a record twice, or more fixes or proposals than the job's
 // limits, or more fixes than the bounty's day allows.
 func Report(m *memory.Service, droid, jobID string, actions []Action, limits Limits, now time.Time) (Outcome, error) {
-	out := Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}}
+	out := Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}, Labels: []string{}}
 	var job *Job
 	err := m.Batch(func(b *memory.Batch) error {
 		var err error
@@ -490,7 +529,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		return out, err
 	}
 	seen := map[string]bool{}
-	probes := 0
+	probes, labels := 0, 0
 	for _, a := range actions {
 		if err := validate(job, a); err != nil {
 			return out, err
@@ -502,6 +541,8 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			name = "describe"
 		case in.Kind == KindState && in.RecordID == "":
 			name = "a new state record"
+		case in.Kind == KindLabel:
+			name = in.ItemID
 		}
 		if name != "" {
 			if seen[name] {
@@ -512,9 +553,15 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		if a.Kind == KindProbe {
 			probes++
 		}
+		if a.Kind == KindLabel {
+			labels++
+		}
 	}
 	if probes > MaxProbeActions {
 		return out, fmt.Errorf("%w: %d probe actions, at most %d", ErrOverLimit, probes, MaxProbeActions)
+	}
+	if labels > FindabilityBatch {
+		return out, fmt.Errorf("%w: %d label actions, at most %d", ErrOverLimit, labels, FindabilityBatch)
 	}
 	bounty, hasBounty := bountyOf(job.Scope)
 	now0 := now.UTC()
@@ -581,7 +628,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				// Moving the user's own is a change to it: proposed.
 				in.Scope = &bounty
 				propose(in, rationale, true)
-			case a.Kind == KindDescribe, a.Kind == KindFile, a.Kind == KindProbe:
+			case a.Kind == KindDescribe, a.Kind == KindFile, a.Kind == KindProbe, a.Kind == KindLabel:
 				fixes = append(fixes, a)
 			default:
 				// A withdrawal, or a change to the user's own: proposed.
@@ -591,9 +638,11 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				propose(in, rationale, true)
 			}
 		}
+		// Probes and labels add to what a record or piece has; they change
+		// nothing of it, so the revision limits don't count them.
 		applied := 0
 		for _, f := range fixes {
-			if f.Kind != KindProbe {
+			if f.Kind != KindProbe && f.Kind != KindLabel {
 				applied++
 			}
 		}
@@ -660,6 +709,17 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 					return err
 				}
 				out.Probes = append(out.Probes, ids...)
+			case f.Kind == KindLabel:
+				p := pieces(job)[f.ItemID]
+				err := b.LabelPuckPiece(p.BlockID, p.Chunk, p.VersionID, f.Label)
+				if errors.Is(err, memory.ErrStaleHeads) {
+					out.Stale++ // the block changed since the job was queued
+					continue
+				}
+				if err != nil {
+					return inputError("labelling "+f.ItemID, err)
+				}
+				out.Labels = append(out.Labels, f.ItemID)
 			}
 		}
 		var open int
@@ -717,7 +777,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		return nil
 	})
 	if err != nil {
-		return Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}}, err
+		return Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}, Labels: []string{}}, err
 	}
 	return out, nil
 }
@@ -1224,7 +1284,9 @@ type Reverted struct {
 	Revision string `json:"revision_id,omitempty"`
 	Move     string `json:"move_id,omitempty"`
 	Label    string `json:"label_id,omitempty"`
-	By       string `json:"reverted_by,omitempty"`
+	// Item is a puck piece whose context label the job wrote.
+	Item string `json:"item_id,omitempty"`
+	By   string `json:"reverted_by,omitempty"`
 	// Already marks one an earlier revert undid.
 	Already bool `json:"already_reverted,omitempty"`
 	// Note says why one was left as it is.
@@ -1360,6 +1422,62 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	}
 	if err := labels.Err(); err != nil {
 		return out, err
+	}
+	pieceLabels, err := revertPieceLabels(m, jobID, cmpOr(outcome.String, "{}"))
+	return append(out, pieceLabels...), err
+}
+
+// revertPieceLabels withdraws each context label a findability job wrote
+// (an empty label, so the piece waits for a new one), while it is still
+// its piece's latest; a piece labelled again since, or whose block
+// changed, is left as it is.
+func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, error) {
+	var o struct {
+		Labels []string `json:"labels"`
+	}
+	_ = json.Unmarshal([]byte(outcome), &o)
+	out := []Reverted{}
+	for _, item := range o.Labels {
+		block, n, _ := strings.Cut(item, "#")
+		chunk, err := strconv.Atoi(n)
+		if err != nil {
+			continue
+		}
+		r := Reverted{Kind: "context-label", Item: item}
+		err = m.Batch(func(b *memory.Batch) error {
+			var label string
+			var job sql.NullString
+			if err := b.QueryRow(`SELECT l.label, w.job_id FROM context_labels l JOIN writes w ON w.write_id = l.write_id
+				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 1`, block, chunk).Scan(&label, &job); err != nil {
+				return err
+			}
+			switch {
+			case label == "":
+				r.Already = true
+				return nil
+			case job.String != jobID:
+				r.Note = "labelled again since: left as it is"
+				return nil
+			}
+			var version string
+			if err := b.QueryRow(`SELECT version_id FROM block_versions v WHERE block_id = ?
+				AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, block).Scan(&version); err != nil {
+				return err
+			}
+			err := b.ClearPuckPieceLabel(block, chunk, version)
+			if errors.Is(err, memory.ErrStaleHeads) {
+				r.Note = "the block changed since: its label no longer counts"
+				return nil
+			}
+			if err == nil {
+				r.By = "withdrawn"
+			}
+			return err
+		})
+		if err != nil {
+			return out, err
+		}
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -1540,6 +1658,21 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			}
 		}
 	}
+	// Findability: the newest puck pieces with no label, when due. Asked
+	// only then, so an idle signet costs one small query a few times a day.
+	if at, ok, err := last(TypeFindability, ""); err != nil {
+		return out, err
+	} else if !ok || at <= nanos(now.Add(-FindabilityEvery)) {
+		items, err := m.UnlabelledPuckPieces(FindabilityBatch, FindabilityBytes)
+		if err != nil {
+			return out, err
+		}
+		if len(items) > 0 {
+			if err := enqueue(TypeFindability, "", map[string]any{"items": items}); err != nil {
+				return out, err
+			}
+		}
+	}
 	if len(t.probes) > 0 {
 		at, ok, err := last(TypeProbeQuestions, "")
 		if err != nil {
@@ -1608,6 +1741,8 @@ type Backlog struct {
 	// leased.
 	Unclaimed int `json:"unclaimed_3_days"`
 	Open      int `json:"open_proposals"`
+	// Unlabelled counts puck pieces waiting for a findability label.
+	Unlabelled int `json:"unlabelled_puck_pieces"`
 }
 
 // Queue reports the backlog.
@@ -1623,5 +1758,9 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 		(SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND finished_at >= ?),
 		(SELECT count(*) FROM droid_jobs WHERE state = 'queued' AND lease_count = 0 AND created_at <= ?),
 		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour)), nanos(now.Add(-UnclaimedFor))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Unclaimed, &b.Open)
+	if err != nil {
+		return b, err
+	}
+	b.Unlabelled, err = m.UnlabelledPuckPieceCount()
 	return b, err
 }

@@ -898,7 +898,11 @@ under the tables above.
   in health, is now the figure to watch as signets grow.
 - **Board history compaction.** Freehand drawing writes many element
   versions. Should `board_changes` keep every version, or compact to one per
-  element per hour after a month? Measure on real use first.
+  element per hour after a month? Measure on real use first. The board
+  merge's conflict check (#312 PR 5, bounded in #312 PR 6) scans a block's
+  change log up to `base_seq` once per agent save that meets a newer change:
+  about 12 ms at 100,000 logged changes. An index on `(block_id,
+  element_id, seq)` would bound it; decide it with compaction.
 - **Scope kinds.** 3.0 keeps `project`, `account` and `task` because 2.x has
   them. If nothing uses the distinction, a later schema version can fold
   them into one bounty kind.

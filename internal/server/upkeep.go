@@ -504,7 +504,7 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be read"}
 	}
-	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open", b.Queued, fresh, b.Leased, b.Open)
+	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open, %d puck pieces unlabelled", b.Queued, fresh, b.Leased, b.Open, b.Unlabelled)
 	switch {
 	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}
