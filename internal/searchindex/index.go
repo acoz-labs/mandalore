@@ -10,11 +10,15 @@ package searchindex
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Reader is a transaction or connection the index reads through. Run
@@ -120,6 +124,31 @@ func unindex(ctx context.Context, tx Querier, class, owner string) error {
 	return err
 }
 
+// EmbedText is the text a piece's vector is made from, and ContentSHA256
+// its hash: a stored vector is reused only while the hash matches.
+func EmbedText(summary, body string, label sql.NullString) string {
+	text := summary
+	if body != "" {
+		text += "\n" + body
+	}
+	if label.Valid && label.String != "" {
+		text = label.String + "\n" + text
+	}
+	return text
+}
+
+// ContentSHA256 is the hex SHA-256 of a piece's embedding text.
+func ContentSHA256(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// AnyModel is the model version a write queues an item for: the
+// embedder the server runs, whichever that is, since a signet doesn't know
+// its server's configuration. A re-index for a named version queues under
+// that version at priority 1.
+const AnyModel = ""
+
 func insert(ctx context.Context, tx Querier, items []item) error {
 	for _, it := range items {
 		var rowid int64
@@ -130,6 +159,13 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO search_fts (rowid, summary, body, identifiers, label) VALUES (?, ?, ?, ?, NULL)",
 			rowid, it.Summary, it.Body, it.Identifiers); err != nil {
+			return err
+		}
+		// A new or changed piece is searchable by keyword at once; its
+		// vector waits in the queue, first in line (priority 0).
+		if _, err := tx.ExecContext(ctx, `INSERT INTO embed_queue (item_id, model_version, priority, enqueued_at) VALUES (?, ?, 0, ?)
+			ON CONFLICT (item_id, model_version) DO UPDATE SET priority = 0, enqueued_at = excluded.enqueued_at`,
+			it.ItemID, AnyModel, time.Now().UnixNano()); err != nil {
 			return err
 		}
 	}
@@ -261,7 +297,9 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 		}
 		have[it.ItemID] = it.key()
 	}
-	if err := rows.Close(); err != nil {
+	// A read that fails partway is an error to report, not a difference
+	// that would trigger a rebuild (#297 review).
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
 	var diffs []string
