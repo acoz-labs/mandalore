@@ -67,6 +67,7 @@ it.
 | The public evaluation set doesn't grow with attachment questions: those classes never enter the fused ranking `memory_context` uses, so there is nothing for the set to score | 02, Evaluation reports | 2 |
 | Extracted text has one format for every type, so locators need no extra columns: UTF-8 lines, headings as Markdown heading lines (`#` to `######`), PDF pages separated by a form feed (U+000C). Content can't forge structure: a form feed in content becomes a space and a content line starting with `#` gets a leading backslash. Agents quote the text as `get` shows it | 12, Capture and Citations | 1 |
 | Extraction runs in a child process of the server's own binary, so a library's runaway parse is ended by the operating system and a parent's kill, not by guards around it | 12, Capture | 1 |
+| The extractors chosen: Mandalore's own HTML main-content extractor (recall 1.00 on both sets, no new dependency) and PDFium compiled to WebAssembly (go-pdfium, run by wazero; 1.00 on every PDF). PDFium and wazero's compiler add about 14 MB to the binary, beyond the fonts the requester accepted. Six held-out HTML pages, written after the extractor, keep its precision honest. An office suite and TeX weren't available, so a Go PDF writer and a hand-built file are the other PDF producers | 12, open question "Readable-text extraction quality" (settled) | 1 |
 | One new error code, `capture.failed` (retryable): the fetch timed out, the connection failed, or extraction failed. A refused URL, address, scheme, port or type is `input.invalid` with the reason, since retrying can't help. `attachment_save` doesn't fail on extraction: it saves without text and its receipt says so | 05, "Errors" | 2, 4, 5 |
 | An image's text is the optional agent-written description (at most 4 KiB), stored as its `chaincode_text` when the chain code is created; any text on an `image` chain code is agent-supplied by construction, and `get` and search results say so. A later capture of the same image keeps the first one's text, or none (the restore drill dates a chain code's text by its creating write) | 12, open question "Screenshots' text" (settled by the requester) | 5 |
 | Every chain code has at least one `chaincode_captures` row, bookmarks and supplied files included, so one index finds every chain code by URL. A capture with no `final_url` and no `http_status` is claimed (supplied or imported), not fetched | 01, Chain codes | 5 |
@@ -325,8 +326,10 @@ guards that imitate a parser:
 - **Output.** The child cuts text at 2 MiB on a piece boundary; the parent
   reads through a 2 MiB + 64 KiB limit and fails anything longer.
 - **Input.** At most 10 MiB on stdin.
-- **Memory.** On Linux, `RLIMIT_AS` (1 GiB) is enforced by the kernel. On
-  macOS, which runs the production server, no address-space limit is
+- **Memory.** On Linux, `RLIMIT_DATA` (1 GiB of writable memory) is
+  enforced by the kernel; `RLIMIT_AS`, which PR 1 tried first, starves Go's
+  runtime, which reserves far more address space than it uses. On
+  macOS, which runs the production server, no memory rlimit is
   enforced, so the bound is the child's own watchdog: it reads the memory
   the Go runtime has mapped (which a single huge allocation shows as soon
   as it is made, before it's filled) every 10 ms and exits past 512 MiB,

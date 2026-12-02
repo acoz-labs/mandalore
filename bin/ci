@@ -97,6 +97,12 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # save's (#312 PR 3): a deterministic row count and 2x ratio guards. Single-goroutine, so they skip under -race
 # (about 140 s there) and run here on a plain build.
 go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet)$' ./internal/memory/
+# The extractor's page-set scores, its hostile-input table and its
+# end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
+# when the race detector instruments it; single-goroutine, so they skip
+# under -race and run here (#330 PR 1). TestPlainStepRunsThePlainOnlyTests
+# fails if this pattern misses one.
+go test -count=1 -run '^(TestPageSet|TestHeldOutPages|TestHostileInputsEndWithinBounds|TestRunnerExtractsEachType)$' ./internal/extract/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

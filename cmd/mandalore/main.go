@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"github.com/acoz-labs/mandalore/internal/extract"
 	"io"
 	"os"
 	"os/signal"
@@ -113,6 +114,11 @@ Publication uses separate maintainer acceptance/release gates; local builds are 
 `
 
 func main() {
+	// The extraction child (internal/extract) is this binary started by
+	// the server; it reads its request from stdin and nothing else.
+	if len(os.Args) == 2 && os.Args[1] == "extract" {
+		os.Exit(extract.Child(os.Stdin, os.Stdout, extractBuild()))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	go func() { <-ctx.Done(); _ = os.Stdin.Close() }()
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)

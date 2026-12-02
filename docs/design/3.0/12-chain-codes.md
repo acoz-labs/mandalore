@@ -105,6 +105,95 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   agent captures the page, which makes a full chain code with a snapshot.
 - At most 20,000 bookmarks per import.
 
+### Build decisions (issue 4, #330 PR 1)
+
+- **Extractors, chosen on a synthetic page set.** HTML main content
+  uses Mandalore's own extractor on `golang.org/x/net/html`. It drops
+  boilerplate by element (navigation, footers, asides, forms, scripts) and
+  by class, id or role words, then keeps the page's `<article>`, else its
+  `<main>`, else its `<body>`. PDF text comes from PDFium, compiled to
+  WebAssembly by `github.com/klippa-app/go-pdfium` and run by `wazero`.
+  Both are pure Go. Text types are decoded by byte-order mark, then the
+  `charset` parameter, then UTF-8; Markdown keeps its ATX headings outside
+  code fences.
+- **The test.** `internal/extract/testdata/pages/` holds 20 pages written
+  for it, with no real content:
+  - 12 HTML pages with the boilerplate real sites carry, including
+    windows-1252, Shift_JIS, a charset given only in the media type,
+    Hebrew and a forum thread;
+  - 4 PDFs printed by Chrome with the repository's OFL fonts, one of them
+    in two columns and one in Hebrew;
+  - 3 PDFs from a Go PDF writer: core fonts, an embedded TrueType font
+    with Cyrillic, and two columns;
+  - 1 PDF built by hand, with kerned `TJ` arrays, a hex string, an octal
+    escape and an incremental update.
+
+  Six more HTML pages (`testdata/heldout/`) were written after the HTML
+  extractor, which was never tuned on them. The score is word-level
+  precision and recall against each page's expected text, plus headings
+  found and page breaks. An office suite and TeX weren't available to
+  produce PDFs; the Go writer and the hand-built file stand in for a
+  second and third producer.
+
+  | Candidate | Set | Precision | Recall | Notes |
+  | --- | --- | --- | --- | --- |
+  | Own HTML extractor | 12 pages | 0.990 | 1.000 | Every heading |
+  | Own HTML extractor | 6 held out | 0.795 | 1.000 | Lets in some boilerplate, loses nothing |
+  | go-readability (readeck v2.1.3, MIT) | 12 pages | 0.980 | 0.908 | Kept 0.28 of a recipe's lists and table; drops the title heading |
+  | go-readability | 6 held out | 0.922 | 0.950 | |
+  | go-trafilatura v1.12.2 (Apache-2.0) | 12 pages | 0.980 | 0.929 | About 20 dependencies, a WebAssembly regex engine among them; often drops headings |
+  | go-trafilatura | 6 held out | 0.940 | 0.901 | |
+  | PDFium via go-pdfium v1.21.5 | 8 PDFs | 1.000 | 1.000 | Every page break right |
+  | ledongthuc/pdf (BSD-3-Clause) | 8 PDFs | 0.857 | 0.833 | Nothing from the Hebrew PDF; lost a third of the hand-built one |
+
+  Recall decides: a citation can only quote text the extractor kept, so
+  losing content is worse than keeping some boilerplate. pdfcpu was not
+  scored, because it has no text extraction to compare.
+  `TestPageSet` and `TestHeldOutPages` hold the shipped extractors to
+  these scores: recall at least 0.99 on every page; precision at least
+  0.97 on average on the 12 pages and 0.75 on the held-out ones; every
+  heading; every PDF page.
+- **The extraction child.** Extraction runs in the server's own binary,
+  started as the hidden `mandalore extract`. The child gets:
+  - an empty environment, input on stdin and text on stdout;
+  - a check of the protocol version and the parent's build string, so
+    after a binary swap captures fail until the restart;
+  - no network: its resolver refuses every name, and nothing in the
+    package links `net/http`;
+  - a CPU limit (10 s, ended on `SIGXCPU`);
+  - a memory watchdog that exits past 512 MiB of runtime-mapped memory;
+  - on Linux, `RLIMIT_DATA` of 1 GiB. The plan named `RLIMIT_AS`, but it
+    starves Go's runtime, which reserves far more address space than it
+    uses.
+
+  The parent kills the child past 10 s of wall time or 768 MiB resident
+  (sampled every 250 ms), reads at most 2 MiB of text, and runs one child
+  at a time. PDFium gets no filesystem and at most 256 MiB of linear
+  memory. Its compiled code is cached in a directory the server names:
+  the first compile takes about 1.8 s and 330 MiB, and each child after it
+  starts in about 60 ms with about 50 MiB resident. `Runner.Warm` fills
+  the cache.
+- **Hostile inputs** (`TestHostileInputsEndWithinBounds`, run on macOS and
+  Linux). Each ends inside the child's bounds, and none reached the memory
+  or CPU bound; `TestEachBoundEndsTheChild` shows each bound ending a
+  child built to hit it.
+
+  | Input | How it ends |
+  | --- | --- |
+  | A PDF array nested 200,000 deep, or a dictionary nested 100,000 deep | Refused by PDFium as bad format |
+  | A PDF stream declaring 2 GiB | Empty text |
+  | A page tree that contains itself; objects that refer to each other; a cross-reference chain that loops | Refused |
+  | A 512 MiB flate bomb | Empty text (PDFium decodes inside its 256 MiB) |
+  | 20,000 pages declaring a million | 5,000 pages, marked truncated |
+  | 600 pages, more than 2 MiB of text | Cut at 2 MiB, marked truncated |
+  | Random bytes; a PDF cut off half way | Refused |
+  | HTML nested 200,000 deep; 5,000 formatting elements reopened in every paragraph | Refused: the HTML parser stops at 512 open elements |
+  | 400 formatting elements reopened in 20,000 paragraphs | Text |
+  | One 9 MiB paragraph; 10 MiB of Markdown headings | Cut at 2 MiB, marked truncated |
+  | An element with 500,000 attributes; 10 MiB of form feeds and NULs | Text |
+- **Binary size.** PDFium's module (6 MB) and wazero's compiler add
+  about 14 MB to the server binary (55.8 to 69.8 MB on darwin/arm64).
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep
@@ -133,9 +222,8 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 
 ## Open questions
 
-- **Readable-text extraction quality.** Which HTML main-content extractor
-  and PDF text library, in pure Go? Choose in the build by testing on a
-  synthetic set of pages.
+- **Readable-text extraction quality.** Settled in the build (#330 PR 1;
+  see build decisions).
 - **Screenshots' text.** Images have no text unless an agent supplies a
   description. Should `chaincode_capture` accept one, indexed as the
   image's text?

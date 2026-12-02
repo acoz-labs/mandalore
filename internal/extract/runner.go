@@ -1,0 +1,260 @@
+package extract
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Limits the parent enforces from outside the child.
+const (
+	// Timeout is one extraction's wall-clock bound, waiting for the child
+	// slot included; the parent kills the child by PID past it.
+	Timeout = 10 * time.Second
+	// maxRSS is the child's resident size at which the parent kills it,
+	// sampled every rssEvery: a bound that holds even if the child's own
+	// watchdog never runs.
+	maxRSS   = 768 << 20
+	rssEvery = 250 * time.Millisecond
+	// warmTimeout bounds Warm, which compiles PDFium once (seconds, more
+	// under load) so later extractions load it from the cache.
+	warmTimeout = 2 * time.Minute
+)
+
+// Error is a failed extraction. Kind is "unsupported" (no extraction for
+// the type), "encrypted", "invalid" (the child could not read the input),
+// "limit" (a bound ended the child; Bound names it) or "failed" (the child
+// crashed or broke the protocol).
+type Error struct {
+	Kind    string
+	Bound   string // "deadline", "memory", "cpu", "system" or "output", for Kind "limit"
+	Message string
+}
+
+func (e *Error) Error() string {
+	if e.Bound != "" {
+		return "extract: " + e.Kind + " (" + e.Bound + "): " + e.Message
+	}
+	return "extract: " + e.Kind + ": " + e.Message
+}
+
+// Is lets errors.Is match ErrUnsupported and ErrEncrypted.
+func (e *Error) Is(target error) bool {
+	return target == ErrUnsupported && e.Kind == "unsupported" || target == ErrEncrypted && e.Kind == "encrypted"
+}
+
+// Runner extracts text in a child process, one at a time.
+type Runner struct {
+	exe      string
+	args     []string
+	build    string
+	cacheDir string
+	timeout  time.Duration
+	slot     chan struct{}
+	// started, if set, is called with each child's PID (tests).
+	started func(pid int)
+}
+
+// NewRunner returns a runner that starts exe (the server's own binary,
+// resolved once at start, so a swapped binary is never run by an old
+// server) as `exe extract`. build must equal the child's build string;
+// cacheDir, if not empty, keeps PDFium's compiled code between children.
+func NewRunner(exe, build, cacheDir string) *Runner {
+	return &Runner{exe: exe, args: []string{"extract"}, build: build, cacheDir: cacheDir, timeout: Timeout, slot: make(chan struct{}, 1)}
+}
+
+// Extract returns the text of data, of the given media type, or an
+// *Error. Unsupported types fail at once without a child.
+func (r *Runner) Extract(ctx context.Context, mediaType string, data []byte) (Text, error) {
+	if !Supported(mediaType) {
+		return Text{}, &Error{Kind: "unsupported", Message: mediaType}
+	}
+	if len(data) > MaxInput {
+		return Text{}, &Error{Kind: "invalid", Message: fmt.Sprintf("input is %d bytes; the limit is %d", len(data), MaxInput)}
+	}
+	return r.extract(ctx, mediaType, data, r.timeout)
+}
+
+// Warm runs one PDF extraction with a long deadline, so PDFium is
+// compiled into the cache before a capture needs it.
+func (r *Runner) Warm(ctx context.Context) error {
+	_, err := r.extract(ctx, "application/pdf", minimalPDF, warmTimeout)
+	return err
+}
+
+func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, timeout time.Duration) (Text, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case r.slot <- struct{}{}:
+		defer func() { <-r.slot }()
+	case <-ctx.Done():
+		return Text{}, &Error{Kind: "limit", Bound: "deadline", Message: "waited too long for the extractor"}
+	}
+	head, _ := json.Marshal(request{Protocol: protocol, Build: r.build, MediaType: mediaType, Size: len(data), CacheDir: r.cacheDir})
+	cmd := exec.Command(r.exe, r.args...)
+	cmd.Env = []string{"GOMAXPROCS=2"}
+	cmd.Stdin = io.MultiReader(bytes.NewReader(append(head, '\n')), bytes.NewReader(data))
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return Text{}, &Error{Kind: "failed", Message: err.Error()}
+	}
+	stderr := &capped{max: 4096}
+	cmd.Stderr = stderr
+	cmd.SysProcAttr = childAttrs()
+	if err := cmd.Start(); err != nil {
+		return Text{}, &Error{Kind: "failed", Message: err.Error()}
+	}
+	pid := cmd.Process.Pid
+	if r.started != nil {
+		r.started(pid)
+	}
+	var mu sync.Mutex
+	bound := ""
+	kill := func(why string) {
+		mu.Lock()
+		if bound == "" {
+			bound = why
+		}
+		mu.Unlock()
+		_ = cmd.Process.Kill()
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(rssEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				kill("deadline")
+				return
+			case <-ticker.C:
+				if n, err := residentSize(pid); err == nil && n > maxRSS {
+					kill("memory")
+					return
+				}
+			}
+		}
+	}()
+	text, readErr := readResponse(stdout)
+	var overflow *outputError
+	if errors.As(readErr, &overflow) {
+		kill("output")
+	}
+	waitErr := cmd.Wait()
+	close(done)
+	mu.Lock()
+	why := bound
+	mu.Unlock()
+	if why == "" {
+		why = exitBound(waitErr)
+	}
+	var refused *Error
+	switch {
+	case errors.As(readErr, &refused):
+		return Text{}, refused
+	case why != "" && (readErr != nil || waitErr != nil):
+		return Text{}, &Error{Kind: "limit", Bound: why, Message: "the extraction was stopped at its bound"}
+	case readErr != nil:
+		return Text{}, &Error{Kind: "failed", Message: readErr.Error() + stderr.tail()}
+	case waitErr != nil:
+		return Text{}, &Error{Kind: "failed", Message: waitErr.Error() + stderr.tail()}
+	}
+	return text, nil
+}
+
+// readResponse reads the child's answer through a bound: the header line
+// and at most MaxText bytes of text, then the end of the stream.
+func readResponse(stdout io.Reader) (Text, error) {
+	br := bufio.NewReaderSize(io.LimitReader(stdout, maxLine+MaxText+1), maxLine)
+	line, err := br.ReadSlice('\n')
+	if err != nil {
+		return Text{}, fmt.Errorf("no response line: %w", err)
+	}
+	var resp response
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return Text{}, fmt.Errorf("bad response line: %w", err)
+	}
+	if resp.Error != "" {
+		return Text{}, &Error{Kind: resp.Kind, Message: resp.Error}
+	}
+	if resp.Size < 0 || resp.Size > MaxText {
+		return Text{}, &outputError{"response text over the limit"}
+	}
+	buf := make([]byte, resp.Size)
+	if _, err := io.ReadFull(br, buf); err != nil {
+		return Text{}, fmt.Errorf("short response text: %w", err)
+	}
+	if n, _ := br.Read(make([]byte, 1)); n != 0 {
+		return Text{}, &outputError{"response longer than declared"}
+	}
+	return Text{Text: string(buf), Pages: resp.Pages, Truncated: resp.Truncated}, nil
+}
+
+// exitBound names the bound behind a child's exit: the watchdog's status,
+// or the kernel's CPU-limit signals.
+func exitBound(err error) string {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return ""
+	}
+	switch ee.ExitCode() {
+	case exitMemory:
+		return "memory"
+	case exitCPU:
+		return "cpu"
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		switch ws.Signal() {
+		case syscall.SIGXCPU:
+			return "cpu"
+		case syscall.SIGKILL:
+			return "system" // the CPU limit's hard step, or the system's out-of-memory killer
+		}
+	}
+	return ""
+}
+
+// outputError is a child that wrote more than the protocol allows.
+type outputError struct{ message string }
+
+func (e *outputError) Error() string { return e.message }
+
+// capped keeps the last bytes a child writes to stderr, for the error.
+type capped struct {
+	mu  sync.Mutex
+	max int
+	b   []byte
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.b = append(c.b, p...)
+	if len(c.b) > c.max {
+		c.b = c.b[len(c.b)-c.max:]
+	}
+	return len(p), nil
+}
+
+func (c *capped) tail() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.b) == 0 {
+		return ""
+	}
+	return ": " + string(bytes.TrimSpace(c.b))
+}
+
+// minimalPDF is a one-page PDF with no text, for Warm.
+var minimalPDF = []byte("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")

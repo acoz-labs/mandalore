@@ -16,3 +16,7 @@ func runtimeMetadata() (map[string]any, error) {
 		"signet_read_versions": []int{1, 2}, "signet_write_versions": []int{1, 2},
 	}, nil
 }
+
+// extractBuild names this build to its extraction child, which refuses a
+// server built differently (internal/extract).
+func extractBuild() string { return version + "+" + sourceCommit }
