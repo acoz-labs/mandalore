@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -35,7 +36,7 @@ type Removal struct {
 }
 
 // Block types this build stores; board blocks arrive with board merge.
-var blockTypes = map[string]bool{"html": true, "record": true, "todos": true}
+var blockTypes = map[string]bool{"html": true, "record": true, "todos": true, "board": true}
 
 // PuckWrite creates a puck (no puck_id; scope and title required) or
 // changes one: its title, its archive state, and its blocks.
@@ -51,12 +52,20 @@ type PuckWrite struct {
 // (block_id and the base_version read from get).
 type BlockWrite struct {
 	BlockID     string  `json:"block_id,omitempty" jsonschema:"The block to change (blk-…); omit to add one."`
-	Type        string  `json:"type,omitempty" jsonschema:"New blocks: html, record or todos. A block keeps its type."`
+	Type        string  `json:"type,omitempty" jsonschema:"New blocks: html, record, todos or board. A block keeps its type."`
 	BaseVersion string  `json:"base_version,omitempty" jsonschema:"Changes: the block's version from get; a stale one is item.stale with the current block."`
 	After       *string `json:"after,omitempty" jsonschema:"Place the block after this block ID, or first when empty. Omitted: new blocks go last, changed ones stay."`
 	HTML        *string `json:"html,omitempty" jsonschema:"html blocks: the HTML, at most 256 KiB, sanitized on save; the receipt lists what was removed."`
 	RecordID    *string `json:"record_id,omitempty" jsonschema:"record blocks: the record to show live."`
 	Remove      bool    `json:"remove,omitempty" jsonschema:"Remove the block from the page (its history stays)."`
+	// Board blocks: the scene you want and the puck seq you read it at.
+	Elements []json.RawMessage `json:"elements,omitempty" jsonschema:"board blocks: the Excalidraw elements you want (the whole scene as you want it): the server sets versions; an element you read and left out is deleted; one changed by someone else since base_seq is kept and listed as a conflict."`
+	BaseSeq  *int64            `json:"base_seq,omitempty" jsonschema:"board blocks: the puck's seq when you read the scene (get on the block); needed to change an existing board's elements."`
+	Files    map[string]string `json:"files,omitempty" jsonschema:"board blocks: images by Excalidraw fileId, base64 PNG, JPEG, WebP or GIF, at most 5 MiB each."`
+	// Board and BoardFiles are Elements and Files as the server checked
+	// them (internal/holotable/board); never read from input.
+	Board      []BoardElement `json:"-"`
+	BoardFiles []BoardFile    `json:"-"`
 	// Sanitized is what the server's sanitizer removed from HTML, for the
 	// receipt; it is set by the server, never read from input.
 	Sanitized []Removal `json:"-"`
@@ -78,6 +87,10 @@ type BlockReceipt struct {
 	VersionID string    `json:"version_id"`
 	Removed   bool      `json:"removed,omitempty"`
 	Sanitized []Removal `json:"sanitized,omitempty"`
+	// Board blocks: how many elements the save changed, and the ones it
+	// kept as someone else changed them after base_seq.
+	ElementsApplied *int            `json:"elements_applied,omitempty"`
+	Conflicts       []BoardConflict `json:"conflicts,omitempty"`
 }
 
 // Puck is a puck as get shows it: its live blocks in page order.
@@ -223,14 +236,14 @@ func checkPuckWrite(in PuckWrite) error {
 			if b.BaseVersion != "" || b.Remove {
 				return invalidInput("blocks[%d]: a new block has no base_version and can't be removed", i)
 			}
-			if b.Type == "board" {
-				return invalidInput("blocks[%d]: board blocks aren't available in this build", i)
-			}
 			if !blockTypes[b.Type] {
-				return invalidInput("blocks[%d]: type is html, record or todos", i)
+				return invalidInput("blocks[%d]: type is html, record, todos or board", i)
 			}
-		} else if b.BaseVersion == "" {
-			return invalidInput("blocks[%d]: changing a block needs its base_version from get", i)
+		} else if b.BaseVersion == "" && !boardOnly(b) {
+			return invalidInput("blocks[%d]: changing a block needs its base_version from get (a board's elements need base_seq instead)", i)
+		}
+		if b.BlockID != "" && (len(b.Elements) > 0 || len(b.Files) > 0) && b.BaseSeq == nil {
+			return invalidInput("blocks[%d]: changing a board's elements needs base_seq from get", i)
 		}
 		if b.HTML != nil && len(*b.HTML) > MaxBlockHTMLBytes {
 			return invalidInput("blocks[%d]: html is %d bytes; the limit is %d", i, len(*b.HTML), MaxBlockHTMLBytes)
@@ -353,7 +366,10 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		if cur == nil {
 			return BlockReceipt{}, invalidInput("blocks[%d]: block_id isn't a block of this puck", i)
 		}
-		if w.BaseVersion != cur.VersionID {
+		if w.BaseVersion == "" && cur.Type != "board" {
+			return BlockReceipt{}, invalidInput("blocks[%d]: changing a block needs its base_version from get", i)
+		}
+		if w.BaseVersion != "" && w.BaseVersion != cur.VersionID {
 			return BlockReceipt{}, &StaleBlockError{Current: *cur}
 		}
 		if cur.Removed {
@@ -366,6 +382,14 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	typ := w.Type
 	if cur != nil {
 		typ = cur.Type
+	}
+	if typ != "board" && (len(w.Elements) > 0 || len(w.Files) > 0 || w.BaseSeq != nil) {
+		return BlockReceipt{}, invalidInput("blocks[%d]: elements, files and base_seq are for board blocks", i)
+	}
+	if typ == "board" && cur != nil && w.BaseVersion == "" {
+		// Elements only: the board's scene changes, the block doesn't.
+		r := BlockReceipt{BlockID: cur.BlockID, VersionID: cur.VersionID}
+		return r, s.mergeBoard(tx, p, cur.BlockID, *w.BaseSeq, w, &r)
 	}
 	next := Block{BlockID: w.BlockID, Type: typ, Seq: p.Seq}
 	if cur != nil {
@@ -398,6 +422,10 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		}
 		if next.RecordID == nil {
 			return BlockReceipt{}, invalidInput("blocks[%d]: a record block needs record_id", i)
+		}
+	case "board":
+		if w.HTML != nil || w.RecordID != nil {
+			return BlockReceipt{}, invalidInput("blocks[%d]: a board block takes elements and files, not html or record_id", i)
 		}
 	case "todos":
 		if w.HTML != nil || w.RecordID != nil {
@@ -435,6 +463,11 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 			return BlockReceipt{}, err
 		}
 	} else if !w.Remove && next.Position == cur.Position && equalPtr(next.HTML, cur.HTML) && equalPtr(next.RecordID, cur.RecordID) {
+		if typ == "board" && boardChange(w) {
+			// The block stays; its scene changes.
+			r := BlockReceipt{BlockID: cur.BlockID, VersionID: cur.VersionID}
+			return r, s.mergeBoard(tx, p, cur.BlockID, *w.BaseSeq, w, &r)
+		}
 		return BlockReceipt{}, invalidInput("blocks[%d]: the change leaves the block as it is", i)
 	}
 	next.VersionID = signetdb.NewID("bv")
@@ -453,7 +486,46 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	} else {
 		p.Blocks = append(p.Blocks, next)
 	}
-	return BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.Removed, Sanitized: w.Sanitized}, nil
+	r := BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.Removed, Sanitized: w.Sanitized}
+	if typ == "board" && boardChange(w) && !next.Removed {
+		base := int64(0) // a new board has nothing to have read
+		if w.BaseSeq != nil {
+			base = *w.BaseSeq
+		}
+		if err := s.mergeBoard(tx, p, next.BlockID, base, w, &r); err != nil {
+			return BlockReceipt{}, err
+		}
+	}
+	return r, nil
+}
+
+// boardChange reports whether a block write changes a board's scene.
+func boardChange(w BlockWrite) bool { return len(w.Elements) > 0 || len(w.Files) > 0 }
+
+// boardOnly reports whether a block write changes only a board's scene,
+// which needs base_seq rather than the block's base_version.
+func boardOnly(w BlockWrite) bool {
+	return boardChange(w) && !w.Remove && w.After == nil && w.HTML == nil && w.RecordID == nil
+}
+
+// mergeBoard applies an agent's scene and images to a board at the puck's
+// change p.Seq and fills the receipt.
+func (s *Service) mergeBoard(tx *signetdb.Tx, p *Puck, blockID string, baseSeq int64, w BlockWrite, r *BlockReceipt) error {
+	if len(w.Board) != len(w.Elements) || len(w.BoardFiles) != len(w.Files) {
+		return errors.New("board elements reached the store unchecked")
+	}
+	if baseSeq > p.Seq {
+		return invalidInput("base_seq %d is past the puck's seq", baseSeq)
+	}
+	if err := putBoardFiles(tx, blockID, w.BoardFiles); err != nil {
+		return err
+	}
+	applied, conflicts, err := mergeAgent(tx, blockID, p.Seq, baseSeq, w.Board)
+	if err != nil {
+		return err
+	}
+	r.ElementsApplied, r.Conflicts = &applied, conflicts
+	return checkBoard(tx, blockID)
 }
 
 func equalPtr(a, b *string) bool {

@@ -1,9 +1,13 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/holotable/board"
+	"regexp"
+	"sort"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
@@ -44,6 +48,9 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 	}
 	for i := range in.Puck.Blocks {
 		b := &in.Puck.Blocks[i]
+		if failure, ok := s.checkBoard(i, b); !ok {
+			return failure
+		}
 		if b.HTML == nil {
 			continue
 		}
@@ -68,6 +75,43 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 		return saveFailure(err)
 	}
 	return api.Success(PuckSaveReceipt{SignetID: m.ID(), PuckReceipt: r, Link: s.puckLink(r.PuckID), Durable: true, Backup: s.wrote()})
+}
+
+// checkBoard checks a block write's board elements and images, filling
+// the checked forms the store merges.
+func (s *signet) checkBoard(i int, b *memory.BlockWrite) (api.Envelope, bool) {
+	for j, raw := range b.Elements {
+		e, err := board.Check(raw, s.sanitizer)
+		if err != nil {
+			return boardFailure(fmt.Sprintf("blocks[%d].elements[%d]", i, j), err), false
+		}
+		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON)})
+	}
+	ids := make([]string, 0, len(b.Files))
+	for id := range b.Files {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		data, err := base64.StdEncoding.DecodeString(b.Files[id])
+		if err != nil || !fileIDPattern.MatchString(id) {
+			return api.Failure("input.invalid", fmt.Sprintf("blocks[%d].files: each file is a fileId and base64 image data; nothing was saved.", i), false), false
+		}
+		if _, err := board.CheckFile(data); err != nil {
+			return boardFailure(fmt.Sprintf("blocks[%d].files", i), err), false
+		}
+		b.BoardFiles = append(b.BoardFiles, memory.BoardFile{FileID: id, Data: data})
+	}
+	return api.Envelope{}, true
+}
+
+var fileIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func boardFailure(where string, err error) api.Envelope {
+	if errors.Is(err, board.ErrTooLarge) {
+		return api.Failure("limit.exceeded", where+": "+err.Error()+"; nothing was saved.", false)
+	}
+	return api.Failure("input.invalid", where+": "+err.Error()+"; nothing was saved.", false)
 }
 
 // maxPuckInputBytes bounds puck_save's input: blocks of HTML up to 256 KiB

@@ -806,3 +806,8 @@ func summarize(report map[string]int) []Removal {
 	}
 	return out
 }
+
+// Link checks a URL by the link rule html blocks follow (an absolute http
+// or https URL on another host, a puck page or /creed) and returns it
+// rebuilt from its parts. Board elements' links use it (#312 PR 5).
+func (z *Sanitizer) Link(v string) (string, bool) { return z.href(v) }

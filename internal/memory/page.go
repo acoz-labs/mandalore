@@ -230,3 +230,98 @@ func (s *Service) Blob(hash string) ([]byte, error) {
 	}
 	return s.store.db.db.Blob(bg, hash)
 }
+
+// PuckSnapshot is a puck's current blocks (removed ones included) with,
+// for each live board, its elements set after elementsSince (all live ones
+// when 0; tombstones too when it is past 0) and its images, read in one
+// transaction so a page's stream never sends a board's elements before
+// the board.
+type PuckSnapshot struct {
+	PuckChanges
+	Elements map[string][]BoardElement    `json:"-"`
+	Files    map[string]map[string]string `json:"-"` // block → fileId → blob hash
+}
+
+// Snapshot reads a puck's snapshot for its page's event stream.
+func (s *Service) Snapshot(id string, elementsSince int64) (PuckSnapshot, error) {
+	if s.store.db == nil {
+		return PuckSnapshot{}, errors.New("pucks need a signet.db signet")
+	}
+	return readTx(s.store.db, func(q querier) (PuckSnapshot, error) {
+		p, _, err := loadPuck(q, id)
+		if err != nil {
+			return PuckSnapshot{}, err
+		}
+		out := PuckSnapshot{PuckChanges: PuckChanges{PuckID: p.PuckID, Scope: p.Scope, Title: p.Title, Archived: p.Archived, Seq: p.Seq, Blocks: p.Blocks},
+			Elements: map[string][]BoardElement{}, Files: map[string]map[string]string{}}
+		for _, b := range p.Blocks {
+			if b.Type != "board" || b.Removed {
+				continue
+			}
+			if out.Elements[b.BlockID], err = boardElements(q, b.BlockID, elementsSince, elementsSince > 0); err != nil {
+				return out, err
+			}
+			if out.Files[b.BlockID], err = boardFiles(q, b.BlockID); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	})
+}
+
+// BoardFiles lists a board's images: fileId → blob hash.
+func (s *Service) BoardFiles(blockID string) (map[string]string, error) {
+	if s.store.db == nil {
+		return nil, errors.New("boards need a signet.db signet")
+	}
+	return readTx(s.store.db, func(q querier) (map[string]string, error) { return boardFiles(q, blockID) })
+}
+
+func boardFiles(q querier, blockID string) (map[string]string, error) {
+	out := map[string]string{}
+	rows, err := q.QueryContext(bg, "SELECT file_id, blob_sha256 FROM board_files WHERE block_id = ?", blockID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f, h string
+		if err := rows.Scan(&f, &h); err != nil {
+			return out, err
+		}
+		out[f] = h
+	}
+	return out, rows.Err()
+}
+
+// BlockOf reads one block of a puck by its ID, with the puck's seq.
+func (s *Service) BlockOf(blockID string) (Block, string, int64, error) {
+	if s.store.db == nil {
+		return Block{}, "", 0, errors.New("pucks need a signet.db signet")
+	}
+	type found struct {
+		b    Block
+		puck string
+		seq  int64
+	}
+	f, err := readTx(s.store.db, func(q querier) (found, error) {
+		var puck string
+		if err := q.QueryRowContext(bg, "SELECT puck_id FROM puck_blocks WHERE block_id = ?", blockID).Scan(&puck); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return found{}, invalidInput("no block has that ID")
+			}
+			return found{}, err
+		}
+		p, _, err := loadPuck(q, puck)
+		if err != nil {
+			return found{}, err
+		}
+		for _, b := range p.Blocks {
+			if b.BlockID == blockID {
+				return found{b, puck, p.Seq}, nil
+			}
+		}
+		return found{}, invalidInput("no block has that ID")
+	})
+	return f.b, f.puck, f.seq, err
+}
