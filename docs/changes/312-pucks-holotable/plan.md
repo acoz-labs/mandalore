@@ -55,7 +55,7 @@ it.
 | Deviation | Note and section | PR |
 | --- | --- | --- |
 | The sanitizer refuses nesting deeper than 256 elements, not 512: browsers flatten trees deeper than 512 and count the page's own wrappers, so a deeper block would render as a different tree than the one checked | 07, build decisions (#312 PR 2) | 2 |
-| The sanitizer counts formatting elements left open (`a`, `b`, `em`, `strong` and the rest of the parser's list) from the tokens before parsing, and refuses more than 32 open at once or more than 256 Ki summed over the text after them (`limit.exceeded`); it also caps the parsed tree at 200,000 nodes and writes output through a 256 KiB buffer. The parser copies every open one into each new paragraph, so without this a 6 KB input built a 266 MB tree | 07, build decisions (#312 PR 2) | 2 |
+| The sanitizer renames formatting elements (`a`, `b`, `em`, `strong` and the rest of the parser's list) to custom elements before parsing, so the parser keeps no list of active formatting elements and never copies one, and drops `svg` and `math` with their content before parsing so its tokenizer agrees with the parser's; it also caps the parsed tree at 200,000 nodes and writes output through a 256 KiB buffer. The parser copies every formatting element left open into each new paragraph, and counting tags can't bound it (a 171 KB input built 1.56 GiB, #316 review); renamed, every measured form at 256 KiB stays under 40 ms and 32 MiB | 07, build decisions (#312 PR 2) | 2 |
 | The sanitizer is built with the server's public URL and removes absolute links to the server's own host (any port, case or trailing dot), IPv4 hosts in forms other than four dotted decimal parts, and ports over 65535, so the server's own paths can't be linked in absolute form | 07, build decisions (#312 PR 2) | 2 |
 | PNG renders are rasterized from the renderer's own geometry, not by parsing its SVG; one geometry layer feeds both outputs, so the server has no SVG parser | 07, "Boards", Render | 7 |
 | Excalidraw 0.18.1 ships only ES modules that import their dependencies by bare name, so it is bundled locally with a pinned `esbuild` from an integrity-pinned lockfile; the committed output is what's embedded and checked | 07, "Boards", Excalidraw's bundle | 6 |
@@ -359,7 +359,7 @@ except for the elements marked "with content".
 | `dl`, `dt`, `dd` | `class` |
 | `table`, `caption`, `thead`, `tbody`, `tfoot`, `tr` | `class` |
 | `th`, `td` | `class`, `colspan` and `rowspan` (1–3 digits, 1–100), `scope` on `th` (`row`, `col`, `rowgroup`, `colgroup`) |
-| `details` | `class`, `open` (no value) |
+| `details` | `class`, `open` (any value; written empty) |
 | `summary`, `figure`, `figcaption` | `class` |
 | `em`, `strong`, `b`, `i`, `u`, `s`, `del`, `ins`, `mark`, `small`, `sub`, `sup`, `kbd`, `samp`, `var`, `q`, `span` | `class` |
 | `abbr` | `class`, `title` |
@@ -411,10 +411,10 @@ except for the elements marked "with content".
   `div` context and in a `template` context yields the tree it was
   serialized from.
 - **Limits**: 256 KiB before and after sanitizing; nesting deeper than 256
-  is refused with `limit.exceeded` before serializing; more than 32
-  formatting elements open at once, or more than 256 Ki open elements
-  summed over the text after them, is `limit.exceeded` before parsing;
-  invalid UTF-8 is `input.invalid` (deviations, PR 2).
+  is refused with `limit.exceeded` before serializing; a parsed tree over
+  200,000 nodes is `limit.exceeded`; formatting elements are renamed
+  before parsing so the parser's work is linear (deviations, PR 2);
+  invalid UTF-8 is `input.invalid`.
 
 ### The hostile-HTML table
 

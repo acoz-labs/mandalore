@@ -205,14 +205,27 @@ owner, with `via = 'page'`.
     elements is refused (the plan said 512, but browsers flatten trees
     deeper than 512 and count the page's own wrappers); invalid UTF-8 is
     refused. Formatting elements (`a`, `b`, `em`, `strong` and the rest of
-    the parser's list) left open across blocks are counted from the
-    tokens before parsing: more than 32 open at once, or more than 256 Ki
-    open elements summed over the text after them, is refused with
-    `limit.exceeded`. The parser copies every open one into each new
-    paragraph, so without this a few KiB of input built gigabytes of
-    tree. The parsed tree is also capped at 200,000 nodes, and the output
-    is written through a buffer that stops at 256 KiB. Every error is one
-    of the package's sentinels.
+    the parser's list) are renamed to custom elements before parsing, so
+    the parser keeps no list of active formatting elements and never
+    copies one; the walker maps the names back and the output is checked
+    with the real parser. Left open across blocks, the parser copies every
+    formatting element into each new paragraph, and whether an end tag
+    closes one depends on markers and scopes only the parser tracks, so
+    counting tags couldn't bound it: a 171 KB input built 1.56 GiB of
+    tree (#316 review). Renaming makes the work linear whatever the
+    parser does with end tags: every attack form measured at 256 KiB
+    finishes in under 40 ms and 32 MiB, where without it the same forms
+    took up to 2.4 GiB. The prepass tokenizes the input alone, which
+    agrees with the parser everywhere outside foreign content, so `svg`
+    and `math` are dropped with everything up to their end tag before
+    parsing (a misread there can only drop more). A link inside a link is
+    removed, as the parser would split them. The parsed tree is also
+    capped at 200,000 nodes, and the output is written through a buffer
+    that stops at 256 KiB. Every error is one of the package's sentinels.
+  - **Reported** besides what the walker removes: `html`, `head`, `body`
+    and `frameset` start tags and their attributes, which the fragment
+    parser drops by itself, and `svg` and `math`.
+  - `details`' `open` is kept whatever its value and written empty.
   - **Fixed point**: the output sanitizes to itself and parses to the same
     tree in a `div` and in a `template`. The sanitizer runs extra passes
     until it settles, and refuses input that doesn't settle in four

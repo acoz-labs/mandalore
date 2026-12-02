@@ -110,8 +110,8 @@ func hostileRows() []hostileRow {
 		{row: 52, name: "links to the server's own endpoints", in: `<a href="/p/` + puck + `/edits">a</a><a href="/p/` + puck + `/events">b</a><a href="/p/` + puck + `/render.png">c</a><a href="/s/main/p/` + puck + `">d</a><a href="/b/` + hash + `">e</a><a href="/h/0123456789abcdef/page.js">f</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a>d</a><a>e</a><a>f</a>`)},
 		{row: 52, name: "the server's own endpoints, absolute", in: `<a href="https://` + own + `/p/` + puck + `">a</a><a href="https://` + own + `/b/` + hash + `">b</a>`, want: exactly(`<a>a</a><a>b</a>`)},
 		{row: 26, name: "no class on links and images", in: `<a class="note" href="https://x.example">a</a><img class="note" src="/b/` + hash + `">`, want: exactly(`<a href="https://x.example" rel="noopener noreferrer">a</a><img src="/b/` + hash + `"/>`)},
-		{row: 57, name: "clean input", in: `<h2>H</h2><p class="lead">P <em>e</em> <strong>s</strong> <code>c</code></p><ul><li>a</li></ul><ol start="3"><li>b</li></ol><table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td colspan="2">d</td></tr></tbody></table><pre>x</pre><blockquote>q</blockquote><details><summary>s</summary>t</details><figure><img alt="i" src="/b/` + hash + `"/><figcaption>f</figcaption></figure><hr/><a href=" https://x.example/a?b=c#d ">l</a><a href="/p/` + puck + `">p</a><a href="/creed">c</a><cite data-chaincode="` + chc + `">q</cite>`,
-			want: exactly(`<h2>H</h2><p class="lead">P <em>e</em> <strong>s</strong> <code>c</code></p><ul><li>a</li></ul><ol start="3"><li>b</li></ol><table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td colspan="2">d</td></tr></tbody></table><pre>x</pre><blockquote>q</blockquote><details><summary>s</summary>t</details><figure><img alt="i" src="/b/` + hash + `"/><figcaption>f</figcaption></figure><hr/><a href="https://x.example/a?b=c#d" rel="noopener noreferrer">l</a><a href="/p/` + puck + `" rel="noopener noreferrer">p</a><a href="/creed" rel="noopener noreferrer">c</a><cite data-chaincode="` + chc + `">q</cite>`)},
+		{row: 57, name: "clean input", in: `<h2>H</h2><p class="lead">P <em>e</em> <strong>s</strong> <code>c</code></p><ul><li>a</li></ul><ol start="3"><li>b</li></ol><table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td colspan="2">d</td></tr></tbody></table><pre>x</pre><blockquote>q</blockquote><details><summary>s</summary>t</details><figure><img alt="i" src="/b/` + hash + `"/><figcaption>f</figcaption></figure><hr/><a href=" https://x.example/a?b=c#d " title="a title">l</a><a href="/p/` + puck + `">p</a><a href="/creed">c</a><cite data-chaincode="` + chc + `">q</cite>`,
+			want: exactly(`<h2>H</h2><p class="lead">P <em>e</em> <strong>s</strong> <code>c</code></p><ul><li>a</li></ul><ol start="3"><li>b</li></ol><table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td colspan="2">d</td></tr></tbody></table><pre>x</pre><blockquote>q</blockquote><details><summary>s</summary>t</details><figure><img alt="i" src="/b/` + hash + `"/><figcaption>f</figcaption></figure><hr/><a href="https://x.example/a?b=c#d" rel="noopener noreferrer" title="a title">l</a><a href="/p/` + puck + `" rel="noopener noreferrer">p</a><a href="/creed" rel="noopener noreferrer">c</a><cite data-chaincode="` + chc + `">q</cite>`)},
 	}
 }
 
@@ -306,10 +306,19 @@ func FuzzSanitize(f *testing.F) {
 			f.Add(r.in)
 		}
 	}
+	// The formatting attacks' shapes, short (#316 review H1).
+	for _, oc := range [][2]string{{"", ""}, {"<marquee>", "</marquee>"}, {"<object>", "</object>"}, {"<applet>", "</applet>"},
+		{"<table><td>", "</table>"}, {"<table><th>", "</table>"}, {"<table><caption>", "</table>"}, {"<template>", "</template>"}} {
+		f.Add(strings.Repeat("<div><b a=1>"+oc[0]+"</b>"+oc[1]+"</div><div><b a=2>"+oc[0]+"</b>"+oc[1]+"</div>", 3) + strings.Repeat("<p>x", 5) + "<p><span>y")
+	}
+	f.Add(`<a href="https://a.example" title="y">x</a>`)
+	f.Add(`<p><a title="y" href="https://a.example">x</a></p>`)
+	f.Add(`<svg><style></svg><b a=1><marquee></b></marquee></style><p>x`)
 	f.Fuzz(func(t *testing.T, in string) {
 		got, err := testZ.Sanitize(in)
 		if err != nil {
-			if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooDeep) || errors.Is(err, ErrTooComplex) || errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrUnstable) || errors.Is(err, ErrUnparseable) {
+			// ErrUnstable fails the fuzz: no input may reach it (#316 M1).
+			if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooDeep) || errors.Is(err, ErrTooComplex) || errors.Is(err, ErrInvalidUTF8) {
 				return
 			}
 			t.Fatal(err)
@@ -319,21 +328,63 @@ func FuzzSanitize(f *testing.F) {
 	})
 }
 
-// Formatting elements left open across blocks are copied by the parser
-// into every paragraph; distinct attributes defeat its cap of three, so a
-// few KiB could build gigabytes of tree. These inputs are refused before
-// parsing, quickly and in little memory, and an ordinary well-formed block
-// of the same size is not.
-func TestOpenFormattingIsBounded(t *testing.T) {
+// formattingAttacks are inputs that leave formatting elements open across
+// blocks, so an HTML5 parser copies each into every later paragraph:
+// closed by end tags the parser honours, and kept open behind each marker
+// and scope boundary (marquee, object, applet, table cells, caption,
+// template), which the parser ignores the end tag behind (#316 review H1).
+// Distinct attributes defeat the parser's own cap of three copies.
+func formattingAttacks() map[string]string {
+	unit := func(open, close string) string {
+		var b strings.Builder
+		for i := range 250 {
+			fmt.Fprintf(&b, "<div><b a=%d>%s</b>%s</div>", i, open, close)
+		}
+		return b.String()
+	}
+	tail := func(head, para string) string {
+		var b strings.Builder
+		b.WriteString(head)
+		for b.Len() < MaxBytes-len(para) {
+			b.WriteString(para)
+		}
+		return b.String()
+	}
 	var distinct strings.Builder
 	distinct.WriteString("<p>")
 	for i := range 300 {
 		fmt.Fprintf(&distinct, "<b c%d>", i)
 	}
-	distinct.WriteString("</p>" + strings.Repeat("<p>x", 20000))
-	plain := strings.Repeat("<b>", 500) + strings.Repeat("<p>x", 30000)
-	underCap := strings.Repeat("<b>", 30) + strings.Repeat("<p>x", 20000)
-	for name, in := range map[string]string{"distinct attributes": distinct.String(), "plain": plain, "under the open cap": underCap} {
+	out := map[string]string{
+		"distinct attributes": tail(distinct.String()+"</p>", "<p>x"),
+		"plain":               tail(strings.Repeat("<b>", 500), "<p>x"),
+	}
+	for name, oc := range map[string][2]string{
+		"marquee":  {"<marquee>", "</marquee>"},
+		"object":   {"<object>", "</object>"},
+		"applet":   {"<applet>", "</applet>"},
+		"table td": {"<table><td>", "</table>"},
+		"table th": {"<table><th>", "</table>"},
+		"caption":  {"<table><caption>", "</table>"},
+		"template": {"<template>", "</template>"},
+		"table":    {"<table>", "</table>"},
+	} {
+		head := unit(oc[0], oc[1])
+		out[name] = tail(head, "<p>x")
+		out[name+", start tags"] = tail(head, "<p><span>")
+	}
+	return out
+}
+
+// However the parser treats end tags, sanitizing stays linear: each form
+// above finishes within 1 s and 64 MiB of allocation, accepted or refused
+// with a sentinel, and the worst case is logged for the PR. A well-formed
+// block of the same size is accepted.
+func TestOpenFormattingIsBounded(t *testing.T) {
+	var worstTime time.Duration
+	var worstAlloc uint64
+	var worstName string
+	for name, in := range formattingAttacks() {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
@@ -341,19 +392,46 @@ func TestOpenFormattingIsBounded(t *testing.T) {
 		_, err := testZ.Sanitize(in)
 		took := time.Since(start)
 		runtime.ReadMemStats(&after)
-		if !errors.Is(err, ErrTooComplex) {
-			t.Fatalf("%s (%d bytes): want ErrTooComplex, got %v", name, len(in), err)
+		alloc := after.TotalAlloc - before.TotalAlloc
+		if err != nil && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrTooDeep) && !errors.Is(err, ErrTooComplex) {
+			t.Errorf("%s: %v", name, err)
 		}
-		if took > time.Second || after.TotalAlloc-before.TotalAlloc > 64<<20 {
-			t.Fatalf("%s: refused only after %s and %d MiB", name, took, (after.TotalAlloc-before.TotalAlloc)>>20)
+		if took > time.Second || alloc > 64<<20 {
+			t.Errorf("%s (%d bytes): %s and %d MiB", name, len(in), took, alloc>>20)
+		}
+		if alloc > worstAlloc {
+			worstAlloc, worstTime, worstName = alloc, took, name
 		}
 	}
+	t.Logf("worst case: %q, %s and %.1f MiB allocated", worstName, worstTime.Round(time.Millisecond), float64(worstAlloc)/(1<<20))
 	var fine strings.Builder
 	for i := 0; fine.Len() < MaxBytes*3/4; i++ {
-		fmt.Fprintf(&fine, "<p><b>bold %d</b> and <a href=\"https://x.example/%d\">a link</a> <em>with <strong>nesting</strong></em></p>", i, i)
+		fmt.Fprintf(&fine, "<p><b>bold %d</b> and <a href=\"https://x.example/%d\" title=\"t\">a link</a> <em>with <strong>nesting</strong></em></p>", i, i)
 	}
 	if _, err := testZ.Sanitize(fine.String()); err != nil {
 		t.Fatalf("a well-formed %d-byte block is refused: %v", fine.Len(), err)
+	}
+}
+
+// The fragment parser drops html, head, body and frameset start tags by
+// itself; the report still says they and their attributes went (#316
+// review L1). A details element is open whatever open's value (L2).
+func TestDroppedByTheParserIsReported(t *testing.T) {
+	got, err := testZ.Sanitize(`<body onload="fetch(1)">x<frameset onload="fetch(2)"></frameset><html lang="x"><head>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for _, r := range got.Removed {
+		seen[r.What] = r.Count
+	}
+	if seen["body"] != 1 || seen["frameset"] != 1 || seen["html"] != 1 || seen["head"] != 1 || seen["attribute onload"] != 2 || seen["attribute lang"] != 1 {
+		t.Fatalf("report: %+v (html %q)", got.Removed, got.HTML)
+	}
+	for _, in := range []string{`<details open="open">d</details>`, `<details open="">d</details>`, `<details OPEN=false>d</details>`} {
+		if got, err := testZ.Sanitize(in); err != nil || got.HTML != `<details open="">d</details>` {
+			t.Fatalf("%s: %q %v", in, got.HTML, err)
+		}
 	}
 }
 

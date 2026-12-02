@@ -32,13 +32,8 @@ const (
 	// trees deeper than 512 (Chrome counts the page's own wrappers), so a
 	// block stays well under that.
 	MaxDepth = 256
-	// maxOpenFormatting and formattingBudget bound the copies the HTML5
-	// parser makes of formatting elements left open across blocks (it
-	// copies every open one into each new paragraph with text), which
-	// otherwise let a few KiB of input build gigabytes of tree.
-	maxOpenFormatting = 32
-	formattingBudget  = MaxBytes
-	// maxNodes bounds the parsed tree.
+	// maxNodes bounds the parsed tree, a backstop: without formatting
+	// elements (see prepare) a tree has at most a few nodes per token.
 	maxNodes = 200_000
 )
 
@@ -47,13 +42,14 @@ var (
 	ErrTooLarge = errors.New("html is over 256 KiB")
 	// ErrTooDeep is a block nested deeper than MaxDepth; limit.exceeded.
 	ErrTooDeep = errors.New("html is nested deeper than 256 elements")
-	// ErrTooComplex is a block that leaves too many formatting elements
-	// open, or would parse to too large a tree; limit.exceeded.
-	ErrTooComplex = errors.New("html leaves too many formatting elements open; close them")
+	// ErrTooComplex is a block that would parse to too large a tree;
+	// limit.exceeded.
+	ErrTooComplex = errors.New("html parses to too many elements")
 	// ErrInvalidUTF8 is input that isn't UTF-8; input.invalid.
 	ErrInvalidUTF8 = errors.New("html is not valid UTF-8")
 	// ErrUnstable is input whose sanitized form doesn't settle; input.invalid.
-	// No known input reaches it; it keeps the fixed point a guarantee.
+	// No known input reaches it (the fuzz target fails on it); it keeps the
+	// fixed point a guarantee.
 	ErrUnstable = errors.New("html doesn't settle to a stable form")
 	// ErrUnparseable is any other failure to parse or write the HTML;
 	// input.invalid. Every error Sanitize returns is one of these.
@@ -95,17 +91,14 @@ type Result struct {
 }
 
 // Sanitize cuts in to the allowlist. It refuses input over MaxBytes, input
-// nested deeper than MaxDepth, input that leaves too many formatting
-// elements open, invalid UTF-8, and output over MaxBytes.
+// nested deeper than MaxDepth, a tree over maxNodes, invalid UTF-8, and
+// output over MaxBytes.
 func (z *Sanitizer) Sanitize(in string) (Result, error) {
 	if len(in) > MaxBytes {
 		return Result{}, ErrTooLarge
 	}
 	if !utf8.ValidString(in) {
 		return Result{}, ErrInvalidUTF8
-	}
-	if err := precheck(in); err != nil {
-		return Result{}, err
 	}
 	report := map[string]int{}
 	out, err := z.pass(in, report)
@@ -134,53 +127,123 @@ func (z *Sanitizer) Sanitize(in string) (Result, error) {
 	return Result{}, ErrUnstable
 }
 
-// formatting are the elements the HTML5 parser copies when they are left
-// open across blocks (its "active formatting elements").
-var formatting = map[atom.Atom]bool{atom.A: true, atom.B: true, atom.Big: true, atom.Code: true, atom.Em: true,
-	atom.Font: true, atom.I: true, atom.Nobr: true, atom.S: true, atom.Small: true, atom.Strike: true,
-	atom.Strong: true, atom.Tt: true, atom.U: true}
+// formatting are the HTML5 parser's formatting elements. Left open across
+// blocks, the parser copies every one into each new paragraph, and whether
+// an end tag closes one depends on markers and scopes only the parser
+// tracks, so a few KiB of input could build gigabytes of tree.
+var formatting = map[string]bool{"a": true, "b": true, "big": true, "code": true, "em": true, "font": true, "i": true,
+	"nobr": true, "s": true, "small": true, "strike": true, "strong": true, "tt": true, "u": true}
 
-// precheck counts formatting elements left open, from the tokens alone,
-// before the parser can copy them: at most maxOpenFormatting at once, and
-// at most formattingBudget open elements summed over the text that follows
-// them. The count only goes down at a matching end tag, so it can only
-// overestimate the parser's.
-func precheck(in string) error {
+// fmtPrefix renames formatting elements before parsing (prepare); the
+// walker maps the names back.
+const fmtPrefix = "mdl-fmt-"
+
+// prepare rewrites the input's tokens so the parser's work is linear in
+// the input, whatever it would do with end tags:
+//   - every formatting element's start and end tag is renamed to a custom
+//     element (fmtPrefix + name), which the parser treats as an ordinary
+//     element: it keeps no list of active formatting elements and never
+//     copies one. A name that already has the prefix is renamed out of the
+//     way.
+//   - svg and math are dropped with everything up to their matching end
+//     tag. In foreign content the parser stops its tokenizer treating
+//     style, title and the like as raw text, which a tokenizer alone can't
+//     know; dropping the whole region means a misread can only drop more.
+//     Outside foreign content this tokenizer and the parser's agree (the
+//     parser runs with scripting on, so noscript is raw text in both).
+//   - html, head, body and frameset start tags, which the fragment parser
+//     ignores, are dropped and reported with their attributes.
+//
+// The output is a token stream the parser reads to a tree whose formatting
+// elements carry the prefix.
+func prepare(in string, report map[string]int) string {
 	t := html.NewTokenizer(strings.NewReader(in))
-	open := map[atom.Atom]int{}
-	total, spent := 0, 0
+	var b strings.Builder
+	b.Grow(len(in))
+	drop, dropDepth := "", 0 // the foreign element being dropped
 	for {
-		switch t.Next() {
-		case html.ErrorToken:
-			return nil // end of input; anything else the parser reports
-		case html.StartTagToken, html.SelfClosingTagToken:
-			name, _ := t.TagName()
-			a := atom.Lookup(name)
-			// A second a or nobr closes the first.
-			if !formatting[a] || (a == atom.A || a == atom.Nobr) && open[a] > 0 {
+		tt := t.Next()
+		if tt == html.ErrorToken {
+			return b.String()
+		}
+		if drop != "" {
+			switch tt {
+			case html.StartTagToken:
+				if name, _ := t.TagName(); string(name) == drop {
+					dropDepth++
+				}
+			case html.EndTagToken:
+				if name, _ := t.TagName(); string(name) == drop {
+					if dropDepth--; dropDepth == 0 {
+						drop = ""
+					}
+				}
+			}
+			continue
+		}
+		switch tt {
+		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
+			tok := t.Token()
+			name := tok.Data
+			switch {
+			case (name == "svg" || name == "math") && tt != html.EndTagToken:
+				report[name]++
+				if tt == html.StartTagToken {
+					drop, dropDepth = name, 1
+				}
+				continue
+			case (name == "svg" || name == "math"):
+				continue // a stray end tag
+			case name == "html" || name == "head" || name == "body" || name == "frameset":
+				if tt != html.EndTagToken {
+					report[name]++
+					for _, a := range tok.Attr {
+						report["attribute "+reportName(a.Key)]++
+					}
+				}
+				continue
+			case formatting[name]:
+				tok.Data = fmtPrefix + name
+			case strings.HasPrefix(name, fmtPrefix):
+				tok.Data = "mdl-reserved"
+			default:
+				b.Write(t.Raw())
 				continue
 			}
-			open[a]++
-			if total++; total > maxOpenFormatting {
-				return ErrTooComplex
-			}
-		case html.EndTagToken:
-			name, _ := t.TagName()
-			if a := atom.Lookup(name); open[a] > 0 {
-				open[a]--
-				total--
-			}
-		case html.TextToken:
-			if spent += total; spent > formattingBudget {
-				return ErrTooComplex
-			}
+			writeTag(&b, tt, tok)
+		default:
+			b.Write(t.Raw())
 		}
 	}
 }
 
+// writeTag writes a renamed tag: the name, then each attribute quoted and
+// escaped (an end tag's attributes are dropped, as the parser drops them).
+func writeTag(b *strings.Builder, tt html.TokenType, tok html.Token) {
+	b.WriteByte('<')
+	if tt == html.EndTagToken {
+		b.WriteByte('/')
+		b.WriteString(tok.Data)
+		b.WriteByte('>')
+		return
+	}
+	b.WriteString(tok.Data)
+	for _, a := range tok.Attr {
+		b.WriteByte(' ')
+		b.WriteString(a.Key)
+		b.WriteString(`="`)
+		b.WriteString(html.EscapeString(a.Val))
+		b.WriteByte('"')
+	}
+	if tt == html.SelfClosingTagToken {
+		b.WriteByte('/')
+	}
+	b.WriteByte('>')
+}
+
 // pass parses s in a div, walks it against the allowlist and serializes.
 func (z *Sanitizer) pass(s string, report map[string]int) (string, error) {
-	nodes, err := parse(s, divContext())
+	nodes, err := parse(prepare(s, report), divContext())
 	if err != nil {
 		return "", err
 	}
@@ -378,6 +441,12 @@ func (w walker) copy(n, parent *html.Node, inLink bool) {
 	default:
 		return
 	}
+	if orig, ok := strings.CutPrefix(n.Data, fmtPrefix); ok && n.Namespace == "" {
+		// A formatting element prepare renamed.
+		renamed := *n
+		renamed.Data, renamed.DataAtom = orig, atom.Lookup([]byte(orig))
+		n = &renamed
+	}
 	name := elementName(n)
 	if n.Namespace != "" || dropWithContent[n.DataAtom] || dropWithContentByName[n.Data] {
 		w.note(name)
@@ -391,6 +460,9 @@ func (w walker) copy(n, parent *html.Node, inLink bool) {
 		if parents, ok := tableParent[n.DataAtom]; ok && !isOneOf(parent, parents) {
 			keep = false
 		}
+	}
+	if keep && n.DataAtom == atom.A && inLink {
+		keep = false // a link inside a link: the parser would split them
 	}
 	if keep && tableStructure[parent.DataAtom] && tableParent[n.DataAtom] == nil {
 		// Only table parts stand in a table's structure.
@@ -414,7 +486,10 @@ func (w walker) copy(n, parent *html.Node, inLink bool) {
 		return
 	}
 	if n.DataAtom == atom.A && attr(out, "href") != "" {
+		// In sorted place: the parser sorts a formatting element's
+		// attributes, so any other order wouldn't parse back the same.
 		out.Attr = append(out.Attr, html.Attribute{Key: "rel", Val: "noopener noreferrer"})
+		sort.SliceStable(out.Attr, func(i, j int) bool { return out.Attr[i].Key < out.Attr[j].Key })
 	}
 	parent.AppendChild(out)
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -481,7 +556,7 @@ func (w walker) attributes(n *html.Node, names []string) []html.Attribute {
 		case key == "scope":
 			kept, ok = val, val == "row" || val == "col" || val == "rowgroup" || val == "colgroup"
 		case key == "open":
-			kept, ok = "", val == ""
+			kept, ok = "", true // any value means open; written empty
 		case key == "data-chaincode":
 			kept, ok = val, chaincodeID.MatchString(val)
 		case key == "title" || key == "alt":
