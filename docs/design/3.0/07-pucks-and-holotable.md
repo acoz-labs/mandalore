@@ -168,7 +168,8 @@ owner, with `via = 'page'`.
 - **The sanitizer's allowlist** (`internal/holotable/sanitize`), positive:
   anything not listed is removed, and a removed element's text is kept
   unless it is removed with its content.
-  - **Elements and their attributes**, beside `class` on every one:
+  - **Elements and their attributes**, beside `class` on every one but
+    `a` and `img`:
     `h1`–`h6`, `p`, `blockquote`, `pre`, `code`, `hr`, `br`, `ul`, `ol`
     (`start`, 1–6 digits), `li`, `dl`, `dt`, `dd`, `table`, `caption`,
     `thead`, `tbody`, `tfoot`, `tr`, `th` and `td` (`colspan` and
@@ -186,18 +187,32 @@ owner, with `via = 'page'`.
     `noframes`, `xmp`, `plaintext`, `title`, `textarea`, `select`,
     `option`, `head`. Comments are removed.
   - **Links** keep an absolute `http` or `https` URL with an ASCII host
-    and no user information, after a shape check that refuses anything
-    Go's and a browser's URL parsers could read differently, rebuilt
-    from its parsed parts; or exactly `/p/<puck id>` or `/creed`.
+    other than the server's own, no user information and a port up to
+    65535, after a shape check that refuses anything Go's and a browser's
+    URL parsers could read differently (including IPv4 addresses written
+    as one number, in hex or octal, or with fewer than four parts),
+    rebuilt from its parsed parts; or exactly `/p/<puck id>` or `/creed`.
+    The sanitizer is built with the server's public URL, so a link to the
+    server's own paths can't pass in absolute form.
     **Images** keep only `/b/<64 lowercase hex>`; an `img` without one is
     removed. Bidi controls and zero-width characters are removed from
-    link text.
+    link text, and so are the left-to-right, right-to-left and Arabic
+    letter marks.
   - Attributes with a namespace or a colon in the name are removed, and
     so are `id` and `name` (no rule keeps them). Table parts outside a
     table's structure are removed, their text kept.
-  - **Limits**: 256 KiB before and after; nesting deeper than 512
-    elements is refused (the parser's own limit is also 512); invalid
-    UTF-8 is refused.
+  - **Limits**: 256 KiB before and after; nesting deeper than 256
+    elements is refused (the plan said 512, but browsers flatten trees
+    deeper than 512 and count the page's own wrappers); invalid UTF-8 is
+    refused. Formatting elements (`a`, `b`, `em`, `strong` and the rest of
+    the parser's list) left open across blocks are counted from the
+    tokens before parsing: more than 32 open at once, or more than 256 Ki
+    open elements summed over the text after them, is refused with
+    `limit.exceeded`. The parser copies every open one into each new
+    paragraph, so without this a few KiB of input built gigabytes of
+    tree. The parsed tree is also capped at 200,000 nodes, and the output
+    is written through a buffer that stops at 256 KiB. Every error is one
+    of the package's sentinels.
   - **Fixed point**: the output sanitizes to itself and parses to the same
     tree in a `div` and in a `template`. The sanitizer runs extra passes
     until it settles, and refuses input that doesn't settle in four

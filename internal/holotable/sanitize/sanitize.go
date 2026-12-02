@@ -28,20 +28,53 @@ import (
 // Limits on a block's HTML.
 const (
 	MaxBytes = 256 << 10 // before and after sanitizing
-	MaxDepth = 512       // elements nested in the parsed input
+	// MaxDepth bounds elements nested in the parsed input. Browsers flatten
+	// trees deeper than 512 (Chrome counts the page's own wrappers), so a
+	// block stays well under that.
+	MaxDepth = 256
+	// maxOpenFormatting and formattingBudget bound the copies the HTML5
+	// parser makes of formatting elements left open across blocks (it
+	// copies every open one into each new paragraph with text), which
+	// otherwise let a few KiB of input build gigabytes of tree.
+	maxOpenFormatting = 32
+	formattingBudget  = MaxBytes
+	// maxNodes bounds the parsed tree.
+	maxNodes = 200_000
 )
 
 var (
 	// ErrTooLarge is a block over MaxBytes; the tool answers limit.exceeded.
 	ErrTooLarge = errors.New("html is over 256 KiB")
 	// ErrTooDeep is a block nested deeper than MaxDepth; limit.exceeded.
-	ErrTooDeep = errors.New("html is nested deeper than 512 elements")
+	ErrTooDeep = errors.New("html is nested deeper than 256 elements")
+	// ErrTooComplex is a block that leaves too many formatting elements
+	// open, or would parse to too large a tree; limit.exceeded.
+	ErrTooComplex = errors.New("html leaves too many formatting elements open; close them")
 	// ErrInvalidUTF8 is input that isn't UTF-8; input.invalid.
 	ErrInvalidUTF8 = errors.New("html is not valid UTF-8")
 	// ErrUnstable is input whose sanitized form doesn't settle; input.invalid.
 	// No known input reaches it; it keeps the fixed point a guarantee.
 	ErrUnstable = errors.New("html doesn't settle to a stable form")
+	// ErrUnparseable is any other failure to parse or write the HTML;
+	// input.invalid. Every error Sanitize returns is one of these.
+	ErrUnparseable = errors.New("html can't be parsed")
 )
+
+// Sanitizer sanitizes for one server: links to its own host are refused,
+// since a link that leaves the page for the server's own paths is one only
+// the sanitizer can stop.
+type Sanitizer struct {
+	host string // lower case, no port, no trailing dot
+}
+
+// New returns a sanitizer for the server at publicURL.
+func New(publicURL string) (*Sanitizer, error) {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Hostname() == "" {
+		return nil, errors.New("sanitize: public URL needs a host")
+	}
+	return &Sanitizer{host: strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")}, nil
+}
 
 // Classes are the class names Mandalore's page stylesheet defines; any
 // other class is removed. The stylesheet must define exactly these.
@@ -62,16 +95,20 @@ type Result struct {
 }
 
 // Sanitize cuts in to the allowlist. It refuses input over MaxBytes, input
-// nested deeper than MaxDepth, invalid UTF-8, and output over MaxBytes.
-func Sanitize(in string) (Result, error) {
+// nested deeper than MaxDepth, input that leaves too many formatting
+// elements open, invalid UTF-8, and output over MaxBytes.
+func (z *Sanitizer) Sanitize(in string) (Result, error) {
 	if len(in) > MaxBytes {
 		return Result{}, ErrTooLarge
 	}
 	if !utf8.ValidString(in) {
 		return Result{}, ErrInvalidUTF8
 	}
+	if err := precheck(in); err != nil {
+		return Result{}, err
+	}
 	report := map[string]int{}
-	out, err := pass(in, report)
+	out, err := z.pass(in, report)
 	if err != nil {
 		return Result{}, err
 	}
@@ -79,7 +116,7 @@ func Sanitize(in string) (Result, error) {
 	// differently (a p lifted into a p); another pass settles it. Stop at
 	// a fixed point, or refuse.
 	for range 3 {
-		next, err := pass(out, report)
+		next, err := z.pass(out, report)
 		if err != nil {
 			return Result{}, err
 		}
@@ -97,36 +134,116 @@ func Sanitize(in string) (Result, error) {
 	return Result{}, ErrUnstable
 }
 
+// formatting are the elements the HTML5 parser copies when they are left
+// open across blocks (its "active formatting elements").
+var formatting = map[atom.Atom]bool{atom.A: true, atom.B: true, atom.Big: true, atom.Code: true, atom.Em: true,
+	atom.Font: true, atom.I: true, atom.Nobr: true, atom.S: true, atom.Small: true, atom.Strike: true,
+	atom.Strong: true, atom.Tt: true, atom.U: true}
+
+// precheck counts formatting elements left open, from the tokens alone,
+// before the parser can copy them: at most maxOpenFormatting at once, and
+// at most formattingBudget open elements summed over the text that follows
+// them. The count only goes down at a matching end tag, so it can only
+// overestimate the parser's.
+func precheck(in string) error {
+	t := html.NewTokenizer(strings.NewReader(in))
+	open := map[atom.Atom]int{}
+	total, spent := 0, 0
+	for {
+		switch t.Next() {
+		case html.ErrorToken:
+			return nil // end of input; anything else the parser reports
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, _ := t.TagName()
+			a := atom.Lookup(name)
+			// A second a or nobr closes the first.
+			if !formatting[a] || (a == atom.A || a == atom.Nobr) && open[a] > 0 {
+				continue
+			}
+			open[a]++
+			if total++; total > maxOpenFormatting {
+				return ErrTooComplex
+			}
+		case html.EndTagToken:
+			name, _ := t.TagName()
+			if a := atom.Lookup(name); open[a] > 0 {
+				open[a]--
+				total--
+			}
+		case html.TextToken:
+			if spent += total; spent > formattingBudget {
+				return ErrTooComplex
+			}
+		}
+	}
+}
+
 // pass parses s in a div, walks it against the allowlist and serializes.
-func pass(s string, report map[string]int) (string, error) {
+func (z *Sanitizer) pass(s string, report map[string]int) (string, error) {
 	nodes, err := parse(s, divContext())
 	if err != nil {
 		return "", err
 	}
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	count := 0
 	for _, n := range nodes {
-		if depth(n, 0) > MaxDepth {
+		if depth(n, 0, &count) > MaxDepth {
 			return "", ErrTooDeep
 		}
-		w := walker{report: report}
+		if count > maxNodes {
+			return "", ErrTooComplex
+		}
+		w := walker{z: z, report: report}
 		w.copy(n, root, false)
 	}
-	var b bytes.Buffer
+	b := limited{max: MaxBytes}
 	for c := root.FirstChild; c != nil; c = c.NextSibling {
 		if err := html.Render(&b, c); err != nil {
-			return "", err
+			if errors.Is(err, ErrTooLarge) {
+				return "", ErrTooLarge
+			}
+			return "", ErrUnparseable
 		}
 	}
 	return b.String(), nil
 }
 
+// limited is a buffer that refuses to grow past max.
+type limited struct {
+	bytes.Buffer
+	max int
+}
+
+func (l *limited) Write(p []byte) (int, error) {
+	if l.Len()+len(p) > l.max {
+		return 0, ErrTooLarge
+	}
+	return l.Buffer.Write(p)
+}
+
+func (l *limited) WriteString(s string) (int, error) {
+	if l.Len()+len(s) > l.max {
+		return 0, ErrTooLarge
+	}
+	return l.Buffer.WriteString(s)
+}
+
+func (l *limited) WriteByte(c byte) error {
+	if l.Len()+1 > l.max {
+		return ErrTooLarge
+	}
+	return l.Buffer.WriteByte(c)
+}
+
 func parse(s string, context *html.Node) ([]*html.Node, error) {
 	nodes, err := html.ParseFragment(strings.NewReader(s), context)
-	if err != nil && strings.Contains(err.Error(), "open stack of elements exceeds") {
-		// The parser's own depth limit, also 512.
-		return nil, ErrTooDeep
+	if err != nil {
+		if strings.Contains(err.Error(), "open stack of elements exceeds") {
+			return nil, ErrTooDeep // the parser's own depth limit, 512
+		}
+		return nil, ErrUnparseable
 	}
-	return nodes, err
+	return nodes, nil
 }
 
 func divContext() *html.Node {
@@ -159,16 +276,19 @@ func render(s string, context *html.Node) (string, error) {
 	return b.String(), nil
 }
 
-func depth(n *html.Node, d int) int {
+// depth is the deepest element nesting under n, counting n's nodes into
+// count; it stops early past MaxDepth or maxNodes.
+func depth(n *html.Node, d int, count *int) int {
+	*count++
 	if n.Type == html.ElementNode {
 		d++
 	}
 	most := d
-	if d > MaxDepth {
+	if d > MaxDepth || *count > maxNodes {
 		return d
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if cd := depth(c, d); cd > most {
+		if cd := depth(c, d, count); cd > most {
 			most = cd
 			if most > MaxDepth {
 				return most
@@ -223,6 +343,7 @@ var tableParent = map[atom.Atom][]atom.Atom{
 var tableStructure = map[atom.Atom]bool{atom.Table: true, atom.Thead: true, atom.Tbody: true, atom.Tfoot: true, atom.Tr: true}
 
 type walker struct {
+	z      *Sanitizer
 	report map[string]int
 }
 
@@ -344,11 +465,11 @@ func (w walker) attributes(n *html.Node, names []string) []html.Attribute {
 		var kept string
 		ok := false
 		switch {
-		case key == "class":
+		case key == "class" && n.DataAtom != atom.A && n.DataAtom != atom.Img:
 			kept, ok = classes(val)
 		case !contains(names, key):
 		case key == "href":
-			kept, ok = href(val)
+			kept, ok = w.z.href(val)
 		case key == "src":
 			kept, ok = val, blobPath.MatchString(val)
 		case key == "start":
@@ -438,9 +559,9 @@ var (
 	hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?$`)
 )
 
-// href keeps a link to an http or https URL, to a puck page, or to the
-// Creed, rebuilt from its parsed parts.
-func href(v string) (string, bool) {
+// href keeps a link to an http or https URL on another host, to a puck
+// page, or to the Creed, rebuilt from its parsed parts.
+func (z *Sanitizer) href(v string) (string, bool) {
 	v = strings.Trim(v, " \t\n\f\r")
 	if v == "/creed" || puckPath.MatchString(v) {
 		return v, true
@@ -461,10 +582,13 @@ func href(v string) (string, bool) {
 		if !strings.Contains(host, ":") || strings.ContainsAny(host, "%") {
 			return "", false
 		}
-	} else if !hostName.MatchString(host) {
+	} else if !hostName.MatchString(host) || !plainIPv4(host) {
 		return "", false
 	}
-	if p := u.Port(); p != "" && (len(p) > 5 || !digits(p, 5)) {
+	if strings.TrimSuffix(strings.ToLower(host), ".") == z.host {
+		return "", false // the server's own paths: only the forms above
+	}
+	if p := u.Port(); p != "" && !inRange(p, 5, 0, 65535) {
 		return "", false
 	}
 	if u.Port() == "" && strings.HasSuffix(u.Host, ":") {
@@ -479,13 +603,37 @@ func href(v string) (string, bool) {
 	return out, true
 }
 
+// plainIPv4 refuses a host a browser would read as an IPv4 address in an
+// unusual form (2130706433, 0x7f.1, 0177.0.0.1): a host whose last label
+// is a number must be four decimal parts, 0–255, without leading zeros.
+func plainIPv4(host string) bool {
+	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+	last := strings.ToLower(labels[len(labels)-1])
+	numeric := last != "" && strings.Trim(last, "0123456789") == ""
+	if strings.HasPrefix(last, "0x") {
+		numeric = strings.Trim(last[2:], "0123456789abcdef") == ""
+	}
+	if !numeric {
+		return true
+	}
+	if len(labels) != 4 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 1 && l[0] == '0' || !inRange(l, 3, 0, 255) {
+			return false
+		}
+	}
+	return true
+}
+
 // stripInvisible removes bidi override and isolate controls and zero-width
 // characters from link text, so it can't disguise where a link goes.
 func stripInvisible(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
-			r >= 0x200B && r <= 0x200D, r == 0x2060, r == 0xFEFF:
+			r >= 0x200B && r <= 0x200F, r == 0x2060, r == 0xFEFF, r == 0x061C:
 			return -1
 		}
 		return r

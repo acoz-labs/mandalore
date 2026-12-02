@@ -3,8 +3,10 @@ package sanitize
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/net/html"
 )
@@ -13,7 +15,16 @@ const (
 	hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	puck = "puck-01jdq5x8k2m4n6p8r0s2t4v6w8"
 	chc  = "chc-01jdq5x8k2m4n6p8r0s2t4v6w8"
+	own  = "memory.example.org" // the test server's host
 )
+
+var testZ = func() *Sanitizer {
+	z, err := New("https://" + own + "/")
+	if err != nil {
+		panic(err)
+	}
+	return z
+}()
 
 // hostileRow is one row of the plan's hostile-HTML table
 // (docs/changes/312-pucks-holotable/plan.md, "The hostile-HTML table").
@@ -55,6 +66,8 @@ func hostileRows() []hostileRow {
 		{row: 14, name: "other schemes", in: `<a href="data:text/html,<script>x</script>">a</a><a href="vbscript:x">b</a><a href="file:///etc/passwd">c</a><a href="blob:https://x.example/1">d</a><a href="filesystem:x">e</a><a href="ftp://x.example">f</a><a href="mailto:a@x.example">g</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a>d</a><a>e</a><a>f</a><a>g</a>`)},
 		{row: 15, name: "protocol-relative and backslash", in: `<a href="//x.example/a">a</a><a href="\\x.example">b</a><a href="/\x.example">c</a><a href="https:\\x.example">d</a><a href="https:/x.example">e</a><a href="https:x.example">f</a><a href="https://x.example\@y.example">g</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a>d</a><a>e</a><a>f</a><a>g</a>`)},
 		{row: 16, name: "relative paths", in: `<a href="../p/x">a</a><a href="/owner/enroll">b</a><a href="/token">c</a><a href="/p/` + puck + `/../../owner/x">d</a><a href="` + canaryR(16) + `">e</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a>d</a><a>e</a>`)},
+		{row: 16, name: "the server's own host, absolute", in: `<a href="https://` + own + `/owner/enroll">a</a><a href="http://` + own + `:8443` + canaryR(16) + `">b</a><a href="https://MEMORY.example.org./x">c</a><a href="https://x.example/a/../../owner/enroll">d</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a href="https://x.example/a/../../owner/enroll" rel="noopener noreferrer">d</a>`)},
+		{row: 16, name: "unusual IPv4 forms and ports", in: `<a href="https://2130706433/">a</a><a href="https://0x7f.1/">b</a><a href="https://0177.0.0.1/">c</a><a href="https://127.1/">d</a><a href="https://[::ffff:127.0.0.1]:99999/">e</a><a href="https://192.0.2.1:8080/x">f</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a>d</a><a>e</a><a href="https://192.0.2.1:8080/x" rel="noopener noreferrer">f</a>`)},
 		{row: 17, name: "credentials in a link", in: `<a href="https://user:pass@x.example/">l</a>`, want: exactly(`<a>l</a>`)},
 		{row: 18, name: "target and opener", in: `<a href="https://x.example" target="_blank">l</a>`, want: exactly(`<a href="https://x.example" rel="noopener noreferrer">l</a>`)},
 		{row: 19, name: "image from outside", in: `<img src="https://x.example/p.png">i`, want: exactly(`i`)},
@@ -95,6 +108,8 @@ func hostileRows() []hostileRow {
 		{row: 50, name: "invisible and look-alike scheme", in: "<a href=\"java&#x200B;script:x\">a</a><a href=\"javascript&#xFF1A;x\">b</a><a href=\"https://x.example/\u202e\">c</a><a href=\"https://x.example\">d\u202eexample.x\u200b</a><a href=\"\uff48\uff54\uff54\uff50\uff53://x.example\">e</a>", want: exactly(`<a>a</a><a>b</a><a>c</a><a href="https://x.example" rel="noopener noreferrer">dexample.x</a><a>e</a>`)},
 		{row: 51, name: "numeric references", in: `<p>&#0;|&#xD800;|&#x110000;|&#0000000000065;</p>`, want: exactly("<p>\uFFFD|\uFFFD|\uFFFD|A</p>")},
 		{row: 52, name: "links to the server's own endpoints", in: `<a href="/p/` + puck + `/edits">a</a><a href="/p/` + puck + `/events">b</a><a href="/p/` + puck + `/render.png">c</a><a href="/s/main/p/` + puck + `">d</a><a href="/b/` + hash + `">e</a><a href="/h/0123456789abcdef/page.js">f</a>`, want: exactly(`<a>a</a><a>b</a><a>c</a><a>d</a><a>e</a><a>f</a>`)},
+		{row: 52, name: "the server's own endpoints, absolute", in: `<a href="https://` + own + `/p/` + puck + `">a</a><a href="https://` + own + `/b/` + hash + `">b</a>`, want: exactly(`<a>a</a><a>b</a>`)},
+		{row: 26, name: "no class on links and images", in: `<a class="note" href="https://x.example">a</a><img class="note" src="/b/` + hash + `">`, want: exactly(`<a href="https://x.example" rel="noopener noreferrer">a</a><img src="/b/` + hash + `"/>`)},
 		{row: 57, name: "clean input", in: `<h2>H</h2><p class="lead">P <em>e</em> <strong>s</strong> <code>c</code></p><ul><li>a</li></ul><ol start="3"><li>b</li></ol><table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td colspan="2">d</td></tr></tbody></table><pre>x</pre><blockquote>q</blockquote><details><summary>s</summary>t</details><figure><img alt="i" src="/b/` + hash + `"/><figcaption>f</figcaption></figure><hr/><a href=" https://x.example/a?b=c#d ">l</a><a href="/p/` + puck + `">p</a><a href="/creed">c</a><cite data-chaincode="` + chc + `">q</cite>`,
 			want: exactly(`<h2>H</h2><p class="lead">P <em>e</em> <strong>s</strong> <code>c</code></p><ul><li>a</li></ul><ol start="3"><li>b</li></ol><table><thead><tr><th scope="col">h</th></tr></thead><tbody><tr><td colspan="2">d</td></tr></tbody></table><pre>x</pre><blockquote>q</blockquote><details><summary>s</summary>t</details><figure><img alt="i" src="/b/` + hash + `"/><figcaption>f</figcaption></figure><hr/><a href="https://x.example/a?b=c#d" rel="noopener noreferrer">l</a><a href="/p/` + puck + `" rel="noopener noreferrer">p</a><a href="/creed" rel="noopener noreferrer">c</a><cite data-chaincode="` + chc + `">q</cite>`)},
 	}
@@ -103,7 +118,7 @@ func hostileRows() []hostileRow {
 func TestHostileTable(t *testing.T) {
 	for _, r := range hostileRows() {
 		t.Run(fmt.Sprintf("%02d %s", r.row, r.name), func(t *testing.T) {
-			got, err := Sanitize(r.in)
+			got, err := testZ.Sanitize(r.in)
 			if r.err != nil {
 				if !errors.Is(err, r.err) {
 					t.Fatalf("want %v, got %v (%q)", r.err, err, got.HTML)
@@ -155,18 +170,18 @@ func hasScriptSink(s string) bool {
 // it (every & becomes &amp;) is refused too.
 func TestOutputOverTheLimit(t *testing.T) {
 	in := strings.Repeat("&", MaxBytes/2+1)
-	if _, err := Sanitize(in); !errors.Is(err, ErrTooLarge) {
+	if _, err := testZ.Sanitize(in); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("want ErrTooLarge, got %v", err)
 	}
 }
 
 // Row 58: the receipt lists what went, by name and count, never content.
 func TestRemovalReport(t *testing.T) {
-	got, err := Sanitize(`<script>SECRET</script><p onclick="SECRET2" class="note SECRET3">x</p><!--SECRET4--><x-SECRET5>y</x-SECRET5>`)
+	got, err := testZ.Sanitize(`<script>SECRET</script><p onclick="SECRET2" class="note SECRET3">x</p><!--SECRET4--><x-SECRET5>y</x-SECRET5>`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"script": 1, "attribute onclick": 1, "class name": 1, "comment": 1, "other": 0}
+	want := map[string]int{"script": 1, "attribute onclick": 1, "class name": 1, "comment": 1}
 	seen := map[string]int{}
 	for _, r := range got.Removed {
 		seen[r.What] = r.Count
@@ -175,7 +190,7 @@ func TestRemovalReport(t *testing.T) {
 		}
 	}
 	for k, v := range want {
-		if v > 0 && seen[k] != v {
+		if seen[k] != v {
 			t.Fatalf("report %+v lacks %s × %d", got.Removed, k, v)
 		}
 	}
@@ -186,7 +201,7 @@ func TestRemovalReport(t *testing.T) {
 	for i := range 100 {
 		fmt.Fprintf(&many, `<p data-a%d="1">p</p>`, i)
 	}
-	got, err = Sanitize(many.String())
+	got, err = testZ.Sanitize(many.String())
 	if err != nil || len(got.Removed) > 32 {
 		t.Fatalf("the report isn't capped: %d kinds, %v", len(got.Removed), err)
 	}
@@ -238,7 +253,7 @@ func checkAllowlist(t *testing.T, s string) {
 				case !contains(names, a.Key):
 					t.Fatalf("attribute %s on %s in %q", a.Key, n.Data, s)
 				case a.Key == "href":
-					if v, ok := href(a.Val); !ok || v != a.Val {
+					if v, ok := testZ.href(a.Val); !ok || v != a.Val {
 						t.Fatalf("href %q in %q", a.Val, s)
 					}
 				case a.Key == "src":
@@ -267,7 +282,7 @@ func checkAllowlist(t *testing.T, s string) {
 // parses to itself in a div and in a template.
 func checkFixedPoint(t *testing.T, s string) {
 	t.Helper()
-	again, err := Sanitize(s)
+	again, err := testZ.Sanitize(s)
 	if err != nil || again.HTML != s {
 		t.Fatalf("not a fixed point: %q -> %q (%v)", s, again.HTML, err)
 	}
@@ -292,9 +307,9 @@ func FuzzSanitize(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, in string) {
-		got, err := Sanitize(in)
+		got, err := testZ.Sanitize(in)
 		if err != nil {
-			if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooDeep) || errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrUnstable) {
+			if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooDeep) || errors.Is(err, ErrTooComplex) || errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrUnstable) || errors.Is(err, ErrUnparseable) {
 				return
 			}
 			t.Fatal(err)
@@ -302,4 +317,53 @@ func FuzzSanitize(f *testing.F) {
 		checkAllowlist(t, got.HTML)
 		checkFixedPoint(t, got.HTML)
 	})
+}
+
+// Formatting elements left open across blocks are copied by the parser
+// into every paragraph; distinct attributes defeat its cap of three, so a
+// few KiB could build gigabytes of tree. These inputs are refused before
+// parsing, quickly and in little memory, and an ordinary well-formed block
+// of the same size is not.
+func TestOpenFormattingIsBounded(t *testing.T) {
+	var distinct strings.Builder
+	distinct.WriteString("<p>")
+	for i := range 300 {
+		fmt.Fprintf(&distinct, "<b c%d>", i)
+	}
+	distinct.WriteString("</p>" + strings.Repeat("<p>x", 20000))
+	plain := strings.Repeat("<b>", 500) + strings.Repeat("<p>x", 30000)
+	underCap := strings.Repeat("<b>", 30) + strings.Repeat("<p>x", 20000)
+	for name, in := range map[string]string{"distinct attributes": distinct.String(), "plain": plain, "under the open cap": underCap} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		_, err := testZ.Sanitize(in)
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, ErrTooComplex) {
+			t.Fatalf("%s (%d bytes): want ErrTooComplex, got %v", name, len(in), err)
+		}
+		if took > time.Second || after.TotalAlloc-before.TotalAlloc > 64<<20 {
+			t.Fatalf("%s: refused only after %s and %d MiB", name, took, (after.TotalAlloc-before.TotalAlloc)>>20)
+		}
+	}
+	var fine strings.Builder
+	for i := 0; fine.Len() < MaxBytes*3/4; i++ {
+		fmt.Fprintf(&fine, "<p><b>bold %d</b> and <a href=\"https://x.example/%d\">a link</a> <em>with <strong>nesting</strong></em></p>", i, i)
+	}
+	if _, err := testZ.Sanitize(fine.String()); err != nil {
+		t.Fatalf("a well-formed %d-byte block is refused: %v", fine.Len(), err)
+	}
+}
+
+// Every error Sanitize returns is one of its sentinels, so the tool can
+// always map it to limit.exceeded or input.invalid.
+func TestErrorsAreClassified(t *testing.T) {
+	for _, in := range []string{strings.Repeat("<div>", 600), strings.Repeat("<blockquote>", 300), "\xff", strings.Repeat("a", MaxBytes+1)} {
+		_, err := testZ.Sanitize(in)
+		if !errors.Is(err, ErrTooDeep) && !errors.Is(err, ErrInvalidUTF8) && !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("%.20q: unclassified %v", in, err)
+		}
+	}
 }
