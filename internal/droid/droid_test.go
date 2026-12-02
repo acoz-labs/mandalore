@@ -1172,7 +1172,7 @@ func pieceOwnerPuck(t *testing.T, f *fixture, block string) string {
 // refused.
 func TestFindabilityLimits(t *testing.T) {
 	f := newFixture(t)
-	var items []memory.PuckPiece
+	var items []memory.Piece
 	var actions []Action
 	for i := range FindabilityBatch {
 		_, block := f.puck(fmt.Sprintf("findability-limit-%04d", i), fmt.Sprintf("Page %d", i), fmt.Sprintf("<p>Synthetic page %d.</p>", i))
@@ -1253,7 +1253,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 	// Rest: the triggers offer the edited piece; left unlabelled, it rests
 	// and a newer piece is offered instead.
 	var tr Triggers
-	queue := func() map[string]memory.PuckPiece {
+	queue := func() map[string]memory.Piece {
 		t.Helper()
 		if err := tr.Scan(f.m); err != nil {
 			t.Fatal(err)

@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // Job types (11-droid.md, first jobs). findability labels puck pieces
@@ -438,12 +439,12 @@ const (
 )
 
 // pieces are a findability job's inputs.
-func pieces(job *Job) map[string]memory.PuckPiece {
+func pieces(job *Job) map[string]memory.Piece {
 	var in struct {
-		Items []memory.PuckPiece `json:"items"`
+		Items []memory.Piece `json:"items"`
 	}
 	_ = json.Unmarshal(job.Inputs, &in)
-	out := map[string]memory.PuckPiece{}
+	out := map[string]memory.Piece{}
 	for _, p := range in.Items {
 		out[p.ItemID] = p
 	}
@@ -715,9 +716,9 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				out.Probes = append(out.Probes, ids...)
 			case f.Kind == KindLabel:
 				p := pieces(job)[f.ItemID]
-				err := b.LabelPuckPiece(p.BlockID, p.Chunk, p.VersionID, f.Label)
+				err := b.LabelPiece(p, f.Label)
 				if errors.Is(err, memory.ErrStaleHeads) {
-					out.Stale++ // the block changed since the job was queued
+					out.Stale++ // its text changed since the job was queued
 					continue
 				}
 				if err != nil {
@@ -1441,23 +1442,47 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 	}
 	_ = json.Unmarshal([]byte(outcome), &o)
 	out := []Reverted{}
+	if len(o.Labels) == 0 {
+		return out, nil
+	}
+	// The pieces the job was offered: their class and the version labelled.
+	store, err := m.Store()
+	if err != nil {
+		return nil, err
+	}
+	var inputs string
+	if err := store.DB().Reader().QueryRow("SELECT inputs FROM droid_jobs WHERE job_id = ?", jobID).Scan(&inputs); err != nil {
+		return nil, err
+	}
+	offered := pieces(&Job{Inputs: json.RawMessage(inputs)})
 	for _, item := range o.Labels {
-		block, n, _ := strings.Cut(item, "#")
+		owner, n, _ := strings.Cut(item, "#")
 		chunk, err := strconv.Atoi(n)
 		if err != nil {
 			continue
 		}
+		p, ok := offered[item]
+		if !ok {
+			p = memory.Piece{ItemID: item, BlockID: owner, Chunk: chunk}
+		}
+		// The label's key: a puck piece's block, an attachment piece's
+		// version, a chain-code piece's chain code.
+		key := p.BlockID
+		switch p.Class {
+		case searchindex.ClassAttachment:
+			key = p.VersionID
+		case searchindex.ClassChaincode:
+			key = p.OwnerID
+		}
 		r := Reverted{Kind: "context-label", Item: item}
 		err = m.Batch(func(b *memory.Batch) error {
-			// The piece's two latest labels, and the block's current version
-			// and the order of its write.
 			type row struct {
 				label string
 				job   sql.NullString
 				order int64
 			}
 			rows, err := b.Query(`SELECT l.label, w.job_id, w.rowid FROM context_labels l JOIN writes w ON w.write_id = l.write_id
-				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 2`, block, chunk)
+				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 2`, key, chunk)
 			if err != nil {
 				return err
 			}
@@ -1473,12 +1498,6 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 				return err
 			}
-			var version string
-			var versionOrder int64
-			if err := b.QueryRow(`SELECT v.version_id, w.rowid FROM block_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.block_id = ?
-				AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, block).Scan(&version, &versionOrder); err != nil {
-				return err
-			}
 			switch {
 			case len(latest) == 0:
 				return nil
@@ -1488,11 +1507,39 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 			case latest[0].job.String != jobID:
 				r.Note = "labelled again since: left as it is"
 				return nil
-			case latest[0].order < versionOrder:
-				r.Note = "the block changed since: its label no longer counts"
-				return nil
 			}
-			if err := b.ClearPuckPieceLabel(block, chunk, version); err != nil {
+			switch p.Class {
+			case searchindex.ClassAttachment:
+				var current string
+				if err := b.QueryRow(`SELECT v.version_id FROM attachment_versions v WHERE v.attachment_id = ?
+					AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)`, p.OwnerID).Scan(&current); err != nil {
+					return err
+				}
+				if current != p.VersionID {
+					r.Note = "the attachment changed since: its label no longer counts"
+					return nil
+				}
+			case searchindex.ClassChaincode:
+				var removed bool
+				if err := b.QueryRow("SELECT EXISTS (SELECT 1 FROM chaincode_removals WHERE chaincode_id = ?)", p.OwnerID).Scan(&removed); err != nil {
+					return err
+				}
+				if removed {
+					r.Note = "the chain code was removed: its label no longer counts"
+					return nil
+				}
+			default:
+				var versionOrder int64
+				if err := b.QueryRow(`SELECT v.version_id, w.rowid FROM block_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.block_id = ?
+					AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, p.BlockID).Scan(&p.VersionID, &versionOrder); err != nil {
+					return err
+				}
+				if latest[0].order < versionOrder {
+					r.Note = "the block changed since: its label no longer counts"
+					return nil
+				}
+			}
+			if err := b.ClearPieceLabel(p); err != nil {
 				return err
 			}
 			r.By = "withdrawn"
@@ -1682,8 +1729,8 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			}
 		}
 	}
-	// Findability: the oldest puck pieces with no label not offered lately,
-	// when due.
+	// Findability: the oldest pieces with no label not offered lately,
+	// puck pieces first, then attachment and chain-code pieces, when due.
 	if at, ok, err := last(TypeFindability, ""); err != nil {
 		return out, err
 	} else if !ok || at <= nanos(now.Add(-FindabilityEvery)) {
@@ -1704,7 +1751,7 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return out, err
 		}
-		items, err := m.UnlabelledPuckPieces(FindabilityBatch, FindabilityBytes, offered)
+		items, err := m.UnlabelledPieces(FindabilityBatch, FindabilityBytes, offered)
 		if err != nil {
 			return out, err
 		}
@@ -1782,8 +1829,10 @@ type Backlog struct {
 	// leased.
 	Unclaimed int `json:"unclaimed_3_days"`
 	Open      int `json:"open_proposals"`
-	// Unlabelled counts puck pieces waiting for a findability label.
-	Unlabelled int `json:"unlabelled_puck_pieces"`
+	// Unlabelled counts puck pieces waiting for a findability label;
+	// UnlabelledByClass counts every class's (puck, attachment, chaincode).
+	Unlabelled        int            `json:"unlabelled_puck_pieces"`
+	UnlabelledByClass map[string]int `json:"unlabelled_pieces"`
 }
 
 // Queue reports the backlog.
@@ -1802,6 +1851,7 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 	if err != nil {
 		return b, err
 	}
-	b.Unlabelled, err = m.UnlabelledPuckPieceCount()
+	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()
+	b.Unlabelled = b.UnlabelledByClass["puck"]
 	return b, err
 }
