@@ -95,7 +95,9 @@ var canonRefreshPaths = map[string]canonRefresher{
 		return m.Refresh(context.Background())
 	},
 	"configured": func(m *Manager, reg memory.FoundlingRegistration) ([]CanonReceipt, error) {
-		return NewConfigured(m.memory, Config{Canon: []string{reg.FoundlingID}, Transport: m.canonTransport}).Refresh(context.Background())
+		c := NewConfigured(m.memory, Config{Canon: []string{reg.FoundlingID}, Transport: m.canonTransport})
+		c.canonDeadline, c.phaseHook = m.canonDeadline, m.phaseHook
+		return c.Refresh(context.Background())
 	},
 }
 
@@ -123,41 +125,63 @@ func TestCanonBulkFirstRefreshBatchesReadsWithinBudget(t *testing.T) {
 	}
 }
 
+// expiringBudget is a refresh budget the test expires: Done closes, and Err
+// reports context.DeadlineExceeded, when the shared channel closes, not when
+// the wall clock reaches a deadline.
+type expiringBudget struct {
+	context.Context
+	expired chan struct{}
+}
+
+func (b expiringBudget) Done() <-chan struct{} { return b.expired }
+
+func (b expiringBudget) Err() error {
+	select {
+	case <-b.expired:
+		return context.DeadlineExceeded
+	default:
+		return b.Context.Err()
+	}
+}
+
+// expireAt runs the refresh's budgets from a test clock and runs them out
+// as the named phase starts, so the phase that times out never depends on
+// machine speed (#306).
+func expireAt(m *Manager, phase string) {
+	expired := make(chan struct{})
+	m.canonDeadline = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+		return expiringBudget{parent, expired}, func() {}
+	}
+	m.phaseHook = func(_ context.Context, _, started string) error {
+		if started == phase {
+			close(expired)
+		}
+		return nil
+	}
+}
+
 func TestCanonBulkBudgetExceededReportsPhase(t *testing.T) {
 	bulk := bulkCanonSource(t)
-	for _, phase := range []struct {
-		name         string
-		fetch, batch time.Duration
-	}{{"fetch", 2500 * time.Millisecond, 0}, {"materialize", 0, 2500 * time.Millisecond}} {
+	for _, phase := range []string{"fetch", "materialize"} {
 		for name, refresh := range canonRefreshPaths {
-			t.Run(phase.name+"/"+name+"/uncached", func(t *testing.T) {
+			t.Run(phase+"/"+name+"/uncached", func(t *testing.T) {
 				m, reg := bulkCanonFixture(t, bulk)
-				delayGit(t, phase.fetch, phase.batch)
-				start := time.Now()
+				expireAt(m, phase)
 				receipts, e := refresh(m, reg)
-				elapsed := time.Since(start)
-				if e != nil || len(receipts) != 1 || receipts[0].State != "unavailable" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase.name {
+				if e != nil || len(receipts) != 1 || receipts[0].State != "unavailable" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase {
 					t.Fatal(receipts, e)
-				}
-				if elapsed >= canonRefreshBudget {
-					t.Fatalf("refresh outside its budget: %s", elapsed)
 				}
 				if encoded, _ := json.Marshal(receipts); strings.Contains(string(encoded), "Synthetic bulk") {
 					t.Fatal("timeout receipt exposed source content")
 				}
 			})
-			t.Run(phase.name+"/"+name+"/stale", func(t *testing.T) {
+			t.Run(phase+"/"+name+"/stale", func(t *testing.T) {
 				m, reg := bulkCanonFixture(t, bulk)
 				first := refreshTest(t, m)
-				delayGit(t, phase.fetch, phase.batch)
-				start := time.Now()
+				expireAt(m, phase)
 				receipts, e := refresh(m, reg)
-				elapsed := time.Since(start)
-				if e != nil || len(receipts) != 1 || receipts[0].State != "stale" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase.name || receipts[0].Pin != first.Pin || receipts[0].Digest != first.Digest {
+				if e != nil || len(receipts) != 1 || receipts[0].State != "stale" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase || receipts[0].Pin != first.Pin || receipts[0].Digest != first.Digest {
 					t.Fatal(receipts, e)
-				}
-				if elapsed >= canonRefreshBudget {
-					t.Fatalf("stale validation outside its budget: %s", elapsed)
 				}
 				if got := recallTest(t, m, reg.FoundlingID); got.Reference.State != "stale" || len(got.Memory.Current) == 0 {
 					t.Fatal(got)

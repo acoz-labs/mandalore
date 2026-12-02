@@ -20,8 +20,13 @@ type Manager struct {
 	memory         *memory.Service
 	canonTransport func(string) string
 	clock          func() time.Time
-	// fetchHook runs before each canon fetch, in tests only, to stall or fail it.
-	fetchHook func(ctx context.Context, id string) error
+	// phaseHook runs as each canon fetch phase ("fetch", "materialize")
+	// starts, in tests only, to stall or fail it.
+	phaseHook func(ctx context.Context, id, phase string) error
+	// canonDeadline bounds a canon refresh's budgets; nil is
+	// context.WithDeadline. Tests replace it to expire a budget at a point
+	// they choose rather than by the wall clock.
+	canonDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
 	// A configured Manager serves only the listed canon references and reads
 	// legacy references from configured roots instead of local connections.
 	configured bool

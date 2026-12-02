@@ -575,9 +575,9 @@ func TestCanonStalledSourceDoesNotStarveOthers(t *testing.T) {
 	m, source, reg, rev, root := canonFixture(t)
 	sibling := secondCanon(t, m, reg)
 	head := strings.TrimSpace(gitTest(t, root, "rev-parse", "HEAD"))
-	stall := func(want string) func(context.Context, string) error {
-		return func(ctx context.Context, id string) error {
-			if id != reg.FoundlingID {
+	stall := func(want string) func(context.Context, string, string) error {
+		return func(ctx context.Context, id, phase string) error {
+			if id != reg.FoundlingID || phase != "fetch" {
 				return nil
 			}
 			for !published(m, sibling.FoundlingID, want) {
@@ -590,14 +590,14 @@ func TestCanonStalledSourceDoesNotStarveOthers(t *testing.T) {
 			return context.DeadlineExceeded
 		}
 	}
-	m.fetchHook = stall(head)
+	m.phaseHook = stall(head)
 	r := byID(t, m)
 	if stalled, healthy := r[reg.FoundlingID], r[sibling.FoundlingID]; stalled.State != "unavailable" || stalled.Reason != "timeout" || stalled.TimeoutPhase != "fetch" || healthy.State != "available" || healthy.Commit != head {
 		t.Fatal(r)
 	}
 	// With both served, a new commit reaches the healthy sibling while the
 	// stalled one keeps its verified snapshot as stale.
-	m.fetchHook = nil
+	m.phaseHook = nil
 	served := byID(t, m)[reg.FoundlingID]
 	if served.State != "available" {
 		t.Fatal(served)
@@ -608,7 +608,7 @@ func TestCanonStalledSourceDoesNotStarveOthers(t *testing.T) {
 	gitTest(t, root, "add", ".")
 	gitTest(t, root, "commit", "-m", "Change")
 	next := strings.TrimSpace(gitTest(t, root, "rev-parse", "HEAD"))
-	m.fetchHook = stall(next)
+	m.phaseHook = stall(next)
 	r = byID(t, m)
 	if stalled, healthy := r[reg.FoundlingID], r[sibling.FoundlingID]; stalled.State != "stale" || stalled.Reason != "timeout" || stalled.Commit != served.Commit || healthy.State != "available" || healthy.Commit != next {
 		t.Fatal(r)
@@ -642,7 +642,7 @@ func TestCanonInterruptedRefreshKeepsVerifiedSnapshot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			m.fetchHook = func(context.Context, string) error { return interrupt(cancel) }
+			m.phaseHook = func(context.Context, string, string) error { return interrupt(cancel) }
 			r, e := m.Refresh(ctx)
 			reason := map[string]string{"cancelled": "cancelled", "over budget": "timeout"}[name]
 			if e != nil || len(r) != 1 || r[0].State != "stale" || r[0].Reason != reason || r[0].Commit != first.Commit || r[0].AgeSeconds == nil {
