@@ -186,6 +186,7 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		return nil
 	}
 	keptRead := false
+	var later []BoardElement
 	for _, e := range want {
 		if mentioned[e.ID] {
 			return out, invalidInput("element %s is listed twice", e.ID)
@@ -205,7 +206,9 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		case st.deleted == e.IsDeleted && sameContent(st.json, e.JSON):
 			continue
 		case st.seq > baseSeq:
-			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: st.seq})
+			// Someone else changed it since base_seq: their change stands.
+			// It's a conflict only if the agent changed it too (below).
+			later = append(later, e)
 		default:
 			if err := put(e.ID, e.JSON, st.version+1, e.IsDeleted); err != nil {
 				return out, err
@@ -213,6 +216,18 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			if e.IsDeleted {
 				out.deleted(e.ID)
 			}
+		}
+	}
+	if len(later) > 0 {
+		base, err := elementsAt(tx, blockID, baseSeq, later)
+		if err != nil {
+			return out, err
+		}
+		for _, e := range later {
+			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameContent(b.json, e.JSON) {
+				continue // sent back as it was at base_seq: not the agent's change
+			}
+			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: stored[e.ID].seq})
 		}
 	}
 	if partial {
@@ -235,6 +250,36 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		out.deleted(id)
 	}
 	return out, nil
+}
+
+// elementsAt reads the given elements as they stood at seq, from the
+// board's change log: one pass over the block's changes up to seq.
+func elementsAt(tx *signetdb.Tx, blockID string, seq int64, want []BoardElement) (map[string]storedElement, error) {
+	ids := map[string]bool{}
+	for _, e := range want {
+		ids[e.ID] = true
+	}
+	rows, err := tx.QueryContext(bg, `SELECT element_id, element FROM board_changes WHERE block_id = ? AND seq <= ? ORDER BY seq`, blockID, seq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]storedElement{}
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		if !ids[id] {
+			continue
+		}
+		var head struct {
+			IsDeleted bool `json:"isDeleted"`
+		}
+		_ = json.Unmarshal([]byte(raw), &head)
+		out[id] = storedElement{json: raw, deleted: head.IsDeleted}
+	}
+	return out, rows.Err()
 }
 
 // agentMerge is what an agent's board write did.

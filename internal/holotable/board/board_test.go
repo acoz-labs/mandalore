@@ -199,6 +199,12 @@ func TestReviewChecks(t *testing.T) {
 		if _, err := Check(el(`,"groupIds":["`+id+`"]`), links{}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("group %s: %v", id, err)
 		}
+		if _, err := Check(el(`,"boundElements":[{"id":"`+id+`","type":"arrow"}]`), links{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("bound element %s: %v", id, err)
+		}
+		if _, err := Check([]byte(`{"id":"a","type":"arrow","x":0,"y":0,"startBinding":{"elementId":"`+id+`","focus":0,"gap":0}}`), links{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("binding %s: %v", id, err)
+		}
 	}
 	if _, err := Check(el(`,"version":9007199254740992`), links{}); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("version 2^53: %v", err)

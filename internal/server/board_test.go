@@ -10,6 +10,9 @@ import (
 	gopng "image/png"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -117,8 +120,19 @@ func (p *pageScene) live() map[string]map[string]any {
 // once and converge to one scene, in random interleavings. The page side
 // is the page's own protocol: the session cookie, the CSRF token, the
 // event stream and element batches with Excalidraw's versions.
+//
+// Both sides edit the base elements, so those merge under contention. Each
+// side deletes only its own elements, which the other never edits, so
+// every deletion must hold: a deleted element must be gone from the board
+// and from the page's view. Each side deletes at least one (round 5), and
+// the agent moves every element of its own each round, so dropping
+// tombstones or the server's version bump fails on every seed
+// (CONVERGE_SEED repeats one).
 func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
+	if v := os.Getenv("CONVERGE_SEED"); v != "" {
+		seed, _ = strconv.ParseUint(v, 10, 64)
+	}
 	t.Logf("seed %d", seed)
 	sig := testfixture.NewServerSignet(t, "converge")
 	e := startOAuth(t, sig)
@@ -144,12 +158,17 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 		for i := range rounds {
 			els, seq := boardScene(t, e, block)
 			var want []any
-			for id, el := range els {
-				if strings.HasPrefix(id, "agent-") && rng.IntN(4) == 0 && len(agentAdded) > 2 {
+			for _, id := range sortedKeys(els) {
+				el := els[id]
+				mine := strings.HasPrefix(id, "agent-")
+				if mine && (i == 5 && id == "agent-0" || rng.IntN(4) == 0 && len(agentAdded) > 2) {
 					agentDeleted[id] = true // left out: the agent deletes its own
 					continue
 				}
-				if rng.IntN(3) == 0 {
+				switch {
+				case mine:
+					el["x"] = el["x"].(float64) + 1
+				case strings.HasPrefix(id, "base-") && rng.IntN(3) == 0:
 					el["x"] = el["x"].(float64) + 1
 				}
 				want = append(want, el)
@@ -174,8 +193,8 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			var batch []any
 			inBatch := map[string]bool{}
 			for id, el := range scene.live() {
-				if rng.IntN(3) != 0 {
-					continue
+				if strings.HasPrefix(id, "agent-") || i == 5 && id == "page-0" || rng.IntN(3) != 0 {
+					continue // the agent's own elements are the agent's
 				}
 				inBatch[id] = true
 				c := map[string]any{}
@@ -190,7 +209,7 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			// The page also deletes its own elements, and sends colours the
 			// server writes in another form (M1: the page must adopt it).
 			for id, el := range scene.live() {
-				if strings.HasPrefix(id, "page-") && rng.IntN(6) == 0 && !inBatch[id] {
+				if strings.HasPrefix(id, "page-") && (i == 5 && id == "page-0" || rng.IntN(6) == 0) && !inBatch[id] {
 					c := map[string]any{}
 					for k, v := range el {
 						c[k] = v
@@ -236,6 +255,19 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 		p, ok := seen[id]
 		if !ok || p["version"] != el["version"] || p["versionNonce"] != el["versionNonce"] || p["x"] != el["x"] || p["y"] != el["y"] || p["strokeColor"] != el["strokeColor"] {
 			t.Fatalf("element %s: page %v, board %v", id, p, el)
+		}
+	}
+	if len(agentDeleted) == 0 || len(pageDeleted) == 0 {
+		t.Fatalf("deletions: agent %d, page %d", len(agentDeleted), len(pageDeleted))
+	}
+	for _, deleted := range []map[string]bool{agentDeleted, pageDeleted} {
+		for id := range deleted {
+			if _, ok := stored[id]; ok {
+				t.Errorf("%s was deleted but the board still holds it", id)
+			}
+			if _, ok := seen[id]; ok {
+				t.Errorf("%s was deleted but the page still shows it", id)
+			}
 		}
 	}
 	for id := range pageAdded {
@@ -354,4 +386,13 @@ func TestBoardPathsEndToEnd(t *testing.T) {
 	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "board-page-00000003", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{}, "files": map[string]string{"f3": svg}}}}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("an SVG image from the page: %d", r.StatusCode)
 	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

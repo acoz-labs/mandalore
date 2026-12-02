@@ -25,7 +25,7 @@ const (
 	// MCP (a 64 KiB tool result), so an agent can read every element it
 	// might otherwise leave out of its scene and delete.
 	MaxElementBytes = 48 << 10
-	MaxElements     = 10_000    // per board, tombstones included
+	MaxElements     = 10_000    // live elements per board (the store also allows 100,000 tombstones, counted apart: memory.MaxBoardTombstones)
 	MaxBoardBytes   = 8 << 20   // stored element JSON per board
 	MaxPoints       = 2_000     // per linear or freedraw element, within MaxElementBytes
 	MaxTextBytes    = 64 << 10  // a text element's text
@@ -493,7 +493,7 @@ func checkKind(key string, k kind, v any, links Linker) (any, error) {
 			}
 			id, ok := m["id"].(string)
 			t, _ := m["type"].(string)
-			if !ok || !idPattern.MatchString(id) || (t != "arrow" && t != "text") {
+			if !ok || !idPattern.MatchString(id) || jsReserved[id] || (t != "arrow" && t != "text") {
 				return nil, errKind
 			}
 			out = append(out, map[string]any{"id": id, "type": t})
@@ -547,7 +547,7 @@ func checkKind(key string, k kind, v any, links Linker) (any, error) {
 			return nil, errKind
 		}
 		id, ok := m["elementId"].(string)
-		if !ok || !idPattern.MatchString(id) {
+		if !ok || !idPattern.MatchString(id) || jsReserved[id] {
 			return nil, errKind
 		}
 		out := map[string]any{"elementId": id}

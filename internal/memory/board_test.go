@@ -305,3 +305,33 @@ func TestBoardReviewFixes(t *testing.T) {
 		t.Fatalf("10,000 tombstones beside live elements: %v", err)
 	}
 }
+
+// PR 5 review L2: an agent that sends back, unchanged, an element someone
+// else changed after base_seq gets no conflict; one that changed it too
+// does. The other change stands either way.
+func TestBoardNoFalseConflict(t *testing.T) {
+	s := sqliteService(t)
+	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false))
+	r, err := s.Typed().SavePuckIdempotent("board-noconflict-01", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	puck, block := r.PuckID, r.Blocks[0].BlockID
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{bel("a", 50, 2, 1, false)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	seq := int64(1)
+	raws, checked = agentScene(bel("a", 1, 0, 0, false), bel("b", 3, 0, 0, false))
+	r, err = s.Typed().SavePuckIdempotent("board-noconflict-02", PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}})
+	if err != nil || len(r.Blocks[0].Conflicts) != 0 || *r.Blocks[0].ElementsApplied != 1 {
+		t.Fatalf("unchanged since base_seq: %+v %v", r.Blocks, err)
+	}
+	raws, checked = agentScene(bel("a", 7, 0, 0, false), bel("b", 3, 0, 0, false))
+	r, err = s.Typed().SavePuckIdempotent("board-noconflict-03", PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}})
+	if err != nil || len(r.Blocks[0].Conflicts) != 1 || r.Blocks[0].Conflicts[0].ElementID != "a" {
+		t.Fatalf("changed by both: %+v %v", r.Blocks, err)
+	}
+	if st := boardState(t, s, block); !strings.Contains(st["a"].JSON, `"x":50`) {
+		t.Fatalf("the page's change: %s", st["a"].JSON)
+	}
+}
