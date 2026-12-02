@@ -57,6 +57,9 @@ it.
 | The sanitizer refuses nesting deeper than 256 elements, not 512: browsers flatten trees deeper than 512 and count the page's own wrappers, so a deeper block would render as a different tree than the one checked | 07, build decisions (#312 PR 2) | 2 |
 | The sanitizer renames formatting elements (`a`, `b`, `em`, `strong` and the rest of the parser's list) to custom elements before parsing, so the parser keeps no list of active formatting elements and never copies one, and drops `svg` and `math` with their content before parsing so its tokenizer agrees with the parser's, writing every token from its parsed parts (text re-escaped) so no dropped tag can join neighbouring text into a new tag, and capping a block at 20,000 tags because the parser's stack scans make its work tags × depth (the parser's own 512-element limit bounds the depth); it also caps the parsed tree at 200,000 nodes and writes output through a 256 KiB buffer. The parser copies every formatting element left open into each new paragraph, and counting tags can't bound it (a 171 KB input built 1.56 GiB, #316 review); renamed, every measured form at 256 KiB stays under 40 ms and 32 MiB | 07, build decisions (#312 PR 2) | 2 |
 | The sanitizer is built with the server's public URL and removes absolute links to the server's own host (any port, case or trailing dot), IPv4 hosts in forms other than four dotted decimal parts, and ports over 65535, so the server's own paths can't be linked in absolute form | 07, build decisions (#312 PR 2) | 2 |
+| One sequence number per `puck_save`: every change in a save takes the same next number, so a page applies a save as one step (the note says each change takes the next one) | 05, build decisions (#312 PR 3); 07 | 3 |
+| Puck text is searched by keyword only and listed apart from records in `search`'s `pucks`, not ranked with records by the class weight (0.6) and packing rule; it isn't embedded, because meaning search keeps its top hits before it filters by class and long pucks would crowd records out | 05 and 07, build decisions (#312 PR 3) | 3 |
+| A block's effective size over MCP is about 47 KiB of HTML as JSON encodes it, not 256 KiB: an MCP request and a tool result are each capped at 64 KiB, so `puck_save` refuses a block `get` couldn't return | 05, build decisions (#312 PR 3) | 3 |
 | PNG renders are rasterized from the renderer's own geometry, not by parsing its SVG; one geometry layer feeds both outputs, so the server has no SVG parser | 07, "Boards", Render | 7 |
 | Excalidraw 0.18.1 ships only ES modules that import their dependencies by bare name, so it is bundled locally with a pinned `esbuild` from an integrity-pinned lockfile; the committed output is what's embedded and checked | 07, "Boards", Excalidraw's bundle | 6 |
 | Page assets (Mandalore's page script and stylesheet, Excalidraw's bundle, stylesheet and fonts) are served at `/h/<digest>/<file>`, a third new public path beside `/p/` and `/b/` | 07, "Boards"; 13, "New public paths" | 4 |
@@ -691,6 +694,10 @@ exist since #283, so a signet written by this build and opened by an
 earlier `main` keeps those rows unread. A PR that adds an index raises the
 schema version; an earlier binary then refuses the signet, and rollback
 uses the pre-upgrade snapshot the upgrade leaves beside it
-(`<file>.pre-v<N>-<time>`). PR 1 changes only when the snapshot is read;
+(`<file>.pre-v<N>-<time>`). PR 3 is the first: schema step 3 indexes
+the puck and to-do tables, so a signet opened by this build can't be
+opened by a binary from before it; rollback restores the `.pre-v3-`
+snapshot (the indexes hold no data, so nothing is lost but writes made
+since). PR 1 changes only when the snapshot is read;
 its objects and the restore are unchanged, so reverting it needs nothing
 else.

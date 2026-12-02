@@ -56,7 +56,8 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 		if n := encodedLen(res.HTML); n > maxReadableHTML {
 			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: the sanitized html is "+itoa(n)+" bytes as JSON; the limit is "+itoa(maxReadableHTML)+" so get can return it; nothing was saved.", false)
 		}
-		b.HTML = &res.HTML
+		raw := *b.HTML
+		b.HTML, b.RawHTML = &res.HTML, &raw
 		for _, r := range res.Removed {
 			b.Sanitized = append(b.Sanitized, memory.Removal{What: r.What, Count: r.Count})
 		}

@@ -658,6 +658,24 @@ CREATE INDEX search_items_by_owner ON search_items(owner_id);
 	return err
 }
 
+// schemaV3 indexes the columns a puck save and a puck read join by, so
+// their cost doesn't grow with the signet's pucks (#312 PR 3 review): a
+// puck's versions, blocks and takeaways by puck_id, a block's versions by
+// block_id, a bounty's pucks and to-dos by scope, and a to-do's versions
+// by todo_id (the puck page's to-do block, #312 PR 4).
+func schemaV3(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE INDEX puck_versions_by_puck ON puck_versions(puck_id);
+CREATE INDEX puck_blocks_by_puck ON puck_blocks(puck_id);
+CREATE INDEX block_versions_by_block ON block_versions(block_id);
+CREATE INDEX puck_refs_by_puck ON puck_refs(puck_id);
+CREATE INDEX pucks_by_scope ON pucks(scope);
+CREATE INDEX todos_by_scope ON todos(scope);
+CREATE INDEX todo_versions_by_todo ON todo_versions(todo_id);
+`)
+	return err
+}
+
 // AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row
 // whose primary key, any UNIQUE key or rowid already exists. It reads the
 // keys from the table as created, so it covers every one. A schema step

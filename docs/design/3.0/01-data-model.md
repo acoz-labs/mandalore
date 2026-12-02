@@ -683,6 +683,11 @@ Schema 2 (#301) adds only indexes, on the columns one write reads by:
 `write_id`, and `search_items` by `owner_id`. With them, a save's cost
 doesn't grow with the signet.
 
+Schema 3 (#312 PR 3) adds only indexes too, on the columns a puck save
+and a puck page read by: `puck_versions`, `puck_blocks` and `puck_refs` by
+`puck_id`, `block_versions` by `block_id`, `pucks` and `todos` by `scope`,
+and `todo_versions` by `todo_id`.
+
 ### Mapping from every 2.x signet object
 
 Every file in a format-2 signet, and the server state 2.x keeps beside it, has

@@ -171,7 +171,9 @@ func (s *signet) search(ctx context.Context, raw []byte) api.Envelope {
 	if slices.Contains(classes, "puck") {
 		hits, err := m.SearchPucks(in.Query, in.Scope, limit)
 		if err != nil {
-			return api.Failure("input.invalid", err.Error(), false)
+			out := api.Failure("store.unavailable", "Cannot search puck text; retry.", false)
+			out.Error.Retryable = true
+			return out
 		}
 		out.Pucks = []PuckHitView{}
 		for _, h := range hits {

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -343,5 +344,91 @@ func TestBountyPucks(t *testing.T) {
 	types, err := s.ItemTypes(a.PuckID)
 	if err != nil || len(types) != 1 || types[0] != "puck" {
 		t.Fatalf("item types: %v %v", types, err)
+	}
+}
+
+// A puck save's cost doesn't grow with the signet's pucks (#312 PR 3
+// review): editing one html block of one puck costs at most 2× as much in
+// a signet of 2,000 pucks as in one of 100. Its queries read by indexed
+// columns (schema step 3). Single-goroutine, so it runs on a plain build in
+// bin/ci's write-scaling step.
+func TestPuckSaveCostDoesNotGrowWithSignet(t *testing.T) {
+	if raceEnabled {
+		t.Skip("run on a plain build by bin/ci's write-scaling step")
+	}
+	sizes := []int{100, 2000}
+	services := make([]*Service, len(sizes))
+	type target struct{ puck, block, version string }
+	targets := make([]target, len(sizes))
+	for i, n := range sizes {
+		s := scalingService(t).Typed()
+		services[i] = s
+		for k := range n {
+			r, err := s.SavePuckIdempotent(fmt.Sprintf("seed-puck-%06d", k), PuckWrite{Scope: &orchard, Title: str(fmt.Sprintf("Puck %d", k)), Blocks: []BlockWrite{
+				{Type: "html", HTML: str(fmt.Sprintf("<p>Puck %d, block one</p>", k))}, {Type: "html", HTML: str("<p>two</p>")}, {Type: "todos"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if k == n/2 {
+				targets[i] = target{r.PuckID, r.Blocks[0].BlockID, r.Blocks[0].VersionID}
+			}
+		}
+	}
+	edit := func(i, round int) {
+		tg := &targets[i]
+		r, err := services[i].SavePuckIdempotent(fmt.Sprintf("edit-%d-%06d", i, round), PuckWrite{PuckID: tg.puck, Blocks: []BlockWrite{
+			{BlockID: tg.block, BaseVersion: tg.version, HTML: str(fmt.Sprintf("<p>Edited %d</p>", round))}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tg.version = r.Blocks[0].VersionID
+	}
+	for i := range services {
+		for k := range 3 {
+			edit(i, 1000+k) // warm the cache and connections
+		}
+	}
+	const rounds, per = 9, 5
+	each := make([][]time.Duration, len(sizes))
+	for r := range rounds {
+		// Interleave the sizes so load affects both alike.
+		for i := range services {
+			start := time.Now()
+			for k := range per {
+				edit(i, r*per+k)
+			}
+			each[i] = append(each[i], time.Since(start)/per)
+		}
+	}
+	medians := make([]time.Duration, len(sizes))
+	for i, d := range each {
+		sort.Slice(d, func(a, b int) bool { return d[a] < d[b] })
+		medians[i] = d[len(d)/2]
+	}
+	ratio := float64(medians[1]) / float64(medians[0])
+	t.Logf("a puck save at 2,000 pucks costs %.2f× one at 100 (%s vs %s)", ratio, medians[1], medians[0])
+	if ratio > 2 {
+		t.Fatalf("a puck save at 2,000 pucks costs %.1f× one at 100 (%s vs %s)", ratio, medians[1], medians[0])
+	}
+}
+
+// The request digest covers the HTML as sent, not as sanitized (#312 PR 3
+// review L2): another input that sanitizes alike under the same key is a
+// conflict; the same input replays.
+func TestPuckDigestCoversRawHTML(t *testing.T) {
+	s := sqliteService(t)
+	save := func(raw string) error {
+		clean := "<p>x</p>"
+		_, err := s.Typed().SavePuckIdempotent("puck-raw-digest-01", PuckWrite{Scope: &orchard, Title: str("Raw"), Blocks: []BlockWrite{{Type: "html", HTML: &clean, RawHTML: &raw}}})
+		return err
+	}
+	if err := save("<p>x</p><script>a</script>"); err != nil {
+		t.Fatal(err)
+	}
+	if err := save("<p>x</p><script>a</script>"); err != nil {
+		t.Fatalf("the same input didn't replay: %v", err)
+	}
+	if err := save("<p>x</p><script>b</script>"); !errors.Is(err, ErrRequestMismatch) {
+		t.Fatalf("another input that sanitizes alike: %v", err)
 	}
 }
