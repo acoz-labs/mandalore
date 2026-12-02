@@ -724,6 +724,14 @@ CREATE INDEX citations_by_block_version ON citations(block_version_id);
 	return AddKeyGuard(ctx, tx, "attachment_text")
 }
 
+// schemaAdoption (#349 PR 1) indexes adoption_runs by source and start
+// time: a run's generation, a source's last sync and the run log's pruning
+// read one source's runs (08-adopting-foundlings.md).
+func schemaAdoption(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "CREATE INDEX adoption_runs_by_source ON adoption_runs(source_id, started_at)")
+	return err
+}
+
 // AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row
 // whose primary key, any UNIQUE key or rowid already exists. It reads the
 // keys from the table as created, so it covers every one. A schema step

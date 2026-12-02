@@ -108,6 +108,12 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
 go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes)$' ./internal/memory/
+# An adoption commit's slice holds the signet's writer under a second, and
+# saves keep working while a 64 MiB first sync commits in slices, and a
+# slice's cost doesn't grow with the signet: wall-clock,
+# so on a plain build only (#349 PR 1). TestPlainStepRunsThePlainOnlyTests
+# fails if this pattern misses one.
+go test -count=1 -run '^(TestSliceHoldsTheWriterUnderASecond|TestToolWritesDuringALargeCommit|TestSliceCostDoesNotGrowWithSignet)$' ./internal/adoption/
 # The extractor's page-set scores, its hostile-input table and its
 # end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
 # when the race detector instruments it; single-goroutine, so they skip

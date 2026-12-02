@@ -708,6 +708,12 @@ the restore drill dates it by its version's write. The step also indexes
 by `url`, and `citations` by `chaincode_id`, `revision_id` and
 `block_version_id`, the columns build 4's reads join by.
 
+Schema 6 (#349 PR 1) adds one index, `adoption_runs` by `(source_id,
+started_at)`: a run's generation, a source's last sync and the run log
+read one source's runs. Adopted items need none: their UNIQUE `(source_id,
+external_id)` serves every lookup a sync makes, and commit finds unseen
+items by comparing with its staged items rather than by generation.
+
 ### Mapping from every 2.x signet object
 
 Every file in a format-2 signet, and the server state 2.x keeps beside it, has
@@ -798,7 +804,14 @@ under the tables above.
   receipt can't be rewritten; it can only be pruned.
 - **`adoption_runs`** is a state table, not history as the comment above
   says: a run moves from `running` to an end state in place. Issue 5 fills
-  it.
+  it (#349 PR 1): `error` holds a generic code only, and `generation` is
+  the full replace's, or for a batch the source's last committed one.
+- **`adopted_items.generation`** is the generation that last changed an
+  item, not the last that saw it: recording every sighting would rewrite
+  every unchanged item on every sync (#349 PR 1).
+- **3.0 settings revisions** of a source (`mandalore adopt`) are
+  `adoption_source_revisions` rows with `schema_version` 3 and the adapter
+  as `source_kind`, superseding every head of the source (#349 PR 1).
 - **New signet IDs** are `signet-<ULID>`; migrated signets keep their 2.x
   ID.
 - **The 2.x engine on `signet.db` (#283 PR 2).** Until issue 2 replaces the
@@ -823,16 +836,21 @@ under the tables above.
   busy refusal. 2.x refused at once; this follows the admin CLI's
   `busy_timeout` rule above. The server's own tool writes wait 1 s, so a
   tool call never stalls long behind an admin command; the refusal is
-  `store.busy`, retryable with the same `request_id`.
+  `store.busy`, retryable with the same `request_id`. Within the server,
+  a write behind an adoption slice waits it out, up to 2 s, rather than
+  being refused (#349 PR 1, note 08's build decisions).
 - **Migration IDs** take the prefix `mig`.
 - **The signet-wide scope of a migrated signet** is created by the
   creating write, not by its earliest 2.x object.
 - **Local state.** A served `signet.db` keeps machine-local state, such as
   foundling connections and canon snapshots, in a directory beside it,
-  `signet.db.local`. That state is never stored in the database. A legacy
+  `signet.db.local`. That state is never stored in the database. Adoption
+  keeps its staging database (`adoption-staging.db`) there, and its Git
+  stage repositories (#349). A legacy
   foundling's root may not overlap the folder holding `signet.db` or that
   local directory (#283 PR 5): a SQLite signet's root is its file, so the
-  check protects the folder around it.
+  check protects the folder around it. The same rule holds for an
+  adoption source's configured `root` (#349).
 - **`server.db` hash columns** (`token_hash`, `link_hash`,
   `session_hash`, `csrf_hash`) carry a `CHECK` for 64 lowercase hex
   digits, so the database itself refuses a raw secret.

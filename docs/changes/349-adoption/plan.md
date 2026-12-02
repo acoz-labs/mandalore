@@ -25,7 +25,7 @@ reviewable alone and approved on its exact head, with `main` building and
 `bin/ci` passing after every merge. #283 already created every adoption
 table (`adoption_sources`, `adopted_items`, `adoption_source_revisions`,
 `adoption_runs`) and `server.db`'s `ingest_tokens`; this build needs one
-schema step, **signetdb step 6, `schemaAdoption`**, in PR 1: indexes only
+schema step, **signetdb step 6, `schemaAdoption`**, in PR 1: one index
 (below). If another step lands on `main` first, it takes the next number
 and the lead hears before the PR goes up. `server.db` needs no step.
 
@@ -89,7 +89,8 @@ it.
 | Commit holds the writer in slices, not one transaction, when the change is large. Every tool write takes the signet's writer with a try-lock and answers `store.busy` (retryable) at once if it is held, so one long commit would refuse every `memory_save`, `journal_add` and board edit on the signet for its whole length. Commit applies only changed items (a same-hash item costs a comparison read before the writer is taken). A change set of at most 1,000 items and 4 MiB of text commits in one transaction, which is every sync but a first sync or a mass rewrite. A larger one commits in slices, each its own transaction of at most 1,000 items and 4 MiB: every upsert slice first, then the deletions of unseen items in slices of at most 1,000 items, the last of which marks the run `done`. Between slices the writer is released for at least as long as the slice held it. Each slice must hold the writer at most 1 s; PR 1's plain-step tests measure an upsert slice and a deletion slice at the limit and fail above 1 s. **While a sliced commit runs, readers see some new items beside old ones**: "the previous generation stays intact" covers abort, error and timeout before commit, not the commit window. Once commit starts it isn't cancelled by the run's deadline or an abort, and it always finishes: the staged rows are kept until the last slice commits, and every slice is idempotent (an upsert whose item already has the staged hash, or a deletion of an item already gone, does nothing), so the commit is finished from staging. The staging database records that the run is committing. A slice that fails (an I/O error, a full disk, `store.busy` behind an admin command) is retried 3 times, 1, 2 and 4 s apart; if it still fails, the run stays `running` and committing and the source's run lock is released, the manager retries the commit on the source's next tick, and server start finishes it before any new run of that source. Until it finishes, a push for that source gets `source.busy` and no new pull starts. So the source never holds a mix of generations at rest, except when the staging database itself is lost (it isn't backed up: a restore from backup, or the local directory deleted); then the run is marked `failed` (`interrupted`) at open and the next full replace converges | 08, The sync contract | 1 |
 | A generation number is the source's last full-replace run's generation plus one, kept in `adoption_runs`; `adoption_sources` gets no generation column. A run's deadline is its `started_at` plus the run deadline configured when it began; configuration is read at server start, so it can't change mid-run (a restart fails the run anyway) | 01, Adopted foundlings | 1 |
 | `adoption_runs.error` holds only a generic code (`source.unavailable`, `source.changed`, `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`), since `signet_status` shows it; the detail goes to the server log only | 01, `adoption_runs` | 1 |
-| Schema step 6 adds indexes only: `adoption_runs` by `(source_id, started_at)` (next generation, last sync, pruning) and `adopted_items` by `(source_id, generation)` (commit's deletion of unseen items). Runs older than 90 days are pruned by upkeep, except each source's latest finished run | 01, Schema changes; `adoption_runs` | 1 |
+| Schema step 6 adds one index: `adoption_runs` by `(source_id, started_at)` (next generation, last sync, pruning). *As built (PR 1):* the planned `adopted_items` `(source_id, generation)` index isn't needed, because commit finds unseen items by comparing the source's items (read by the UNIQUE `(source_id, external_id)` index) with the staged ones, and an item's `generation` is the generation that last changed it: recording every sighting would rewrite every unchanged item on every sync. Runs older than 90 days are pruned by upkeep (PR 3, with the pull manager), except each source's latest finished run | 01, Schema changes; `adoption_runs` | 1, 3 |
+| *As built (PR 1):* within the server, a write that finds the signet's writer held by an adoption write waits for it, up to 2 s, instead of answering `store.busy` at once; behind anything else it still fails at once. Without it, a client retrying in step with the slices (each about 0.25 s, then an equal pause) was refused on every retry in testing | 08, The sync contract; 01, "A second writer waits" | 1 |
 | An adopted item's ID is `adp-` plus 26 lowercase hex digits of SHA-256 over the length-prefixed source ID and external ID (`<len>:<source>:<len>:<external>`, as 2.x's document digest frames names), so it is stable across syncs and a record's `derived_from` keeps naming it | 01, Adopted foundlings | 1 |
 | A removed source's ID can't be added again; a new source takes a new ID. Removal revokes the source's ingest tokens in `server.db` first, then cancels any run and deletes items, index and ID rows in one signet transaction | 08, Removal | 1 |
 | The admin commands' local settings: `adopt repin` also resumes a paused source (a migrated source with several heads, as note 01 says, writing a revision that supersedes every head) and takes `--in-context on\|off` (note 09's per-source switch). No fifth command | 08, Sources; 09, Foundlings | 1 |
@@ -161,7 +162,10 @@ By area; the PR table says which PR touches each.
     dropped. A running row with no staging behind it is failed too.
 - **Search index** (`internal/searchindex`, PR 1). Class `adopted`: items
   split as records are, indexed in the apply transaction, in `Rebuild` and
-  `Check`'s source list, and added to the embedded-class allow-list.
+  `Check`'s source list. *As built:* items are split into sections and
+  chunks as chain codes are, and the class joins the embedded-class
+  allow-list in PR 5 with the fusion that ranks it, so no vectors are
+  computed before anything uses them.
 - **Admin CLI** (`cmd/mandalore`, `internal/server`, PR 1). `mandalore
   adopt add` (ID, name, description, adapter, mode, locator, branch,
   expected signet ID, pin, `--in-context`, `--push`), `remove`, `repin`
@@ -400,7 +404,9 @@ once if it's held, so a long adoption commit would refuse every tool write
 on the signet for its length. Contained by the slicing rule above: no
 adoption transaction holds the writer more than 1 s at the default limits,
 and the writer is free between slices at least as long as each slice held
-it. Tests:
+it. *As built (PR 1):* a tool write that finds an adoption slice holding
+the writer waits it out (up to 2 s), so it succeeds rather than being
+refused. Tests:
 
 - PR 1, plain step: a slice at the limit (1,000 items, 4 MiB) commits in
   under 1 s; failing that, the slice size is lowered in the PR before
@@ -408,7 +414,9 @@ it. Tests:
 - PR 1: while a 64 MiB first sync commits in slices, a client calls
   `memory_save` in a loop; every call either succeeds or gets retryable
   `store.busy`, every `request_id` succeeds within 3 retries spaced by the
-  slice bound, and the sync's items all arrive.
+  slice bound, and the sync's items all arrive. *As built:* no call is
+  refused, and the slowest waits under 2 s (about 90 saves during an
+  8 s commit).
 - PR 1: a commit of three slices whose second slice fails (an injected
   error) is retried and completes with the full new generation; with the
   retries also failing, the run stays committing, a push gets
@@ -434,10 +442,12 @@ needs its token variable set in config.
 A restart mid-run leaves a `running` row and staged rows; open fails the
 run and drops them, unless the run was committing, which open finishes
 from staging. `adopt remove` while a run is going revokes tokens, then
-takes the source's run lock (cancelling a run still staging), then
-deletes, dropping any pending commit's staged rows, so no run can commit
-into a removed source; each commit transaction rechecks the source is
-active.
+deletes and aborts the running run in one transaction; each commit
+transaction rechecks that the source is active and the run running, so no
+run can commit into a removed source, and the server drops the run's
+staged rows when its next step is refused. *As built (PR 1):* the admin
+command is another process, so it can't take the server's in-process run
+lock; the run notices at its next step instead.
 
 ### Disk
 

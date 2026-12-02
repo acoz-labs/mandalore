@@ -1,0 +1,485 @@
+package adoption
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+)
+
+var bg = context.Background()
+
+// testWriter sends a runner's log to the test's log.
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(p []byte) (int, error) {
+	w.t.Log(strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
+type fixture struct {
+	path  string
+	svc   *memory.Service
+	store *memory.Store
+	run   *Runner
+}
+
+var owner = memory.Authorship{DeviceID: "device-server", Actor: "Owner", Harness: "test"}
+
+func newFixture(t *testing.T, sources ...string) *fixture {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "signet.db")
+	s, err := memory.CreateDB(path, memory.CreateDBInput{Name: "Example", DeviceID: "device-server", DeviceLabel: "Server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	svc, err := memory.OpenServiceDB(path, owner, memory.DBOptions{Via: signetdb.ViaMCP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Close() })
+	store, err := svc.Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) == 0 {
+		sources = []string{"docs"}
+	}
+	for _, id := range sources {
+		if err := store.AddAdoptionSource(memory.AdoptionSource{ID: id, Name: "Docs " + id, Description: "Synthetic documents",
+			Adapter: "push", Mode: "canon", State: "active", InContext: true}, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fixture{path: path, svc: svc, store: store}
+	f.run = f.runner(t)
+	return f
+}
+
+func (f *fixture) runner(t *testing.T) *Runner {
+	t.Helper()
+	r, err := Open(f.store, f.path+".local", DefaultLimits, log.New(testWriter{t}, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	r.Sleep = func(time.Duration) {}
+	return r
+}
+
+func doc(id, text string) Item {
+	return Item{ExternalID: id, Kind: "document", Title: "Title " + id, Text: text, Topic: "garden"}
+}
+
+// fullReplace runs a whole full replace of items for a source.
+func (f *fixture) fullReplace(t *testing.T, source string, items ...Item) memory.AdoptionCounts {
+	t.Helper()
+	run, err := f.run.Begin(bg, source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run.Stage(bg, run.RunID, items, 0); err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.run.Commit(bg, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// dump is every adopted row a reader sees: items, their search pieces,
+// their full-text entries and their item IDs, in a fixed order.
+func (f *fixture) dump(t *testing.T) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+f.path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var b strings.Builder
+	for _, q := range []string{
+		"SELECT item_id, source_id, external_id, kind, title, body, coalesce(source_scope, ''), content_sha256, generation FROM adopted_items ORDER BY item_id",
+		"SELECT item_id, owner_id, summary, body FROM search_items WHERE class = 'adopted' ORDER BY item_id",
+		"SELECT i.item_id FROM search_fts JOIN search_items i ON i.rowid = search_fts.rowid WHERE i.class = 'adopted' ORDER BY i.item_id",
+		"SELECT id FROM item_ids WHERE type = 'adopted' ORDER BY id",
+		"SELECT item_id FROM embed_queue ORDER BY item_id",
+	} {
+		rows, err := db.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(&b, vals...)
+		}
+		rows.Close()
+		b.WriteString("--\n")
+	}
+	return b.String()
+}
+
+func (f *fixture) runState(t *testing.T, runID string) (state, code string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+f.path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var e sql.NullString
+	if err := db.QueryRow("SELECT state, error FROM adoption_runs WHERE run_id = ?", runID).Scan(&state, &e); err != nil {
+		t.Fatal(err)
+	}
+	return state, e.String
+}
+
+func (f *fixture) search(t *testing.T, query string) []string {
+	t.Helper()
+	hits, err := searchindex.Keyword(bg, f.store.DB().Reader(), query, searchindex.Filter{Classes: []string{searchindex.ClassAdopted}, AllScopes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, h := range hits {
+		out = append(out, h.OwnerID)
+	}
+	return out
+}
+
+// A full replace stores every item, and the next one applies an edit, a
+// deletion and an unchanged item: acceptance 1's sync contract.
+func TestFullReplaceStoresEditsAndDeletes(t *testing.T) {
+	f := newFixture(t)
+	c := f.fullReplace(t, "docs", doc("a.md", "apple orchard notes"), doc("b.md", "birch loop route"), doc("c.md", "cedar fence"))
+	if c.Upserted != 3 || c.Unchanged != 0 || c.Deleted != 0 {
+		t.Fatalf("first sync: %+v", c)
+	}
+	if got := f.search(t, "birch"); len(got) != 1 || got[0] != ItemID("docs", "b.md") {
+		t.Fatalf("search birch: %v", got)
+	}
+	c = f.fullReplace(t, "docs", doc("a.md", "apple orchard notes"), doc("b.md", "beech loop route"))
+	if c.Upserted != 1 || c.Unchanged != 1 || c.Deleted != 1 {
+		t.Fatalf("second sync: %+v", c)
+	}
+	if got := f.search(t, "birch"); len(got) != 0 {
+		t.Fatalf("the edited item still matches its old text: %v", got)
+	}
+	if got := f.search(t, "beech"); len(got) != 1 {
+		t.Fatalf("the edit isn't searchable: %v", got)
+	}
+	if got := f.search(t, "cedar"); len(got) != 0 {
+		t.Fatalf("the deleted item is still searchable: %v", got)
+	}
+	if strings.Contains(f.dump(t), ItemID("docs", "c.md")) {
+		t.Fatal("a row still names the deleted item")
+	}
+}
+
+// Acceptance 7: a full replace that ends before commit, by explicit abort,
+// an error or a timeout, leaves the previous generation exactly as it was.
+func TestAbortedFullReplaceKeepsThePreviousGeneration(t *testing.T) {
+	for _, end := range []string{"abort", "error", "timeout", "over-limit"} {
+		t.Run(end, func(t *testing.T) {
+			f := newFixture(t)
+			f.fullReplace(t, "docs", doc("a.md", "apple"), doc("b.md", "birch"))
+			before := f.dump(t)
+			now := time.Now()
+			f.run.Now = func() time.Time { return now }
+			run, err := f.run.Begin(bg, "docs", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.run.Stage(bg, run.RunID, []Item{doc("a.md", "apple changed"), doc("z.md", "zinnia")}, 0); err != nil {
+				t.Fatal(err)
+			}
+			var wantState, wantCode string
+			switch end {
+			case "abort":
+				if err := f.run.Abort(bg, run.RunID, "aborted", CodeAborted, nil); err != nil {
+					t.Fatal(err)
+				}
+				wantState, wantCode = "aborted", CodeAborted
+			case "error":
+				err := f.run.Stage(bg, run.RunID, []Item{{ExternalID: "bad", Kind: "spell", Title: "x"}}, 0)
+				var inv *InvalidError
+				if !errors.As(err, &inv) || inv.Field != "kind" {
+					t.Fatalf("got %v", err)
+				}
+				wantState, wantCode = "failed", CodeInternal
+			case "timeout":
+				f.run.Now = func() time.Time { return now.Add(DefaultLimits.PullDeadline + time.Second) }
+				if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, ErrDeadline) {
+					t.Fatalf("got %v", err)
+				}
+				wantState, wantCode = "failed", CodeDeadline
+			case "over-limit":
+				f.run.limits.ItemsPerSource = 2
+				var le *LimitError
+				if err := f.run.Stage(bg, run.RunID, []Item{doc("y.md", "yew")}, 0); !errors.As(err, &le) {
+					t.Fatalf("got %v", err)
+				}
+				wantState, wantCode = "failed", CodeLimit
+			}
+			if got := f.dump(t); got != before {
+				t.Fatalf("the previous generation changed:\nbefore\n%s\nafter\n%s", before, got)
+			}
+			if state, code := f.runState(t, run.RunID); state != wantState || code != wantCode {
+				t.Fatalf("run: %s %s", state, code)
+			}
+			if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, ErrNoRun) {
+				t.Fatalf("an ended run committed: %v", err)
+			}
+			if runs, _ := f.run.stage.runs(bg); len(runs) != 0 {
+				t.Fatalf("staging kept %d runs", len(runs))
+			}
+		})
+	}
+}
+
+func manyDocs(prefix string, n int, text string) []Item {
+	out := make([]Item, n)
+	for i := range out {
+		out[i] = doc(fmt.Sprintf("%s-%05d.md", prefix, i), fmt.Sprintf("%s %s %d", text, prefix, i))
+	}
+	return out
+}
+
+// A change larger than a slice commits in slices; a slice that fails is
+// retried, and one that keeps failing leaves the run committing, finished
+// from staging by Finish or at the next open, never a mix at rest.
+func TestSlicedCommitFinishesFromStaging(t *testing.T) {
+	for _, how := range []string{"retry", "finish", "reopen"} {
+		t.Run(how, func(t *testing.T) {
+			f := newFixture(t)
+			f.fullReplace(t, "docs", manyDocs("old", 1500, "zephyr")...)
+			next := append(manyDocs("old", 1000, "quasar"), manyDocs("new", 1200, "quasar")...)
+			// 2,200 changed items (3 upsert slices) and 500 unseen (1 deletion slice).
+			run, err := f.run.Begin(bg, "docs", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.run.Stage(bg, run.RunID, next, 0); err != nil {
+				t.Fatal(err)
+			}
+			fails := 1
+			if how != "retry" {
+				fails = 100
+			}
+			f.run.SliceFault = func(n int) error {
+				if n == 1 && fails > 0 {
+					fails--
+					return errors.New("injected slice failure")
+				}
+				return nil
+			}
+			c, err := f.run.Commit(bg, run.RunID)
+			switch how {
+			case "retry":
+				if err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if !errors.Is(err, ErrCommitPending) {
+					t.Fatalf("got %v", err)
+				}
+				if state, _ := f.runState(t, run.RunID); state != "running" {
+					t.Fatalf("a pending commit's run is %s", state)
+				}
+				if id, ok, err := f.run.Pending(bg, "docs"); err != nil || !ok || id != run.RunID {
+					t.Fatalf("pending: %v %v %v", id, ok, err)
+				}
+				fails = 0
+				if how == "finish" {
+					c, err = f.run.Finish(bg, run.RunID)
+				} else {
+					r := f.runner(t)
+					err = r.Recover(bg)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if how == "retry" && (c.Upserted != 2200 || c.Deleted != 500) {
+				t.Fatalf("counts: %+v", c)
+			}
+			if state, _ := f.runState(t, run.RunID); state != "done" {
+				t.Fatalf("run is %s", state)
+			}
+			have, err := f.store.AdoptedHashes("docs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(have) != len(next) {
+				t.Fatalf("%d items, want %d", len(have), len(next))
+			}
+			for _, it := range next {
+				v, _ := Validate("docs", it, DefaultLimits.TextPerItem)
+				if have[it.ExternalID] != v.SHA256 {
+					t.Fatalf("%s isn't the staged generation's", it.ExternalID)
+				}
+			}
+			if got := f.search(t, "zephyr"); len(got) != 0 {
+				t.Fatalf("old text still searchable: %d hits", len(got))
+			}
+			if runs, _ := f.run.stage.runs(bg); len(runs) != 0 {
+				t.Fatalf("staging holds %d runs", len(runs))
+			}
+		})
+	}
+}
+
+// Removal deletes every item and its derived rows in one step, ends a
+// running run, and refuses the run's next slice.
+func TestRemoveSourceInOneStep(t *testing.T) {
+	f := newFixture(t, "docs", "other")
+	f.fullReplace(t, "docs", doc("a.md", "apple"), doc("b.md", "birch"))
+	f.fullReplace(t, "other", doc("a.md", "apple elsewhere"))
+	run, err := f.run.Begin(bg, "docs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run.Stage(bg, run.RunID, []Item{doc("c.md", "cedar")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := f.store.RemoveAdoptionSource("docs", owner)
+	if err != nil || n != 2 {
+		t.Fatalf("removed %d: %v", n, err)
+	}
+	if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, memory.ErrSourceInactive) {
+		t.Fatalf("a run committed into a removed source: %v", err)
+	}
+	d := f.dump(t)
+	for _, id := range []string{ItemID("docs", "a.md"), ItemID("docs", "b.md"), ItemID("docs", "c.md")} {
+		if strings.Contains(d, id) {
+			t.Fatalf("a row still names %s:\n%s", id, d)
+		}
+	}
+	if !strings.Contains(d, ItemID("other", "a.md")) {
+		t.Fatal("removal touched another source")
+	}
+	src, err := f.store.AdoptionSourceByID("docs")
+	if err != nil || src.State != "removed" {
+		t.Fatalf("source: %+v %v", src, err)
+	}
+	if state, _ := f.runState(t, run.RunID); state != "aborted" {
+		t.Fatalf("run is %s", state)
+	}
+	if _, err := f.run.Begin(bg, "docs", false); !errors.Is(err, memory.ErrSourceInactive) {
+		t.Fatalf("a removed source began a run: %v", err)
+	}
+	if err := f.store.AddAdoptionSource(memory.AdoptionSource{ID: "docs", Name: "Again", Description: "x", Adapter: "push", Mode: "canon", State: "active"}, owner); !errors.Is(err, memory.ErrSourceExists) {
+		t.Fatalf("a removed source's ID was added again: %v", err)
+	}
+}
+
+// A batch upserts and deletes in place; an oversized item is refused and
+// counted, a malformed one refuses the batch, and the item limit holds.
+func TestBatch(t *testing.T) {
+	f := newFixture(t)
+	big := doc("big.md", strings.Repeat("x", DefaultLimits.TextPerItem+1))
+	c, err := f.run.Batch(bg, "docs", []Item{doc("a.md", "apple"), doc("b.md", "birch"), big}, nil)
+	if err != nil || c.Upserted != 2 || c.Refused != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	c, err = f.run.Batch(bg, "docs", []Item{doc("a.md", "apple")}, []string{"b.md", "never.md"})
+	if err != nil || c.Unchanged != 1 || c.Deleted != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	before := f.dump(t)
+	var inv *InvalidError
+	if _, err := f.run.Batch(bg, "docs", []Item{doc("c.md", "cedar"), {ExternalID: "../x\x00", Kind: "document", Title: "t"}}, nil); !errors.As(err, &inv) {
+		t.Fatalf("got %v", err)
+	}
+	f.run.limits.ItemsPerSource = 1
+	var le *LimitError
+	if _, err := f.run.Batch(bg, "docs", []Item{doc("c.md", "cedar")}, nil); !errors.As(err, &le) {
+		t.Fatalf("got %v", err)
+	}
+	if got := f.dump(t); got != before {
+		t.Fatal("a refused batch changed items")
+	}
+	ops := make([]string, MaxBatchOps+1)
+	if _, err := f.run.Batch(bg, "docs", nil, ops); !errors.As(err, &le) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A run left running by a restart is failed as interrupted at open, and
+// its staging dropped.
+func TestRecoverFailsInterruptedRuns(t *testing.T) {
+	f := newFixture(t)
+	f.fullReplace(t, "docs", doc("a.md", "apple"))
+	before := f.dump(t)
+	run, err := f.run.Begin(bg, "docs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run.Stage(bg, run.RunID, []Item{doc("b.md", "birch")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t)
+	if err := r.Recover(bg); err != nil {
+		t.Fatal(err)
+	}
+	if state, code := f.runState(t, run.RunID); state != "failed" || code != CodeInterrupted {
+		t.Fatalf("run: %s %s", state, code)
+	}
+	if got := f.dump(t); got != before {
+		t.Fatal("recovery changed items")
+	}
+	if runs, _ := r.stage.runs(bg); len(runs) != 0 {
+		t.Fatalf("staging kept %d runs", len(runs))
+	}
+}
+
+func TestValidate(t *testing.T) {
+	ok := doc("notes/a.md", "text")
+	if _, err := Validate("docs", ok, 10); err != nil {
+		t.Fatal(err)
+	}
+	for name, it := range map[string]Item{
+		"external_id": {Kind: "document", Title: "t"},
+		"title":       {ExternalID: "a", Kind: "document", Title: "line\nbreak"},
+		"kind":        {ExternalID: "a", Kind: "spell", Title: "t"},
+		"text":        {ExternalID: "a", Kind: "document", Title: "t", Text: "nul\x00"},
+		"at":          {ExternalID: "a", Kind: "document", Title: "t", At: "yesterday"},
+		"topic":       {ExternalID: "a", Kind: "document", Title: "t", Topic: strings.Repeat("x", MaxTopic+1)},
+	} {
+		var inv *InvalidError
+		if _, err := Validate("docs", it, 10); !errors.As(err, &inv) || inv.Field != name {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if _, err := Validate("docs", doc("a", "12345678901"), 10); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("got %v", err)
+	}
+	if ItemID("a", "bc") == ItemID("ab", "c") {
+		t.Fatal("item IDs collide across the field boundary")
+	}
+	if id := ItemID("docs", "a.md"); len(id) != 30 || !strings.HasPrefix(id, "adp-") {
+		t.Fatalf("item ID %q", id)
+	}
+	a, _ := Validate("docs", doc("a", "x"), 10)
+	b, _ := Validate("docs", Item{ExternalID: "a", Kind: "document", Title: "Title a", Text: "x", Topic: "gard", Author: "en"}, 10)
+	if a.SHA256 == b.SHA256 {
+		t.Fatal("content hashes collide across the field boundary")
+	}
+}

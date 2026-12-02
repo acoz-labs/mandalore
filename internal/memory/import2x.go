@@ -440,7 +440,7 @@ func (r *MigrationReceipt) count(src, dst *Store, srcRecords, dstRecords []Revis
 		{"visibility events", len(events), "SELECT count(*) FROM visibility_events"},
 		{"labels", len(labels), "SELECT count(*) FROM bounty_labels"},
 		{"moves", len(moves), "SELECT count(*) FROM record_moves"},
-		{"registration revisions", len(regs), "SELECT count(*) FROM adoption_source_revisions"},
+		{"registration revisions", len(regs), "SELECT count(*) FROM adoption_source_revisions WHERE schema_version < 3"},
 	} {
 		n, err := rows(c.query)
 		if err != nil {

@@ -103,6 +103,66 @@ provenance.
   Legacy ingests once and records the content digest as the pin; canon
   rescans on its schedule and full-replaces.
 
+### Build decisions (#349 PR 1)
+
+- **Staging.** A full replace's items are staged outside `signet.db`, in
+  the signet's local directory (`signet.db.local/adoption-staging.db`),
+  never exported or backed up. An abort, an error, a timeout or a restart
+  before commit drops them, so the previous generation stays whole. Read
+  literally, "start a new generation, upsert every item" would change items
+  in place before commit, and an abort would leave a mix.
+- **Commit in slices.** Commit applies only items whose content hash
+  differs, then deletes the items the run didn't see, found by comparing
+  the source's items with the staged ones. A change of at most 1,000 items
+  and 4 MiB of text is one transaction, which is every sync but a first
+  sync or a mass rewrite. A larger one commits in slices of that size,
+  upserts first, then deletions in slices of 1,000. Each slice holds the
+  writer under a second (a plain-step test), and the writer is left free
+  between slices for as long as the slice held it. Readers see old and new
+  items side by side while a sliced commit runs; "the previous generation
+  stays intact" covers abort, error and timeout before commit, not the
+  commit window. Staged rows are kept until the last slice commits and
+  every slice is idempotent, so a failed slice is retried (1, 2 and 4 s
+  apart) and then finished from staging on the source's next run or at the
+  next start. Only a lost staging database (it isn't backed up) leaves a
+  mix at rest; that run is failed as `interrupted` and the next full
+  replace converges.
+- **Tool writes wait out a slice.** Within the server, a write that finds
+  the signet's writer held by an adoption write waits for it, up to 2 s,
+  instead of answering `store.busy` at once; behind anything else it still
+  fails at once. A client retrying in step with the slices was otherwise
+  refused every time.
+- **Generations and deadlines.** A full replace takes the source's last
+  run's generation plus one; a batch writes at the last committed full
+  replace's. An item's `generation` is the generation that last changed
+  it. A run's deadline is its start plus the deadline configured when it
+  began: 10 minutes for a pull, 30 for a pushed full replace (100,000
+  items in batches of 1,000 at 10 batches a minute take 102 requests, at
+  least 10.2 minutes).
+- **Item IDs** are `adp-` and 26 hex digits of SHA-256 over the
+  length-prefixed source ID and external ID, stable across syncs. The
+  content hash is the server's, over every field a reader sees,
+  length-prefixed; a source's hash is never trusted.
+- **Removal.** A removed source's ID can't be added again. `adopt remove`
+  revokes the source's ingest tokens in `server.db`, then, in one signet
+  transaction, deletes its items (with their search pieces, full-text
+  entries and IDs), marks it `removed` and aborts any running run, whose
+  next step is then refused. The admin command is another process, so it
+  doesn't take the server's per-source run lock; the run notices at its
+  next step.
+- **`adopt repin`** also resumes a paused source and takes `--in-context
+  on|off`; there is no fifth command. Each change is a settings revision
+  (schema version 3) superseding every head of the source; the 2.x
+  foundling tools, until they go, read only 2.x registrations.
+- **Run errors** are generic codes only (`source.unavailable`,
+  `source.changed`, `limit.exceeded`, `deadline`, `aborted`,
+  `interrupted`, `internal`), since `signet_status` shows them; the detail
+  goes to the server log.
+- **Search.** Adopted items are indexed as class `adopted`, split into
+  sections and chunks as chain codes are. They join the embedding
+  allow-list with the search changes that fuse them with records (PR 5),
+  not before, so no vectors are computed for items nothing ranks yet.
+
 ## Reasons
 
 - One contract for every source keeps the server's job small: adapters and

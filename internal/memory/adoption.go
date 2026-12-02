@@ -1,0 +1,632 @@
+package memory
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+)
+
+// Adoption's storage (docs/design/3.0/08-adopting-foundlings.md): sources
+// and their settings revisions, runs, and adopted items. Items are a
+// mirror, replaced by each sync; every change to them goes through
+// AdoptionSlice, one write transaction under the signet's writer lock, so
+// tool writes and adoption share one writer. internal/adoption validates
+// items and decides what each slice holds.
+
+// AdoptedItem is one item to store, already validated, with its ID and
+// content hash computed by internal/adoption.
+type AdoptedItem struct {
+	ItemID, ExternalID, Kind, Title, Body string
+	Topic, Author, Locator                string
+	At                                    *int64 // Unix nanoseconds, when the source knows it
+	SHA256                                string
+}
+
+// AdoptionSource is an adoption source's settings (adoption_sources).
+type AdoptionSource struct {
+	ID               string `json:"source_id"`
+	Name             string `json:"name"`
+	Description      string `json:"description"`
+	Adapter          string `json:"adapter"`
+	Mode             string `json:"mode"`
+	Locator          string `json:"locator,omitempty"`
+	Branch           string `json:"branch,omitempty"`
+	ExpectedSignetID string `json:"expected_signet_id,omitempty"`
+	PinAlgorithm     string `json:"pin_algorithm,omitempty"`
+	Pin              string `json:"pin,omitempty"`
+	InContext        bool   `json:"in_context"`
+	State            string `json:"state"`
+}
+
+// AdoptionCounts are a run's counts, stored as adoption_runs.counts.
+type AdoptionCounts struct {
+	Upserted  int `json:"upserted"`
+	Unchanged int `json:"unchanged"`
+	Deleted   int `json:"deleted"`
+	Refused   int `json:"refused"`
+	Skipped   int `json:"skipped"`
+}
+
+// Add sums two counts.
+func (c AdoptionCounts) Add(o AdoptionCounts) AdoptionCounts {
+	return AdoptionCounts{c.Upserted + o.Upserted, c.Unchanged + o.Unchanged, c.Deleted + o.Deleted, c.Refused + o.Refused, c.Skipped + o.Skipped}
+}
+
+// AdoptionRun is one adoption_runs row.
+type AdoptionRun struct {
+	RunID, SourceID, Kind, State string
+	Generation                   int64
+	StartedAt                    int64
+}
+
+// AdoptionSlice is one write transaction of a run: upserts, then deletions
+// by external ID, then, when Done is set, the run marked done with those
+// counts. A slice is idempotent: an upsert whose item already has its hash,
+// or a deletion of an item already gone, changes nothing.
+type AdoptionSlice struct {
+	SourceID   string
+	RunID      string
+	Generation int64
+	Upserts    []AdoptedItem
+	Deletes    []string
+	Done       *AdoptionCounts
+	At         int64
+}
+
+var (
+	// ErrSourceInactive: the source is paused, removed or unknown, so
+	// nothing is stored for it.
+	ErrSourceInactive = errors.New("adoption source isn't active")
+	// ErrRunEnded: the run isn't running any more (aborted, failed or
+	// done), so its slice is refused.
+	ErrRunEnded = errors.New("adoption run has ended")
+	// ErrSourceExists: adopt add named a source ID the signet has, or had.
+	ErrSourceExists = errors.New("an adoption source with this ID exists or existed; choose a new ID")
+)
+
+// The queries a sync runs read one source's rows by an index:
+// adopted_items' UNIQUE (source_id, external_id), and adoption_runs by
+// (source_id, started_at) from schema step 6 (query_plan_test.go).
+const (
+	sqlAdoptedHash     = "SELECT content_sha256 FROM adopted_items WHERE source_id = ? AND external_id = ?"
+	sqlAdoptedID       = "SELECT item_id FROM adopted_items WHERE source_id = ? AND external_id = ?"
+	sqlAdoptedHashes   = "SELECT external_id, content_sha256 FROM adopted_items WHERE source_id = ?"
+	sqlAdoptedCount    = "SELECT count(*) FROM adopted_items WHERE source_id = ?"
+	sqlAdoptedOfSource = "SELECT item_id FROM adopted_items WHERE source_id = ? ORDER BY item_id"
+	sqlLastGeneration  = "SELECT coalesce(max(generation), 0) FROM adoption_runs WHERE source_id = ?"
+	sqlDoneGeneration  = "SELECT coalesce(max(generation), 0) FROM adoption_runs WHERE source_id = ? AND kind = 'full-replace' AND state = 'done'"
+	sqlLastRun         = `SELECT run_id, kind, state, coalesce(generation, 0), started_at, finished_at, counts, error
+		FROM adoption_runs WHERE source_id = ? ORDER BY started_at DESC, run_id DESC LIMIT 1`
+)
+
+const sqlAdoptionSource = `SELECT source_id, name, description, adapter, mode, coalesce(locator, ''), coalesce(branch, ''),
+	coalesce(expected_signet_id, ''), coalesce(pin_algorithm, ''), coalesce(pin, ''), in_context, state FROM adoption_sources`
+
+func scanAdoptionSource(row interface{ Scan(...any) error }) (AdoptionSource, error) {
+	var s AdoptionSource
+	err := row.Scan(&s.ID, &s.Name, &s.Description, &s.Adapter, &s.Mode, &s.Locator, &s.Branch, &s.ExpectedSignetID,
+		&s.PinAlgorithm, &s.Pin, &s.InContext, &s.State)
+	return s, err
+}
+
+// AdoptionSources lists every source, removed ones included, by ID.
+func (s *Store) AdoptionSources() ([]AdoptionSource, error) {
+	if s.db == nil {
+		return nil, errors.New("adoption needs a signet.db signet")
+	}
+	return readTx(s.db, func(q querier) ([]AdoptionSource, error) {
+		rows, err := q.QueryContext(bg, sqlAdoptionSource+" ORDER BY source_id")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []AdoptionSource{}
+		for rows.Next() {
+			src, err := scanAdoptionSource(rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, src)
+		}
+		return out, rows.Err()
+	})
+}
+
+// AdoptionSourceByID reads one source; sql.ErrNoRows when there is none.
+func (s *Store) AdoptionSourceByID(id string) (AdoptionSource, error) {
+	if s.db == nil {
+		return AdoptionSource{}, errors.New("adoption needs a signet.db signet")
+	}
+	return readTx(s.db, func(q querier) (AdoptionSource, error) {
+		return scanAdoptionSource(q.QueryRowContext(bg, sqlAdoptionSource+" WHERE source_id = ?", id))
+	})
+}
+
+// putSourceRevision records a settings revision (schema version 3, with
+// the adapter as source_kind) for src that supersedes every current head
+// of its source.
+func putSourceRevision(tx *signetdb.Tx, src AdoptionSource, reason string) error {
+	rows, err := tx.QueryContext(bg, `SELECT r.revision_id FROM adoption_source_revisions r WHERE r.source_id = ?
+		AND NOT EXISTS (SELECT 1 FROM adoption_source_revision_parents p WHERE p.parent_id = r.revision_id)`, src.ID)
+	if err != nil {
+		return err
+	}
+	var heads []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		heads = append(heads, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	id := signetdb.NewID("asr")
+	if _, err := tx.ExecContext(bg, `INSERT INTO adoption_source_revisions (revision_id, source_id, schema_version, name, description,
+		mode, branch, source_signet_id, source_kind, locator, pin_algorithm, pin, state, change_reason, write_id)
+		VALUES (?, ?, 3, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, src.ID, src.Name, src.Description, src.Mode, text(src.Branch),
+		text(src.ExpectedSignetID), src.Adapter, text(src.Locator), text(src.PinAlgorithm), text(src.Pin), src.State,
+		reason, tx.WriteID); err != nil {
+		return err
+	}
+	if err := link(tx, "adoption_source_revision_parents", "revision_id", "parent_id", id, heads); err != nil {
+		return err
+	}
+	return itemID(tx, id, "registration")
+}
+
+// AddAdoptionSource registers a new source (`mandalore adopt add`). A
+// source ID the signet has, or had, is refused.
+func (s *Store) AddAdoptionSource(src AdoptionSource, a Authorship) error {
+	if s.db == nil {
+		return errors.New("adoption needs a signet.db signet")
+	}
+	return s.withLock(func() error {
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRowContext(bg, "SELECT count(*) FROM adoption_sources WHERE source_id = ?", src.ID).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrSourceExists
+		}
+		if err := s.db.record(tx, a, formatNanos(time.Now().UnixNano())); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(bg, `INSERT INTO adoption_sources (source_id, name, description, adapter, mode, locator, branch,
+			expected_signet_id, pin_algorithm, pin, in_context, state, created_write, updated_write)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, src.ID, src.Name, src.Description, src.Adapter, src.Mode, text(src.Locator),
+			text(src.Branch), text(src.ExpectedSignetID), text(src.PinAlgorithm), text(src.Pin), src.InContext, src.State,
+			tx.WriteID, tx.WriteID); err != nil {
+			return err
+		}
+		return putSourceRevision(tx, src, "adopt add")
+	})
+}
+
+// SourceChange is what `mandalore adopt repin` changes: a new pin, resuming
+// a paused source, or whether its items may join per-prompt context.
+type SourceChange struct {
+	PinAlgorithm, Pin *string
+	Resume            bool
+	InContext         *bool
+}
+
+// ChangeAdoptionSource applies a change to a source that isn't removed, as
+// one settings revision superseding every head of its source.
+func (s *Store) ChangeAdoptionSource(id string, change SourceChange, a Authorship) (AdoptionSource, error) {
+	var out AdoptionSource
+	if s.db == nil {
+		return out, errors.New("adoption needs a signet.db signet")
+	}
+	err := s.withLock(func() error {
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		src, err := scanAdoptionSource(tx.QueryRowContext(bg, sqlAdoptionSource+" WHERE source_id = ?", id))
+		if err != nil {
+			return err
+		}
+		if src.State == "removed" {
+			return ErrSourceInactive
+		}
+		if change.Pin != nil {
+			src.Pin, src.PinAlgorithm = *change.Pin, *change.PinAlgorithm
+		}
+		if change.Resume {
+			src.State = "active"
+		}
+		if change.InContext != nil {
+			src.InContext = *change.InContext
+		}
+		if err := s.db.record(tx, a, formatNanos(time.Now().UnixNano())); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(bg, `UPDATE adoption_sources SET pin_algorithm = ?, pin = ?, state = ?, in_context = ?, updated_write = ?
+			WHERE source_id = ?`, text(src.PinAlgorithm), text(src.Pin), src.State, src.InContext, tx.WriteID, id); err != nil {
+			return err
+		}
+		out = src
+		return putSourceRevision(tx, src, "adopt repin")
+	})
+	return out, err
+}
+
+// RemoveAdoptionSource marks a source removed and deletes every item it
+// delivered, with their search and ID rows, in one transaction. Records
+// saved from its items keep their own copies and evidence rows. It ends a
+// running run as aborted, so the run's next slice is refused.
+func (s *Store) RemoveAdoptionSource(id string, a Authorship) (int, error) {
+	if s.db == nil {
+		return 0, errors.New("adoption needs a signet.db signet")
+	}
+	deleted := 0
+	err := s.withLock(func() error {
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		src, err := scanAdoptionSource(tx.QueryRowContext(bg, sqlAdoptionSource+" WHERE source_id = ?", id))
+		if err != nil {
+			return err
+		}
+		if src.State == "removed" {
+			return ErrSourceInactive
+		}
+		if err := s.db.record(tx, a, formatNanos(time.Now().UnixNano())); err != nil {
+			return err
+		}
+		ids, err := stringColumn(tx, sqlAdoptedOfSource, id)
+		if err != nil {
+			return err
+		}
+		for _, item := range ids {
+			if err := deleteAdopted(tx, item); err != nil {
+				return err
+			}
+		}
+		deleted = len(ids)
+		src.State = "removed"
+		if _, err := tx.ExecContext(bg, "UPDATE adoption_sources SET state = 'removed', updated_write = ? WHERE source_id = ?", tx.WriteID, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(bg, `UPDATE adoption_runs SET state = 'aborted', finished_at = ?, error = 'aborted'
+			WHERE source_id = ? AND state = 'running'`, time.Now().UnixNano(), id); err != nil {
+			return err
+		}
+		return putSourceRevision(tx, src, "adopt remove")
+	})
+	return deleted, err
+}
+
+// withAdoptionLock is withLock for the server's adoption writes: other
+// writes wait them out rather than failing (sqliteStore.adopting).
+func (s *Store) withAdoptionLock(fn func() error) error {
+	s.db.adopting.Add(1)
+	defer s.db.adopting.Add(-1)
+	return s.withLock(fn)
+}
+
+func stringColumn(q querier, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(bg, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// deleteAdopted is the one way an adopted item is deleted: its row, then
+// its search pieces (search_items, search_fts and, for an embedded class,
+// its vectors) and its item_ids row.
+func deleteAdopted(tx *signetdb.Tx, itemID string) error {
+	work.adopted.Add(1)
+	if _, err := tx.ExecContext(bg, "DELETE FROM adopted_items WHERE item_id = ?", itemID); err != nil {
+		return err
+	}
+	if err := searchindex.IndexAdopted(bg, tx, itemID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(bg, "DELETE FROM item_ids WHERE id = ? AND type = 'adopted'", itemID)
+	return err
+}
+
+// BeginAdoptionRun starts a run for an active source: kind "batch" or
+// "full-replace". A full replace takes the next generation; a batch writes
+// at the source's current one.
+func (s *Store) BeginAdoptionRun(sourceID, kind string, now int64) (AdoptionRun, error) {
+	run := AdoptionRun{RunID: signetdb.NewID("run"), SourceID: sourceID, Kind: kind, State: "running", StartedAt: now}
+	if s.db == nil {
+		return run, errors.New("adoption needs a signet.db signet")
+	}
+	if kind != "batch" && kind != "full-replace" {
+		return run, fmt.Errorf("unknown run kind %q", kind)
+	}
+	err := s.withAdoptionLock(func() error {
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		if err := activeSource(tx, sourceID); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(bg, sqlDoneGeneration, sourceID).Scan(&run.Generation); err != nil {
+			return err
+		}
+		if kind == "full-replace" {
+			var last int64 // never reuse a generation, even an aborted run's
+			if err := tx.QueryRowContext(bg, sqlLastGeneration, sourceID).Scan(&last); err != nil {
+				return err
+			}
+			run.Generation = last + 1
+		}
+		_, err = tx.ExecContext(bg, `INSERT INTO adoption_runs (run_id, source_id, kind, generation, started_at, state)
+			VALUES (?, ?, ?, ?, ?, 'running')`, run.RunID, sourceID, kind, run.Generation, now)
+		return err
+	})
+	return run, err
+}
+
+func activeSource(tx *signetdb.Tx, sourceID string) error {
+	var state string
+	err := tx.QueryRowContext(bg, "SELECT state FROM adoption_sources WHERE source_id = ?", sourceID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && state != "active" {
+		return ErrSourceInactive
+	}
+	return err
+}
+
+// EndAdoptionRun ends a running run: state "failed" or "aborted" with a
+// generic code, or "done" with counts. A run that has already ended is
+// left as it is.
+func (s *Store) EndAdoptionRun(runID, state string, counts *AdoptionCounts, code string, now int64) error {
+	if s.db == nil {
+		return errors.New("adoption needs a signet.db signet")
+	}
+	if state != "failed" && state != "aborted" && state != "done" {
+		return fmt.Errorf("unknown end state %q", state)
+	}
+	var raw any
+	if counts != nil {
+		b, err := json.Marshal(counts)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	return s.withAdoptionLock(func() error {
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(bg, `UPDATE adoption_runs SET state = ?, finished_at = ?, counts = coalesce(?, counts), error = ?
+			WHERE run_id = ? AND state = 'running'`, state, now, raw, text(code), runID)
+		return err
+	})
+}
+
+// RunningAdoptionRuns lists the runs still marked running.
+func (s *Store) RunningAdoptionRuns() ([]AdoptionRun, error) {
+	if s.db == nil {
+		return nil, errors.New("adoption needs a signet.db signet")
+	}
+	return readTx(s.db, func(q querier) ([]AdoptionRun, error) {
+		rows, err := q.QueryContext(bg, `SELECT run_id, source_id, kind, state, coalesce(generation, 0), started_at FROM adoption_runs
+			WHERE state = 'running' ORDER BY started_at, run_id`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []AdoptionRun
+		for rows.Next() {
+			var r AdoptionRun
+			if err := rows.Scan(&r.RunID, &r.SourceID, &r.Kind, &r.State, &r.Generation, &r.StartedAt); err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
+	})
+}
+
+// AdoptedHashes maps each of a source's items' external IDs to its content
+// hash: what a commit compares its staged items with, read without the
+// writer.
+func (s *Store) AdoptedHashes(sourceID string) (map[string]string, error) {
+	if s.db == nil {
+		return nil, errors.New("adoption needs a signet.db signet")
+	}
+	return readTx(s.db, func(q querier) (map[string]string, error) {
+		rows, err := q.QueryContext(bg, sqlAdoptedHashes, sourceID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[string]string{}
+		for rows.Next() {
+			var id, sha string
+			if err := rows.Scan(&id, &sha); err != nil {
+				return nil, err
+			}
+			out[id] = sha
+		}
+		return out, rows.Err()
+	})
+}
+
+// ApplyAdoptionSlice runs one slice as one write transaction under the
+// signet's writer lock. The source must be active and the run running.
+func (s *Store) ApplyAdoptionSlice(sl AdoptionSlice) (AdoptionCounts, error) {
+	var counts AdoptionCounts
+	if s.db == nil {
+		return counts, errors.New("adoption needs a signet.db signet")
+	}
+	device, err := s.db.db.Meta(bg, "server_device_id")
+	if err != nil {
+		return counts, err
+	}
+	err = s.withAdoptionLock(func() error {
+		counts = AdoptionCounts{}
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		if err := activeSource(tx, sl.SourceID); err != nil {
+			return err
+		}
+		var state string
+		if err := tx.QueryRowContext(bg, "SELECT state FROM adoption_runs WHERE run_id = ? AND source_id = ?", sl.RunID, sl.SourceID).Scan(&state); err != nil {
+			return err
+		}
+		if state != "running" {
+			return ErrRunEnded
+		}
+		recorded := false
+		record := func() error {
+			if recorded {
+				return nil
+			}
+			recorded = true
+			actor := signetdb.SystemActor
+			return tx.Record(signetdb.Provenance{DeviceID: device, Actor: &actor, Via: signetdb.ViaAdoption, SourceID: sl.SourceID}, sl.At)
+		}
+		for _, it := range sl.Upserts {
+			work.adopted.Add(1)
+			var have string
+			err := tx.QueryRowContext(bg, sqlAdoptedHash, sl.SourceID, it.ExternalID).Scan(&have)
+			if err == nil && have == it.SHA256 {
+				counts.Unchanged++
+				continue
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err := record(); err != nil {
+				return err
+			}
+			var at any
+			if it.At != nil {
+				at = *it.At
+			}
+			if _, err := tx.ExecContext(bg, `INSERT INTO adopted_items (item_id, source_id, external_id, kind, title, body, source_scope,
+				original_author, original_at, locator, content_sha256, generation, write_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (source_id, external_id) DO UPDATE SET kind = excluded.kind, title = excluded.title, body = excluded.body,
+				source_scope = excluded.source_scope, original_author = excluded.original_author, original_at = excluded.original_at,
+				locator = excluded.locator, content_sha256 = excluded.content_sha256, generation = excluded.generation, write_id = excluded.write_id`,
+				it.ItemID, sl.SourceID, it.ExternalID, it.Kind, it.Title, it.Body, text(it.Topic), text(it.Author), at, text(it.Locator),
+				it.SHA256, sl.Generation, tx.WriteID); err != nil {
+				return err
+			}
+			if err := searchindex.IndexAdopted(bg, tx, it.ItemID); err != nil {
+				return err
+			}
+			if err := itemID(tx, it.ItemID, "adopted"); err != nil {
+				return err
+			}
+			counts.Upserted++
+		}
+		for _, ext := range sl.Deletes {
+			work.adopted.Add(1)
+			var id string
+			err := tx.QueryRowContext(bg, sqlAdoptedID, sl.SourceID, ext).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := record(); err != nil {
+				return err
+			}
+			if err := deleteAdopted(tx, id); err != nil {
+				return err
+			}
+			counts.Deleted++
+		}
+		if sl.Done != nil {
+			b, err := json.Marshal(sl.Done.Add(counts))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(bg, "UPDATE adoption_runs SET state = 'done', finished_at = ?, counts = ? WHERE run_id = ?", sl.At, string(b), sl.RunID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return counts, err
+}
+
+// AdoptionRunSummary is a run as `mandalore adopt list` and signet_status
+// show it; Error is only ever a generic code.
+type AdoptionRunSummary struct {
+	RunID      string          `json:"run_id"`
+	Kind       string          `json:"kind"`
+	State      string          `json:"state"`
+	Generation int64           `json:"generation"`
+	StartedAt  string          `json:"started_at"`
+	FinishedAt string          `json:"finished_at,omitempty"`
+	Counts     *AdoptionCounts `json:"counts,omitempty"`
+	Error      string          `json:"error,omitempty"`
+}
+
+// AdoptionSummary is a source's item count and its latest run.
+func (s *Store) AdoptionSummary(sourceID string) (int, *AdoptionRunSummary, error) {
+	if s.db == nil {
+		return 0, nil, errors.New("adoption needs a signet.db signet")
+	}
+	type result struct {
+		n   int
+		run *AdoptionRunSummary
+	}
+	r, err := readTx(s.db, func(q querier) (result, error) {
+		var out result
+		if err := q.QueryRowContext(bg, sqlAdoptedCount, sourceID).Scan(&out.n); err != nil {
+			return out, err
+		}
+		var run AdoptionRunSummary
+		var started int64
+		var finished sql.NullInt64
+		var counts, code sql.NullString
+		err := q.QueryRowContext(bg, sqlLastRun, sourceID).Scan(
+			&run.RunID, &run.Kind, &run.State, &run.Generation, &started, &finished, &counts, &code)
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		run.StartedAt, run.Error = formatNanos(started), code.String
+		if finished.Valid {
+			run.FinishedAt = formatNanos(finished.Int64)
+		}
+		if counts.Valid {
+			run.Counts = &AdoptionCounts{}
+			if err := json.Unmarshal([]byte(counts.String), run.Counts); err != nil {
+				return out, err
+			}
+		}
+		out.run = &run
+		return out, nil
+	})
+	return r.n, r.run, err
+}

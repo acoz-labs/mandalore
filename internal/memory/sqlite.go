@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
@@ -34,6 +35,12 @@ type sqliteStore struct {
 
 	mu sync.Mutex // one write at a time in this process
 	tx *signetdb.Tx
+	// adopting counts adoption writes taking or holding mu. A write that
+	// finds mu held by one waits it out (adoptionWait) instead of failing
+	// at once: an adoption slice holds the writer at most about a second
+	// (08-adopting-foundlings.md), and a client retrying in step with the
+	// slices could otherwise be refused every time.
+	adopting atomic.Int32
 
 	// migration is set while ImportFrom2x maps a 2.x signet: writes rows
 	// come one per 2.x authorship and time (migrationWrites), tagged with
@@ -140,7 +147,7 @@ type committed struct {
 // gets ErrWriterBusy, as a second 2.x writer does.
 func (b *sqliteStore) lock(fn func() error) (committed, error) {
 	var c committed
-	if !b.mu.TryLock() {
+	if !b.mu.TryLock() && !b.waitOutAdoption() {
 		return c, ErrWriterBusy
 	}
 	defer b.mu.Unlock()
@@ -176,6 +183,26 @@ func (b *sqliteStore) lock(fn func() error) (committed, error) {
 		return c, ErrWriterBusy
 	}
 	return c, err
+}
+
+// adoptionWait bounds how long a write waits out adoption writes: longer
+// than one slice's bound, so a write never fails behind a single slice.
+const adoptionWait = 2 * time.Second
+
+// waitOutAdoption takes mu once the adoption writes holding it are done,
+// within adoptionWait. A write behind anything else (a nested write, a
+// tool write) still fails at once.
+func (b *sqliteStore) waitOutAdoption() bool {
+	deadline := time.Now().Add(adoptionWait)
+	for {
+		if b.mu.TryLock() {
+			return true
+		}
+		if b.adopting.Load() == 0 || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // readTx runs a loader's queries in one read transaction, so they all see
@@ -1043,8 +1070,11 @@ func loadRegistrations(q querier) ([]FoundlingRegistration, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 3.0 settings revisions (schema version 3, `mandalore adopt`) aren't
+	// 2.x registrations; the 2.x foundling tools see only those.
 	rows, err := q.QueryContext(bg, `SELECT revision_id, source_id, schema_version, name, description, mode, branch, source_signet_id,
-		source_kind, locator, pin_algorithm, pin, state, change_reason, write_id FROM adoption_source_revisions ORDER BY revision_id`)
+		source_kind, locator, pin_algorithm, pin, state, change_reason, write_id FROM adoption_source_revisions
+		WHERE schema_version < 3 ORDER BY revision_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1443,7 +1473,7 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
 	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks
 	UNION SELECT todo_id, 'todo' FROM todos UNION SELECT attachment_id, 'attachment' FROM attachments
-	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes`
+	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes UNION SELECT item_id, 'adopted' FROM adopted_items`
 
 // CheckDB checks a SQLite signet without changing it.
 // checkBetweenReads runs between CheckDB's derived and stored reads; a
