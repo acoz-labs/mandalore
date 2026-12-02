@@ -185,3 +185,24 @@ func putChaincodeRemoval(tx *signetdb.Tx, id, reason string, proposalID *string)
 	}
 	return searchindex.IndexChaincode(bg, tx, id)
 }
+
+// RemoveChaincode removes a chain code for an accepted proposal, in the
+// batch's write, if it still exists, isn't removed and no current version
+// cites it; otherwise it is ErrStaleHeads and nothing is written.
+func (b *Batch) RemoveChaincode(id, reason, proposalID string) error {
+	tx, err := b.s.store.db.writing()
+	if err != nil {
+		return err
+	}
+	st, err := removalState(tx, id)
+	if err != nil {
+		return err
+	}
+	if !st.Exists || st.Removed || st.Cited {
+		return ErrStaleHeads
+	}
+	if _, err := b.WriteID(); err != nil {
+		return err
+	}
+	return putChaincodeRemoval(tx, id, reason, &proposalID)
+}

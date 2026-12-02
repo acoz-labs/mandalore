@@ -55,6 +55,10 @@ const (
 	// KindNote is a finding with no action to apply, proposals only: the
 	// audit's catch-all bounties, near-duplicate names and the like.
 	KindNote = "note"
+	// KindRemoveChaincode, only proposed and only for one of the audit's
+	// removal candidates, removes an uncited chain code's text and
+	// snapshot (12-chain-codes.md, Removal).
+	KindRemoveChaincode = "remove_chaincode"
 	// KindLabel writes a one-line context label for a puck piece.
 	KindLabel = "label"
 )
@@ -151,6 +155,12 @@ type Action struct {
 	// inputs) and its one-line label.
 	ItemID string `json:"item_id,omitempty"`
 	Label  string `json:"label,omitempty"`
+	// ChaincodeID names a remove_chaincode proposal's chain code;
+	// NewestCitation, set by the server, is its newest citation when
+	// proposed, so a declined proposal returns only when its citations
+	// change.
+	ChaincodeID    string `json:"chaincode_id,omitempty"`
+	NewestCitation string `json:"newest_citation,omitempty"`
 	// Proposal and Rationale make a propose action: the action proposed
 	// (revise or withdraw) and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
@@ -169,11 +179,12 @@ type Proposed struct {
 	Summary         string        `json:"summary,omitempty"`
 	Body            string        `json:"body,omitempty"`
 	Reason          string        `json:"reason,omitempty"`
+	ChaincodeID     string        `json:"chaincode_id,omitempty"`
 }
 
 func (p Proposed) action() Action {
 	return Action{Kind: p.Kind, RecordID: p.RecordID, ContentHeads: p.ContentHeads, VisibilityHeads: p.VisibilityHeads, MoveHeads: p.MoveHeads,
-		Scope: p.Scope, Summary: p.Summary, Body: p.Body, Reason: p.Reason}
+		Scope: p.Scope, Summary: p.Summary, Body: p.Body, Reason: p.Reason, ChaincodeID: p.ChaincodeID}
 }
 
 // Errors a claim, report or decision can return.
@@ -458,9 +469,17 @@ func validate(job *Job, a Action) error {
 	}
 	in := inner(a)
 	if a.Kind == KindPropose {
-		if a.Proposal == nil || !slices.Contains([]string{KindRevise, KindWithdraw, KindFile, KindNote}, a.Proposal.Kind) || strings.TrimSpace(a.Rationale) == "" {
-			return fmt.Errorf("%w: a proposal needs a revise, withdraw, file or note action and a rationale", ErrInvalid)
+		if a.Proposal == nil || !slices.Contains([]string{KindRevise, KindWithdraw, KindFile, KindNote, KindRemoveChaincode}, a.Proposal.Kind) || strings.TrimSpace(a.Rationale) == "" {
+			return fmt.Errorf("%w: a proposal needs a revise, withdraw, file, note or remove_chaincode action and a rationale", ErrInvalid)
 		}
+		if a.Proposal.Kind == KindRemoveChaincode {
+			if a.Proposal.RecordID != "" || !removalCandidates(job)[a.Proposal.ChaincodeID] {
+				return fmt.Errorf("%w: remove_chaincode names one of the job's removal candidates, and no record", ErrInvalid)
+			}
+		}
+	}
+	if a.Kind != KindPropose && a.ChaincodeID != "" {
+		return fmt.Errorf("%w: only a proposal names a chain code", ErrInvalid)
 	}
 	needsRecord := in.Kind == KindRevise || in.Kind == KindWithdraw || in.Kind == KindFile
 	switch {
@@ -601,6 +620,21 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			in, rationale := inner(a), a.Reason
 			if a.Kind == KindPropose {
 				rationale = a.Rationale
+			}
+			if in.Kind == KindRemoveChaincode {
+				// Still uncited, unremoved and old enough now; the key names
+				// its newest citation as the server reads it.
+				st, err := m.RemovalState(in.ChaincodeID)
+				if err != nil {
+					return err
+				}
+				if !st.Exists || st.Removed || st.Cited || now.Sub(st.CapturedAt) < memory.RemovalAge {
+					out.Stale++
+					continue
+				}
+				in.NewestCitation = st.NewestCitation
+				propose(in, rationale, false)
+				continue
 			}
 			t, known := ts[in.RecordID]
 			if in.RecordID != "" && (!known || !placed(job, in.Kind, t.head, m.ID()) || (len(in.ContentHeads) > 0 && !current(in, t))) {
@@ -911,7 +945,8 @@ func normalized(a Action) Action {
 // never text a withdrawal doesn't use.
 func key(a Action) string {
 	n := normalized(a)
-	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads, Scope: n.Scope}
+	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads, Scope: n.Scope,
+		ChaincodeID: n.ChaincodeID, NewestCitation: n.NewestCitation}
 	switch n.Kind {
 	case KindRevise:
 		k.Summary, k.Body = n.Summary, n.Body
@@ -1010,6 +1045,14 @@ func Open(m *memory.Service, scope string, all bool) ([]Proposal, error) {
 // unchanged reports whether a proposal's target still has the heads it was
 // made on.
 func unchanged(m *memory.Service, p Proposal) (bool, error) {
+	if p.Action.Kind == KindRemoveChaincode {
+		// Lapsed once cited, removed, or cited differently since.
+		st, err := m.RemovalState(p.Action.ChaincodeID)
+		if err != nil {
+			return false, err
+		}
+		return st.Exists && !st.Removed && !st.Cited && st.NewestCitation == p.Action.NewestCitation, nil
+	}
 	if p.Action.RecordID == "" {
 		return true, nil // a note on no record
 	}
@@ -1123,6 +1166,17 @@ func Decide(ctx context.Context, m *memory.Service, proposalID string, accept bo
 				out.ID = mv.ID
 			case KindNote:
 				// A finding with no action: the decision is the record.
+			case KindRemoveChaincode:
+				err := b.RemoveChaincode(p.Action.ChaincodeID, reason, p.ID)
+				if errors.Is(err, memory.ErrStaleHeads) {
+					// Cited or removed since: the proposal lapses.
+					state = "lapsed"
+					break
+				}
+				if err != nil {
+					return err
+				}
+				out.ID = p.Action.ChaincodeID
 			default:
 				return fmt.Errorf("%w: a proposal of kind %q", ErrInvalid, p.Action.Kind)
 			}
@@ -1722,8 +1776,16 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM records)").Scan(&records); err != nil {
 				return out, err
 			}
-			if records == 1 {
-				if err := enqueue(TypeOrganisationAudit, "", map[string]any{}); err != nil {
+			candidates, err := auditCandidates(m, db, now)
+			if err != nil {
+				return out, err
+			}
+			if records == 1 || len(candidates) > 0 {
+				inputs := map[string]any{}
+				if len(candidates) > 0 {
+					inputs["removal_candidates"] = candidates
+				}
+				if err := enqueue(TypeOrganisationAudit, "", inputs); err != nil {
 					return out, err
 				}
 			}
@@ -1854,4 +1916,60 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()
 	b.Unlabelled = b.UnlabelledByClass["puck"]
 	return b, err
+}
+
+// Removal candidates an audit lists (the plan's deviation on proposals):
+// at most AuditCandidates, oldest first, within AuditCandidateBytes of
+// input, leaving out any with an open or declined proposal naming its
+// newest citation.
+const (
+	AuditCandidates     = 20
+	AuditCandidateBytes = 8 << 10
+)
+
+func auditCandidates(m *memory.Service, db *sql.DB, now time.Time) ([]memory.RemovalCandidate, error) {
+	rows, err := db.Query(`SELECT (action ->> '$.chaincode_id') || '@' || COALESCE(action ->> '$.newest_citation', '') FROM proposals
+		WHERE state IN ('open', 'declined') AND action ->> '$.kind' = ?`, KindRemoveChaincode)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		known[k] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	all, err := m.RemovalCandidates(now, AuditCandidates, func(c memory.RemovalCandidate) bool { return known[c.ChaincodeID+"@"+c.NewestCitation] })
+	if err != nil {
+		return nil, err
+	}
+	out := []memory.RemovalCandidate{}
+	size := 0
+	for _, c := range all {
+		raw, _ := json.Marshal(c)
+		if size += len(raw); size > AuditCandidateBytes {
+			break
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// removalCandidates are an audit job's listed candidates, by chain code.
+func removalCandidates(job *Job) map[string]bool {
+	var in struct {
+		Candidates []memory.RemovalCandidate `json:"removal_candidates"`
+	}
+	_ = json.Unmarshal(job.Inputs, &in)
+	out := map[string]bool{}
+	for _, c := range in.Candidates {
+		out[c.ChaincodeID] = true
+	}
+	return out
 }

@@ -38,7 +38,9 @@ func indexed(plan string, indexes []string) string {
 		}
 	}
 	for _, line := range strings.Split(plan, "\n") {
-		if strings.HasPrefix(line, "SCAN ") && !strings.Contains(line, "USING") {
+		// SQLite's one constant row, and json_each over one row's JSON (a
+		// record's heads), aren't tables.
+		if strings.HasPrefix(line, "SCAN ") && !strings.Contains(line, "USING") && line != "SCAN CONSTANT ROW" && !strings.Contains(line, "VIRTUAL TABLE") {
 			return "scans: " + line
 		}
 	}
@@ -77,6 +79,8 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		{"a revision's carried citations", sqlCarriedOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
 		{"a block version's carried citations", sqlCarriedOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
 		{"citations dropped since a parent", sqlDroppedSince, []any{"rev-p", "rev-x"}, []string{"citations_by_revision"}},
+		{"whether a current version cites a chain code", sqlCurrentlyCited, []any{"chc-x"}, []string{"citations_by_chaincode", "puck_versions_by_puck"}},
+		{"a chain code's newest citation", sqlNewestCitation, []any{"chc-x"}, []string{"citations_by_chaincode"}},
 		{"a live bookmark by URL", sqlLiveBookmarkByURL, []any{"https://example.com/"}, []string{"chaincode_captures_by_url"}},
 		{"a revision's citation count", sqlCitationCountOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
 		{"a block version's citation count", sqlCitationCountOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
@@ -94,7 +98,7 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 	}
 	defer w.Close()
 	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope",
-		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version"} {
+		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version", "citations_by_chaincode", "puck_versions_by_puck"} {
 		def := ""
 		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {
 			t.Fatalf("%s: %v", ix, err)

@@ -234,3 +234,36 @@ func TestBookmarkImportImportsNoFetcher(t *testing.T) {
 		}
 	}
 }
+
+// /b/ stops serving a removed chain code's snapshot at once, and serves
+// the same bytes again while anything live names them.
+func TestRemovedSnapshotIsNotServed(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "snapgone")
+	e := startOAuth(t, sig)
+	c := captureText(t, e, "snap-gone-00000001", "A snapshot to remove.")
+	id, sha := c["chaincode_id"].(string), c["sha256"].(string)
+	e.enrollOwner(t)
+	if r, _ := get(t, e.browser, "/b/"+sha); r.StatusCode != http.StatusOK {
+		t.Fatalf("before removal: %d", r.StatusCode)
+	}
+	g := e.server.signets["/mcp"]
+	store, _ := g.memory.Store()
+	actor := "Synthetic Owner"
+	if _, err := store.DB().Write(context.Background(), signetdb.Provenance{DeviceID: g.device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+		if _, err := w.ExecContext(context.Background(), "INSERT INTO chaincode_removals (chaincode_id, reason, write_id) VALUES (?, 'test', ?)", id, w.WriteID); err != nil {
+			return err
+		}
+		_, err := w.ExecContext(context.Background(), "DELETE FROM chaincode_text WHERE chaincode_id = ?", id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r, body := get(t, e.browser, "/b/"+sha); r.StatusCode != http.StatusGone || strings.Contains(body, "A snapshot") {
+		t.Fatalf("after removal: %d %q", r.StatusCode, body)
+	}
+	tool(t, e, "attachment_save", map[string]any{"request_id": "snap-gone-00000002", "attachment": map[string]any{"scope": orchardScope, "name": "same.txt",
+		"media_type": "text/plain", "content": base64.StdEncoding.EncodeToString([]byte("A snapshot to remove."))}})
+	if r, _ := get(t, e.browser, "/b/"+sha); r.StatusCode != http.StatusOK {
+		t.Fatalf("an attachment with the same bytes: %d", r.StatusCode)
+	}
+}

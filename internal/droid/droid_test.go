@@ -1384,3 +1384,135 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 		t.Fatalf("revert left %q", label(chainItem))
 	}
 }
+
+// organisation-audit lists uncited chain codes 7 days old and proposes
+// their removal; only a listed one can be proposed, a cited one never; a
+// decline holds until its citations change; a citation since lapses a
+// proposal; accepting removes text and snapshot and keeps the metadata
+// and citations (acceptance 5).
+func TestChaincodeRemovalProposals(t *testing.T) {
+	f := newFixture(t)
+	uncited := fixtureChaincode(t, f, "removal-chc-uncited", "Old advice on hedges.")
+	cited := fixtureChaincode(t, f, "removal-chc-cited", "Current advice on hedges.")
+	later := fixtureChaincode(t, f, "removal-chc-later", "Advice cited after the proposal.")
+	cite := func(key, id string, supersede *memory.Revision, cites []memory.CiteWrite) memory.Revision {
+		t.Helper()
+		w := memory.Write{Kind: "fact", Summary: "Hedges " + key, Body: "Synthetic.", Basis: "user-direction", Reason: "Synthetic", Cites: &cites}
+		if supersede != nil {
+			w.RecordID, w.Supersedes = supersede.RecordID, []string{supersede.ID}
+		}
+		r, err := f.m.Typed().RememberIdempotent("removal-save-"+key, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cite("cited", cited, nil, []memory.CiteWrite{{ChaincodeID: cited}})
+	when := f.now.Add(memory.RemovalAge + time.Hour)
+	var tr Triggers
+	audit := func(now time.Time) *Job {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Queue(f.m, DefaultLimits, now); err != nil {
+			t.Fatal(err)
+		}
+		job, err := Claim(f.m, "droid-a", []string{TypeOrganisationAudit}, DefaultLimits, now)
+		if err != nil || job == nil {
+			t.Fatalf("claim %+v %v", job, err)
+		}
+		return job
+	}
+	job := audit(when)
+	listed := removalCandidates(job)
+	if !listed[uncited] || !listed[later] || listed[cited] || len(listed) != 2 {
+		t.Fatalf("candidates %s", job.Inputs)
+	}
+	propose := func(id string) Action {
+		return Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "Nothing cites it."}
+	}
+	m := f.as(job.ID)
+	for name, a := range map[string]Action{
+		"not listed":     propose(cited),
+		"with a record":  {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: uncited, RecordID: f.records["fact"].RecordID}, Rationale: "x"},
+		"not a proposal": {Kind: KindRemoveChaincode, ChaincodeID: uncited},
+	} {
+		if _, err := Report(m, "droid-a", job.ID, []Action{a}, DefaultLimits, when); !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	out, err := Report(m, "droid-a", job.ID, []Action{propose(uncited), propose(later)}, DefaultLimits, when)
+	if err != nil || len(out.Proposals) != 2 || len(out.Applied) != 0 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	// Proposed, not removed.
+	if st, _ := f.m.RemovalState(uncited); st.Removed {
+		t.Fatal("a proposal removed the chain code")
+	}
+	// Declined: not listed again while its citations stand.
+	if d, err := Decide(context.Background(), f.m, out.Proposals[0], false, when); err != nil || d.State != "declined" {
+		t.Fatalf("decline %+v %v", d, err)
+	}
+	// Cited since: the other proposal lapses when decided.
+	cite("later", later, nil, []memory.CiteWrite{{ChaincodeID: later}})
+	if d, err := Decide(context.Background(), f.m, out.Proposals[1], true, when); err != nil || d.State != "lapsed" {
+		t.Fatalf("a proposal on a chain code cited since: %+v %v", d, err)
+	}
+	when = when.Add(AuditEvery + time.Hour)
+	if job := audit(when); removalCandidates(job)[uncited] {
+		t.Fatalf("a declined candidate came back: %s", job.Inputs)
+	} else if _, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, when); err != nil {
+		t.Fatal(err)
+	}
+	// Its citations change (cited, then the citation dropped): listed again.
+	r := cite("uncited", uncited, nil, []memory.CiteWrite{{ChaincodeID: uncited}})
+	cite("uncited-drop", uncited, &r, []memory.CiteWrite{})
+	when = when.Add(AuditEvery + time.Hour)
+	job = audit(when)
+	if !removalCandidates(job)[uncited] {
+		t.Fatalf("citations changed, not listed: %s", job.Inputs)
+	}
+	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{propose(uncited)}, DefaultLimits, when)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	if d, err := Decide(context.Background(), f.m, out.Proposals[0], true, when); err != nil || d.State != "accepted" {
+		t.Fatalf("accept %+v %v", d, err)
+	}
+	st, _ := f.m.RemovalState(uncited)
+	view, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
+	if !st.Removed || err != nil || !view.Removed || view.Text != nil || view.SHA256 == nil || view.Title == "" || len(view.Captures) != 1 {
+		t.Fatalf("after accepting: %+v %+v %v", st, view, err)
+	}
+	if cs, _ := f.m.RevisionCitations([]string{r.ID}); len(cs[r.ID]) != 1 {
+		t.Fatalf("citations kept: %v", cs)
+	}
+	// The snapshot isn't served from now on; its bytes stay until the
+	// weekly sweep, run once its mark is past 30 days, deletes them.
+	ctx, sha := context.Background(), *view.SHA256
+	if _, err := f.m.Blob(sha); !errors.Is(err, signetdb.ErrSnapshotRemoved) {
+		t.Fatalf("served after removal: %v", err)
+	}
+	store, _ := f.m.Store()
+	if data, err := store.DB().Blob(ctx, sha); err != nil || len(data) == 0 {
+		t.Fatalf("bytes gone before the sweep: %v", err)
+	}
+	// The sweep marks it unreferenced as if 31 days ago (the delete
+	// trigger reads SQLite's own clock, so only the mark can move).
+	past, err := signetdb.Open(ctx, f.m.Root(), signetdb.Options{Now: func() time.Time { return time.Now().Add(-31 * 24 * time.Hour) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := past.SweepBlobs(ctx)
+	past.Close()
+	if err != nil || first.Marked != 1 {
+		t.Fatalf("marking: %+v %v", first, err)
+	}
+	if res, err := store.DB().SweepBlobs(ctx); err != nil || first.Deleted+res.Deleted != 1 {
+		t.Fatalf("the sweep past 30 days: %+v %+v %v", first, res, err)
+	}
+	if _, err := store.DB().Blob(ctx, sha); !errors.Is(err, signetdb.ErrContentRemoved) {
+		t.Fatalf("bytes after the sweep: %v", err)
+	}
+}
