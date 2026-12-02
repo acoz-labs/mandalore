@@ -22,6 +22,10 @@ var itemRules = []struct{ name, query string }{
 	{"attachment text not written by a version of its attachment naming its bytes", `SELECT x.attachment_id FROM attachment_text x
 		LEFT JOIN attachment_versions v ON v.version_id = x.version_id
 		WHERE v.version_id IS NULL OR v.attachment_id <> x.attachment_id OR v.blob_sha256 IS NOT x.blob_sha256`},
+	{"chain code with no capture", `SELECT c.chaincode_id FROM chaincodes c
+		WHERE NOT EXISTS (SELECT 1 FROM chaincode_captures x WHERE x.chaincode_id = c.chaincode_id)`},
+	{"chain code whose kind and snapshot disagree (a bookmark has none, every other kind has one)", `SELECT chaincode_id FROM chaincodes
+		WHERE (kind = 'bookmark') <> (blob_sha256 IS NULL)`},
 }
 
 // checkItems lists every broken item rule as "<rule>: <id>".

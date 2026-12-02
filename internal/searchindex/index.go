@@ -45,6 +45,7 @@ const (
 	ClassPuck       = "puck"
 	ClassTodo       = "todo"
 	ClassAttachment = "attachment"
+	ClassChaincode  = "chaincode"
 )
 
 // embedded are the classes the embedder reads: an allow-list, so a class
@@ -424,6 +425,7 @@ var sources = []source{
 	{ClassJournal, "SELECT entry_id FROM journal_entries ORDER BY entry_id", journalItem},
 	{ClassTodo, "SELECT todo_id FROM todos ORDER BY todo_id", todoItems},
 	{ClassAttachment, "SELECT attachment_id FROM attachments ORDER BY attachment_id", attachmentItems},
+	{ClassChaincode, "SELECT chaincode_id FROM chaincodes ORDER BY chaincode_id", chaincodeItems},
 }
 
 func listOwners(ctx context.Context, q Reader, query string) ([]string, error) {

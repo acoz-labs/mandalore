@@ -177,3 +177,47 @@ func IndexAttachment(ctx context.Context, tx Querier, attachmentID string) error
 	}
 	return replace(ctx, tx, ClassAttachment, attachmentID, items)
 }
+
+// chaincodeItems are a chain code's pieces: its text, while it has no
+// removal, split into sections and chunks as an attachment's is, under its
+// title. Chain codes have no bounty, so their pieces have no scope. Labels
+// are the chain code's own (its text never changes).
+func chaincodeItems(ctx context.Context, q Reader, chaincodeID string) ([]item, error) {
+	var title, text string
+	err := q.QueryRowContext(ctx, `SELECT c.title, t.text FROM chaincodes c JOIN chaincode_text t ON t.chaincode_id = c.chaincode_id
+		WHERE c.chaincode_id = ? AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)`, chaincodeID).Scan(&title, &text)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	labels, err := versionLabels(ctx, q, chaincodeID)
+	if err != nil {
+		return nil, err
+	}
+	var out []item
+	n := 0
+	for _, sec := range Sections(text) {
+		summary := title
+		if sec.Path != "" {
+			summary += " › " + sec.Path
+		}
+		for _, chunk := range chunks(sec.Text, puckChunkBytes) {
+			out = append(out, item{ItemID: fmt.Sprintf("%s#%d", chaincodeID, n), OwnerID: chaincodeID, Class: ClassChaincode,
+				Chunk: n, Label: labels[n], Summary: summary, Body: chunk, Identifiers: chaincodeID})
+			n++
+		}
+	}
+	return out, nil
+}
+
+// IndexChaincode replaces a chain code's pieces, in the write's
+// transaction.
+func IndexChaincode(ctx context.Context, tx Querier, chaincodeID string) error {
+	items, err := chaincodeItems(ctx, tx, chaincodeID)
+	if err != nil {
+		return err
+	}
+	return replace(ctx, tx, ClassChaincode, chaincodeID, items)
+}

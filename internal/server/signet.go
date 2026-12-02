@@ -72,6 +72,12 @@ type signet struct {
 	// server is the server serving this signet, for its health,
 	// observations and embedder.
 	server *Server
+	// storageBytes is the signet's running chain-code storage total,
+	// read from the signet until a read succeeds, then kept by each
+	// capture.
+	storageMu     sync.Mutex
+	storageLoaded bool
+	storageBytes  atomic.Int64
 }
 
 // timing is the backup loop's poll interval, canon's refresh interval and

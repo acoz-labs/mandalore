@@ -52,6 +52,9 @@ type Config struct {
 	// Gate chooses the per-prompt gate (docs/server.md); without it, 2.x's
 	// rules.
 	Gate *GateConfig `json:"gate,omitempty"`
+	// ChainCodes sets chain-code capture's limits (docs/server.md); without
+	// it, note 12's defaults.
+	ChainCodes *ChainCodeConfig `json:"chain_codes,omitempty"`
 	// ExtractBuild is the running binary's build string, which its
 	// extraction child must match (internal/extract). `mandalore serve`
 	// sets it at start; it isn't read from the file.
@@ -243,6 +246,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := c.Droid.validate(); err != nil {
+		return err
+	}
+	if err := c.ChainCodes.validate(); err != nil {
 		return err
 	}
 	if err := c.Gate.validate(c); err != nil {

@@ -162,6 +162,28 @@ type rawString struct{ data []byte }
 
 func (r *rawString) UnmarshalJSON(b []byte) error { r.data = b; return nil }
 
+// contentInPlace finds a decoded content value's bytes in raw, where the
+// decoder left them (the value aliases raw), and returns the base64
+// between its quotes with a copy of raw that has the value blanked, for
+// the strict decoder. A missing or null content returns nil and raw.
+func contentInPlace(raw []byte, c *rawString) ([]byte, []byte, error) {
+	if c == nil || c.data == nil || string(c.data) == "null" {
+		return nil, raw, nil
+	}
+	v := c.data
+	start := cap(raw) - cap(v)
+	if len(v) < 2 || start < 0 || start+len(v) > len(raw) || &raw[start] != &v[0] || v[0] != '"' || v[len(v)-1] != '"' {
+		return nil, nil, errors.New("content must be a JSON string")
+	}
+	content := v[1 : len(v)-1]
+	if bytes.IndexByte(content, '\\') >= 0 {
+		return nil, nil, errors.New("content is standard, padded base64 with no escapes or line breaks; nothing was saved")
+	}
+	skeleton := make([]byte, 0, len(raw)-len(content))
+	skeleton = append(append(append(skeleton, raw[:start]...), `""`...), raw[start+len(v):]...)
+	return content, skeleton, nil
+}
+
 // decodeAttachmentSave decodes attachment_save's input without copying
 // its content (up to 10.67 MiB of base64) the several times the strict
 // decoder would: the content's bytes are found in place, and the strict
@@ -182,21 +204,9 @@ func decodeAttachmentSave(raw []byte) (AttachmentSaveInput, []byte, error) {
 	if err := json.Unmarshal(raw, &lean); err != nil {
 		return in, nil, invalid
 	}
-	skeleton := raw
-	var content []byte
-	if c := lean.Attachment.Content; c != nil && c.data != nil && string(c.data) != "null" {
-		v := c.data
-		// The value aliases raw: find where, without searching.
-		start := cap(raw) - cap(v)
-		if len(v) < 2 || start < 0 || start+len(v) > len(raw) || &raw[start] != &v[0] || v[0] != '"' || v[len(v)-1] != '"' {
-			return in, nil, invalid
-		}
-		content = v[1 : len(v)-1]
-		if bytes.IndexByte(content, '\\') >= 0 {
-			return in, nil, errors.New("content is standard, padded base64 with no escapes or line breaks; nothing was saved")
-		}
-		skeleton = make([]byte, 0, len(raw)-len(content))
-		skeleton = append(append(append(skeleton, raw[:start]...), `""`...), raw[start+len(v):]...)
+	content, skeleton, err := contentInPlace(raw, lean.Attachment.Content)
+	if err != nil {
+		return in, nil, err
 	}
 	if strictjson.Decode(skeleton, &in, api.MaxInputBytes) != nil {
 		return in, nil, invalid
@@ -330,11 +340,14 @@ func (s *signet) getAttachment(id string, offset, limit, textOffset int) api.Env
 	return api.Failure("output.invalid", "This attachment's page is too large; read it with a smaller limit.", false)
 }
 
-// attachmentTool reports whether name is attachment_save, which dispatch
-// serves before taking the signet lock.
-func (s *signet) attachmentTool(ctx context.Context, c Client, name string, raw []byte) (*sdk.CallToolResult, bool) {
-	if name != "attachment_save" {
-		return nil, false
+// uploadTool serves attachment_save and chaincode_capture, which dispatch
+// runs before taking the signet lock: they fetch and extract outside it.
+func (s *signet) uploadTool(ctx context.Context, c Client, name string, raw []byte) (*sdk.CallToolResult, bool) {
+	switch name {
+	case "attachment_save":
+		return result(s.attachmentSave(ctx, c, raw)), true
+	case "chaincode_capture":
+		return result(s.chaincodeCapture(ctx, c, raw)), true
 	}
-	return result(s.attachmentSave(ctx, c, raw)), true
+	return nil, false
 }

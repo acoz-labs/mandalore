@@ -1431,7 +1431,8 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 	UNION SELECT label_id, 'label' FROM bounty_labels UNION SELECT event_id, 'visibility' FROM visibility_events
 	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
 	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks
-	UNION SELECT todo_id, 'todo' FROM todos UNION SELECT attachment_id, 'attachment' FROM attachments`
+	UNION SELECT todo_id, 'todo' FROM todos UNION SELECT attachment_id, 'attachment' FROM attachments
+	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes`
 
 // CheckDB checks a SQLite signet without changing it.
 func CheckDB(path string) (DBCheck, error) {

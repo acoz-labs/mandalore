@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/acoz-labs/mandalore/internal/extract"
+	"github.com/acoz-labs/mandalore/internal/fetch"
 	"github.com/acoz-labs/mandalore/internal/holotable"
 	"io"
 	"log"
@@ -63,6 +64,9 @@ type Server struct {
 	embedding sync.WaitGroup
 	// extractor extracts attachment and chain-code text in a bounded child.
 	extractor *extract.Runner
+	// fetcher fetches chain codes; captures counts them per installation.
+	fetcher  *fetch.Fetcher
+	captures *captureLimiter
 	// bodies admits MCP request bodies: per-device counts and the
 	// large-body slots (bodies.go).
 	bodies *bodyGate
@@ -151,6 +155,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	s.observations = newObservations()
 	s.bodies = newBodyGate()
+	fc, err := fetcherConfig(c)
+	if err != nil {
+		return nil, err
+	}
+	s.fetcher = fetch.New(fc)
+	s.captures = newCaptureLimiter()
 	// The extractor's child is this binary, resolved now, at start.
 	exe, err := os.Executable()
 	if err != nil {
@@ -386,11 +396,13 @@ func (s *Server) wait() {
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		refusal := &closeOnRefusal{ResponseWriter: w}
-		w = refusal
 		body := &readMark{ReadCloser: r.Body}
 		r.Body = body
-		defer refusal.finish(body)
+		// A request has a body to drain if it declares one or sends it
+		// chunked; GETs and the like don't.
+		refusal := &closeOnRefusal{ResponseWriter: w, body: body, hasBody: r.ContentLength != 0}
+		w = refusal
+		defer refusal.finish()
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/healthz" {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)

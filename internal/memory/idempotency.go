@@ -27,6 +27,8 @@ type writeIntent struct {
 	// Todo and Attachment are todo_save's and attachment_save's receipts.
 	Todo       *TodoReceipt       `json:"todo,omitempty"`
 	Attachment *AttachmentReceipt `json:"attachment,omitempty"`
+	// Chaincode is chaincode_capture's receipt.
+	Chaincode *ChaincodeReceipt `json:"chaincode,omitempty"`
 }
 
 // ErrRequestMismatch means a key was reused with different input or author.

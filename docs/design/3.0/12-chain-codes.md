@@ -292,8 +292,12 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     ZIP and other binary bodies declared as text are refused. With no
     declared type, the sniffed one is used if it's on the list. A charset
     is kept only if the decoder knows it, by its canonical name (UTF-7 is
-    dropped). The served snapshot is a download whatever its type, and
-    the extractor's own bounds cover what a PDF decompresses to.
+    dropped). `/b/` serves a snapshot as a download, except PNG, JPEG,
+    GIF and WebP judged by their bytes, which it serves as images. Every
+    snapshot is served with `nosniff` and a `sandbox` policy, so a
+    polyglot (image magic, then HTML) stays an image (#330 PR 5's
+    browser rows). The extractor's own bounds cover what a PDF
+    decompresses to.
 - **Errors.**
   - **Refused** means retrying can't help: the tool will answer
     `input.invalid`, or `limit.exceeded` when `Limit` marks a size
@@ -302,11 +306,78 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     except 429 and 5xx.
   - **Failed** may work later (`capture.failed`): a timeout, a
     connection or resolution failure, 429 or 5xx, or a busy fetcher.
+  - **What the agent sees** repeats only what it sent or what the remote
+    server answered (a scheme, a port, a literal address, a status, a
+    type). A host refused for what it resolved to, or for an address
+    it connected to, gets one reason, "the URL's host isn't a public
+    address this server may fetch", and a failed connection or request
+    gets a fixed phrase. The resolved address, the server's own or
+    refused networks, and the connection error go only to the server's
+    log, so a prompt-injected page can't map the inside network
+    through the tool (#339 review M1).
 - **Tests** reach only local servers. A resolver the test controls hands
   out public-looking addresses, and the test's dial routes each one to a
   local listener, failing the test if anything non-public is ever
   dialled. The host-form rows run through the production resolver to
   show it's never asked.
+
+### Build decisions (issue 4, #330 PR 5)
+
+- **`chaincode_capture`** takes `request_id` and either:
+  - `url`, to fetch; or
+  - `content` (standard base64, at most 8 MiB, carried as #330 PR 3's
+    large bodies) with its `media_type`, and optionally the `url` it came
+    from (http or https, no user info), shown as claimed, not verified.
+
+  Optional fields: `filename`, `title` (at most 512 bytes; defaults to the
+  text's first heading, the file name, or the URL's host and path) and,
+  for an image only, `description`.
+  - **Kinds.** `pdf` for a PDF, `image` for an image, `page` for HTML or
+    text from a URL, and `file` for HTML or text supplied without one.
+  - **Fetched captures** go through the fetcher (#330 PR 4). A supplied
+    file's declared type is checked against the same allow-list and
+    leading bytes.
+- **Extraction, with no partial text.** It runs in the extraction child,
+  outside the signet's lock. Any failed extraction fails the capture:
+  `capture.failed` (retryable), or `limit.exceeded` for a PDF over its
+  page or text cap. Nothing is stored either way. HTML and text cut at
+  2 MiB are stored, marked `truncated` in the receipt. An image's text is
+  the agent's `description` (at most 4 KiB), stored when the chain code is
+  created; `get` marks it `text_source: "agent"`.
+- **De-duplication.** Bytes that already make a live chain code skip
+  extraction and the storage check, and add a `chaincode_captures` row to
+  it (`deduplicated: true`).
+  - **Every chain code has at least one capture row.** A capture with no
+    final URL and no status is claimed: supplied, or a bookmark.
+  - **`get` on a chain code** lists its captures, newest first, and up to
+    20 other chain codes captured from its URL (`same_url`), by
+    `chaincode_captures(url)`.
+- **Limits.**
+  - **Rate:** 30 captures an hour per installation and signet, in server
+    memory: every call that reaches the fetcher or the store counts,
+    refused ones included, and a restart resets it.
+  - **Storage:** a running total of live snapshot bytes per signet, each
+    blob counted once, summed from the signet once and kept by each
+    capture. A capture past `chain_codes.max_storage_bytes` (default
+    1 GiB) is `limit.exceeded`.
+- **Search.** `in: ["chaincode"]` finds chain-code pieces by keyword,
+  signet-wide (chain codes have no bounty), one hit per chain code, apart
+  from records. They aren't embedded, and `memory_context` never injects
+  them.
+- **The fetcher's carry-ins from #334's review.**
+  - **L2:** when the server's network interfaces can't be read, every
+    fetch is refused.
+  - **L1:** `chain_codes.refused_networks` refuses further networks, such
+    as a router's public address (the 3.0.0 release notes' owner step).
+  - **L3:** permanent test rows cover redirects to literal addresses and
+    odd host forms.
+- **Acceptance 4, in a real browser** (`bin/holotable-browser-test`). A
+  captured HTML snapshot whose script, `onerror`, `onload` and frame would
+  reach canaries is opened directly, then embedded by a page on the
+  server's origin as iframe, object, embed, script and stylesheet, and its
+  link clicked. No canary fires: `/b/` serves it as a download under
+  `sandbox`. The calibration serves the same snapshot inline as
+  `text/html`, and all four canaries fire.
 
 ## Reasons
 
