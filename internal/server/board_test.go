@@ -69,16 +69,26 @@ type pageScene struct {
 	known map[string][2]float64
 	base  map[string]map[string]any
 	rng   *rand.Rand
+	// last is when the stream last brought elements, for tests that wait
+	// for it to go quiet; the convergence test waits by seq instead.
+	last time.Time
 	// seq is the puck sequence number the page's stream has caught up
 	// to; ended, that the stream closed. changed wakes reach.
 	seq     int64
 	ended   bool
 	changed *sync.Cond
+	// While a batch is in flight, pushes wait for its answer, as the
+	// board module's do: a push can carry the batch's own write before
+	// the answer says it was saved (#346). copies counts each element's
+	// server copies pushed, held or not.
+	sending bool
+	held    []sseEvent
+	copies  map[string]int
 }
 
 func newPageScene(block string, seed uint64) *pageScene {
 	p := &pageScene{block: block, els: map[string]map[string]any{}, known: map[string][2]float64{}, base: map[string]map[string]any{},
-		rng: rand.New(rand.NewPCG(seed, 3))}
+		rng: rand.New(rand.NewPCG(seed, 3)), copies: map[string]int{}}
 	p.changed = sync.NewCond(&p.mu)
 	return p
 }
@@ -214,7 +224,9 @@ func (p *pageScene) receive(e map[string]any) {
 func (p *pageScene) apply(ev sseEvent) {
 	if ev.Event == "puck" {
 		// The puck's state comes last in an update and carries its
-		// sequence number: the elements before it are applied.
+		// sequence number: the elements before it are applied, or held
+		// until the batch in flight is answered (reach is called with
+		// none in flight).
 		if seq, err := strconv.ParseInt(ev.ID, 10, 64); err == nil {
 			p.mu.Lock()
 			p.seq = max(p.seq, seq)
@@ -235,15 +247,38 @@ func (p *pageScene) apply(ev sseEvent) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.last = time.Now()
+	for _, e := range d.Elements {
+		p.copies[e["id"].(string)]++
+	}
+	if p.sending && holdPushes {
+		p.held = append(p.held, ev)
+		return
+	}
 	for _, e := range d.Elements {
 		p.receive(e)
 	}
+}
+
+// holdPushes and readOmitted are the model's handling of #346's answers;
+// variables so the mutation runs can drop each.
+var (
+	holdPushes  = true
+	readOmitted = true
+)
+
+// copiesOf is how many server copies of an element have been pushed.
+func (p *pageScene) copiesOf(id string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.copies[id]
 }
 
 // local holds the page's own edits, unsaved until their batch is answered.
 func (p *pageScene) local(batch []any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.sending = true
 	for _, x := range batch {
 		raw, _ := json.Marshal(x)
 		var e map[string]any
@@ -256,7 +291,8 @@ func (p *pageScene) local(batch []any) {
 // now, and the stored copies of those that lost come back to receive.
 func (p *pageScene) answered(batch []any, resp *http.Response) {
 	var d struct {
-		Stale map[string][]map[string]any `json:"stale"`
+		Stale   map[string][]map[string]any `json:"stale"`
+		Omitted map[string][]string         `json:"omitted"`
 	}
 	if resp.StatusCode == http.StatusOK {
 		_ = json.NewDecoder(resp.Body).Decode(&d)
@@ -264,6 +300,13 @@ func (p *pageScene) answered(batch []any, resp *http.Response) {
 	lost := map[string]bool{}
 	for _, e := range d.Stale[p.block] {
 		lost[e["id"].(string)] = true
+	}
+	// An omitted element lost too, but its stored copy didn't fit the
+	// answer: it stays unsaved and goes again.
+	if readOmitted {
+		for _, id := range d.Omitted[p.block] {
+			lost[id] = true
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -280,6 +323,21 @@ func (p *pageScene) answered(batch []any, resp *http.Response) {
 	}
 	for _, e := range d.Stale[p.block] {
 		p.receive(e)
+	}
+	// Then the pushes that came while the batch was in flight.
+	p.sending = false
+	held := p.held
+	p.held = nil
+	for _, ev := range held {
+		var d struct {
+			BlockID  string           `json:"block_id"`
+			Elements []map[string]any `json:"elements"`
+		}
+		if json.Unmarshal([]byte(ev.Data), &d) == nil && d.BlockID == p.block {
+			for _, e := range d.Elements {
+				p.receive(e)
+			}
+		}
 	}
 }
 
@@ -817,5 +875,117 @@ func TestStreamSendsThePuckEventAfterItsElements(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// #346: an edit's reply is written after the signet's lock is released, so
+// the edit's own write can reach the page's stream first. Forced here: the
+// reply is held until the page has every pushed copy of the batch's
+// elements. The page must take that copy as its own write, not as a newer
+// one to reapply its change on: for a new element whose colour the server
+// rewrites (stored a version on), a moved one and a deleted one (a
+// tombstone, stored without its position), it then sends only valid
+// elements and converges with the board.
+func TestOwnEventBeforeTheReply(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "ownevent")
+	e := startOAuth(t, sig)
+	r := tool(t, e, "puck_save", map[string]any{"request_id": "own-event-puck-0001", "puck": map[string]any{"scope": orchardScope, "title": "Board",
+		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("anchor", 0)}}}}})
+	puck, block := r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+	e.enrollOwner(t)
+	stream := openEvents(t, e, puck)
+	scene := newPageScene(block, 1)
+	go func() {
+		for ev := range stream.events {
+			scene.apply(ev)
+		}
+	}()
+	csrf := e.csrf(t, puck)
+	// held, when set, is the batch whose reply waits for its pushes.
+	var held []any
+	editReplyHeld = func() {
+		for _, x := range held {
+			id := x.(map[string]any)["id"].(string)
+			for end := time.Now().Add(30 * time.Second); scene.copiesOf(id) < 2; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					return // the test then fails on what was pushed
+				}
+			}
+		}
+	}
+	t.Cleanup(func() { editReplyHeld = nil })
+	n := 0
+	send := func(batch []any) {
+		t.Helper()
+		n++
+		scene.local(batch)
+		resp := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("own-event-page-%04d", n), "ops": []any{
+			map[string]any{"op": "elements", "block_id": block, "elements": batch}}}, "X-CSRF-Token", csrf)
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("page batch %d: %d %s", n, resp.StatusCode, body)
+		}
+		scene.answered(batch, resp)
+	}
+	// Three elements of the page's, each pushed once when drawn (their
+	// first copy), with a colour the server rewrites.
+	var drawn []any
+	for i, id := range []string{"recolour", "move", "delete"} {
+		el := rect(id, 10*i)
+		el["version"], el["versionNonce"], el["strokeColor"] = float64(1), float64(7), "#AA00FF"
+		drawn = append(drawn, el)
+	}
+	send(drawn)
+	for _, x := range drawn {
+		id := x.(map[string]any)["id"].(string)
+		for end := time.Now().Add(30 * time.Second); scene.copiesOf(id) < 1; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s was never pushed", id)
+			}
+		}
+	}
+	// The held batch: each element's second copy is pushed before its
+	// reply. The new one is new here, so its first copy is the second.
+	live := scene.live()
+	fresh := rect("fresh", 90)
+	fresh["version"], fresh["versionNonce"], fresh["strokeColor"] = float64(1), float64(7), "#AA00FF"
+	moved := copyEl(live["move"])
+	moved["x"], moved["version"], moved["versionNonce"] = float64(500), moved["version"].(float64)+1, float64(9)
+	deleted := copyEl(live["delete"])
+	deleted["isDeleted"], deleted["strokeColor"], deleted["version"], deleted["versionNonce"] = true, "#AA00FF", deleted["version"].(float64)+1, float64(9)
+	recolour := copyEl(live["recolour"])
+	recolour["strokeColor"], recolour["version"], recolour["versionNonce"] = "#BB00FF", recolour["version"].(float64)+1, float64(9)
+	held = []any{fresh, moved, deleted, recolour}
+	scene.mu.Lock()
+	scene.copies["fresh"] = 1 // counts from one, as the others do
+	scene.mu.Unlock()
+	send(held)
+	held = nil
+	// Whatever is still unsaved goes until nothing is.
+	for round := 0; ; round++ {
+		pending := scene.unsaved()
+		if len(pending) == 0 {
+			break
+		}
+		if round == 5 {
+			t.Fatalf("still unsaved after %d rounds: %v", round, pending)
+		}
+		send(pending)
+	}
+	stored, _ := boardScene(t, e, block)
+	seen := scene.live()
+	if len(seen) != len(stored) {
+		t.Fatalf("the page sees %d elements, the board holds %d", len(seen), len(stored))
+	}
+	for id, el := range stored {
+		// The page holds each copy as Excalidraw restored it.
+		el := excalidrawRestored(el)
+		p := seen[id]
+		if p == nil || p["version"] != el["version"] || p["x"] != el["x"] || p["strokeColor"] != el["strokeColor"] {
+			t.Fatalf("element %s: page %v, board %v", id, p, el)
+		}
+	}
+	if _, ok := stored["delete"]; ok || stored["move"]["x"] != float64(500) || stored["recolour"]["strokeColor"] != "#bb00ff" || stored["fresh"] == nil {
+		t.Fatalf("the board lost a change: %v", stored)
 	}
 }

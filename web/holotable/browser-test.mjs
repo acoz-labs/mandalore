@@ -136,6 +136,7 @@ async function runMode(mode) {
       await page.close();
     }
     if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
+    if (mode === "both") await editBoundsRun(browser, info, failures).catch((e) => failures.push("edit bounds: " + e.message));
     if (mode === "both") await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
     await chainPageRun(browser, info, mode, failures).catch((e) => failures.push("chain-code page: " + e.message));
     const report = await browser.newPage();
@@ -171,7 +172,7 @@ async function runMode(mode) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A synthetic 24 × 16 PNG the owner inserts from disk, built here.
-function ownerPNG(width = 24, height = 16) {
+function ownerPNG(width = 24, height = 16, noisy = false) {
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data]);
     const out = Buffer.alloc(12 + data.length);
@@ -187,9 +188,114 @@ function ownerPNG(width = 24, height = 16) {
   const stride = 1 + width * 3;
   const rows = Buffer.alloc(height * stride);
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) rows.fill((x * 7 + y * 3) & 0xff, y * stride + 1 + x * 3, y * stride + 4 + x * 3);
+    for (let x = 0; x < width; x++) {
+      if (noisy) for (let c = 1; c <= 3; c++) rows[y * stride + x * 3 + c] = Math.floor(Math.random() * 256);
+      else rows.fill((x * 7 + y * 3) & 0xff, y * stride + 1 + x * 3, y * stride + 4 + x * 3);
+    }
   }
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+// The edit bounds (#346, docs/changes/346-edit-reply-bounds/plan.md), on
+// a page of their own with an html block and a board:
+//   - the page's own write pushed before its reply (the harness holds the
+//     reply): the board module sends the element once, not again;
+//   - refused, then landed: with every large edit slot held, a large image
+//     dropped on the board and a large html edit are refused with 503 (as
+//     the server counts them); once the slots are free both land;
+//   - omitted, then resent: with the element events held, an agent changes
+//     two elements and the owner changes both, losing the tie; under a
+//     lowered answer cap the second comes back only by ID, and the module
+//     must send it again until the owner's change is on the board.
+async function editBoundsRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const fail = (m) => failures.push("edit bounds: " + m);
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 1000 });
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const sentWith = new Map(); // element id -> edit requests carrying it
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/edits")) {
+      for (const op of JSON.parse(r.postData() || "{}").ops || []) for (const e of op.elements || []) sentWith.set(e.id, (sentWith.get(e.id) || 0) + 1);
+    }
+  });
+  await page.goto(origin + "/p/" + info.board.edits_puck, { waitUntil: "load", timeout: 15000 });
+  const control = (path) => page.evaluate(async (path) => {
+    const r = await fetch("/canary/edits/" + path, { method: "POST" });
+    return r.status === 204 ? null : r.json();
+  }, path);
+  const mcp = (tool, args) => page.evaluate(async (tool, args) => {
+    const r = await fetch("/canary/mcp/" + tool, { method: "POST", body: JSON.stringify(args) });
+    return r.json();
+  }, tool, args);
+  const boardEls = async () => (await mcp("get", { id: info.board.edits_board })).result.block.elements;
+  const handle = (fn, ...args) => page.evaluate(async (fn, ...args) => {
+    const h = [...window.__mandaloreBoards.values()][0].handle;
+    return new Function("h", "args", fn)(h, args);
+  }, fn, ...args);
+  const until = async (what, ok, ms) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) if (await ok()) return true;
+    fail(what);
+    return false;
+  };
+  await page.waitForFunction(() => {
+    const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0];
+    return b && b.handle && b.handle.elements().length >= 2;
+  }, { timeout: 20000 });
+
+  // The page's own write pushed before its reply.
+  await control("replies?ms=800");
+  await handle(`h.testAdd({ id: "own-event", type: "rectangle", x: 600, y: 300, width: 40, height: 30, strokeColor: "#AA00FF" }); return h.flush();`);
+  await sleep(4000);
+  await control("replies?ms=0");
+  if (sentWith.get("own-event") !== 1) fail(`the page sent its new element ${sentWith.get("own-event")} times while its own write was pushed before the reply; want once`);
+
+  // Refused, then landed.
+  await control("slots?hold=1");
+  const before = (await control("report")).refused;
+  const canvas = await page.$("canvas.interactive");
+  const box = await canvas.boundingBox();
+  const picture = ownerPNG(200, 150, true);
+  await page.evaluate(async (b64, x, y) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const data = new DataTransfer();
+    data.items.add(new File([bytes], "large.png", { type: "image/png" }));
+    const target = document.querySelector(".excalidraw .excalidraw-container") || document.querySelector(".excalidraw");
+    for (const type of ["dragenter", "dragover", "drop"]) target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }));
+  }, picture.toString("base64"), box.x + 700, box.y + 400);
+  const html = "<p>retried by the owner</p><!--" + "c".repeat(70 << 10) + "-->";
+  await page.evaluate((html) => {
+    document.querySelector("button.edit-html").click();
+    document.querySelector("textarea.html-editor").value = html;
+    document.querySelector("button.save-html").click();
+  }, html);
+  await until("the server refused fewer than two edits while the large slots were held", async () => (await control("report")).refused >= before + 2, 20000);
+  await control("slots?hold=0");
+  await until("the refused image never landed", async () => (await boardEls()).some((e) => e.type === "image"), 90000);
+  await until("the refused html edit never landed", async () => {
+    const puck = (await mcp("get", { id: info.board.edits_puck })).result.puck;
+    return puck.blocks.some((b) => b.block_id === info.board.edits_html && b.html === "<p>retried by the owner</p>");
+  }, 90000);
+
+  // Omitted, then resent.
+  await control("events?hold=1");
+  const { result } = await mcp("get", { id: info.board.edits_board });
+  const agent = await mcp("puck_save", { request_id: "browser-omit-agent-01", puck: { puck_id: info.board.edits_puck, blocks: [{ block_id: info.board.edits_board, base_seq: result.block.seq, partial: true,
+    elements: result.block.elements.filter((e) => e.id.startsWith("omit-")).map((e) => ({ ...e, y: 150 })) }] } });
+  if (!agent.ok) fail("the agent's change: " + JSON.stringify(agent.error));
+  await control("cap?bytes=300");
+  await handle(`h.testEdit("omit-1", { x: 310 }, 2 ** 31 - 2); h.testEdit("omit-2", { x: 410 }, 2 ** 31 - 2); return h.flush();`);
+  await until("the owner's changes to both elements never reached the board", async () => {
+    const els = await boardEls();
+    return els.find((e) => e.id === "omit-1")?.x === 310 && els.find((e) => e.id === "omit-2")?.x === 410;
+  }, 30000);
+  await control("cap?bytes=0");
+  await control("events?hold=0");
+  if ((sentWith.get("omit-2") || 0) < 3) fail(`omit-2 went ${sentWith.get("omit-2") || 0} times; omitted, it should go again until its stored copy comes back`);
+  const { refused } = await control("report");
+  await page.close();
+  console.log(`edit bounds: own write sent ${sentWith.get("own-event")} time(s); ${refused - before} edit(s) refused with 503 while the slots were held; omit-2 sent ${sentWith.get("omit-2")} times`);
 }
 
 // Acceptance 4 (#330): a captured HTML snapshot downloaded from the server
