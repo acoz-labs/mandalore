@@ -220,7 +220,9 @@ async function boardRun(browser, info, failures) {
   }, tool, args);
   const live = () => page.evaluate(() => {
     const b = [...window.__mandaloreBoards.values()][0];
-    return b && b.handle ? b.handle.elements().map((e) => ({ id: e.id, type: e.type, version: e.version, versionNonce: e.versionNonce, x: e.x })) : null;
+    if (!b || !b.handle) return null;
+    const held = new Set(b.handle.held());
+    return b.handle.elements().filter((e) => !held.has(e.id)).map((e) => ({ id: e.id, type: e.type, version: e.version, versionNonce: e.versionNonce, x: e.x }));
   });
   const flush = () => page.evaluate(() => [...window.__mandaloreBoards.values()][0].handle.flush());
   const stored = async () => {
@@ -276,16 +278,27 @@ async function boardRun(browser, info, failures) {
   // An image from the owner's disk, dropped on the board (Excalidraw's
   // image tool opens the File System Access picker, which a test can't
   // drive; a drop takes the same insert path).
-  await page.evaluate(async (b64, x, y) => {
+  const drop = (b64, name, type, x, y) => page.evaluate(async (b64, name, type, x, y) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const data = new DataTransfer();
-    data.items.add(new File([bytes], "owner.png", { type: "image/png" }));
+    data.items.add(new File([bytes], name, { type }));
     const target = document.querySelector(".excalidraw .excalidraw-container") || document.querySelector(".excalidraw");
     for (const type of ["dragenter", "dragover", "drop"]) {
       target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }));
     }
-  }, ownerPNG().toString("base64"), ...at(720, 300));
+  }, b64, name, type, x, y);
+  await drop(ownerPNG().toString("base64"), "owner.png", "image/png", ...at(720, 300));
   await sleep(1000);
+  // An SVG image the server doesn't keep: held on the page with a note,
+  // and the edits after it still save (the rectangle checked below).
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#888"/></svg>';
+  await drop(Buffer.from(svg).toString("base64"), "owner.svg", "image/svg+xml", ...at(760, 200));
+  await sleep(1000);
+  await tool("rectangle");
+  await drag([620, 160], [700, 220]);
+  await sleep(400);
+  const note = await page.evaluate(() => document.getElementById("status").textContent);
+  if (!/aren't saved/.test(note)) fail(`no note for the held SVG image: ${JSON.stringify(note)}`);
   await flush();
   // An agent saves while the page draws: five rounds, each a rectangle
   // on the page and an ellipse plus a move of the agent's rectangle over
@@ -321,12 +334,18 @@ async function boardRun(browser, info, failures) {
   for (let i = 0; i < 5; i++) if (!pageEls.some((e) => e.id === `agent-e${i}`)) fail(`the agent's ellipse ${i} isn't on the page`);
   const agentRect = server.find((e) => e.id === "agent-1");
   if (!agentRect || agentRect.x !== 90) fail(`the agent's five moves: x is ${agentRect && agentRect.x}, want 90`);
-  if (server.filter((e) => e.type === "rectangle").length < 7) fail("the page's rectangles didn't all reach the server");
+  // agent-1, the page's first rectangle, five rounds and the one drawn
+  // after the held SVG.
+  if (server.filter((e) => e.type === "rectangle").length < 8) fail("the page's rectangles didn't all reach the server");
+  const held = await page.evaluate(() => [...window.__mandaloreBoards.values()][0].handle.held().length);
+  if (held !== 1) fail(`elements held on the page: ${held}, want the SVG image only`);
   const stroke = server.find((e) => e.type === "freedraw");
   if (!stroke || stroke.points.length < 20) fail(`the freehand stroke: ${stroke ? stroke.points.length + " points" : "missing"}`);
   if (!requests.some((u) => u.startsWith(origin + "/h/") && u.includes("/excalidraw/fonts/"))) fail("no font loaded from /h/");
   if (!requests.some((u) => /\/b\/[0-9a-f]{64}$/.test(u))) fail("the agent's image wasn't fetched");
-  const pageImage = server.find((e) => e.type === "image" && e.id !== "agent-image");
+  const pageImages = server.filter((e) => e.type === "image" && e.id !== "agent-image");
+  if (pageImages.length !== 1) fail(`the owner's images on the server: ${pageImages.length}, want the PNG only`);
+  const pageImage = pageImages[0];
   const files = (await mcp("get", { id: info.board.block })).result.block.files || {};
   if (!pageImage || !/^\/b\/[0-9a-f]{64}$/.test(files[pageImage.fileId] || "")) fail(`the owner's image didn't reach the server: ${JSON.stringify(pageImage)} ${JSON.stringify(files)}`);
   // Open Excalidraw's own UI (a colour popover, the main menu, the

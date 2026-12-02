@@ -571,15 +571,28 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	}
 	// Board edits merge by Excalidraw's version rule, so a batch sent
 	// twice changes nothing the second time.
+	// Elements the page sent that lost (the stored one won) come back in
+	// the response with their stored form, for the page to adopt: nothing
+	// changed on the server, so no event carries them.
+	current := map[string][]json.RawMessage{}
 	for _, be := range boards {
-		if _, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files); err != nil {
+		r, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files)
+		if err != nil {
 			g.wrote()
 			pageEditFailure(w, err)
 			return
 		}
+		if len(r.Current) > 0 {
+			current[be.block] = append(current[be.block], r.Current...)
+		}
 	}
 	g.wrote()
-	w.WriteHeader(http.StatusNoContent)
+	if len(current) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stale": current})
 }
 
 // pageBoard checks the page's board elements and images. Images arrive as
@@ -593,7 +606,7 @@ func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memor
 			if errors.Is(err, board.ErrTooLarge) {
 				status = http.StatusRequestEntityTooLarge
 			}
-			return nil, nil, status, fmt.Sprintf("elements[%d]: %v", j, err)
+			return nil, nil, status, fmt.Sprintf("elements[%d] (%s): %v", j, elementID(raw), err)
 		}
 		elements = append(elements, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
 	}
@@ -683,4 +696,16 @@ func imageType(b []byte) string {
 		return "image/webp"
 	}
 	return ""
+}
+
+// elementID is a refused element's id, for the page to hold it aside;
+// only an id of the element pattern's characters is echoed.
+func elementID(raw json.RawMessage) string {
+	var e struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &e) != nil || !fileIDPattern.MatchString(e.ID) {
+		return ""
+	}
+	return e.ID
 }

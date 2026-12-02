@@ -448,6 +448,22 @@ owner, with `via = 'page'`.
   typing), so half-made elements aren't saved. A connect's scene drops an
   element the page had synced that the server no longer holds. Images
   come from `/b/` and are handed to Excalidraw as data URLs.
+- **Refusals and losses.** An element or image the server refuses is
+  named in the refusal (`elements[j] (<id>)`, or `files`). The page holds
+  it aside, with a note, until it changes, so it never stops the rest
+  saving. Any other refusal pauses sending for 10 s, and a signed-out
+  session stops it. An element the page sent that lost to the stored one
+  comes back in the edit's response (200 with `stale`, the stored forms,
+  instead of 204), because nothing changed to stream it; the page adopts
+  it. Links on elements open in a new tab without the page as opener:
+  Excalidraw would open a link it takes for local (any containing the
+  page's origin) in the page's own tab. Styles that Excalidraw's popovers
+  add carry the page's nonce.
+- **Conflicts (PR 5 review).** An element an agent sends back unchanged
+  since `base_seq` is no conflict. The check reads the element's last
+  change at or before `base_seq` from `board_changes`, finding it from
+  the log's key columns alone, so a long history costs a scan of keys,
+  not of stored elements.
 - **The policy** gains `data:` and `blob:` in `img-src`. Excalidraw's
   stylesheet uses `data:` images, Excalidraw draws every board image from
   a data URL, and it previews an inserted image through a `blob:` URL.

@@ -14,27 +14,58 @@
 //     Excalidraw's own versions. Before a push is applied, any edits
 //     waiting for their batch are sent first.
 //   - Only the element types the server keeps are sent, and only elements
-//     within its bounds; anything else stays on this page with a note.
+//     within its bounds; anything else stays on this page with a note. An
+//     element or image the server still refuses is held aside the same
+//     way (until it changes), so it never stops the rest saving; any
+//     other refusal pauses sending, and a signed-out session stops it.
+//   - An element the page sent that lost to the stored one comes back in
+//     the response, and the page adopts it.
+//   - Links on elements open in a new tab, never in the page's own.
 import "./asset-path.js";
 import { createElement as h, useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { setNonce } from "get-nonce";
 import { CaptureUpdateAction, Excalidraw, reconcileElements, restoreElements } from "@excalidraw/excalidraw";
 
 const BATCH_MS = 150;
 const RETRY_MS = 2000;
+const PAUSE_MS = 10000;
 // The server's allowlist and bounds (internal/holotable/board).
 const KEPT = new Set(["rectangle", "diamond", "ellipse", "line", "arrow", "freedraw", "text", "image", "frame"]);
 const MAX_ELEMENT_BYTES = 48 << 10;
 const MAX_POINTS = 2000;
+const MAX_COORDINATE = 1e6;
+const MAX_SIZE = 1e5;
+const MAX_FONT_SIZE = 1000;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const BLOB_PATH = /^\/b\/[0-9a-f]{64}$/;
 
 const wins = (a, b) => !b || a.version > b.version || (a.version === b.version && a.versionNonce < b.versionNonce);
 
+const within = (n, bound) => typeof n !== "number" || Math.abs(n) <= bound;
+
 function sendable(e) {
   if (!KEPT.has(e.type)) return false;
-  if (e.points && e.points.length > MAX_POINTS) return false;
+  if (!within(e.x, MAX_COORDINATE) || !within(e.y, MAX_COORDINATE) || !within(e.width, MAX_SIZE) || !within(e.height, MAX_SIZE)) return false;
+  if (!within(e.fontSize, MAX_FONT_SIZE)) return false;
+  if (e.points && (e.points.length > MAX_POINTS || e.points.some(([x, y]) => !within(x, MAX_COORDINATE) || !within(y, MAX_COORDINATE)))) return false;
   return new TextEncoder().encode(JSON.stringify(e)).length <= MAX_ELEMENT_BYTES;
+}
+
+// An image's data URL, if it's a type the server keeps.
+function imageData(f) {
+  if (!f || typeof f.dataURL !== "string") return null;
+  const type = f.dataURL.slice(5, f.dataURL.indexOf(";"));
+  return f.dataURL.startsWith("data:") && IMAGE_TYPES.has(type) ? f.dataURL : null;
+}
+
+// openLink opens an element's link in a new tab, without this page as
+// its opener; Excalidraw would open a link it takes for local in this tab.
+function openLink(element, event) {
+  event.preventDefault();
+  let url;
+  try { url = new URL(element.link, window.location.href); } catch { return; }
+  if (url.protocol === "https:" || url.protocol === "http:") window.open(url.href, "_blank", "noopener,noreferrer");
 }
 
 function readDataURL(blob) {
@@ -47,9 +78,13 @@ function readDataURL(blob) {
 }
 
 // mount puts Excalidraw in container. send(elements, files) posts one
-// batch and resolves to "ok", "retry" (try again later) or "refused";
-// say(text) shows a status line.
-function mount(container, { send, say }) {
+// batch and resolves to { result, ... }: "ok" (with current, the stored
+// form of elements that lost), "retry", "refused" (with id, an element
+// the server refused, or files, if an image was), "pause" or "stop";
+// say(text) shows a status line; nonce is the page's, for the styles
+// Excalidraw's popovers add.
+function mount(container, { send, say, nonce }) {
+  if (nonce) setNonce(nonce);
   let api = null;
   let ready = false;
   const queue = [];
@@ -62,6 +97,14 @@ function mount(container, { send, say }) {
   let sending = false;
   let again = false;
   let refusedNote = "";
+  // Elements the server refused, by id, at the version it refused; and
+  // images it refused.
+  const refused = new Map();
+  const badFiles = new Set();
+  let pausedUntil = 0;
+  // The elements the last batch held aside, for the browser test.
+  const heldIds = new Set();
+  let stopped = false;
 
   const learn = (e) => {
     if (wins(e, known.get(e.id))) known.set(e.id, { version: e.version, versionNonce: e.versionNonce });
@@ -75,14 +118,22 @@ function mount(container, { send, say }) {
     const files = api.getFiles();
     const out = { elements: [], files: {} };
     let held = 0;
+    heldIds.clear();
     for (const e of api.getSceneElementsIncludingDeleted()) {
       if (synced(e) || (e.isDeleted && !known.has(e.id))) continue;
-      if (!sendable(e)) { held++; continue; }
+      if (!sendable(e) || refused.get(e.id) === e.version) { held++; heldIds.add(e.id); continue; }
+      if (e.type === "image" && e.fileId && !e.isDeleted && !knownFiles.has(e.fileId)) {
+        const data = !badFiles.has(e.fileId) && imageData(files[e.fileId]);
+        if (!data) {
+          // Not loaded yet (sent when it is), or not a kind the server keeps.
+          if (files[e.fileId] || badFiles.has(e.fileId)) { held++; heldIds.add(e.id); }
+          continue;
+        }
+        out.files[e.fileId] = data;
+      }
       out.elements.push(e);
-      const f = e.type === "image" && e.fileId && files[e.fileId];
-      if (f && !knownFiles.has(f.id) && typeof f.dataURL === "string" && f.dataURL.startsWith("data:image/")) out.files[f.id] = f.dataURL;
     }
-    const note = held ? `${held} element(s) here aren't saved: a kind the board doesn't keep, or too large (draw long strokes in parts).` : "";
+    const note = held ? `${held} element(s) here aren't saved: a kind the board doesn't keep (images are PNG, JPEG, WebP or GIF), or too large (draw long strokes in parts).` : "";
     if (note !== refusedNote) { refusedNote = note; if (note) say(note); }
     return out;
   }
@@ -90,21 +141,44 @@ function mount(container, { send, say }) {
   async function flush() {
     clearTimeout(timer);
     timer = null;
-    if (!ready) return;
+    if (!ready || stopped) return;
     if (sending) { again = true; return; }
     if (busy()) { schedule(); return; }
+    if (Date.now() < pausedUntil) { timer = setTimeout(flush, pausedUntil - Date.now()); return; }
     const batch = pending();
     if (batch.elements.length === 0 && Object.keys(batch.files).length === 0) return;
     sending = true;
     const sent = batch.elements.map((e) => ({ ...e }));
-    let result;
-    try { result = await send(sent, batch.files); } catch { result = "retry"; }
+    let r;
+    try { r = await send(sent, batch.files); } catch { r = { result: "retry" }; }
     sending = false;
-    if (result === "ok") {
-      for (const e of sent) learn(e);
-      for (const id of Object.keys(batch.files)) knownFiles.add(id);
+    switch (r.result) {
+      case "ok": {
+        const lost = new Set((r.current || []).map((e) => e.id));
+        for (const e of sent) if (!lost.has(e.id)) learn(e);
+        for (const id of Object.keys(batch.files)) knownFiles.add(id);
+        if (lost.size) apply({ elements: r.current }, false);
+        break;
+      }
+      case "refused": {
+        // Hold the refused element or images aside; send the rest now.
+        const e = r.id && sent.find((x) => x.id === r.id);
+        if (e) refused.set(e.id, e.version);
+        else if (r.files) for (const id of Object.keys(batch.files)) badFiles.add(id);
+        else pausedUntil = Date.now() + PAUSE_MS;
+        again = true;
+        break;
+      }
+      case "pause":
+        pausedUntil = Date.now() + PAUSE_MS;
+        again = true;
+        break;
+      case "stop":
+        stopped = true;
+        return;
+      default:
+        if (!timer) timer = setTimeout(flush, RETRY_MS);
     }
-    if (result === "retry" && !timer) timer = setTimeout(flush, RETRY_MS);
     if (again) { again = false; schedule(); }
   }
 
@@ -112,7 +186,7 @@ function mount(container, { send, say }) {
   // wait until it ends, so half-made elements aren't saved.
   function busy() {
     const s = api.getAppState();
-    return s.cursorButton === "down" || Boolean(s.newElement || s.editingTextElement || s.selectedLinearElement?.isEditing);
+    return s.cursorButton === "down" || Boolean(s.newElement || s.editingTextElement || s.editingLinearElement);
   }
 
   function schedule() {
@@ -174,6 +248,7 @@ function mount(container, { send, say }) {
       aiEnabled: false,
       handleKeyboardGlobally: false,
       validateEmbeddable: () => false,
+      onLinkOpen: openLink,
       UIOptions: {
         canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
         tools: { image: true },
@@ -190,6 +265,7 @@ function mount(container, { send, say }) {
     // flush sends what's waiting now; the browser test uses it.
     flush,
     elements: () => (ready ? api.getSceneElements() : []),
+    held: () => [...heldIds],
   };
 }
 

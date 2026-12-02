@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -362,7 +363,10 @@ func pageEdit(t *testing.T, e *oauthEnv, puck string, body any, header ...string
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The body, read now so the connection is freed, stays readable.
+	got, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(got))
 	return resp
 }
 

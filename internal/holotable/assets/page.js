@@ -11,8 +11,10 @@
   const puck = main.dataset.puck;
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   // This script's nonce and directory: the board module loads beside it.
-  const nonce = document.currentScript.nonce;
-  const assetBase = new URL(".", document.currentScript.src).href;
+  const self = document.currentScript;
+  if (!(self instanceof HTMLScriptElement)) throw new Error("the page script must load as a script file");
+  const nonce = self.nonce;
+  const assetBase = new URL(".", self.src).href;
   let seq = Number(main.dataset.seq) || 0;
 
   const say = (text) => { status.textContent = text; };
@@ -193,8 +195,9 @@
         const script = el("script");
         script.nonce = nonce;
         script.src = assetBase + "excalidraw/board.js";
-        script.onload = () => resolve(window.MandaloreBoard);
-        script.onerror = () => reject(new Error("the board didn't load"));
+        script.onload = () => (window.MandaloreBoard && typeof window.MandaloreBoard.mount === "function"
+          ? resolve(window.MandaloreBoard) : reject(new Error("The board didn't start; reload the page.")));
+        script.onerror = () => reject(new Error("The board didn't load; reload the page."));
         document.head.append(css, script);
       });
     }
@@ -208,11 +211,15 @@
     loadBoardModule().then((mod) => {
       const box = section.querySelector(".board") || section.appendChild(el("div", "board"));
       box.replaceChildren();
-      b.handle = mod.mount(box, { send: (elements, files) => sendBoard(blockId, elements, files), say });
+      b.handle = mod.mount(box, { send: (elements, files) => sendBoard(blockId, elements, files), say, nonce });
       for (const [data, whole] of b.pending.splice(0)) b.handle.push(data, whole);
     }, (err) => say(err.message));
     return b;
   }
+  // sendBoard posts one board batch and says what became of it (the board
+  // module's send): ok, with the stored form of elements that lost;
+  // retry; refused, naming the element or that an image was; pause;
+  // stop, when the session has ended.
   async function sendBoard(blockId, elements, files) {
     let r;
     try {
@@ -223,12 +230,23 @@
       });
     } catch {
       say("Board not saved yet; retrying.");
-      return "retry";
+      return { result: "retry" };
     }
-    if (r.ok) return "ok";
-    if (r.status === 503 || r.status >= 500) { say("Board not saved yet; retrying."); return "retry"; }
-    say("Board change not saved (" + r.status + "): " + (await r.text()).slice(0, 200));
-    return "refused";
+    if (r.status === 200) {
+      const body = await r.json().catch(() => ({}));
+      return { result: "ok", current: (body.stale && body.stale[blockId]) || [] };
+    }
+    if (r.ok) return { result: "ok" };
+    if (r.status === 401 || r.status === 403) { say("Signed out; reload the page to sign in again. Board changes since aren't saved."); return { result: "stop" }; }
+    if (r.status === 503 || r.status >= 500) { say("Board not saved yet; retrying."); return { result: "retry" }; }
+    const text = (await r.text()).slice(0, 300);
+    const named = text.match(/elements\[\d+\] \(([A-Za-z0-9_-]+)\)/);
+    if ((r.status === 400 || r.status === 413) && (named || /^ops\[\d+\]: files/.test(text))) {
+      say("A board element wasn't saved: " + text.replace(/^ops\[\d+\]: /, ""));
+      return named ? { result: "refused", id: named[1] } : { result: "refused", files: true };
+    }
+    say("Board change not saved (" + r.status + "); trying again shortly.");
+    return { result: "pause" };
   }
   function applyElements(data, whole) {
     const section = sectionOf(data.block_id);

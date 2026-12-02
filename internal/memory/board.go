@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -253,25 +254,40 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 }
 
 // elementsAt reads the given elements as they stood at seq, from the
-// board's change log: one pass over the block's changes up to seq.
+// board's change log. It finds each one's last change at or before seq
+// from the log's key columns alone (never reading the stored JSON of other
+// rows), then reads just those rows by primary key. Only elements someone
+// else changed after base_seq come here.
 func elementsAt(tx *signetdb.Tx, blockID string, seq int64, want []BoardElement) (map[string]storedElement, error) {
-	ids := map[string]bool{}
-	for _, e := range want {
-		ids[e.ID] = true
+	args := []any{blockID, seq}
+	marks := make([]string, len(want))
+	for i, e := range want {
+		marks[i] = "?"
+		args = append(args, e.ID)
 	}
-	rows, err := tx.QueryContext(bg, `SELECT element_id, element FROM board_changes WHERE block_id = ? AND seq <= ? ORDER BY seq`, blockID, seq)
+	rows, err := tx.QueryContext(bg, `SELECT element_id, max(seq) FROM board_changes WHERE block_id = ? AND seq <= ? AND element_id IN (`+
+		strings.Join(marks, ", ")+`) GROUP BY element_id`, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]storedElement{}
+	last := map[string]int64{}
 	for rows.Next() {
-		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		if !ids[id] {
-			continue
+		last[id] = at
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := map[string]storedElement{}
+	for id, at := range last {
+		var raw string
+		if err := tx.QueryRowContext(bg, `SELECT element FROM board_changes WHERE block_id = ? AND seq = ? AND element_id = ?`, blockID, at, id).Scan(&raw); err != nil {
+			return nil, err
 		}
 		var head struct {
 			IsDeleted bool `json:"isDeleted"`
@@ -279,7 +295,7 @@ func elementsAt(tx *signetdb.Tx, blockID string, seq int64, want []BoardElement)
 		_ = json.Unmarshal([]byte(raw), &head)
 		out[id] = storedElement{json: raw, deleted: head.IsDeleted}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // agentMerge is what an agent's board write did.
@@ -415,6 +431,9 @@ type BoardEditReceipt struct {
 	Seq     int64    `json:"seq"`
 	Applied []string `json:"applied"`
 	Stale   []string `json:"stale"`
+	// Current holds the stored JSON of each stale element, which won: the
+	// page adopts it, since nothing changed to stream it.
+	Current []json.RawMessage `json:"current,omitempty"`
 }
 
 // ApplyBoardEdits merges the page's element changes and images into a
@@ -452,6 +471,9 @@ func (s *Service) ApplyBoardEdits(puckID, blockID string, elements []BoardElemen
 			return err
 		}
 		out.Seq, out.Applied, out.Stale = p.Seq, []string{}, stale
+		for _, id := range stale {
+			out.Current = append(out.Current, json.RawMessage(stored[id].json))
+		}
 		if out.Stale == nil {
 			out.Stale = []string{}
 		}

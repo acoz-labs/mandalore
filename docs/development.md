@@ -380,7 +380,8 @@ vendored Excalidraw changes, and post its output in the PR.
 - In the shipped run it then opens a board holding an agent's rectangle,
   a text element with hostile rows 1 and 6, and an image. It draws a
   freehand stroke and each other kind of element with Excalidraw's own
-  tools, drops an image on the board, and runs five rounds of a page
+  tools, drops an image on the board (and an SVG, which the page must
+  hold aside while later edits still save), and runs five rounds of a page
   rectangle beside an agent save over MCP (the harness's
   `POST /canary/mcp/<tool>`). The page and the server must end with the
   same elements, versions and nonces. It fails on any request off the

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	gopng "image/png"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -88,6 +89,22 @@ func (p *pageScene) apply(ev sseEvent) {
 		if !ok || v > hv || v == hv && e["versionNonce"].(float64) < have["versionNonce"].(float64) {
 			p.els[e["id"].(string)] = e
 		}
+	}
+}
+
+// adopt takes the stored form of elements the page sent that lost, from
+// an edit's response, as the page does.
+func (p *pageScene) adopt(resp *http.Response) {
+	var d struct {
+		Stale map[string][]map[string]any `json:"stale"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&d) != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, e := range d.Stale[p.block] {
+		p.els[e["id"].(string)] = e
 	}
 }
 
@@ -227,7 +244,11 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			scene.local(batch)
 			resp := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("converge-page-%08d", i), "ops": []any{
 				map[string]any{"op": "elements", "block_id": block, "elements": batch}}}, "X-CSRF-Token", csrf)
-			if resp.StatusCode != http.StatusNoContent {
+			switch resp.StatusCode {
+			case http.StatusNoContent:
+			case http.StatusOK:
+				scene.adopt(resp)
+			default:
 				t.Errorf("page round %d: %d", i, resp.StatusCode)
 				return
 			}
@@ -395,4 +416,40 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// PR 6 attack review L1: an element the page sends that loses to the
+// stored one comes back in the response, so the page can adopt it, and a
+// refused element is named so the page can hold it aside.
+func TestPageEditReturnsLosingElements(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "boardstale")
+	e := startOAuth(t, sig)
+	r := tool(t, e, "puck_save", map[string]any{"request_id": "board-stale-puck-01", "puck": map[string]any{"scope": orchardScope, "title": "Board",
+		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("x1", 5)}}}}})
+	puck, block := r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+	e.enrollOwner(t)
+	// The stored x1 is version 1; the page sends version 1 with the
+	// highest nonce, which loses the tie.
+	lose := rect("x1", 99)
+	lose["version"], lose["versionNonce"] = 1, 2147483647
+	resp := pageEdit(t, e, puck, map[string]any{"edit_id": "board-stale-edit-01", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{lose}}}})
+	var body struct {
+		Stale map[string][]map[string]any `json:"stale"`
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || len(body.Stale[block]) != 1 || body.Stale[block][0]["x"] != float64(5) {
+		t.Fatalf("a losing edit: %d %s", resp.StatusCode, raw)
+	}
+	win := rect("x1", 7)
+	win["version"], win["versionNonce"] = 2, 1
+	if resp := pageEdit(t, e, puck, map[string]any{"edit_id": "board-stale-edit-02", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{win}}}}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("a winning edit: %d", resp.StatusCode)
+	}
+	far := rect("far-1", 5)
+	far["x"], far["version"], far["versionNonce"] = 5e6, 1, 1
+	resp = pageEdit(t, e, puck, map[string]any{"edit_id": "board-stale-edit-03", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{win, far}}}})
+	text, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(text), "elements[1] (far-1)") {
+		t.Fatalf("a refused element: %d %s", resp.StatusCode, text)
+	}
 }
