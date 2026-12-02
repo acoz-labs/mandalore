@@ -90,9 +90,11 @@ type GetResult struct {
 	Citations map[string]memory.CitationPage `json:"citations,omitempty"`
 }
 
-// citationsPerVersion is how many of a version's citations a get page
-// shows at most.
-const citationsPerVersion = 20
+// citationPageSizes are how many of a version's citations a get page
+// shows, largest first: 20 at most, fewer when they don't fit the page.
+// One citation always fits: a quote is at most 500 bytes and a heading
+// path 1 KiB, each at most six times that escaped.
+var citationPageSizes = []int{20, 10, 5, 2, 1}
 
 func intOr(p *int, def int) int {
 	if p == nil {
@@ -340,25 +342,32 @@ func (s *signet) get(raw []byte) api.Envelope {
 			return api.Failure("input.invalid", err.Error(), false)
 		}
 		out.Record, out.Visibility = &h, &v
-		out.Citations = nil
-		for i, r := range h.Items {
-			from := 0
-			if i == 0 {
-				from = in.CitationOffset
-			}
-			page, err := m.CitationsPage(r.ID, false, from, citationsPerVersion)
-			if err != nil {
-				return api.Failure("store.unavailable", "Cannot read the record's citations.", true)
-			}
-			if page.Count > 0 {
-				if out.Citations == nil {
-					out.Citations = map[string]memory.CitationPage{}
+		// Each revision's citations shrink with the page: fewer per
+		// revision first, then fewer revisions (#330 PR 6 attacker M1).
+		for _, k := range citationPageSizes {
+			out.Citations = nil
+			for i, r := range h.Items {
+				from := 0
+				if i == 0 {
+					from = in.CitationOffset
 				}
-				out.Citations[r.ID] = page
+				page, err := m.CitationsPage(r.ID, false, from, k)
+				if err != nil {
+					return api.Failure("store.unavailable", "Cannot read the record's citations.", true)
+				}
+				if page.Count > 0 {
+					if out.Citations == nil {
+						out.Citations = map[string]memory.CitationPage{}
+					}
+					out.Citations[r.ID] = page
+				}
 			}
-		}
-		if fitsJSON(api.Success(out), getPageBytes) {
-			return api.Success(out)
+			if fitsJSON(api.Success(out), getPageBytes) {
+				return api.Success(out)
+			}
+			if out.Citations == nil {
+				break
+			}
 		}
 	}
 	return api.Failure("output.invalid", "One revision of this record is too large for a page; read it with search.", false)

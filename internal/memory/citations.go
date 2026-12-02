@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -55,6 +56,20 @@ type Citation struct {
 	Quote       *string `json:"quote,omitempty"`
 }
 
+// A heading path's limits: the text's headings are 1–6 levels deep.
+const (
+	maxHeadingDepth = 6
+	maxHeadingBytes = 1024
+)
+
+func headingBytes(path []string) int {
+	n := 0
+	for _, h := range path {
+		n += len(h)
+	}
+	return n
+}
+
 func checkCites(cites *[]CiteWrite) error {
 	if cites == nil {
 		return nil
@@ -76,6 +91,10 @@ func checkCites(cites *[]CiteWrite) error {
 			return invalidInput("cites[%d] names one of page, heading and range, or none", i)
 		case c.Quote != nil && (strings.TrimSpace(*c.Quote) == "" || len(*c.Quote) > MaxQuoteBytes || !utf8.ValidString(*c.Quote)):
 			return invalidInput("cites[%d].quote is 1–%d UTF-8 bytes", i, MaxQuoteBytes)
+		case c.Page != nil && *c.Page < 1:
+			return invalidInput("cites[%d].page is 1 or more", i)
+		case len(c.Heading) > maxHeadingDepth || headingBytes(c.Heading) > maxHeadingBytes:
+			return invalidInput("cites[%d].heading is at most %d headings of %d bytes in all", i, maxHeadingDepth, maxHeadingBytes)
 		case c.Range != nil && c.Quote != nil:
 			return invalidInput("cites[%d] gives a range or a quote, not both: a quote's range is found", i)
 		}
@@ -83,41 +102,102 @@ func checkCites(cites *[]CiteWrite) error {
 	return nil
 }
 
-// citedText is a chain code's text as citations read it.
+// citedText is a chain code's text as citations read it. A save reads it
+// once per chain code and normalizes it once, however many quotes it
+// resolves: positions are bytes, turned into code points only for the
+// stored range.
 type citedText struct {
-	runes   []rune
+	text    string
 	removed bool
 	has     bool
+	runes   int // the text's length in code points
+	// norm is the text with white space runs as one space and the ends
+	// trimmed; at maps each of norm's bytes to its byte in text.
+	norm     string
+	at       []int32
+	headings []textformat.Heading
+	read     bool
 }
 
-func loadCitedText(q querier, id string) (citedText, error) {
-	var out citedText
-	var removed bool
-	err := q.QueryRowContext(bg, `SELECT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM chaincodes c WHERE c.chaincode_id = ?`, id).Scan(&removed)
+func loadCitedText(q querier, id string) (*citedText, error) {
+	out := &citedText{}
+	err := q.QueryRowContext(bg, `SELECT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM chaincodes c WHERE c.chaincode_id = ?`, id).Scan(&out.removed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return out, invalidInput("cites names a chain code this signet doesn't have")
+		return nil, invalidInput("cites names a chain code this signet doesn't have")
 	}
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	out.removed = removed
-	var text string
-	err = q.QueryRowContext(bg, "SELECT text FROM chaincode_text WHERE chaincode_id = ?", id).Scan(&text)
+	err = q.QueryRowContext(bg, "SELECT text FROM chaincode_text WHERE chaincode_id = ?", id).Scan(&out.text)
 	if err == nil {
-		out.runes, out.has = []rune(text), true
+		out.has, out.runes = true, utf8.RuneCountInString(out.text)
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return out, err
+		return nil, err
 	}
 	return out, nil
 }
 
-// region is a page's or a heading section's span of the text, in code
-// points; the whole text without either.
-func (t citedText) region(page int, heading []string) (int, int, error) {
+// prepare normalizes the text and reads its headings, once.
+func (t *citedText) prepare() {
+	if t.read {
+		return
+	}
+	t.read = true
+	t.norm, t.at = normalizeBytes(t.text)
+	t.headings = textformat.Headings(t.text)
+}
+
+// normalizeBytes is s with each run of white space as one space and the
+// ends trimmed, with each output byte's byte offset in s.
+func normalizeBytes(s string) (string, []int32) {
+	var b strings.Builder
+	b.Grow(len(s))
+	at := make([]int32, 0, len(s))
+	space, lastSpace := false, 0
+	for i, r := range s {
+		if unicode.IsSpace(r) {
+			space, lastSpace = true, i
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+			at = append(at, int32(lastSpace))
+		}
+		space = false
+		n := utf8.RuneLen(r)
+		if r == utf8.RuneError {
+			n = 1
+			if i+1 <= len(s) {
+				_, n = utf8.DecodeRuneInString(s[i:])
+			}
+		}
+		b.WriteString(s[i : i+n])
+		for j := range n {
+			at = append(at, int32(i+j))
+		}
+	}
+	return b.String(), at
+}
+
+// byteAt is the byte offset of code point cp in s.
+func byteAt(s string, cp int) int {
+	n := 0
+	for i := range s {
+		if n == cp {
+			return i
+		}
+		n++
+	}
+	return len(s)
+}
+
+// region is a page's or a heading section's span of the text, in bytes;
+// the whole text without either.
+func (t *citedText) region(page int, heading []string) (int, int, error) {
 	if page > 0 {
 		start, n := 0, 1
-		for i, r := range t.runes {
-			if r == '\f' {
+		for i := 0; i < len(t.text); i++ {
+			if t.text[i] == '\f' {
 				if n == page {
 					return start, i, nil
 				}
@@ -126,15 +206,15 @@ func (t citedText) region(page int, heading []string) (int, int, error) {
 			}
 		}
 		if n == page && n > 1 {
-			return start, len(t.runes), nil
+			return start, len(t.text), nil
 		}
 		return 0, 0, invalidInput("the chain code has no page %d", page)
 	}
 	if len(heading) > 0 {
-		hs := textformat.Headings(string(t.runes))
+		t.prepare()
 		var path []string
 		var levels []int
-		for i, h := range hs {
+		for i, h := range t.headings {
 			for len(levels) > 0 && levels[len(levels)-1] >= h.Level {
 				levels, path = levels[:len(levels)-1], path[:len(path)-1]
 			}
@@ -142,63 +222,63 @@ func (t citedText) region(page int, heading []string) (int, int, error) {
 			if !slices.Equal(path, heading) {
 				continue
 			}
-			end := len(t.runes)
-			for _, next := range hs[i+1:] {
+			end := t.runes
+			for _, next := range t.headings[i+1:] {
 				if next.Level <= h.Level {
 					end = next.Offset
 					break
 				}
 			}
-			return h.Offset, end, nil
+			return byteAt(t.text, h.Offset), byteAt(t.text, end), nil
 		}
 		return 0, 0, invalidInput("the chain code has no section at that heading path; get lists its headings")
 	}
-	return 0, len(t.runes), nil
+	return 0, len(t.text), nil
 }
 
-// normalized is text with runs of white space as one space and the ends
-// trimmed, with each normalized rune's position in the original.
-func normalized(runes []rune) ([]rune, []int) {
+// normalized is runes with runs of white space as one space and the ends
+// trimmed; the integrity check compares a stored range's text with its
+// quote by it.
+func normalized(runes []rune) []rune {
 	out := make([]rune, 0, len(runes))
-	at := make([]int, 0, len(runes))
 	space := false
-	for i, r := range runes {
+	for _, r := range runes {
 		if unicode.IsSpace(r) {
 			space = true
 			continue
 		}
 		if space && len(out) > 0 {
 			out = append(out, ' ')
-			at = append(at, i-1)
 		}
 		space = false
 		out = append(out, r)
-		at = append(at, i)
 	}
-	return out, at
+	return out
 }
 
-// findQuote returns the code-point range of quote's first match in
-// runes[from:to], white space aside.
-func findQuote(runes []rune, from, to int, quote string) (int, int, bool) {
-	hay, at := normalized(runes[from:to])
-	needle, _ := normalized([]rune(quote))
-	if len(needle) == 0 {
+// findQuote returns the code-point range of quote's first match in the
+// text's bytes [from, to), white space aside.
+func (t *citedText) findQuote(from, to int, quote string) (int, int, bool) {
+	t.prepare()
+	needle, _ := normalizeBytes(quote)
+	if needle == "" {
 		return 0, 0, false
 	}
-	h, n := string(hay), string(needle)
-	i := strings.Index(h, n)
+	lo := sort.Search(len(t.at), func(k int) bool { return int(t.at[k]) >= from })
+	hi := sort.Search(len(t.at), func(k int) bool { return int(t.at[k]) >= to })
+	i := strings.Index(t.norm[lo:hi], needle)
 	if i < 0 {
 		return 0, 0, false
 	}
-	first := utf8.RuneCountInString(h[:i])
-	last := first + len(needle) - 1
-	return from + at[first], from + at[last] + 1, true
+	startB := int(t.at[lo+i])
+	endB := int(t.at[lo+i+len(needle)-1]) + 1
+	start := utf8.RuneCountInString(t.text[:startB])
+	return start, start + utf8.RuneCountInString(t.text[startB:endB]), true
 }
 
 // resolve turns a citation as written into a stored one, verified against
 // the chain code's text.
-func resolve(t citedText, c CiteWrite) (Locator, error) {
+func resolve(t *citedText, c CiteWrite) (Locator, error) {
 	if t.removed {
 		return Locator{}, invalidInput("the chain code %s was removed; capture the source again to cite it", c.ChaincodeID)
 	}
@@ -215,8 +295,8 @@ func resolve(t citedText, c CiteWrite) (Locator, error) {
 	}
 	if c.Range != nil {
 		s, e := c.Range[0], c.Range[1]
-		if s < 0 || e <= s || e > len(t.runes) {
-			return Locator{}, invalidInput("cites range %d–%d is outside the chain code's %d characters", s, e, len(t.runes))
+		if s < 0 || e <= s || e > t.runes {
+			return Locator{}, invalidInput("cites range %d–%d is outside the chain code's %d characters", s, e, t.runes)
 		}
 		loc.Start, loc.End = &s, &e
 		return loc, nil
@@ -226,7 +306,7 @@ func resolve(t citedText, c CiteWrite) (Locator, error) {
 		return Locator{}, err
 	}
 	if c.Quote != nil {
-		s, e, ok := findQuote(t.runes, from, to, *c.Quote)
+		s, e, ok := t.findQuote(from, to, *c.Quote)
 		if !ok {
 			return Locator{}, invalidInput("the quote isn't in the chain code %s's text", c.ChaincodeID)
 		}
@@ -309,7 +389,8 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 	var rows []row
 	var dropped []string
 	if cites != nil {
-		texts := map[string]citedText{}
+		texts := map[string]*citedText{}
+		seen := map[string]bool{}
 		for _, c := range *cites {
 			t, ok := texts[c.ChaincodeID]
 			if !ok {
@@ -323,7 +404,12 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 			if err != nil {
 				return nil, err
 			}
-			rows = append(rows, row{c.ChaincodeID, loc, c.Quote})
+			// The same chain code and locator once, as carrying does.
+			raw, _ := json.Marshal(loc)
+			if k := c.ChaincodeID + "\x00" + string(raw); !seen[k] {
+				seen[k] = true
+				rows = append(rows, row{c.ChaincodeID, loc, c.Quote})
+			}
 		}
 	} else {
 		// One read per parent, removals joined in: a record may carry
@@ -579,8 +665,8 @@ func checkCitations(q querier) ([]string, error) {
 				broken = append(broken, "citation with a quote and no range: "+c.id)
 				continue
 			}
-			got, _ := normalized(runes[*loc.Start:*loc.End])
-			want, _ := normalized([]rune(c.quote.String))
+			got := normalized(runes[*loc.Start:*loc.End])
+			want := normalized([]rune(c.quote.String))
 			if string(got) != string(want) {
 				broken = append(broken, "citation whose quote doesn't match its range: "+c.id)
 			}

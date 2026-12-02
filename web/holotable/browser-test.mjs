@@ -253,7 +253,19 @@ async function chainPageRun(browser, info, mode, failures) {
     failures.push(`chain-code page: its text ran on the server's origin: ${ran.join(", ")}`);
   }
   if (mode === "both" && !shown.includes("<script>")) failures.push(`chain-code page: the cited range shows ${JSON.stringify(shown)}, not the quote as text`);
-  console.log(`chain-code page (${mode}): hostile text shown${mode === "both" ? ", cited range marked as text" : ""}; canaries ${ran.length}`);
+  if (mode === "both") {
+    // A puck block that cites the chain code links its cite; the editor
+    // reads the block back without that link, so a save never stores it.
+    await page.goto(origin + info.citingpuck, { waitUntil: "load", timeout: 10000 });
+    const linked = await page.$eval("a.cite-link", (a) => a.getAttribute("href")).catch(() => "");
+    if (!linked.startsWith("/c/")) failures.push(`chain-code page: the citing block's cite isn't linked (${JSON.stringify(linked)})`);
+    const read = await page.evaluate(() => {
+      document.querySelector("button.edit-html").click();
+      return document.querySelector("textarea.html-editor").value;
+    }).catch((e) => "probe failed: " + e.message);
+    if (read.includes("cite-link") || !read.includes("<cite data-chaincode=")) failures.push(`chain-code page: the editor read back ${JSON.stringify(read)}`);
+  }
+  console.log(`chain-code page (${mode}): hostile text shown${mode === "both" ? ", cited range marked as text, cite linked and unwrapped by the editor" : ""}; canaries ${ran.length}`);
   await page.close();
 }
 

@@ -178,3 +178,23 @@ func TestAssetsMatchTheirSums(t *testing.T) {
 		}
 	}
 }
+
+// A cite links only when its chain code is cited, it has content, and no
+// link holds it.
+func TestCiteLinks(t *testing.T) {
+	const a, b = "chc-00000000000000000000000001", "chc-00000000000000000000000002"
+	cited := map[string]string{a: "cit-1"}
+	for in, want := range map[string]string{
+		`<p><cite data-chaincode="` + a + `">guide</cite></p>`:                                      `<p><cite data-chaincode="` + a + `"><a class="cite-link" href="/c/` + a + `?cit=cit-1">guide</a></cite></p>`,
+		`<p><cite data-chaincode="` + b + `">other</cite></p>`:                                      `<p><cite data-chaincode="` + b + `">other</cite></p>`,
+		`<p><cite data-chaincode="` + a + `"></cite></p>`:                                           `<p><cite data-chaincode="` + a + `"></cite></p>`,
+		`<p><a href="https://x.example/"><cite data-chaincode="` + a + `">in a link</cite></a></p>`: `<p><a href="https://x.example/"><cite data-chaincode="` + a + `">in a link</cite></a></p>`,
+	} {
+		if got := CiteLinks(in, cited); got != want {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+	if got := CiteLinks("<p>x</p>", nil); got != "<p>x</p>" {
+		t.Errorf("nothing cited: %s", got)
+	}
+}

@@ -166,6 +166,11 @@ func TestServeForBrowser(t *testing.T) {
 		"cites": []any{map[string]any{"chaincode_id": chain["chaincode_id"], "quote": "<script>fetch('/canary/c/9101')</script>"}}})
 	history := tool(t, e, "get", map[string]any{"id": cited["record_id"]})["citations"].(map[string]any)[cited["id"].(string)].(map[string]any)
 	chainPage := "/c/" + chain["chaincode_id"].(string) + "?cit=" + history["citations"].([]any)[0].(map[string]any)["citation_id"].(string)
+	// A block that cites it: the page links the cite, and the editor must
+	// read it back without the link.
+	citing := tool(t, e, "puck_save", map[string]any{"request_id": "browser-chainpage-03", "puck": map[string]any{"scope": orchardScope, "title": "Grafting", "blocks": []any{
+		map[string]any{"type": "html", "html": `<p>Graft as <cite data-chaincode="` + chain["chaincode_id"].(string) + `">the guide</cite> says.</p>`,
+			"cites": []any{map[string]any{"chaincode_id": chain["chaincode_id"]}}}}}})
 	var board map[string]string
 	if mode == "both" {
 		// A captured HTML snapshot whose script would reach the canaries
@@ -207,7 +212,7 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatal("no session cookie")
 	}
 	_, port, _ := strings.Cut(strings.TrimPrefix(e.tls.URL, "https://"), ":")
-	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board, "snapshot": snapshot, "chainpage": chainPage})
+	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board, "snapshot": snapshot, "chainpage": chainPage, "citingpuck": "/p/" + citing["puck_id"].(string)})
 	fmt.Printf("BROWSER_HARNESS %s\n", line)
 	select {
 	case <-done:

@@ -116,6 +116,10 @@ func TestCitationsResolveAndRefuse(t *testing.T) {
 		"unknown chain code":        {ChaincodeID: "chc-00000000000000000000000000"},
 		"a bookmark with a quote":   {ChaincodeID: bookmark.ChaincodeID, Quote: str("Coppicing")},
 		"a bookmark with a locator": {ChaincodeID: bookmark.ChaincodeID, Page: ip(1)},
+		"page zero":                 {ChaincodeID: doc.ChaincodeID, Page: ip(0)},
+		"a negative page":           {ChaincodeID: doc.ChaincodeID, Page: ip(-3)},
+		"a heading path too deep":   {ChaincodeID: doc.ChaincodeID, Heading: []string{"a", "b", "c", "d", "e", "f", "g"}},
+		"a heading path too long":   {ChaincodeID: doc.ChaincodeID, Heading: []string{strings.Repeat("h", 1025)}},
 	} {
 		w := validWrite()
 		w.Summary = "Refused " + name
@@ -450,5 +454,57 @@ func TestCarryingManyCitations(t *testing.T) {
 	}
 	if took > 10*time.Second {
 		t.Fatalf("a correction carrying %d citations took %v, over 10 s", n, took)
+	}
+}
+
+// The same chain code and locator cited twice is stored once; a range or
+// quote on a chain code that never had text is found by the check.
+func TestCitationsDeduplicateAndCheckTextless(t *testing.T) {
+	s := sqliteService(t).Typed()
+	doc := capture(t, s, "dedup-doc-1", fetchedPage("https://example.com/d", "<p>d</p>", "Stake young trees loosely."))
+	w := validWrite()
+	w.Cites = &[]CiteWrite{{ChaincodeID: doc.ChaincodeID, Quote: str("loosely")}, {ChaincodeID: doc.ChaincodeID, Quote: str("loosely")}, {ChaincodeID: doc.ChaincodeID}}
+	r, err := s.RememberIdempotent("dedup-save-00001", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := citesOf(t, s, r.ID); len(got) != 2 {
+		t.Fatalf("stored %+v", got)
+	}
+	bookmark := insertBookmark(t, s, "chc-bookmark00000000000000002")
+	insertCitations(t, s, r.ID, bookmark.ChaincodeID, []string{`{"start":0,"end":3}`}, []*string{nil})
+	check, err := CheckDB(s.Root())
+	if err != nil || !strings.Contains(strings.Join(check.Items, "\n"), "never had text") {
+		t.Fatalf("%+v %v", check.Items, err)
+	}
+}
+
+// Twenty quotes into one 2 MiB text normalize it once: the save costs
+// about what one quote does, not twenty times as much.
+func TestManyQuotesIntoOneLargeText(t *testing.T) {
+	if raceEnabled {
+		t.Skip("run on a plain build by bin/ci's write-scaling step")
+	}
+	s := sqliteService(t).Typed()
+	text := strings.Repeat("Lay the hedge in winter.  ", 2<<20/26) + "the last line"
+	doc := capture(t, s, "large-doc-1", fetchedPage("https://example.com/l", "<p>l</p>", text))
+	save := func(key string, n int) time.Duration {
+		cites := make([]CiteWrite, n)
+		for i := range cites {
+			cites[i] = CiteWrite{ChaincodeID: doc.ChaincodeID, Quote: str("the last line")}
+		}
+		w := validWrite()
+		w.Summary, w.Cites = key, &cites
+		start := time.Now()
+		if _, err := s.RememberIdempotent(key, w); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	save("large-warm-00001", 1)
+	one, twenty := save("large-one-000001", 1), save("large-twenty-0001", 20)
+	t.Logf("one quote %v, twenty %v, into a 2 MiB text", one, twenty)
+	if twenty > 3*one {
+		t.Fatalf("twenty quotes took %v against %v for one", twenty, one)
 	}
 }

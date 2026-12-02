@@ -218,8 +218,9 @@ func LabelLinks(sanitized string) string {
 // CiteLinks turns each <cite data-chaincode> whose chain code the block's
 // version cites (cited: chain code ID to a citation ID) into a link to the
 // owner's chain-code page, by wrapping its content in an <a> of class
-// cite-link. A cite of a chain code the version doesn't cite stays as it
-// is. The sanitizer keeps no class on a link, so agent HTML can't forge
+// cite-link. A cite of a chain code the version doesn't cite, an empty
+// cite, and a cite inside a link (a browser would split the nested links
+// and the editor would save the split) stay as they are. The sanitizer keeps no class on a link, so agent HTML can't forge
 // one, and the page's editor unwraps these links before it reads a block
 // back. Its input is LabelLinks' output.
 func CiteLinks(sanitized string, cited map[string]string) string {
@@ -239,8 +240,13 @@ func CiteLinks(sanitized string, cited map[string]string) string {
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
 		}
-		if n.Type != html.ElementNode || n.DataAtom != atom.Cite {
+		if n.Type != html.ElementNode || n.DataAtom != atom.Cite || n.FirstChild == nil {
 			return
+		}
+		for a := n.Parent; a != nil; a = a.Parent {
+			if a.Type == html.ElementNode && a.DataAtom == atom.A {
+				return
+			}
 		}
 		for _, a := range n.Attr {
 			cit, ok := cited[a.Val]
@@ -254,9 +260,6 @@ func CiteLinks(sanitized string, cited map[string]string) string {
 				n.RemoveChild(c)
 				link.AppendChild(c)
 				c = next
-			}
-			if link.FirstChild == nil {
-				link.AppendChild(&html.Node{Type: html.TextNode, Data: a.Val})
 			}
 			n.AppendChild(link)
 		}
