@@ -237,6 +237,8 @@ func ValidateGraph(ctx context.Context, tx *sql.Tx, signetID string) error {
 	if _, err := ResolveVisibility(revisions, events, device); err != nil {
 		return err
 	}
-	_, err = ResolvePlacements(revisions, moves, signetID, device)
-	return err
+	if _, err = ResolvePlacements(revisions, moves, signetID, device); err != nil {
+		return err
+	}
+	return validateItems(ctx, tx)
 }

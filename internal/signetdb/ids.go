@@ -16,7 +16,9 @@ var prefixes = map[string]bool{"rec": true, "rev": true, "att": true, "todo": tr
 	// Puck and block versions (#312 PR 3).
 	"pv": true, "bv": true,
 	// To-do versions (#312 PR 4).
-	"tv": true}
+	"tv": true,
+	// Attachment versions (#330 PR 2).
+	"av": true}
 
 // NewID returns "<prefix>-<ULID in lowercase>": 48 bits of milliseconds and
 // 80 random bits. It panics on an unknown prefix, a programming error.

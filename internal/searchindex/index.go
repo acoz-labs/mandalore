@@ -37,13 +37,27 @@ type Querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// Item classes in this build. Later builds add adopted items,
-// attachments, chain codes and to-dos.
+// Item classes in this build. Later builds add adopted items and chain
+// codes.
 const (
-	ClassRecord  = "record"
-	ClassJournal = "journal"
-	ClassPuck    = "puck"
+	ClassRecord     = "record"
+	ClassJournal    = "journal"
+	ClassPuck       = "puck"
+	ClassTodo       = "todo"
+	ClassAttachment = "attachment"
 )
+
+// embedded are the classes the embedder reads: an allow-list, so a class
+// searched by keyword only (puck, to-do and attachment text, listed apart
+// from records) is never queued for embedding, before or after a restart.
+var embedded = map[string]bool{ClassRecord: true, ClassJournal: true}
+
+// Embedded says whether items of a class are embedded.
+func Embedded(class string) bool { return embedded[class] }
+
+// EmbeddedSQL is the embedded classes as an SQL list, for a query's
+// "class IN (…)".
+const EmbeddedSQL = "'record', 'journal'"
 
 // item is one search_items row.
 type item struct {
@@ -301,7 +315,7 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 		// vector waits in the queue, first in line (priority 0). Puck text
 		// isn't embedded: meaning search keeps its top hits before it
 		// filters by class, so long pucks would crowd records out.
-		if it.Class == ClassPuck {
+		if !embedded[it.Class] {
 			continue
 		}
 		if err := queue(ctx, tx, it.ItemID); err != nil {
@@ -354,7 +368,7 @@ func replace(ctx context.Context, tx Querier, class, owner string, items []item)
 		kept[it.ItemID] = true
 	}
 	for _, id := range old {
-		if kept[id] || class == ClassPuck {
+		if kept[id] || !embedded[class] {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM embeddings WHERE item_id = ?", id); err != nil {
@@ -395,38 +409,44 @@ func IndexPuckBlock(ctx context.Context, tx Querier, blockID string) error {
 	return replace(ctx, tx, ClassPuck, blockID, items)
 }
 
-// owners lists every record in record_state, every journal entry and
-// every html block.
-func owners(ctx context.Context, q Reader) (records, entries, blocks []string, err error) {
-	list := func(query string) ([]string, error) {
-		rows, err := q.QueryContext(ctx, query)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var out []string
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return nil, err
-			}
-			out = append(out, id)
-		}
-		return out, rows.Err()
-	}
-	if records, err = list("SELECT record_id FROM record_state ORDER BY record_id"); err != nil {
-		return nil, nil, nil, err
-	}
-	if entries, err = list("SELECT entry_id FROM journal_entries ORDER BY entry_id"); err != nil {
-		return nil, nil, nil, err
-	}
-	blocks, err = list("SELECT block_id FROM puck_blocks WHERE type = 'html' ORDER BY block_id")
-	return records, entries, blocks, err
+// source is one class of the index: how to list its owners and derive an
+// owner's pieces.
+type source struct {
+	class string
+	list  string
+	items func(context.Context, Reader, string) ([]item, error)
 }
 
-// Rebuild replaces the whole index with one derived from record_state and
-// the journal, inside the caller's write transaction. Import, and opening
-// a signet whose index disagrees with its history, use it.
+// sources are every class, in the order a rebuild inserts them.
+var sources = []source{
+	{ClassPuck, "SELECT block_id FROM puck_blocks WHERE type = 'html' ORDER BY block_id", puckBlockItems},
+	{ClassRecord, "SELECT record_id FROM record_state ORDER BY record_id", recordItems},
+	{ClassJournal, "SELECT entry_id FROM journal_entries ORDER BY entry_id", journalItem},
+	{ClassTodo, "SELECT todo_id FROM todos ORDER BY todo_id", todoItems},
+	{ClassAttachment, "SELECT attachment_id FROM attachments ORDER BY attachment_id", attachmentItems},
+}
+
+func listOwners(ctx context.Context, q Reader, query string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// Rebuild replaces the whole index with one derived from history, inside
+// the caller's write transaction. Import, and opening a signet whose index
+// disagrees with its history, use it. It reads stored text only; nothing
+// is extracted again.
 func Rebuild(ctx context.Context, tx Querier) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO search_fts (search_fts) VALUES ('delete-all')"); err != nil {
 		return err
@@ -434,35 +454,19 @@ func Rebuild(ctx context.Context, tx Querier) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items"); err != nil {
 		return err
 	}
-	records, entries, blocks, err := owners(ctx, tx)
-	if err != nil {
-		return err
-	}
-	for _, id := range blocks {
-		items, err := puckBlockItems(ctx, tx, id)
-		if err == nil {
-			err = insert(ctx, tx, items)
-		}
+	for _, src := range sources {
+		ids, err := listOwners(ctx, tx, src.list)
 		if err != nil {
 			return err
 		}
-	}
-	for _, id := range records {
-		items, err := recordItems(ctx, tx, id)
-		if err == nil {
-			err = insert(ctx, tx, items)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	for _, id := range entries {
-		items, err := journalItem(ctx, tx, id)
-		if err == nil {
-			err = insert(ctx, tx, items)
-		}
-		if err != nil {
-			return err
+		for _, id := range ids {
+			items, err := src.items(ctx, tx, id)
+			if err == nil {
+				err = insert(ctx, tx, items)
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -472,34 +476,26 @@ func Rebuild(ctx context.Context, tx Querier) error {
 // differences by item ID; an empty list means search_items is exact.
 // CheckFTS checks the other half, search_fts against search_items.
 func Check(ctx context.Context, q Reader) ([]string, error) {
-	records, entries, blocks, err := owners(ctx, q)
-	if err != nil {
-		return nil, err
-	}
 	want := map[string]string{}
-	add := func(items []item, err error) error {
-		for _, it := range items {
-			want[it.ItemID] = it.key()
-		}
-		return err
-	}
-	for _, id := range records {
-		if err := add(recordItems(ctx, q, id)); err != nil {
+	var classes []string
+	for _, src := range sources {
+		classes = append(classes, "'"+src.class+"'")
+		ids, err := listOwners(ctx, q, src.list)
+		if err != nil {
 			return nil, err
 		}
-	}
-	for _, id := range entries {
-		if err := add(journalItem(ctx, q, id)); err != nil {
-			return nil, err
-		}
-	}
-	for _, id := range blocks {
-		if err := add(puckBlockItems(ctx, q, id)); err != nil {
-			return nil, err
+		for _, id := range ids {
+			items, err := src.items(ctx, q, id)
+			if err != nil {
+				return nil, err
+			}
+			for _, it := range items {
+				want[it.ItemID] = it.key()
+			}
 		}
 	}
 	rows, err := q.QueryContext(ctx, `SELECT item_id, owner_id, class, scope, kind, chunk, label, summary, body, identifiers FROM search_items
-		WHERE class IN ('record', 'journal', 'puck')`)
+		WHERE class IN (`+strings.Join(classes, ", ")+`)`)
 	if err != nil {
 		return nil, err
 	}

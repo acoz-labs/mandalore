@@ -1,0 +1,241 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+
+	"github.com/acoz-labs/mandalore/internal/api"
+	"github.com/acoz-labs/mandalore/internal/extract"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/strictjson"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// To-dos and attachments (#330 PR 2; docs/design/3.0/05-mcp-surface.md).
+
+const (
+	todoSaveDescription       = "Keep a bounty's to-dos: create one (todo.scope and todo.title), or change its title, notes, state (open, done or dropped) or place with its base_version from get. after places it after another to-do of the bounty (\"\" for first); a new one goes last. A stale base_version is item.stale. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id."
+	attachmentSaveDescription = "Keep a bounty's working file: create one (attachment.scope, name, media_type and content as base64), or change its name, note or content, or archive it, with its base_version from get. Text is extracted from HTML, PDF, Markdown, plain text, JSON and XML for search; the receipt says whether it was. A stale base_version is item.stale. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id."
+)
+
+// TodoSaveInput is todo_save's input.
+type TodoSaveInput struct {
+	RequestID string           `json:"request_id"`
+	Todo      memory.TodoWrite `json:"todo"`
+}
+
+// AttachmentInput is attachment_save's attachment: memory.AttachmentWrite
+// with the content as standard, padded base64.
+type AttachmentInput struct {
+	AttachmentID string        `json:"attachment_id,omitempty"`
+	Scope        *memory.Scope `json:"scope,omitempty"`
+	BaseVersion  string        `json:"base_version,omitempty"`
+	Name         *string       `json:"name,omitempty" jsonschema:"A relative path, like notes/plan.md."`
+	MediaType    *string       `json:"media_type,omitempty" jsonschema:"The file's media type, like text/markdown or application/pdf."`
+	Content      *string       `json:"content,omitempty" jsonschema:"The file as standard, padded base64 with no line breaks."`
+	Note         *string       `json:"note,omitempty"`
+	Archived     *bool         `json:"archived,omitempty"`
+}
+
+// AttachmentSaveInput is attachment_save's input.
+type AttachmentSaveInput struct {
+	RequestID  string          `json:"request_id"`
+	Attachment AttachmentInput `json:"attachment"`
+}
+
+// TodoSaveReceipt and AttachmentSaveReceipt are the tools' receipts.
+type TodoSaveReceipt struct {
+	SignetID string `json:"signet_id"`
+	memory.TodoReceipt
+	Durable bool `json:"durable"`
+	Backup  any  `json:"backup"`
+}
+
+type AttachmentSaveReceipt struct {
+	SignetID string `json:"signet_id"`
+	memory.AttachmentReceipt
+	Link    *string `json:"link,omitempty"`
+	Durable bool    `json:"durable"`
+	Backup  any     `json:"backup"`
+}
+
+// blobLink is the owner's download link for a stored file.
+func (s *signet) blobLink(sha *string) *string {
+	if sha == nil {
+		return nil
+	}
+	l := s.origin + "/b/" + *sha
+	return &l
+}
+
+func itemFailure(err error) api.Envelope {
+	if errors.Is(err, memory.ErrItemStale) {
+		return api.Failure("item.stale", err.Error()+"; nothing was saved.", false)
+	}
+	return saveFailure(err)
+}
+
+func (s *signet) todoSave(c Client, m *memory.Service, raw []byte) api.Envelope {
+	var in TodoSaveInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
+		return api.Failure("input.invalid", "Invalid todo_save input.", false)
+	}
+	key, err := requestKey(c, in.RequestID)
+	if err != nil {
+		return api.Failure("input.invalid", err.Error(), false)
+	}
+	r, err := m.SaveTodoIdempotent(key, in.Todo)
+	if err != nil {
+		return itemFailure(err)
+	}
+	return api.Success(TodoSaveReceipt{SignetID: m.ID(), TodoReceipt: r, Durable: true, Backup: s.wrote()})
+}
+
+// attachmentSave runs outside the signet lock while it extracts text (up
+// to extract.Timeout), then saves under the lock as the other writes do.
+func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.Envelope {
+	if !c.CanWrite() {
+		return api.Failure("access.denied", "This client is read-only.", false)
+	}
+	if refusedToDroid(c, "attachment_save") {
+		return api.Failure("access.denied", "A droid installation writes only through droid_report.", false)
+	}
+	var in AttachmentSaveInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
+		return api.Failure("input.invalid", "Invalid attachment_save input.", false)
+	}
+	key, err := requestKey(c, in.RequestID)
+	if err != nil {
+		return api.Failure("input.invalid", err.Error(), false)
+	}
+	a := in.Attachment
+	w := memory.AttachmentWrite{AttachmentID: a.AttachmentID, Scope: a.Scope, BaseVersion: a.BaseVersion, Name: a.Name, MediaType: a.MediaType, Note: a.Note, Archived: a.Archived}
+	var text memory.Extracted
+	if a.Content != nil {
+		if len(*a.Content) > base64.StdEncoding.EncodedLen(memory.MaxAttachmentBytes) {
+			return api.Failure("limit.exceeded", "content is over the 8 MiB limit; nothing was saved.", false)
+		}
+		data, err := base64.StdEncoding.Strict().DecodeString(*a.Content)
+		if err != nil {
+			return api.Failure("input.invalid", "content is standard, padded base64 with no line breaks; nothing was saved.", false)
+		}
+		w.Content = data
+		mediaType := ""
+		if a.MediaType != nil {
+			mediaType = *a.MediaType
+		} else if a.AttachmentID != "" {
+			if cur, err := s.memory.GetAttachment(a.AttachmentID, 0, 1, 0, 0); err == nil {
+				mediaType = cur.Current.MediaType
+			}
+		}
+		sum := sha256.Sum256(data)
+		needs, err := s.memory.AttachmentNeedsText(a.AttachmentID, hex.EncodeToString(sum[:]))
+		switch {
+		case err != nil:
+			return saveFailure(err)
+		case !needs:
+		case !extract.Supported(mediaType):
+			text.Reason = "unsupported"
+		default:
+			got, err := s.server.extractor.Extract(ctx, mediaType, data)
+			switch {
+			case err == nil:
+				text.Text = &got.Text
+			case errors.Is(err, extract.ErrUnsupported):
+				text.Reason = "unsupported"
+			default:
+				text.Reason = err.Error()
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return api.Failure("operation.cancelled", "Cancelled before execution.", false)
+	}
+	author, err := s.author(c, nil)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	m, err := s.memory.As(author)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	r, err := m.Typed().SaveAttachmentIdempotent(key, w, text)
+	if err != nil {
+		return itemFailure(err)
+	}
+	return api.Success(AttachmentSaveReceipt{SignetID: m.ID(), AttachmentReceipt: r, Link: s.blobLink(r.SHA256), Durable: true, Backup: s.wrote()})
+}
+
+// AttachmentView is get's attachment: the stored view, its download link,
+// and the file itself as base64 when it fits a page.
+type AttachmentView struct {
+	memory.AttachmentView
+	Link    *string `json:"link,omitempty"`
+	Content *string `json:"content,omitempty"`
+	// NextTextOffset is where the next page of text starts, if any.
+	NextTextOffset *int `json:"next_text_offset,omitempty"`
+}
+
+// maxInlineContent is the largest file get returns as base64: what fits a
+// page beside its metadata.
+const maxInlineContent = 16 << 10
+
+func (s *signet) getTodo(id string, offset, limit int) api.Envelope {
+	for n := limit; n >= 1; n-- {
+		v, err := s.memory.GetTodo(id, offset, n)
+		if err != nil {
+			return api.Failure("input.invalid", err.Error(), false)
+		}
+		out := GetResult{Type: "todo", Todo: &v}
+		if fitsJSON(api.Success(out), getPageBytes) {
+			return api.Success(out)
+		}
+	}
+	return api.Failure("output.invalid", "One version of this to-do is too large for a page.", false)
+}
+
+func (s *signet) getAttachment(id string, offset, limit, textOffset int) api.Envelope {
+	for budget := getPageBytes / 2; budget >= 1024; budget /= 2 {
+		v, err := s.memory.GetAttachment(id, offset, limit, textOffset, budget)
+		if err != nil {
+			return api.Failure("input.invalid", err.Error(), false)
+		}
+		out := AttachmentView{AttachmentView: v, Link: s.blobLink(v.Current.SHA256)}
+		if v.Text != nil && v.TextOffset+len(*v.Text) < v.TextBytes {
+			next := v.TextOffset + len(*v.Text)
+			out.NextTextOffset = &next
+		}
+		if v.Current.SHA256 != nil && v.Size <= maxInlineContent {
+			if data, err := s.memory.Blob(*v.Current.SHA256); err == nil {
+				enc := base64.StdEncoding.EncodeToString(data)
+				out.Content = &enc
+			}
+		}
+		res := GetResult{Type: "attachment", Attachment: &out}
+		if fitsJSON(api.Success(res), getPageBytes) {
+			return api.Success(res)
+		}
+		if out.Content != nil {
+			out.Content = nil
+			if fitsJSON(api.Success(res), getPageBytes) {
+				return api.Success(res)
+			}
+		}
+		limit = max(1, limit/2)
+	}
+	return api.Failure("output.invalid", "This attachment's page is too large; read it with a smaller limit.", false)
+}
+
+// attachmentTool reports whether name is attachment_save, which dispatch
+// serves before taking the signet lock.
+func (s *signet) attachmentTool(ctx context.Context, c Client, name string, raw []byte) (*sdk.CallToolResult, bool) {
+	if name != "attachment_save" {
+		return nil, false
+	}
+	return result(s.attachmentSave(ctx, c, raw)), true
+}

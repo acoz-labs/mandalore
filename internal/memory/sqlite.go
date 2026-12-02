@@ -1417,22 +1417,25 @@ type DBCheck struct {
 	Validation  string   `json:"validation,omitempty"`
 	RecordState []string `json:"record_state_mismatches"`
 	ItemIDs     []string `json:"item_id_mismatches"`
+	// Items are broken to-do and attachment rules (item_checks.go).
+	Items []string `json:"item_rule_violations"`
 }
 
 // OK reports a clean check.
 func (c DBCheck) OK() bool {
-	return len(c.Integrity) == 0 && c.ForeignKeys == 0 && c.Validation == "" && len(c.RecordState) == 0 && len(c.ItemIDs) == 0
+	return len(c.Integrity) == 0 && c.ForeignKeys == 0 && c.Validation == "" && len(c.RecordState) == 0 && len(c.ItemIDs) == 0 && len(c.Items) == 0
 }
 
 const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT revision_id, 'revision' FROM revisions
 	UNION SELECT source_ref, 'source' FROM evidence_sources UNION SELECT entry_id, 'journal' FROM journal_entries
 	UNION SELECT label_id, 'label' FROM bounty_labels UNION SELECT event_id, 'visibility' FROM visibility_events
 	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
-	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks`
+	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks
+	UNION SELECT todo_id, 'todo' FROM todos UNION SELECT attachment_id, 'attachment' FROM attachments`
 
 // CheckDB checks a SQLite signet without changing it.
 func CheckDB(path string) (DBCheck, error) {
-	c := DBCheck{Integrity: []string{}, RecordState: []string{}, ItemIDs: []string{}}
+	c := DBCheck{Integrity: []string{}, RecordState: []string{}, ItemIDs: []string{}, Items: []string{}}
 	s, err := OpenDB(path, DBOptions{ReadOnly: true})
 	if err != nil {
 		return c, err
@@ -1506,6 +1509,9 @@ func CheckDB(path string) (DBCheck, error) {
 		if !derived[p] {
 			c.ItemIDs = append(c.ItemIDs, "extra "+p)
 		}
+	}
+	if c.Items, err = checkItems(bg, q); err != nil {
+		return c, err
 	}
 	sort.Strings(c.RecordState)
 	sort.Strings(c.ItemIDs)

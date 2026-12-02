@@ -52,7 +52,15 @@ type Config struct {
 	// Gate chooses the per-prompt gate (docs/server.md); without it, 2.x's
 	// rules.
 	Gate *GateConfig `json:"gate,omitempty"`
+	// ExtractBuild is the running binary's build string, which its
+	// extraction child must match (internal/extract). `mandalore serve`
+	// sets it at start; it isn't read from the file.
+	ExtractBuild string `json:"-"`
 }
+
+// ExtractCacheDir is where PDFium's compiled code is kept: under
+// state_dir, mode 0700 (the 3.0.0 release notes, "Size and bounds").
+func (c Config) ExtractCacheDir() string { return filepath.Join(c.StateDir, "cache", "pdfium") }
 
 // ServerDB is the server's own state database, in state_dir, where
 // `mandalore migrate from-2x` writes it.

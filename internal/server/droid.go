@@ -220,6 +220,9 @@ func (s *signet) proposalLines(bounty *memory.Scope) []string {
 }
 
 // withProposals adds a bounty's open proposals to bounty_prime's result.
+// primeAttachments bounds bounty_prime's attachment list, newest first.
+const primeAttachments = 20
+
 func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 	if !v.OK {
 		return v
@@ -242,11 +245,21 @@ func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 		open = []droid.Proposal{}
 	}
 	// Embedded, so the packet's own fields keep their order.
+	todos, err := s.memory.OpenTodos(in.Scope)
+	if err != nil {
+		todos = []memory.Todo{}
+	}
+	attachments, err := s.memory.BountyAttachments(in.Scope, primeAttachments)
+	if err != nil {
+		attachments = []memory.AttachmentReceipt{}
+	}
 	v.Result = struct {
 		memory.PrimePacket
-		Proposals []droid.Proposal  `json:"proposals"`
-		Pucks     []PuckSummaryView `json:"pucks"`
-	}{packet, open, s.bountyPucks(in.Scope)}
+		Proposals   []droid.Proposal           `json:"proposals"`
+		Pucks       []PuckSummaryView          `json:"pucks"`
+		Todos       []memory.Todo              `json:"todos"`
+		Attachments []memory.AttachmentReceipt `json:"attachments"`
+	}{packet, open, s.bountyPucks(in.Scope), todos, attachments}
 	return v
 }
 

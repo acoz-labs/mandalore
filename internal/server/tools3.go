@@ -18,25 +18,28 @@ import (
 // and memory_move keep their 2.x names.
 var (
 	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime", "puck_render"}
-	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore", "proposal_decide", "puck_save"}
+	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore", "proposal_decide", "puck_save", "todo_save", "attachment_save"}
 )
 
 var descriptions3 = map[string]string{
-	"search":       "Ranked search of the signet's memory: records by default, and with in: [\"journal\"] journal entries (an empty query lists the newest) and with \"puck\" text from pucks' html blocks, listed apart below records. One scope at a time; an omitted scope searches signet-wide memory. Conflicting records are listed apart and aren't settled guidance; an empty result doesn't prove absence.",
-	"get":          "One item by ID: a record with its revisions, moves, visibility decisions and current heads (what memory_save corrections, memory_move and memory_withdraw/restore need), a journal entry, or a puck with its blocks, their versions (what puck_save changes need), its page link and the records saved from it. Long histories and pucks are paged with offset and limit.",
-	"bounty_list":  "List bounties (named project, account and task scopes) and other scopes, with names, descriptions and record counts. A query finds a bounty by ID, name or description. Names are routing data, not answers.",
-	"puck_render":  renderDescription,
-	"bounty_prime": "Everything a session needs to start on a bounty: its name and description, state records, conflicts, current records, recent journal, open proposals and its pucks with their links, within a byte budget.",
-	"puck_save":    "Show the human something better seen than read: create a puck (a page for a bounty: scope and title) or change its title, archive state or blocks (html, a live record, the bounty's to-dos, an Excalidraw board), then give the human the returned link; it opens behind their passkey. HTML is sanitized on save (no script, styles or outside loads; the receipt lists what was removed); split long content across several html blocks, since one block holds about 40 KB. Change a block with its base_version from get; a stale one is item.stale with the current block. For a board, get the block, then send the scene you want with base_seq (the server sets versions; elements you read and left out are deleted; ones someone else changed since are kept and listed as conflicts), or partial: true with only the elements to change. Save conclusions as records with memory_save's puck. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
-	"memory_save":  "Save a confirmed preference, decision or project fact, or correct one: a correction keeps record_id and kind and supersedes the current revision IDs from get. Search first to avoid duplicates. Never save secrets or transcripts. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
-	"journal_add":  "Record a concise, useful work outcome or decision trail, not a transcript. Set entry.scope to the bounty's scope when the work belongs to one. Use one new request_id per entry; retry an ambiguous response with identical input and the same request_id.",
-	"bounty_save":  "Name a project, account or task scope as a bounty, or revise its name and description by superseding its current label IDs from bounty_list. Never put secrets in a name or description. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
+	"search":          "Ranked search of the signet's memory: records by default, and with in: [\"journal\"] journal entries (an empty query lists the newest), with \"puck\" text from pucks' html blocks, with \"todo\" to-dos (state filters them) and with \"attachment\" text from bounties' files, each listed apart below records. One scope at a time; an omitted scope searches signet-wide memory. Conflicting records are listed apart and aren't settled guidance; an empty result doesn't prove absence.",
+	"todo_save":       todoSaveDescription,
+	"attachment_save": attachmentSaveDescription,
+	"get":             "One item by ID: a record with its revisions, moves, visibility decisions and current heads (what memory_save corrections, memory_move and memory_withdraw/restore need), a journal entry, a puck with its blocks, their versions (what puck_save changes need), its page link and the records saved from it, a to-do with its versions, or an attachment with its text, versions and download link. Long histories, pucks and text are paged with offset, limit and text_offset.",
+	"bounty_list":     "List bounties (named project, account and task scopes) and other scopes, with names, descriptions and record counts. A query finds a bounty by ID, name or description. Names are routing data, not answers.",
+	"puck_render":     renderDescription,
+	"bounty_prime":    "Everything a session needs to start on a bounty: its name and description, state records, conflicts, current records, recent journal, open proposals, its pucks with their links, its open to-dos and its attachments, within a byte budget.",
+	"puck_save":       "Show the human something better seen than read: create a puck (a page for a bounty: scope and title) or change its title, archive state or blocks (html, a live record, the bounty's to-dos, an Excalidraw board), then give the human the returned link; it opens behind their passkey. HTML is sanitized on save (no script, styles or outside loads; the receipt lists what was removed); split long content across several html blocks, since one block holds about 40 KB. Change a block with its base_version from get; a stale one is item.stale with the current block. For a board, get the block, then send the scene you want with base_seq (the server sets versions; elements you read and left out are deleted; ones someone else changed since are kept and listed as conflicts), or partial: true with only the elements to change. Save conclusions as records with memory_save's puck. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
+	"memory_save":     "Save a confirmed preference, decision or project fact, or correct one: a correction keeps record_id and kind and supersedes the current revision IDs from get. Search first to avoid duplicates. Never save secrets or transcripts. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
+	"journal_add":     "Record a concise, useful work outcome or decision trail, not a transcript. Set entry.scope to the bounty's scope when the work belongs to one. Use one new request_id per entry; retry an ambiguous response with identical input and the same request_id.",
+	"bounty_save":     "Name a project, account or task scope as a bounty, or revise its name and description by superseding its current label IDs from bounty_list. Never put secrets in a name or description. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
 }
 
 // SearchInput is search's input.
 type SearchInput struct {
 	Query       string        `json:"query,omitempty" jsonschema:"What to find, at most 2048 bytes; empty lists the newest journal entries."`
-	In          []string      `json:"in,omitempty" jsonschema:"Classes to search: record (the default), journal and puck."`
+	In          []string      `json:"in,omitempty" jsonschema:"Classes to search: record (the default), journal, puck, todo and attachment."`
+	State       []string      `json:"state,omitempty" jsonschema:"For todo: the states to find (open, done, dropped); all when omitted."`
 	Scope       *memory.Scope `json:"scope,omitempty" jsonschema:"One scope; omitted searches signet-wide memory."`
 	Limit       *int          `json:"limit,omitempty" jsonschema:"Default 10; range 1–50 per class."`
 	BudgetBytes *int          `json:"budget_bytes,omitempty" jsonschema:"Default 8192; range 1024–32768."`
@@ -44,19 +47,22 @@ type SearchInput struct {
 
 // SearchResult is search's result.
 type SearchResult struct {
-	SignetID  string                `json:"signet_id"`
-	Records   []memory.Hit          `json:"records"`
-	Conflicts []memory.Conflict     `json:"conflicts"`
-	Journal   []memory.JournalEntry `json:"journal,omitempty"`
-	Pucks     []PuckHitView         `json:"pucks,omitempty"`
-	Truncated bool                  `json:"truncated"`
-	Notice    string                `json:"notice"`
+	SignetID    string                 `json:"signet_id"`
+	Records     []memory.Hit           `json:"records"`
+	Conflicts   []memory.Conflict      `json:"conflicts"`
+	Journal     []memory.JournalEntry  `json:"journal,omitempty"`
+	Pucks       []PuckHitView          `json:"pucks,omitempty"`
+	Todos       []memory.TodoHit       `json:"todos,omitempty"`
+	Attachments []memory.AttachmentHit `json:"attachments,omitempty"`
+	Truncated   bool                   `json:"truncated"`
+	Notice      string                 `json:"notice"`
 }
 
 // GetInput is get's input.
 type GetInput struct {
 	ID               string `json:"id"`
-	Type             string `json:"type,omitempty" jsonschema:"record, journal or puck; needed only when an ID names two items."`
+	Type             string `json:"type,omitempty" jsonschema:"record, journal, puck, block, todo or attachment; needed only when an ID names two items."`
+	TextOffset       int    `json:"text_offset,omitempty" jsonschema:"Where the page of an attachment's text starts (attachment.next_text_offset)."`
 	Offset           int    `json:"offset,omitempty" jsonschema:"Where the page of revisions, or of a puck's blocks, starts (record.next_offset, puck.next_offset)."`
 	VisibilityOffset int    `json:"visibility_offset,omitempty" jsonschema:"Where the page of visibility decisions starts (visibility.events.next_offset)."`
 	Limit            *int   `json:"limit,omitempty" jsonschema:"Default 5; range 1–50 revisions and decisions per page. A page is cut to fit 32 KiB."`
@@ -74,6 +80,8 @@ type GetResult struct {
 	Journal    *memory.JournalEntry      `json:"journal,omitempty"`
 	Puck       *PuckView                 `json:"puck,omitempty"`
 	Block      *BlockView                `json:"block,omitempty"`
+	Todo       *memory.TodoView          `json:"todo,omitempty"`
+	Attachment *AttachmentView           `json:"attachment,omitempty"`
 }
 
 func intOr(p *int, def int) int {
@@ -99,8 +107,13 @@ func (s *signet) search(ctx context.Context, raw []byte) api.Envelope {
 		classes = []string{"record"}
 	}
 	for _, c := range classes {
-		if c != "record" && c != "journal" && c != "puck" {
-			return api.Failure("input.invalid", fmt.Sprintf("search class %q isn't available; in this build in takes record, journal and puck.", c), false)
+		if c != "record" && c != "journal" && c != "puck" && c != "todo" && c != "attachment" {
+			return api.Failure("input.invalid", fmt.Sprintf("search class %q isn't available; in this build in takes record, journal, puck, todo and attachment.", c), false)
+		}
+	}
+	for _, st := range in.State {
+		if st != "open" && st != "done" && st != "dropped" {
+			return api.Failure("input.invalid", "state takes open, done and dropped.", false)
 		}
 	}
 	m := s.memory
@@ -187,6 +200,40 @@ func (s *signet) search(ctx context.Context, raw []byte) api.Envelope {
 			}
 		}
 	}
+	if slices.Contains(classes, "todo") {
+		hits, err := m.SearchTodos(in.Query, in.Scope, in.State, limit)
+		if err != nil {
+			out := api.Failure("store.unavailable", "Cannot search to-dos; retry.", false)
+			out.Error.Retryable = true
+			return out
+		}
+		out.Todos = []memory.TodoHit{}
+		for _, h := range hits {
+			out.Todos = append(out.Todos, h)
+			if !fitsJSON(out, budget) {
+				out.Todos = out.Todos[:len(out.Todos)-1]
+				out.Truncated = true
+				break
+			}
+		}
+	}
+	if slices.Contains(classes, "attachment") {
+		hits, err := m.SearchAttachments(in.Query, in.Scope, limit)
+		if err != nil {
+			out := api.Failure("store.unavailable", "Cannot search attachments; retry.", false)
+			out.Error.Retryable = true
+			return out
+		}
+		out.Attachments = []memory.AttachmentHit{}
+		for _, h := range hits {
+			out.Attachments = append(out.Attachments, h)
+			if !fitsJSON(out, budget) {
+				out.Attachments = out.Attachments[:len(out.Attachments)-1]
+				out.Truncated = true
+				break
+			}
+		}
+	}
 	return api.Success(out)
 }
 
@@ -203,7 +250,7 @@ func (s *signet) get(raw []byte) api.Envelope {
 		return api.Failure("input.invalid", "Invalid get input: id is required.", false)
 	}
 	limit := intOr(in.Limit, 5)
-	if len(in.ID) > 128 || limit < 1 || limit > 50 || in.Offset < 0 || in.VisibilityOffset < 0 {
+	if len(in.ID) > 128 || limit < 1 || limit > 50 || in.Offset < 0 || in.VisibilityOffset < 0 || in.TextOffset < 0 {
 		return api.Failure("input.invalid", "get requires an id of at most 128 bytes, offsets ≥0 and limit 1–50.", false)
 	}
 	m := s.memory
@@ -211,17 +258,24 @@ func (s *signet) get(raw []byte) api.Envelope {
 	if err != nil {
 		return api.Failure("store.unavailable", "Cannot look the ID up.", true)
 	}
-	readable := slices.DeleteFunc(types, func(t string) bool { return t != "record" && t != "journal" && t != "puck" && t != "block" })
+	known := []string{"record", "journal", "puck", "block", "todo", "attachment"}
+	readable := slices.DeleteFunc(types, func(t string) bool { return !slices.Contains(known, t) })
 	kind := in.Type
 	switch {
-	case kind != "" && kind != "record" && kind != "journal" && kind != "puck" && kind != "block":
-		return api.Failure("input.invalid", "get reads records, journal entries, pucks and puck blocks in this build; type is record, journal, puck or block.", false)
+	case kind != "" && !slices.Contains(known, kind):
+		return api.Failure("input.invalid", "get reads records, journal entries, pucks, puck blocks, to-dos and attachments in this build; type is record, journal, puck, block, todo or attachment.", false)
 	case kind == "" && len(readable) > 1:
 		return api.Failure("input.invalid", "The ID names more than one item ("+strings.Join(readable, ", ")+"); add type.", false)
 	case kind == "" && len(readable) == 1:
 		kind = readable[0]
 	case kind == "" || !slices.Contains(readable, kind):
-		return api.Failure("input.invalid", "No record, journal entry or puck has that ID.", false)
+		return api.Failure("input.invalid", "No record, journal entry, puck, to-do or attachment has that ID.", false)
+	}
+	switch kind {
+	case "todo":
+		return s.getTodo(in.ID, in.Offset, limit)
+	case "attachment":
+		return s.getAttachment(in.ID, in.Offset, limit, in.TextOffset)
 	}
 	if kind == "puck" {
 		return s.getPuck(in.ID, in.Offset, limit)
@@ -299,6 +353,8 @@ func (s *signet) call3Write(ctx context.Context, c Client, name string, raw []by
 		return s.visibility(ctx, name, c, m, raw), nil
 	case "puck_save":
 		return s.puckSave(c, m, raw), nil
+	case "todo_save":
+		return s.todoSave(c, m, raw), nil
 	}
 	return api.Envelope{}, errNotTool3
 }

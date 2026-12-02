@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/extract"
 	"github.com/acoz-labs/mandalore/internal/holotable"
 	"io"
 	"log"
@@ -60,6 +61,8 @@ type Server struct {
 	lookups   atomic.Int64
 	yielded   func()
 	embedding sync.WaitGroup
+	// extractor extracts attachment and chain-code text in a bounded child.
+	extractor *extract.Runner
 	// gate is the per-prompt gate; judge runs its second stage's model,
 	// nil without one.
 	gate  Gate
@@ -144,6 +147,14 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		return nil, fmt.Errorf("gate: %w", err)
 	}
 	s.observations = newObservations()
+	// The extractor's child is this binary, resolved now, at start.
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("extractor: %w", err)
+	}
+	if s.extractor, err = extract.NewRunner(exe, c.ExtractBuild, c.ExtractCacheDir()); err != nil {
+		return nil, fmt.Errorf("extractor: %w", err)
+	}
 	s.pages = &holotable.Hub{}
 	if s.assets, err = holotable.LoadAssets(); err != nil {
 		return nil, fmt.Errorf("page assets: %w", err)
@@ -250,6 +261,14 @@ func (s *Server) Close() error {
 // anything written while the server was down, then starts the backup loops
 // and canon refresh. It returns once every snapshot is taken.
 func (s *Server) Start(ctx context.Context) {
+	// Compile PDFium into its cache before an attachment needs it.
+	s.upkeeping.Add(1)
+	go func() {
+		defer s.upkeeping.Done()
+		if err := s.extractor.Warm(ctx); err != nil && ctx.Err() == nil {
+			s.log.Printf("extractor warm-up failed: %v", err)
+		}
+	}()
 	type stream struct {
 		ship *backup.Shipper
 		path string

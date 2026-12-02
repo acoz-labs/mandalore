@@ -299,7 +299,8 @@ func (s *Server) loadVectors(ctx context.Context, g *signet) error {
 	}
 	db := store.DB()
 	rows, err := db.Reader().QueryContext(ctx, `SELECT i.item_id, i.summary, i.body, i.label, COALESCE(i.scope, ''), e.content_sha256, e.vector
-		FROM search_items i LEFT JOIN embeddings e ON e.item_id = i.item_id AND e.model_version = ?`, version)
+		FROM search_items i LEFT JOIN embeddings e ON e.item_id = i.item_id AND e.model_version = ?
+		WHERE i.class IN (`+searchindex.EmbeddedSQL+`)`, version)
 	if err != nil {
 		return err
 	}
@@ -426,7 +427,7 @@ func (s *Server) indexUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		}
 		if version != "" {
 			var uncovered int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM search_items i WHERE NOT EXISTS
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM search_items i WHERE i.class IN (`+searchindex.EmbeddedSQL+`) AND NOT EXISTS
 				(SELECT 1 FROM embeddings e WHERE e.item_id = i.item_id AND e.model_version = ?)`, version).Scan(&uncovered); err != nil {
 				return err
 			}
@@ -536,7 +537,7 @@ func rankByMeaningScored(ctx context.Context, client *embedder.Client, matrix *e
 // embedAll fills matrix with a vector for every piece in db, as the worker
 // would, in one pass: the evaluation's hybrid run uses it on a fresh signet.
 func embedAll(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, "SELECT item_id, summary, body, label, COALESCE(scope, '') FROM search_items ORDER BY item_id")
+	rows, err := db.QueryContext(ctx, "SELECT item_id, summary, body, label, COALESCE(scope, '') FROM search_items WHERE class IN ("+searchindex.EmbeddedSQL+") ORDER BY item_id")
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
@@ -101,8 +102,8 @@ type Todo struct {
 // MaxTodosShown bounds a todos block's list.
 const MaxTodosShown = 200
 
-// OpenTodos lists a bounty's open to-dos in position order. Build 3 has
-// no to-do tool; build 4's todo_save writes them and reuses this.
+// OpenTodos lists a bounty's open to-dos in position order (a todos
+// block, and bounty_prime).
 func (s *Service) OpenTodos(scope Scope) ([]Todo, error) {
 	out := []Todo{}
 	if s.store.db == nil {
@@ -181,6 +182,11 @@ func (s *Service) TickTodo(scope Scope, todoID, baseVersion string) (Todo, error
 		next.VersionID, next.State = signetdb.NewID("tv"), "done"
 		if _, err := tx.ExecContext(bg, `INSERT INTO todo_versions (version_id, todo_id, parent_id, title, notes, state, position, write_id)
 			VALUES (?, ?, ?, ?, ?, 'done', ?, ?)`, next.VersionID, todoID, out.VersionID, next.Title, textPtr(next.Notes), next.Position, tx.WriteID); err != nil {
+			return err
+		}
+		// The tick changes the to-do's search piece in its own
+		// transaction, as todo_save does.
+		if err := searchindex.IndexTodo(bg, tx, todoID); err != nil {
 			return err
 		}
 		out = next
