@@ -15,6 +15,17 @@ type Service struct {
 	// typed mints 3.0's typed IDs (rec-, rev-) for new records and
 	// revisions; the 2.x tools keep 2.x shapes (#296 PR 5).
 	typed bool
+	// at, when set, is every write's time: a Batch's writes share one,
+	// since one transaction records one provenance and time.
+	at string
+}
+
+// writeTime is a new write's recorded time.
+func (s *Service) writeTime() string {
+	if s.at != "" {
+		return s.at
+	}
+	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
 // Typed returns a copy of the service that mints 3.0's typed IDs for new
@@ -208,7 +219,7 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	if input.Supersedes == nil {
 		input.Supersedes = []string{}
 	}
-	at := time.Now().UTC().Format(time.RFC3339Nano)
+	at := s.writeTime()
 	source := Source{Version: 1, ID: NewID("source"), Kind: input.Basis, Summary: input.Reason, DeviceID: s.author.DeviceID, RecordedAt: at}
 	source.ExternalOrigin = input.ExternalOrigin
 	r := Revision{

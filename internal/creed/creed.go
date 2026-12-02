@@ -15,7 +15,7 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 1
+	Version  = 2
 	Revision = 1
 )
 
@@ -28,8 +28,9 @@ type Duty struct {
 	Why     string         `json:"why"`
 }
 
-// Duties are this build's duties. show, cite and proposals arrive with the
-// builds that add their tools, each raising Version.
+// Duties are this build's duties. show and cite arrive with the builds
+// that add their tools, each raising Version; proposals came with the droid
+// (version 2).
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -41,6 +42,8 @@ var Duties = []Duty{
 		Why: "Compaction loses what wasn't saved: save takeaways with memory_save and the work's outcome with journal_add."},
 	{ID: "work-outcome", Trigger: "A unit of work finishes", Call: "journal_add",
 		Why: "Keeps the bounty's state current: add the outcome in the bounty, and correct its project-state record."},
+	{ID: "proposals", Trigger: "memory_context or bounty_prime lists open upkeep proposals", Call: "proposal_decide",
+		Why: "Upkeep never changes the user's decisions alone: put each proposal to the user, then record the answer."},
 }
 
 //go:embed creed.md
@@ -78,5 +81,5 @@ func Instructions(write bool) string {
 // Tools are the tools the Creed names, which every server must serve.
 func Tools() []string {
 	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "signet_status",
-		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save"}
+		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide"}
 }

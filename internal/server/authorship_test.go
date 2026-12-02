@@ -256,6 +256,12 @@ func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id s
 // returns the tool's text.
 func rawCall(t *testing.T, h *httptest.Server, name string, args any, headers map[string][]string) string {
 	t.Helper()
+	return rawCallAs(t, h, writeToken, name, args, headers)
+}
+
+// rawCallAs is rawCall with another client's token.
+func rawCallAs(t *testing.T, h *httptest.Server, token, name string, args any, headers map[string][]string) string {
+	t.Helper()
 	params := map[string]any{"name": name, "arguments": args}
 	if v := headers[protocolVersionHeader]; len(v) == 1 && v[0] == "2026-07-28" {
 		params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": v[0], "io.modelcontextprotocol/clientInfo": map[string]any{"name": "synthetic-client", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
@@ -271,16 +277,26 @@ func rawCall(t *testing.T, h *httptest.Server, name string, args any, headers ma
 		req.Header.Set("Mcp-Method", "tools/call")
 		req.Header.Set("Mcp-Name", name)
 	}
-	resp, err := httpClient(t, writeToken).Do(req)
+	resp, err := httpClient(t, token).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	var out struct {
 		Result sdk.CallToolResult `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
 	}
 	raw, _ := io.ReadAll(resp.Body)
-	if err := json.Unmarshal(raw, &out); err != nil || len(out.Result.Content) == 0 {
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("%s: %d %s", name, resp.StatusCode, raw)
+	}
+	if out.Error != nil {
+		// A JSON-RPC error, such as an unknown tool.
+		return "jsonrpc error: " + out.Error.Message
+	}
+	if len(out.Result.Content) == 0 {
 		t.Fatalf("%s: %d %s", name, resp.StatusCode, raw)
 	}
 	return out.Result.Content[0].(*sdk.TextContent).Text

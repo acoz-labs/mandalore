@@ -726,6 +726,53 @@ the daily `observations` task deletes rows older than 90 days.
 `/creed` is a new public path: a release that serves it adds it to the
 firewall's path allowlist.
 
+### The droid
+
+The droid is an agent the owner runs on a schedule (any harness, headless)
+to do upkeep that needs judgement ([the design](design/3.0/11-droid.md)).
+Mark its installation with:
+
+```sh
+mandalore server clients role --config FILE --installation ID --role droid
+```
+
+`--role agent` makes it an ordinary agent again; `server clients list`
+shows each installation's role, and a change applies on its next request.
+If the role can't be read, the installation is treated as the droid, the
+role with fewer writes.
+A droid with a read-write grant gets `droid_claim` and `droid_report` and
+the read tools, and no other write: the server refuses it every ordinary
+write tool and `proposal_decide`, listed or not, so whatever it does goes
+through its report.
+
+- **Jobs.** The hourly `droid` upkeep task queues `tidy` for each bounty
+  with records written since its last tidy (not by a droid), at most once a
+  day, and returns a lease that lapsed to the queue. A job is leased for 20
+  minutes, one at a time per droid; one leased three times without a report
+  fails, and the `droid` check warns for a week.
+- **Reports.** `droid_report` is checked as a whole: action kinds the job
+  type allows (`tidy`: `revise`, `withdraw`, `propose`), each record named
+  once with its current revision IDs, and the limits. A refused report
+  applies nothing. An action whose heads changed, or whose record isn't one
+  of the bounty's current records, is dropped and counted.
+- **Applied and proposed.** `tidy` applies only revisions of an older
+  `fact` or `project-state` record, written by the droid with the job's ID
+  in provenance and `upkeep: tidy: …` as the change reason. Withdrawals,
+  and any change to a decision, preference, record the user directed, or
+  other kind, become proposals for the user. An action already open, or
+  declined, on the same record and heads isn't proposed again: for a
+  revision, with the same new text too (a reworded revision is new); for a
+  withdrawal, whatever text or reason comes with it. A proposal lapses
+  when its record's heads change: the user corrects, withdraws, restores or
+  moves it.
+- **Limits** (`"droid": {"limits": {…}}`): per job 10 revisions and 10
+  proposals, per bounty 20 fixes a day, per signet 50 open proposals (no
+  tidy is queued while they are reached; further proposals are dropped).
+  Each may be set from 1 to its maximum: 50, 50, 100 and 200.
+- **Undo.** `mandalore upkeep revert --config FILE [--signet SLUG] JOB`
+  corrects each revision a job applied back to the content it replaced, as
+  the owner; a record changed since is left as is and listed.
+
 ## Embedder
 
 Meaning search embeds every searchable item with Qwen3-Embedding-0.6B

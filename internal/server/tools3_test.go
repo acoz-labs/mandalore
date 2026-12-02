@@ -449,7 +449,10 @@ func TestTwoXAndThreeZeroWritesStayApart(t *testing.T) {
 	if err := json.Unmarshal([]byte(asJSON(saveArgs("", "A 2.x save")["record"])), &w); err != nil {
 		t.Fatal(err)
 	}
+	// As a tool call writes: under the signet's lock, beside its upkeep.
+	g.mu.Lock()
 	twoX, err := m.RememberIdempotent(key, w)
+	g.mu.Unlock()
 	if err != nil || !strings.HasPrefix(twoX.RecordID, "record-") || !strings.HasPrefix(twoX.ID, "revision-") {
 		t.Fatalf("2.x save: %+v %v", twoX, err)
 	}

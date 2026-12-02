@@ -24,7 +24,7 @@ func newStaticTokens(all []TestClient, slug string) staticTokens {
 		a.known = append(a.known, t.Token)
 		for _, s := range t.Signets {
 			if s == slug {
-				a.clients[t.Token] = Client{ID: t.ID, Kind: t.Kind, Scope: t.Scope}
+				a.clients[t.Token] = Client{ID: t.ID, Kind: t.Kind, Scope: t.Scope, Role: t.Role}
 			}
 		}
 	}

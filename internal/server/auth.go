@@ -31,6 +31,9 @@ type Client struct {
 	// Harness is recorded on the client's writes. It is empty for local and
 	// test clients, which record their kind.
 	Harness string
+	// Role is the installation's role: "droid" for the droid
+	// (11-droid.md), otherwise an agent.
+	Role string
 }
 
 // device is the key of the client's enrolled device: its installation when

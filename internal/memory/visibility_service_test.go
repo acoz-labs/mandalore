@@ -115,7 +115,7 @@ func TestVisibilityPublicationFailureAndLateCancellationRemainInspectable(t *tes
 					return nil
 				}
 				return errors.New("synthetic interruption after publication")
-			})
+			}, service.store.WithExclusiveLock)
 			if err == nil || !got.WriteMayHaveOccurred || got.EventID == "" || got.DurableLocally != (mode == "late-cancellation") {
 				t.Fatal(got, err)
 			}

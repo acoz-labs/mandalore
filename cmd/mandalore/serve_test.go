@@ -169,6 +169,12 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		{"server", "clients", "label", "--installation", "inst-unknown", "one", "two"},
 		{"server", "clients", "label", "--installation", "inst-unknown", "Synthetic desk"},
 		{"server", "clients", "prune", "extra"},
+		{"server", "clients", "role", "--installation", "inst-unknown", "--role", "droid"},
+		{"server", "clients", "role", "--installation", "inst-unknown"},
+		{"server", "clients", "role", "--installation", "inst-unknown", "--role", "robot"},
+		{"server", "clients", "role", "--role", "droid"},
+		{"upkeep", "revert"},
+		{"upkeep", "undo", "job-unknown"},
 		{"server", "owner", "reset"},
 	} {
 		if code, v := cli(args...); code == 0 || v["ok"] != false {

@@ -113,6 +113,13 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
 - `signet_status`'s `backup` is the receipt's single state (`pending`,
   `failing` or `off`); each destination's detail is in its health rows.
 
+### Build decisions (issue 2, #296 PR 7)
+
+- `creed_version` 2 adds the `proposals` duty (`proposal_decide`) and a
+  droid section: the droid claims, reads and reports, and writes nothing
+  else. A job's instructions come with the claim rather than from a
+  separate versioned block in the Creed.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

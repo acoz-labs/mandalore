@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 var ErrVisibilityUpgradeRequired = errors.New("withdrawal and restore require an explicit signet format upgrade")
@@ -89,7 +88,7 @@ func (s *Service) VisibilityHistory(recordID string, offset, limit int) (Visibil
 // ChangeVisibility never checkpoints or synchronizes. Expected heads are an
 // explicit compare-and-swap decision, not an instruction to pick a winner.
 func (s *Service) ChangeVisibility(ctx context.Context, action string, in VisibilityWrite) (out VisibilityReceipt, err error) {
-	return s.changeVisibility(ctx, "", action, in, writeNewJSON)
+	return s.changeVisibility(ctx, "", action, in, writeNewJSON, s.store.WithExclusiveLock)
 }
 
 // ChangeVisibilityIdempotent records at most one withdraw or restore for a
@@ -100,10 +99,12 @@ func (s *Service) ChangeVisibilityIdempotent(ctx context.Context, key, action st
 	if s.store.db == nil {
 		return VisibilityReceipt{SignetID: s.ID(), Synchronization: "not-requested", Notice: "No visibility event saved."}, errors.New("an idempotent visibility decision needs a signet.db signet")
 	}
-	return s.changeVisibility(ctx, key, action, in, writeNewJSON)
+	return s.changeVisibility(ctx, key, action, in, writeNewJSON, s.store.WithExclusiveLock)
 }
 
-func (s *Service) changeVisibility(ctx context.Context, key, action string, in VisibilityWrite, publish func(string, any) error) (out VisibilityReceipt, err error) {
+// changeVisibility runs the decision under lock: the writer lock, or, in a
+// Batch, the batch's own transaction.
+func (s *Service) changeVisibility(ctx context.Context, key, action string, in VisibilityWrite, publish func(string, any) error, lock func(func() error) error) (out VisibilityReceipt, err error) {
 	out = VisibilityReceipt{SignetID: s.ID(), Synchronization: "not-requested", Notice: "No visibility event saved."}
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -125,7 +126,7 @@ func (s *Service) changeVisibility(ctx context.Context, key, action string, in V
 		return out, ErrVisibilityUpgradeRequired
 	}
 	var committed *VisibilityState
-	err = s.store.WithExclusiveLock(func() error {
+	err = lock(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -164,7 +165,7 @@ func (s *Service) changeVisibility(ctx context.Context, key, action string, in V
 		if err != nil {
 			return err
 		}
-		e := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: in.RecordID, Action: action, Observed: append([]string{}, state.ContentHeads...), Parents: append([]string{}, state.VisibilityHeads...), Reason: in.Reason, RecordedAt: time.Now().UTC().Format(time.RFC3339Nano), Authorship: s.author}
+		e := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: in.RecordID, Action: action, Observed: append([]string{}, state.ContentHeads...), Parents: append([]string{}, state.VisibilityHeads...), Reason: in.Reason, RecordedAt: s.writeTime(), Authorship: s.author}
 		next, err := ResolveVisibility(records, append(events, e), memoizeDeviceValidation(s.store.deviceExists))
 		if err != nil {
 			return err

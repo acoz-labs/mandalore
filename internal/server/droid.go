@@ -1,0 +1,284 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/api"
+	"github.com/acoz-labs/mandalore/internal/droid"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/strictjson"
+)
+
+// The droid (docs/design/3.0/11-droid.md): an installation the owner marks
+// with the droid role claims upkeep jobs and reports them; proposals wait
+// for the user.
+
+// Installation roles (installations.role in server.db).
+const (
+	RoleAgent = "agent"
+	RoleDroid = "droid"
+)
+
+// Droid reports whether the client is a droid installation.
+func (c Client) Droid() bool { return c.Role == RoleDroid }
+
+// droidTools are a droid's own tools; ordinaryWrites are the writes a droid
+// is refused, listed or not (the plan's deviation: "proposals only" can't
+// be bypassed through an ordinary write, nor by accepting its own
+// proposal).
+var droidTools = []string{"droid_claim", "droid_report"}
+
+// DroidConfig sets the droid's limits within droid.MaxLimits.
+type DroidConfig struct {
+	Limits droid.Limits `json:"limits"`
+}
+
+// limits are the configured limits, each one not set taking the design's.
+func (c *DroidConfig) limits() droid.Limits {
+	l := droid.DefaultLimits
+	if c == nil {
+		return l
+	}
+	for _, f := range []struct{ set, into *int }{{&c.Limits.Revisions, &l.Revisions}, {&c.Limits.Proposals, &l.Proposals},
+		{&c.Limits.BountyDaily, &l.BountyDaily}, {&c.Limits.OpenProposals, &l.OpenProposals}} {
+		if *f.set != 0 {
+			*f.into = *f.set
+		}
+	}
+	return l
+}
+
+func (c *DroidConfig) validate() error {
+	if c == nil {
+		return nil
+	}
+	return c.limits().Validate()
+}
+
+// ClaimInput is droid_claim's input.
+type ClaimInput struct {
+	Types []string `json:"types,omitempty" jsonschema:"The job types this droid handles; omitted means every type this server runs."`
+}
+
+// ClaimResult is droid_claim's result: a job, or none queued.
+type ClaimResult struct {
+	Job          *droid.Job `json:"job"`
+	Instructions string     `json:"instructions,omitempty"`
+}
+
+// ReportInput is droid_report's input.
+type ReportInput struct {
+	JobID   string         `json:"job_id"`
+	Actions []droid.Action `json:"actions"`
+}
+
+// DecideInput is proposal_decide's input.
+type DecideInput struct {
+	ProposalID string `json:"proposal_id"`
+	Decision   string `json:"decision" jsonschema:"accept or decline: the user's answer."`
+}
+
+// droidInstructions are a job type's instructions, from the Creed's droid
+// section.
+var droidInstructions = map[string]string{
+	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
+		"Report revise actions only for an older fact or project-state record, saying which newer record replaces it; everything else (withdrawing a duplicate or replaced record, " +
+		"resolving a contradiction, anything touching a decision or preference) as a propose action with a rationale. Name each record's current revision IDs. Write nothing else.",
+}
+
+func (s *signet) droidLimits() droid.Limits {
+	if s.server == nil {
+		return droid.DefaultLimits
+	}
+	return s.server.config.Droid.limits()
+}
+
+func (s *signet) now() time.Time {
+	if s.server != nil {
+		return s.server.now()
+	}
+	return time.Now()
+}
+
+// droidClaim serves droid_claim.
+func (s *signet) droidClaim(c Client, raw []byte) api.Envelope {
+	var in ClaimInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
+		return api.Failure("input.invalid", "Invalid droid_claim input.", false)
+	}
+	types := in.Types
+	if len(types) == 0 {
+		types = droid.Types()
+	}
+	job, err := droid.Claim(s.memory, installationKey(c), types, s.droidLimits(), s.now())
+	if errors.Is(err, droid.ErrInvalid) {
+		return api.Failure("input.invalid", err.Error(), false)
+	}
+	if err != nil {
+		return api.Failure("store.unavailable", "Cannot claim a job; retry later.", true)
+	}
+	out := ClaimResult{Job: job}
+	if job != nil {
+		out.Instructions = droidInstructions[job.Type]
+	}
+	return api.Success(out)
+}
+
+// droidReport serves droid_report: the report is checked as a whole and
+// applied in one transaction, as the droid with the job's ID in each
+// write's provenance.
+func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
+	var in ReportInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || in.JobID == "" {
+		return api.Failure("input.invalid", "Invalid droid_report input.", false)
+	}
+	author, err := s.author(c, nil)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	author.JobID = in.JobID
+	m, err := s.memory.As(author)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	out, err := droid.Report(m.Typed(), installationKey(c), in.JobID, in.Actions, s.droidLimits(), s.now())
+	switch {
+	case errors.Is(err, droid.ErrNotLeased), errors.Is(err, droid.ErrNoJob):
+		return api.Failure("droid.not_leased", err.Error()+"; claim a job first. Nothing was applied.", false)
+	case errors.Is(err, droid.ErrNotAllowed), errors.Is(err, droid.ErrInvalid), errors.Is(err, droid.ErrOverLimit):
+		return api.Failure("input.invalid", err.Error()+"; nothing was applied.", false)
+	case err != nil:
+		return saveFailure(err)
+	}
+	if len(out.Applied)+len(out.Proposals) > 0 {
+		s.wrote()
+	}
+	return api.Success(out)
+}
+
+// proposalDecide serves proposal_decide: the user's answer, recorded by
+// the agent that asked.
+func (s *signet) proposalDecide(ctx context.Context, c Client, raw []byte) api.Envelope {
+	// Its own check, beside the call path's: a droid never decides, not
+	// even its own proposals.
+	if c.Droid() {
+		return api.Failure("access.denied", "A droid installation writes only through droid_report.", false)
+	}
+	var in DecideInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || in.ProposalID == "" || (in.Decision != "accept" && in.Decision != "decline") {
+		return api.Failure("input.invalid", "proposal_decide needs proposal_id and decision accept or decline.", false)
+	}
+	author, err := s.author(c, nil)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	m, err := s.memory.As(author)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	d, err := droid.Decide(ctx, m.Typed(), in.ProposalID, in.Decision == "accept", s.now())
+	switch {
+	case errors.Is(err, droid.ErrNoProposal):
+		return api.Failure("input.invalid", "No such proposal; nothing was saved.", false)
+	case errors.Is(err, droid.ErrDecided):
+		return api.Failure("proposal.decided", "The proposal was already decided the other way; nothing was saved.", false)
+	case err != nil:
+		return saveFailure(err)
+	}
+	s.wrote()
+	return api.Success(d)
+}
+
+// proposalLines are session-start's proposal lines: one for the bounty the
+// session names, and one for signet-wide proposals.
+func (s *signet) proposalLines(bounty *memory.Scope) []string {
+	var out []string
+	if bounty != nil {
+		if open, err := droid.Open(s.memory, memory.ScopeKey(*bounty), false); err == nil && len(open) > 0 {
+			out = append(out, fmt.Sprintf("Mandalore: %d upkeep proposals are open for this bounty; bounty_prime lists them. Ask the user, then record each answer with proposal_decide.", len(open)))
+		}
+	}
+	if open, err := droid.Open(s.memory, "", false); err == nil && len(open) > 0 {
+		out = append(out, fmt.Sprintf("Mandalore: %d signet-wide upkeep proposals are open; ask the user, then record each answer with proposal_decide.", len(open)))
+	}
+	return out
+}
+
+// withProposals adds a bounty's open proposals to bounty_prime's result.
+func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
+	if !v.OK {
+		return v
+	}
+	var in struct {
+		Scope memory.Scope `json:"scope"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return v
+	}
+	packet, ok := v.Result.(memory.PrimePacket)
+	if !ok {
+		return v
+	}
+	open, err := droid.Open(s.memory, memory.ScopeKey(in.Scope), false)
+	if err != nil {
+		return v
+	}
+	if open == nil {
+		open = []droid.Proposal{}
+	}
+	// Embedded, so the packet's own fields keep their order.
+	v.Result = struct {
+		memory.PrimePacket
+		Proposals []droid.Proposal `json:"proposals"`
+	}{packet, open}
+	return v
+}
+
+// refusedToDroid reports whether the call path refuses name to c: a droid
+// writes only through droid_report, and only a droid claims or reports.
+func refusedToDroid(c Client, name string) bool {
+	if slices.Contains(droidTools, name) {
+		return !c.Droid()
+	}
+	return c.Droid() && (isWrite(name) || name == "proposal_decide")
+}
+
+// RevertJob undoes a droid job's fixes in one signet (`mandalore upkeep
+// revert`), as the owner on the signet's server device: each revision the
+// job applied that is still its record's current head is corrected back
+// to the content it replaced.
+func RevertJob(c Config, slug, jobID string) ([]droid.Reverted, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	var sc *SignetConfig
+	for i := range c.Signets {
+		if c.Signets[i].Slug == slug || slug == "" && len(c.Signets) == 1 {
+			sc = &c.Signets[i]
+		}
+	}
+	if sc == nil {
+		return nil, fmt.Errorf("name the signet with --signet: one of the configuration's slugs")
+	}
+	store, err := memory.OpenDB(sc.Database, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		return nil, err
+	}
+	device, err := store.DB().Meta(bg, "server_device_id")
+	store.Close()
+	if err != nil {
+		return nil, err
+	}
+	m, err := memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: "mandalore upkeep revert"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		return nil, err
+	}
+	defer m.Close()
+	return droid.Revert(m.Typed(), jobID)
+}

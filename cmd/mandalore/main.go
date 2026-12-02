@@ -33,6 +33,8 @@ const help = `Mandalore — durable memory across tools
   mandalore server clients prune --config FILE   Remove expired installations now
   mandalore server clients revoke --config FILE --client ID|--installation ID
   mandalore server clients set-scope --config FILE --client ID|--installation ID --scope read|read-write [--signet SLUG]
+  mandalore server clients role --config FILE --installation ID --role agent|droid
+  mandalore upkeep revert --config FILE [--signet SLUG] JOB
   mandalore server canon refresh --config FILE [--signet SLUG]
                                                  Refresh configured canon references now
   mandalore server migrate preflight --clone PATH [--format json|text]
@@ -146,6 +148,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	}
 	if len(args) > 0 && args[0] == "eval" {
 		return runEval(args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "upkeep" {
+		return runUpkeep(args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrate3(ctx, args[1:], out)

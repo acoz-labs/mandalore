@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/creed"
+	"github.com/acoz-labs/mandalore/internal/droid"
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -197,7 +199,7 @@ func TestSignetStatus(t *testing.T) {
 	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
 		t.Errorf("observed %s", got)
 	}
-	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome"]` {
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals"]` {
 		t.Errorf("missing %s", got)
 	}
 	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
@@ -247,7 +249,7 @@ func TestSessionStartNotices(t *testing.T) {
 	for _, want := range []string{
 		"Mandalore: database check failing since 2026-12-02 (integrity errors: 1). Tell the user.",
 		"Mandalore: 2 checks warn (blob sweep, disk space); signet_status has details.",
-		"Mandalore has a Creed (v1)",
+		fmt.Sprintf("Mandalore has a Creed (v%d)", creed.Version),
 	} {
 		if !strings.Contains(first, want) {
 			t.Errorf("first start lacks %q:\n%s", want, first)
@@ -330,7 +332,7 @@ func TestCreedPage(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatalf("/creed: %d %v", resp.StatusCode, resp.Header)
 	}
-	for _, want := range []string{"The Mandalore Creed, version 1", "inst-&lt;script&gt;", "<td>v1</td>", "<td>decision</td>"} {
+	for _, want := range []string{fmt.Sprintf("The Mandalore Creed, version %d", creed.Version), "inst-&lt;script&gt;", fmt.Sprintf("<td>v%d</td>", creed.Version), "<td>decision</td>"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -426,6 +428,22 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	name, args = duty("work-outcome", map[string]any{"request_id": "acc3-request-0000003", "entry": map[string]any{"kind": "outcome", "summary": "Set the pruning plan", "scope": bounty}})
 	okResult(t, session, name, args)
 
+	// Upkeep proposes withdrawing the decision; the next session start on
+	// the bounty raises it, and the harness puts it to the user and
+	// records the answer.
+	proposal := proposeWithdrawal(t, e.server.signets["/mcp"], saved["record_id"].(string), memory.Scope{Kind: "project", ID: "orchard"})
+	name, args = duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
+	if _, text := call(t, session, name, args); !strings.Contains(text, "1 upkeep proposals are open for this bounty") {
+		t.Fatalf("session start with a proposal: %s", text)
+	}
+	if r := okResult(t, session, "bounty_prime", map[string]any{"scope": bounty}); !strings.Contains(asJSON(r["proposals"]), proposal) {
+		t.Fatalf("bounty_prime proposals: %v", r["proposals"])
+	}
+	name, args = duty("proposals", map[string]any{"proposal_id": proposal, "decision": "decline"})
+	if r := okResult(t, session, name, args); r["state"] != "declined" {
+		t.Fatalf("decision: %v", r)
+	}
+
 	fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any)
 	if fit["fitted_to_current"] != true || asJSON(fit["duties_missing"]) != "[]" || len(fit["duties_observed"].([]any)) != len(creed.Duties) {
 		t.Fatalf("fit: %v", fit)
@@ -441,7 +459,7 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "acceptance4")
 	f := newFakeEndpoint(t)
 	f.down.Store(true)
-	_, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
+	srv, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
 	session := connect(t, h, "/mcp", writeToken)
 	garden := map[string]any{"kind": "project", "id": "garden"}
 	save := saveArgs("acc4-request-0000001", "Garden beds are cedar")
@@ -485,6 +503,9 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 		{"memory_restore", func() map[string]any {
 			c, v, _ := heads()
 			return map[string]any{"request_id": "acc4-request-0000010", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"}
+		}, false},
+		{"proposal_decide", func() map[string]any {
+			return map[string]any{"proposal_id": proposeWithdrawal(t, srv.signets["/mcp"], rec, memory.Scope{Kind: "project", ID: "allotment"}), "decision": "decline"}
 		}, false},
 	}
 	served := toolNamesOf(t, session)
@@ -590,4 +611,31 @@ func TestObservationsArePrunedAfter90Days(t *testing.T) {
 	if want := today.AddDate(0, 0, -observationDays).Format(time.DateOnly); len(days) != 1 || days[0] != want {
 		t.Fatalf("kept %v, want [%s]", days, want)
 	}
+}
+
+// proposeWithdrawal makes a droid's tidy job propose withdrawing a record
+// in scope, and returns the proposal's ID.
+func proposeWithdrawal(t *testing.T, g *signet, recordID string, scope memory.Scope) string {
+	t.Helper()
+	// As a tool call writes: under the signet's lock, beside its upkeep.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if _, err := droid.Enqueue(g.memory, droid.TypeTidy, memory.ScopeKey(scope), map[string]any{}, now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := droid.Claim(g.memory, "test-droid", []string{droid.TypeTidy}, droid.DefaultLimits, now)
+	if err != nil || job == nil {
+		t.Fatalf("claim: %v %v", job, err)
+	}
+	h, err := g.memory.VisibilityHistory(recordID, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := droid.Report(g.memory, "test-droid", job.ID, []droid.Action{{Kind: droid.KindWithdraw, RecordID: recordID,
+		ContentHeads: h.State.ContentHeads, VisibilityHeads: h.State.VisibilityHeads, Reason: "a synthetic duplicate"}}, droid.DefaultLimits, now)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("report: %+v %v", out, err)
+	}
+	return out.Proposals[0]
 }

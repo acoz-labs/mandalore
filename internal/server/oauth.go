@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -876,6 +877,13 @@ func (a *authServer) verifier(slug string) auth.TokenVerifier {
 				Extra: map[string]any{"client": Client{ID: c.ID, Name: c.Name, Kind: c.Kind, Installation: shared(c, in), Scope: scope, Harness: c.harness()}}}
 			return nil
 		})
+		if err == nil {
+			// The role is read at every request, so the owner's change
+			// (mandalore server clients role) applies to the next one.
+			c := info.Extra["client"].(Client)
+			c.Role = a.role(in)
+			info.Extra["client"] = c
+		}
 		if err == nil && !a.now().Before(lastUsed.Add(lastUsedEvery)) {
 			a.touch(in)
 		}
@@ -907,4 +915,19 @@ func (a *authServer) touch(id string) {
 	if err != nil {
 		a.log.Printf("cannot record an installation's last use: %v", err)
 	}
+}
+
+// role is an installation's role in server.db: an agent when it has no
+// row, and the droid, the less-privileged role, when it can't be read, so
+// a failed read never hands a droid the ordinary writes.
+func (a *authServer) role(installation string) string {
+	var role string
+	err := a.state.DB.Reader.QueryRowContext(bg, "SELECT role FROM installations WHERE installation_id = ?", installation).Scan(&role)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return RoleAgent
+	case err != nil || role == RoleDroid:
+		return RoleDroid
+	}
+	return RoleAgent
 }

@@ -380,7 +380,7 @@ func (s *Service) prepareMove(in MoveWrite) (*RecordMove, MoveReceipt, error) {
 	if !p.Conflicted() && p.Scope == in.Scope {
 		return nil, out, nil
 	}
-	m := RecordMove{Version: 1, ID: NewID("move"), RecordID: in.RecordID, Scope: in.Scope, Observed: append([]string{}, state.ContentHeads...), Parents: append([]string{}, p.MoveHeads...), Reason: in.Reason, RecordedAt: time.Now().UTC().Format(time.RFC3339Nano), Authorship: s.author}
+	m := RecordMove{Version: 1, ID: NewID("move"), RecordID: in.RecordID, Scope: in.Scope, Observed: append([]string{}, state.ContentHeads...), Parents: append([]string{}, p.MoveHeads...), Reason: in.Reason, RecordedAt: s.writeTime(), Authorship: s.author}
 	moves, err := s.store.moves()
 	if err != nil {
 		return nil, out, err

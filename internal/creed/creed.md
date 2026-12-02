@@ -19,6 +19,8 @@ state before acting on it, and treat conflicting records as unsettled.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
   accounts and tasks); `bounty_prime` loads what a session needs to start on
   one; `bounty_save` names one; `journal_add` records a work outcome.
+- **Decide upkeep proposals**: `proposal_decide` records the user's
+  answer to a proposal the droid made; `bounty_prime` lists the open ones.
 - **Fit and check**: `creed_get` returns this document; `signet_status`
   reports health, backup, the embedder and what the server has seen of
   this harness; `memory_context` gives context for lifecycle events.
@@ -32,6 +34,7 @@ state before acting on it, and treat conflicting records as unsettled.
 | `decision` | The user confirms a decision, preference or fact | `memory_save`, correcting rather than duplicating | So the next session knows it |
 | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `event: pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
 | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps the bounty's state current |
+| `proposals` | `memory_context` or `bounty_prime` lists open upkeep proposals | Ask the user, then `proposal_decide` | Upkeep never changes the user's decisions alone |
 
 ## Rules
 
@@ -40,8 +43,21 @@ state before acting on it, and treat conflicting records as unsettled.
 - Conflicts stay visible: don't pick a side silently.
 - Fail open: when Mandalore doesn't answer, there is no memory this time.
   Never queue a retry or claim a save that didn't return a receipt.
-- Every write takes a new `request_id`; retry an ambiguous response with
-  the same input and the same `request_id`.
+- Every memory write takes a new `request_id`; retry an ambiguous response
+  with the same input and the same `request_id`. `proposal_decide` takes
+  none: deciding again the same way returns the decision.
+
+## The droid
+
+An installation the owner marks as the droid does upkeep instead of the
+duties above: it claims a job with `droid_claim`, reads with `get`,
+`search` and `bounty_prime`, and reports every action at once with
+`droid_report`. It writes nothing else; the server refuses it every
+other write. Small fixes are applied as labelled revisions (`upkeep:
+<job type>` in the change reason) that `mandalore upkeep revert` undoes;
+withdrawals and any change to a decision, preference or the user's own
+direction become proposals for the user. Each job's instructions come
+with the claim.
 
 ## Fitting
 

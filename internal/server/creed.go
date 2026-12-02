@@ -13,6 +13,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/creed"
+	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -256,6 +257,7 @@ var dutyEvidence = map[string][]string{
 	"decision":      {"memory_save"},
 	"pre-compact":   {"memory_context:pre-compact"},
 	"work-outcome":  {"journal_add"},
+	"proposals":     {"proposal_decide"},
 }
 
 // observeWindow is how far back signet_status looks for a harness's calls.
@@ -288,9 +290,11 @@ type AdoptionSource struct {
 	LastSync *int64 `json:"last_sync_at,omitempty"`
 }
 
-// UpkeepBacklog is work waiting: pieces without a vector.
+// UpkeepBacklog is work waiting: pieces without a vector, and the droid's
+// jobs and open proposals.
 type UpkeepBacklog struct {
-	EmbedQueue int `json:"embed_queue"`
+	EmbedQueue int           `json:"embed_queue"`
+	Droid      droid.Backlog `json:"droid"`
 }
 
 // InstallationFit is what the server has seen of the calling installation
@@ -341,6 +345,7 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 	if store, err := s.memory.Store(); err == nil {
 		db := store.DB().Reader()
 		db.QueryRowContext(ctx, "SELECT count(*) FROM embed_queue").Scan(&out.Upkeep.EmbedQueue)
+		out.Upkeep.Droid, _ = droid.Queue(s.memory, srv.now())
 		if rows, err := db.QueryContext(ctx, `SELECT s.source_id, s.name, s.state, (SELECT max(finished_at) FROM adoption_runs r WHERE r.source_id = s.source_id AND r.state = 'done')
 			FROM adoption_sources s ORDER BY s.source_id`); err == nil {
 			for rows.Next() {
@@ -431,6 +436,11 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []
 		if first {
 			out = append(out, fmt.Sprintf("Mandalore has a Creed (v%d) saying when to call which tool: call creed_get to fit this harness, then pass creed_version here.", creed.Version))
 		}
+	}
+	// Open upkeep proposals: the session's bounty's, and the signet-wide
+	// ones (11-droid.md). A droid gets none: it doesn't decide.
+	if !c.Droid() {
+		out = append(out, s.proposalLines(in.Bounty)...)
 	}
 	return out
 }

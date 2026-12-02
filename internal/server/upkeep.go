@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -142,6 +143,7 @@ func (s *Server) tasks() []upkeep.Task {
 			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("marked %d, cleared %d, deleted %d blobs", r.Marked, r.Cleared, r.Deleted)}
 		})
 		add("search index", slug, daily, true, func(ctx context.Context) *upkeep.Result { return s.indexUpkeep(ctx, g) })
+		add("droid", slug, hourly, false, func(ctx context.Context) *upkeep.Result { return s.droidUpkeep(g) })
 		path := g.config.Database
 		add("database check", slug, weekly, true, func(ctx context.Context) *upkeep.Result {
 			c, err := memory.CheckDB(path)
@@ -456,4 +458,40 @@ func (s *Server) diskHealth() *upkeep.Result {
 		}
 	}
 	return worst
+}
+
+// droidUpkeep runs the droid's queue for one signet (11-droid.md): lapsed
+// leases back to the queue (or failed after the third), proposals whose
+// target changed lapsed, tidy queued where a bounty has new records. It
+// warns while a job failed in the last week.
+func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
+	now := s.now()
+	// The scan only reads, so it runs outside the signet's lock; the
+	// queue's writes take it, one writer at a time with the tool calls.
+	g.tidyMu.Lock()
+	defer g.tidyMu.Unlock()
+	if err := g.tidier.Scan(g.memory); err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new records could not be scanned for tidy"}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := droid.Expire(g.memory, now); err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
+	}
+	if _, err := droid.LapseStale(g.memory); err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
+	}
+	queued, err := g.tidier.Queue(g.memory, s.config.Droid.limits(), now)
+	if err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "tidy jobs could not be queued"}
+	}
+	b, err := droid.Queue(g.memory, now)
+	if err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be read"}
+	}
+	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open", b.Queued, queued, b.Leased, b.Open)
+	if b.Failed > 0 {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}
+	}
+	return &upkeep.Result{State: serverdb.HealthOK, Message: msg}
 }

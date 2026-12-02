@@ -18,7 +18,7 @@ import (
 // and memory_move keep their 2.x names.
 var (
 	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime"}
-	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore"}
+	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore", "proposal_decide"}
 )
 
 var descriptions3 = map[string]string{
@@ -239,7 +239,7 @@ func (s *signet) call3Read(ctx context.Context, name string, raw []byte) (api.En
 	case "bounty_list":
 		return api.New(s.memory, true).Call(ctx, "memory_scopes", raw), true
 	case "bounty_prime":
-		return api.New(s.memory, true).Call(ctx, "memory_prime", raw), true
+		return s.withProposals(api.New(s.memory, true).Call(ctx, "memory_prime", raw), raw), true
 	}
 	return api.Envelope{}, false
 }
