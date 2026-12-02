@@ -1446,6 +1446,10 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes`
 
 // CheckDB checks a SQLite signet without changing it.
+// checkBetweenReads runs between CheckDB's derived and stored reads; a
+// test sets it to write there.
+var checkBetweenReads = func() {}
+
 func CheckDB(path string) (DBCheck, error) {
 	c := DBCheck{Integrity: []string{}, RecordState: []string{}, ItemIDs: []string{}, Items: []string{}}
 	s, err := OpenDB(path, DBOptions{ReadOnly: true})
@@ -1453,7 +1457,16 @@ func CheckDB(path string) (DBCheck, error) {
 		return c, err
 	}
 	defer s.Close()
-	q := s.db.db.Reader()
+	// One read transaction, so every comparison reads one snapshot: a
+	// write landing between reading derived and stored state would
+	// otherwise show as a mismatch (#347's bin/ci, a server's start-time
+	// check racing a save).
+	tx, err := s.db.db.Reader().BeginTx(bg, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return c, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := tx
 	rows, err := q.QueryContext(bg, "PRAGMA integrity_check")
 	if err != nil {
 		return c, err
@@ -1490,6 +1503,7 @@ func CheckDB(path string) (DBCheck, error) {
 		c.RecordState = append(c.RecordState, "cannot derive: "+err.Error())
 		want = map[string]stateRow{}
 	}
+	checkBetweenReads()
 	have, err := storedStates(q)
 	if err != nil {
 		return c, err
