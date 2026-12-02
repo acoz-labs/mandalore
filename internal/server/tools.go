@@ -131,7 +131,13 @@ func (s *signet) handler(c Client) http.Handler {
 		return h
 	}
 	server := s.mcpServer(c)
-	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxMCPBodyBytes, DisableLocalhostProtection: true, PropagateRequestCancellation: true})
+	// The SDK's own limit is a second bound under serve's: 11 MiB only for
+	// a client offered the large-body tools, 64 KiB for every other.
+	limit := int64(maxMCPBodyBytes)
+	if largeAllowed(c) {
+		limit = maxLargeBody
+	}
+	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: limit, DisableLocalhostProtection: true, PropagateRequestCancellation: true})
 	s.handlers[key] = h
 	return h
 }

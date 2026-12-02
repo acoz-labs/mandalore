@@ -267,6 +267,15 @@ So between an atomic swap of the binary and the restart that follows it,
 attachments save without text (`text: failed`), and saving them again
 after the restart extracts it.
 
+A request body is at most 64 KiB, except one `tools/call` of
+`attachment_save` or `chaincode_capture` from a client offered them,
+which may carry up to 11 MiB (8 MiB of file as base64). One such upload
+runs at a time server-wide and one per device; another gets 503 with
+`Retry-After`. A large body must arrive within 120 s, about 94 KB/s
+upstream; the first 64 KiB of any body within 30 s. Each device has at
+most 8 requests in flight. Every refusal closes the connection, so a
+refused body is never read. The server speaks HTTP/1.1 only.
+
 Server instructions are under 600 bytes and differ for
 read and read-write clients.
 

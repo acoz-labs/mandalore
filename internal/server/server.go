@@ -63,6 +63,9 @@ type Server struct {
 	embedding sync.WaitGroup
 	// extractor extracts attachment and chain-code text in a bounded child.
 	extractor *extract.Runner
+	// bodies admits MCP request bodies: per-device counts and the
+	// large-body slots (bodies.go).
+	bodies *bodyGate
 	// gate is the per-prompt gate; judge runs its second stage's model,
 	// nil without one.
 	gate  Gate
@@ -147,6 +150,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		return nil, fmt.Errorf("gate: %w", err)
 	}
 	s.observations = newObservations()
+	s.bodies = newBodyGate()
 	// The extractor's child is this binary, resolved now, at start.
 	exe, err := os.Executable()
 	if err != nil {
@@ -382,6 +386,7 @@ func (s *Server) wait() {
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w = &closeOnRefusal{ResponseWriter: w}
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/healthz" {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -459,6 +464,21 @@ func (g *signet) serve(c Client, w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && g.inflight != nil {
 		g.inflight.Add(1)
 		defer g.inflight.Add(-1)
+	}
+	if r.Method == http.MethodPost {
+		leave, ok := g.server.bodies.enter(c.device())
+		if !ok {
+			earlyRefusal(w, http.StatusServiceUnavailable, "too many requests in flight from this device")
+			return
+		}
+		defer leave()
+		release, ok := g.server.readBody(c, w, r)
+		if !ok {
+			return
+		}
+		// Held until the response is written: the read, the parse, the
+		// tool and extraction all count against the large-body slot.
+		defer release()
 	}
 	g.mu.Lock()
 	h := g.handler(c)
