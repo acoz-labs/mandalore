@@ -13,6 +13,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/retrieval"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 const (
@@ -347,7 +348,7 @@ func relevantRanked(m *memory.Service, prompt string, vector []string) (records 
 		}
 		withLeads = append(withLeads, p)
 	}
-	records, conflicts = chooseRanked(packets, vector)
+	records, conflicts = defaultGate.Choose(packets, vector)
 	if !reached {
 		return records, nil, conflicts, nil, nil
 	}
@@ -364,7 +365,7 @@ func relevantRanked(m *memory.Service, prompt string, vector []string) (records 
 		has := func(r memory.Revision) bool { return r.ID == id }
 		return slices.ContainsFunc(records, has) || slices.ContainsFunc(added, func(unit []memory.Revision) bool { return slices.ContainsFunc(unit, has) })
 	}
-	more, moreConflicts := chooseRanked(withLeads, vector)
+	more, moreConflicts := defaultGate.Choose(withLeads, vector)
 	for _, r := range more {
 		if !titled[r.ID] || kept(r.ID) {
 			continue
@@ -399,6 +400,30 @@ func relevantRanked(m *memory.Service, prompt string, vector []string) (records 
 func choose(packets []memory.Packet) ([]memory.Revision, []memory.RevisionConflict) {
 	return chooseRanked(packets, nil)
 }
+
+// Gate decides which of a prompt's recalled records are relevant enough to
+// inject, and in what order (02-retrieval.md, the no-answer gate). packets
+// are 2.x's recalls of the whole prompt and its clauses; vector is meaning
+// search's ranking of record IDs, nil without an embedder. The rules gate
+// is the default; the fitted gate is built in #296 PR 4b, off by default.
+type Gate interface {
+	Version() string
+	Choose(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict)
+}
+
+// rulesGate is 2.x's rules (relevance and choose), unchanged in meaning:
+// 2.x's measures decide which records pass; meaning search only reorders
+// the records that do.
+type rulesGate struct{}
+
+func (rulesGate) Version() string { return EvaluationGateVersion }
+
+func (rulesGate) Choose(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict) {
+	return chooseRanked(packets, vector)
+}
+
+// defaultGate is the gate every per-prompt lookup uses.
+var defaultGate Gate = rulesGate{}
 
 // chooseRanked is choose with meaning search's ranking: when vector isn't
 // empty, the kept records are reordered by reciprocal rank fusion of
@@ -666,3 +691,54 @@ func fuseKept(records []memory.Revision, vector []string) []memory.Revision {
 	}
 	return out
 }
+
+// packItem is one candidate line of per-prompt context with its class
+// (searchindex's classes) and relevance.
+type packItem struct {
+	Class     string
+	Line      string
+	Relevance float64
+}
+
+// limitClasses applies the per-prompt limits for items that aren't the
+// signet's own records (02-retrieval.md, the per-prompt context), keeping
+// order: adopted items take at most a quarter of budget and three lines;
+// puck text at most one line, and only when no own record is as relevant;
+// journal entries, attachments and chain codes never appear. Until builds 3
+// to 5 index those classes, only records reach the per-prompt context, so
+// this is the interface they plug into, tested on synthetic items.
+func limitClasses(items []packItem, budget int) []packItem {
+	bestRecord := 0.0
+	for _, it := range items {
+		if it.Class == searchindex.ClassRecord {
+			bestRecord = max(bestRecord, it.Relevance)
+		}
+	}
+	var out []packItem
+	adoptedLines, adoptedBytes, puckLines := 0, 0, 0
+	for _, it := range items {
+		switch it.Class {
+		case searchindex.ClassRecord:
+		case classAdopted:
+			if adoptedLines == 3 || adoptedBytes+len(it.Line) > budget/4 {
+				continue
+			}
+			adoptedLines, adoptedBytes = adoptedLines+1, adoptedBytes+len(it.Line)
+		case classPuck:
+			if puckLines == 1 || it.Relevance <= bestRecord {
+				continue
+			}
+			puckLines++
+		default:
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// Classes the later builds index (01-data-model.md, search_items).
+const (
+	classAdopted = "adopted"
+	classPuck    = "puck"
+)

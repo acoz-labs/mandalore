@@ -84,7 +84,7 @@ go test -race ./...
 # they took about 220 s of the package's 600 s timeout and exercise no
 # concurrency the server-level tests don't. TestPlainBuildStepRunsEvery-
 # SkippedTest fails if this pattern misses one.
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs)$' ./internal/server/
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirstThroughFusion)$' ./internal/server/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

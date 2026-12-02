@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/evaluation"
@@ -78,6 +79,18 @@ func TestEvaluationMeetsTheBaseline(t *testing.T) {
 	for name, s := range got {
 		t.Logf("%-18s hook top-1 %4d top-3 %4d of %4d; search top-1 %3d top-3 %3d of %3d; false injections %d; %d bytes; p95 %.1f ms",
 			name, s.HookTop1, s.HookTop3, s.Answered, s.SearchTop1, s.SearchTop3, s.SearchQueries, s.FalseInjections, s.InjectedBytes, s.P95LatencyMS)
+	}
+	// With no embedder, ranking is 2.x's exactly: every tuning question's
+	// search and per-prompt context match v2.5.1's, not only its counts.
+	base := map[string]evaluation.Result{}
+	for _, q := range b.Questions {
+		base[q.ID] = q
+	}
+	for _, r := range results {
+		want := base[r.ID]
+		if !slices.Equal(r.Search, want.Search) || !slices.Equal(r.Context, want.Context) {
+			t.Errorf("keyword-only %s differs from v2.5.1: search %v context %v, want %v and %v", r.ID, r.Search, r.Context, want.Search, want.Context)
+		}
 	}
 	tuning := evaluation.Tuning(b.Sets)
 	if len(tuning) == 0 || len(evaluation.Tuning(got)) != len(tuning) {

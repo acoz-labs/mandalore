@@ -39,6 +39,8 @@ type fakeEndpoint struct {
 	// hold, when set, makes the next embed request signal held and wait
 	// for hold to close.
 	hold, held chan struct{}
+	// delay slows every embed request.
+	delay atomic.Int64
 }
 
 func newFakeEndpoint(t *testing.T) *fakeEndpoint {
@@ -54,6 +56,7 @@ func newFakeEndpoint(t *testing.T) *fakeEndpoint {
 			return
 		}
 		f.requests.Add(1)
+		time.Sleep(time.Duration(f.delay.Load()))
 		f.mu.Lock()
 		hold, held := f.hold, f.held
 		f.hold = nil

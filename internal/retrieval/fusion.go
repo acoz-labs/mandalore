@@ -5,9 +5,13 @@ package retrieval
 
 import "sort"
 
-// Reciprocal rank fusion: score = Σ weight / (RRFK + rank), rank from 1.
-// The weights are named, tunable constants (fitted on the public tuning
-// split); both start at 1, plain reciprocal rank fusion.
+// Reciprocal rank fusion: score = Σ weight / (k + rank), rank from 1. The
+// constants are named and tunable, fitted on the public tuning split only
+// (#296 PR 4a). Meaning search's list uses the usual k of 60. The keyword
+// list uses 15, which keeps more distance between its ranks: with 60, a
+// record second by keyword and first by meaning overtook a clear keyword
+// winner meaning search didn't rank (a short question hinging on one
+// word), losing a set to v2.5.1; every k from 10 to 15 lost none.
 const (
 	RRFK          = 60
 	KeywordK      = 15
