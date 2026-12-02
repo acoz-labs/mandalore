@@ -2,4 +2,9 @@
 
 package server
 
+import "testing"
+
 const raceEnabled = false
+
+// plainBuildOnly does nothing on a plain build (see race_test.go).
+func plainBuildOnly(*testing.T) {}

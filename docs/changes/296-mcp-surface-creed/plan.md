@@ -360,6 +360,16 @@ As built:
   - the `search index` upkeep task (daily, heavy): check and rebuild,
     FTS5 `optimize`, pruning of vectors for removed items and for older
     models once the current one covers every piece.
+- **The race run's headroom** (the lead's request after #302): the eleven
+  deterministic, single-goroutine server tests (`TestNewerFirstCostsNoCase`,
+  `TestEitherOrProbes`, `TestEitherOrOrders`, `TestSameSubjectPairs`,
+  `TestMemoryContextRanksAndStaysBounded`, the three latency tests, and
+  the three evaluation tests that already moved in PR 2) skip under
+  `-race` through one helper, `plainBuildOnly`, and run in `bin/ci`'s
+  plain-build step. `TestPlainBuildStepRunsEverySkippedTest` fails if the
+  step's pattern misses one, so no test leaves `bin/ci`. `internal/server`
+  under `-race` on a quiet machine: 381 s before, 160 s after; the plain
+  step takes about 86 s. The timeout is unchanged.
 - **From the fresh-context self-review**:
   - an item the embedder refuses alone while healthy is set aside and
     counted (health warns), so it can't stall the queue;

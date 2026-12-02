@@ -116,6 +116,7 @@ func assertEvaluation(t *testing.T, r evalReport) {
 // newer-first rule on, no case's expected record ranks lower, in
 // memory_recall or memory_context, than with it off.
 func TestNewerFirstCostsNoCase(t *testing.T) {
+	plainBuildOnly(t)
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	m.CacheReads()
 	on := runEvaluation(t, m, e)
@@ -136,6 +137,7 @@ func TestNewerFirstCostsNoCase(t *testing.T) {
 // ("Neovim or Helix?") while "X or Y?" loses them (assertEvaluation). Every
 // lowercase order keeps it ("helix or neovim?").
 func TestEitherOrOrders(t *testing.T) {
+	plainBuildOnly(t)
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	for _, c := range e.EitherOrLimit.Tune {
 		x, y, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(c.Prompt, "Is it "), "?"), " or ")
@@ -154,6 +156,7 @@ func TestEitherOrOrders(t *testing.T) {
 // evaluation signet it pairs the newer_decisions records and nothing else,
 // so a refinement such as "Editor theme" beside "Editor" stays apart.
 func TestSameSubjectPairs(t *testing.T) {
+	plainBuildOnly(t)
 	_, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	want := map[[2]string]bool{}
 	for _, q := range e.NewerDecisions.Tune {

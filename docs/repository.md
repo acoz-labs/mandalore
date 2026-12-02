@@ -160,12 +160,15 @@ Document any required deviation in `docs/development.md`.
 
 ## Known mistakes
 
-- `internal/server` takes about 500–590 s of Go's 10-minute package
-  timeout under `bin/ci`'s `go test -race` (#296 PR 1, more with a second
-  run beside it). Don't raise the timeout: run deterministic,
-  single-threaded tests (the public evaluation, latency) in a plain-build
-  `bin/ci` step and skip them under the race detector (`raceEnabled`), or
-  split the package's slow tests.
+- `internal/server` came near Go's 10-minute package timeout under
+  `bin/ci`'s `go test -race` (500–590 s on #296 PR 1, 539 s on a review
+  run with load beside it). Don't raise the timeout. A deterministic,
+  single-goroutine test (no server, no goroutines: the latency
+  measurements, the public evaluation, the calibration sets) starts with
+  `plainBuildOnly(t)`, skips under the race detector, and joins the
+  pattern of `bin/ci`'s plain-build step; `TestPlainBuildStepRunsEvery-
+  SkippedTest` fails if the pattern misses one. Since #296 PR 3 the race
+  run takes about 160 s on a quiet machine (381 s before).
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
