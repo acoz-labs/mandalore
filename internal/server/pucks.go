@@ -247,13 +247,15 @@ type BlockView struct {
 	Files        map[string]string `json:"files,omitempty"`
 	NextOffset   *int              `json:"next_offset,omitempty"`
 	Link         string            `json:"link"`
+	// Citations are the current version's, paged from citation_offset.
+	Citations *memory.CitationPage `json:"citations,omitempty"`
 }
 
 // getBlock reads one block. A board's live elements are paged from offset,
 // as many as fit a tool result and at least one while any remain; the
 // whole scene is read with one seq only if no save lands between pages,
 // so an agent rereads when a later page's seq differs.
-func (s *signet) getBlock(id string, offset int) api.Envelope {
+func (s *signet) getBlock(id string, offset, citationOffset int) api.Envelope {
 	read, err := s.memory.ReadBoard(id)
 	if err != nil {
 		if errors.Is(err, memory.ErrInvalidInput) {
@@ -263,6 +265,28 @@ func (s *signet) getBlock(id string, offset int) api.Envelope {
 	}
 	b, els, files := read.Block, read.Elements, read.Files
 	view := &BlockView{Block: b, PuckID: read.PuckID, Seq: read.Seq, Link: s.puckLink(read.PuckID)}
+	if !b.Removed {
+		// As many of the version's citations as fit beside the block
+		// (#330 PR 6 attacker M2); a block's HTML leaves room for one.
+		for _, k := range citationPageSizes {
+			page, err := s.memory.CitationsPage(b.VersionID, true, citationOffset, k)
+			if err != nil {
+				return api.Failure("store.unavailable", "Cannot read the block's citations.", true)
+			}
+			if page.Count == 0 {
+				break
+			}
+			view.Citations = &page
+			if fitsJSON(api.Success(GetResult{Type: "block", Block: view}), getPuckBytes) {
+				break
+			}
+			if k == 1 {
+				// Not even one fits: the count alone, so the block stays
+				// readable and editable.
+				view.Citations = &memory.CitationPage{Citations: []memory.Citation{}, Count: page.Count}
+			}
+		}
+	}
 	if b.Type != "board" || b.Removed {
 		return api.Success(GetResult{Type: "block", Block: view})
 	}

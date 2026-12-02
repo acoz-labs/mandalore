@@ -482,6 +482,32 @@ record once, and its notice says to settle the moves with `memory_move`. A corre
 settles it. If the record's revisions conflict too, that settling move must
 name every content head as well, and a correction then settles the revisions.
 
+## Importing bookmarks
+
+`mandalore chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID EXPORT`
+imports a bookmark manager's export in the Netscape bookmark HTML format
+into a signet, as the owner on its server device, in one write. Nothing is
+fetched or resolved.
+
+- Each `http` or `https` bookmark becomes a `bookmark` chain code: its title,
+  and, as its searchable text, its URL, folder path (the innermost folders,
+  within 1 KiB), tags and note. It has no snapshot; capture the page when an
+  answer relies on it.
+- URLs compare after lowercasing scheme and host and dropping a default port
+  and a trailing slash (not an escaped one), so duplicates import once. A
+  fragment is kept, so `/a` and `/a#part` are two bookmarks. Other schemes and URLs with
+  a user name or password are skipped. The receipt counts both.
+- A bookmark already imported, and not removed, is reused.
+- One record in the bounty, "Bookmarks imported from EXPORT on DATE", cites
+  every bookmark. It names the export's file name, never its path.
+- An export over 64 MiB, with folders nested deeper than 64, or with more
+  than 20,000 bookmarks is refused whole (`chaincode.import_failed`).
+  20,000 bookmarks with text take about 8.5 s of CPU, most of it SQLite's
+  statement journal inside the one transaction; a loaded test machine took
+  about 23 s.
+
+It writes while the server runs, as `upkeep revert` does.
+
 ## Puck pages
 
 A puck (`puck_save`) has a page at `public_url/p/<puck-id>`, the link the
@@ -498,6 +524,7 @@ without a session. The pages exist only with `auth: oauth`.
 | `/p/<puck-id>/events` | GET | Server-sent events for the open page. Block and title changes, and each board's changed elements, carry the puck's sequence number and resume from `Last-Event-ID`; each board's whole scene comes on every connect; on every connect, and whenever a write changes one, each `record` and `todos` block's full state. A comment every 25 s keeps proxies from closing it. At most 8 streams per session and 64 per server, the oldest closed first; a stream ends when its session expires or is revoked, and at shutdown |
 | `/p/<puck-id>/edits` | POST | The page's edits: tick a to-do done, change an `html` block's text, which is sanitized as `puck_save`'s is, or send a board's changed elements with Excalidraw's own versions and new images as data URLs (a higher version wins; elements that lost come back as `stale` in a 200 response, and a refused element is named as `elements[j] (<id>)`). JSON only, with the session's CSRF token in `X-CSRF-Token` and `Origin` the server's own; up to 12 MiB (two 5 MiB images as base64) and 50 edits. The body must arrive within 30 s plus 1 s per 256 KiB of its `Content-Length` (78 s for 12 MiB, and for a chunked body), else 408; over 12 MiB is 413. A stale version is 409. Written as the owner, via `page` |
 | `/p/<puck-id>/render.png`, `/p/<puck-id>/render.svg` | GET | The puck's first board (or `?block=<blk-…>`) drawn as PNG or SVG, at most `?max=` pixels a side (64–4,096; 4,096 when omitted). A file: `Content-Security-Policy: default-src 'none'; sandbox`, so an SVG opened directly runs nothing. A board past the render's work budget is drawn in part, with a note on it and `X-Render-Partial: true`. One render runs at a time across the server (and `puck_render`'s too); one can take about 430 MiB of heap at its peak (the 4,096-pixel canvas and up to 64 Mpx of decoded board images), so size the host for that beside the embedder. 404 for a puck with no board |
+| `/c/<chaincode-id>` | GET | A chain code's page, linked from a puck's inline citations: its title, origin (a URL an agent named for a supplied file is marked "claimed, not verified"), captures, its extracted text as plain text with `?cit=<citation-id>`'s range marked, and the snapshot's download link (`/b/`). A removed chain code shows its metadata and "content removed". Like a puck page, it shows the sign-in page without a session. No script runs on it (`script-src 'none'`) |
 | `/b/<sha256>` | GET | A stored file by its hash. PNG, JPEG, WebP and GIF, judged by their own bytes, are shown inline; anything else, SVG included, is a download |
 | `/h/<digest>/<file>` | GET | The page's own script and stylesheet; the digest changes with any byte, so they are cached as immutable |
 

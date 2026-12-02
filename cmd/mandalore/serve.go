@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ type serverFlags struct {
 	signet, client, scope, role string
 	installation, format        string
 	label                       string // the one argument of server clients label
+	bounty                      string
 	replace                     bool
 }
 
@@ -34,6 +36,7 @@ func serverConfig(name string, args []string, out io.Writer, allowed ...string) 
 	f.StringVar(&v.role, "role", "", "agent or droid")
 	f.StringVar(&v.format, "format", "json", "json or text")
 	f.BoolVar(&v.replace, "replace", false, "Make the new passkey the only one")
+	f.StringVar(&v.bounty, "bounty", "", "KIND:ID of a bounty")
 	// Arguments may sit between flags; only a command that allows "label"
 	// takes one, the label.
 	var rest []string
@@ -282,6 +285,29 @@ func orUsage(out io.Writer, code int, parsed bool, usage string) int {
 }
 
 const upkeepUsage = "Use upkeep revert --config FILE [--signet SLUG] JOB: undo a droid job's fixes."
+
+const chaincodeUsage = "Use chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID FILE: import a Netscape-format bookmark export without fetching."
+
+// runChaincode serves `mandalore chaincode import-bookmarks`.
+func runChaincode(args []string, out io.Writer) int {
+	if len(args) == 0 || args[0] != "import-bookmarks" {
+		return bad(out, chaincodeUsage)
+	}
+	c, f, code, ok := serverConfig("chaincode import-bookmarks", args[1:], out, "signet", "bounty", "label")
+	if !ok || f.bounty == "" || f.label == "" {
+		return orUsage(out, code, ok, chaincodeUsage)
+	}
+	file, err := os.Open(f.label)
+	if err != nil {
+		return bad(out, "Cannot open the bookmark file.")
+	}
+	defer file.Close()
+	r, err := server.ImportBookmarks(c, f.signet, f.bounty, f.label, file, time.Now())
+	if err != nil {
+		return emit(out, api.Failure("chaincode.import_failed", err.Error(), false))
+	}
+	return emit(out, api.Success(r))
+}
 
 // runUpkeep serves `mandalore upkeep revert`.
 func runUpkeep(args []string, out io.Writer) int {

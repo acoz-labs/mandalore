@@ -513,3 +513,56 @@ func measureMemory() func() (heap, rss float64) {
 		return float64(peak.Load()-min(base, peak.Load())) / (1 << 20), maxResidentMiB()
 	}
 }
+
+// The two ways a refused connection closes don't overlap (PR 6's merge of
+// #338). closeOnRefusal closes only a refusal whose body nobody read;
+// #338's cap on a credential-less body closes through net/http's writer
+// only after the body was read past it. So each refusal has one closer,
+// and the reply carries one Connection: close.
+func TestRefusalClosePathsDoNotOverlap(t *testing.T) {
+	// The wrapper's side, alone: a read body is never its refusal.
+	for _, read := range []bool{false, true} {
+		body := &readMark{ReadCloser: io.NopCloser(strings.NewReader("x"))}
+		if read {
+			_, _ = body.Read(make([]byte, 1))
+		}
+		c := &closeOnRefusal{ResponseWriter: httptest.NewRecorder(), body: body, hasBody: true}
+		c.WriteHeader(http.StatusRequestEntityTooLarge)
+		if c.refused == read || (c.Header().Get("Connection") == "close") == read {
+			t.Errorf("read %v: wrapper refused %v, header %q", read, c.refused, c.Header().Get("Connection"))
+		}
+	}
+	// On the wire: an over-cap credential-less body (read, then refused by
+	// #338's cap) and an unauthenticated MCP body (refused unread by the
+	// wrapper) each end their connection after one reply with one close.
+	e := startOAuth(t, testfixture.NewServerSignet(t, "closers"))
+	addr := serveHTTP(t, e.server)
+	const body = maxFormBytes + 4096
+	for name, head := range map[string]string{
+		"credential-less, read past the cap": unauthenticatedRequests(body)["token"],
+		"MCP without a credential, unread":   fmt.Sprintf("POST /mcp HTTP/1.1\r\nHost: memory.example.com\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", body),
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+			go func() { _, _ = io.WriteString(conn, head+"a="+strings.Repeat("a", body-2)) }()
+			raw, _ := io.ReadAll(conn) // to EOF: the server closes it
+			resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(string(raw))), nil)
+			if err != nil {
+				t.Fatalf("no reply: %v (%q)", err, raw)
+			}
+			resp.Body.Close()
+			head := strings.SplitN(string(raw), "\r\n\r\n", 2)[0]
+			if resp.StatusCode < 400 || strings.Count(strings.ToLower(head), "\r\nconnection:") != 1 || !strings.Contains(head, "\r\nConnection: close") {
+				t.Fatalf("status %d, head %q", resp.StatusCode, head)
+			}
+			if n := strings.Count(string(raw), "HTTP/1.1 "); n != 1 {
+				t.Fatalf("%d replies on the connection", n)
+			}
+		})
+	}
+}

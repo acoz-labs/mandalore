@@ -379,6 +379,97 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   `sandbox`. The calibration serves the same snapshot inline as
   `text/html`, and all four canaries fire.
 
+### Build decisions (issue 4, #330 PR 6)
+
+- **Writing citations.** `memory_save` takes `cites` beside `record`, as
+  it takes `puck`; `puck_save` takes `cites` on a block change. Each is
+  checked and stored in the version's own transaction: at most 20, one
+  of page (1 or more), heading path (at most 6 headings, 1 KiB in all)
+  and range or none, a quote of at most 500 bytes and not with a range.
+  The same chain code and locator given twice is stored once. A save
+  reads and normalizes each chain code's text once, however many quotes
+  it resolves: 20 quotes into one 2 MiB text cost about twice what one
+  does (`TestManyQuotesIntoOneLargeText`). A quote is found after white-space
+  normalization, first in the page or section named, and the stored
+  locator holds its exact code-point range. A PDF has one more page
+  than its text has form feeds, so a one-page PDF, and a PDF whose text
+  is empty, has page 1; text of another kind has pages only if it has
+  form feeds (#342 review M1). A section runs from its heading to the
+  next heading at the same or a higher level. A bookmark
+  or an image without text is cited whole. Refusals name fields and
+  limits, never the caller's text.
+- **Carrying forward.** Omitted `cites` copies the parents' citations to
+  the new version, one row per chain code and locator across parents,
+  in one read per parent; `[]` clears them. A carried citation of a
+  chain code removed since is dropped, and the receipt's
+  `dropped_citations` names it, a replay included. A cites-only block
+  change makes a new version; a removed block's version cites nothing,
+  so `cites` with `remove` is refused. Withdrawal makes no version and
+  carries nothing. A correction carrying 20,000 citations took 0.76 s
+  (`TestCarryingManyCitations`, bound 10 s).
+- **Reading them.** `get` shows each version's first citations, 20 at
+  most and fewer when they don't fit the 32 KiB page (each citation can
+  escape to a few KiB), with their count and `next_offset`;
+  `citation_offset` pages the first revision on a record's page, or a
+  block's current version. A block's get fits its citations beside its
+  HTML, down to the count alone.
+- **Checking them.** `CheckDB`, import and `migrate verify` check that a
+  citation's chain code exists, that a removed chain code has no text,
+  that no citation of a chain code that never had text has a range or
+  quote, and that each citation of a chain code with text has its range inside
+  the text and a quote matching it. Each text is read once, however
+  many citations it has: 1,000 citations into one 2 MiB text check in
+  about the time 10 do, and the guard fails when the text is re-read per
+  citation.
+- **The page.** `/c/<chaincode-id>` joins the owner pages: sign-in first,
+  then the title, origin, captures (a supplied file's URL marked
+  "claimed, not verified"), the text as escaped text with
+  `?cit=<citation-id>`'s range marked when that citation is of this chain
+  code, and the download link. Its policy allows no script at all.
+- **Inline cites.** A `<cite data-chaincode>` in an `html` block links
+  to the page only when the block's version cites that chain code, in a
+  link of class `cite-link` that the sanitizer can't produce; the page's
+  editor unwraps those links before it reads a block back, as it drops
+  host labels (a browser row checks the round trip). Other cites stay as
+  they were, and so do an empty cite and a cite inside a link, since a
+  browser splits nested links and the editor would save the split.
+- **The `cite` duty** (06) joins the Creed: capture, then cite. It is
+  seen when an installation calls `chaincode_capture`.
+
+### Build decisions (issue 4, #330 PR 7)
+
+- **The command** is `mandalore chaincode import-bookmarks --config FILE
+  [--signet SLUG] --bounty KIND:ID EXPORT`, like the other admin
+  commands: it opens the configured signet's `signet.db` and writes as
+  the owner on the signet's server device, `via = 'cli'`, in one
+  transaction. The bounty is a project, account or task.
+- **The parser** (`internal/bookmarks`) is one pass of
+  `golang.org/x/net/html`'s tokenizer. A `<DL>` opens a folder named by
+  the `<H3>` before it, an `<A>` is a bookmark with its `TAGS`, and a
+  `<DD>` after it is its note. It reads at most 64 MiB + 1 byte, refuses
+  folders nested deeper than 64, more than 20,000 bookmarks and any token
+  over 1 MiB, and cuts titles and notes to the store's limits, dropping
+  control and format characters. A bookmark's text is its URL, its folder
+  path (the innermost folders within 1 KiB, so a deep chain can't copy
+  32 KiB into every bookmark), tags and note, so every bookmark has a
+  search entry. A trailing slash is dropped but an escaped one (`%2F`)
+  is kept, and so is a fragment. It imports `net/url` to parse and no
+  network package, and the command's entry point imports no fetcher,
+  which tests check. A read error says the file can't be read, never its
+  path, and the record's summary takes the file's cleaned base name.
+- **The import** (`memory.ImportBookmarks`) reuses an unremoved bookmark
+  chain code captured from the same normalized URL (an indexed read),
+  writes new ones with their text, a claimed capture, an item ID and a
+  search entry, then saves the record (`fact`, basis `import`) and cites
+  every bookmark whole, once each, beyond `memory_save`'s 20. 20,000
+  bookmarks with text take about 8.5 s of CPU, most of it SQLite's
+  statement journal inside the one transaction; a loaded machine took
+  about 23 s, and a re-import about 5 s
+  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire).
+- **No fetching**: the command's test traps Go's resolver and HTTP dialer
+  and fails on any use. A calibration run with a request and a lookup
+  added to the import trips both.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep

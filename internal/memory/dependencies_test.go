@@ -16,6 +16,7 @@ var storagePackages = map[string]string{
 	"github.com/acoz-labs/mandalore/internal/signetdb":    "../signetdb",
 	"github.com/acoz-labs/mandalore/internal/sqlstore":    "../sqlstore",
 	"github.com/acoz-labs/mandalore/internal/searchindex": "../searchindex",
+	"github.com/acoz-labs/mandalore/internal/textformat":  "../textformat",
 }
 
 func TestMemoryDependencyBoundary(t *testing.T) {

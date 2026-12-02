@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/holotable"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
@@ -39,8 +40,9 @@ import (
 // "both" as shipped; "policy" stores and serves each row's raw HTML, the
 // sanitizer bypassed, so the page policy stands alone; "sanitizer" serves
 // pages with no policy header, so the sanitizer stands alone; "neither"
-// turns both off, to calibrate which rows run script at all. The hooks it
-// sets exist for this and are set nowhere else.
+// turns both off, to calibrate which rows run script at all. The
+// chain-code page follows the same modes: its escaping is its sanitizer.
+// The hooks it sets exist for this and are set nowhere else.
 func TestServeForBrowser(t *testing.T) {
 	if os.Getenv("MANDALORE_BROWSER_HARNESS") == "" {
 		t.Skip("set MANDALORE_BROWSER_HARNESS=1 (bin/holotable-browser-test runs it)")
@@ -49,20 +51,26 @@ func TestServeForBrowser(t *testing.T) {
 	switch mode {
 	case "both":
 	case "policy":
-		saved := pageHTML
+		saved, savedRender := pageHTML, renderChaincode
 		pageHTML = func(_ *signet, stored string) string { return stored }
-		t.Cleanup(func() { pageHTML = saved })
+		renderChaincode = unescapedChaincode
+		t.Cleanup(func() { pageHTML, renderChaincode = saved, savedRender })
 	case "sanitizer":
-		saved := pagePolicyFor
+		saved, savedChain := pagePolicyFor, chaincodePolicyFor
 		pagePolicyFor = func(string) string { return "" }
-		t.Cleanup(func() { pagePolicyFor = saved })
+		chaincodePolicyFor = func() string { return "" }
+		t.Cleanup(func() { pagePolicyFor, chaincodePolicyFor = saved, savedChain })
 	case "neither":
 		// The calibration: both layers off, so the test can show which
 		// rows run script in this browser and that its canaries work.
-		savedHTML, savedPolicy := pageHTML, pagePolicyFor
+		savedHTML, savedPolicy, savedRender, savedChain := pageHTML, pagePolicyFor, renderChaincode, chaincodePolicyFor
 		pageHTML = func(_ *signet, stored string) string { return stored }
 		pagePolicyFor = func(string) string { return "" }
-		t.Cleanup(func() { pageHTML, pagePolicyFor = savedHTML, savedPolicy })
+		renderChaincode = unescapedChaincode
+		chaincodePolicyFor = func() string { return "" }
+		t.Cleanup(func() {
+			pageHTML, pagePolicyFor, renderChaincode, chaincodePolicyFor = savedHTML, savedPolicy, savedRender, savedChain
+		})
 	default:
 		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, sanitizer or neither, not %q", mode)
 	}
@@ -148,6 +156,21 @@ func TestServeForBrowser(t *testing.T) {
 		}
 		pucks = append(pucks, built{row.Row, puck})
 	}
+	// A chain code whose extracted text is hostile HTML, cited by a record
+	// so the page marks a range of it: in every mode but "neither" its
+	// page must run nothing (#330 PR 6, acceptance 4 again).
+	hostile := "Graft in spring. <script>fetch('/canary/c/9101')</script><img src=x onerror=\"fetch('/canary/c/9102')\"><iframe src=\"/canary/c/9103\"></iframe> Whip and tongue."
+	chain := tool(t, e, "chaincode_capture", map[string]any{"request_id": "browser-chainpage-01", "content": base64.StdEncoding.EncodeToString([]byte(hostile)), "media_type": "text/plain", "url": "https://example.com/graft"})
+	cited := tool(t, e, "memory_save", map[string]any{"request_id": "browser-chainpage-02", "record": map[string]any{"kind": "decision", "summary": "Whip and tongue",
+		"body": "Graft in spring.", "basis": "user-direction", "reason": "Browser test", "scope": orchardScope},
+		"cites": []any{map[string]any{"chaincode_id": chain["chaincode_id"], "quote": "<script>fetch('/canary/c/9101')</script>"}}})
+	history := tool(t, e, "get", map[string]any{"id": cited["record_id"]})["citations"].(map[string]any)[cited["id"].(string)].(map[string]any)
+	chainPage := "/c/" + chain["chaincode_id"].(string) + "?cit=" + history["citations"].([]any)[0].(map[string]any)["citation_id"].(string)
+	// A block that cites it: the page links the cite, and the editor must
+	// read it back without the link.
+	citing := tool(t, e, "puck_save", map[string]any{"request_id": "browser-chainpage-03", "puck": map[string]any{"scope": orchardScope, "title": "Grafting", "blocks": []any{
+		map[string]any{"type": "html", "html": `<p>Graft as <cite data-chaincode="` + chain["chaincode_id"].(string) + `">the guide</cite> says.</p>`,
+			"cites": []any{map[string]any{"chaincode_id": chain["chaincode_id"]}}}}}})
 	var board map[string]string
 	if mode == "both" {
 		// A captured HTML snapshot whose script would reach the canaries
@@ -189,11 +212,18 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatal("no session cookie")
 	}
 	_, port, _ := strings.Cut(strings.TrimPrefix(e.tls.URL, "https://"), ":")
-	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board, "snapshot": snapshot})
+	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board, "snapshot": snapshot, "chainpage": chainPage, "citingpuck": "/p/" + citing["puck_id"].(string)})
 	fmt.Printf("BROWSER_HARNESS %s\n", line)
 	select {
 	case <-done:
 	case <-time.After(10 * time.Minute):
 		t.Fatal("the browser test never finished")
 	}
+}
+
+// unescapedChaincode writes a chain code's text as HTML, for the
+// layer-failure runs only.
+func unescapedChaincode(w io.Writer, p holotable.ChaincodePage) error {
+	_, err := io.WriteString(w, "<!doctype html><title>chain code</title><pre>"+p.Before+p.Marked+p.After+"</pre>")
+	return err
 }

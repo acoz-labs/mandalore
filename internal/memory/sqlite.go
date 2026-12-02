@@ -745,6 +745,17 @@ func (b *sqliteStore) putRevision(r Revision) error {
 			return err
 		}
 	}
+	if r.cite != nil {
+		parents := make([]citeOwner, len(r.Supersedes))
+		for i, p := range r.Supersedes {
+			parents[i] = citeOwner{revision: p}
+		}
+		dropped, err := putCitations(tx, citeOwner{revision: r.ID}, r.cite.cites, parents)
+		if err != nil {
+			return err
+		}
+		r.cite.dropped = dropped
+	}
 	return itemID(tx, r.ID, "revision")
 }
 

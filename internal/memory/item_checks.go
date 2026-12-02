@@ -26,6 +26,14 @@ var itemRules = []struct{ name, query string }{
 		WHERE NOT EXISTS (SELECT 1 FROM chaincode_captures x WHERE x.chaincode_id = c.chaincode_id)`},
 	{"chain code whose kind and snapshot disagree (a bookmark has none, every other kind has one)", `SELECT chaincode_id FROM chaincodes
 		WHERE (kind = 'bookmark') <> (blob_sha256 IS NULL)`},
+	{"citation of a chain code this signet doesn't have", `SELECT c.citation_id FROM citations c
+		WHERE NOT EXISTS (SELECT 1 FROM chaincodes x WHERE x.chaincode_id = c.chaincode_id)`},
+	{"citation with a range or quote of a chain code that never had text", `SELECT c.citation_id FROM citations c
+		WHERE (c.quote IS NOT NULL OR (json_valid(c.locator) AND json_extract(c.locator, '$.start') IS NOT NULL))
+		AND NOT EXISTS (SELECT 1 FROM chaincode_text t WHERE t.chaincode_id = c.chaincode_id)
+		AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)`},
+	{"removed chain code that still has text", `SELECT r.chaincode_id FROM chaincode_removals r
+		WHERE EXISTS (SELECT 1 FROM chaincode_text t WHERE t.chaincode_id = r.chaincode_id)`},
 }
 
 // checkItems lists every broken item rule as "<rule>: <id>".
@@ -48,7 +56,12 @@ func checkItems(ctx context.Context, q querier) ([]string, error) {
 			return nil, err
 		}
 	}
-	return out, nil
+	// Each citation of a chain code with text matches its range and quote.
+	broken, err := checkCitations(q)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, broken...), nil
 }
 
 // validateItems is checkItems as an error, for import.
