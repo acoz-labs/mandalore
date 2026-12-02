@@ -299,28 +299,7 @@ func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 	// Encoded before the baseline, so the clients' own copy of the base64
 	// isn't counted; their JSON encoding of the request still is.
 	fullB64 := base64.StdEncoding.EncodeToString(full)
-	runtime.GC()
-	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-	metrics.Read(sample)
-	base := sample[0].Value.Uint64()
-	var peak atomic.Uint64
-	stop := make(chan struct{})
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			metrics.Read(sample)
-			if v := sample[0].Value.Uint64(); v > peak.Load() {
-				peak.Store(v)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
+	measure := measureMemory()
 	_ = s
 	var wg sync.WaitGroup
 	results := make([]string, 2)
@@ -336,8 +315,7 @@ func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	close(stop)
-	<-sampled
+	growth, rss := measure()
 	var ok int
 	for _, text := range results {
 		var env struct{ OK bool }
@@ -346,8 +324,7 @@ func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 			ok++
 		}
 	}
-	growth := float64(peak.Load()-min(base, peak.Load())) / (1 << 20)
-	t.Logf("peak Go heap in use above the start: %.0f MiB for an 8 MiB upload with another arriving (%d of 2 saved)", growth, ok)
+	t.Logf("peak Go heap in use above the start: %.0f MiB, peak resident size of the whole test process (server and its in-process clients): %.0f MiB, for an 8 MiB upload with another arriving (%d of 2 saved)", growth, rss, ok)
 	if ok == 0 {
 		t.Fatalf("no full-size upload saved: %v", results)
 	}
@@ -471,5 +448,68 @@ func TestALargeRequestRunsOnlyItsTool(t *testing.T) {
 	res := g.call(ctx, Client{ID: "c1", Kind: "synthetic-harness", Scope: ScopeReadWrite}, "signet_status", []byte(`{}`))
 	if !res.IsError && !strings.Contains(textOf(res), "input.invalid") {
 		t.Fatalf("another tool ran: %s", textOf(res))
+	}
+}
+
+// Only a refusal whose body nobody read closes its connection: one with
+// no body, or one refused after its body was read, keeps it (#336 review
+// L2).
+func TestRefusalsKeepConnectionsWhenNothingIsLeftUnread(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "keep-alive")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	req, _ := http.NewRequest(http.MethodGet, h.URL+"/mcp", nil)
+	req.Host = listen
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || resp.Close {
+		t.Fatalf("a bodiless refusal: %d close %v", resp.StatusCode, resp.Close)
+	}
+	req, _ = http.NewRequest(http.MethodPost, h.URL+"/mcp", strings.NewReader(`{not json`))
+	req.Host = listen
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err = httpClient(t, writeToken).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 400 || resp.Close {
+		t.Fatalf("a refusal after the body was read: %d close %v", resp.StatusCode, resp.Close)
+	}
+}
+
+// measureMemory starts sampling the Go heap in use every millisecond; the
+// function it returns stops and reports the peak above the start, in MiB,
+// and the process's peak resident size so far, in MiB.
+func measureMemory() func() (heap, rss float64) {
+	runtime.GC()
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(sample)
+	base := sample[0].Value.Uint64()
+	var peak atomic.Uint64
+	stop, sampled := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sampled)
+		read := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			metrics.Read(read)
+			if v := read[0].Value.Uint64(); v > peak.Load() {
+				peak.Store(v)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	return func() (float64, float64) {
+		close(stop)
+		<-sampled
+		return float64(peak.Load()-min(base, peak.Load())) / (1 << 20), maxResidentMiB()
 	}
 }

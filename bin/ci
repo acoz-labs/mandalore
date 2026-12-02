@@ -91,7 +91,7 @@ go test -race ./...
 # extraction compiles PDFium in the test's child, minutes under -race
 # (#330 PR 2). A trickled unauthenticated body's cut-off time is asserted
 # here, wall-clock (#337).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestTricklingSenderCutOffWithinTheDeadline)$' ./internal/server/
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/
@@ -104,7 +104,7 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet)$' ./internal/memory/
 # The extractor's page-set scores, its hostile-input table and its
 # end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
 # when the race detector instruments it; single-goroutine, so they skip

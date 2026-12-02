@@ -136,6 +136,7 @@ async function runMode(mode) {
       await page.close();
     }
     if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
+    if (mode === "both") await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
@@ -188,6 +189,46 @@ function ownerPNG(width = 24, height = 16) {
     for (let x = 0; x < width; x++) rows.fill((x * 7 + y * 3) & 0xff, y * stride + 1 + x * 3, y * stride + 4 + x * 3);
   }
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+// Acceptance 4 (#330): a captured HTML snapshot downloaded from the server
+// can't run script on the server's origin, opened directly or embedded by
+// a page there in every way a page can embed it.
+async function snapshotRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const page = await browser.newPage();
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const client = await page.createCDPSession();
+  await client.send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => {});
+  const link = origin + "/b/" + info.snapshot.sha256;
+  const poly = origin + "/b/" + info.snapshot.polyglot;
+  // The headers, read from the page on the server's origin with the
+  // owner's session: a probe that fails is a failure, never a skip.
+  await page.goto(origin + "/canary/report", { waitUntil: "load", timeout: 10000 });
+  const headers = await page.evaluate(async (urls) => Promise.all(urls.map(async (u) => {
+    const r = await fetch(u, { credentials: "include" });
+    return { status: r.status, disposition: r.headers.get("content-disposition"), type: r.headers.get("content-type"), nosniff: r.headers.get("x-content-type-options"), policy: r.headers.get("content-security-policy") };
+  })), [link, poly]).catch((e) => { failures.push("snapshot: header probe failed: " + e.message); return null; });
+  if (headers) {
+    const [html, png] = headers;
+    if (html.status !== 200 || !/attachment/.test(html.disposition || "")) failures.push(`snapshot: HTML served ${html.status} without Content-Disposition: attachment`);
+    for (const [name, h] of [["HTML", html], ["polyglot", png]]) {
+      if (h.nosniff !== "nosniff" || !/sandbox/.test(h.policy || "")) failures.push(`snapshot: ${name} served without nosniff or a sandbox policy`);
+    }
+    if (png.type !== "image/png") failures.push(`snapshot: the polyglot was served as ${png.type}`);
+  }
+  await page.goto(link, { waitUntil: "load", timeout: 10000 }).catch(() => {});
+  await page.goto(poly, { waitUntil: "load", timeout: 10000 }).catch(() => {});
+  await page.goto(origin + "/canary/embed", { waitUntil: "load", timeout: 10000 }).catch((e) => failures.push("snapshot embed: " + e.message));
+  await page.click("#dl").catch(() => {});
+  await new Promise((r) => setTimeout(r, 1500));
+  const report = await page.goto(origin + "/canary/report").then((r) => r.json()).catch(() => ({}));
+  const ran = Object.keys(report).filter((p) => /^\/canary\/(s|r)\/900\d$/.test(p));
+  if (!headers) failures.push("snapshot: no headers were read");
+  if (ran.length) failures.push(`snapshot: its content ran on the server's origin: ${ran.join(", ")}`);
+  console.log(`snapshot: HTML and a PNG/HTML polyglot opened, embedded as iframe, object, embed and image, and clicked; headers checked; canaries ${ran.length}`);
+  await page.close();
 }
 
 async function boardRun(browser, info, failures) {

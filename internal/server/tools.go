@@ -203,13 +203,14 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("puck_save", schema(new(PuckSaveInput)), false)
 	add("todo_save", schema(new(TodoSaveInput)), false)
 	add("attachment_save", schema(new(AttachmentSaveInput)), false)
+	add("chaincode_capture", schema(new(ChaincodeCaptureInput)), false)
 	return server
 }
 
 func isWrite(name string) bool {
 	switch name {
 	case "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
-		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "todo_save", "attachment_save":
+		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "todo_save", "attachment_save", "chaincode_capture":
 		return true
 	}
 	return false
@@ -237,7 +238,7 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 		// Reads under the lock, draws outside it.
 		return s.puckRender(ctx, raw)
 	}
-	if res, ok := s.attachmentTool(ctx, c, name, raw); ok {
+	if res, ok := s.uploadTool(ctx, c, name, raw); ok {
 		// Extracts outside the lock, saves under it.
 		return res
 	}

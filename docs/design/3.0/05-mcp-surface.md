@@ -292,6 +292,16 @@ that work across every kind of item.
   at most 50, in order) and its attachments (at most 20, newest change
   first); `get` reads the rest.
 
+### Build decisions (issue 4, #330 PR 5)
+
+- **`chaincode_capture`** is served to write clients (not the droid). Its
+  inputs, kinds, limits and errors are in note 12's build decisions (#330
+  PR 5). `capture.failed` is a new error code: retryable, nothing saved.
+- **`get`** reads chain codes: metadata, captures, other chain codes
+  captured from the same URL, a page of text from `text_offset`, and the
+  `/b/` download link while the snapshot stands.
+- **`search`** takes `in: ["chaincode"]`.
+
 ### Build decisions (issue 4, #330 PR 3)
 
 - **Large uploads.** An MCP request body is read by the server, after
@@ -320,12 +330,14 @@ that work across every kind of item.
   - **The SDK.** It reads that one buffer. Its own limit is a second
     bound: 11 MiB only for clients offered the tools, 64 KiB for the
     rest.
-  - **Refusals.** Every refusal (4xx or 5xx) closes the connection. When
-    nothing read the body, the server takes the connection over after the
-    reply and closes it: net/http would otherwise read up to 256 KiB of a
+  - **Refusals.** A refusal (4xx or 5xx) of a request whose body nobody
+    read closes the connection: the server takes it over after the reply
+    and closes it. net/http would otherwise read up to 256 KiB of a
     refused body to keep the connection, even with `Connection: close`.
     So a refused body, an unauthenticated one included, is never read
-    past the server's first buffer (a counting-listener test).
+    past the server's first buffer (a counting-listener test). A refusal
+    of a request with no body, or after its body was read, keeps the
+    connection (#336 review L2, settled in #330 PR 5).
 - **The upload's own copies.** `attachment_save` reads `content` in place
   and runs the strict decoder on the input with `content` blanked. The
   write's digest covers the content's SHA-256, not its base64.

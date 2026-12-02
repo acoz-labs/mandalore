@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
@@ -1116,8 +1117,19 @@ func TestDrillExplainsARemovalSince(t *testing.T) {
 		if _, err := w.ExecContext(ctx, "INSERT INTO chaincodes (chaincode_id, kind, title, origin, created_write) VALUES ('chc-one', 'bookmark', 't', 'imported', ?)", w.WriteID); err != nil {
 			return err
 		}
-		_, err := w.ExecContext(ctx, "INSERT INTO chaincode_text (chaincode_id, text) VALUES ('chc-one', 'text')")
-		return err
+		// Every chain code has a capture row (#330 PR 5's CheckDB rule).
+		if _, err := w.ExecContext(ctx, "INSERT INTO chaincode_captures (capture_id, chaincode_id, url, write_id) VALUES ('cap-one', 'chc-one', 'https://example.com/', ?)", w.WriteID); err != nil {
+			return err
+		}
+		if _, err := w.ExecContext(ctx, "INSERT INTO chaincode_text (chaincode_id, text) VALUES ('chc-one', 'text')"); err != nil {
+			return err
+		}
+		// The derived tables a capture keeps (#330 PR 5), so the drill's
+		// rebuild matches what was stored.
+		if _, err := w.ExecContext(ctx, "INSERT INTO item_ids (id, type) VALUES ('chc-one', 'chaincode')"); err != nil {
+			return err
+		}
+		return searchindex.IndexChaincode(ctx, w, "chc-one")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1127,8 +1139,10 @@ func TestDrillExplainsARemovalSince(t *testing.T) {
 		if _, err := w.ExecContext(ctx, "INSERT INTO chaincode_removals (chaincode_id, reason, write_id) VALUES ('chc-one', 'requested', ?)", w.WriteID); err != nil {
 			return err
 		}
-		_, err := w.ExecContext(ctx, "DELETE FROM chaincode_text WHERE chaincode_id = 'chc-one'")
-		return err
+		if _, err := w.ExecContext(ctx, "DELETE FROM chaincode_text WHERE chaincode_id = 'chc-one'"); err != nil {
+			return err
+		}
+		return searchindex.IndexChaincode(ctx, w, "chc-one")
 	}); err != nil {
 		t.Fatal(err)
 	}

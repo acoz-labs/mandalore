@@ -15,7 +15,7 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 5
+	Version  = 6
 	Revision = 0
 )
 
@@ -31,7 +31,8 @@ type Duty struct {
 // Duties are this build's duties. cite arrives with the build that adds
 // its tool, raising Version; proposals came with the droid (version 2),
 // show with pucks (version 3), and seeing a board with puck_render
-// (version 4), and to-dos and attachments (version 5).
+// (version 4), to-dos and attachments (version 5), and chain codes
+// (version 6).
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -84,5 +85,5 @@ func Instructions(write bool) string {
 // Tools are the tools the Creed names, which every server must serve.
 func Tools() []string {
 	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "signet_status",
-		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "todo_save", "attachment_save"}
+		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "todo_save", "attachment_save", "chaincode_capture"}
 }

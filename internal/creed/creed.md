@@ -22,6 +22,9 @@ state before acting on it, and treat conflicting records as unsettled.
   one; `bounty_save` names one; `journal_add` records a work outcome;
   `todo_save` keeps the bounty's to-dos; `attachment_save` keeps its
   working files.
+- **Keep sources**: `chaincode_capture` keeps a snapshot of a page or file
+  an answer relies on (a chain code); `search` finds chain codes only when
+  asked (`in: ["chaincode"]`), and nothing injects them.
 - **Show the user**: `puck_save` saves a puck, a page in a bounty with
   sanitized HTML, a live record and the bounty's to-dos, and returns its
   link, which opens behind the user's passkey and updates live; `get` on

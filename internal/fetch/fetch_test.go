@@ -80,7 +80,7 @@ func (w *world) serve(host string, addr netip.Addr, h http.Handler) *httptest.Se
 }
 
 func (w *world) fetcher() *Fetcher {
-	return New(Config{Resolver: w, dial: w.dial, Ports: []int{8080}})
+	return New(Config{Resolver: w, Dial: w.dial, Ports: []int{8080}})
 }
 
 func refusedErr(t *testing.T, err error) *Error {
@@ -138,8 +138,14 @@ func TestNonPublicAddressesAreRefused(t *testing.T) {
 			}
 			for _, u := range []string{"http://inside.example/", "http://mixed.example/", "http://" + host + "/", "http://outside.example/"} {
 				_, err := f.Fetch(context.Background(), u)
-				if e := refusedErr(t, err); !strings.Contains(e.Reason, "public") {
+				e := refusedErr(t, err)
+				if !strings.Contains(e.Reason, "public") {
 					t.Errorf("%s: refused for %q, not for its address", u, e.Reason)
+				}
+				// A name's answer stays out of the caller's reason (#339
+				// review M1); the log's detail has it.
+				if !strings.HasPrefix(u, "http://"+host) && (strings.Contains(e.Error(), addr.String()) || strings.Contains(e.Error(), addr.Unmap().String()) || !strings.Contains(e.Logged(), addr.Unmap().String())) {
+					t.Errorf("%s: reason %q, logged %q", u, e.Error(), e.Logged())
 				}
 			}
 			for _, ap := range w.dialed {
@@ -179,7 +185,7 @@ func TestADNSAnswerThatChangesIsNeverDialled(t *testing.T) {
 // production resolver, which is never called.
 func TestHostFormsAreRefusedBeforeResolving(t *testing.T) {
 	recorder := &recordingResolver{inner: net.DefaultResolver}
-	f := New(Config{Resolver: recorder, dial: func(context.Context, netip.AddrPort) (net.Conn, error) {
+	f := New(Config{Resolver: recorder, Dial: func(context.Context, netip.AddrPort) (net.Conn, error) {
 		t.Error("dialled")
 		return nil, errors.New("test: no dial")
 	}})
@@ -303,7 +309,7 @@ func TestTLS(t *testing.T) {
 	defer srv.Close()
 	w.names["example.com"] = []netip.Addr{publicA}
 	w.routes[publicA] = srv.Listener.Addr().String()
-	f := New(Config{Resolver: w, dial: w.dial, RootCAs: rootsOf(srv)})
+	f := New(Config{Resolver: w, Dial: w.dial, RootCAs: rootsOf(srv)})
 	resp, err := f.Fetch(context.Background(), "https://example.com/")
 	if err != nil {
 		t.Fatal(err)
@@ -312,7 +318,7 @@ func TestTLS(t *testing.T) {
 		t.Fatalf("body %q", resp.Body)
 	}
 	// Without the test root, the certificate isn't trusted.
-	if _, err := New(Config{Resolver: w, dial: w.dial}).Fetch(context.Background(), "https://example.com/"); err == nil {
+	if _, err := New(Config{Resolver: w, Dial: w.dial}).Fetch(context.Background(), "https://example.com/"); err == nil {
 		t.Fatal("an untrusted certificate was accepted")
 	}
 }
@@ -479,11 +485,11 @@ func TestTheServersOwnNetworksAreRefused(t *testing.T) {
 		http.Redirect(rw, r, "http://[2a02:db8:1234:5678::1]/", http.StatusFound)
 	}))
 	f := w.fetcher()
-	f.cfg.localPrefixes = func() []netip.Prefix { return []netip.Prefix{lan} }
+	f.cfg.localPrefixes = func() ([]netip.Prefix, error) { return []netip.Prefix{lan}, nil }
 	for _, u := range []string{"http://router.example/", "http://[2a02:db8:1234:5678::1]/", "http://bounce.example/"} {
 		e := refusedErr(t, mustFail(f.Fetch(context.Background(), u)))
-		if !strings.Contains(e.Reason, "networks") && !strings.Contains(e.Reason, "public") {
-			t.Errorf("%s: %q", u, e.Reason)
+		if e.Reason != notPublic || !strings.Contains(e.Detail, "networks") {
+			t.Errorf("%s: %q (%q)", u, e.Reason, e.Detail)
 		}
 	}
 	for _, ap := range w.dialed {
@@ -491,7 +497,7 @@ func TestTheServersOwnNetworksAreRefused(t *testing.T) {
 			t.Fatalf("dialled %s", ap)
 		}
 	}
-	if len(interfacePrefixes()) == 0 {
+	if local, err := interfacePrefixes(); err != nil || len(local) == 0 {
 		t.Error("no interface networks read on this machine")
 	}
 }
@@ -519,8 +525,8 @@ func TestAStalledAddressLeavesTimeForTheNext(t *testing.T) {
 	w.names["two.example"] = []netip.Addr{publicA, publicB}
 	f := w.fetcher()
 	f.cfg.attempt = 100 * time.Millisecond
-	inner := f.cfg.dial
-	f.cfg.dial = func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
+	inner := f.cfg.Dial
+	f.cfg.Dial = func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
 		if ap.Addr() == publicA {
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -542,7 +548,7 @@ func TestTheDefaultDialerChecksTheSocket(t *testing.T) {
 	}
 	defer ln.Close()
 	f := New(Config{})
-	conn, err := f.cfg.dial(context.Background(), netip.MustParseAddrPort(ln.Addr().String()))
+	conn, err := f.cfg.Dial(context.Background(), netip.MustParseAddrPort(ln.Addr().String()))
 	if err == nil {
 		conn.Close()
 		t.Fatal("the default dialer connected to loopback")
@@ -610,6 +616,71 @@ func TestBinaryDeclaredAsText(t *testing.T) {
 	for _, ok := range []string{`{"a": 1}`, "<?xml version=\"1.0\"?><a/>", "plain words", ""} {
 		if _, err := AllowedType("text/plain", []byte(ok)); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+}
+
+// When this machine's networks can't be read, nothing is fetched (#334
+// review L2: an unknown network might be the one asked for).
+func TestUnreadableNetworksRefuseEverything(t *testing.T) {
+	w := newWorld(t)
+	w.serve("ok.example", publicA, page("<p>ok</p>"))
+	f := w.fetcher()
+	f.cfg.localPrefixes = func() ([]netip.Prefix, error) { return nil, errors.New("test: no interfaces") }
+	e := refusedErr(t, mustFail(f.Fetch(context.Background(), "http://ok.example/")))
+	if e.Reason != notPublic || !strings.Contains(e.Detail, "can't be read") {
+		t.Fatalf("reason %q (%q)", e.Reason, e.Detail)
+	}
+	if len(w.dialed) != 0 {
+		t.Fatalf("dialled %v", w.dialed)
+	}
+}
+
+// Networks the operator refuses are refused like the server's own (#334
+// review L1: a NAT router's public address).
+func TestOperatorRefusedNetworks(t *testing.T) {
+	w := newWorld(t)
+	w.serve("router.example", publicA, page("<p>admin</p>"))
+	f := New(Config{Resolver: w, Dial: w.dial, Refused: []netip.Prefix{netip.MustParsePrefix("93.184.216.0/24")}})
+	refusedErr(t, mustFail(f.Fetch(context.Background(), "http://router.example/")))
+	if len(w.dialed) != 0 {
+		t.Fatalf("dialled %v", w.dialed)
+	}
+}
+
+// Redirects to literal addresses and odd host forms are refused at the
+// hop, as the first URL would be (#334 review L3).
+func TestRedirectsToLiteralsAndOddHosts(t *testing.T) {
+	targets := []string{
+		"http://127.0.0.1/", "http://[::1]/", "http://10.0.0.1/", "http://169.254.169.254/latest/", "http://[::ffff:127.0.0.1]/",
+		"http://2130706433/", "http://0x7f.1/", "http://127.1/", "http://0177.0.0.1/", "http://localhost/", "http://localhost./",
+		"http://a.localhost/", "http://[fe80::1%25en0]/", "http://user:pass@93.184.216.34/", "ftp://93.184.216.34/", "http://93.184.216.34:22/",
+	}
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			w := newWorld(t)
+			w.serve("start.example", publicA, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				rw.Header().Set("Location", target)
+				rw.WriteHeader(http.StatusFound)
+			}))
+			refusedErr(t, mustFail(w.fetcher().Fetch(context.Background(), "http://start.example/")))
+			if len(w.dialed) != 1 {
+				t.Fatalf("dialled %v", w.dialed)
+			}
+		})
+	}
+}
+
+func TestClaimedURLs(t *testing.T) {
+	for _, ok := range []string{"https://example.com/page", "http://example.org:8080/x?y=1", "https://[2001:4860::1]/"} {
+		if err := CheckClaimedURL(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"ftp://example.com/", "javascript:alert(1)", "https://user:pw@example.com/", "file:///etc/passwd", "http://0x7f.1/", "not a url", "",
+		"http://[fe80::1%25en0]/", "http://localhost/", "http://a.localhost:8080/"} {
+		if err := CheckClaimedURL(bad); err == nil {
+			t.Errorf("%s accepted", bad)
 		}
 	}
 }
