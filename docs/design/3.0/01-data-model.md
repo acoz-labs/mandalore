@@ -889,8 +889,8 @@ under the tables above.
   checkpointed, now holds it for about 0.3 ms on 64 and 256 MiB alike
   (otherwise the hold grows with the WAL, not the signet) ([history and
   portability](03-history-and-portability.md)), so the lock no longer
-  forces blobs out of the database. The drill's restore time, recorded in health, is now the
-  figure to watch as signets grow.
+  forces blobs out of the database. The drill's restore time, recorded
+  in health, is now the figure to watch as signets grow.
 - **Board history compaction.** Freehand drawing writes many element
   versions. Should `board_changes` keep every version, or compact to one per
   element per hour after a month? Measure on real use first.

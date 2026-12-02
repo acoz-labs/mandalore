@@ -162,3 +162,95 @@ owner, with `via = 'page'`.
   on a phone-sized screen; check on real phones.
 - **Sharing a puck read-only** with someone who isn't the owner: not in
   3.0.
+
+### Build decisions (#312 PR 2)
+
+- **The sanitizer's allowlist** (`internal/holotable/sanitize`), positive:
+  anything not listed is removed, and a removed element's text is kept
+  unless it is removed with its content.
+  - **Elements and their attributes**, beside `class` on every one but
+    `a` and `img`:
+    `h1`–`h6`, `p`, `blockquote`, `pre`, `code`, `hr`, `br`, `ul`, `ol`
+    (`start`, 1–6 digits), `li`, `dl`, `dt`, `dd`, `table`, `caption`,
+    `thead`, `tbody`, `tfoot`, `tr`, `th` and `td` (`colspan` and
+    `rowspan`, 1–100; `scope` on `th`), `details` (`open`), `summary`,
+    `figure`, `figcaption`, `em`, `strong`, `b`, `i`, `u`, `s`, `del`,
+    `ins`, `mark`, `small`, `sub`, `sup`, `kbd`, `samp`, `var`, `q`,
+    `span`, `abbr` (`title`), `cite` (`data-chaincode`, a `chc-` ID), `a`
+    (`href`, `title`; the server sets `rel="noopener noreferrer"`) and
+    `img` (`src`, `alt`, `width` and `height`, 1–4096).
+  - **Class names**: `note`, `warning`, `muted`, `lead`, `center`,
+    `nowrap`, `columns-2`, `columns-3`.
+  - **Removed with content**: `script`, `style`, `template`, `svg`, `math`
+    and anything in their namespaces, `iframe`, `frame`, `frameset`,
+    `object`, `embed`, `applet`, `portal`, `noscript`, `noembed`,
+    `noframes`, `xmp`, `plaintext`, `title`, `textarea`, `select`,
+    `option`, `head`. Comments are removed.
+  - **Links** keep an absolute `http` or `https` URL with an ASCII host
+    other than the server's own, no user information and a port up to
+    65535, after a shape check that refuses anything Go's and a browser's
+    URL parsers could read differently (including IPv4 addresses written
+    as one number, in hex or octal, or with fewer than four parts),
+    rebuilt from its parsed parts; or exactly `/p/<puck id>` or `/creed`.
+    The sanitizer is built with the server's public URL, so a link to the
+    server's own paths can't pass in absolute form.
+    **Images** keep only `/b/<64 lowercase hex>`; an `img` without one is
+    removed. Bidi controls and zero-width characters are removed from
+    link text, and so are the left-to-right, right-to-left and Arabic
+    letter marks.
+  - Attributes with a namespace or a colon in the name are removed, and
+    so are `id` and `name` (no rule keeps them). Table parts outside a
+    table's structure are removed, their text kept.
+  - **Limits**: 256 KiB before and after; nesting deeper than 256
+    elements is refused (the plan said 512, but browsers flatten trees
+    deeper than 512 and count the page's own wrappers); invalid UTF-8 is
+    refused. Formatting elements (`a`, `b`, `em`, `strong` and the rest of
+    the parser's list) are renamed to custom elements before parsing, so
+    the parser keeps no list of active formatting elements and never
+    copies one; the walker maps the names back and the output is checked
+    with the real parser. Left open across blocks, the parser copies every
+    formatting element into each new paragraph, and whether an end tag
+    closes one depends on markers and scopes only the parser tracks, so
+    counting tags couldn't bound it: a 171 KB input built 1.56 GiB of
+    tree (#316 review). Renaming makes the work linear whatever the
+    parser does with end tags: every attack form measured at 256 KiB
+    finishes in under 40 ms and 32 MiB, where without it the same forms
+    took up to 2.4 GiB. The prepass tokenizes the input alone, which
+    agrees with the parser everywhere outside foreign content, so `svg`
+    and `math` are dropped with everything up to their end tag before
+    parsing (a misread there can only drop more). The prepass writes every
+    token from its parsed parts, never from the input's bytes: text is
+    re-escaped, so it holds no `<` that could start a tag, and a raw-text
+    element's contents stay between its own start and end tags; so a
+    dropped tag can't let the text around it join into a tag the prepass
+    never saw (#316 review round 2), and running the prepass on its own
+    output changes nothing. Comments and doctypes are dropped there and
+    reported. Renaming means misnested formatting renders as the
+    sanitizer's tree, not as a browser would repair the input:
+    `<b><p>x</b>y` keeps `y` bold, where a browser would split the `b`.
+    The output is consistent and safe; only the input's misnesting is
+    read differently. The prepass also bounds the parser's other cost:
+    many of its steps scan the stack of open elements, so its work is
+    tags × depth (254 nested `span`s and 50,000 `<hr>` took 1.25 s). The
+    parser itself refuses more than 512 open elements, so a block may
+    hold at most 20,000 tags (`limit.exceeded`), which bounds that work
+    at 20,000 × 512 with no imitation of the parser's closing rules: a
+    mirror of its stack refused ordinary HTML that leaves `</td>` or
+    `</li>` implied (#316 review round 3). The worst accepted block (255
+    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and 5 MiB;
+    the attack forms otherwise under 60 ms. A link inside a link is
+    removed, as the parser would split them. The parsed tree is also
+    capped at 200,000 nodes, and the output is written through a buffer
+    that stops at 256 KiB. Every error is one of the package's sentinels.
+  - **Reported** besides what the walker removes: `html`, `head`, `body`
+    and `frameset` start tags and their attributes, which the fragment
+    parser drops by itself, `svg` and `math`, and "content after an
+    unclosed svg" (or math) when one never closes.
+  - `details`' `open` is kept whatever its value and written empty.
+  - **Fixed point**: the output sanitizes to itself and parses to the same
+    tree in a `div` and in a `template`. The sanitizer runs extra passes
+    until it settles, and refuses input that doesn't settle in four
+    passes or parses differently in a `template`.
+  - **Removal report**: element and attribute names and counts, at most
+    32 kinds; a name the input made up is reported as "other", so the
+    report never repeats content.
