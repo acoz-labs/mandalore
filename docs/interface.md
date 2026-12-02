@@ -454,6 +454,10 @@ on checkouts. A 3.0 server refuses a checkout until it is migrated with
   new `DIR/signet.db`, checking every hash and count, and never merges into an
   existing signet. Both print the signet ID and each table's row count; the
   format, and what it leaves out, is in [the export format](signet-export-format.md).
+  Export first runs the whole-graph check and reports it as `validation`
+  (`clean`, or `failed; run mandalore signet check on the signet`), but always
+  writes the archive. Import refuses an archive whose graph fails validation
+  with `signet.import_failed`.
 
 Migration from 2.x:
 

@@ -30,7 +30,17 @@ validates the whole graph again before it can answer. So the same O(signet)
 cost lands on the per-prompt path once per write.
 
 This fix changes an invariant ("a save validates the whole proposed graph"),
-so it is a design change and follows plan-first. It needs no schema change.
+so it is a design change and follows plan-first.
+
+**Course change during the build: schema step 2.** The plan first said "no
+schema change". Once saves read only their own record, the time left grew
+with the signet only through SQL table scans: `revisions`,
+`visibility_events` and `record_moves` had no index on `record_id` or
+`write_id`, nor `search_items` on `owner_id`. Saves were about 21 ms at
+10,000 records but still grew about 2 ms per 1,000. The lead ruled for
+indexes (flat, rather than a stated bound), as the next signetdb schema step,
+following the build 3 plan's rule that an index takes the next schema
+version. Step 2 adds those seven indexes and nothing else.
 
 ## Files that change
 
@@ -51,6 +61,9 @@ so it is a design change and follows plan-first. It needs no schema change.
 - **Foundling promotion** (`checkFoundlingVisibility`,
   `internal/memory/visibility_foundling.go`) keeps its whole-graph pass. It
   is the one save-path check that has to see every withheld record (Risks).
+- **Schema step 2** (`internal/signetdb/schema.go`, `signetdb.go`): seven
+  indexes, above. A schema 1 signet.db upgrades in place at its first
+  writable open, after the usual snapshot beside it.
 - **Per-record loaders** (`internal/memory/sqlite.go`).
   - `loadRevisions`, `loadVisibilityEvents` and `loadMoves` gain a record
     filter.
@@ -113,7 +126,9 @@ so it is a design change and follows plan-first. It needs no schema change.
     import can call it before commit.
 - **Migration verify** (`internal/memory/import2x.go`, `Verify2x`). It
   validates the migrated signet.db's whole graph as well as the 2.x source,
-  and a failure fails the receipt.
+  records it as `graph_valid`, and a failure fails the receipt. (As built:
+  verify's later reads already stopped on such a fault with an error; the
+  receipt field makes the check explicit.)
 - **Tests.**
   - `internal/memory/write_scaling_test.go` (new): the ratio guard and the
     work-count guard.
@@ -319,6 +334,16 @@ Each step leaves `bin/ci` green.
     don't wait for it, so a session that starts before it finishes gets no
     line from it yet. If the graph is invalid, that session's start still
     reports that the context couldn't be read.
+- **The schema upgrade.**
+  - A schema 1 signet.db upgrades at its first writable open (server
+    start, or any write), writing `signet.db.pre-v2-<time>` beside it first.
+  - Until then, a read-only open (`signet check`, `signet export`) refuses
+    it with "only after upgrading it", as for any schema change.
+  - A binary from before this PR refuses a schema 2 signet: the writable
+    open with `ErrNewerSchema`, a read-only one with "this binary reads 1".
+  - 3.0 is unreleased, so only pre-release signet.db files take the
+    upgrade. `#312` may also take a schema step: the step number is checked
+    against main before review and again at merge.
 - **Export of an invalid signet.** Export always writes the archive, so the
   owner keeps a way out. Its result reports the failure. Import then refuses
   that archive, so the defect doesn't spread into a new live signet.
@@ -337,8 +362,8 @@ from real signets.
   - the time of withdraw, move, foundling promotion and `CheckDB` at 10,000;
   - keyword and hybrid `memory_context` read latency at 10,000, cold and on
     the first read after a write, before and after. Hybrid uses the test
-    suite's fake embedder (`internal/embedder/fakeembed`, started through
-    `embedtest`), the same in both columns.
+    suite's fake embedding endpoint (`newFakeEndpoint` in
+    `internal/server`), the same in both columns.
 
   The target is well under 300 ms per write at every size, with no read
   regression.
@@ -412,7 +437,11 @@ from real signets.
 
 ## Rollback
 
-Revert the PR. There is no schema change and no new stored field. Signets
+Revert the PR. A binary without step 2 refuses a schema 2 signet.db, so
+for any signet this build opened, drop the seven indexes and set
+`PRAGMA user_version = 1`. Step 2 adds nothing else, so this keeps every
+write made since. Restoring the `signet.db.pre-v2-<time>` snapshot also
+works, but loses those writes. No stored row changes. Signets
 written under the change are valid under the old code: every write still
 passes the same rules, now checked per record. A revert restores the
 whole-graph check on every write. Export's result field and import's extra

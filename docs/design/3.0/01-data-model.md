@@ -678,6 +678,11 @@ transaction, after taking a local snapshot (`VACUUM INTO`) beside the
 database; rolling back a schema upgrade means restoring that snapshot with
 the older binary.
 
+Schema 2 (#301) adds only indexes, on the columns one write reads by:
+`revisions`, `visibility_events` and `record_moves` by `record_id` and by
+`write_id`, and `search_items` by `owner_id`. With them, a save's cost
+doesn't grow with the signet.
+
 ### Mapping from every 2.x signet object
 
 Every file in a format-2 signet, and the server state 2.x keeps beside it, has

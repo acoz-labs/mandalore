@@ -39,7 +39,10 @@ func TestReadLatencyTable(t *testing.T) {
 		}
 		s, h, _ := startServer(t, c)
 		if mode == "hybrid" {
-			eventually(t, 10*time.Minute, "vectors", func() bool { _, q := vectorCount(t, s, "synthetic-v1"); v, _ := vectorCount(t, s, "synthetic-v1"); return q == 0 && v > 0 })
+			eventually(t, 10*time.Minute, "vectors", func() bool {
+				v, q := vectorCount(t, s, "synthetic-v1")
+				return q == 0 && v > 0
+			})
 		}
 		session := connect(t, h, "/mcp", writeToken)
 		prompt := func(i int) time.Duration {

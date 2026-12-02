@@ -22,7 +22,7 @@ agents comes with those tools in issue 2. See build decisions.)
 | Embedding | Continuously, yielding to prompts | Drain `embed_queue` ([retrieval](02-retrieval.md)) |
 | Embedder supervision | Continuously | Health-check `llama-server`, restart with backoff |
 | Index upkeep | Nightly | FTS5 `optimize`; check index and record-state caches against history on a sample |
-| Database checks | Weekly | `PRAGMA integrity_check` and `foreign_key_check`; full rebuild-and-compare of `record_state` |
+| Database checks | Daily, and at every server start | `PRAGMA integrity_check` and `foreign_key_check`; the whole graph validated by the 2.x rules; full rebuild-and-compare of `record_state`. A save validates only its own record (#301), so this is where a fault elsewhere is found |
 | Blob sweep | Weekly | Delete blobs unreferenced for 30 days |
 | Request keys | Daily | Delete idempotency keys older than 30 days |
 | OAuth sweep | Hourly | Prune expired tokens and expired installations, as 2.x did on demand |
