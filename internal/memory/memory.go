@@ -93,6 +93,9 @@ type Authorship struct {
 	Harness   string  `json:"harness"`
 	Model     *string `json:"model"`
 	SessionID *string `json:"session_id"`
+	// JobID names the droid job a write was made for (writes.job_id,
+	// 11-droid.md); it isn't part of a document.
+	JobID string `json:"-"`
 }
 type Evidence struct {
 	Basis      string   `json:"basis"`
