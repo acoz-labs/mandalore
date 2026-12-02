@@ -178,9 +178,13 @@ func (m *Manager) refreshReference(parent context.Context, root string, reg memo
 		receipt.Reason = reg.State
 	} else {
 		started := time.Now()
-		ctx, cancel := context.WithDeadline(parent, started.Add(canonRefreshBudget))
+		deadline := m.canonDeadline
+		if deadline == nil {
+			deadline = context.WithDeadline
+		}
+		ctx, cancel := deadline(parent, started.Add(canonRefreshBudget))
 		defer cancel()
-		fetchCtx, stopFetch := context.WithDeadline(ctx, started.Add(canonFetchBudget))
+		fetchCtx, stopFetch := deadline(ctx, started.Add(canonFetchBudget))
 		defer stopFetch()
 		fresh, e := m.fetchCanon(fetchCtx, root, reg)
 		if e == nil && ctx.Err() != nil {
@@ -388,6 +392,13 @@ func (m *Manager) CanonScopes(ctx context.Context, in CanonRecallInput) ([]memor
 	return v, r, err
 }
 
+func (m *Manager) phase(ctx context.Context, id, phase string) error {
+	if m.phaseHook == nil {
+		return nil
+	}
+	return m.phaseHook(ctx, id, phase)
+}
+
 // fetchCanon materializes regular Git blobs, never checks out repository content.
 // Errors carry the phase that was running so a timeout receipt can name it.
 func (m *Manager) fetchCanon(ctx context.Context, root string, reg memory.FoundlingSummary) (r CanonReceipt, err error) {
@@ -406,11 +417,6 @@ func (m *Manager) fetchCanon(ctx context.Context, root string, reg memory.Foundl
 		return r, err
 	}
 	defer os.RemoveAll(stage)
-	if m.fetchHook != nil {
-		if err = m.fetchHook(ctx, reg.FoundlingID); err != nil {
-			return r, err
-		}
-	}
 	if _, err = canonGit(ctx, stage, m.canonTransport != nil, "init", "--quiet"); err != nil {
 		return r, err
 	}
@@ -418,10 +424,16 @@ func (m *Manager) fetchCanon(ctx context.Context, root string, reg memory.Foundl
 	if m.canonTransport != nil {
 		locator = m.canonTransport(locator)
 	}
+	if err = m.phase(ctx, reg.FoundlingID, phase); err != nil {
+		return r, err
+	}
 	if _, err = canonGit(ctx, stage, m.canonTransport != nil, "fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", locator, "refs/heads/"+reg.Branch); err != nil {
 		return r, err
 	}
 	phase = "materialize"
+	if err = m.phase(ctx, reg.FoundlingID, phase); err != nil {
+		return r, err
+	}
 	pin, err := sourceGit(ctx, stage, "", "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
 		return r, err
