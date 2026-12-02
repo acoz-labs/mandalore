@@ -231,13 +231,14 @@ owner, with `via = 'page'`.
     The output is consistent and safe; only the input's misnesting is
     read differently. The prepass also bounds the parser's other cost:
     many of its steps scan the stack of open elements, so its work is
-    tags × depth (254 nested `span`s and 50,000 `<hr>` took 1.25 s). A
-    mirror of that stack, which pops only where the parser certainly
-    pops too and so is never shallower, is summed at every tag; past 2
-    million the block is `limit.exceeded`, and past 512 deep (the
-    parser's own limit) it is refused as too deep. Every attack form
-    measured at 256 KiB then takes under 60 ms, and a well-formed 197 KB
-    block 70 ms. A link inside a link is
+    tags × depth (254 nested `span`s and 50,000 `<hr>` took 1.25 s). The
+    parser itself refuses more than 512 open elements, so a block may
+    hold at most 20,000 tags (`limit.exceeded`), which bounds that work
+    at 20,000 × 512 with no imitation of the parser's closing rules: a
+    mirror of its stack refused ordinary HTML that leaves `</td>` or
+    `</li>` implied (#316 review round 3). The worst accepted block (255
+    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and 5 MiB;
+    the attack forms otherwise under 60 ms. A link inside a link is
     removed, as the parser would split them. The parsed tree is also
     capped at 200,000 nodes, and the output is written through a buffer
     that stops at 256 KiB. Every error is one of the package's sentinels.

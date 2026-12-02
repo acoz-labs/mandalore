@@ -375,8 +375,13 @@ func formattingAttacks() map[string]string {
 		out["joined by "+sep] = tail(b.String(), "<p>x")
 	}
 	// Deep stacks: the parser scans its open elements at many tags, so
-	// work is tags × depth (#316 PR 2's own attack review).
+	// work is tags × depth (#316 PR 2's own attack review); the tag cap
+	// bounds it. The worst accepted shape: as deep as MaxDepth allows, then
+	// tags up to the cap.
 	out["deep spans, hr"] = tail(strings.Repeat("<span>", 254)+strings.Repeat("<hr>", 50000), "</y>")
+	out["deep spans, hr at the cap"] = strings.Repeat("<span>", 255) + strings.Repeat("<hr>", maxTags-255)
+	out["deep spans, unknown end at the cap"] = strings.Repeat("<span>", 255) + strings.Repeat("</y>", maxTags-255)
+	out["511 deep, hr at the cap"] = strings.Repeat("<x>", 500) + strings.Repeat("<hr>", maxTags-500)
 	out["deep x, end p"] = tail(strings.Repeat("<x>", 510), "</p>")
 	out["deep x, li"] = tail(strings.Repeat("<x>", 510), "<li>")
 	out["deep spans, unknown end"] = tail(strings.Repeat("<span>", 254), "</mdl-fmt-a>")
@@ -417,7 +422,9 @@ func TestOpenFormattingIsBounded(t *testing.T) {
 		if err != nil && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrTooDeep) && !errors.Is(err, ErrTooComplex) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if took > time.Second || alloc > 64<<20 {
+		// Time is checked on a plain build only (bin/ci runs this test so):
+		// the race detector slows the parser about tenfold.
+		if !raceEnabled && took > time.Second || alloc > 64<<20 {
 			t.Errorf("%s (%d bytes): %s and %d MiB", name, len(in), took, alloc>>20)
 		}
 		if alloc > worstAlloc {
@@ -443,7 +450,7 @@ var forbiddenInPrepared = map[string]bool{"svg": true, "math": true, "html": tru
 // must not get, and prepare changes nothing on it.
 func checkPrepared(t *testing.T, in string) {
 	t.Helper()
-	out, err := prepare(in, map[string]int{})
+	out, err := prepare(in, map[string]int{}, 2*maxTags)
 	if err != nil {
 		return
 	}
@@ -460,7 +467,7 @@ func checkPrepared(t *testing.T, in string) {
 			}
 		}
 	}
-	if again, _ := prepare(out, map[string]int{}); again != out {
+	if again, _ := prepare(out, map[string]int{}, 4*maxTags); again != out {
 		t.Fatalf("prepare isn't idempotent: %q -> %q -> %q", in, out, again)
 	}
 }
@@ -477,7 +484,7 @@ func TestPrepareNeverJoinsText(t *testing.T) {
 		"a &amp; b &lt;c&gt;":        "a &amp; b &lt;c&gt;",
 		"<style>a<b</style><p>x</p>": "<style>a<b</style><p>x</p>",
 	} {
-		if got, _ := prepare(in, map[string]int{}); got != want {
+		if got, _ := prepare(in, map[string]int{}, 2*maxTags); got != want {
 			t.Errorf("prepare(%q) = %q, want %q", in, got, want)
 		}
 		checkPrepared(t, in)
@@ -487,6 +494,32 @@ func TestPrepareNeverJoinsText(t *testing.T) {
 	got, err := testZ.Sanitize(`a<svg><style><b>x</svg>y`)
 	if err != nil || got.HTML != "a" || !strings.Contains(fmt.Sprint(got.Removed), "content after an unclosed svg") {
 		t.Fatalf("unclosed svg: %q %+v %v", got.HTML, got.Removed, err)
+	}
+}
+
+// Ordinary HTML that leaves end tags implied is accepted (#316 review
+// round 3, M2), and the tag cap is exact.
+func TestImpliedEndTagsAndTheTagCap(t *testing.T) {
+	var rows, lists, defs, tables strings.Builder
+	rows.WriteString("<table><tr><th>a<th>b")
+	for i := range 300 {
+		fmt.Fprintf(&rows, "<tr><td>row %d<td>%d", i, i)
+		fmt.Fprintf(&lists, "<h3>Item %d</h3><ul><li>a<li>b</ul>", i)
+		fmt.Fprintf(&defs, "<dl><dt>term %d<dd>def</dl>", i)
+		fmt.Fprintf(&tables, "<table><tr><td>%d</table>", i)
+	}
+	rows.WriteString("</table>")
+	for name, in := range map[string]string{"300 rows": rows.String(), "300 lists": lists.String(), "300 definition lists": defs.String(), "300 tables": tables.String()} {
+		if _, err := testZ.Sanitize(in); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	at := strings.Repeat("<br>", maxTags)
+	if _, err := testZ.Sanitize(at); err != nil {
+		t.Fatalf("%d tags: %v", maxTags, err)
+	}
+	if _, err := testZ.Sanitize(at + "<br>"); !errors.Is(err, ErrTooComplex) {
+		t.Fatalf("%d tags: %v", maxTags+1, err)
 	}
 }
 

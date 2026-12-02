@@ -42,9 +42,9 @@ var (
 	ErrTooLarge = errors.New("html is over 256 KiB")
 	// ErrTooDeep is a block nested deeper than MaxDepth; limit.exceeded.
 	ErrTooDeep = errors.New("html is nested deeper than 256 elements")
-	// ErrTooComplex is a block that would parse to too large a tree;
-	// limit.exceeded.
-	ErrTooComplex = errors.New("html parses to too many elements")
+	// ErrTooComplex is a block with more than 20,000 tags, or that would
+	// parse to too large a tree; limit.exceeded.
+	ErrTooComplex = errors.New("html has more than 20,000 tags or parses to too many elements")
 	// ErrInvalidUTF8 is input that isn't UTF-8; input.invalid.
 	ErrInvalidUTF8 = errors.New("html is not valid UTF-8")
 	// ErrUnstable is input whose sanitized form doesn't settle; input.invalid.
@@ -101,7 +101,7 @@ func (z *Sanitizer) Sanitize(in string) (Result, error) {
 		return Result{}, ErrInvalidUTF8
 	}
 	report := map[string]int{}
-	out, err := z.pass(in, report)
+	out, err := z.pass(in, report, maxTags)
 	if err != nil {
 		return Result{}, err
 	}
@@ -109,7 +109,10 @@ func (z *Sanitizer) Sanitize(in string) (Result, error) {
 	// differently (a p lifted into a p); another pass settles it. Stop at
 	// a fixed point, or refuse.
 	for range 3 {
-		next, err := z.pass(out, report)
+		// The output closes every element it opens, so it may hold up to
+		// twice the input's tags; its end tags close the current node, so
+		// they cost the parser no scan.
+		next, err := z.pass(out, report, 2*maxTags)
 		if err != nil {
 			return Result{}, err
 		}
@@ -167,18 +170,17 @@ const fmtPrefix = "mdl-fmt-"
 //
 // prepare also bounds the parser's other cost: many of its steps (a p, li
 // or heading start tag, any end tag it doesn't know) scan the stack of open
-// elements, so its work is tags × depth. A mirror of that stack, which
-// pops only where the parser certainly closes the element too and so is
-// never shallower than the parser's, is summed at every tag written; past
-// stackBudget the input is ErrTooComplex before the parser runs.
-func prepare(in string, report map[string]int) (string, error) {
+// elements, so its work is tags × depth. The parser itself refuses more
+// than 512 open elements, so prepare caps the tags it writes at maxTags
+// (ErrTooComplex) and the work is at most maxTags × 512, with no
+// imitation of the parser's closing rules.
+func prepare(in string, report map[string]int, limit int) (string, error) {
 	t := html.NewTokenizer(strings.NewReader(in))
 	var b strings.Builder
 	b.Grow(len(in))
 	drop, dropDepth := "", 0 // the foreign element being dropped
 	rawNext := false         // the next text token is a raw-text element's contents
-	var stack []string       // the mirror of the parser's open elements
-	spent := 0
+	tags := 0
 	for {
 		tt := t.Next()
 		if tt == html.ErrorToken {
@@ -239,11 +241,7 @@ func prepare(in string, report map[string]int) (string, error) {
 			// The tokenizer reads a raw-text element's contents raw after
 			// its start tag, self-closing or not; so will the parser.
 			rawNext = tt != html.EndTagToken && rawText[tok.Data]
-			stack = mirror(stack, tt, tok.Data)
-			if len(stack) > parserDepth {
-				return "", ErrTooDeep // the parser itself stops at 512
-			}
-			if spent += len(stack) + 1; spent > stackBudget {
+			if tags++; tags > limit {
 				return "", ErrTooComplex
 			}
 			writeTag(&b, tt, tok)
@@ -255,51 +253,10 @@ func prepare(in string, report map[string]int) (string, error) {
 	}
 }
 
-// stackBudget bounds the sum of the open-element stack's depth over the
-// tags of a block: a well-formed 256 KiB block spends well under a tenth
-// of it.
-const stackBudget = 2_000_000
-
-// parserDepth is the parser's own limit on open elements.
-const parserDepth = 512
-
-// void elements are never pushed: the parser pops them at once.
-var void = map[string]bool{"area": true, "base": true, "basefont": true, "bgsound": true, "br": true, "col": true,
-	"embed": true, "hr": true, "image": true, "img": true, "input": true, "keygen": true, "link": true, "meta": true,
-	"param": true, "source": true, "track": true, "wbr": true}
-
-// sameCloses are the elements a start tag of the same name closes when one
-// is the current node: the parser closes it then too (it is in every
-// scope as the current node). Any heading closes a heading.
-var sameCloses = map[string]bool{"p": true, "li": true, "dd": true, "dt": true, "option": true, "td": true, "th": true, "tr": true}
-
-func heading(name string) bool {
-	return len(name) == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6'
-}
-
-// mirror applies a tag to the mirror stack. It pops only what the parser
-// certainly pops: the current node at its own end tag, or at a start tag
-// that closes it. Everything else stays, so the mirror is never shallower
-// than the parser's stack and the budget never undercounts.
-func mirror(stack []string, tt html.TokenType, name string) []string {
-	top := ""
-	if len(stack) > 0 {
-		top = stack[len(stack)-1]
-	}
-	if tt == html.EndTagToken {
-		if top == name {
-			return stack[:len(stack)-1]
-		}
-		return stack
-	}
-	if top != "" && (top == name && sameCloses[name] || heading(top) && heading(name)) {
-		stack = stack[:len(stack)-1]
-	}
-	if void[name] {
-		return stack // a non-void element's self-closing slash is ignored
-	}
-	return append(stack, name)
-}
+// maxTags bounds the tags a block may hold: more than ordinary HTML in
+// the 64 KiB a puck_save carries, and with the parser's own 512-element
+// limit it bounds the parser's stack scans.
+const maxTags = 20_000
 
 // rawText are the elements whose contents the tokenizer returns as
 // written (textarea and title are decoded, so their text is re-escaped).
@@ -332,8 +289,8 @@ func writeTag(b *strings.Builder, tt html.TokenType, tok html.Token) {
 }
 
 // pass parses s in a div, walks it against the allowlist and serializes.
-func (z *Sanitizer) pass(s string, report map[string]int) (string, error) {
-	prepared, err := prepare(s, report)
+func (z *Sanitizer) pass(s string, report map[string]int, limit int) (string, error) {
+	prepared, err := prepare(s, report, limit)
 	if err != nil {
 		return "", err
 	}
