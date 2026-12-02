@@ -205,14 +205,48 @@ owner, with `via = 'page'`.
     elements is refused (the plan said 512, but browsers flatten trees
     deeper than 512 and count the page's own wrappers); invalid UTF-8 is
     refused. Formatting elements (`a`, `b`, `em`, `strong` and the rest of
-    the parser's list) left open across blocks are counted from the
-    tokens before parsing: more than 32 open at once, or more than 256 Ki
-    open elements summed over the text after them, is refused with
-    `limit.exceeded`. The parser copies every open one into each new
-    paragraph, so without this a few KiB of input built gigabytes of
-    tree. The parsed tree is also capped at 200,000 nodes, and the output
-    is written through a buffer that stops at 256 KiB. Every error is one
-    of the package's sentinels.
+    the parser's list) are renamed to custom elements before parsing, so
+    the parser keeps no list of active formatting elements and never
+    copies one; the walker maps the names back and the output is checked
+    with the real parser. Left open across blocks, the parser copies every
+    formatting element into each new paragraph, and whether an end tag
+    closes one depends on markers and scopes only the parser tracks, so
+    counting tags couldn't bound it: a 171 KB input built 1.56 GiB of
+    tree (#316 review). Renaming makes the work linear whatever the
+    parser does with end tags: every attack form measured at 256 KiB
+    finishes in under 40 ms and 32 MiB, where without it the same forms
+    took up to 2.4 GiB. The prepass tokenizes the input alone, which
+    agrees with the parser everywhere outside foreign content, so `svg`
+    and `math` are dropped with everything up to their end tag before
+    parsing (a misread there can only drop more). The prepass writes every
+    token from its parsed parts, never from the input's bytes: text is
+    re-escaped, so it holds no `<` that could start a tag, and a raw-text
+    element's contents stay between its own start and end tags; so a
+    dropped tag can't let the text around it join into a tag the prepass
+    never saw (#316 review round 2), and running the prepass on its own
+    output changes nothing. Comments and doctypes are dropped there and
+    reported. Renaming means misnested formatting renders as the
+    sanitizer's tree, not as a browser would repair the input:
+    `<b><p>x</b>y` keeps `y` bold, where a browser would split the `b`.
+    The output is consistent and safe; only the input's misnesting is
+    read differently. The prepass also bounds the parser's other cost:
+    many of its steps scan the stack of open elements, so its work is
+    tags × depth (254 nested `span`s and 50,000 `<hr>` took 1.25 s). The
+    parser itself refuses more than 512 open elements, so a block may
+    hold at most 20,000 tags (`limit.exceeded`), which bounds that work
+    at 20,000 × 512 with no imitation of the parser's closing rules: a
+    mirror of its stack refused ordinary HTML that leaves `</td>` or
+    `</li>` implied (#316 review round 3). The worst accepted block (255
+    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and 5 MiB;
+    the attack forms otherwise under 60 ms. A link inside a link is
+    removed, as the parser would split them. The parsed tree is also
+    capped at 200,000 nodes, and the output is written through a buffer
+    that stops at 256 KiB. Every error is one of the package's sentinels.
+  - **Reported** besides what the walker removes: `html`, `head`, `body`
+    and `frameset` start tags and their attributes, which the fragment
+    parser drops by itself, `svg` and `math`, and "content after an
+    unclosed svg" (or math) when one never closes.
+  - `details`' `open` is kept whatever its value and written empty.
   - **Fixed point**: the output sanitizes to itself and parses to the same
     tree in a `div` and in a `template`. The sanitizer runs extra passes
     until it settles, and refuses input that doesn't settle in four
