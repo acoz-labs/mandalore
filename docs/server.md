@@ -755,14 +755,17 @@ through its report.
 
   It returns a lease that lapsed to the queue. A job is leased for 20
   minutes, one at a time per droid; one leased three times without a report
-  fails, and the `droid` check warns for a week. It also warns while a job
-  has waited 3 days unclaimed: no droid is running. While the signet's open
+  fails, and the `droid` check warns for a week. Once an installation is
+  the droid, it also warns while a job has waited 3 days without ever being
+  claimed: the droid isn't running. While the signet's open
   proposals are at their limit, only `probe-questions` is queued.
 - **Reports.** `droid_report` is checked as a whole: action kinds the job
   type allows (`tidy`: `revise`, `withdraw`, `propose`; `bounty-upkeep`:
   `state`, `file`, `describe`, `propose`; `organisation-audit`: `propose`;
-  `probe-questions`: `probe`), each record named
-  once with its current revision IDs, and the limits. A refused report
+  `probe-questions`: `probe`), each record named once (with its current
+  revision IDs where the action changes it or proposes a change, and for a
+  probe, one of the job's input records), at most one new state record or
+  name, and the limits. A refused report
   applies nothing. An action whose heads changed, or whose record isn't one
   of the bounty's current records, is dropped and counted.
 - **Applied and proposed.** `tidy` applies only revisions of an older
@@ -793,8 +796,10 @@ through its report.
   IDs and figures only. It refuses an output directory inside a Git
   worktree, as the public run does, and keeps the report off the signet.
 - **Undo.** `mandalore upkeep revert --config FILE [--signet SLUG] JOB`
-  corrects each revision a job applied back to the content it replaced, as
-  the owner; a record changed since is left as is and listed.
+  corrects each revision a job applied back to the content it replaced, and
+  moves each record it filed back where it was, as the owner. A record
+  changed or moved since, a new state record (withdraw it to undo it) and a
+  bounty's name (rename it) are left as they are and listed with a note.
 
 ## Embedder
 

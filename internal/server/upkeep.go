@@ -497,8 +497,23 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 	switch {
 	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}
-	case b.Unclaimed > 0:
+	case b.Unclaimed > 0 && s.hasDroid():
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs unclaimed for 3 days: is a droid installation running?; %s", b.Unclaimed, msg)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: msg}
+}
+
+// hasDroid reports whether any installation is marked as the droid: until
+// one is, queued jobs waiting is expected, not a fault.
+func (s *Server) hasDroid() bool {
+	for _, c := range s.config.TestClients {
+		if c.Role == RoleDroid {
+			return true
+		}
+	}
+	var n int
+	if s.state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM installations WHERE role = 'droid'").Scan(&n) != nil {
+		return true // can't tell: say so, as a fault would
+	}
+	return n > 0
 }

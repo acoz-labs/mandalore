@@ -117,6 +117,9 @@ Each is written into the note by the PR that makes it.
   one (merging or renaming bounties); accepting it applies nothing.
 - **`probe-questions` runs signet-wide, 20 records a day** (PR 8), rather
   than per bounty.
+- **`upkeep revert` doesn't undo a new state record or a bounty's name**
+  (PR 8): it lists them with a note; undoing them is a withdrawal or a
+  rename, the user's to make.
 - **Observation counts are flushed to `server.db` once a minute and at
   shutdown** (PR 6a), not on every call: every `server.db` write is shipped
   by its backup stream, and a write per prompt would keep it busy. A crash

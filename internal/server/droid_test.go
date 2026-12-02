@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -398,5 +399,31 @@ func TestRoleReadFailsClosed(t *testing.T) {
 	st.Close()
 	if r := a.role("installation-unknown"); r != RoleDroid {
 		t.Errorf("a failed read: %s", r)
+	}
+}
+
+// The droid check warns about a job unclaimed for 3 days only once an
+// installation is the droid: until then, queued jobs waiting is expected.
+func TestUnclaimedJobsWarnOnlyWithADroid(t *testing.T) {
+	for _, withDroid := range []bool{false, true} {
+		sig := testfixture.NewServerSignet(t, "unclaimed")
+		c := testConfig(t, sig)
+		if withDroid {
+			c = droidConfig(t, sig)
+		}
+		s, _, _ := startServer(t, c)
+		g := s.signets["/mcp"]
+		old := s.now().Add(-4 * 24 * time.Hour)
+		g.mu.Lock()
+		_, err := droid.Enqueue(g.memory, droid.TypeOrganisationAudit, "", nil, old)
+		g.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := s.droidUpkeep(g)
+		warned := r.State == "warn" && strings.Contains(r.Message, "unclaimed for 3 days")
+		if warned != withDroid {
+			t.Errorf("with a droid %v: %+v", withDroid, r)
+		}
 	}
 }

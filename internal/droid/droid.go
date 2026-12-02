@@ -5,6 +5,7 @@
 package droid
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -429,6 +430,10 @@ func validate(job *Job, a Action) error {
 		return fmt.Errorf("%w: a file action names the record's move heads ([] for one never moved)", ErrInvalid)
 	case in.Kind == KindFile && a.Kind == KindPropose && in.Scope == nil:
 		return fmt.Errorf("%w: a proposed file names the bounty it would go to", ErrInvalid)
+	case in.Kind == KindNote && in.RecordID != "" && len(in.ContentHeads) == 0:
+		return fmt.Errorf("%w: a note naming a record names its current revision IDs", ErrInvalid)
+	case in.Kind == KindProbe && in.RecordID != "" && !slices.Contains(inputItems(job), in.RecordID):
+		return fmt.Errorf("%w: a probe's record must be one of the job's inputs", ErrInvalid)
 	case in.Kind == KindDescribe && (strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Description) == ""):
 		return fmt.Errorf("%w: a describe action names the bounty and describes it", ErrInvalid)
 	case in.Kind == KindProbe && (len(in.Questions) == 0 || len(in.Questions) > MaxProbeQuestions):
@@ -482,8 +487,11 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		}
 		in := inner(a)
 		name := in.RecordID
-		if in.Kind == KindDescribe {
+		switch {
+		case in.Kind == KindDescribe:
 			name = "describe"
+		case in.Kind == KindState && in.RecordID == "":
+			name = "a new state record"
 		}
 		if name != "" {
 			if seen[name] {
@@ -506,9 +514,12 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		if err != nil {
 			return err
 		}
-		var labelled bool
+		var labelled, stated bool
 		if hasBounty {
 			if labelled, err = hasLabel(m, bounty); err != nil {
+				return err
+			}
+			if stated, err = hasState(m, bounty); err != nil {
 				return err
 			}
 		}
@@ -544,10 +555,11 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				propose(in, rationale, false)
 			case a.Kind == KindRevise && !protected(t.head) && slices.Contains(fixable[job.Type], t.head.Kind):
 				fixes = append(fixes, a)
+			case a.Kind == KindState && in.RecordID == "" && !hasBounty:
+				return fmt.Errorf("%w: a state action needs a bounty job", ErrInvalid)
+			case a.Kind == KindState && in.RecordID == "" && stated:
+				out.Stale++ // it has a state record: correct that one
 			case a.Kind == KindState && in.RecordID == "":
-				if !hasBounty {
-					return fmt.Errorf("%w: a state action needs a bounty job", ErrInvalid)
-				}
 				fixes = append(fixes, a)
 			case a.Kind == KindState && t.head.Kind == "project-state" && !protected(t.head):
 				fixes = append(fixes, a)
@@ -555,6 +567,10 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				out.Stale++
 			case a.Kind == KindDescribe && labelled:
 				out.Stale++ // it has a name already
+			case a.Kind == KindFile && protected(t.head):
+				// Moving the user's own is a change to it: proposed.
+				in.Scope = &bounty
+				propose(in, rationale, true)
 			case a.Kind == KindDescribe, a.Kind == KindFile, a.Kind == KindProbe:
 				fixes = append(fixes, a)
 			default:
@@ -642,7 +658,11 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		}
 		// An action already open, or declined, isn't proposed again,
 		// however the droid words it.
-		known, err := knownProposals(b)
+		var records []string
+		for _, p := range proposals {
+			records = append(records, p.action.RecordID)
+		}
+		known, err := knownProposals(b, records)
 		if err != nil {
 			return err
 		}
@@ -693,6 +713,29 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 }
 
 // hasLabel reports whether a bounty has a current name.
+// hasState reports whether a bounty has a current project-state record.
+func hasState(m *memory.Service, bounty memory.Scope) (bool, error) {
+	records, err := m.RecallableRecords(&bounty)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range records {
+		if r.Kind == "project-state" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// inputItems are the records a job's inputs list.
+func inputItems(job *Job) []string {
+	var in struct {
+		Items []string `json:"items"`
+	}
+	_ = json.Unmarshal(job.Inputs, &in)
+	return in.Items
+}
+
 // A label is never removed, only superseded, so any label means a name.
 func hasLabel(m *memory.Service, bounty memory.Scope) (bool, error) {
 	store, err := m.Store()
@@ -711,14 +754,21 @@ func hasLabel(m *memory.Service, bounty memory.Scope) (bool, error) {
 	return false, nil
 }
 
-// knownProposals are the keys of every open or declined proposal.
-func knownProposals(b *memory.Batch) (map[string]bool, error) {
-	rows, err := b.Query("SELECT action FROM proposals WHERE state IN ('open','declined')")
+// knownProposals are the keys of the open or declined proposals on the
+// given records.
+func knownProposals(b *memory.Batch, records []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(records) == 0 {
+		return out, nil
+	}
+	ids, _ := json.Marshal(records)
+	// Only the proposals on this report's records ("" for notes on none).
+	rows, err := b.Query(`SELECT action FROM proposals WHERE state IN ('open','declined')
+		AND COALESCE(json_extract(action, '$.record_id'), '') IN (SELECT value FROM json_each(?))`, string(ids))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]bool{}
 	for rows.Next() {
 		var stored string
 		if err := rows.Scan(&stored); err != nil {
@@ -1057,15 +1107,84 @@ func openAll(m *memory.Service) ([]Proposal, error) {
 	return out, rows.Err()
 }
 
-// Reverted is what Revert did for one revision of a job.
+// revertMoves moves each record a job filed back where it was, when the
+// job's move is still its only move head.
+func revertMoves(m *memory.Service, store *memory.Store, jobID, outcome string) ([]Reverted, error) {
+	rows, err := store.DB().Reader().Query(`SELECT mv.move_id, mv.record_id FROM json_each(?, '$.applied') a JOIN record_moves mv ON mv.move_id = a.value ORDER BY mv.move_id`, outcome)
+	if err != nil {
+		return nil, err
+	}
+	type pair struct{ move, record string }
+	var moves []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.move, &p.record); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		moves = append(moves, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var out []Reverted
+	for _, mv := range moves {
+		r := Reverted{RecordID: mv.record, Kind: "move", Move: mv.move}
+		err := m.Batch(func(b *memory.Batch) error {
+			page, err := m.HistoryPage(mv.record, 0, 1)
+			if err != nil {
+				return err
+			}
+			v, err := m.VisibilityHistory(mv.record, 0, 1)
+			if err != nil {
+				return err
+			}
+			var from []memory.Scope
+			for _, e := range page.Moves {
+				if e.ID == mv.move {
+					from = e.From
+				}
+				if len(page.MoveHeads) == 1 && e.ID == page.MoveHeads[0] && e.Reason == "revert upkeep job "+jobID {
+					r.By, r.Already = e.ID, true
+				}
+			}
+			if r.Already {
+				return nil
+			}
+			if !slices.Equal(page.MoveHeads, []string{mv.move}) || len(from) != 1 {
+				r.Note = "moved again since: left as it is"
+				return nil
+			}
+			back, err := b.Move(memory.MoveWrite{RecordID: mv.record, Scope: from[0], ContentHeads: v.State.ContentHeads, MoveHeads: []string{mv.move}, Reason: "revert upkeep job " + jobID})
+			if err != nil {
+				return err
+			}
+			r.By = back.ID
+			return nil
+		})
+		if err != nil {
+			return out, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// Reverted is what Revert did for one fix of a job.
 type Reverted struct {
 	RecordID string `json:"record_id"`
 	// Revision is the job's revision; By is the correction that undid it,
 	// empty when the record changed since and was left as is.
-	Revision string `json:"revision_id"`
+	// Kind is what the job applied: a revision, a move or a label.
+	Kind     string `json:"kind"`
+	Revision string `json:"revision_id,omitempty"`
+	Move     string `json:"move_id,omitempty"`
+	Label    string `json:"label_id,omitempty"`
 	By       string `json:"reverted_by,omitempty"`
-	// Already marks a revision an earlier revert undid.
+	// Already marks one an earlier revert undid.
 	Already bool `json:"already_reverted,omitempty"`
+	// Note says why one was left as it is.
+	Note string `json:"note,omitempty"`
 }
 
 func cmpOr(s, def string) string {
@@ -1075,10 +1194,12 @@ func cmpOr(s, def string) string {
 	return s
 }
 
-// Revert undoes every revision a job applied (`mandalore upkeep revert`):
-// each one that is still its record's only current head is superseded by
-// a correction with the content it replaced. A record changed since is
-// left as is and listed.
+// Revert undoes what a job applied (`mandalore upkeep revert`): each
+// revision that is still its record's only current head is superseded by a
+// correction with the content it replaced, and each record it filed is
+// moved back while that move is its only move head. A record changed
+// since, a new record (withdraw it to undo) and a bounty's name are left
+// as they are and listed with a note.
 func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	store, err := m.Store()
 	if err != nil {
@@ -1113,7 +1234,7 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	}
 	out := []Reverted{}
 	for _, f := range fixes {
-		r := Reverted{RecordID: f.record, Revision: f.revision}
+		r := Reverted{RecordID: f.record, Kind: "revision", Revision: f.revision}
 		// One record at a time, under the writer lock and in one
 		// transaction: a write or another revert can't come between the
 		// check and the correction.
@@ -1141,11 +1262,16 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 					previous = h
 				}
 			}
+			if previous.ID == "" && len(fix.Supersedes) == 0 {
+				r.Note = "a new record: withdraw it to undo it"
+				return nil
+			}
 			if !slices.Equal(v.State.ContentHeads, []string{f.revision}) || previous.ID == "" {
+				r.Note = "changed since: left as it is"
 				// Reverted already, by an earlier run, or changed since.
 				for _, h := range hist {
 					if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == "revert upkeep job "+jobID {
-						r.By, r.Already = h.ID, true
+						r.By, r.Already, r.Note = h.ID, true, ""
 					}
 				}
 				return nil
@@ -1168,6 +1294,28 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 			return out, err
 		}
 		out = append(out, r)
+	}
+	moves, err := revertMoves(m, store, jobID, cmpOr(outcome.String, "{}"))
+	if err != nil {
+		return out, err
+	}
+	out = append(out, moves...)
+	// A bounty's name has no earlier one to go back to.
+	labels, err := store.DB().Reader().Query(`SELECT l.label_id FROM json_each(?, '$.applied') a JOIN bounty_labels l ON l.label_id = a.value ORDER BY l.label_id`,
+		cmpOr(outcome.String, "{}"))
+	if err != nil {
+		return out, err
+	}
+	defer labels.Close()
+	for labels.Next() {
+		var id string
+		if err := labels.Scan(&id); err != nil {
+			return out, err
+		}
+		out = append(out, Reverted{Kind: "label", Label: id, Note: "a bounty's name stays: rename it with bounty_save"})
+	}
+	if err := labels.Err(); err != nil {
+		return out, err
 	}
 	return out, nil
 }
@@ -1201,15 +1349,17 @@ type Triggers struct {
 	state   map[string]int64
 	entries map[string][]int64
 	// probes: records new or revised by anyone but a droid job, waiting
-	// for probe questions.
-	probes map[string]bool
+	// for probe questions: the latest such revision's rowid and time.
+	probes map[string]probeWait
 }
+
+type probeWait struct{ rowid, at int64 }
 
 // Scan reads the writes added since the last scan. It only reads, so it
 // runs outside the signet's lock.
 func (t *Triggers) Scan(m *memory.Service) error {
 	if t.tidy == nil {
-		t.tidy, t.state, t.entries, t.probes = map[string]int64{}, map[string]int64{}, map[string][]int64{}, map[string]bool{}
+		t.tidy, t.state, t.entries, t.probes = map[string]int64{}, map[string]int64{}, map[string][]int64{}, map[string]probeWait{}
 	}
 	store, err := m.Store()
 	if err != nil {
@@ -1239,7 +1389,7 @@ func (t *Triggers) Scan(m *memory.Service) error {
 			t.state[scope] = max(t.state[scope], at)
 		}
 		if ours {
-			t.probes[record] = true
+			t.probes[record] = probeWait{rowid, at}
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -1333,13 +1483,16 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		if err != nil {
 			return out, err
 		}
-		var records int
-		if err := db.QueryRow("SELECT count(*) FROM records").Scan(&records); err != nil {
-			return out, err
-		}
-		if records > 0 && (!ok || at <= nanos(now.Add(-AuditEvery))) {
-			if err := enqueue(TypeOrganisationAudit, "", map[string]any{}); err != nil {
+		if !ok || at <= nanos(now.Add(-AuditEvery)) {
+			// Only when due: is there anything to audit?
+			var records int
+			if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM records)").Scan(&records); err != nil {
 				return out, err
+			}
+			if records == 1 {
+				if err := enqueue(TypeOrganisationAudit, "", map[string]any{}); err != nil {
+					return out, err
+				}
 			}
 		}
 	}
@@ -1349,12 +1502,40 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			return out, err
 		}
 		if !ok || at <= nanos(now.Add(-ProbesEvery)) {
+			// A record whose current probes are newer than its last change
+			// has them (a restart's rescan marks every record again).
+			probed := map[string]int64{}
+			rows, err := db.Query(`SELECT p.record_id, max(w.at) FROM probe_questions p JOIN writes w ON w.write_id = p.write_id
+				WHERE p.retired_write IS NULL AND p.record_id IS NOT NULL GROUP BY p.record_id`)
+			if err != nil {
+				return out, err
+			}
+			for rows.Next() {
+				var id string
+				var at int64
+				if err := rows.Scan(&id, &at); err != nil {
+					rows.Close()
+					return out, err
+				}
+				probed[id] = at
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return out, err
+			}
 			var items []string
-			for id := range t.probes {
+			for id, w := range t.probes {
+				if at, ok := probed[id]; ok && at >= w.at {
+					delete(t.probes, id)
+					continue
+				}
 				items = append(items, id)
 			}
-			slices.Sort(items)
+			// Newest first, so a new record never waits behind a backlog.
+			slices.SortFunc(items, func(a, b string) int { return cmp.Compare(t.probes[b].rowid, t.probes[a].rowid) })
 			items = items[:min(len(items), ProbeBatch)]
+			if len(items) == 0 {
+				return out, nil
+			}
 			if err := enqueue(TypeProbeQuestions, "", map[string]any{"items": items}); err != nil {
 				return out, err
 			}
@@ -1379,7 +1560,8 @@ type Backlog struct {
 	// Failed counts jobs failed in the last week (not reported in three
 	// leases).
 	Failed int `json:"failed_last_week"`
-	// Unclaimed counts jobs queued for longer than UnclaimedFor.
+	// Unclaimed counts jobs queued for longer than UnclaimedFor and never
+	// leased.
 	Unclaimed int `json:"unclaimed_3_days"`
 	Open      int `json:"open_proposals"`
 }
@@ -1395,7 +1577,7 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 		(SELECT count(*) FROM droid_jobs WHERE state = 'queued'),
 		(SELECT count(*) FROM droid_jobs WHERE state = 'leased'),
 		(SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND finished_at >= ?),
-		(SELECT count(*) FROM droid_jobs WHERE state = 'queued' AND created_at <= ?),
+		(SELECT count(*) FROM droid_jobs WHERE state = 'queued' AND lease_count = 0 AND created_at <= ?),
 		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour)), nanos(now.Add(-UnclaimedFor))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Unclaimed, &b.Open)
 	return b, err
 }

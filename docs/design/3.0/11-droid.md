@@ -130,7 +130,8 @@ evaluation.
 - **Limits**: a report over the job's limits or the bounty's daily fixes is
   refused whole; proposals over the signet's open limit are dropped and
   counted, and no tidy is queued while it is reached.
-- **Proposals hold a revise or withdraw action.** `proposal_decide`
+- **Proposals hold an action** (revise or withdraw in PR 7; file and note
+  from PR 8). `proposal_decide`
   refuses a droid itself, not only on the call path, and
   records the decision without a `request_id`: deciding again the same way
   returns the decision, the other way is `proposal.decided`. A proposal
@@ -171,8 +172,20 @@ evaluation.
   each probe action holds 1–5 questions, replacing (retiring) the record's
   earlier ones, and a probe without a record is a no-answer probe.
 - **The triggers** share one incremental scan of new revisions and
-  journal entries; a restart rescans once, which can queue every record for
-  probes again, 20 a day.
+  journal entries; a restart rescans once. Probes skip a record whose
+  current probes are newer than its last change, and take the newest
+  records first, so a new record never waits behind a rescan.
+- **Guards** (self-review): filing a decision, preference or user-directed
+  record is a proposal; a new state record where the bounty has one is
+  stale, and a report holds at most one; a note naming a record names its
+  heads, so it lapses only when the record changes; a probe's record is
+  one of the job's inputs.
+- **Revert** moves a filed record back while that move is its only move
+  head; a new state record and a bounty's name have nothing to go back to
+  and are listed with a note (a deviation from "revert undoes every fix":
+  undoing those is a withdrawal or a rename, the user's to make).
+- **The unclaimed warning** waits until an installation is the droid, and
+  counts only jobs never leased.
 - **`eval --signet`** reads the signet read-only, never writes it, and
   reports by probe ID; its sets are `signet.probes` and
   `signet.unanswered`, and its digest names the probes as a set file's does.

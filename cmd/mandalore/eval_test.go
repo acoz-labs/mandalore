@@ -284,6 +284,16 @@ func TestEvalSignetProbes(t *testing.T) {
 			t.Errorf("%s: %v", name, v)
 		}
 	}
+	corrupt := filepath.Join(dir, "corrupt.db")
+	os.WriteFile(corrupt, []byte("not a database"), 0600)
+	for name, path := range map[string]string{"a missing file": filepath.Join(dir, "missing.db"), "a corrupt file": corrupt} {
+		if v := runEvalCLI(t, "--signet", path, "--out", filepath.Join(dir, "r-"+strings.ReplaceAll(name, " ", "-"))); errorCode(v) != "input.invalid" {
+			t.Errorf("%s: %v", name, v)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.db")); !os.IsNotExist(err) {
+		t.Error("a read-only run created the missing signet")
+	}
 	if v := runEvalCLI(t, "--signet", sig.Database, "--out", inside); errorCode(v) != "eval.output_refused" {
 		t.Errorf("inside a worktree: %v", v)
 	}
