@@ -237,8 +237,13 @@ owner, with `via = 'page'`.
     at 20,000 × 512 with no imitation of the parser's closing rules: a
     mirror of its stack refused ordinary HTML that leaves `</td>` or
     `</li>` implied (#316 review round 3). The worst accepted block (255
-    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and 5 MiB;
-    the attack forms otherwise under 60 ms. A link inside a link is
+    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and
+    15.7–17.8 MiB allocated (measured on the merged code); the attack
+    forms otherwise under 60 ms. The cap makes a block's effective size
+    smaller than 256 KiB: ordinary HTML reaches 20,000 tags at about
+    80–100 KiB, so a longer page is split across blocks. Over MCP a
+    block is bounded sooner, near 47 KiB as JSON encodes it (#312 PR 3),
+    and `puck_save`'s description tells agents to split long content. A link inside a link is
     removed, as the parser would split them. The parsed tree is also
     capped at 200,000 nodes, and the output is written through a buffer
     that stops at 256 KiB. Every error is one of the package's sentinels.
