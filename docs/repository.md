@@ -181,6 +181,16 @@ Document any required deviation in `docs/development.md`.
   300 ms under load.
 - Timing tests use fetch hooks, not wall-clock sleeps; sleeps caused a
   load-sensitive flake on #162.
+- A started server's first upkeep runs (the start-time database check
+  among them) can finish after a test plants a health row and overwrite
+  it. A test about how rows are read plants them on a server that isn't
+  started (#341).
+- The board tests' page model takes server copies as Excalidraw's
+  `restoreElements` does: it fills missing fields, so a tombstone (id,
+  type, versions) gets `x` and `y` again. Without that, a page change
+  reapplied over a tombstone loses its coordinates and the server refuses
+  it, which the real page never sends (#341). Wait for the page's stream
+  by its `puck` event's sequence number, not a quiet period.
 - Tests kill the servers they start by exact PID before reporting. Detached
   `mandalore serve` processes from #161 outlived their run.
 - Point `HOME` and `CLAUDE_CONFIG_DIR` at a fresh temporary directory, with
