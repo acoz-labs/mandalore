@@ -56,12 +56,16 @@ type Server struct {
 	lookups   atomic.Int64
 	yielded   func()
 	embedding sync.WaitGroup
+	// observations counts calls per installation (06-creed-and-armorer.md);
+	// observing tracks its flush loop.
+	observations *observations
+	observing    sync.WaitGroup
 	// unembeddable holds items the embedder refused alone while healthy
 	// (slug + "\x00" + item ID); they stay keyword-only, and health warns.
 	unembeddable sync.Map
 }
 
-var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle}
+var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle, observe: time.Minute}
 
 // openServerDB opens the server's state, creating it for a server that was
 // never migrated.
@@ -115,6 +119,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	embed.Logf = s.log.Printf
 	s.embed = embed
+	s.observations = newObservations()
 	state, err := openServerDB(c)
 	if err != nil {
 		return nil, errors.New("server state unavailable")
@@ -139,7 +144,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		if err != nil {
 			return fail(err)
 		}
-		g.inflight, g.lookups, g.matrix, g.embed = &s.inflight, &s.lookups, embedder.NewMatrix(), s.embed
+		g.inflight, g.lookups, g.matrix, g.embed, g.server = &s.inflight, &s.lookups, embedder.NewMatrix(), s.embed, s
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
 	if c.Backup != nil {
@@ -267,6 +272,15 @@ func (s *Server) Start(ctx context.Context) {
 		defer s.upkeeping.Done()
 		sched.Run(ctx, s.timing.upkeep)
 	}()
+	s.observing.Add(1)
+	go func() {
+		defer s.observing.Done()
+		every := s.timing.observe
+		if every == 0 {
+			every = time.Minute
+		}
+		s.flushObservations(ctx, every)
+	}()
 	if s.embed.Version() != "" {
 		s.embed.Start()
 		for _, g := range s.signets {
@@ -297,6 +311,7 @@ func (s *Server) wait() {
 	s.refreshing.Wait()
 	s.upkeeping.Wait()
 	s.embedding.Wait()
+	s.observing.Wait()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -432,6 +447,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// can take a while, and a service manager's kill may follow a stop.
 	s.upkeeping.Wait()
 	s.embedding.Wait()
+	s.observing.Wait()
 	defer s.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

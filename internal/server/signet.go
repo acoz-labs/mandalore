@@ -57,12 +57,15 @@ type signet struct {
 	// embed runs (a supervisor with nothing configured when there is none).
 	matrix *embedder.Matrix
 	embed  *embedder.Supervisor
+	// server is the server serving this signet, for its health,
+	// observations and embedder.
+	server *Server
 }
 
 // timing is the backup loop's poll interval, canon's refresh interval and
 // how often upkeep looks for due tasks.
 type timing struct {
-	debounce, canon, upkeep, embedIdle time.Duration
+	debounce, canon, upkeep, embedIdle, observe time.Duration
 }
 
 // canonTransport rewrites canon source locators to local test remotes. Only

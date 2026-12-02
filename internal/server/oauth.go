@@ -109,6 +109,7 @@ func newAuthServer(c Config, signets map[string]*signet, state *serverdb.Store, 
 		"/owner/register/finish": http.HandlerFunc(a.registerFinish),
 		"/owner/login/begin":     http.HandlerFunc(a.loginBegin),
 		"/owner/login/finish":    http.HandlerFunc(a.loginFinish),
+		"/creed":                 http.HandlerFunc(a.creedPageHandler),
 	}
 	for _, sc := range c.Signets {
 		resource := a.issuer + c.mcpPath(sc.Slug)

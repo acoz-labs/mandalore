@@ -94,6 +94,25 @@ compare, propose the changes, apply them where the harness allows, and check
 plugins or skills. The 2.x Claude plugin retires with the 3.0 release
 ([build plan](13-build-plan.md)).
 
+### Build decisions (issue 2, #296 PR 6a)
+
+- Only served tools are in the Creed. Build 2 has no `show`, `cite` or
+  `proposals` duty; each later build adds its duties and raises
+  `creed_version`. The foundling tools stay served, outside the Creed,
+  until build 5 folds them into `search`, `get` and `signet_status`.
+- A duty counts as seen when the installation's calls in the last 14 days
+  include its call: `memory_context` with that event (a 2.x hook's `start`
+  counts for `session-start`), `memory_save` for `decision` and
+  `journal_add` for `work-outcome`.
+- The once-a-day pointer for an unversioned harness and the one-time
+  recovered line are kept in memory, per installation and signet. A
+  restart can repeat the pointer that day, or drop a recovered line for a
+  check that recovered across it; neither carries signet content.
+- A tool name the server doesn't serve counts as `other`, so a client
+  can't add arbitrary rows (the SDK refuses unknown tools first anyway).
+- `signet_status`'s `backup` is the receipt's single state (`pending`,
+  `failing` or `off`); each destination's detail is in its health rows.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

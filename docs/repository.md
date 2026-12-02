@@ -142,6 +142,7 @@ Document any required deviation in `docs/development.md`.
   post-publication record (doc pointers) as its own contributor PR.
 - Any new public OAuth or HTTP path joins the live Cloudflare WAF path
   allowlist at rollout. Put that step in the release notes for the owner.
+  3.0.0 adds `GET /creed` (#296 PR 6a).
 - Behind cloudflared every peer is `127.0.0.1`, so per-`RemoteAddr` limits
   are shared by everyone. A Cloudflare rate limit on Free or Pro can't
   prevent a lockout; use an `ip.src` allowlist.
