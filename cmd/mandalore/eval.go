@@ -17,6 +17,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
@@ -149,6 +150,16 @@ func hybridEngine(m *memory.Service, file string, fitted bool, judgeFile, work s
 			return nil, "", nil, err
 		}
 		return engine, sup.Version(), sup.Stop, nil
+	}
+	// The fit is for one model; any other makes its scores meaningless.
+	fit, err := retrieval.Fitted()
+	if err != nil {
+		sup.Stop()
+		return nil, "", nil, err
+	}
+	if sup.Version() != fit.ModelVersion {
+		sup.Stop()
+		return nil, "", nil, fmt.Errorf("the fitted gate was fitted for %s, not this embedder's %s", fit.ModelVersion, sup.Version())
 	}
 	stop := sup.Stop
 	var judge *embedder.Client

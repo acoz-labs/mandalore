@@ -60,8 +60,8 @@ type Server struct {
 	// observing tracks its flush loop.
 	// gate is the per-prompt gate; judge runs its second stage's model,
 	// nil without one.
-	gate  Gate
-	judge *embedder.Supervisor
+	gate         Gate
+	judge        *embedder.Supervisor
 	observations *observations
 	observing    sync.WaitGroup
 	// unembeddable holds items the embedder refused alone while healthy

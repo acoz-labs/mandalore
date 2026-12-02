@@ -169,6 +169,20 @@ func TestEvalWithAnEmbedder(t *testing.T) {
 	if _, err := os.Stat(record); !os.IsNotExist(err) {
 		t.Error("the binary ran with a model whose hash differs")
 	}
+	// The fitted gate runs only on the model it was fitted for, and the
+	// flags that need it are refused without it.
+	if v := runEvalCLI(t, "--set", set, "--out", filepath.Join(dir, "r4"), "--embedder", good, "--gate", "fitted"); errorCode(v) != "eval.failed" || !strings.Contains(v["error"].(map[string]any)["message"].(string), "fitted for") {
+		t.Errorf("the fitted gate on another model: %v", v)
+	}
+	for name, args := range map[string][]string{
+		"an unknown gate":                {"--embedder", good, "--gate", "learned"},
+		"the fitted gate, no embedder":   {"--gate", "fitted"},
+		"a second stage, the rules gate": {"--embedder", good, "--second-stage", good},
+	} {
+		if v := runEvalCLI(t, append([]string{"--set", set, "--out", filepath.Join(dir, "r5")}, args...)...); errorCode(v) != "input.invalid" {
+			t.Errorf("%s: %v", name, v)
+		}
+	}
 }
 
 func TestMain(m *testing.M) {

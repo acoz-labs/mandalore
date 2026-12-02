@@ -508,6 +508,41 @@ as known exceptions (`short`: "Phone number in my signature?", 0.60;
 `filler_short`: "Which VLAN is the thermostat on?", 0.50), which v2.5.1's
 calibration tuned on too.
 
+### PR 4b: the fitted gate and its second stage (as built)
+
+- **`internal/retrieval`**: the fitted gate's arithmetic (`Signals`,
+  `FittedGate` with `Score`, `Decide` and `Validate`), a deterministic
+  `Fit` (logistic regression by batch gradient descent, with the
+  threshold kept to a false-injection cap), `Curve`, and the shipped
+  parameters `fitted-gate.json`.
+- **`internal/memory`**: `Packet.Unfound` (the share of a query's topical
+  terms in no record) and `RecallableRecordsAll`.
+- **`internal/embedder`**: `NewJudgeSupervisor` (the same supervision, in
+  `state_dir/judge`, chat completions) and `Client.Judge`.
+- **`internal/server`**: the `gate` configuration (off by default,
+  refused for another model), `fittedGate` with its second stage, meaning
+  search's cosines (`rankByMeaningScored`), the `Gate` interface taking one
+  input, `memory_context` on the configured gate, and the evaluation's
+  fitted engine and `PromptSignals`.
+- **`mandalore eval`**: `--gate rules|fitted` and `--second-stage FILE`;
+  the report's `gate_version` names the gate.
+- **The fitting run** (`TestFitGate`, opt-in, real model): 1087 tuning
+  prompts with a meaning ranking (1000 with answers, 87 without; 11 left
+  to the rules), the cap the rules gate's 5 false injections on them.
+- **Measured** with the real model on the tuning split, rules gate
+  against fitted (hook top-1): `cases.tune` 737 → 685, `filler_short`
+  18 → 10, `short` 35 → 33, `named_guard` 8 → 7, `either_or_limit` 0 → 5,
+  the rest equal; false injections `generic_two_word` 0 → 3,
+  `no_memory.tune` 3 → 1, `collisions` 2 → 1. The fitted gate stays off;
+  its adoption is the 3.0.0 acceptance decision on the private run.
+- **The rules gate is unchanged**: with the real model, this build's
+  rules-gate run equals `main`'s question by question on all 1118 tuning
+  questions (context, search and bytes).
+- **Deviations** (in the retrieval note's build decisions): which records
+  a passing prompt gets; no either-or leads; without a second stage the
+  threshold decides a score in the band; the curve over thresholds from
+  the fitting run rather than the report.
+
 ### PR 5: the 3.0 tools beside the 2.x tools (as built)
 
 - **`internal/server/tools3.go`**: `search`, `get`, `bounty_list`,
