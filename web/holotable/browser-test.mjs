@@ -136,6 +136,7 @@ async function runMode(mode) {
       await page.close();
     }
     if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
+    if (mode === "both") await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
@@ -188,6 +189,30 @@ function ownerPNG(width = 24, height = 16) {
     for (let x = 0; x < width; x++) rows.fill((x * 7 + y * 3) & 0xff, y * stride + 1 + x * 3, y * stride + 4 + x * 3);
   }
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+// Acceptance 4 (#330): a captured HTML snapshot downloaded from the server
+// can't run script on the server's origin, opened directly or embedded by
+// a page there in every way a page can embed it.
+async function snapshotRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const page = await browser.newPage();
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const client = await page.createCDPSession();
+  await client.send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => {});
+  const link = origin + "/b/" + info.snapshot.sha256;
+  const direct = await fetch(link, { headers: { cookie: `${info.cookie.name}=${info.cookie.value}` } }).catch(() => null);
+  if (direct && !/attachment/.test(direct.headers.get("content-disposition") || "")) failures.push(`snapshot: served without Content-Disposition: attachment`);
+  await page.goto(link, { waitUntil: "load", timeout: 10000 }).catch(() => {});
+  await page.goto(origin + "/canary/embed", { waitUntil: "load", timeout: 10000 }).catch((e) => failures.push("snapshot embed: " + e.message));
+  await page.click("#dl").catch(() => {});
+  await new Promise((r) => setTimeout(r, 1500));
+  const report = await page.goto(origin + "/canary/report").then((r) => r.json()).catch(() => ({}));
+  const ran = Object.keys(report).filter((p) => /^\/canary\/(s|r)\/900\d$/.test(p));
+  if (ran.length) failures.push(`snapshot: its content ran on the server's origin: ${ran.join(", ")}`);
+  console.log(`snapshot: opened, embedded as iframe, object, embed, script and stylesheet, and clicked; canaries ${ran.length}`);
+  await page.close();
 }
 
 async function boardRun(browser, info, failures) {

@@ -81,14 +81,17 @@ type Config struct {
 	UserAgent string
 	// RootCAs replaces the system's roots (tests).
 	RootCAs *x509.CertPool
-	// dial connects to an address already checked; tests route it to a
-	// local listener. The default dials with the Control hook.
-	dial func(ctx context.Context, ap netip.AddrPort) (net.Conn, error)
+	// Refused are further networks the operator refuses (a NAT router's
+	// public address, say: see the 3.0.0 release notes' owner steps).
+	Refused []netip.Prefix
+	// Dial connects to an address already checked. Nil dials with the
+	// Control hook; tests route checked addresses to local listeners.
+	Dial func(ctx context.Context, ap netip.AddrPort) (net.Conn, error)
 	// timeout and attempt replace Timeout and attemptTimeout (tests).
 	timeout, attempt time.Duration
 	// localPrefixes lists the networks of this machine's interfaces; the
-	// default reads them at each dial.
-	localPrefixes func() []netip.Prefix
+	// default reads them at each dial. An error refuses every fetch.
+	localPrefixes func() ([]netip.Prefix, error)
 }
 
 // Response is a fetched page: the URL after redirects, its status, its
@@ -123,9 +126,9 @@ func New(cfg Config) *Fetcher {
 	if cfg.localPrefixes == nil {
 		cfg.localPrefixes = interfacePrefixes
 	}
-	if cfg.dial == nil {
+	if cfg.Dial == nil {
 		d := &net.Dialer{Control: control}
-		cfg.dial = func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
+		cfg.Dial = func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
 			return d.DialContext(ctx, "tcp", ap.String())
 		}
 	}
@@ -136,10 +139,10 @@ func New(cfg Config) *Fetcher {
 // with each interface's own address. Their addresses can be public (any
 // IPv6 network, or a host with a public IPv4 address), and reaching them
 // is reaching the server's own network.
-func interfacePrefixes() []netip.Prefix {
+func interfacePrefixes() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []netip.Prefix
 	for _, a := range addrs {
@@ -156,21 +159,27 @@ func interfacePrefixes() []netip.Prefix {
 			out = append(out, p)
 		}
 	}
-	return out
+	return out, nil
 }
 
-// reachable says whether the fetcher may connect to a: a public address
-// on none of this machine's networks.
-func (f *Fetcher) reachable(a netip.Addr) bool {
+// reachable says why the fetcher may not connect to a, or "" if it may: a
+// public address on none of this machine's networks and none the operator
+// refuses. When this machine's networks can't be read, every address is
+// refused: an unknown network might be the one asked for (#334 review L2).
+func (f *Fetcher) reachable(a netip.Addr) string {
 	if !Public(a) {
-		return false
+		return "isn't a public address"
 	}
-	for _, p := range f.cfg.localPrefixes() {
+	local, err := f.cfg.localPrefixes()
+	if err != nil {
+		return "can't be checked against this machine's networks, which can't be read"
+	}
+	for _, p := range append(local, f.cfg.Refused...) {
 		if p.Contains(a) {
-			return false
+			return "is on this machine's networks or one the operator refuses"
 		}
 	}
-	return true
+	return ""
 }
 
 // control runs as each socket connects and refuses any address that isn't
@@ -217,6 +226,23 @@ func (f *Fetcher) checkURL(u *url.URL) *Error {
 	return nil
 }
 
+// CheckClaimedURL checks a URL a supplied file claims to come from: http
+// or https, no user name or password, and a host of a form the fetcher
+// would accept. Nothing resolves or fetches it; it is shown as claimed.
+func CheckClaimedURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+		return refused("the URL isn't an http or https URL")
+	}
+	if u.User != nil {
+		return refused("a URL with a user name or password")
+	}
+	if _, _, reason := checkHost(u.Hostname()); reason != "" && !strings.HasPrefix(u.Host, "[") {
+		return refused("%s", reason)
+	}
+	return nil
+}
+
 // dialChecked resolves the host of address, checks every answer, and
 // connects to a checked address. A name with any non-public answer is
 // refused whole. It resolves once, and never dials the name, so a DNS
@@ -254,14 +280,14 @@ func (f *Fetcher) dialChecked(ctx context.Context, network, address string) (net
 		}
 	}
 	for _, a := range addrs {
-		if !f.reachable(a) {
-			return nil, refused("%s resolves to %s, which isn't a public address off this machine's networks", host, a)
+		if why := f.reachable(a); why != "" {
+			return nil, refused("%s resolves to %s, which %s", host, a, why)
 		}
 	}
 	var last error
 	for _, a := range addrs {
 		attempt, cancel := context.WithTimeout(ctx, f.cfg.attempt)
-		conn, err := f.cfg.dial(attempt, netip.AddrPortFrom(a, uint16(port)))
+		conn, err := f.cfg.Dial(attempt, netip.AddrPortFrom(a, uint16(port)))
 		cancel()
 		if err == nil {
 			return conn, nil

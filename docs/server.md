@@ -70,6 +70,7 @@ placeholders for your own.
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
 | `upkeep` | Optional: health thresholds. See [Upkeep and health](#upkeep-and-health). |
 | `embedder` | Optional: meaning search's model. See [Embedder](#embedder). Without it, search is keyword-only. |
+| `chain_codes` | Optional: `max_storage_bytes`, every live snapshot of a signet together (default 1 GiB; a capture past it is `limit.exceeded`); `extra_ports` the fetcher may use beside 80 and 443 (default none); `refused_networks`, addresses or CIDR networks never fetched from, beside every non-public one and the server's own (a router's public address: see the 3.0.0 release notes' owner steps). |
 
 2.x's `root`, `device_id` and `remote` are gone. A 2.x configuration (a signet
 with `root` or `remote`) is refused with "this is a 2.x server configuration (a
@@ -249,8 +250,8 @@ memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
 documented at its tag. Read scope gets `creed_get`, `signet_status`,
 `search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
 Read-write adds `memory_save`, `journal_add`, `bounty_save`, `memory_move`,
-`memory_withdraw`, `memory_restore`, `puck_save`, `todo_save` and
-`attachment_save`. Read clients never see write tools,
+`memory_withdraw`, `memory_restore`, `puck_save`, `todo_save`,
+`attachment_save` and `chaincode_capture`. Read clients never see write tools,
 and the call path refuses writes by scope as well. A signet with foundlings
 configured adds their tools (see [Foundlings](#foundlings)); one without them
 offers none.

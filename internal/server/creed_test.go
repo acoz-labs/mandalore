@@ -521,6 +521,9 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 		{"attachment_save", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000014", "attachment": map[string]any{"scope": garden, "name": "beds.md", "media_type": "text/markdown", "content": "IyBCZWRz"}}
 		}, false},
+		{"chaincode_capture", func() map[string]any {
+			return map[string]any{"request_id": "acc4-request-0000015", "content": "IyBCZWRz", "media_type": "text/markdown", "filename": "beds.md"}
+		}, false},
 		{"puck_render", func() map[string]any {
 			r := okResult(t, session, "puck_save", map[string]any{"request_id": "acc4-request-0000012", "puck": map[string]any{"scope": garden, "title": "Layout",
 				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "bed1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20}}}}}})

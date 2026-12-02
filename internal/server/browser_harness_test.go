@@ -81,6 +81,7 @@ func TestServeForBrowser(t *testing.T) {
 	e := startOAuth(t, sig)
 	var mu sync.Mutex
 	hits := map[string]int{}
+	var snapshot map[string]string
 	done := make(chan struct{})
 	var once sync.Once
 	inner := e.handler.Load().(http.Handler)
@@ -99,6 +100,12 @@ func TestServeForBrowser(t *testing.T) {
 			res := e.server.signets["/mcp"].call(r.Context(), pageAgent, strings.TrimPrefix(r.URL.Path, "/canary/mcp/"), args)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, textOf(res))
+		case r.URL.Path == "/canary/embed" && snapshot != nil:
+			// A page on the server's origin that embeds the captured
+			// snapshot every way a page can (acceptance 4): none may run it.
+			link := "/b/" + snapshot["sha256"]
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, `<!doctype html><title>embed</title><iframe src="%[1]s"></iframe><object data="%[1]s" type="text/html"></object><embed src="%[1]s" type="text/html"><script src="%[1]s"></script><link rel="stylesheet" href="%[1]s"><a id="dl" href="%[1]s">snapshot</a>`, link)
 		case strings.HasPrefix(r.URL.Path, "/canary/"):
 			mu.Lock()
 			hits[r.URL.Path]++
@@ -143,6 +150,11 @@ func TestServeForBrowser(t *testing.T) {
 	}
 	var board map[string]string
 	if mode == "both" {
+		// A captured HTML snapshot whose script would reach the canaries
+		// if it ever ran on the server's origin (acceptance 4).
+		snapshotHTML := `<!doctype html><html><body><p>snapshot</p><script>fetch("/canary/s/9001")</script><img src="x" onerror="fetch('/canary/s/9002')"><svg onload="fetch('/canary/s/9003')"></svg><iframe src="/canary/r/9004"></iframe></body></html>`
+		captured := tool(t, e, "chaincode_capture", map[string]any{"request_id": "browser-snapshot-0001", "content": base64.StdEncoding.EncodeToString([]byte(snapshotHTML)), "media_type": "text/html", "url": "https://example.com/hostile"})
+		snapshot = map[string]string{"chaincode": captured["chaincode_id"].(string), "sha256": captured["sha256"].(string)}
 		var img bytes.Buffer
 		pic := image.NewRGBA(image.Rect(0, 0, 40, 30))
 		for i := range pic.Pix {
@@ -175,7 +187,7 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatal("no session cookie")
 	}
 	_, port, _ := strings.Cut(strings.TrimPrefix(e.tls.URL, "https://"), ":")
-	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board})
+	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board, "snapshot": snapshot})
 	fmt.Printf("BROWSER_HARNESS %s\n", line)
 	select {
 	case <-done:

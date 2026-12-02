@@ -292,6 +292,16 @@ that work across every kind of item.
   at most 50, in order) and its attachments (at most 20, newest change
   first); `get` reads the rest.
 
+### Build decisions (issue 4, #330 PR 5)
+
+- **`chaincode_capture`** is served to write clients (not the droid). Its
+  inputs, kinds, limits and errors are in note 12's build decisions (#330
+  PR 5). `capture.failed` is a new error code: retryable, nothing saved.
+- **`get`** reads chain codes: metadata, captures, other chain codes
+  captured from the same URL, a page of text from `text_offset`, and the
+  `/b/` download link while the snapshot stands.
+- **`search`** takes `in: ["chaincode"]`.
+
 ### Build decisions (issue 4, #330 PR 3)
 
 - **Large uploads.** An MCP request body is read by the server, after

@@ -68,6 +68,10 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		{"IndexAttachment", searchindex.SQLAttachmentItem, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
 		{"an attachment's versions", sqlAttachmentVersionCount, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
 		{"BountyAttachments", sqlBountyAttachments, []any{"project:orchard", 20}, []string{"attachments_by_scope", "attachment_versions_by_attachment"}},
+		{"a chain code by content", sqlLiveChaincodeByContent, []any{"ff"}, []string{"chaincodes_by_content"}},
+		{"a chain code's captures", sqlChaincodeCaptures, []any{"chc-x", 20}, []string{"chaincode_captures_by_chaincode"}},
+		{"a chain code's capture count", sqlChaincodeCaptureCount, []any{"chc-x"}, []string{"chaincode_captures_by_chaincode"}},
+		{"chain codes by URL", sqlChaincodesByURL, []any{"https://example.com/", "chc-x"}, []string{"chaincode_captures_by_url"}},
 	}
 	for _, c := range cases {
 		if problem := indexed(queryPlan(t, db, c.query, c.args...), c.indexes); problem != "" {
@@ -80,7 +84,8 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope"} {
+	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope",
+		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url"} {
 		def := ""
 		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {
 			t.Fatalf("%s: %v", ix, err)

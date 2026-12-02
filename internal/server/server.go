@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/acoz-labs/mandalore/internal/extract"
+	"github.com/acoz-labs/mandalore/internal/fetch"
 	"github.com/acoz-labs/mandalore/internal/holotable"
 	"io"
 	"log"
@@ -63,6 +64,9 @@ type Server struct {
 	embedding sync.WaitGroup
 	// extractor extracts attachment and chain-code text in a bounded child.
 	extractor *extract.Runner
+	// fetcher fetches chain codes; captures counts them per installation.
+	fetcher  *fetch.Fetcher
+	captures *captureLimiter
 	// bodies admits MCP request bodies: per-device counts and the
 	// large-body slots (bodies.go).
 	bodies *bodyGate
@@ -151,6 +155,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	s.observations = newObservations()
 	s.bodies = newBodyGate()
+	refused, err := c.ChainCodes.refused()
+	if err != nil {
+		return nil, err
+	}
+	s.fetcher = fetch.New(fetch.Config{Ports: c.ChainCodes.ports(), Refused: refused, UserAgent: "Mandalore (chain-code capture)"})
+	s.captures = newCaptureLimiter()
 	// The extractor's child is this binary, resolved now, at start.
 	exe, err := os.Executable()
 	if err != nil {
