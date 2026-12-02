@@ -269,6 +269,22 @@ Document any required deviation in `docs/development.md`.
   `TestSaveCostDoesNotGrowWithSignet` (the 2× ratio) catches an unindexed
   scan inside SQLite.
 
+- Excalidraw changes some element fields without a new version: an
+  inserted image's `fileId` arrives after its resize. A sync that sends by
+  version must wait for such a field, or it sends the element without it
+  and never again (#326 review). Check new Excalidraw versions with the
+  browser test's large-image drop.
+- Excalidraw's merge rule alone drops an unsaved local change that loses
+  a tie. The board's page reapplies the owner's change on top of the
+  server's newer copy instead (#328 review): the server rewrites some
+  input and stores it a version on, so an owner's quick delete or move
+  lost half the time. A random convergence test hit it once in many
+  runs; `TestOwnerChangeBeatsTheServersRewrite` forces the tie.
+- A rasterizer's cost is the area it scans per draw call, not the shape's
+  ink: draw each shape in its own box, and give every render a work
+  budget (#327 attacker review: full-canvas shapes in a board within the
+  store's caps took minutes).
+
 ## Current delivery
 
 Profile: `artifact`. Follow [the local delivery runbook](delivery.md)

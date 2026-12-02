@@ -199,6 +199,48 @@ evaluation.
   reports by probe ID; its sets are `signet.probes` and
   `signet.unanswered`, and its digest names the probes as a set file's does.
 
+### Build decisions (issue 3, #312 PR 8)
+
+- **`findability` labels puck pieces** (attachment pieces come with build
+  4). A piece is one chunk of an `html` block's text in the search index
+  (`blk-…#n`). Its context label is one line of printable UTF-8, at most
+  256 bytes, kept in `context_labels` by block and chunk. The label is
+  copied into the piece's `search_items.label` and `search_fts`, where
+  keyword search weighs it 2 (between summary and body). Puck pieces
+  aren't embedded, so the label reaches keyword search only.
+- **A label describes the text it was written for.** It counts only while
+  it is newer than the block's current version (compared by the `writes`
+  row order), so editing a block retires its labels and its pieces wait
+  again. A rebuild of the index derives the same labels from
+  `context_labels`.
+- **The trigger** is "a piece without a label": `search_items.label IS
+  NULL`. At most hourly, and one job at a time, the oldest waiting pieces
+  are queued as one signet-wide job: at most 20, and at most 40 KiB of
+  input as JSON, so a claim fits a tool result. A piece offered in the
+  last day and left unlabelled (the same block version) rests a day, so
+  pieces the droid declines don't hold back the rest. Each input carries the piece's
+  `item_id`, block, chunk, block version, puck title and text; the claim
+  is the payload, and the droid needs no other read.
+- **The `label` action** names one of the job's inputs and its label. A
+  label for a piece whose block changed since the job was queued is
+  dropped as stale; the report goes through. Labels don't count against
+  the job's revision limit or the bounty's daily fixes: like probes, they
+  add to a piece and change nothing of it. A report holds at most 20.
+- **Revert** withdraws each label the job wrote, with an empty label,
+  while it is still its piece's latest and counts (its block unchanged
+  since), even while the puck is archived, so it doesn't come back on
+  unarchive; the piece waits for a new one. A label an edit retired, or
+  one labelled again since, is left and noted.
+- **Known limit:** a label is keyed by its block and chunk number and
+  counts while the block's version is unchanged. Moving a block (a new
+  version) retires its labels though its text is the same, and a change to
+  how text is split into chunks would need labels written again. A hash
+  of the chunk's text beside each label would fix both; it needs a schema
+  step, left for when it matters.
+- **Health and `signet_status`** count the pieces waiting:
+  `unlabelled_puck_pieces`, and "N puck pieces unlabelled" on the droid's
+  upkeep line.
+
 ## Reasons
 
 - Keeping models out of the server keeps it small and provider-neutral; any

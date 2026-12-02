@@ -337,6 +337,25 @@ async function boardRun(browser, info, failures) {
   }
   await sleep(500);
   await flush();
+  // The server rewrites some owner input (an upper-case link host or hex
+  // colour) and stores it a version on. An owner's delete or move made at
+  // once, before that copy arrives and with a nonce that loses the tie,
+  // must still win (#328 review).
+  const rewrites = [
+    { id: "rewrite-delete", props: { link: "HTTPS://Example.COM/plan", strokeColor: "#1971C2" }, change: { isDeleted: true } },
+    { id: "rewrite-move", props: { strokeColor: "#1971C2", backgroundColor: "chartreuse" }, change: { x: 777 } },
+  ];
+  for (const r of rewrites) {
+    await page.evaluate(async (r) => {
+      const h = [...window.__mandaloreBoards.values()][0].handle;
+      h.testAdd({ id: r.id, type: "rectangle", x: 600, y: 700, width: 40, height: 30, ...r.props });
+      await h.flush();
+      h.testEdit(r.id, r.change, 2 ** 31 - 2);
+      await h.flush();
+    }, r);
+  }
+  await sleep(1500);
+  await flush();
   // Converged: the same live elements, versions and nonces on both sides.
   let same = false;
   let pageEls = [];
@@ -349,6 +368,9 @@ async function boardRun(browser, info, failures) {
     same = JSON.stringify(pageEls.map(key).sort()) === JSON.stringify(server.map(key).sort());
   }
   if (!same) fail(`the page and the server differ: page ${JSON.stringify(pageEls.map((e) => e.id + "@" + e.version).sort())}, server ${JSON.stringify(server.map((e) => e.id + "@" + e.version).sort())}`);
+  if (server.some((e) => e.id === "rewrite-delete")) fail("the owner's delete of a rewritten element was lost");
+  const moved = server.find((e) => e.id === "rewrite-move");
+  if (!moved || moved.x !== 777) fail(`the owner's move of a rewritten element was lost: ${JSON.stringify(moved)}`);
   const types = new Set(server.map((e) => e.type));
   for (const t of ["freedraw", "rectangle", "diamond", "ellipse", "arrow", "line", "text", "image"]) if (!types.has(t)) fail(`no ${t} element on the server`);
   for (let i = 0; i < 5; i++) if (!pageEls.some((e) => e.id === `agent-e${i}`)) fail(`the agent's ellipse ${i} isn't on the page`);

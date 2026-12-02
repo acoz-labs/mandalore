@@ -385,7 +385,10 @@ vendored Excalidraw changes, and post its output in the PR.
   page must hold aside while later edits still save, and runs five rounds
   of a page
   rectangle beside an agent save over MCP (the harness's
-  `POST /canary/mcp/<tool>`). The page and the server must end with the
+  `POST /canary/mcp/<tool>`), and draws two elements with input the
+  server rewrites (an upper-case link host and hex colour), deleting one
+  and moving the other at once with a nonce that loses the tie: the
+  owner's change must win. The page and the server must end with the
   same elements, versions and nonces. It fails on any request off the
   server (`data:` and the page's own `blob:` URLs are local), any policy
   violation, any worker the page constructs (a tripwire on `Worker` and

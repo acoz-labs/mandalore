@@ -94,6 +94,8 @@ var droidInstructions = map[string]string{
 		"near-duplicate bounty names, or other finding (with the record it concerns, if one), and a file for each signet-wide record that belongs in a bounty. Nothing is applied; the user decides each.",
 	droid.TypeProbeQuestions: "Write probe questions for the records in the job's inputs, reading each with get. For each record, a probe action with 1–5 questions it answers, in other words " +
 		"than the record's own; optionally a probe action without a record holding near-miss questions no record answers. They test this signet's retrieval privately.",
+	droid.TypeFindability: "Label the puck pieces in the job's inputs, each given with its puck's title and its text: for each, a label action with its item_id and one line " +
+		"(at most 256 bytes) saying what the piece is about, in words someone searching for it would use that the text itself may not. Labels help search find the piece; they change nothing on the page.",
 	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
 		"Report revise actions only for an older fact or project-state record, saying which newer record replaces it; everything else (withdrawing a duplicate or replaced record, " +
 		"resolving a contradiction, anything touching a decision or preference) as a propose action with a rationale. Name each record's current revision IDs. Write nothing else.",
