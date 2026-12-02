@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,11 +20,20 @@ import (
 )
 
 // staleBoardElements is how many large elements the stalled-reply tests
-// store: 170 of about 46 KiB, about 7.6 MiB of stored JSON (the board
-// holds 8 MiB), which a losing edit gets back in its reply. That is more
-// than a socket's send buffer grows to (4 MiB on macOS and Linux) and the
-// reader's 4 KiB, so the server's write blocks.
-const staleBoardElements = 170
+// store, of about 46 KiB each, which a losing edit gets back in its
+// reply: 170 on a plain build, about 7.6 MiB of stored JSON (the board
+// holds 8 MiB), more than a socket's send buffer grows to (4 MiB on macOS
+// and Linux); under the race detector, where storing that board is slow
+// and internal/server runs near Go's timeout, 24, about 1.1 MiB. The test
+// server's send buffer is fixed at 8 KiB and the reader's receive buffer
+// at 4 KiB before they connect; loopback still takes up to about 400 KiB
+// of a reply on macOS, so either size blocks the server's write.
+func staleBoardElements() int {
+	if raceEnabled {
+		return 24
+	}
+	return 170
+}
 
 // staleBoard is a signed-in owner's board holding staleBoardElements large
 // elements, served over the server Run listens with; edits counts the
@@ -46,7 +56,7 @@ func newStaleBoard(t *testing.T, name string) *staleBoard {
 	b.puck, b.block = r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
 	b.e.enrollOwner(t)
 	var big []any
-	for i := range staleBoardElements {
+	for i := range staleBoardElements() {
 		id := fmt.Sprintf("big-%03d", i)
 		el := rect(id, i)
 		el["type"], el["text"], el["version"], el["versionNonce"] = "text", strings.Repeat("x", 46<<10), 5, 1
@@ -59,16 +69,37 @@ func newStaleBoard(t *testing.T, name string) *staleBoard {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("storing the board: %d %s", resp.StatusCode, body)
 	}
-	b.addr = serveHTTPWrapped(t, b.e.server, func(h http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ServeHTTP(w, r)
-			if strings.HasSuffix(r.URL.Path, "/edits") {
-				b.edits.Add(1)
-				b.ended <- struct{}{}
-			}
-		})
+	// Served as Run serves, with each connection's send buffer at 8 KiB,
+	// set on the listening socket so accepted ones start with it.
+	ln, err := (&net.ListenConfig{Control: socketBuffer(syscall.SO_SNDBUF, 8<<10)}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := b.e.server.httpServer()
+	inner := srv.Handler
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(w, r)
+		if strings.HasSuffix(r.URL.Path, "/edits") {
+			b.edits.Add(1)
+			b.ended <- struct{}{}
+		}
 	})
+	go func() { _ = srv.Serve(ln) }()
+	stopHTTP(t, srv)
+	b.addr = ln.Addr().String()
 	return b
+}
+
+// socketBuffer sets a socket's buffer option before it connects or
+// listens, so the kernel doesn't grow it past n.
+func socketBuffer(option, n int) func(string, string, syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) error {
+		var err error
+		if cerr := c.Control(func(fd uintptr) { err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, option, n) }); cerr != nil {
+			return cerr
+		}
+		return err
+	}
 }
 
 // losing is an edit whose every element loses to the board's, so its
@@ -83,12 +114,11 @@ func (b *staleBoard) losing(t *testing.T, editID string, extra ...any) string {
 // left open.
 func (b *staleBoard) stall(t *testing.T, edit string, failsafe time.Duration) (string, net.Conn) {
 	t.Helper()
-	conn, err := net.Dial("tcp", b.addr)
+	conn, err := (&net.Dialer{Control: socketBuffer(syscall.SO_RCVBUF, 4<<10)}).Dial("tcp", b.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	_ = conn.(*net.TCPConn).SetReadBuffer(4096)
 	_ = conn.SetDeadline(time.Now().Add(failsafe))
 	if _, err := io.WriteString(conn, editHead(t, b.e, b.puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit)))+edit); err != nil {
 		t.Fatal(err)
@@ -152,11 +182,11 @@ func stalledEditSave(t *testing.T, failsafe time.Duration) time.Duration {
 
 // #346: an owner's edit reply is written after the signet's lock is
 // released, so a client that stops reading it doesn't hold up another
-// session's save to the same signet. The fail-safe (45 s) is under the
-// reply's own write deadline (about 60 s for 7.6 MiB), so a reply written
-// under the lock fails here, on any build.
+// session's save to the same signet. The fail-safe (20 s) is under the
+// reply's own write deadline (30 s and more), so a reply written under the
+// lock fails here, on any build.
 func TestStalledEditReplyDoesNotHoldTheSignet(t *testing.T) {
-	stalledEditSave(t, 45*time.Second)
+	stalledEditSave(t, 20*time.Second)
 }
 
 // The save's bound: it completes within 5 s of the stalled reply's status
@@ -164,7 +194,7 @@ func TestStalledEditReplyDoesNotHoldTheSignet(t *testing.T) {
 // build only.
 func TestStalledEditReplySaveWithinBound(t *testing.T) {
 	plainBuildOnly(t)
-	if took := stalledEditSave(t, 45*time.Second); took > 5*time.Second {
+	if took := stalledEditSave(t, 20*time.Second); took > 5*time.Second {
 		t.Fatalf("the save took %v beside a stalled edit reply; the bound is 5 s", took)
 	}
 }
