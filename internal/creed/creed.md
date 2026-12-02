@@ -23,8 +23,9 @@ state before acting on it, and treat conflicting records as unsettled.
   `todo_save` keeps the bounty's to-dos; `attachment_save` keeps its
   working files.
 - **Keep sources**: `chaincode_capture` keeps a snapshot of a page or file
-  an answer relies on (a chain code); `search` finds chain codes only when
-  asked (`in: ["chaincode"]`), and nothing injects them.
+  an answer relies on (a chain code); `memory_save` and `puck_save` cite it
+  with `cites`, a quote checked against its text; `search` finds chain
+  codes only when asked (`in: ["chaincode"]`), and nothing injects them.
 - **Show the user**: `puck_save` saves a puck, a page in a bounty with
   sanitized HTML, a live record and the bounty's to-dos, and returns its
   link, which opens behind the user's passkey and updates live; `get` on
@@ -48,6 +49,7 @@ state before acting on it, and treat conflicting records as unsettled.
 | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps the bounty's state current |
 | `proposals` | `memory_context` or `bounty_prime` lists open upkeep proposals | Ask the user, then `proposal_decide` | Upkeep never changes the user's decisions alone |
 | `show` | Something is better seen than read | `puck_save` in the bounty, then give the user the link; `puck_render` to see what the user drew on a board; save conclusions with `memory_save`'s `puck` | One page both can edit; conclusions live in memory |
+| `cite` | An answer relies on an outside source | `chaincode_capture`, then cite it with `memory_save`'s or `puck_save`'s `cites`, quoting the passage | Proof that outlives the page |
 
 ## Rules
 

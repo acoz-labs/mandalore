@@ -409,22 +409,38 @@ func citationsOf(q querier, o citeOwner) ([]Citation, error) {
 	defer rows.Close()
 	out := []Citation{}
 	for rows.Next() {
-		var c Citation
-		var raw string
-		var quote sql.NullString
-		if err := rows.Scan(&c.CitationID, &c.ChaincodeID, &raw, &quote); err != nil {
+		c, err := scanCitation(rows)
+		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &c.Locator); err != nil {
-			return nil, err
-		}
-		c.Quote = ptr(quote)
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
-// RevisionCitations reads the citations of revisions, by revision ID.
+func scanCitation(rows *sql.Rows) (Citation, error) {
+	var c Citation
+	var raw string
+	var quote sql.NullString
+	if err := rows.Scan(&c.CitationID, &c.ChaincodeID, &raw, &quote); err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal([]byte(raw), &c.Locator); err != nil {
+		return c, err
+	}
+	c.Quote = ptr(quote)
+	return c, nil
+}
+
+// CitationPage is a page of one version's citations.
+type CitationPage struct {
+	Citations  []Citation `json:"citations"`
+	Count      int        `json:"count"`
+	NextOffset *int       `json:"next_offset,omitempty"`
+}
+
+// RevisionCitations reads the citations of revisions, by revision ID, in
+// full; tests and small reads only (a record may cite thousands).
 func (s *Service) RevisionCitations(ids []string) (map[string][]Citation, error) {
 	out := map[string][]Citation{}
 	if s.store.db == nil {
@@ -444,13 +460,53 @@ func (s *Service) RevisionCitations(ids []string) (map[string][]Citation, error)
 	})
 }
 
-// BlockCitations reads a block version's citations.
+// BlockCitations reads a block version's citations in full.
 func (s *Service) BlockCitations(versionID string) ([]Citation, error) {
 	if s.store.db == nil {
 		return []Citation{}, nil
 	}
 	return readTx(s.store.db, func(q querier) ([]Citation, error) {
 		return citationsOf(q, citeOwner{blockVersion: versionID})
+	})
+}
+
+// The paged reads (TestItemQueriesUseTheirIndexes).
+const (
+	sqlCitationCountOfRevision     = "SELECT count(*) FROM citations WHERE revision_id = ?"
+	sqlCitationCountOfBlockVersion = "SELECT count(*) FROM citations WHERE block_version_id = ?"
+)
+
+// CitationsPage reads a page of a revision's (block false) or a block
+// version's (block true) citations, in the order they were written.
+func (s *Service) CitationsPage(id string, block bool, offset, limit int) (CitationPage, error) {
+	out := CitationPage{Citations: []Citation{}}
+	if s.store.db == nil {
+		return out, nil
+	}
+	count, query := sqlCitationCountOfRevision, sqlCitationsOfRevision
+	if block {
+		count, query = sqlCitationCountOfBlockVersion, sqlCitationsOfBlockVersion
+	}
+	return readTx(s.store.db, func(q querier) (CitationPage, error) {
+		if err := q.QueryRowContext(bg, count, id).Scan(&out.Count); err != nil {
+			return out, err
+		}
+		rows, err := q.QueryContext(bg, query+" LIMIT ? OFFSET ?", id, limit, offset)
+		if err != nil {
+			return out, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			c, err := scanCitation(rows)
+			if err != nil {
+				return out, err
+			}
+			out.Citations = append(out.Citations, c)
+		}
+		if next := offset + len(out.Citations); next < out.Count {
+			out.NextOffset = &next
+		}
+		return out, rows.Err()
 	})
 }
 

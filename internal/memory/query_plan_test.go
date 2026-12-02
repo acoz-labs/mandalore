@@ -77,6 +77,9 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		{"a revision's carried citations", sqlCarriedOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
 		{"a block version's carried citations", sqlCarriedOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
 		{"citations dropped since a parent", sqlDroppedSince, []any{"rev-p", "rev-x"}, []string{"citations_by_revision"}},
+		{"a revision's citation count", sqlCitationCountOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
+		{"a block version's citation count", sqlCitationCountOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
+		{"a page of a revision's citations", sqlCitationsOfRevision + " LIMIT ? OFFSET ?", []any{"rev-x", 20, 40}, []string{"citations_by_revision"}},
 	}
 	for _, c := range cases {
 		if problem := indexed(queryPlan(t, db, c.query, c.args...), c.indexes); problem != "" {

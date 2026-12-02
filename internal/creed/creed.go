@@ -31,8 +31,8 @@ type Duty struct {
 // Duties are this build's duties. cite arrives with the build that adds
 // its tool, raising Version; proposals came with the droid (version 2),
 // show with pucks (version 3), and seeing a board with puck_render
-// (version 4), to-dos and attachments (version 5), and chain codes
-// (version 6).
+// (version 4), to-dos and attachments (version 5), and chain codes with
+// cite (version 6: #330 PRs 5 and 6, released together).
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -48,6 +48,8 @@ var Duties = []Duty{
 		Why: "Upkeep never changes the user's decisions alone: put each proposal to the user, then record the answer."},
 	{ID: "show", Trigger: "Something is better seen than read (a plan, a comparison, a page to work on together)", Call: "puck_save",
 		Why: "One page both can edit: save a puck in the bounty and give the user its link. To see what the user drew on a board, call puck_render. Save conclusions as records with memory_save's puck, so they live in memory, not only on the page."},
+	{ID: "cite", Trigger: "An answer relies on an outside source (a page, a PDF, a file)", Call: "chaincode_capture",
+		Why: "Proof that outlives the page: capture it, then cite it with memory_save's or puck_save's cites, quoting the passage relied on."},
 }
 
 //go:embed creed.md
