@@ -157,9 +157,7 @@ func (s *Service) TickTodo(scope Scope, todoID, baseVersion string) (Todo, error
 		}
 		var notes sql.NullString
 		var key string
-		err = tx.QueryRowContext(bg, `SELECT t.scope, v.version_id, v.title, v.notes, v.state, v.position FROM todos t
-			JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-			WHERE t.todo_id = ?`, todoID).Scan(&key, &out.VersionID, &out.Title, &notes, &out.State, &out.Position)
+		err = tx.QueryRowContext(bg, sqlCurrentTodo, todoID).Scan(&key, &out.VersionID, &out.Title, &notes, &out.State, &out.Position)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && key != scopeKey(scope) {
 			return invalidInput("no to-do of this bounty has that ID")
 		}

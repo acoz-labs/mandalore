@@ -3,6 +3,7 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -17,6 +18,24 @@ const (
 )
 
 var todoStates = map[string]bool{"open": true, "done": true, "dropped": true}
+
+// The queries a to-do save and read run. Each reads by an index
+// (TestItemQueriesUseTheirIndexes checks the plans, and that each check
+// fails without its index).
+const (
+	// sqlCurrentTodo reads a to-do's current version (todo_versions_by_todo).
+	sqlCurrentTodo = `SELECT t.scope, v.version_id, v.title, v.notes, v.state, v.position FROM todos t
+		JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
+		WHERE t.todo_id = ?`
+	// sqlTodoNeighbour is a bounty's first or last current position,
+	// optionally past one (todos_by_scope, todo_versions_by_todo); it takes
+	// the aggregate and an extra condition.
+	sqlTodoNeighbour = `SELECT %s FROM todos t
+		JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
+		WHERE t.scope = ? AND t.todo_id <> ?%s`
+	// sqlTodoVersionCount counts a to-do's versions (todo_versions_by_todo).
+	sqlTodoVersionCount = "SELECT count(*) FROM todo_versions WHERE todo_id = ?"
+)
 
 // maxTodoPositionBytes bounds a to-do's position. Appending lengthens a
 // position by one character per 18 or so to-dos (keyAfter), so a bounty holds
@@ -147,9 +166,7 @@ func currentTodo(q querier, todoID string) (Todo, Scope, error) {
 	var t Todo
 	var key string
 	var notes sql.NullString
-	err := q.QueryRowContext(bg, `SELECT t.scope, v.version_id, v.title, v.notes, v.state, v.position FROM todos t
-		JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-		WHERE t.todo_id = ?`, todoID).Scan(&key, &t.VersionID, &t.Title, &notes, &t.State, &t.Position)
+	err := q.QueryRowContext(bg, sqlCurrentTodo, todoID).Scan(&key, &t.VersionID, &t.Title, &notes, &t.State, &t.Position)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, Scope{}, invalidInput("no to-do has the ID %q", todoID)
 	}
@@ -167,9 +184,7 @@ func currentTodo(q querier, todoID string) (Todo, Scope, error) {
 func todoPositionAfter(q querier, scope Scope, after *string, self, cur string) (string, error) {
 	neighbour := func(aggregate, cond string, args ...any) (string, error) {
 		var p sql.NullString
-		err := q.QueryRowContext(bg, `SELECT `+aggregate+` FROM todos t
-			JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-			WHERE t.scope = ? AND t.todo_id <> ?`+cond, append([]any{scopeKey(scope), self}, args...)...).Scan(&p)
+		err := q.QueryRowContext(bg, fmt.Sprintf(sqlTodoNeighbour, aggregate, cond), append([]any{scopeKey(scope), self}, args...)...).Scan(&p)
 		return p.String, err
 	}
 	switch {
@@ -302,7 +317,7 @@ func (s *Service) GetTodo(todoID string, offset, limit int) (TodoView, error) {
 			return TodoView{}, err
 		}
 		out := TodoView{TodoID: todoID, Scope: scope, Current: cur, Versions: []TodoVersion{}}
-		if err := q.QueryRowContext(bg, "SELECT count(*) FROM todo_versions WHERE todo_id = ?", todoID).Scan(&out.VersionCount); err != nil {
+		if err := q.QueryRowContext(bg, sqlTodoVersionCount, todoID).Scan(&out.VersionCount); err != nil {
 			return out, err
 		}
 		rows, err := q.QueryContext(bg, `SELECT v.version_id, v.parent_id, v.title, v.notes, v.state, v.position, v.write_id

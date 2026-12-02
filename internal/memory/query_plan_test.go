@@ -1,0 +1,104 @@
+package memory
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
+)
+
+// queryPlan is SQLite's plan for a query, one line per step.
+func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, query)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, detail)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// indexed reports what's wrong with a plan: an index it doesn't use, or a
+// scan of a to-do or attachment table.
+func indexed(plan string, indexes []string) string {
+	for _, ix := range indexes {
+		if !strings.Contains(plan, "INDEX "+ix+" ") {
+			return "doesn't use " + ix
+		}
+	}
+	for _, line := range strings.Split(plan, "\n") {
+		if strings.HasPrefix(line, "SCAN ") && !strings.Contains(line, "USING") {
+			return "scans: " + line
+		}
+	}
+	return ""
+}
+
+// Every to-do and attachment query a save or read runs uses its index, so
+// its cost doesn't grow with the signet (#335 review M1; docs/repository.md:
+// a ratio guard misses a scan small beside the write). Each check is shown
+// to fail without its index, so a lost index is noticed.
+func TestItemQueriesUseTheirIndexes(t *testing.T) {
+	s := sqliteService(t).Typed()
+	seedItems(t, s, 20)
+	db := s.store.db.db.Reader()
+	cases := []struct {
+		name    string
+		query   string
+		args    []any
+		indexes []string
+	}{
+		{"currentTodo", sqlCurrentTodo, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
+		{"IndexTodo", searchindex.SQLTodoItem, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
+		{"a to-do's last position", fmt.Sprintf(sqlTodoNeighbour, "max(v.position)", ""), []any{"project:orchard", "todo-x"}, []string{"todos_by_scope", "todo_versions_by_todo"}},
+		{"a to-do's next position", fmt.Sprintf(sqlTodoNeighbour, "min(v.position)", " AND v.position > ?"), []any{"project:orchard", "todo-x", "i"}, []string{"todos_by_scope", "todo_versions_by_todo"}},
+		{"a to-do's versions", sqlTodoVersionCount, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
+		{"currentAttachment", sqlCurrentAttachment, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
+		{"IndexAttachment", searchindex.SQLAttachmentItem, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
+		{"an attachment's versions", sqlAttachmentVersionCount, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
+		{"BountyAttachments", sqlBountyAttachments, []any{"project:orchard", 20}, []string{"attachments_by_scope", "attachment_versions_by_attachment"}},
+	}
+	for _, c := range cases {
+		if problem := indexed(queryPlan(t, db, c.query, c.args...), c.indexes); problem != "" {
+			t.Errorf("%s %s:\n%s", c.name, problem, queryPlan(t, db, c.query, c.args...))
+		}
+	}
+	// Without each index, the check fails.
+	w, err := sql.Open("sqlite", "file:"+s.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope"} {
+		def := ""
+		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {
+			t.Fatalf("%s: %v", ix, err)
+		}
+		if _, err := w.Exec("DROP INDEX " + ix); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cases {
+			needs := false
+			for _, want := range c.indexes {
+				needs = needs || want == ix
+			}
+			if needs && indexed(queryPlan(t, w, c.query, c.args...), c.indexes) == "" {
+				t.Errorf("%s passes without %s", c.name, ix)
+			}
+		}
+		if _, err := w.Exec(def); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

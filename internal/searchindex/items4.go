@@ -7,15 +7,25 @@ import (
 	"strings"
 )
 
+// The queries the index runs in a to-do or attachment save, exported for
+// the memory package's query-plan test (todo_versions_by_todo,
+// attachment_versions_by_attachment).
+const (
+	SQLTodoItem = `SELECT t.scope, v.title, v.notes, v.state FROM todos t
+		JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
+		WHERE t.todo_id = ?`
+	SQLAttachmentItem = `SELECT a.scope, v.version_id, v.name, v.blob_sha256 FROM attachments a
+		JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
+		WHERE a.attachment_id = ?`
+)
+
 // todoItems is a to-do's one piece: its current version's title and notes,
 // in any state; the state is the piece's kind, so search can filter by it.
 func todoItems(ctx context.Context, q Reader, todoID string) ([]item, error) {
 	var scope sql.NullString
 	var title, state string
 	var notes sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT t.scope, v.title, v.notes, v.state FROM todos t
-		JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-		WHERE t.todo_id = ?`, todoID).Scan(&scope, &title, &notes, &state)
+	err := q.QueryRowContext(ctx, SQLTodoItem, todoID).Scan(&scope, &title, &notes, &state)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -35,9 +45,7 @@ func attachmentItems(ctx context.Context, q Reader, attachmentID string) ([]item
 	var scope sql.NullString
 	var versionID, name string
 	var blob sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT a.scope, v.version_id, v.name, v.blob_sha256 FROM attachments a
-		JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
-		WHERE a.attachment_id = ?`, attachmentID).Scan(&scope, &versionID, &name, &blob)
+	err := q.QueryRowContext(ctx, SQLAttachmentItem, attachmentID).Scan(&scope, &versionID, &name, &blob)
 	if err == sql.ErrNoRows || err == nil && !blob.Valid {
 		return nil, nil
 	}

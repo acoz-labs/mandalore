@@ -152,6 +152,27 @@ func checkAttachmentWrite(in *AttachmentWrite) error {
 	return nil
 }
 
+// The queries an attachment save and read run. Each reads by an index
+// (TestItemQueriesUseTheirIndexes checks the plans, and that each check
+// fails without its index).
+const (
+	// sqlCurrentAttachment reads an attachment's current version
+	// (attachment_versions_by_attachment).
+	sqlCurrentAttachment = `SELECT a.scope, v.version_id, v.name, v.media_type, v.blob_sha256, v.note FROM attachments a
+		JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
+		WHERE a.attachment_id = ?`
+	// sqlAttachmentVersionCount counts an attachment's versions
+	// (attachment_versions_by_attachment).
+	sqlAttachmentVersionCount = "SELECT count(*) FROM attachment_versions WHERE attachment_id = ?"
+	// sqlBountyAttachments lists a bounty's unarchived attachments
+	// (attachments_by_scope, attachment_versions_by_attachment).
+	sqlBountyAttachments = `SELECT a.attachment_id, v.version_id, v.name, v.media_type, v.blob_sha256, COALESCE(b.size, 0) FROM attachments a
+			JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
+			JOIN writes w ON w.write_id = v.write_id
+			LEFT JOIN blobs b ON b.sha256 = v.blob_sha256
+			WHERE a.scope = ? AND v.blob_sha256 IS NOT NULL ORDER BY w.rowid DESC LIMIT ?`
+)
+
 // LimitError is input over a size limit (limit.exceeded).
 type LimitError struct{ Message string }
 
@@ -171,9 +192,7 @@ type attachmentVersion struct {
 func currentAttachment(q querier, id string) (Scope, attachmentVersion, error) {
 	var v attachmentVersion
 	var key string
-	err := q.QueryRowContext(bg, `SELECT a.scope, v.version_id, v.name, v.media_type, v.blob_sha256, v.note FROM attachments a
-		JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
-		WHERE a.attachment_id = ?`, id).Scan(&key, &v.VersionID, &v.Name, &v.MediaType, &v.Blob, &v.Note)
+	err := q.QueryRowContext(bg, sqlCurrentAttachment, id).Scan(&key, &v.VersionID, &v.Name, &v.MediaType, &v.Blob, &v.Note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Scope{}, v, invalidInput("no attachment has the ID %q", id)
 	}
@@ -426,7 +445,7 @@ func (s *Service) GetAttachment(id string, offset, limit, textOffset, textBytes 
 				out.Text, out.TextOffset = &page.text, page.offset
 			}
 		}
-		if err := q.QueryRowContext(bg, "SELECT count(*) FROM attachment_versions WHERE attachment_id = ?", id).Scan(&out.VersionCount); err != nil {
+		if err := q.QueryRowContext(bg, sqlAttachmentVersionCount, id).Scan(&out.VersionCount); err != nil {
 			return out, err
 		}
 		rows, err := q.QueryContext(bg, `SELECT v.version_id, v.parent_id, v.name, v.media_type, v.blob_sha256, v.note, v.write_id
@@ -496,11 +515,7 @@ func (s *Service) BountyAttachments(scope Scope, limit int) ([]AttachmentReceipt
 		return out, nil
 	}
 	return readTx(s.store.db, func(q querier) ([]AttachmentReceipt, error) {
-		rows, err := q.QueryContext(bg, `SELECT a.attachment_id, v.version_id, v.name, v.media_type, v.blob_sha256, COALESCE(b.size, 0) FROM attachments a
-			JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
-			JOIN writes w ON w.write_id = v.write_id
-			LEFT JOIN blobs b ON b.sha256 = v.blob_sha256
-			WHERE a.scope = ? AND v.blob_sha256 IS NOT NULL ORDER BY w.rowid DESC LIMIT ?`, scopeKey(scope), limit)
+		rows, err := q.QueryContext(bg, sqlBountyAttachments, scopeKey(scope), limit)
 		if err != nil {
 			return out, err
 		}
