@@ -91,7 +91,7 @@ go test -race ./...
 # extraction compiles PDFium in the test's child, minutes under -race
 # (#330 PR 2). A trickled unauthenticated body's cut-off time is asserted
 # here, wall-clock (#337).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestTricklingSenderCutOffWithinTheDeadline)$' ./internal/server/
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestTricklingSenderCutOffWithinTheDeadline)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/

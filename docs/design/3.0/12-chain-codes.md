@@ -73,7 +73,7 @@ never injects it.
 
 | Limit | Default |
 | --- | --- |
-| Fetched page or file | 10 MiB fetched; 8 MiB supplied through the tool |
+| Fetched page or file | 10 MiB fetched; 8 MiB supplied through the tool (an 11 MiB request, one at a time server-wide; 05, build decisions #330 PR 3) |
 | Extracted text | 2 MiB per chain code |
 | Captures | 30 per installation per hour |
 | Total chain code storage | Operator config; capture refuses with `limit.exceeded` past it |

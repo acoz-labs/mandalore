@@ -1,0 +1,360 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Request bodies (docs/changes/330-chain-codes/plan.md, "Large request
+// bodies"; 05-mcp-surface.md, "Large uploads"). Every MCP request body is
+// read here, after authentication, never by anything before it:
+//
+//   - the first 64 KiB under a 30 s deadline, with at most 8 bodies being
+//     read at once per device;
+//   - more only for a tools/call of attachment_save or chaincode_capture
+//     from a client offered them, holding the device's one large-body slot
+//     (never waited for) and then the server's one (waited for 10 s), both
+//     kept until the response is written;
+//   - the rest, up to 11 MiB in all and declared by Content-Length, under
+//     a deadline of 30 s plus 1 s per 256 KiB;
+//
+// and the SDK then reads that one buffer.
+const (
+	// maxLargeBody carries 8 MiB of file as base64 (10.67 MiB) and the
+	// rest of the request.
+	maxLargeBody      = 11 << 20
+	perDeviceInFlight = 8
+)
+
+// prefixDeadline bounds the first 64 KiB of any body; a variable so tests
+// can shorten it.
+var prefixDeadline = 30 * time.Second
+
+// largeSlotWait is how long a large request waits for the server's slot;
+// a variable so tests can shorten it.
+var largeSlotWait = 10 * time.Second
+
+// largeTools are the tools whose calls may carry a large body.
+var largeTools = map[string]bool{"attachment_save": true, "chaincode_capture": true}
+
+// largeAllowed says whether a client is offered a large-body tool: write
+// access, and not the droid, which writes only through its report.
+func largeAllowed(c Client) bool { return c.CanWrite() && !c.Droid() }
+
+// bodyGate counts requests in flight per device and holds the large-body
+// slots, server-wide.
+type bodyGate struct {
+	mu       sync.Mutex
+	inflight map[string]int
+	large    map[string]bool
+	global   chan struct{}
+	// waited, if set, is called while a large request waits for the
+	// server's slot (tests).
+	waited func()
+}
+
+func newBodyGate() *bodyGate {
+	return &bodyGate{inflight: map[string]int{}, large: map[string]bool{}, global: make(chan struct{}, 1)}
+}
+
+// enter admits one more request for a device, or reports it has
+// perDeviceInFlight already.
+func (g *bodyGate) enter(device string) (func(), bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inflight[device] >= perDeviceInFlight {
+		return nil, false
+	}
+	g.inflight[device]++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.inflight[device]--; g.inflight[device] == 0 {
+			delete(g.inflight, device)
+		}
+	}, true
+}
+
+// takeLarge takes the device's large-body slot at once or fails, then the
+// server's within largeSlotWait.
+func (g *bodyGate) takeLarge(ctx context.Context, device string) (func(), error) {
+	g.mu.Lock()
+	if g.large[device] {
+		g.mu.Unlock()
+		return nil, errLargeBusy
+	}
+	g.large[device] = true
+	g.mu.Unlock()
+	releaseDevice := func() {
+		g.mu.Lock()
+		delete(g.large, device)
+		g.mu.Unlock()
+	}
+	if g.waited != nil {
+		g.waited()
+	}
+	wait := time.NewTimer(largeSlotWait)
+	defer wait.Stop()
+	select {
+	case g.global <- struct{}{}:
+		return func() { <-g.global; releaseDevice() }, nil
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	releaseDevice()
+	return nil, errLargeBusy
+}
+
+var errLargeBusy = errors.New("another large upload is in progress")
+
+// prefixFields reads, from a body's first bytes, a single JSON-RPC
+// object's method and, for tools/call, its params.name. A key seen twice
+// (at the top or in params) anywhere in the prefix makes it fail: parsers
+// differ on which copy wins. Where the prefix ends inside a value (the
+// large arguments), it stops with what it has; the tool call is then
+// pinned to the name read here (signet.call), so a duplicate past the
+// prefix can't redirect it. ok is false for a batch, malformed JSON, or a
+// prefix that ends before method (and, for tools/call, name).
+func prefixFields(prefix []byte) (method, name string, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(prefix))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", "", false
+	}
+	done := func() bool { return method != "" && (method != "tools/call" || name != "") }
+	// cut is where the prefix ended: fine once the fields are in.
+	cut := func() (string, string, bool) { return method, name, done() }
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return cut()
+		}
+		key, isKey := tok.(string)
+		if !isKey || seen[key] {
+			return "", "", false
+		}
+		seen[key] = true
+		switch key {
+		case "method":
+			if dec.Decode(&method) != nil {
+				return cut()
+			}
+		case "params":
+			if tok, err := dec.Token(); err != nil {
+				return cut()
+			} else if tok != json.Delim('{') {
+				return "", "", false
+			}
+			pseen := map[string]bool{}
+			for dec.More() {
+				ptok, err := dec.Token()
+				if err != nil {
+					return cut()
+				}
+				pkey, isKey := ptok.(string)
+				if !isKey || pseen[pkey] {
+					return "", "", false
+				}
+				pseen[pkey] = true
+				if pkey == "name" {
+					if dec.Decode(&name) != nil {
+						return cut()
+					}
+				} else if !skipValue(dec) {
+					return cut()
+				}
+			}
+			if _, err := dec.Token(); err != nil {
+				return cut()
+			}
+		default:
+			if !skipValue(dec) {
+				return cut()
+			}
+		}
+	}
+	return cut()
+}
+
+// largeCall is whether a prefix is a tools/call of a large-body tool.
+func largeCall(prefix []byte) (string, bool) {
+	method, name, ok := prefixFields(prefix)
+	return name, ok && method == "tools/call" && largeTools[name]
+}
+
+func skipValue(dec *json.Decoder) bool {
+	var raw json.RawMessage
+	return dec.Decode(&raw) == nil
+}
+
+// largeToolKey carries, in a large request's context, the tool its prefix
+// named; the tool call must be that one (signet.call).
+type largeToolKey struct{}
+
+// earlyRefusal answers before the body is read in full, closing the
+// connection so the server doesn't drain the rest.
+func earlyRefusal(w http.ResponseWriter, code int, message string) {
+	w.Header().Set("Connection", "close")
+	if code == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "10")
+	}
+	http.Error(w, message, code)
+}
+
+// bodyRead is a POST whose body readBody has read: the request carrying
+// it, the release for its slots, and its JSON-RPC method when the prefix
+// showed one.
+type bodyRead struct {
+	request *http.Request
+	release func()
+	method  string
+}
+
+// largeRate is the slowest a large body may arrive, after largeGrace: a
+// deadline of largeGrace plus Content-Length at this rate (74 s for
+// 11 MiB), so a slow sender gives the server's slot back.
+const largeRate = 256 << 10
+
+// largeGrace is the large body's deadline before its size is counted.
+var largeGrace = 30 * time.Second
+
+// readBody reads a POST's body under the rules above, or answers the
+// request itself and returns false.
+func (s *Server) readBody(c Client, w http.ResponseWriter, r *http.Request) (bodyRead, bool) {
+	rc := http.NewResponseController(w)
+	deadline := func(d time.Duration) bool {
+		var at time.Time
+		if d > 0 {
+			at = time.Now().Add(d)
+		}
+		if err := rc.SetReadDeadline(at); err != nil {
+			// A writer that can't set a deadline would leave the read
+			// unbounded: refuse rather than read on.
+			earlyRefusal(w, http.StatusInternalServerError, "cannot bound this request's read")
+			return false
+		}
+		return true
+	}
+	if !deadline(prefixDeadline) {
+		return bodyRead{}, false
+	}
+	prefix, err := io.ReadAll(io.LimitReader(r.Body, maxMCPBodyBytes+1))
+	if err != nil {
+		earlyRefusal(w, http.StatusRequestTimeout, "the request body didn't arrive")
+		return bodyRead{}, false
+	}
+	out := bodyRead{request: r, release: func() {}}
+	out.method, _, _ = prefixFields(prefix)
+	body := prefix
+	if len(prefix) > maxMCPBodyBytes {
+		name, ok := largeCall(prefix)
+		if !largeAllowed(c) || !ok {
+			earlyRefusal(w, http.StatusRequestEntityTooLarge, "a request over 64 KiB must be one tools/call of attachment_save or chaincode_capture, with method and params.name first and no key twice")
+			return bodyRead{}, false
+		}
+		// A large body declares its length: the buffer is made once, and
+		// the deadline counts its size.
+		if r.ContentLength <= maxMCPBodyBytes {
+			earlyRefusal(w, http.StatusLengthRequired, "a request over 64 KiB needs Content-Length")
+			return bodyRead{}, false
+		}
+		if r.ContentLength > maxLargeBody {
+			earlyRefusal(w, http.StatusRequestEntityTooLarge, "the request is over 11 MiB")
+			return bodyRead{}, false
+		}
+		release, err := s.bodies.takeLarge(r.Context(), c.device())
+		if err != nil {
+			earlyRefusal(w, http.StatusServiceUnavailable, err.Error())
+			return bodyRead{}, false
+		}
+		if !deadline(largeGrace + time.Duration(r.ContentLength)*time.Second/largeRate) {
+			release()
+			return bodyRead{}, false
+		}
+		buf := make([]byte, r.ContentLength)
+		copy(buf, prefix)
+		if _, err := io.ReadFull(r.Body, buf[len(prefix):]); err != nil {
+			release()
+			earlyRefusal(w, http.StatusRequestTimeout, "the request body didn't arrive in time")
+			return bodyRead{}, false
+		}
+		body, out.release = buf, release
+		out.request = r.WithContext(context.WithValue(r.Context(), largeToolKey{}, name))
+	}
+	// The body is in: a late deadline mustn't cancel the save it carries.
+	if !deadline(0) {
+		out.release()
+		return bodyRead{}, false
+	}
+	out.request.Body = io.NopCloser(bytes.NewReader(body))
+	out.request.ContentLength = int64(len(body))
+	out.request.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	return out, true
+}
+
+// closeOnRefusal closes the connection after any refusal (4xx or 5xx), so
+// net/http never drains a refused request's body to reuse the connection:
+// an unauthenticated client's body is read by no one (acceptance 8), and
+// a slow one can't hold the connection while it's drained.
+type closeOnRefusal struct {
+	http.ResponseWriter
+	refused bool
+}
+
+func (c *closeOnRefusal) WriteHeader(code int) {
+	if code >= 400 {
+		c.refused = true
+		c.Header().Set("Connection", "close")
+		// net/http otherwise reads up to 256 KiB of an unread body after
+		// the reply to keep the connection, Connection: close or not;
+		// full duplex skips that read.
+		_ = http.NewResponseController(c.ResponseWriter).EnableFullDuplex()
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.ResponseController reach the server's writer.
+func (c *closeOnRefusal) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+// finish runs after the handler. A refusal whose body nobody read takes
+// the connection over and closes it once the reply is flushed: net/http
+// would otherwise close the request body, which reads up to 256 KiB of it
+// to keep the connection.
+func (c *closeOnRefusal) finish(body *readMark) {
+	if !c.refused || body.read.Load() {
+		return
+	}
+	rc := http.NewResponseController(c.ResponseWriter)
+	if rc.Flush() != nil {
+		return
+	}
+	if conn, _, err := rc.Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
+
+// readMark notes whether anything read a request's body.
+type readMark struct {
+	io.ReadCloser
+	read atomic.Bool
+}
+
+func (m *readMark) Read(p []byte) (int, error) {
+	m.read.Store(true)
+	return m.ReadCloser.Read(p)
+}
+
+// Flush passes through for event streams.
+func (c *closeOnRefusal) Flush() {
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}

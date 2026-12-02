@@ -1,7 +1,9 @@
 package memory
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"os"
@@ -33,10 +35,13 @@ type AttachmentWrite struct {
 	BaseVersion  string  `json:"base_version,omitempty"`
 	Name         *string `json:"name,omitempty"`
 	MediaType    *string `json:"media_type,omitempty"`
-	// Content has no omitempty: an empty file and no content digest apart.
-	Content  []byte  `json:"content"`
-	Note     *string `json:"note,omitempty"`
-	Archived *bool   `json:"archived,omitempty"`
+	// Content is digested by its SHA-256 (ContentSHA256, set by the
+	// save), not re-encoded: an 8 MiB file would otherwise cost the request
+	// digest tens of MiB. An empty file and no content digest apart.
+	Content       []byte  `json:"-"`
+	ContentSHA256 *string `json:"content_sha256"`
+	Note          *string `json:"note,omitempty"`
+	Archived      *bool   `json:"archived,omitempty"`
 }
 
 // Extracted is the text the caller extracted from a write's Content, out
@@ -108,6 +113,12 @@ func checkMediaType(mt string) (string, error) {
 func CheckAttachmentWrite(in AttachmentWrite) error { return checkAttachmentWrite(&in) }
 
 func checkAttachmentWrite(in *AttachmentWrite) error {
+	in.ContentSHA256 = nil
+	if in.Content != nil {
+		sum := sha256.Sum256(in.Content)
+		h := hex.EncodeToString(sum[:])
+		in.ContentSHA256 = &h
+	}
 	if in.AttachmentID == "" {
 		if in.Scope == nil || in.Name == nil || in.MediaType == nil || in.Content == nil {
 			return invalidInput("a new attachment needs scope (its bounty), name, media_type and content")
