@@ -88,7 +88,7 @@ func (x rowSignet) correction(t *testing.T) (Revision, Source) {
 	return x.fresh(t, w)
 }
 
-func (x rowSignet) refuses(t *testing.T, r Revision, src Source, want error) {
+func (x rowSignet) refuses(t *testing.T, r Revision, src Source, want error) error {
 	t.Helper()
 	before := x.stored(t)
 	err := x.s.store.PutSourced(r, src)
@@ -101,6 +101,7 @@ func (x rowSignet) refuses(t *testing.T, r Revision, src Source, want error) {
 	if after := x.stored(t); after != before {
 		t.Fatalf("a refused save stored %d rows", after-before)
 	}
+	return err
 }
 
 func TestRecordSaveRefusesWhatBreaksItsRecord(t *testing.T) {
@@ -109,72 +110,73 @@ func TestRecordSaveRefusesWhatBreaksItsRecord(t *testing.T) {
 		name string
 		make func() (Revision, Source)
 		want error
+		says string // the refusal names the row's check
 	}{
 		{"1 revision schema", func() (Revision, Source) {
 			r, src := x.fresh(t, syntheticWrite(200))
 			r.Sensitivity = "low"
 			return r, src
-		}, ErrInvalidInput},
+		}, ErrInvalidInput, ""},
 		{"3 revision ID of another record's visibility event", func() (Revision, Source) {
 			r, src := x.fresh(t, syntheticWrite(201))
 			r.ID = x.otherEvent
 			return r, src
-		}, nil},
+		}, nil, "reuses a stored ID"},
 		{"3 revision ID of another record's move", func() (Revision, Source) {
 			r, src := x.fresh(t, syntheticWrite(202))
 			r.ID = x.otherMove
 			return r, src
-		}, nil},
+		}, nil, "reuses a stored ID"},
 		{"3 source ID already stored", func() (Revision, Source) {
 			r, src := x.fresh(t, syntheticWrite(203))
 			src.ID = x.other.Evidence.SourceRefs[0]
 			r.Evidence.SourceRefs = []string{src.ID}
 			return r, src
-		}, nil},
+		}, nil, "reuses a stored ID"},
 		{"4 unknown device", func() (Revision, Source) {
 			r, src := x.fresh(t, syntheticWrite(204))
 			r.Authorship.DeviceID, src.DeviceID = "device-unknown", "device-unknown"
 			return r, src
-		}, nil},
+		}, nil, ""},
 		{"5 signet-wide scope of another signet", func() (Revision, Source) {
 			w := syntheticWrite(205)
 			w.Scope = nil
 			r, src := x.fresh(t, w)
 			r.Scope.ID = "signet-other"
 			return r, src
-		}, nil},
+		}, nil, ""},
 		{"6 invalid foundling citation", func() (Revision, Source) {
 			r, src := x.fresh(t, syntheticWrite(206))
 			src.ExternalOrigin = &ExternalOrigin{FoundlingID: "foundling-unknown", RegistrationRevisionID: "registration-unknown", RelativeLocator: "notes.md", ContentSHA256: strings.Repeat("c", 64)}
 			return r, src
-		}, nil},
+		}, nil, ""},
 		{"7 second root in an existing record", func() (Revision, Source) {
 			w := syntheticWrite(207)
 			w.Scope = x.target.Scope.ptr()
 			r, src := x.fresh(t, w)
 			r.RecordID = x.target.RecordID
 			return r, src
-		}, nil},
+		}, nil, ""},
 		{"8 parent in another record", func() (Revision, Source) {
 			r, src := x.correction(t)
 			r.Supersedes = []string{x.other.ID}
 			return r, src
-		}, nil},
+		}, nil, ""},
 		{"8 a successor changes its record's kind", func() (Revision, Source) {
 			r, src := x.correction(t)
 			r.Kind = "decision"
 			return r, src
-		}, ErrInvalidInput},
+		}, ErrInvalidInput, ""},
 		{"9 successor effective before its predecessor", func() (Revision, Source) {
 			r, src := x.correction(t)
 			r.EffectiveFrom = "2001-01-01T00:00:00Z"
 			return r, src
-		}, ErrInvalidInput},
+		}, ErrInvalidInput, ""},
 		{"11 stale content heads", func() (Revision, Source) {
 			r, src := x.correction(t)
 			r.Supersedes = []string{x.target.ID}
 			return r, src
-		}, ErrStaleHeads},
+		}, ErrStaleHeads, ""},
 		{"12 visibility refs that aren't the record's heads", func() (Revision, Source) {
 			w := syntheticWrite(101)
 			w.RecordID, w.Supersedes = x.other.RecordID, []string{x.other.ID}
@@ -182,16 +184,18 @@ func TestRecordSaveRefusesWhatBreaksItsRecord(t *testing.T) {
 			refs := []string{x.otherEvent} // the withdrawal, since restored
 			r.Version, r.VisibilityRefs = 2, &refs
 			return r, src
-		}, ErrStaleHeads},
+		}, ErrStaleHeads, ""},
 		{"14 correction outside its moved record's scope", func() (Revision, Source) {
 			w := syntheticWrite(102)
 			w.RecordID, w.Supersedes = x.moved.RecordID, []string{x.moved.ID}
 			return x.fresh(t, w)
-		}, ErrInvalidInput},
+		}, ErrInvalidInput, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, src := c.make()
-			x.refuses(t, r, src, c.want)
+			if err := x.refuses(t, r, src, c.want); c.says != "" && !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("refused by another check: %v", err)
+			}
 		})
 	}
 	// The same signet still takes valid saves.
@@ -245,6 +249,27 @@ func TestRecordSaveRefusesARecordWithInvalidHistory(t *testing.T) {
 		{"1 stored revision fails the schema", func(x rowSignet) []string {
 			return append(copyRevision(x.head.ID, "revision-badschema", "''"),
 				"INSERT INTO revision_parents (revision_id, parent_id) VALUES ('revision-badschema', '"+x.target.ID+"')")
+		}},
+		{"4 stored revision's device fails its metadata", func(x rowSignet) []string {
+			return []string{
+				"INSERT INTO devices (device_id, label) VALUES ('device-blanklabel', ' ')",
+				`INSERT INTO writes (write_id, at, device_id, actor, harness, via) SELECT 'wr-blankdevice', at, 'device-blanklabel', actor, harness, via FROM writes WHERE write_id = (SELECT write_id FROM revisions WHERE revision_id = '` + x.head.ID + `')`,
+				`INSERT INTO revisions (revision_id, record_id, summary, body, sensitivity, volatility, basis, confidence, effective_from, last_verified_at, change_reason, extensions, origin_schema, write_id)
+					SELECT 'revision-blankdevice', record_id, summary, body, sensitivity, volatility, basis, confidence, effective_from, last_verified_at, change_reason, extensions, origin_schema, 'wr-blankdevice' FROM revisions WHERE revision_id = '` + x.head.ID + `'`,
+				`INSERT INTO revision_sources (revision_id, source_ref) SELECT 'revision-blankdevice', source_ref FROM revision_sources WHERE revision_id = '` + x.head.ID + `'`,
+				`INSERT INTO revision_visibility_refs (revision_id, event_id) SELECT 'revision-blankdevice', event_id FROM revision_visibility_refs WHERE revision_id = '` + x.head.ID + `'`,
+				"INSERT INTO revision_parents (revision_id, parent_id) VALUES ('revision-blankdevice', '" + x.target.ID + "')",
+			}
+		}},
+		{"6 stored revision cites a source that fails its metadata", func(x rowSignet) []string {
+			return []string{
+				`INSERT INTO evidence_sources (source_ref, kind, summary, write_id) SELECT 'source-blanksummary', 'observation', ' ', write_id FROM revisions WHERE revision_id = '` + x.head.ID + `'`,
+				`INSERT INTO revisions (revision_id, record_id, summary, body, sensitivity, volatility, basis, confidence, effective_from, last_verified_at, change_reason, extensions, origin_schema, write_id)
+					SELECT 'revision-blanksource', record_id, summary, body, sensitivity, volatility, basis, confidence, effective_from, last_verified_at, change_reason, extensions, origin_schema, write_id FROM revisions WHERE revision_id = '` + x.head.ID + `'`,
+				"INSERT INTO revision_sources (revision_id, source_ref) VALUES ('revision-blanksource', 'source-blanksummary')",
+				`INSERT INTO revision_visibility_refs (revision_id, event_id) SELECT 'revision-blanksource', event_id FROM revision_visibility_refs WHERE revision_id = '` + x.head.ID + `'`,
+				"INSERT INTO revision_parents (revision_id, parent_id) VALUES ('revision-blanksource', '" + x.target.ID + "')",
+			}
 		}},
 		{"7 second root", func(x rowSignet) []string { return copyRevision(x.target.ID, "revision-secondroot", "summary") }},
 		{"10 supersession cycle", func(x rowSignet) []string {

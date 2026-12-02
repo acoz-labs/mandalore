@@ -703,8 +703,6 @@ type contextResult struct {
 // hookEvents names the Claude Code hook each event answers.
 var hookEvents = map[string]string{"prompt": "UserPromptSubmit", "start": "SessionStart", "session-start": "SessionStart", "pre-compact": "PreCompact"}
 
-// preCompactLine is pre-compact's reminder: compaction loses what wasn't
-// saved.
 // unreadableError is a context answer that failed reading the signet, as
 // when the whole-graph check refuses an invalid graph. A session start still
 // delivers its notices then (#301); other failures stay errors.
@@ -717,6 +715,8 @@ func (e unreadableError) Unwrap() error { return e.err }
 // The error itself can quote signet content, so it isn't shown.
 const unreadableLine = "Mandalore couldn't read this signet's memory for this session; signet_status has details. Tell the user."
 
+// preCompactLine is pre-compact's reminder: compaction loses what wasn't
+// saved.
 const preCompactLine = "Before compacting: save confirmed decisions, preferences and facts with memory_save (correcting, not duplicating), and the work's outcome with journal_add in its bounty."
 
 // hookOutput wraps context text in Claude Code's hook output envelope. An

@@ -3,9 +3,11 @@ package memory
 import "sync"
 
 // readCache keeps the validated revision graph between reads. It is safe only
-// in a process that is the signet's sole writer: every write here takes the
-// writer lock, which drops the cache, but a change made by another process is
-// not seen until this one writes.
+// in a process that is the signet's sole writer. On a SQLite signet each
+// write here advances it (advanceReads), and a write by another process is
+// seen at the next read, which compares signet.db's version; on a file
+// signet every write drops it, and another process's change is not seen
+// until this one writes.
 type readCache struct {
 	mu      sync.Mutex
 	version int64 // signet.db's newest write when filled
@@ -14,8 +16,8 @@ type readCache struct {
 	terms   map[string]termIndex // by revision ID
 }
 
-// CacheReads makes recall and scope reads reuse the validated graph until the
-// next write through this service or its views. Only a sole writer that
+// CacheReads makes recall and scope reads reuse the validated graph across
+// reads, kept current by this service's own writes. Only a sole writer that
 // serializes its reads with its writes may call it.
 func (s *Service) CacheReads() {
 	s.store.reads = &readCache{}
@@ -101,7 +103,13 @@ func (s *Store) advanceReads(w committed, err error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil || !w.wrote || w.whole || c.states == nil || c.version != w.before {
+	if err != nil || !w.wrote {
+		// Nothing committed, or nothing stored: the graph is unchanged. Had
+		// a failed commit landed after all, the next read's version check
+		// reloads.
+		return
+	}
+	if w.whole || c.states == nil || c.version != w.before {
 		c.records, c.states, c.terms = nil, nil, nil
 		return
 	}

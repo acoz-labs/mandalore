@@ -218,7 +218,7 @@ func (s *Store) validateGraphState(records []Revision, pending map[string]Source
 	// One graph validation shares successful device checks between revisions
 	// and their sources. Do not retain this memo on Store/Service: every later
 	// read or write must check current provenance again (a sole writer's
-	// CacheReads reuses a validated graph only until its next write). Multi-file reads do
+	// CacheReads keeps a validated graph, advanced per write). Multi-file reads do
 	// not claim atomic snapshots against uncoordinated external filesystem edits.
 	device := memoizeDeviceValidation(s.deviceExists)
 	if err := validateRevisionGraph(records, s.Signet.ID, s.Signet.Version, device, s.sourceCheck(pending, device)); err != nil {

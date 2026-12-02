@@ -92,8 +92,13 @@ version. Step 2 adds those seven indexes and nothing else.
     write drops the cache (`withExclusiveLock` in `store.go`). It is safe
     because the cached graph holds only revisions and their states, which
     such a write doesn't change.
-  - **Otherwise** (a failed or rolled-back write, or a cache that wasn't
-    current) the cache is dropped, as today.
+  - **A failed or rolled-back write, or a lock that stored nothing**, keeps
+    the cache as it is: nothing changed, and had a failed commit landed
+    after all, the next read's version check reloads. (As built: the plan
+    first said these dropped it, but then a refused save would cost the next
+    prompt a full reload.)
+  - **Otherwise** (a cache that wasn't current, or a migration) the cache
+    is dropped, as today.
 - **Session start** (`internal/server/tools.go`, `memory_context`).
   - Today the start notices are added only to a successful answer. When the
     start answer fails (for example, a read refuses an invalid graph), the
@@ -319,6 +324,11 @@ Each step leaves `bin/ci` green.
   - The PR reports their time at 10,000.
   - If any exceeds the per-write bound, I'll open a follow-up issue rather
     than widen this change.
+- **The cache advance's copy.** Building new slices and maps copies the
+  cached list and states once per write: linear in the signet, but cheap
+  (about 2 ms of a 6 ms save at 10,000 records, measured). It is the stated
+  bound on a save's growth. The ratio guard allows 2× from 500 to 5,000
+  records; measured ratios were 1.05–1.5.
 - **A record with a long history.** Its saves cost grows with that record's
   revisions, events and moves, not with the signet. That is the stated
   bound. Corrections cap `supersedes` at 32 per write, but a record's history
@@ -337,8 +347,11 @@ Each step leaves `bin/ci` green.
 - **The schema upgrade.**
   - A schema 1 signet.db upgrades at its first writable open (server
     start, or any write), writing `signet.db.pre-v2-<time>` beside it first.
-  - Until then, a read-only open (`signet check`, `signet export`) refuses
-    it with "only after upgrading it", as for any schema change.
+  - Until then, a read-only open (`signet check`, `signet export`, and the
+    restore drill's check of a restored copy) refuses it with "only after
+    upgrading it", as for any schema change. The drill restores the latest
+    shipped point, and the start snapshot that follows the upgrade is
+    schema 2, so it fails only if nothing shipped after the upgrade.
   - A binary from before this PR refuses a schema 2 signet: the writable
     open with `ErrNewerSchema`, a read-only one with "this binary reads 1".
   - 3.0 is unreleased, so only pre-release signet.db files take the
@@ -372,8 +385,8 @@ from real signets.
     the sizes and taking the median of several rounds.
   - It fails if the cost per write at 5,000 is more than 2× the cost at 500.
     Main is about 10×; flat is about 1×.
-  - There is no wall-clock limit. It joins `bin/ci`'s plain-build step
-    (`plainBuildOnly`) if it needs the plain build to stay fast.
+  - There is no wall-clock limit. Both guards skip under the race detector
+    (about 140 s there) and run in their own plain-build step in `bin/ci`.
 - **Work-count guard in `bin/ci`.** Test-only counters record each row a save
   reads or derives:
   - revisions loaded and schema-validated;

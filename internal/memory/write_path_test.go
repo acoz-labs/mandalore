@@ -218,6 +218,9 @@ func countSave(t *testing.T, s *Service, i int) saveWork {
 // its own record's history, never the signet's (#301). Deterministic, so
 // it holds under any load.
 func TestSaveWorkDoesNotGrowWithSignet(t *testing.T) {
+	if raceEnabled {
+		t.Skip("run on a plain build by bin/ci's write-scaling step")
+	}
 	var got []saveWork
 	for _, n := range []int{500, 5000} {
 		s := scalingService(t)
@@ -242,6 +245,9 @@ func TestSaveWorkDoesNotGrowWithSignet(t *testing.T) {
 // (#301). A ratio of medians over interleaved rounds, not a wall-clock
 // limit: on main before #301 it was about 10.
 func TestSaveCostDoesNotGrowWithSignet(t *testing.T) {
+	if raceEnabled {
+		t.Skip("run on a plain build by bin/ci's write-scaling step")
+	}
 	sizes := []int{500, 5000}
 	services := make([]*Service, len(sizes))
 	for i, n := range sizes {
@@ -268,7 +274,9 @@ func TestSaveCostDoesNotGrowWithSignet(t *testing.T) {
 		sort.Slice(d, func(a, b int) bool { return d[a] < d[b] })
 		medians[i] = d[len(d)/2]
 	}
-	if ratio := float64(medians[1]) / float64(medians[0]); ratio > 2 {
+	ratio := float64(medians[1]) / float64(medians[0])
+	t.Logf("a save at 5,000 records costs %.2f× one at 500 (%s vs %s)", ratio, medians[1], medians[0])
+	if ratio > 2 {
 		t.Fatalf("a save at 5,000 records costs %.1f× one at 500 (%s vs %s)", ratio, medians[1], medians[0])
 	}
 }

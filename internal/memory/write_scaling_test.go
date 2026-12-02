@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -129,3 +130,81 @@ func TestWriteScalingTable(t *testing.T) {
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+// TestWholeGraphWriteTimes prints, at the size MANDALORE_WRITE_SCALING_FULL
+// names (for example 10000), the median of five of each write that still
+// validates the whole graph, the whole-graph check, and a save into a record
+// with 200 revisions (#301).
+func TestWholeGraphWriteTimes(t *testing.T) {
+	n, err := strconv.Atoi(os.Getenv("MANDALORE_WRITE_SCALING_FULL"))
+	if err != nil {
+		t.Skip("set MANDALORE_WRITE_SCALING_FULL to the size to measure")
+	}
+	s := scalingService(t)
+	seedRecords(t, s, n)
+	timeWrites(t, s, n, 2)
+	next := n + 10
+	fresh := func() Revision {
+		t.Helper()
+		next++
+		r, err := s.Remember(syntheticWrite(next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	timed := func(name string, fn func(i int) error) {
+		t.Helper()
+		var d []time.Duration
+		for i := 0; i < 5; i++ {
+			start := time.Now()
+			if err := fn(i); err != nil {
+				t.Fatal(name, err)
+			}
+			d = append(d, time.Since(start))
+		}
+		sort.Slice(d, func(a, b int) bool { return d[a] < d[b] })
+		t.Logf("| %s | %.1f ms |", name, ms(d[2]))
+	}
+	long := fresh()
+	for i := 0; i < 199; i++ {
+		w := syntheticWrite(n + 11)
+		w.Body, w.RecordID, w.Supersedes = fmt.Sprintf("Synthetic correction %d", i), long.RecordID, []string{long.ID}
+		if long, err = s.Remember(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	timed("save into a record with 200+ revisions", func(i int) error {
+		w := syntheticWrite(n + 11)
+		w.Body, w.RecordID, w.Supersedes = fmt.Sprintf("Synthetic correction %d", 200+i), long.RecordID, []string{long.ID}
+		var err error
+		long, err = s.RememberIdempotent(NewID("request"), w)
+		return err
+	})
+	timed("withdraw", func(int) error {
+		r := fresh()
+		_, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "Synthetic"})
+		return err
+	})
+	timed("move", func(int) error {
+		r := fresh()
+		_, err := s.Move(MoveWrite{RecordID: r.RecordID, Scope: Scope{Kind: "project", ID: "project-elsewhere"}, ContentHeads: []string{r.ID}, MoveHeads: []string{}, Reason: "Synthetic"})
+		return err
+	})
+	reg, err := s.WriteFoundling(FoundlingWrite{Name: "Notes", Description: "Synthetic notes.", Source: FoundlingSource{Kind: "local", Locator: "notes-folder"}, Pin: SourcePin{Algorithm: "sha256", Value: strings.Repeat("a", 64)}, State: "active", Reason: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timed("foundling promotion", func(i int) error {
+		origin := &ExternalOrigin{FoundlingID: reg.FoundlingID, RegistrationRevisionID: reg.ID, SourceIdentity: reg.Source, SourcePin: reg.Pin, RelativeLocator: fmt.Sprintf("notes/%d.md", i), ContentSHA256: strings.Repeat("b", 64)}
+		_, err := s.RememberFromFoundling(Write{Kind: "fact", Summary: "Synthetic promoted fact", Body: "Synthetic.", Basis: "import", Reason: "Synthetic", ExternalOrigin: origin}, func() error { return nil })
+		return err
+	})
+	timed("whole-graph check (CheckDB)", func(int) error {
+		c, err := CheckDB(s.Root())
+		if err == nil && !c.OK() {
+			err = fmt.Errorf("%+v", c)
+		}
+		return err
+	})
+}

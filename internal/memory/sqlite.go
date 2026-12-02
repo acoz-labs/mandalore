@@ -1229,29 +1229,22 @@ func storedStatesOf(q querier, set recordSet) (map[string]stateRow, error) {
 	return out, rows.Err()
 }
 
-// touchedBy lists the records a write stored revisions, visibility events
-// or moves for: the only records whose state the write can change. It reads
-// them from the rows under the write's ID, so no insert has to register its
-// record. ok is false when the write touched none.
+// touchedBy is the set of records a write stored revisions, visibility
+// events or moves for: the only records whose state the write can change.
+// It is read from the rows under the write's ID (indexed), so no insert has
+// to register its record. ok is false when the write touched none.
 func touchedBy(q querier, writeID string) (set recordSet, ok bool, err error) {
-	rows, err := q.QueryContext(bg, `SELECT record_id FROM revisions WHERE write_id = ?1
-		UNION SELECT record_id FROM visibility_events WHERE write_id = ?1 UNION SELECT record_id FROM record_moves WHERE write_id = ?1`, writeID)
-	if err != nil {
+	const touched = `SELECT record_id FROM revisions WHERE write_id = ?
+		UNION SELECT record_id FROM visibility_events WHERE write_id = ? UNION SELECT record_id FROM record_moves WHERE write_id = ?`
+	args := []any{writeID, writeID, writeID}
+	var one int
+	switch err := q.QueryRowContext(bg, "SELECT 1 FROM ("+touched+") LIMIT 1", args...).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return set, false, nil
+	case err != nil:
 		return set, false, err
 	}
-	defer rows.Close()
-	var ids []any
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return set, false, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil || len(ids) == 0 {
-		return set, false, err
-	}
-	return recordSet{"record_id IN (?" + strings.Repeat(", ?", len(ids)-1) + ")", ids}, true, nil
+	return recordSet{"record_id IN (" + touched + ")", args}, true, nil
 }
 
 // refreshDerived brings record_state, and the search index of every record
