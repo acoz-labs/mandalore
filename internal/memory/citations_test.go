@@ -508,3 +508,54 @@ func TestManyQuotesIntoOneLargeText(t *testing.T) {
 		t.Fatalf("twenty quotes took %v against %v for one", twenty, one)
 	}
 }
+
+func pdfDoc(t *testing.T, s *Service, key, text string) string {
+	t.Helper()
+	w := fetchedPage("https://example.com/"+key+".pdf", "%PDF-1.7 "+key, text)
+	w.Kind, w.MediaType = "pdf", "application/pdf"
+	return capture(t, s, key, w).ChaincodeID
+}
+
+// A PDF's pages are its form feeds plus one: page 1 of a one-page PDF
+// exists, as does a last page and a PDF's empty page; past the end, and
+// any page of text without pages, doesn't (#342 review M1).
+func TestCitationPages(t *testing.T) {
+	s := sqliteService(t).Typed()
+	one := pdfDoc(t, s, "pdf-one", "Graft in spring.")
+	three := pdfDoc(t, s, "pdf-three", "First page.\fSecond page.\fThird page.")
+	empty := pdfDoc(t, s, "pdf-empty", "")
+	html := capture(t, s, "page-html", fetchedPage("https://example.com/html", "<p>h</p>", "No pages here.")).ChaincodeID
+	i := 0
+	cite := func(c CiteWrite) error {
+		i++
+		w := validWrite()
+		w.Summary, w.Cites = fmt.Sprintf("Page row %d", i), &[]CiteWrite{c}
+		_, err := s.RememberIdempotent(fmt.Sprintf("page-row-%08d", i), w)
+		return err
+	}
+	for name, c := range map[string]CiteWrite{
+		"page 1 of a one-page PDF":            {ChaincodeID: one, Page: ip(1)},
+		"a quote on page 1 of a one-page PDF": {ChaincodeID: one, Page: ip(1), Quote: str("in spring")},
+		"the last page":                       {ChaincodeID: three, Page: ip(3), Quote: str("Third page")},
+		"a middle page":                       {ChaincodeID: three, Page: ip(2), Quote: str("Second")},
+		"page 1 of a PDF with empty text":     {ChaincodeID: empty, Page: ip(1)},
+		"a PDF with empty text, cited whole":  {ChaincodeID: empty},
+	} {
+		if err := cite(c); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, c := range map[string]CiteWrite{
+		"page 2 of a one-page PDF":               {ChaincodeID: one, Page: ip(2)},
+		"page 4 of a three-page PDF":             {ChaincodeID: three, Page: ip(4)},
+		"another page's quote":                   {ChaincodeID: three, Page: ip(3), Quote: str("First")},
+		"a quote on a PDF's empty page":          {ChaincodeID: empty, Page: ip(1), Quote: str("spring")},
+		"page 2 of a PDF with empty text":        {ChaincodeID: empty, Page: ip(2)},
+		"a range in empty text":                  {ChaincodeID: empty, Range: &[2]int{0, 1}},
+		"page 1 of text without pages (not PDF)": {ChaincodeID: html, Page: ip(1)},
+	} {
+		if err := cite(c); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

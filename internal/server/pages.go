@@ -85,6 +85,9 @@ func (s *Server) servePages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := s.oauth.session(r)
+	if session == nil && !boundUnauthenticated(w, r) {
+		return
+	}
 	if m := puckRoute.FindStringSubmatch(r.URL.Path); m != nil {
 		switch m[2] {
 		case "":

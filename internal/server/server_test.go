@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -488,7 +489,13 @@ func TestLoopbackTrustAndHTTPBoundary(t *testing.T) {
 		{"healthz", listen, "", "/healthz", "GET", 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, strings.NewReader(`{}`))
+			// A GET has no body: a recorder can't take the read deadline
+			// an unauthenticated body gets (unauthenticated.go).
+			var body io.Reader
+			if tc.method == http.MethodPost {
+				body = strings.NewReader(`{}`)
+			}
+			r := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, body)
 			r.RemoteAddr = "127.0.0.1:50000"
 			if tc.origin != "" {
 				r.Header.Set("Origin", tc.origin)

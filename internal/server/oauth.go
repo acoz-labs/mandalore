@@ -189,7 +189,7 @@ func (a *authServer) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var meta clientMetadata
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFormBytes)).Decode(&meta); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&meta); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "registration is not valid JSON")
 		return
 	}
@@ -401,7 +401,6 @@ func (a *authServer) consent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if r.ParseForm() != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -629,7 +628,6 @@ func clientForm(w http.ResponseWriter, r *http.Request, kind string) (url.Values
 		oauthError(w, http.StatusBadRequest, "invalid_request", "the "+kind+" request must be application/x-www-form-urlencoded")
 		return nil, false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if r.ParseForm() != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "malformed "+kind+" request")
 		return nil, false

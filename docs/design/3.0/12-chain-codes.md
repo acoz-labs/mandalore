@@ -391,8 +391,11 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   it resolves: 20 quotes into one 2 MiB text cost about twice what one
   does (`TestManyQuotesIntoOneLargeText`). A quote is found after white-space
   normalization, first in the page or section named, and the stored
-  locator holds its exact code-point range. A section runs from its
-  heading to the next heading at the same or a higher level. A bookmark
+  locator holds its exact code-point range. A PDF has one more page
+  than its text has form feeds, so a one-page PDF, and a PDF whose text
+  is empty, has page 1; text of another kind has pages only if it has
+  form feeds (#342 review M1). A section runs from its heading to the
+  next heading at the same or a higher level. A bookmark
   or an image without text is cited whole. Refusals name fields and
   limits, never the caller's text.
 - **Carrying forward.** Omitted `cites` copies the parents' citations to
