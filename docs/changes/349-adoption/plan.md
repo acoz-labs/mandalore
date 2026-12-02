@@ -86,7 +86,7 @@ it.
 | Deviation | Note and section | PR |
 | --- | --- | --- |
 | Full-replace items are staged outside `signet.db`, in a per-signet staging database in the signet's local directory (`signet.db.local/adoption-staging.db`), never exported or backed up. Abort, error, timeout or a restart before commit drops the run's staged rows, so `adopted_items` keeps the previous generation whole. The note's "start a new generation, upsert every item" read literally would change items in place before commit, and an abort would then leave a mix | 08, The sync contract | 1 |
-| Commit holds the writer in slices, not one transaction, when the change is large. Every tool write takes the signet's writer with a try-lock and answers `store.busy` (retryable) at once if it is held, so one long commit would refuse every `memory_save`, `journal_add` and board edit on the signet for its whole length. Commit applies only changed items (a same-hash item costs a comparison read before the writer is taken). A change set of at most 1,000 items and 4 MiB of text commits in one transaction, which is every sync but a first sync or a mass rewrite. A larger one commits in slices of that size, each its own transaction, with upserts first and every deletion in the last slice; between slices the writer is released for at least as long as the slice held it. Each slice must hold the writer at most 1 s; PR 1's plain-step test measures a slice at the limit and fails above 1 s. Once commit starts it isn't cancelled by the run's deadline or an abort; only a crash can interrupt it, and then the source holds some new items and every old one not yet replaced, nothing is deleted, the run is marked `failed` at the next open, and the next sync converges | 08, The sync contract | 1 |
+| Commit holds the writer in slices, not one transaction, when the change is large. Every tool write takes the signet's writer with a try-lock and answers `store.busy` (retryable) at once if it is held, so one long commit would refuse every `memory_save`, `journal_add` and board edit on the signet for its whole length. Commit applies only changed items (a same-hash item costs a comparison read before the writer is taken). A change set of at most 1,000 items and 4 MiB of text commits in one transaction, which is every sync but a first sync or a mass rewrite. A larger one commits in slices, each its own transaction of at most 1,000 items and 4 MiB: every upsert slice first, then the deletions of unseen items in slices of at most 1,000 items, the last of which marks the run `done`. Between slices the writer is released for at least as long as the slice held it. Each slice must hold the writer at most 1 s; PR 1's plain-step tests measure an upsert slice and a deletion slice at the limit and fail above 1 s. **While a sliced commit runs, readers see some new items beside old ones**: "the previous generation stays intact" covers abort, error and timeout before commit, not the commit window. Once commit starts it isn't cancelled by the run's deadline or an abort, and it always finishes: the staged rows are kept until the last slice commits, and every slice is idempotent (an upsert whose item already has the staged hash, or a deletion of an item already gone, does nothing), so the commit is finished from staging. The staging database records that the run is committing. A slice that fails (an I/O error, a full disk, `store.busy` behind an admin command) is retried 3 times, 1, 2 and 4 s apart; if it still fails, the run stays `running` and committing and the source's run lock is released, the manager retries the commit on the source's next tick, and server start finishes it before any new run of that source. Until it finishes, a push for that source gets `source.busy` and no new pull starts. So the source never holds a mix of generations at rest, except when the staging database itself is lost (it isn't backed up: a restore from backup, or the local directory deleted); then the run is marked `failed` (`interrupted`) at open and the next full replace converges | 08, The sync contract | 1 |
 | A generation number is the source's last full-replace run's generation plus one, kept in `adoption_runs`; `adoption_sources` gets no generation column. A run's deadline is its `started_at` plus the run deadline configured when it began; configuration is read at server start, so it can't change mid-run (a restart fails the run anyway) | 01, Adopted foundlings | 1 |
 | `adoption_runs.error` holds only a generic code (`source.unavailable`, `source.changed`, `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`), since `signet_status` shows it; the detail goes to the server log only | 01, `adoption_runs` | 1 |
 | Schema step 6 adds indexes only: `adoption_runs` by `(source_id, started_at)` (next generation, last sync, pruning) and `adopted_items` by `(source_id, generation)` (commit's deletion of unseen items). Runs older than 90 days are pruned by upkeep, except each source's latest finished run | 01, Schema changes; `adoption_runs` | 1 |
@@ -97,7 +97,7 @@ it.
 | The 2.x server's choice of what it served is kept. `migrate from-2x` reads the 2.x config's `canon` list and `legacy` map (it already parses both) and migrates a canon registration not in `canon`, or a legacy one not in `legacy`, as `paused`, so the 3.0 server fetches nothing the 2.x server didn't; `adopt repin` resumes it. After migration the 3.0 server doesn't read `canon` (it accepts the key so a migrated config loads); a source's state decides | 09, Foundlings; 01, mapping table | 4 |
 | The folder adapter is 2.x's folder reader, moved, with its rules unchanged, so a migrated pin verifies: the digest (`<len>:<name>:<len>:` then the bytes, per file in name order, SHA-256); the eligible set (`.md`, `.markdown`, `.txt`, `.json`, no file whose name starts with `.`, none under 2.x's excluded names); depth at most 64; at most 30,000 entries walked; at most 4 MiB a file, 10,000 files and 64 MiB a source; a file that isn't valid UTF-8 or holds a NUL byte, a symlink or a special file anywhere refuses the whole folder; the walk runs twice and must match. Only `.md`, `.markdown` and `.txt` files become items; `.json` files count in the digest and are skipped as items; a file over the per-item text limit (256 KiB) is in the digest but refused as an item and counted. These bounds are below note 08's defaults for items and bytes, so a folder source is at most 10,000 files and 64 MiB. A folder whose digest differs from its legacy pin fails the run (`source.changed`) until `adopt repin` | 08, First adapters, Untrusted content, Limits | 3 |
 | A canon 2.x record with several current heads becomes one item per head: `external_id` is the record ID for a single head and `<record>#<revision>` for each head of a conflict, so the conflict stays visible and the extra items go at the next sync after it resolves | 08, First adapters | 4 |
-| Git runs with global and system config off (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_SYSTEM=/dev/null`), unlike 2.x's canon fetch, which loaded the server user's `~/.gitconfig` for credential helpers. HTTPS credentials come only from the source's `https_token_env`, passed to Git through `GIT_CONFIG_COUNT` environment entries (an `http.extraHeader`), never in arguments, the signet or a log. SSH uses the server user's SSH keys and agent in BatchMode, as 2.x did. A migrated private HTTPS canon source therefore needs its token variable set in config: the "secrets that live in config" the issue allows. Git never follows HTTP redirects (`http.followRedirects=false`): a moved repository needs its locator changed by `adopt repin` | 08, Untrusted content | 4 |
+| Git runs with global and system config off (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_SYSTEM=/dev/null`), unlike 2.x's canon fetch, which loaded the server user's `~/.gitconfig` for credential helpers. HTTPS credentials come only from the source's `https_token_env`, passed to Git through `GIT_CONFIG_COUNT` environment entries (an `http.extraHeader`), never in arguments, the signet or a log. The header is `Authorization: Basic <base64 of user:token>`, with the user from `https_token_user` (default `x-access-token`, which Git hosts accept with an access token; hosts that want another, such as `oauth2`, set it). SSH uses the server user's SSH keys and agent in BatchMode, as 2.x did. A migrated private HTTPS canon source therefore needs its token variable set in config: the "secrets that live in config" the issue allows. PR 4 adds the owner step to `docs/releases/3.0.0.md`: for each private HTTPS canon source, set `adoption.<id>.https_token_env` (and `https_token_user` if the host needs it) and the variable before cutover; until then the source shows `source.unavailable` in `signet_status`. Git never follows HTTP redirects (`http.followRedirects=false`): a moved repository needs its locator changed by `adopt repin`. Test: a local `git http-backend` behind a test HTTP server checks the header arrives on the fetch, and a second server that answers with a redirect sees no follow-up request, so the header never reaches the redirect's target | 08, Untrusted content; 09, Foundlings | 4 |
 | A push full replace has its own deadline, 30 minutes by default (hard maximum 120). At the defaults, 100,000 items in batches of 1,000 at 10 batches a minute is 100 stage batches plus begin and commit, 102 requests, at least 10.2 minutes, which the pull deadline of 10 minutes can't hold | 08, Limits | 2 |
 | Push requests are refused at once while the source's run lock is held (`source.busy`, retryable), never queued | 08, Push and pull | 2 |
 | Adopted hits in `search` are fused with records at class weight 0.8 (note 02), each labelled with its source and topic; `search`'s default `in` becomes records and adopted items (note 05). `memory_context` adds adopted items only from sources with `in_context` on, within note 02's quarter of the budget and three lines | 02; 05, build decisions | 5 |
@@ -137,8 +137,10 @@ By area; the PR table says which PR touches each.
   - Full replace: `Begin` (a `running` run row with its generation),
     `Stage(items)` into the staging database, `Commit` (changed items
     found by hash before the writer is taken, then applied in one
-    transaction or in slices as the deviation says; the last transaction
-    deletes unseen items and marks the run `done` with counts),
+    transaction or in slices as the deviation says: upserts, then
+    deletions of unseen items, the last transaction marking the run `done`
+    with counts; staged rows are dropped only after it; a failed slice is
+    retried and the commit finished from staging),
     `Abort(reason)` (`aborted` or `failed`, staged rows dropped). Items per
     source, bytes per run and the deadline are checked as items are
     staged, so a run over a limit fails before commit.
@@ -153,8 +155,10 @@ By area; the PR table says which PR touches each.
     its items keep their copies.
   - Every write records `via = 'adoption'` with the source ID, or
     `via = 'cli'` for the admin commands.
-  - At signet open, runs still `running` become `failed` (`interrupted`)
-    and the staging database is emptied.
+  - At signet open, a run the staging database records as committing is
+    finished from staging before the source's next run; every other run
+    still `running` becomes `failed` (`interrupted`) and its staged rows are
+    dropped. A running row with no staging behind it is failed too.
 - **Search index** (`internal/searchindex`, PR 1). Class `adopted`: items
   split as records are, indexed in the apply transaction, in `Rebuild` and
   `Check`'s source list, and added to the embedded-class allow-list.
@@ -173,9 +177,12 @@ By area; the PR table says which PR touches each.
      signet and source must match the path, and the source must be an
      active `push` source. A request that fails here never has its body
      read, gets `unauthorized` with the connection closed, and counts
-     against no source. Unauthenticated ingest requests share one
-     server-wide bound (600 a minute; above it `429` before the hash
-     lookup), which never touches a source's budget.
+     against no source. The lookup always runs, whatever else is
+     happening, and a valid token always passes it. Failed lookups share
+     one server-wide counter (600 a minute) that only throttles failures:
+     above it a failed request is closed without a response body and its
+     log line is sampled (one per second). It never refuses a valid token
+     and never touches a source's budget.
   2. **Rate.** Only an authenticated request counts against its source's
      budget (10 a minute), whatever happens to it next.
   3. **Run lock.** The source's run lock is tried, not waited for: if a
@@ -191,8 +198,8 @@ By area; the PR table says which PR touches each.
   only `unauthorized`, `limit.exceeded`, `source.busy`, `input.invalid`
   with the field, or `source.unavailable`; the reason goes to the log.
 - **Pull manager and config** (`internal/adoption`, `internal/server`,
-  PR 3). Per-signet `adoption` config: per-source `root` and
-  `https_token_env`, and limits (items per source, text per item, bytes per
+  PR 3). Per-signet `adoption` config: per-source `root`,
+  `https_token_env` and `https_token_user`, and limits (items per source, text per item, bytes per
   run, pull and push deadlines, push rate, canon interval) within hard
   maximums in code (1,000,000 items, 1 MiB text, 2 GiB a run, 60 minutes a
   pull, 120 minutes a push, 60 batches a minute). The manager runs as an
@@ -369,9 +376,11 @@ loopback requests with no token.
 Anyone who knows a source ID can send requests, and behind the tunnel
 every peer is `127.0.0.1`, so a per-address limit can't tell them apart.
 Contained by order: auth comes first, and only authenticated requests
-count against a source's budget. Test: 11 unauthenticated requests (and
-11 with another source's token) for a source, then its real client's
-batch succeeds.
+count against a source's budget; the failure counter throttles only
+failures, so it can't lock anyone out. Tests: 11 unauthenticated requests
+(and 11 with another source's token) for a source, then its real client's
+batch succeeds; 700 requests with bad tokens within a minute, so the
+failure counter has tripped, then a real client's batch succeeds.
 
 ### Slow and large pushes
 
@@ -400,6 +409,15 @@ it. Tests:
   `memory_save` in a loop; every call either succeeds or gets retryable
   `store.busy`, every `request_id` succeeds within 3 retries spaced by the
   slice bound, and the sync's items all arrive.
+- PR 1: a commit of three slices whose second slice fails (an injected
+  error) is retried and completes with the full new generation; with the
+  retries also failing, the run stays committing, a push gets
+  `source.busy`, and a reopen of the signet finishes it. Either way, the
+  source then holds exactly the staged generation (items, search, FTS,
+  embedding queue and ID rows), nothing of the previous generation that
+  the new one didn't see, and the staging database is empty.
+- PR 1: a deletion slice of 1,000 unseen items, with their search, FTS,
+  embedding and ID rows, holds the writer under 1 s (plain step).
 
 ### Migration
 
@@ -414,10 +432,12 @@ needs its token variable set in config.
 ### Restarts and concurrent removal
 
 A restart mid-run leaves a `running` row and staged rows; open fails the
-run and empties staging. `adopt remove` while a run is going revokes
-tokens, then takes the source's run lock (cancelling the run's context),
-then deletes, so no run can commit into a removed source; each commit
-transaction rechecks the source is active.
+run and drops them, unless the run was committing, which open finishes
+from staging. `adopt remove` while a run is going revokes tokens, then
+takes the source's run lock (cancelling a run still staging), then
+deletes, dropping any pending commit's staged rows, so no run can commit
+into a removed source; each commit transaction rechecks the source is
+active.
 
 ### Disk
 
