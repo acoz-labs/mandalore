@@ -2,6 +2,8 @@ package droid
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -1282,5 +1284,103 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 	f.now = f.now.Add(FindabilityRest)
 	if in := queue(); len(in) != 2 {
 		t.Fatalf("after a day both are offered again: %+v", in)
+	}
+}
+
+// fixtureChaincode captures a synthetic page as a chain code.
+func fixtureChaincode(t *testing.T, f *fixture, key, text string) string {
+	t.Helper()
+	u, status := "https://example.com/"+key, 200
+	r, err := f.m.Typed().SaveChaincodeIdempotent(key, memory.ChaincodeWrite{Request: key, Kind: "page", Title: "Page " + key, Origin: "fetched",
+		URL: &u, FinalURL: &u, Status: &status, MediaType: "text/html", Content: []byte("<p>" + key + "</p>"), Text: &text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.ChaincodeID
+}
+
+// Findability offers attachment and chain-code pieces after puck pieces;
+// their labels reach search, an attachment's new version retires its
+// labels, health counts each class, and revert withdraws them.
+func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
+	f := newFixture(t)
+	_, block := f.puck("findability-class-01", "Beds", "<p>Cedar planks for the raised beds.</p>")
+	garden := memory.Scope{Kind: "project", ID: "garden"}
+	text, name, media := "Compost turns in six weeks.", "compost.txt", "text/plain"
+	att, err := f.m.Typed().SaveAttachmentIdempotent("findability-att-0001", memory.AttachmentWrite{Scope: &garden, Name: &name, MediaType: &media, Content: []byte(text)},
+		memory.Extracted{Text: &text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := fixtureChaincode(t, f, "findability-chc-01", "Mulch keeps moisture in.")
+	b, err := Queue(f.m, f.now)
+	if err != nil || b.UnlabelledByClass["puck"] != 1 || b.UnlabelledByClass["attachment"] != 1 || b.UnlabelledByClass["chaincode"] != 1 || b.Unlabelled != 1 {
+		t.Fatalf("backlog %+v %v", b, err)
+	}
+	var tr Triggers
+	if err := tr.Scan(f.m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Queue(f.m, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := Claim(f.m, "droid-a", []string{TypeFindability}, DefaultLimits, f.now)
+	if err != nil || job == nil {
+		t.Fatalf("claim: %+v %v", job, err)
+	}
+	var in struct {
+		Items []memory.Piece `json:"items"`
+	}
+	if err := json.Unmarshal(job.Inputs, &in); err != nil || len(in.Items) != 3 {
+		t.Fatalf("inputs %s %v", job.Inputs, err)
+	}
+	if in.Items[0].BlockID != block || in.Items[1].Class != "attachment" || in.Items[1].OwnerID != att.AttachmentID || in.Items[1].VersionID != att.VersionID ||
+		in.Items[2].Class != "chaincode" || in.Items[2].OwnerID != chain || in.Items[2].Text == "" {
+		t.Fatalf("order and shape %+v", in.Items)
+	}
+	attItem, chainItem := in.Items[1].ItemID, in.Items[2].ItemID
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindLabel, ItemID: attItem, Label: "Compost timing"},
+		{Kind: KindLabel, ItemID: chainItem, Label: "Mulch and moisture"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Labels) != 2 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	store, _ := f.m.Store()
+	label := func(item string) string {
+		var l sql.NullString
+		if err := store.DB().Reader().QueryRow("SELECT label FROM search_items WHERE item_id = ?", item).Scan(&l); err != nil {
+			t.Fatal(err)
+		}
+		return l.String
+	}
+	if label(attItem) != "Compost timing" || label(chainItem) != "Mulch and moisture" {
+		t.Fatalf("labels in search: %q %q", label(attItem), label(chainItem))
+	}
+	if b, _ := Queue(f.m, f.now); b.UnlabelledByClass["attachment"] != 0 || b.UnlabelledByClass["chaincode"] != 0 {
+		t.Fatalf("after labelling %+v", b)
+	}
+	// A new attachment version is new text: its pieces wait for a label.
+	text2 := "Compost turns in five weeks in summer."
+	if _, err := f.m.Typed().SaveAttachmentIdempotent("findability-att-0002", memory.AttachmentWrite{AttachmentID: att.AttachmentID, BaseVersion: att.VersionID, Content: []byte(text2)},
+		memory.Extracted{Text: &text2}); err != nil {
+		t.Fatal(err)
+	}
+	if label(attItem) != "" {
+		t.Fatalf("the new version kept the old label %q", label(attItem))
+	}
+	reverted, err := Revert(f.m, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := map[string]Reverted{}
+	for _, r := range reverted {
+		notes[r.Item] = r
+	}
+	if notes[chainItem].By != "withdrawn" || !strings.Contains(notes[attItem].Note, "attachment changed") {
+		t.Fatalf("revert %+v", reverted)
+	}
+	if label(chainItem) != "" {
+		t.Fatalf("revert left %q", label(chainItem))
 	}
 }
