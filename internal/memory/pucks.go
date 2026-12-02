@@ -103,7 +103,9 @@ type Block struct {
 	Seq       int64   `json:"seq"`
 	HTML      *string `json:"html,omitempty"`
 	RecordID  *string `json:"record_id,omitempty"`
-	removed   bool
+	// Removed marks a block taken off the page, in a page's change events;
+	// get lists live blocks only.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // Takeaway is a record revision saved with this puck as its source.
@@ -304,7 +306,7 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 	}
 	live := 0
 	for _, blk := range p.Blocks {
-		if !blk.removed {
+		if !blk.Removed {
 			live++
 		}
 	}
@@ -341,7 +343,7 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		if w.BaseVersion != cur.VersionID {
 			return BlockReceipt{}, &StaleBlockError{Current: *cur}
 		}
-		if cur.removed {
+		if cur.Removed {
 			return BlockReceipt{}, invalidInput("blocks[%d]: the block was removed; add a new one", i)
 		}
 		if w.Type != "" && w.Type != cur.Type {
@@ -401,7 +403,7 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	case cur == nil:
 		last := ""
 		for _, b := range p.Blocks {
-			if !b.removed && b.Position > last {
+			if !b.Removed && b.Position > last {
 				last = b.Position
 			}
 		}
@@ -423,14 +425,14 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		return BlockReceipt{}, invalidInput("blocks[%d]: the change leaves the block as it is", i)
 	}
 	next.VersionID = signetdb.NewID("bv")
-	next.removed = w.Remove
+	next.Removed = w.Remove
 	var parent any
 	if cur != nil {
 		parent = cur.VersionID
 	}
 	if _, err := tx.ExecContext(bg, `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, next.VersionID, next.BlockID, parent, next.Position, textPtr(next.HTML), textPtr(next.RecordID),
-		next.removed, next.Seq, tx.WriteID); err != nil {
+		next.Removed, next.Seq, tx.WriteID); err != nil {
 		return BlockReceipt{}, err
 	}
 	if cur != nil {
@@ -438,7 +440,7 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	} else {
 		p.Blocks = append(p.Blocks, next)
 	}
-	return BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.removed, Sanitized: w.Sanitized}, nil
+	return BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.Removed, Sanitized: w.Sanitized}, nil
 }
 
 func equalPtr(a, b *string) bool {
@@ -459,7 +461,7 @@ func sortBlocks(blocks []Block) {
 func positionAfter(blocks []Block, after, self string) (string, error) {
 	var live []Block
 	for _, b := range blocks {
-		if !b.removed && b.BlockID != self {
+		if !b.Removed && b.BlockID != self {
 			live = append(live, b)
 		}
 	}
@@ -533,7 +535,7 @@ func loadPuck(q querier, id string) (Puck, string, error) {
 	if p.Scope, err = parseScope(scope); err != nil {
 		return p, "", err
 	}
-	rows, err := q.QueryContext(bg, `SELECT b.block_id, b.type, v.version_id, v.position, v.seq, v.html, v.record_id, v.removed
+	rows, err := q.QueryContext(bg, `SELECT b.block_id, b.type, v.version_id, v.position, v.seq, v.html, v.record_id, v.Removed
 		FROM puck_blocks b JOIN block_versions v ON v.block_id = b.block_id
 		AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
 		WHERE b.puck_id = ?`, id)
@@ -544,7 +546,7 @@ func loadPuck(q querier, id string) (Puck, string, error) {
 	for rows.Next() {
 		var b Block
 		var html, record sql.NullString
-		if err := rows.Scan(&b.BlockID, &b.Type, &b.VersionID, &b.Position, &b.Seq, &html, &record, &b.removed); err != nil {
+		if err := rows.Scan(&b.BlockID, &b.Type, &b.VersionID, &b.Position, &b.Seq, &html, &record, &b.Removed); err != nil {
 			return p, "", err
 		}
 		b.HTML, b.RecordID = ptr(html), ptr(record)
@@ -570,7 +572,7 @@ func (s *Service) Puck(id string) (Puck, error) {
 		}
 		live := p.Blocks[:0]
 		for _, b := range p.Blocks {
-			if !b.removed {
+			if !b.Removed {
 				live = append(live, b)
 			}
 		}

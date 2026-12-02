@@ -454,7 +454,7 @@ for (const [id, fn] of [["enroll", enroll], ["login", login]]) {
 <button id="enroll" class="primary">Create passkey</button><p id="status" role="status"></p>{{end}}
 
 {{define "login"}}<h1>Owner sign-in</h1>
-<p><strong>{{.Client}}</strong> wants to connect to your memory. Sign in with your owner passkey to review it.</p>
+{{if .Client}}<p><strong>{{.Client}}</strong> wants to connect to your memory. Sign in with your owner passkey to review it.</p>{{else}}<p>Sign in with your owner passkey to open this page.</p>{{end}}
 <button id="login" class="primary">Sign in with passkey</button><p id="status" role="status"></p>{{end}}
 
 {{define "consent"}}<h1>Connect {{.Client}}?</h1>

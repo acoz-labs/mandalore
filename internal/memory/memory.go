@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 type Scope struct {
@@ -96,6 +98,9 @@ type Authorship struct {
 	// JobID names the droid job a write was made for (writes.job_id,
 	// 11-droid.md); it isn't part of a document.
 	JobID string `json:"-"`
+	// Via overrides the store's surface for this author's writes: the
+	// owner's edits from a puck page are 'page' (07-pucks-and-holotable.md).
+	Via signetdb.Via `json:"-"`
 }
 type Evidence struct {
 	Basis      string   `json:"basis"`

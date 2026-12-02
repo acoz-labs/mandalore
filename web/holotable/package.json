@@ -1,0 +1,9 @@
+{
+  "name": "mandalore-holotable",
+  "private": true,
+  "type": "module",
+  "description": "Mandalore's puck page tooling: the opt-in real-browser test (bin/holotable-browser-test). Installed with npm ci --ignore-scripts.",
+  "devDependencies": {
+    "puppeteer-core": "26.0.0"
+  }
+}

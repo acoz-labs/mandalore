@@ -14,7 +14,9 @@ const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 var prefixes = map[string]bool{"rec": true, "rev": true, "att": true, "todo": true, "puck": true, "blk": true,
 	"chc": true, "cit": true, "job": true, "prp": true, "wr": true, "signet": true, "mig": true,
 	// Puck and block versions (#312 PR 3).
-	"pv": true, "bv": true}
+	"pv": true, "bv": true,
+	// To-do versions (#312 PR 4).
+	"tv": true}
 
 // NewID returns "<prefix>-<ULID in lowercase>": 48 bits of milliseconds and
 // 80 random bits. It panics on an unknown prefix, a programming error.

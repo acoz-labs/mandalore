@@ -1,0 +1,160 @@
+// Mandalore's puck page script: the page's only script, loaded by nonce.
+// It never reads a block's content as code, never builds a selector or a
+// URL from block content, and puts signet text in with textContent. An
+// html block's HTML arrives sanitized by the server and goes in through a
+// <template>, which runs nothing on insertion.
+"use strict";
+(() => {
+  const main = document.getElementById("puck");
+  const blocks = document.getElementById("blocks");
+  const status = document.getElementById("status");
+  const puck = main.dataset.puck;
+  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  let seq = Number(main.dataset.seq) || 0;
+
+  const say = (text) => { status.textContent = text; };
+
+  // A block's section, found by comparing data attributes, not by a
+  // selector built from content.
+  const sectionOf = (id) => Array.from(blocks.children).find((s) => s.dataset.block === id);
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+
+  function renderRecord(view) {
+    const box = el("div", "record");
+    if (view.state === "withdrawn") { box.append(el("p", "withdrawn", "This record was withdrawn.")); return box; }
+    if (view.state === "missing") { box.append(el("p", "withdrawn", "This record isn't in this signet.")); return box; }
+    if (view.state === "conflict") box.append(el("p", "conflict", "This record is in conflict: its current versions differ."));
+    for (const h of view.heads || []) {
+      const a = el("article", "head");
+      a.append(el("h2", "", h.summary), el("p", "body", h.body));
+      a.append(el("p", "provenance", (h.actor || "") + (h.harness ? " via " + h.harness : "") + ", " + h.at));
+      box.append(a);
+    }
+    return box;
+  }
+
+  function renderTodos(todos) {
+    const list = el("ul", "todos");
+    if (!todos || todos.length === 0) { list.append(el("li", "empty", "No open to-dos.")); return list; }
+    for (const t of todos) {
+      const li = el("li");
+      li.dataset.todo = t.todo_id;
+      li.dataset.version = t.version_id;
+      const b = el("button", "tick", "Done");
+      b.type = "button";
+      li.append(b, document.createTextNode(" "), el("span", "todo-title", t.title));
+      if (t.notes) li.append(el("span", "todo-notes", t.notes));
+      list.append(li);
+    }
+    return list;
+  }
+
+  function renderHTML(html) {
+    const box = el("div", "content");
+    const t = document.createElement("template");
+    t.innerHTML = html; // sanitized on the server; a template runs nothing
+    box.append(t.content);
+    return box;
+  }
+
+  // place puts a section in position order.
+  function place(section) {
+    const pos = section.dataset.position;
+    const after = Array.from(blocks.children).find((s) => s !== section &&
+      (s.dataset.position > pos || (s.dataset.position === pos && s.dataset.block > section.dataset.block)));
+    blocks.insertBefore(section, after || null);
+  }
+
+  // applyBlock applies a block change from the event stream.
+  function applyBlock(b) {
+    let section = sectionOf(b.block_id);
+    if (b.removed) { if (section) section.remove(); return; }
+    if (!section) {
+      section = el("section", "block block-" + b.type);
+      section.dataset.block = b.block_id;
+      section.dataset.type = b.type;
+    }
+    section.dataset.version = b.version_id;
+    section.dataset.position = b.position;
+    if (b.type === "html") {
+      const button = el("button", "edit-html", "Edit");
+      button.type = "button";
+      section.replaceChildren(renderHTML(b.html || ""), button);
+    }
+    else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
+    place(section);
+  }
+
+  function applyLive(kind, data) {
+    const section = sectionOf(data.block_id);
+    if (!section) return;
+    if (kind === "record") section.replaceChildren(renderRecord(data.view));
+    if (kind === "todos") section.replaceChildren(renderTodos(data.todos));
+  }
+
+  async function edit(ops) {
+    const r = await fetch("/p/" + encodeURIComponent(puck) + "/edits", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ edit_id: crypto.randomUUID(), ops }),
+    });
+    if (r.status === 409) say("Changed elsewhere; showing the current version.");
+    else if (!r.ok) say("Not saved (" + r.status + ").");
+    else say("Saved.");
+  }
+
+  blocks.addEventListener("click", (ev) => {
+    const tick = ev.target.closest("button.tick");
+    if (tick) {
+      const li = tick.closest("li");
+      const section = tick.closest("section");
+      edit([{ op: "tick", block_id: section.dataset.block, todo_id: li.dataset.todo, base_version: li.dataset.version }]);
+      return;
+    }
+    const open = ev.target.closest("button.edit-html");
+    if (open) {
+      const section = open.closest("section");
+      const box = section.querySelector(".content");
+      const area = el("textarea", "html-editor");
+      area.value = box ? box.innerHTML : "";
+      const save = el("button", "save-html", "Save");
+      save.type = "button";
+      save.addEventListener("click", () => {
+        edit([{ op: "html", block_id: section.dataset.block, base_version: section.dataset.version, html: area.value }]);
+      });
+      section.append(area, save);
+    }
+  });
+
+  // An Edit button on each html block.
+  for (const s of blocks.children) {
+    if (s.dataset.type === "html") {
+      const b = el("button", "edit-html", "Edit");
+      b.type = "button";
+      s.append(b);
+    }
+  }
+
+  const source = new EventSource("/p/" + encodeURIComponent(puck) + "/events?since=" + seq);
+  source.addEventListener("block", (ev) => {
+    const b = JSON.parse(ev.data);
+    if (ev.lastEventId) seq = Number(ev.lastEventId);
+    applyBlock(b);
+  });
+  source.addEventListener("puck", (ev) => {
+    const p = JSON.parse(ev.data);
+    document.getElementById("title").textContent = p.title;
+    document.title = p.title;
+    if (ev.lastEventId) seq = Number(ev.lastEventId);
+  });
+  source.addEventListener("record", (ev) => applyLive("record", JSON.parse(ev.data)));
+  source.addEventListener("todos", (ev) => applyLive("todos", JSON.parse(ev.data)));
+  source.addEventListener("open", () => say(""));
+  source.addEventListener("error", () => say("Reconnecting…"));
+})();
