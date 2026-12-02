@@ -18,37 +18,41 @@ and row 4 of `13-build-plan.md`). Where they differ the note wins. Every
 deviation is written into the PR that makes it and folded back into the
 note's build decisions in that PR, as builds 1–3 did.
 
-The issue is L, so it ships as **seven PRs**, each `Refs #330`, each
+The issue is L, so it ships as **eight PRs**, each `Refs #330`, each
 reviewable alone and approved on its exact head, with `main` building and
 `bin/ci` passing after every merge. #283 created the attachment, to-do,
 chain-code and citation tables, so the build needs one schema step, in
 PR 2: indexes and one new history table for attachment text (below). That
-step is the next one after `main` when PR 2 merges: 4 if it merges before
-#320's step, else 5. The lead hears before it goes up, so the requester can
+step is the next one after `main` when PR 2 merges: 5 if #320's step 4
+(PR #331) has merged by then, as expected, else 4. The lead hears before it goes up, so the requester can
 object. PR 1 carries this plan and then the text extractor; later PRs update
-this file when course changes. PR 3 depends on nothing before it and runs
-beside PR 2.
+this file when course changes. PR 4 (the fetcher) depends on nothing
+before it and runs beside PRs 2 and 3.
 
 | PR | Scope | Files | Proof |
 | --- | --- | --- | --- |
 | 1 | This plan; the text extractor as a library nothing calls yet: HTML main content, PDF per page, text types; the candidate test on a synthetic page set; extraction in a bounded child process | new `internal/extract/` (formats, child protocol, candidate test, `testdata/pages/`), `cmd/mandalore` (hidden `extract` child entry), `go.mod`, `NOTICE`, `bin/ci` (plain-step pattern), `12-chain-codes.md` (the choice and the test) | The candidate table (each library's score on every synthetic page, its licence and dependency weight) committed as a test that fails if the chosen extractor's score drops; the bomb table (deep nesting, huge and looping streams, object loops, a declared length far over the input, decompression bombs, quadratic HTML), run on macOS and Linux, each ending within the child's bounds as a failed extraction; forged structure (form feeds, `#` lines in content) escaped; output cut at 2 MiB on a piece boundary and marked; the child makes no network request |
 | 2 | Schema step; the full to-do store and `todo_save`; attachments, their stored text and `attachment_save`; `get` on both; to-dos and attachments in `bounty_prime` and `search`; embedding by allow-list; the Creed | `internal/signetdb` (step), `internal/memory` (to-do and attachment stores, the page's tick, `CheckDB` rules), `internal/searchindex` (classes `todo`, `attachment`; embedded classes), `internal/server/embedding.go`, `tools3.go`, `tools.go`, `internal/creed`, `internal/backup/drill.go`, `05-mcp-surface.md`, `01-data-model.md`, `02-retrieval.md` | Each tool's contract: create, change, order, archive, `item.stale`, idempotent retry, grants, limits; a page tick updates the to-do's search entry; search finds attachment pieces and to-dos only when asked; `memory_context` never injects them; nothing but records, journal entries and adopted items is queued for embedding, before or after a restart; backfill equals the incremental index; work-count and cost guards for both tools, seeded with every row kind |
-| 3 | The safe fetcher as a library nothing calls yet | new `internal/fetch/` | Acceptance 1: the address table below, row by row, through a test resolver and local test servers, with no row reaching a non-public listener; redirects, cookies, credentials, proxy, deadline, size cap, encoding and type refusals each as a case |
-| 4 | Chain codes: `chaincode_capture` (fetched URL, supplied file, image with description), de-duplication, the rate limit and storage cap, `get` on a chain code, the `chaincode` search class; the snapshot browser test | `internal/memory` (chain-code store), `internal/server` (tool, limiter, config), `internal/searchindex`, `internal/creed`, `bin/holotable-browser-test` (snapshot rows), `docs/server.md`, `12-…`, `05-…` | Acceptance 1 again through the tool; acceptance 4 in a real browser; de-duplication (same bytes, same URL with new bytes, bytes after a removal, supplied bytes equal to fetched ones); rate limit and storage cap answer `limit.exceeded`; chain codes appear only in `search` with `in: ["chaincode"]` and never in `memory_context`; work-count and cost guards for capture |
-| 5 | Citations: `cites` on `memory_save` and on `puck_save` block changes, quote verification, carry-forward to new versions, citations in `get`; the owner's chain-code page `/c/<id>` that inline cites link to | `internal/memory` (citations, `CheckDB` rules), `internal/server` (tools, `/c/` page, `pagePath`), `internal/holotable` (cite links), `bin/holotable-browser-test` (chain-code page rows), `docs/server.md`, `docs/releases/3.0.0.md` (owner step for `/c/`), `07-…`, `12-…`, `05-…` | Acceptance 2: a matching quote saves with its exact range; a quote not in the text, a removed chain code and an out-of-range locator are each `input.invalid` with nothing saved; history keeps each version's citations; carry-forward in each case below; the chain-code page renders hostile extracted text inert in a real browser; cost guards for `memory_save` and `puck_save` with `cites` |
-| 6 | `mandalore chaincode import-bookmarks` | `cmd/mandalore` (command), new `internal/bookmarks/` (parser), `internal/memory` (bulk import write), the CLI's help, `12-…` | Acceptance 3: a test that fails on any outbound request (dialer and resolver both trap) imports a synthetic export; non-http schemes and URLs with user info skipped and counted; duplicate URLs imported once; re-import reuses existing bookmarks; one citing record; the 20,000-bookmark cap; the parser's bounds on hostile input; the bookmarks package imports no network package |
-| 7 | The `findability` job for attachment and chain-code pieces; chain-code removal proposals in `organisation-audit`; `/b/` refusing removed snapshots; closing | `internal/droid`, `internal/server/droid.go`, `pages.go`, `internal/searchindex` (labels), `internal/memory` (removal), `11-droid.md`, `12-…`, this plan's closing section | Acceptance 5: a chain code no current version cites, older than 7 days, is proposed, not removed; accepting removes text and snapshot and keeps metadata and citations, and `/b/` stops serving the snapshot; a chain code cited since the proposal lapses it; a currently cited one can't be proposed; a declined one isn't proposed again until its citations change; labels reach search and retire when an attachment changes; every acceptance item mapped to its merged PR |
+| 3 | Large request bodies for authenticated clients: up to 11 MiB for a `tools/call` of `attachment_save` or `chaincode_capture`, 64 KiB for everything else, one large request at a time | `internal/server` (`serve`, `authorship.go`, `tools.go`, the two tools' input limits), `docs/server.md`, `05-…`, `12-…` | Acceptance 7–9 below: a 5 MiB PDF saves and extracts through `attachment_save`; an unauthenticated request over 64 KiB is never buffered and its connection closes (a chunked body that never ends); a large request held inside the tool makes the next one get 503; a large body to any other method, a batch, a read client or the droid is 413; h2c is refused; peak resident size and heap with a full-size request running and the next waiting, measured and stated in the PR; the attacker pass over auth ordering, slow bodies, many concurrent large requests and base64 expansion |
+| 4 | The safe fetcher as a library nothing calls yet | new `internal/fetch/` | Acceptance 1: the address table below, row by row, through a test resolver and local test servers, with no row reaching a non-public listener; redirects, cookies, credentials, proxy, deadline, size cap, encoding and type refusals each as a case |
+| 5 | Chain codes: `chaincode_capture` (fetched URL, supplied file, image with description), de-duplication, the rate limit and storage cap, `get` on a chain code, the `chaincode` search class; the snapshot browser test | `internal/memory` (chain-code store), `internal/server` (tool, limiter, config), `internal/searchindex`, `internal/creed`, `bin/holotable-browser-test` (snapshot rows), `docs/server.md`, `12-…`, `05-…` | Acceptance 1 again through the tool; acceptance 4 in a real browser; de-duplication (same bytes, same URL with new bytes, bytes after a removal, supplied bytes equal to fetched ones); a 5 MiB PDF supplied through the tool saves and extracts (acceptance 7); rate limit and storage cap answer `limit.exceeded`; chain codes appear only in `search` with `in: ["chaincode"]` and never in `memory_context`; work-count and cost guards for capture |
+| 6 | Citations: `cites` on `memory_save` and on `puck_save` block changes, quote verification, carry-forward to new versions, citations in `get`; the owner's chain-code page `/c/<id>` that inline cites link to | `internal/memory` (citations, `CheckDB` rules), `internal/server` (tools, `/c/` page, `pagePath`), `internal/holotable` (cite links), `bin/holotable-browser-test` (chain-code page rows), `docs/server.md`, `docs/releases/3.0.0.md` (owner step for `/c/`), `07-…`, `12-…`, `05-…` | Acceptance 2: a matching quote saves with its exact range; a quote not in the text, a removed chain code and an out-of-range locator are each `input.invalid` with nothing saved; history keeps each version's citations; carry-forward in each case below; the chain-code page renders hostile extracted text inert in a real browser; cost guards for `memory_save` and `puck_save` with `cites` |
+| 7 | `mandalore chaincode import-bookmarks` | `cmd/mandalore` (command), new `internal/bookmarks/` (parser), `internal/memory` (bulk import write), the CLI's help, `12-…` | Acceptance 3: a test that fails on any outbound request (dialer and resolver both trap) imports a synthetic export; non-http schemes and URLs with user info skipped and counted; duplicate URLs imported once; re-import reuses existing bookmarks; one citing record; the 20,000-bookmark cap; the parser's bounds on hostile input; the bookmarks package imports no network package |
+| 8 | The `findability` job for attachment and chain-code pieces; chain-code removal proposals in `organisation-audit`; `/b/` refusing removed snapshots; closing | `internal/droid`, `internal/server/droid.go`, `pages.go`, `internal/searchindex` (labels), `internal/memory` (removal), `11-droid.md`, `12-…`, this plan's closing section | Acceptance 5: a chain code no current version cites, older than 7 days, is proposed, not removed; accepting removes text and snapshot and keeps metadata and citations, and `/b/` stops serving the snapshot at once; the weekly sweep, run with its clock moved past 30 days, then deletes the bytes; a chain code cited since the proposal lapses it; a currently cited one can't be proposed; a declined one isn't proposed again until its citations change; labels reach search and retire when an attachment changes; every acceptance item mapped to its merged PR |
 
 Acceptance items, by the PR that proves them:
 
 | # | Acceptance item | Proved by |
 | --- | --- | --- |
-| 1 | Capture refuses every non-public address in a test table, including a DNS answer that changes between check and connect and a redirect to any of them | PR 3 on the fetcher, PR 4 again through `chaincode_capture` |
-| 2 | A matching quote saves with its exact range; a quote not in the text is `input.invalid` | PR 5 |
-| 3 | A bookmark export imports without fetching, skips non-http schemes, imports duplicate URLs once | PR 6 |
-| 4 | A captured HTML snapshot downloaded from the server can't run script on the server's origin, in a real browser | PR 4 (`/b/`), PR 5 again for the chain-code page |
-| 5 | An uncited chain code is proposed for removal, not removed; accepting removes text and snapshot and keeps metadata | PR 7 |
+| 1 | Capture refuses every non-public address in a test table, including a DNS answer that changes between check and connect and a redirect to any of them | PR 4 on the fetcher, PR 5 again through `chaincode_capture` |
+| 2 | A matching quote saves with its exact range; a quote not in the text is `input.invalid` | PR 6 |
+| 3 | A bookmark export imports without fetching, skips non-http schemes, imports duplicate URLs once | PR 7 |
+| 4 | A captured HTML snapshot downloaded from the server can't run script on the server's origin, in a real browser | PR 5 (`/b/`), PR 6 again for the chain-code page |
+| 5 | An uncited chain code is proposed for removal, not removed; accepting removes text and snapshot and keeps metadata | PR 8 |
 | 6 | Merged to `main` after review; no tag, release or deploy | Every PR |
+| 7 | A 5 MiB PDF supplied through `attachment_save`, and the same through `chaincode_capture`, saves and extracts in a test (the requester's addition) | PR 3 (`attachment_save`), PR 5 (`chaincode_capture`) |
+| 8 | An unauthenticated request over 64 KiB is refused before its body is buffered (never buffered, and the connection closed), in a test (the requester's addition) | PR 3 |
+| 9 | Peak memory under the cap on concurrent large uploads is measured and stated in the PR, bounded by construction (the requester's addition) | PR 3, rechecked in PR 5 for capture |
 
 ### Deviations from the notes
 
@@ -57,25 +61,25 @@ it.
 
 | Deviation | Note and section | PR |
 | --- | --- | --- |
-| Files supplied through `attachment_save` and `chaincode_capture` are capped by what one MCP request carries (64 KiB of JSON, about 46 KiB of file), not 8 MiB. The 8 MiB limit stays in the store for a later upload path. Raising the MCP body cap to carry 11 MiB of base64 raises every request's memory cost, unauthenticated ones included, and no agent can write 8 MiB of base64 as tool output anyway; build 3 left the puck block limit the same way. **The plan review should rule on this one.** | 05, open question "Large uploads"; 12, Limits | 2, 4 |
-| A new history table, `attachment_text (version_id PRIMARY KEY REFERENCES attachment_versions, text)`, holds each attachment version's extracted text, as `chaincode_text` does for chain codes. Search is derived and rebuilt at every signet open and under the write lock; deriving attachment text there would start an extraction child per attachment inside the lock | 01, Blobs and attachments | 2 |
+| Large uploads (the requester's ruling): files keep note 12's 8 MiB, carried as strict base64 in the tool call. A client whose tool list includes `attachment_save` or `chaincode_capture` (write access, not the droid) may send one MCP request body up to 11 MiB, for a `tools/call` of one of those two tools only; every other request, and every request before authentication, keeps 64 KiB. One large request runs at a time server-wide and at most one per device, holding its slot until the response is written. The body isn't decoded straight into the blob: the MCP SDK reads and parses the whole JSON-RPC message before a tool sees it, so memory is bounded by one request's copies (listed under Risks) and measured. A one-time upload URL would use less memory (one streamed buffer, no base64, no SDK copies); it isn't chosen because it adds a public path for the firewall allowlist and a two-step contract (get a URL, upload, then cite the upload in the tool call) that every harness must learn. If PR 3's measured peak is too high, it is the fallback | 05, open question "Large uploads" (settled); 12, Limits | 3, 5 |
+| A new history table, `attachment_text (attachment_id, blob_sha256, version_id REFERENCES attachment_versions, text, PRIMARY KEY (attachment_id, blob_sha256))`, holds an attachment's extracted text once per content, as `chaincode_text` does for chain codes: `version_id` is the version that first stored those bytes, and a rename, a note change or a return to earlier bytes reads the same row by one indexed lookup, with nothing copied. Search is derived and rebuilt at every signet open and under the write lock; deriving attachment text there would start an extraction child per attachment inside the lock | 01, Blobs and attachments | 2 |
 | Attachment, chain-code and to-do text is searched by keyword only and listed apart from records in `search` (`attachments`, `chaincodes`, `todos`), as puck text is since build 3, not fused with records by class weight. Embedding becomes an allow-list (records, journal entries, adopted items), which also stops today's restart from queueing puck pieces | 02, "What is indexed" and fusion; 05, build decisions | 2 |
 | The public evaluation set doesn't grow with attachment questions: those classes never enter the fused ranking `memory_context` uses, so there is nothing for the set to score | 02, Evaluation reports | 2 |
 | Extracted text has one format for every type, so locators need no extra columns: UTF-8 lines, headings as Markdown heading lines (`#` to `######`), PDF pages separated by a form feed (U+000C). Content can't forge structure: a form feed in content becomes a space and a content line starting with `#` gets a leading backslash. Agents quote the text as `get` shows it | 12, Capture and Citations | 1 |
 | Extraction runs in a child process of the server's own binary, so a library's runaway parse is ended by the operating system and a parent's kill, not by guards around it | 12, Capture | 1 |
-| One new error code, `capture.failed` (retryable): the fetch timed out, the connection failed, or extraction failed. A refused URL, address, scheme, port or type is `input.invalid` with the reason, since retrying can't help. `attachment_save` doesn't fail on extraction: it saves without text and its receipt says so | 05, "Errors" | 2, 3, 4 |
-| An image's text is the optional agent-written description (at most 4 KiB), stored as its `chaincode_text` when the chain code is created; any text on an `image` chain code is agent-supplied by construction, and `get` and search results say so. A later capture of the same image keeps the first one's text, or none (the restore drill dates a chain code's text by its creating write) | 12, open question "Screenshots' text" (settled by the requester) | 4 |
-| Every chain code has at least one `chaincode_captures` row, bookmarks and supplied files included, so one index finds every chain code by URL. A capture with no `final_url` and no `http_status` is claimed (supplied or imported), not fetched | 01, Chain codes | 4 |
-| Character ranges count Unicode code points in the extracted text | 12, Citations | 5 |
-| A version that omits `cites` keeps its parents' citations (copied as new rows naming the new version, deduplicated by chain code and range across parents); `cites: []` clears them; a carried citation of a chain code removed since is dropped and the receipt names it. Page edits carry citations the same way. Without this, correcting a typo would silently drop what a record relied on | 12, Citations | 5 |
-| An inline `<cite data-chaincode>` links to the chain-code page only when its block version cites that chain code; otherwise it shows the bare ID as in build 3. Nothing is refused, so blocks saved in build 3 and the owner's page edits keep working | 07, "Binding to live records" | 5 |
-| Cited links go to a new owner page, `/c/<chaincode-id>`, showing the extracted text (as text) with the cited range marked and a download link for the snapshot. It's a new public path for the firewall allowlist | 07, "Binding to live records"; 13, "New public paths" | 5 |
-| Capture's rate limit counts every call that reaches the fetcher or the store, refused ones included, in server memory per installation and signet; a restart resets it. Total chain-code storage is kept as a running total in server memory, summed once at open and updated by each capture and removal, so a capture reads no more than its own rows | 12, Limits | 4 |
-| Bookmark URLs are compared after lowercasing scheme and host, dropping a default port and a trailing slash; paths keep their case. A re-import reuses an existing, unremoved bookmark chain code with the same URL. A bookmark's folder path, tags and note are its `chaincode_text`, so they're searchable. The import's record cites every bookmark, beyond `memory_save`'s 20 | 12, One-time bookmark import | 6 |
-| "Cited" means cited by a record's current visible head or by the current version of a live block in an unarchived puck. The note's two rules become: a chain code no current version cites is proposed once it is 7 days old (so a capture isn't proposed before the save that cites it), whether it was never cited, cited only by superseded versions, or cited only by withdrawn records or archived pucks. Without this, a chain code dropped by `cites: []` stays forever | 11, First jobs; 12, Removal | 7 |
-| Removal proposals are signet-wide (chain codes have no bounty), so they show at session start under the existing one-line rule. At most 20 candidates per `organisation-audit` job, oldest first, within 8 KiB of inputs | 11, Proposals | 7 |
-| Context labels for chain-code pieces are keyed by the chain code (its text never changes); attachment labels by attachment version, so a new version retires them without build 3's write-order rule | 01, `context_labels`; 11, build decisions | 7 |
-| `/b/<sha256>` refuses a blob named only by removed chain codes, so a removed snapshot stops being served at once; board images and attachments are unaffected. The bytes stay in the database, exports and backups until the weekly sweep deletes them 30 days later | 01, Blobs; 12, Removal | 7 |
+| One new error code, `capture.failed` (retryable): the fetch timed out, the connection failed, or extraction failed. A refused URL, address, scheme, port or type is `input.invalid` with the reason, since retrying can't help. `attachment_save` doesn't fail on extraction: it saves without text and its receipt says so | 05, "Errors" | 2, 4, 5 |
+| An image's text is the optional agent-written description (at most 4 KiB), stored as its `chaincode_text` when the chain code is created; any text on an `image` chain code is agent-supplied by construction, and `get` and search results say so. A later capture of the same image keeps the first one's text, or none (the restore drill dates a chain code's text by its creating write) | 12, open question "Screenshots' text" (settled by the requester) | 5 |
+| Every chain code has at least one `chaincode_captures` row, bookmarks and supplied files included, so one index finds every chain code by URL. A capture with no `final_url` and no `http_status` is claimed (supplied or imported), not fetched | 01, Chain codes | 5 |
+| Character ranges count Unicode code points in the extracted text | 12, Citations | 6 |
+| A version that omits `cites` keeps its parents' citations (copied as new rows naming the new version, deduplicated by chain code and range across parents); `cites: []` clears them; a carried citation of a chain code removed since is dropped and the receipt names it. Page edits carry citations the same way. Without this, correcting a typo would silently drop what a record relied on | 12, Citations | 6 |
+| An inline `<cite data-chaincode>` links to the chain-code page only when its block version cites that chain code; otherwise it shows the bare ID as in build 3. Nothing is refused, so blocks saved in build 3 and the owner's page edits keep working | 07, "Binding to live records" | 6 |
+| Cited links go to a new owner page, `/c/<chaincode-id>`, showing the extracted text (as text) with the cited range marked and a download link for the snapshot. It's a new public path for the firewall allowlist | 07, "Binding to live records"; 13, "New public paths" | 6 |
+| Capture's rate limit counts every call that reaches the fetcher or the store, refused ones included, in server memory per installation and signet; a restart resets it. Total chain-code storage is kept as a running total in server memory, summed once at open and updated by each capture and removal, so a capture reads no more than its own rows | 12, Limits | 5 |
+| Bookmark URLs are compared after lowercasing scheme and host, dropping a default port and a trailing slash; paths keep their case. A re-import reuses an existing, unremoved bookmark chain code with the same URL. A bookmark's folder path, tags and note are its `chaincode_text`, so they're searchable. The import's record cites every bookmark, beyond `memory_save`'s 20 | 12, One-time bookmark import | 7 |
+| "Cited" means cited by a record's current visible head or by the current version of a live block in an unarchived puck. The note's two rules become: a chain code no current version cites is proposed once it is 7 days old (so a capture isn't proposed before the save that cites it), whether it was never cited, cited only by superseded versions, or cited only by withdrawn records or archived pucks. Without this, a chain code dropped by `cites: []` stays forever | 11, First jobs; 12, Removal | 8 |
+| Removal proposals are signet-wide (chain codes have no bounty), so they show at session start under the existing one-line rule. At most 20 candidates per `organisation-audit` job, oldest first, within 8 KiB of inputs | 11, Proposals | 8 |
+| Context labels for chain-code pieces are keyed by the chain code (its text never changes); attachment labels by attachment version, so a new version retires them without build 3's write-order rule | 01, `context_labels`; 11, build decisions | 8 |
+| `/b/<sha256>` refuses a blob named only by removed chain codes, so a removed snapshot stops being served at once; board images and attachments are unaffected. The bytes stay in the database, exports and backups until the weekly sweep deletes them 30 days later | 01, Blobs; 12, Removal | 8 |
 
 ## Files that change
 
@@ -90,11 +94,14 @@ By area; the PR table says which PR touches each.
   extractor and written with headings marked. PDF is read page by page by
   the chosen library, through its parse-from-bytes API only.
 - **The extraction child.** The same binary run as `mandalore extract`
-  (hidden). The parent starts it with an empty environment but a Go memory
+  (hidden), from the executable path the server resolved once at start,
+  not looked up again per child. The parent starts it with an empty environment but a Go memory
   limit, no descriptors beyond stdin, stdout and stderr, and a first line
   naming the protocol version and the parent's build; a child from a
   different build (after a binary swap) refuses, and the parent reports a
-  failed extraction. Before it reads input, the child replaces the default
+  failed extraction. So between an atomic binary swap and the restart that
+  follows it, captures fail with `capture.failed` and attachments save
+  without text; `docs/server.md` says so beside the upgrade steps. Before it reads input, the child replaces the default
   resolver and HTTP transport with ones that fail, so no library call can
   reach the network. One job per child; input on stdin, text on stdout.
 - **Candidates.** HTML main content: an extractor written on
@@ -125,7 +132,13 @@ By area; the PR table says which PR touches each.
   exchange, at most 5 redirects each re-checked, and the type allow-list
   checked on both the declared type and the leading bytes (PDF and image
   magic). URLs with user info are refused; `Authorization` and `Cookie` are
-  never sent. At most 4 fetches run at once server-wide.
+  never sent. Before any lookup, the host is refused if it is `localhost`
+  or ends in `.localhost` (trailing dot or not), if it is an IPv6 literal
+  with a zone, or if it looks numeric but isn't a canonical dotted quad
+  (the WHATWG URL rule: a last label of digits or `0x` hex makes the host
+  an IPv4 address, so `2130706433`, `0x7f.1`, `127.1` and `0177.0.0.1`
+  are refused rather than passed to a resolver that may read them as
+  `127.0.0.1` or `177.0.0.1`). At most 4 fetches run at once server-wide.
 - **Address policy.** An allow-list, not a deny-list: IPv4 is public only
   outside every IANA special-purpose block; IPv6 only inside `2000::/3` and
   outside its special-purpose blocks, and every form that embeds an IPv4
@@ -140,9 +153,13 @@ By area; the PR table says which PR touches each.
 - **Attachment store** (`internal/memory`). Create with a relative name
   (no `..` segment, no leading `/`, at most 256 bytes) and media type,
   replace content, rename, change the note, archive (a version with no
-  blob); linear versions with `item.stale`. A version with an extractable
-  type has its text extracted before the write lock is taken and stored in
-  `attachment_text` in the version's transaction.
+  blob); linear versions with `item.stale`. When a version's bytes have no
+  `attachment_text` row for that attachment yet and their type is
+  extractable, the text is extracted before the write lock is taken and
+  stored in the version's transaction. A failed extraction stores no row
+  and isn't retried in the background; the receipt says so, and saving the
+  same bytes again tries again. Search, `get` and `Rebuild` read the
+  current version's text by attachment and blob hash.
 - **Chain-code store** (`internal/memory`). Capture writes the blob, the
   `chaincodes` row, its text and a `chaincode_captures` row in one
   transaction, after the fetch and extraction, which run outside the write
@@ -162,18 +179,25 @@ By area; the PR table says which PR touches each.
   bookmark or an image without text is cited whole (`{}`), with no quote.
   `get` pages a version's citations.
 - **Schema step** (`internal/signetdb`, PR 2). The `attachment_text`
-  history table with its append-only triggers and key guard
-  (`AddKeyGuard`), and indexes: `attachments` by `scope`,
+  history table, wired by hand because step 1's generated triggers only
+  cover the tables step 1 made: added to `HistoryTables()` and
+  `guardedTables()` (`internal/signetdb/schema.go`), so
+  `TestEveryGuardedTableRefusesReplace` and the backup comparison see it;
+  its no-update and no-delete triggers; `AddKeyGuard`; and the restore
+  drill's dating row (`internal/backup/drill.go`), the version's write as
+  `chaincode_text` is dated by its chain code's. Indexes: `attachments` by `scope`,
   `attachment_versions` by `attachment_id`, `chaincodes` by `origin_url`,
   `chaincode_captures` by `chaincode_id` and by `url`, `citations` by
-  `chaincode_id`, `revision_id` and `block_version_id`. The restore drill
-  dates `attachment_text` by its version's write. No column changes, so no
-  state-file rollback note.
+  `chaincode_id`, `revision_id` and `block_version_id`. No column changes,
+  so no state-file rollback note.
 - **Integrity checks** (`CheckDB`, import and `migrate verify`, per the
   repository's rule for cross-record rules). One root and a single chain
-  per attachment and to-do; every attachment text names an unarchived
-  version; every citation's chain code exists; every citation of a chain
-  code that still has its text matches its stored range and quote; a chain
+  per attachment and to-do; every attachment text's version belongs to its
+  attachment and names its blob; every citation's chain code exists; every
+  citation of a chain code that still has its text matches its stored
+  range and quote, checked by chain code: its citations sorted by range
+  and its text mapped from code points to bytes in one pass, so the check
+  costs one read of each text, not one per citation; a chain
   code with a removal has no text; a bookmark has no blob.
 - **Search index** (`internal/searchindex`). Classes `todo` (title and
   notes, current version, any state, filterable by `state`), `attachment`
@@ -184,6 +208,13 @@ By area; the PR table says which PR touches each.
   The embedder's insert and its startup load both take only the embedded
   classes. `memory_context`'s candidates are filtered to its classes before
   ranking, with a test that seeds every class.
+- **Large request bodies** (`internal/server`: `serve`, `authorship.go`,
+  `tools.go`, `server.go`). `serve` reads the body itself: the 64 KiB
+  prefix under a deadline, the per-device request cap, the large-request
+  check on the prefix, the device and server-wide slots held until the
+  handler returns, the rest into one buffer under its own deadline; then
+  the SDK reads that buffer. `Connection: close` on early refusals; strict
+  base64 and a single decode in the two tools. See Risks.
 - **Tools** (`internal/server`). `todo_save`, `attachment_save`,
   `chaincode_capture`; `get` on `todo-`, `att-` and `chc-` IDs (paged text
   within 32 KiB; an attachment's bytes as base64 only when they fit a tool
@@ -227,18 +258,19 @@ By area; the PR table says which PR touches each.
 1. PR 1: this plan alone on a draft PR; after plan review, the extractor
    and its candidate and bomb tests, the choice in note 12, simplify,
    self-review with a fresh-context attacker on the diff, open for review.
-2. PR 3 (fetcher) starts while PR 1 is in review; it touches no shared code.
-3. PR 2 after PR 1 merges (attachments extract text). Tell the lead before
+2. PR 4 (fetcher) starts while PR 1 is in review; it touches no shared code.
+3. PR 2 after PR 1 merges (attachments extract text), then PR 3 (large
+   bodies; its proof uploads an attachment). Tell the lead before
    the schema step goes up for review.
-4. PR 4 after PRs 1–3 merge, then PR 5, then PR 6 (its record cites
-   through PR 5's citation writer), then PR 7. Each starts while the one
+4. PR 5 after PRs 1–4 merge, then PR 6, then PR 7 (its record cites
+   through PR 6's citation writer), then PR 8. Each starts while the one
    before is in review, branching from that branch. When `main` moves
    under a PR, `main` is merged in (never rebased, so reviewed heads stay
    valid) and the new head is reviewed again, which is how this repository's
    "rebase, re-review" rule applies here.
 5. Each PR: `bin/ci` passing, run without a Claude Code configuration
    directory set in the environment (the lead's rule for this build); an
-   attacker subagent on the diff (for PRs 1, 3 and 4 against the bomb and
+   attacker subagent on the diff (for PRs 1, 4 and 5 against the bomb and
    address tables); `REVIEW.md` passes listed in the PR's Validation
    section. Any new timing test joins `bin/ci`'s plain-build step and its
    pattern, in whatever package it lives.
@@ -261,20 +293,23 @@ local listener that fails the test if it's reached:
 | Row | Example |
 | --- | --- |
 | Loopback | `127.0.0.1`, `127.1.2.3`, `::1` |
-| Unspecified | `0.0.0.0`, `::` |
+| Unspecified and "this network" | `0.0.0.0`, `0.1.2.3`, `::` |
+| IETF protocol assignments | `192.0.0.1` |
 | Private | `10.0.0.1`, `172.16.0.1`, `192.168.1.1` |
 | Shared (carrier NAT) | `100.64.0.1` |
 | Link-local | `169.254.169.254`, `fe80::1` |
 | Documentation | `192.0.2.1`, `198.51.100.1`, `203.0.113.1`, `2001:db8::1`, `3fff::1` |
 | Benchmarking, reserved, broadcast | `198.18.0.1`, `240.0.0.1`, `255.255.255.255` |
 | Multicast | `224.0.0.1`, `ff02::1` |
-| Unique local | `fd00::1` |
+| Unique local and site-local | `fd00::1`, `fec0::1` |
+| IPv6 zone | `http://[fe80::1%25en0]/` |
+| Local names | `localhost`, `localhost.`, `a.localhost` |
 | IPv4-mapped and -compatible IPv6 | `::ffff:127.0.0.1`, `::ffff:10.0.0.1`, `::127.0.0.1` |
 | NAT64, 6to4, Teredo | `64:ff9b::7f00:1`, `2002:7f00:1::`, `2001::1` |
 | A name with one public and one private answer | refused whole |
 | A DNS answer that changes between check and connect | the second answer is never dialled |
 | A redirect to each row above | refused at the hop |
-| Literal hosts in other forms | `http://2130706433/`, `http://0x7f.1/`, `http://[::ffff:7f00:1]/` |
+| Numeric hosts in other forms, refused before resolving and also run through the production resolver (the system's on macOS, which reads them without any network) to show it is never asked | `http://2130706433/`, `http://0x7f.1/`, `http://127.1/`, `http://0177.0.0.1/`, `http://[::ffff:7f00:1]/` |
 | Ports and schemes | `:22`, `:8080` (unless configured), `ftp:`, `file:`, `gopher:` |
 | User info | `http://user:pass@host/` |
 
@@ -296,8 +331,11 @@ guards that imitate a parser:
   the Go runtime has mapped (which a single huge allocation shows as soon
   as it is made, before it's filled) every 10 ms and exits past 512 MiB,
   with the Go memory limit set below that. Pure-Go libraries allocate only
-  through the runtime, so nothing escapes the count. The bomb table runs on
-  both systems, and each row records which bound ended it.
+  through the runtime, so nothing escapes the count. A second bound sits
+  outside the child: the parent samples the child's resident size by PID
+  every 250 ms (`/proc` on Linux, `ps -o rss=` on macOS) and kills it past
+  768 MiB, so a child whose watchdog never runs still ends. The bomb table
+  runs on both systems, and each row records which bound ended it.
 
 A crash, a kill or over-long output fails the capture (`capture.failed`),
 and nothing is stored. One child runs at a time; a capture waiting longer
@@ -311,9 +349,9 @@ A captured HTML page is the bytes the server received, script included.
 `/b/` already serves anything but the four raster image types (judged by
 their bytes) as `application/octet-stream` with `Content-Disposition:
 attachment`, `nosniff`, a `default-src 'none'; sandbox` policy and
-`Cross-Origin-Resource-Policy: same-origin`. PR 4's browser rows navigate
+`Cross-Origin-Resource-Policy: same-origin`. PR 5's browser rows navigate
 to, link to and frame a captured snapshot that would set a canary, and fail
-if any script runs or the canary is reached. The chain-code page in PR 5
+if any script runs or the canary is reached. The chain-code page in PR 6
 inserts extracted text only as escaped text under a no-script policy, with
 the same canary rows.
 
@@ -325,16 +363,79 @@ one pass and tested with quotes spanning line breaks, tabs, non-breaking
 spaces, combining characters and text at either end; `CheckDB` re-verifies
 every stored range against the text.
 
-### Upload size and memory
+### Large request bodies
 
-Keeping MCP bodies at 64 KiB (the deviation above) keeps the existing
-memory bound per request. Fetched bodies are bounded at 10 MiB, at most 4
-at once.
+Raising the body limit could let anyone make the server hold 11 MiB per
+request, or let slow or many senders hold memory and connections. The
+server speaks HTTP/1.1 only (no HTTP/2 or h2c is configured), and the
+design assumes it; a test shows h2c is refused. Contained in `serve`, which
+runs only after authentication (a bearer token or the local authenticator,
+both read from headers alone):
+
+- **Refusals read nothing.** Every answer given before the body is read
+  (401, 403, 404, 413, 503) sets `Connection: close`, so net/http doesn't
+  drain up to 256 KiB of the body to reuse the connection. Acceptance 8 is
+  "never buffered, and the connection closed", tested with a chunked body
+  that never ends.
+- **Every request.** `serve` reads the first 64 KiB + 1 of the body
+  itself, under a 30-second read deadline from the headers, and each
+  device has at most 8 requests in flight (more get 503 at once), so small
+  bodies are bounded at devices × 8 × 64 KiB. `issueSession` parses the
+  prefix `serve` holds; its own limit stays 64 KiB (an `initialize` is
+  never large).
+- **Which requests may be large.** A body that goes past 64 KiB is refused
+  with 413 unless the client's tool list includes `attachment_save` or
+  `chaincode_capture` and the prefix is a single JSON-RPC object (not a
+  batch) whose `method` is `tools/call` and whose `params.name` is one of
+  those two, both found within the first 64 KiB. Clients put `name` before
+  `arguments` in practice; one that doesn't gets 413 with that reason.
+- **Slots.** The device's large-body slot (keyed by `c.device()`, since
+  every local client and every client without an installation share an
+  installation ID) is taken first and never waited for: busy means 503 at
+  once. Then the one server-wide slot, waited for at most 10 seconds,
+  else 503 with `Retry-After`. Both are held from that moment until the
+  SDK handler returns, covering the read, the parse, the tool (and its
+  wait for the signet's write lock), extraction and the response. A test
+  holds a request inside the tool and shows the next large request gets
+  503.
+- **Reading the rest.** Into one buffer sized from `Content-Length` when
+  given (never above the cap), under a 120-second read deadline, which is
+  cleared once the body is in so a late body can't cancel its own save.
+  11 MiB in 120 seconds needs about 94 KB/s upstream; `docs/server.md`
+  says so. The SDK then reads that buffer through a `bytes.Reader`; its
+  own `MaxRequestBodyBytes` is set to the outer cap so it never binds
+  first.
+- **Base64.** Strict, padded, standard base64 with no white space or line
+  breaks (`StdEncoding.Strict()`, refusing anything else), so 8 MiB of file
+  is at most 10.67 MiB of text, leaving about 0.33 MiB of the 11 MiB for
+  the rest of the request. The two tools check `content`'s length before
+  decoding: over 10.67 MiB is `limit.exceeded`. `strictjson`'s UTF-8 check
+  stays first; the two tools skip its generic unmarshal of `content` and
+  decode it once.
+- **Peak memory.** One large request at a time, and every copy it makes
+  is at most 11 MiB: `serve`'s buffer; the SDK's two whole-body reads
+  (`ephemeralConnectOpts` and `servePOST`, each growing to about 1.25× by
+  appending); its copy of `params` and of the tool's `arguments`;
+  `strictjson`'s token walk; the decoded 8 MiB file; and the SQLite
+  driver's bind. About 8–10 buffers, 60–110 MiB live, up to about twice
+  that in heap before the collector runs. The extraction child, at most
+  768 MiB in its own process, comes on top. PR 3 measures the server's
+  peak resident size and the runtime's peak heap in use with a large
+  request at full size and the next one waiting, in the plain-build step,
+  and states both in the PR; `docs/server.md` states the expected
+  resident size.
+
+A read client's or the droid's requests never exceed 64 KiB. Fetched
+bodies are bounded at 10 MiB, at most 4 at once.
 
 ### The schema step colliding with #320
 
 Both builds may take step 4. Whichever merges second merges `main` in and
-renumbers to the next step. The step creates one empty table and indexes,
+renumbers to the next step. #320's step indexes adopted items' content
+hash and `revision_sources(source_ref)`; nothing here reads those columns
+(chain-code de-duplication uses `chaincodes(blob_sha256)`, which #283
+already indexed, and citations have their own table), so the two steps
+don't overlap. The step creates one empty table and indexes,
 so renumbering changes no data. The lead hears before it lands.
 
 ### Search and the save cost
@@ -345,8 +446,9 @@ in the style of `TestSaveWorkDoesNotGrowWithSignet` and
 `TestSaveCostDoesNotGrowWithSignet` cover `todo_save`, `attachment_save`,
 `chaincode_capture`, and `memory_save` and `puck_save` with `cites`, each
 seeded with records, pucks, to-dos, attachments, chain codes and citations,
-so a scan over any of them shows. The cost guards run in the plain-build
-step.
+so a scan over any of them shows. A further guard seeds many citations on
+one 2 MiB text and holds `CheckDB`'s citation check to one pass per text.
+The cost guards run in the plain-build step.
 
 ### The bookmark record's scale
 
@@ -382,7 +484,7 @@ Test pages, bookmark exports and fixtures are synthetic: invented titles,
   nothing; a retried `request_id` returns the first receipt; a read client
   can't call a write tool.
 - **Bounds** by construction, each tested at its edge: fetch size,
-  redirects, headers; extraction time, memory and output; text 2 MiB; quote
+  redirects, headers; request bodies (64 KiB, 11 MiB, 8 per device, slots, both read deadlines); extraction time, memory and output; text 2 MiB; quote
   500 bytes; 20 citations per input; bookmark file and count caps; audit
   candidates per job.
 - **Independent verifier** exercises the real binary: captures from a
