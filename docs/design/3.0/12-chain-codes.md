@@ -436,6 +436,40 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 - **The `cite` duty** (06) joins the Creed: capture, then cite. It is
   seen when an installation calls `chaincode_capture`.
 
+### Build decisions (issue 4, #330 PR 7)
+
+- **The command** is `mandalore chaincode import-bookmarks --config FILE
+  [--signet SLUG] --bounty KIND:ID EXPORT`, like the other admin
+  commands: it opens the configured signet's `signet.db` and writes as
+  the owner on the signet's server device, `via = 'cli'`, in one
+  transaction. The bounty is a project, account or task.
+- **The parser** (`internal/bookmarks`) is one pass of
+  `golang.org/x/net/html`'s tokenizer. A `<DL>` opens a folder named by
+  the `<H3>` before it, an `<A>` is a bookmark with its `TAGS`, and a
+  `<DD>` after it is its note. It reads at most 64 MiB + 1 byte, refuses
+  folders nested deeper than 64, more than 20,000 bookmarks and any token
+  over 1 MiB, and cuts titles and notes to the store's limits, dropping
+  control and format characters. A bookmark's text is its URL, its folder
+  path (the innermost folders within 1 KiB, so a deep chain can't copy
+  32 KiB into every bookmark), tags and note, so every bookmark has a
+  search entry. A trailing slash is dropped but an escaped one (`%2F`)
+  is kept, and so is a fragment. It imports `net/url` to parse and no
+  network package, and the command's entry point imports no fetcher,
+  which tests check. A read error says the file can't be read, never its
+  path, and the record's summary takes the file's cleaned base name.
+- **The import** (`memory.ImportBookmarks`) reuses an unremoved bookmark
+  chain code captured from the same normalized URL (an indexed read),
+  writes new ones with their text, a claimed capture, an item ID and a
+  search entry, then saves the record (`fact`, basis `import`) and cites
+  every bookmark whole, once each, beyond `memory_save`'s 20. 20,000
+  bookmarks with text take about 8.5 s of CPU, most of it SQLite's
+  statement journal inside the one transaction; a loaded machine took
+  about 23 s, and a re-import about 5 s
+  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire).
+- **No fetching**: the command's test traps Go's resolver and HTTP dialer
+  and fails on any use. A calibration run with a request and a lookup
+  added to the import trips both.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep

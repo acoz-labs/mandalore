@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -215,4 +218,19 @@ func toolUnescaped(t *testing.T, e *oauthEnv, name string, args any) map[string]
 		t.Fatalf("%s: %s (%s)", name, code, textOf(res))
 	}
 	return r
+}
+
+// The bookmark import reaches no fetcher or network package: it parses
+// and writes (acceptance 3).
+func TestBookmarkImportImportsNoFetcher(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "bookmark_import.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range f.Imports {
+		name, _ := strconv.Unquote(spec.Path.Value)
+		if name == "net" || strings.HasPrefix(name, "net/") || strings.HasSuffix(name, "/internal/fetch") || name == "os/exec" {
+			t.Errorf("bookmark_import.go imports %s", name)
+		}
+	}
 }

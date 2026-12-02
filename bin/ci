@@ -104,7 +104,7 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks)$' ./internal/memory/
 # The extractor's page-set scores, its hostile-input table and its
 # end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
 # when the race detector instruments it; single-goroutine, so they skip
