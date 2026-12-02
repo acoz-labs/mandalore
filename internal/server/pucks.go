@@ -89,7 +89,7 @@ func (s *signet) checkBoard(i int, b *memory.BlockWrite) (api.Envelope, bool) {
 		if err != nil {
 			return boardFailure(fmt.Sprintf("blocks[%d].elements[%d]", i, j), err), false
 		}
-		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON)})
+		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
 	}
 	ids := make([]string, 0, len(b.Files))
 	for id := range b.Files {
@@ -254,24 +254,17 @@ type BlockView struct {
 // whole scene is read with one seq only if no save lands between pages,
 // so an agent rereads when a later page's seq differs.
 func (s *signet) getBlock(id string, offset int) api.Envelope {
-	b, puck, seq, err := s.memory.BlockOf(id)
+	read, err := s.memory.ReadBoard(id)
 	if err != nil {
 		if errors.Is(err, memory.ErrInvalidInput) {
 			return api.Failure("input.invalid", err.Error(), false)
 		}
 		return api.Failure("store.unavailable", "Cannot read the block.", true)
 	}
-	view := &BlockView{Block: b, PuckID: puck, Seq: seq, Link: s.puckLink(puck)}
+	b, els, files := read.Block, read.Elements, read.Files
+	view := &BlockView{Block: b, PuckID: read.PuckID, Seq: read.Seq, Link: s.puckLink(read.PuckID)}
 	if b.Type != "board" || b.Removed {
 		return api.Success(GetResult{Type: "block", Block: view})
-	}
-	els, err := s.memory.BoardElements(id, 0, false)
-	if err != nil {
-		return api.Failure("store.unavailable", "Cannot read the board.", true)
-	}
-	files, err := s.memory.BoardFiles(id)
-	if err != nil {
-		return api.Failure("store.unavailable", "Cannot read the board.", true)
 	}
 	view.ElementCount = len(els)
 	view.Files = map[string]string{}

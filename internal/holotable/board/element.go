@@ -51,6 +51,10 @@ type Element struct {
 	IsDeleted bool
 	FileID    string // image elements
 	JSON      []byte
+	// Normalized says the stored form differs from what was sent: a key
+	// dropped, a colour or link rewritten. The page must then adopt the
+	// stored form, so the merge stores it as a new version.
+	Normalized bool
 }
 
 // Linker checks a link URL (the sanitizer's link rule).
@@ -95,13 +99,18 @@ const (
 	kFontSize               // a finite number in 1..1000
 	kFontFamily             // an integer in 1..20
 	kLineHeight             // a finite number in 0.1..10
+	kVersion                // an integer in 0..MaxVersion
 )
+
+// MaxVersion bounds versions and nonces well inside what JavaScript reads
+// exactly, so a version the server bumps can't round back for the page.
+const MaxVersion = 1<<31 - 1
 
 // base are every element's keys; each type adds its own.
 var base = map[string]kind{
 	"id": kID, "type": kEnum, "x": kCoord, "y": kCoord, "width": kSize, "height": kSize, "angle": kAngle,
 	"strokeColor": kColor, "backgroundColor": kColor, "fillStyle": kEnum, "strokeWidth": kStrokeW, "strokeStyle": kEnum,
-	"roundness": kRoundness, "roughness": kStrokeW, "opacity": kPercent, "seed": kInt, "version": kInt, "versionNonce": kInt,
+	"roundness": kRoundness, "roughness": kStrokeW, "opacity": kPercent, "seed": kInt, "version": kVersion, "versionNonce": kVersion,
 	"index": kIndex, "isDeleted": kBool, "groupIds": kIDs, "frameId": kNullID, "boundElements": kBound, "updated": kInt,
 	"link": kLink, "locked": kBool,
 }
@@ -151,7 +160,13 @@ var arrowheads = []string{"arrow", "bar", "dot", "circle", "circle_outline", "tr
 	"diamond_outline", "crowfoot_one", "crowfoot_many", "crowfoot_one_or_many"}
 
 var (
-	idPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	// jsReserved are names of JavaScript object properties: an element or
+	// group with one of these IDs would collide with them in the plain
+	// objects Excalidraw keys selections by.
+	jsReserved = map[string]bool{"__proto__": true, "constructor": true, "prototype": true, "hasOwnProperty": true,
+		"isPrototypeOf": true, "propertyIsEnumerable": true, "toString": true, "toLocaleString": true, "valueOf": true,
+		"__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true}
 	indexPattern  = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
 	fileIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	hexColor      = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
@@ -177,7 +192,7 @@ func Check(raw []byte, links Linker) (Element, error) {
 		return Element{}, fmt.Errorf("%w: not a JSON object", ErrInvalid)
 	}
 	id, _ := in["id"].(string)
-	if !idPattern.MatchString(id) {
+	if !idPattern.MatchString(id) || jsReserved[id] {
 		return Element{}, fmt.Errorf("%w: id must be 1–64 letters, digits, - or _", ErrInvalid)
 	}
 	typ, _ := in["type"].(string)
@@ -223,6 +238,13 @@ func Check(raw []byte, links Linker) (Element, error) {
 	if e.JSON, err = json.Marshal(out); err != nil {
 		return Element{}, fmt.Errorf("%w: can't encode", ErrInvalid)
 	}
+	var back map[string]any
+	dec = json.NewDecoder(bytes.NewReader(e.JSON))
+	dec.UseNumber()
+	if dec.Decode(&back) != nil {
+		return Element{}, fmt.Errorf("%w: can't encode", ErrInvalid)
+	}
+	e.Normalized = !sameValue(in, back)
 	if len(e.JSON) > MaxElementBytes {
 		return Element{}, fmt.Errorf("%w: an element is %d bytes; the limit is %d", ErrTooLarge, len(e.JSON), MaxElementBytes)
 	}
@@ -315,6 +337,12 @@ func checkKind(key string, k kind, v any, links Linker) (any, error) {
 			return nil, errKind
 		}
 		return int64(f), err
+	case kVersion:
+		f, err := number(v, 0, MaxVersion)
+		if err == nil && f != math.Trunc(f) {
+			return nil, errKind
+		}
+		return int64(f), err
 	case kBool:
 		b, ok := v.(bool)
 		if !ok {
@@ -337,7 +365,7 @@ func checkKind(key string, k kind, v any, links Linker) (any, error) {
 		return "#1e1e1e", nil
 	case kID:
 		s, ok := v.(string)
-		if !ok || !idPattern.MatchString(s) {
+		if !ok || !idPattern.MatchString(s) || jsReserved[s] {
 			return nil, errKind
 		}
 		return s, nil
@@ -357,7 +385,7 @@ func checkKind(key string, k kind, v any, links Linker) (any, error) {
 		out := make([]string, 0, len(list))
 		for _, x := range list {
 			s, ok := x.(string)
-			if !ok || !idPattern.MatchString(s) {
+			if !ok || !idPattern.MatchString(s) || jsReserved[s] {
 				return nil, errKind
 			}
 			out = append(out, s)
@@ -603,4 +631,43 @@ func checkKind(key string, k kind, v any, links Linker) (any, error) {
 		return out, nil
 	}
 	return nil, errKind
+}
+
+// sameValue reports whether two decoded JSON values are the same value:
+// numbers by value, objects by keys and values, lists item by item.
+func sameValue(a, b any) bool {
+	switch x := a.(type) {
+	case json.Number:
+		y, ok := b.(json.Number)
+		if !ok {
+			return false
+		}
+		fx, ex := x.Float64()
+		fy, ey := y.Float64()
+		return ex == nil && ey == nil && fx == fy
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !sameValue(v, w) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameValue(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return a == b
+	}
 }

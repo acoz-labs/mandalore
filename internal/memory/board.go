@@ -22,8 +22,12 @@ import (
 
 // Board bounds, checked after every merge.
 const (
-	MaxBoardElements = 10_000
-	MaxBoardBytes    = 8 << 20
+	MaxBoardElements   = 10_000  // live elements
+	MaxBoardBytes      = 8 << 20 // live elements' JSON
+	MaxBoardTombstones = 100_000 // deleted elements, kept small
+	// maxVersion keeps versions and nonces exact in JavaScript (the
+	// checker refuses larger ones from the page).
+	maxVersion = 1<<31 - 1
 )
 
 // BoardElement is one element: its identity, version, tombstone state, the
@@ -36,6 +40,10 @@ type BoardElement struct {
 	FileID    string `json:"-"`
 	JSON      string `json:"-"`
 	Seq       int64  `json:"seq"`
+	// Normalized says the checker changed what was sent (a key dropped, a
+	// colour or link rewritten): a page's element is then stored as a new
+	// version, so the page adopts the stored form.
+	Normalized bool `json:"-"`
 }
 
 // Element is the element's own JSON, as Excalidraw reads it.
@@ -90,13 +98,18 @@ func nonce() int64 {
 }
 
 // withVersion writes an element's JSON with the version, nonce, deleted
-// state and time the server set.
+// state and time the server set. A deleted element keeps only what
+// identifies it (id, type, version, nonce, isDeleted, updated): a tombstone
+// carries no content, so erased strokes don't fill a board.
 func withVersion(raw string, version, nonce int64, deleted bool) (string, error) {
 	var m map[string]any
 	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
 	dec.UseNumber()
 	if err := dec.Decode(&m); err != nil {
 		return "", err
+	}
+	if deleted {
+		m = map[string]any{"id": m["id"], "type": m["type"]}
 	}
 	m["version"], m["versionNonce"], m["isDeleted"], m["updated"] = version, nonce, deleted, time.Now().UnixMilli()
 	out, err := json.Marshal(m)
@@ -116,6 +129,7 @@ func sameContent(a, b string) bool {
 		delete(m, "version")
 		delete(m, "versionNonce")
 		delete(m, "updated")
+		delete(m, "isDeleted") // compared on its own
 		out, _ := json.Marshal(m)
 		return string(out)
 	}
@@ -145,84 +159,104 @@ func putElement(tx *signetdb.Tx, blockID string, seq int64, id string, version, 
 // as a conflict.
 //
 // A partial write lists only the elements to change: none left out is
-// deleted, so an agent can edit a board too large to send in one call.
-func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []BoardElement, partial bool) (int, []BoardConflict, error) {
+// deleted, so an agent can edit a board too large to send in one call. A
+// whole-scene write that would delete elements but keeps none of the ones
+// it could have read is refused: it most likely never read the board.
+func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []BoardElement, partial bool) (agentMerge, error) {
+	var out agentMerge
 	stored, err := loadElements(tx, blockID)
 	if err != nil {
-		return 0, nil, err
+		return out, err
 	}
-	applied := 0
-	conflicts := []BoardConflict{}
+	out.Conflicts = []BoardConflict{}
 	mentioned := map[string]bool{}
+	put := func(id, raw string, version int64, deleted bool) error {
+		if version > maxVersion {
+			return limitExceeded("element %s is at its last version", id)
+		}
+		n := nonce()
+		stored, err := withVersion(raw, version, n, deleted)
+		if err != nil {
+			return err
+		}
+		if err := putElement(tx, blockID, seq, id, version, n, deleted, stored); err != nil {
+			return err
+		}
+		out.Applied++
+		return nil
+	}
+	keptRead := false
 	for _, e := range want {
 		if mentioned[e.ID] {
-			return 0, nil, invalidInput("element %s is listed twice", e.ID)
+			return out, invalidInput("element %s is listed twice", e.ID)
 		}
 		mentioned[e.ID] = true
 		st, ok := stored[e.ID]
+		if ok && !st.deleted && st.seq <= baseSeq {
+			keptRead = true
+		}
 		switch {
 		case !ok && e.IsDeleted:
 			continue
 		case !ok:
-			n := nonce()
-			raw, err := withVersion(e.JSON, 1, n, false)
-			if err != nil {
-				return 0, nil, err
+			if err := put(e.ID, e.JSON, 1, false); err != nil {
+				return out, err
 			}
-			if err := putElement(tx, blockID, seq, e.ID, 1, n, false, raw); err != nil {
-				return 0, nil, err
-			}
-			applied++
 		case st.deleted == e.IsDeleted && sameContent(st.json, e.JSON):
 			continue
 		case st.seq > baseSeq:
-			conflicts = append(conflicts, BoardConflict{ElementID: e.ID, Seq: st.seq})
+			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: st.seq})
 		default:
-			n := nonce()
-			raw, err := withVersion(e.JSON, st.version+1, n, e.IsDeleted)
-			if err != nil {
-				return 0, nil, err
+			if err := put(e.ID, e.JSON, st.version+1, e.IsDeleted); err != nil {
+				return out, err
 			}
-			if err := putElement(tx, blockID, seq, e.ID, st.version+1, n, e.IsDeleted, raw); err != nil {
-				return 0, nil, err
+			if e.IsDeleted {
+				out.deleted(e.ID)
 			}
-			applied++
 		}
 	}
 	if partial {
-		return applied, conflicts, nil
+		return out, nil
 	}
-	ids := make([]string, 0, len(stored))
-	for id := range stored {
-		ids = append(ids, id)
+	var gone []string
+	for id, st := range stored {
+		if !mentioned[id] && !st.deleted && st.seq <= baseSeq {
+			gone = append(gone, id)
+		}
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		st := stored[id]
-		if mentioned[id] || st.deleted || st.seq > baseSeq {
-			continue
-		}
-		n := nonce()
-		raw, err := withVersion(st.json, st.version+1, n, true)
-		if err != nil {
-			return 0, nil, err
-		}
-		if err := putElement(tx, blockID, seq, id, st.version+1, n, true, raw); err != nil {
-			return 0, nil, err
-		}
-		applied++
+	sort.Strings(gone)
+	if len(gone) > 0 && !keptRead {
+		return out, invalidInput("this save would delete all %d elements of the board it could have read and keeps none of them: read the board with get on the block, or send partial: true", len(gone))
 	}
-	return applied, conflicts, nil
+	for _, id := range gone {
+		if err := put(id, stored[id].json, stored[id].version+1, true); err != nil {
+			return out, err
+		}
+		out.deleted(id)
+	}
+	return out, nil
 }
 
-// mergePage merges the page's element changes by Excalidraw's rule: a
-// higher version wins; on a tie, the lower nonce. It returns the elements
-// it applied and those it didn't (the stored one won).
-func mergePage(tx *signetdb.Tx, blockID string, seq int64, in []BoardElement) (applied, stale []string, err error) {
-	stored, err := loadElements(tx, blockID)
-	if err != nil {
-		return nil, nil, err
+// agentMerge is what an agent's board write did.
+type agentMerge struct {
+	Applied      int
+	Conflicts    []BoardConflict
+	Deleted      []string // the first maxListedDeletes
+	DeletedCount int
+}
+
+const maxListedDeletes = 100
+
+func (m *agentMerge) deleted(id string) {
+	m.DeletedCount++
+	if len(m.Deleted) < maxListedDeletes {
+		m.Deleted = append(m.Deleted, id)
 	}
+}
+
+// planPage decides which of the page's elements win by Excalidraw's rule
+// (a higher version wins; on a tie, the lower nonce) without writing.
+func planPage(stored map[string]storedElement, in []BoardElement) (win []BoardElement, stale []string, err error) {
 	seen := map[string]bool{}
 	for _, e := range in {
 		if seen[e.ID] {
@@ -237,25 +271,55 @@ func mergePage(tx *signetdb.Tx, blockID string, seq int64, in []BoardElement) (a
 			stale = append(stale, e.ID)
 			continue
 		}
-		if err := putElement(tx, blockID, seq, e.ID, e.Version, e.Nonce, e.IsDeleted, e.JSON); err != nil {
-			return nil, nil, err
+		win = append(win, e)
+	}
+	return win, stale, nil
+}
+
+// putPage writes the page's winning elements. One the checker normalized
+// is stored a version on, with a new nonce, so the page adopts the stored
+// form when it streams back; a deleted one is stored as a tombstone.
+func putPage(tx *signetdb.Tx, blockID string, seq int64, stored map[string]storedElement, win []BoardElement) ([]string, error) {
+	applied := []string{}
+	for _, e := range win {
+		version, n, raw := e.Version, e.Nonce, e.JSON
+		if e.Normalized || e.IsDeleted {
+			if e.Normalized {
+				version = max(e.Version, stored[e.ID].version) + 1
+				n = nonce()
+			}
+			if version > maxVersion {
+				return nil, limitExceeded("element %s is at its last version", e.ID)
+			}
+			var err error
+			if raw, err = withVersion(e.JSON, version, n, e.IsDeleted); err != nil {
+				return nil, err
+			}
+		}
+		if err := putElement(tx, blockID, seq, e.ID, version, n, e.IsDeleted, raw); err != nil {
+			return nil, err
 		}
 		applied = append(applied, e.ID)
 	}
-	return applied, stale, nil
+	return applied, nil
 }
 
-// checkBoard enforces a board's bounds after a merge.
+// checkBoard enforces a board's bounds after a merge: live elements and
+// their JSON, and tombstones, counted apart.
 func checkBoard(tx *signetdb.Tx, blockID string) error {
-	var n, size int64
-	if err := tx.QueryRowContext(bg, "SELECT count(*), coalesce(sum(length(element)), 0) FROM board_elements WHERE block_id = ?", blockID).Scan(&n, &size); err != nil {
+	var live, size, dead int64
+	if err := tx.QueryRowContext(bg, `SELECT coalesce(sum(is_deleted = 0), 0), coalesce(sum(CASE WHEN is_deleted = 0 THEN length(element) END), 0),
+		coalesce(sum(is_deleted), 0) FROM board_elements WHERE block_id = ?`, blockID).Scan(&live, &size, &dead); err != nil {
 		return err
 	}
-	if n > MaxBoardElements {
-		return limitExceeded("the board would hold %d elements, tombstones included; the limit is %d", n, MaxBoardElements)
+	if live > MaxBoardElements {
+		return limitExceeded("the board would hold %d elements; the limit is %d", live, MaxBoardElements)
 	}
 	if size > MaxBoardBytes {
 		return limitExceeded("the board's elements would be %d bytes; the limit is %d", size, MaxBoardBytes)
+	}
+	if dead > MaxBoardTombstones {
+		return limitExceeded("the board would keep %d deleted elements; the limit is %d", dead, MaxBoardTombstones)
 	}
 	return nil
 }
@@ -334,6 +398,21 @@ func (s *Service) ApplyBoardEdits(puckID, blockID string, elements []BoardElemen
 		if !found {
 			return invalidInput("block_id isn't a board on this puck")
 		}
+		stored, err := loadElements(tx, blockID)
+		if err != nil {
+			return err
+		}
+		win, stale, err := planPage(stored, elements)
+		if err != nil {
+			return err
+		}
+		out.Seq, out.Applied, out.Stale = p.Seq, []string{}, stale
+		if out.Stale == nil {
+			out.Stale = []string{}
+		}
+		if len(win) == 0 && len(files) == 0 {
+			return nil // nothing to write: no write, no new sequence number
+		}
 		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
 			return err
 		}
@@ -344,14 +423,8 @@ func (s *Service) ApplyBoardEdits(puckID, blockID string, elements []BoardElemen
 		if err := putBoardFiles(tx, blockID, files); err != nil {
 			return err
 		}
-		if out.Applied, out.Stale, err = mergePage(tx, blockID, out.Seq, elements); err != nil {
+		if out.Applied, err = putPage(tx, blockID, out.Seq, stored, win); err != nil {
 			return err
-		}
-		if out.Applied == nil {
-			out.Applied = []string{}
-		}
-		if out.Stale == nil {
-			out.Stale = []string{}
 		}
 		return checkBoard(tx, blockID)
 	})

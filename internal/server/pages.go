@@ -595,7 +595,7 @@ func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memor
 			}
 			return nil, nil, status, fmt.Sprintf("elements[%d]: %v", j, err)
 		}
-		elements = append(elements, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON)})
+		elements = append(elements, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
 	}
 	ids := make([]string, 0, len(op.Files))
 	for id := range op.Files {

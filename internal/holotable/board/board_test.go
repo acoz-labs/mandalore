@@ -187,3 +187,33 @@ func TestFileChecks(t *testing.T) {
 		t.Errorf("a 1,000-frame GIF: %q %v", typ, err)
 	}
 }
+
+// #312 PR 5 attack review: JavaScript prototype names aren't IDs; versions
+// and nonces stay exact in JavaScript; the checker says when it changed
+// what was sent.
+func TestReviewChecks(t *testing.T) {
+	for _, id := range []string{"__proto__", "constructor", "toString"} {
+		if _, err := Check([]byte(`{"id":"`+id+`","type":"rectangle","x":0,"y":0}`), links{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("id %s: %v", id, err)
+		}
+		if _, err := Check(el(`,"groupIds":["`+id+`"]`), links{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("group %s: %v", id, err)
+		}
+	}
+	if _, err := Check(el(`,"version":9007199254740992`), links{}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("version 2^53: %v", err)
+	}
+	for raw, want := range map[string]bool{
+		`,"strokeColor":"#ff0000","version":1`:    false,
+		`,"strokeColor":"#FF0000"`:                true,
+		`,"link":"javascript:x"`:                  true,
+		`,"customData":{"a":1}`:                   true,
+		`,"roundness":{"type":2,"value":1,"x":1}`: true,
+		`,"angle":1.0`:                            false,
+	} {
+		e, err := Check(el(raw), links{})
+		if err != nil || e.Normalized != want {
+			t.Errorf("%s: normalized %v, want %v (%v)", raw, e.Normalized, want, err)
+		}
+	}
+}

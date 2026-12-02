@@ -88,6 +88,19 @@ func (p *pageScene) apply(ev sseEvent) {
 	}
 }
 
+// local applies what the page itself sent, as Excalidraw holds its own
+// edits before the server echoes them.
+func (p *pageScene) local(batch []any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, x := range batch {
+		raw, _ := json.Marshal(x)
+		var e map[string]any
+		_ = json.Unmarshal(raw, &e)
+		p.els[e["id"].(string)] = e
+	}
+}
+
 func (p *pageScene) live() map[string]map[string]any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -122,7 +135,7 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 	}()
 	csrf := e.csrf(t, puck)
 	const rounds = 25
-	agentAdded, agentDeleted, pageAdded := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	agentAdded, agentDeleted, pageAdded, pageDeleted := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { // the agent
@@ -159,10 +172,12 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 		rng := rand.New(rand.NewPCG(seed, 2))
 		for i := range rounds {
 			var batch []any
-			for _, el := range scene.live() {
+			inBatch := map[string]bool{}
+			for id, el := range scene.live() {
 				if rng.IntN(3) != 0 {
 					continue
 				}
+				inBatch[id] = true
 				c := map[string]any{}
 				for k, v := range el {
 					c[k] = v
@@ -172,11 +187,25 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 				c["versionNonce"] = float64(rng.IntN(1 << 30))
 				batch = append(batch, c)
 			}
+			// The page also deletes its own elements, and sends colours the
+			// server writes in another form (M1: the page must adopt it).
+			for id, el := range scene.live() {
+				if strings.HasPrefix(id, "page-") && rng.IntN(6) == 0 && !inBatch[id] {
+					c := map[string]any{}
+					for k, v := range el {
+						c[k] = v
+					}
+					c["isDeleted"], c["version"], c["versionNonce"] = true, c["version"].(float64)+1, float64(rng.IntN(1<<30))
+					batch = append(batch, c)
+					pageDeleted[id] = true
+				}
+			}
 			id := fmt.Sprintf("page-%d", i)
 			pageAdded[id] = true
 			n := rect(id, 300+i)
-			n["version"], n["versionNonce"] = 1, rng.IntN(1<<30)
+			n["version"], n["versionNonce"], n["strokeColor"] = 1, rng.IntN(1<<30), "#AA00FF"
 			batch = append(batch, n)
+			scene.local(batch)
 			resp := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("converge-page-%08d", i), "ops": []any{
 				map[string]any{"op": "elements", "block_id": block, "elements": batch}}}, "X-CSRF-Token", csrf)
 			if resp.StatusCode != http.StatusNoContent {
@@ -205,13 +234,16 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 	}
 	for id, el := range stored {
 		p, ok := seen[id]
-		if !ok || p["version"] != el["version"] || p["versionNonce"] != el["versionNonce"] || p["x"] != el["x"] || p["y"] != el["y"] {
+		if !ok || p["version"] != el["version"] || p["versionNonce"] != el["versionNonce"] || p["x"] != el["x"] || p["y"] != el["y"] || p["strokeColor"] != el["strokeColor"] {
 			t.Fatalf("element %s: page %v, board %v", id, p, el)
 		}
 	}
 	for id := range pageAdded {
-		if _, ok := stored[id]; !ok {
+		if _, ok := stored[id]; !ok && !pageDeleted[id] {
 			t.Errorf("the page's %s was lost", id)
+		}
+		if el, ok := stored[id]; ok && el["strokeColor"] != "#aa00ff" {
+			t.Errorf("the page's %s: colour %v", id, el["strokeColor"])
 		}
 	}
 	for id := range agentAdded {
@@ -275,9 +307,7 @@ func TestBoardPathsEndToEnd(t *testing.T) {
 	// A board larger than one result pages: every element read once.
 	var many []any
 	for i := range 400 {
-		el := rect(fmt.Sprintf("m%03d", i), i)
-		el["text"] = strings.Repeat("x", 100)
-		many = append(many, el)
+		many = append(many, map[string]any{"id": fmt.Sprintf("m%03d", i), "type": "text", "x": i, "y": 0, "text": strings.Repeat("x", 100)})
 	}
 	// Too large to send whole in one call: partial writes, a part each.
 	if _, code := save("board-paths-0000002", []any{map[string]any{"block_id": block, "base_seq": int64(got["seq"].(float64)), "elements": many}}, puck); code != "input.invalid" {
@@ -288,6 +318,10 @@ func TestBoardPathsEndToEnd(t *testing.T) {
 		if _, code := save(fmt.Sprintf("board-paths-part-%03d", part), []any{map[string]any{"block_id": block, "base_seq": seq, "partial": true, "elements": many[part*100 : part*100+100]}}, puck); code != "" {
 			t.Fatalf("part %d: %s", part, code)
 		}
+	}
+	first := tool(t, e, "get", map[string]any{"id": block})["block"].(map[string]any)
+	if _, paged := first["next_offset"]; !paged {
+		t.Fatalf("a 400-element board fit one page: %v elements", len(first["elements"].([]any)))
 	}
 	scene, _ := boardScene(t, e, block)
 	if len(scene) != 402 {

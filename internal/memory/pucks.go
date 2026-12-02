@@ -61,7 +61,7 @@ type BlockWrite struct {
 	Elements []map[string]any  `json:"elements,omitempty" jsonschema:"board blocks: the Excalidraw elements you want (the whole scene as you want it): the server sets versions; an element you read and left out is deleted; one changed by someone else since base_seq is kept and listed as a conflict."`
 	Partial  bool              `json:"partial,omitempty" jsonschema:"board blocks: elements lists only the elements to change; none left out is deleted (delete one by sending it with isDeleted: true). For a board too large to send whole in one call."`
 	BaseSeq  *int64            `json:"base_seq,omitempty" jsonschema:"board blocks: the puck's seq when you read the scene (get on the block); needed to change an existing board's elements."`
-	Files    map[string]string `json:"files,omitempty" jsonschema:"board blocks: images by Excalidraw fileId, base64 PNG, JPEG, WebP or GIF, at most 5 MiB each."`
+	Files    map[string]string `json:"files,omitempty" jsonschema:"board blocks: images by Excalidraw fileId, base64 PNG, JPEG, WebP or GIF (at most 5 MiB each, but an MCP request carries about 47 KiB of image)."`
 	// Board and BoardFiles are Elements and Files as the server checked
 	// them (internal/holotable/board); never read from input.
 	Board      []BoardElement `json:"-"`
@@ -91,6 +91,10 @@ type BlockReceipt struct {
 	// kept as someone else changed them after base_seq.
 	ElementsApplied *int            `json:"elements_applied,omitempty"`
 	Conflicts       []BoardConflict `json:"conflicts,omitempty"`
+	// Deleted lists the first 100 elements the save deleted (left out of a
+	// whole scene, or sent with isDeleted); DeletedCount counts them all.
+	Deleted      []string `json:"deleted,omitempty"`
+	DeletedCount int      `json:"deleted_count,omitempty"`
 }
 
 // Puck is a puck as get shows it: its live blocks in page order.
@@ -520,11 +524,11 @@ func (s *Service) mergeBoard(tx *signetdb.Tx, p *Puck, blockID string, baseSeq i
 	if err := putBoardFiles(tx, blockID, w.BoardFiles); err != nil {
 		return err
 	}
-	applied, conflicts, err := mergeAgent(tx, blockID, p.Seq, baseSeq, w.Board, w.Partial)
+	m, err := mergeAgent(tx, blockID, p.Seq, baseSeq, w.Board, w.Partial)
 	if err != nil {
 		return err
 	}
-	r.ElementsApplied, r.Conflicts = &applied, conflicts
+	r.ElementsApplied, r.Conflicts, r.Deleted, r.DeletedCount = &m.Applied, m.Conflicts, m.Deleted, m.DeletedCount
 	return checkBoard(tx, blockID)
 }
 

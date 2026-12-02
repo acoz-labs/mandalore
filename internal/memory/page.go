@@ -294,34 +294,47 @@ func boardFiles(q querier, blockID string) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// BlockOf reads one block of a puck by its ID, with the puck's seq.
-func (s *Service) BlockOf(blockID string) (Block, string, int64, error) {
+// BoardRead is a board block read in one transaction: the block, its puck
+// and the puck's seq, its live elements and its images.
+type BoardRead struct {
+	Block    Block
+	PuckID   string
+	Seq      int64
+	Elements []BoardElement
+	Files    map[string]string
+}
+
+// ReadBoard reads a block, and a board's live elements and images, in one
+// transaction, so the seq matches the elements.
+func (s *Service) ReadBoard(blockID string) (BoardRead, error) {
 	if s.store.db == nil {
-		return Block{}, "", 0, errors.New("pucks need a signet.db signet")
+		return BoardRead{}, errors.New("pucks need a signet.db signet")
 	}
-	type found struct {
-		b    Block
-		puck string
-		seq  int64
-	}
-	f, err := readTx(s.store.db, func(q querier) (found, error) {
-		var puck string
-		if err := q.QueryRowContext(bg, "SELECT puck_id FROM puck_blocks WHERE block_id = ?", blockID).Scan(&puck); err != nil {
+	return readTx(s.store.db, func(q querier) (BoardRead, error) {
+		var out BoardRead
+		if err := q.QueryRowContext(bg, "SELECT puck_id FROM puck_blocks WHERE block_id = ?", blockID).Scan(&out.PuckID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return found{}, invalidInput("no block has that ID")
+				return out, invalidInput("no block has that ID")
 			}
-			return found{}, err
+			return out, err
 		}
-		p, _, err := loadPuck(q, puck)
+		p, _, err := loadPuck(q, out.PuckID)
 		if err != nil {
-			return found{}, err
+			return out, err
 		}
+		out.Seq = p.Seq
 		for _, b := range p.Blocks {
 			if b.BlockID == blockID {
-				return found{b, puck, p.Seq}, nil
+				out.Block = b
 			}
 		}
-		return found{}, invalidInput("no block has that ID")
+		if out.Block.Type != "board" || out.Block.Removed {
+			return out, nil
+		}
+		if out.Elements, err = boardElements(q, blockID, 0, false); err != nil {
+			return out, err
+		}
+		out.Files, err = boardFiles(q, blockID)
+		return out, err
 	})
-	return f.b, f.puck, f.seq, err
 }

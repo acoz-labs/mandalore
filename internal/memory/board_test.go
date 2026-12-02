@@ -237,3 +237,71 @@ func TestBoardPartialWrite(t *testing.T) {
 		t.Fatalf("partial write: %+v", st)
 	}
 }
+
+// #312 PR 5 attack review: tombstones are minimal and counted apart; a
+// whole-scene write that keeps nothing it read is refused, and a save
+// names what it deleted; a page element the checker normalized is stored
+// a version on so the page adopts it; a batch that changes nothing writes
+// nothing.
+func TestBoardReviewFixes(t *testing.T) {
+	s := sqliteService(t)
+	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false))
+	r, err := s.Typed().SavePuckIdempotent("board-fixes-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	puck, block := r.PuckID, r.Blocks[0].BlockID
+	// Not reading the board, then sending one new element as the whole
+	// scene, would delete a and b: refused.
+	raws, checked = agentScene(bel("c", 3, 0, 0, false))
+	seq := int64(1)
+	if _, err := s.Typed().SavePuckIdempotent("board-fixes-0002", PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}}); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "read the board") {
+		t.Fatalf("a blind whole-scene write: %v", err)
+	}
+	// Keeping a and leaving out b deletes b, and the receipt says so.
+	raws, checked = agentScene(bel("a", 1, 0, 0, false), bel("c", 3, 0, 0, false))
+	r, err = s.Typed().SavePuckIdempotent("board-fixes-0003", PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}})
+	if err != nil || r.Blocks[0].DeletedCount != 1 || len(r.Blocks[0].Deleted) != 1 || r.Blocks[0].Deleted[0] != "b" {
+		t.Fatalf("deleted in the receipt: %+v %v", r.Blocks, err)
+	}
+	// An unchanged resend changes nothing.
+	seq = 2
+	if r, err = s.Typed().SavePuckIdempotent("board-fixes-0004", PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}}); err != nil || *r.Blocks[0].ElementsApplied != 0 {
+		t.Fatalf("an unchanged resend: %+v %v", r.Blocks, err)
+	}
+	// The tombstone holds only what identifies it.
+	st := boardState(t, s, block)
+	var m map[string]any
+	_ = json.Unmarshal([]byte(st["b"].JSON), &m)
+	if len(m) != 6 || m["isDeleted"] != true || m["x"] != nil {
+		t.Fatalf("tombstone: %s", st["b"].JSON)
+	}
+	// A page element the checker normalized is stored a version on, with a
+	// new nonce; an unchanged one keeps the page's version.
+	norm := bel("p1", 9, 1, 5, false)
+	norm.Normalized = true
+	plain := bel("p2", 9, 1, 5, false)
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{norm, plain}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st = boardState(t, s, block)
+	if st["p1"].Version != 2 || st["p1"].Nonce == 5 || st["p2"].Version != 1 || st["p2"].Nonce != 5 {
+		t.Fatalf("normalized: %+v plain: %+v", st["p1"], st["p2"])
+	}
+	// A batch that's all stale writes nothing and takes no seq.
+	before := boardSeq(t, s, puck)
+	if out, err := s.ApplyBoardEdits(puck, block, []BoardElement{bel("p2", 9, 1, 6, false)}, nil); err != nil || len(out.Stale) != 1 || out.Seq != before {
+		t.Fatalf("stale batch: %+v %v", out, err)
+	}
+	if boardSeq(t, s, puck) != before {
+		t.Fatal("a stale batch moved the seq")
+	}
+	// Tombstones count apart from live elements.
+	var dead []BoardElement
+	for i := range MaxBoardElements {
+		dead = append(dead, bel(fmt.Sprintf("d%05d", i), i, 1, 1, true))
+	}
+	if _, err := s.ApplyBoardEdits(puck, block, dead, nil); err != nil {
+		t.Fatalf("10,000 tombstones beside live elements: %v", err)
+	}
+}
