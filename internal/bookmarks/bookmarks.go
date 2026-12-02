@@ -27,11 +27,20 @@ const (
 	MaxNoteBytes   = 4096
 	maxFolderBytes = 512
 	maxTagsBytes   = 1024
+	// maxPathBytes caps a bookmark's whole folder line, keeping the
+	// innermost folders: 64 folders of 512 bytes would otherwise copy
+	// 32 KiB into every bookmark.
+	maxPathBytes = 1024
+	// MaxTextBytes bounds Text: its URL, folder, tags and note lines.
+	MaxTextBytes = MaxURLBytes + maxPathBytes + maxTagsBytes + MaxNoteBytes + 64
 )
 
 // ErrTooLarge is a file over MaxFileBytes, folders deeper than MaxDepth
 // or more than MaxBookmarks bookmarks: the import is refused whole.
 var ErrTooLarge = errors.New("bookmark file over its limits")
+
+// ErrUnreadable is a file that can't be read (a directory, say).
+var ErrUnreadable = errors.New("cannot read the bookmark file")
 
 // Bookmark is one imported bookmark.
 type Bookmark struct {
@@ -42,12 +51,17 @@ type Bookmark struct {
 	Note   string // cut to MaxNoteBytes
 }
 
-// Text is what a bookmark's chain code holds as text: its folder path,
-// tags and note, so search finds them; empty when it has none.
+// Text is what a bookmark's chain code holds as text: its URL, folder
+// path, tags and note, so search finds every bookmark by any of them. The
+// folder line keeps the innermost folders that fit maxPathBytes.
 func (b Bookmark) Text() string {
-	var lines []string
+	lines := []string{b.URL}
 	if len(b.Folder) > 0 {
-		lines = append(lines, "Folder: "+strings.Join(b.Folder, " › "))
+		folders := b.Folder
+		for len(folders) > 1 && len(strings.Join(folders, " › ")) > maxPathBytes {
+			folders = folders[1:]
+		}
+		lines = append(lines, "Folder: "+clip(strings.Join(folders, " › "), maxPathBytes))
 	}
 	if len(b.Tags) > 0 {
 		lines = append(lines, "Tags: "+strings.Join(b.Tags, ", "))
@@ -84,7 +98,8 @@ func Parse(r io.Reader) (Result, error) {
 	var text strings.Builder
 	capture := atom.Atom(0) // H3, A or DD while its text is read
 	finish := func() {
-		t := clip(clean(html.UnescapeString(text.String())), 1<<20)
+		// The tokenizer has already decoded entities.
+		t := clip(Clean(text.String()), 1<<20)
 		text.Reset()
 		switch capture {
 		case atom.H3:
@@ -110,7 +125,9 @@ func Parse(r io.Reader) (Result, error) {
 				if errors.Is(err, html.ErrBufferExceeded) {
 					return Result{}, fmt.Errorf("%w: a single token is over 1 MiB", ErrTooLarge)
 				}
-				return Result{}, err
+				// A read error names the file's path; the caller's
+				// message mustn't.
+				return Result{}, ErrUnreadable
 			}
 			if capture != 0 {
 				finish()
@@ -151,10 +168,19 @@ func Parse(r io.Reader) (Result, error) {
 				folders = append(folders, pending)
 				pending = ""
 			case atom.H3:
+				if capture != 0 {
+					finish()
+				}
 				capture = atom.H3
 			case atom.Dd:
+				if capture != 0 {
+					finish()
+				}
 				capture = atom.Dd
 			case atom.A:
+				if capture != 0 {
+					finish()
+				}
 				cur = nil
 				var href, tags string
 				for hasAttr {
@@ -230,8 +256,11 @@ func Normalize(rawURL string) (string, string) {
 		host += ":" + port
 	}
 	u.Host = host
-	u.Path = strings.TrimSuffix(u.Path, "/")
-	u.RawPath = strings.TrimSuffix(u.RawPath, "/")
+	// A trailing slash goes; an escaped one (%2F) is part of the name.
+	if u.RawPath == "" || strings.HasSuffix(u.RawPath, "/") {
+		u.Path = strings.TrimSuffix(u.Path, "/")
+		u.RawPath = strings.TrimSuffix(u.RawPath, "/")
+	}
 	out := u.String()
 	if len(out) > MaxURLBytes {
 		return "", "invalid"
@@ -243,7 +272,7 @@ func splitTags(s string) []string {
 	var out []string
 	n := 0
 	for _, t := range strings.Split(s, ",") {
-		if t = strings.TrimSpace(t); t != "" && n+len(t) <= maxTagsBytes {
+		if t = Clean(t); t != "" && n+len(t) <= maxTagsBytes {
 			out = append(out, t)
 			n += len(t)
 		}
@@ -262,9 +291,9 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
-// clean is text as one line: invalid UTF-8 and control and format
+// Clean is text as one line: invalid UTF-8 and control and format
 // characters dropped, white space runs as one space.
-func clean(s string) string {
+func Clean(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
 			return ' '

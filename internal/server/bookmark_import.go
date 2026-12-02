@@ -66,7 +66,10 @@ func ImportBookmarks(c Config, slug, bounty, path string, file io.Reader, now ti
 	}
 	defer m.Close()
 	// The base name only, cut to fit the record's summary.
-	name := strings.ToValidUTF8(filepath.Base(path), "")
+	name := bookmarks.Clean(filepath.Base(path))
+	if name == "" {
+		name = "a bookmark file"
+	}
 	for len(name) > 128 {
 		_, size := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-size]

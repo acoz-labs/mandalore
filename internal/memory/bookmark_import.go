@@ -64,7 +64,13 @@ func (s *Service) ImportBookmarks(scope Scope, file, date string, items []Bookma
 			return err
 		}
 		ids := make([]string, 0, len(items))
+		done := map[string]bool{}
 		for _, b := range items {
+			// Each URL once: the record cites each chain code once.
+			if done[b.URL] {
+				continue
+			}
+			done[b.URL] = true
 			var id string
 			err := tx.QueryRowContext(bg, sqlLiveBookmarkByURL, b.URL).Scan(&id)
 			switch {
