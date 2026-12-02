@@ -465,17 +465,23 @@ func (s *Server) diskHealth() *upkeep.Result {
 // target changed lapsed, tidy queued where a bounty has new records. It
 // warns while a job failed in the last week.
 func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
-	// One writer at a time with the signet's tool calls.
+	now := s.now()
+	// The scan only reads, so it runs outside the signet's lock; the
+	// queue's writes take it, one writer at a time with the tool calls.
+	g.tidyMu.Lock()
+	defer g.tidyMu.Unlock()
+	if err := g.tidier.Scan(g.memory); err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new records could not be scanned for tidy"}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	now := s.now()
 	if err := droid.Expire(g.memory, now); err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
 	}
 	if _, err := droid.LapseStale(g.memory); err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
 	}
-	queued, err := droid.QueueTidy(g.memory, s.config.Droid.limits(), now)
+	queued, err := g.tidier.Queue(g.memory, s.config.Droid.limits(), now)
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "tidy jobs could not be queued"}
 	}

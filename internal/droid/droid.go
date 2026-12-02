@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 )
@@ -129,14 +130,13 @@ func (p Proposed) action() Action {
 
 // Errors a claim, report or decision can return.
 var (
-	ErrNotLeased    = errors.New("the job isn't leased to this droid, or its lease ended")
-	ErrNotAllowed   = errors.New("an action kind isn't allowed for this job type")
-	ErrOverLimit    = errors.New("the report is over a limit")
-	ErrInvalid      = errors.New("the report is invalid")
-	ErrNoProposal   = errors.New("no such proposal")
-	ErrDecided      = errors.New("the proposal was already decided the other way")
-	ErrNoJob        = errors.New("no such job")
-	errOneJobAtOnce = errors.New("the droid already holds a job")
+	ErrNotLeased  = errors.New("the job isn't leased to this droid, or its lease ended")
+	ErrNotAllowed = errors.New("an action kind isn't allowed for this job type")
+	ErrOverLimit  = errors.New("the report is over a limit")
+	ErrInvalid    = errors.New("the report is invalid")
+	ErrNoProposal = errors.New("no such proposal")
+	ErrDecided    = errors.New("the proposal was already decided the other way")
+	ErrNoJob      = errors.New("no such job")
 )
 
 func nanos(t time.Time) int64 { return t.UnixNano() }
@@ -377,6 +377,9 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			return out, fmt.Errorf("%w: record %s is named twice", ErrInvalid, inner.RecordID)
 		}
 		seen[inner.RecordID] = true
+		if err := checkText(inner, a.Rationale); err != nil {
+			return out, err
+		}
 	}
 	now0 := now.UTC()
 	dayStart := time.Date(now0.Year(), now0.Month(), now0.Day(), 0, 0, 0, 0, time.UTC)
@@ -416,9 +419,11 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		if len(fixes) > limits.Revisions || len(proposals) > limits.Proposals {
 			return fmt.Errorf("%w: %d revisions and %d proposals, the job allows %d and %d", ErrOverLimit, len(fixes), len(proposals), limits.Revisions, limits.Proposals)
 		}
+		// Counted from the jobs' own outcomes: droid_jobs is small, and has
+		// what each job applied.
 		var today int
-		if err := b.QueryRow(`SELECT count(*) FROM revisions r JOIN writes w ON w.write_id = r.write_id JOIN droid_jobs j ON j.job_id = w.job_id
-			WHERE j.scope IS ? AND w.at >= ?`, nullable(job.Scope), nanos(dayStart)).Scan(&today); err != nil {
+		if err := b.QueryRow(`SELECT COALESCE(sum(json_array_length(outcome, '$.applied')), 0) FROM droid_jobs
+			WHERE scope IS ? AND state = 'done' AND finished_at >= ?`, nullable(job.Scope), nanos(dayStart)).Scan(&today); err != nil {
 			return err
 		}
 		if today+len(fixes) > limits.BountyDaily {
@@ -430,8 +435,11 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			r, err := b.Remember(memory.Write{RecordID: f.RecordID, Supersedes: []string{t.head.ID}, Kind: t.head.Kind, Scope: &scope,
 				Summary: f.Summary, Body: f.Body, Basis: "inference", Confidence: t.head.Evidence.Confidence, Volatility: t.head.Volatility,
 				Sensitivity: t.head.Sensitivity, Reason: "upkeep: " + job.Type + ": " + f.Reason})
-			if err != nil {
+			if errors.Is(err, memory.ErrInvalidInput) {
 				return fmt.Errorf("%w: revising %s: %v", ErrInvalid, f.RecordID, err)
+			}
+			if err != nil {
+				return err
 			}
 			out.Applied = append(out.Applied, r.ID)
 		}
@@ -439,19 +447,42 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		if err := b.QueryRow("SELECT count(*) FROM proposals WHERE state = 'open'").Scan(&open); err != nil {
 			return err
 		}
+		// An action already open, or declined, on the same heads isn't
+		// proposed again, however the droid words it.
+		known := map[string]bool{}
+		for _, p := range proposals {
+			known[key(p.action)] = false
+		}
+		for k := range known {
+			var a Action
+			_ = json.Unmarshal([]byte(k), &a)
+			rows, err := b.Query("SELECT action FROM proposals WHERE state IN ('open','declined') AND json_extract(action, '$.record_id') = ?", a.RecordID)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var stored string
+				if rows.Scan(&stored) == nil {
+					var sa Action
+					if json.Unmarshal([]byte(stored), &sa) == nil && key(sa) == k {
+						known[k] = true
+					}
+				}
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+		}
 		for _, p := range proposals {
 			action, err := json.Marshal(normalized(p.action))
 			if err != nil {
 				return err
 			}
-			var declined int
-			if err := b.QueryRow("SELECT count(*) FROM proposals WHERE state = 'declined' AND action = ?", string(action)).Scan(&declined); err != nil {
-				return err
-			}
-			if declined > 0 {
+			if known[key(p.action)] {
 				out.Repeated++
 				continue
 			}
+			known[key(p.action)] = true
 			if open >= limits.OpenProposals {
 				out.OverOpen++
 				continue
@@ -487,6 +518,44 @@ func normalized(a Action) Action {
 	}
 	a.Proposal, a.Rationale = nil, ""
 	return a
+}
+
+// key identifies a proposed action for repeats: its kind, record, heads
+// and, for a revision, its new text; not the droid's wording of why.
+func key(a Action) string {
+	n := normalized(a)
+	k, _ := json.Marshal(Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, Summary: n.Summary, Body: n.Body})
+	return string(k)
+}
+
+// checkText refuses an action whose text a write would refuse later: so a
+// proposal the user accepts can always be applied.
+func checkText(a Action, rationale string) error {
+	within := func(name, v string, n int, required bool) error {
+		switch {
+		case !utf8.ValidString(v) || len(v) > n:
+			return fmt.Errorf("%w: %s must be valid UTF-8 of at most %d bytes", ErrInvalid, name, n)
+		case required && strings.TrimSpace(v) == "":
+			return fmt.Errorf("%w: %s is required", ErrInvalid, name)
+		}
+		return nil
+	}
+	// The change reason gains "upkeep: <type>: " or "proposal <id>: ".
+	if err := within("reason", a.Reason, memory.MaxReasonBytes-80, false); err != nil {
+		return err
+	}
+	if err := within("rationale", rationale, memory.MaxReasonBytes, false); err != nil {
+		return err
+	}
+	if a.Kind == KindRevise {
+		if err := within("summary", a.Summary, memory.MaxSummaryBytes, true); err != nil {
+			return err
+		}
+		if err := within("body", a.Body, memory.MaxBodyBytes, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Proposal is one stored proposal.
@@ -535,9 +604,9 @@ func Open(m *memory.Service, scope string, all bool) ([]Proposal, error) {
 	}
 	live := out[:0]
 	for _, p := range out {
-		if ok, err := unchanged(m, p); err != nil {
-			return nil, err
-		} else if ok {
+		ok, err := unchanged(m, p)
+		if err != nil || ok {
+			// One that can't be read now stays listed.
 			live = append(live, p)
 		}
 	}
@@ -547,9 +616,11 @@ func Open(m *memory.Service, scope string, all bool) ([]Proposal, error) {
 // unchanged reports whether a proposal's target still has the heads it was
 // made on.
 func unchanged(m *memory.Service, p Proposal) (bool, error) {
+	// A record is never deleted, so a failed read is a failure, not a
+	// change: the caller keeps the proposal as it is.
 	h, err := m.VisibilityHistory(p.Action.RecordID, 0, 1)
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	if !slices.Equal(sorted(h.State.ContentHeads), p.Action.ContentHeads) {
 		return false, nil
@@ -664,8 +735,7 @@ func LapseStale(m *memory.Service) (int, error) {
 	n := 0
 	err = m.Batch(func(b *memory.Batch) error {
 		for _, p := range all {
-			ok, err := unchanged(m, p)
-			if err != nil || ok {
+			if ok, err := unchanged(m, p); err != nil || ok {
 				continue
 			}
 			if _, err := b.Exec("UPDATE proposals SET state = 'lapsed' WHERE proposal_id = ? AND state = 'open'", p.ID); err != nil {
@@ -710,6 +780,15 @@ type Reverted struct {
 	// empty when the record changed since and was left as is.
 	Revision string `json:"revision_id"`
 	By       string `json:"reverted_by,omitempty"`
+	// Already marks a revision an earlier revert undid.
+	Already bool `json:"already_reverted,omitempty"`
+}
+
+func cmpOr(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
 }
 
 // Revert undoes every revision a job applied (`mandalore upkeep revert`):
@@ -721,8 +800,17 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := store.DB().Reader().Query(`SELECT r.revision_id, r.record_id FROM revisions r JOIN writes w ON w.write_id = r.write_id
-		WHERE w.job_id = ? ORDER BY r.revision_id`, jobID)
+	var outcome sql.NullString
+	err = store.DB().Reader().QueryRow("SELECT outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&outcome)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNoJob
+	}
+	if err != nil {
+		return nil, err
+	}
+	// What the job applied, from its outcome (droid_jobs is small).
+	rows, err := store.DB().Reader().Query(`SELECT r.revision_id, r.record_id FROM json_each(?, '$.applied') a JOIN revisions r ON r.revision_id = a.value
+		ORDER BY r.revision_id`, cmpOr(outcome.String, "{}"))
 	if err != nil {
 		return nil, err
 	}
@@ -762,6 +850,12 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 			}
 		}
 		if !slices.Equal(v.State.ContentHeads, []string{f.revision}) || previous.ID == "" {
+			// Reverted already, by an earlier run, or changed since.
+			for _, h := range hist {
+				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == "revert upkeep job "+jobID {
+					r.By, r.Already = h.ID, true
+				}
+			}
 			out = append(out, r)
 			continue
 		}
@@ -781,12 +875,56 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 // TidyEvery is how often one bounty may be tidied.
 const TidyEvery = 24 * time.Hour
 
-// QueueTidy queues tidy for each bounty with records written since its
-// last tidy job (by anyone but a droid job), at most once per TidyEvery,
-// unless the signet's open proposals are at the limit: a tidy job may
-// propose, and none is queued until some are decided (11-droid.md,
-// limits). It returns how many it queued.
-func QueueTidy(m *memory.Service, limits Limits, now time.Time) (int, error) {
+// Tidier finds the bounties tidy is due for (11-droid.md, first jobs: a
+// bounty with new records since its last tidy, at most daily). It reads
+// only the revisions added since its last scan, by rowid, and remembers
+// the bounties whose tidy isn't due yet, so each scan costs the new
+// writes, not the signet. A restart scans everything once.
+type Tidier struct {
+	rowid int64
+	// pending holds each bounty's latest new write (Unix nanoseconds).
+	pending map[string]int64
+}
+
+// Scan reads the revisions written since the last scan, except a droid
+// job's own, and notes their bounties. It only reads, so it runs outside
+// the signet's lock.
+func (t *Tidier) Scan(m *memory.Service) error {
+	store, err := m.Store()
+	if err != nil {
+		return err
+	}
+	rows, err := store.DB().Reader().Query(`SELECT r.rowid, rec.saved_scope, w.at, w.job_id IS NULL FROM revisions r
+		JOIN writes w ON w.write_id = r.write_id JOIN records rec ON rec.record_id = r.record_id
+		WHERE r.rowid > ? ORDER BY r.rowid`, t.rowid)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if t.pending == nil {
+		t.pending = map[string]int64{}
+	}
+	for rows.Next() {
+		var rowid, at int64
+		var scope string
+		var ours bool
+		if err := rows.Scan(&rowid, &scope, &at, &ours); err != nil {
+			return err
+		}
+		t.rowid = rowid
+		if ours && !strings.HasPrefix(scope, "signet:") {
+			t.pending[scope] = max(t.pending[scope], at)
+		}
+	}
+	return rows.Err()
+}
+
+// Queue queues tidy for each noted bounty whose new records are newer than
+// its last tidy job and whose last tidy is at least TidyEvery old, unless
+// the signet's open proposals are at the limit: a tidy job may propose,
+// and none is queued until some are decided (11-droid.md, limits). It
+// returns how many it queued.
+func (t *Tidier) Queue(m *memory.Service, limits Limits, now time.Time) (int, error) {
 	store, err := m.Store()
 	if err != nil {
 		return 0, err
@@ -799,35 +937,26 @@ func QueueTidy(m *memory.Service, limits Limits, now time.Time) (int, error) {
 	if open >= limits.OpenProposals {
 		return 0, nil
 	}
-	rows, err := db.Query(`SELECT s.scope FROM scopes s WHERE s.kind <> 'signet'
-		AND COALESCE((SELECT max(created_at) FROM droid_jobs j WHERE j.type = ? AND j.scope = s.scope), 0) <= ?
-		AND EXISTS (SELECT 1 FROM revisions r JOIN writes w ON w.write_id = r.write_id JOIN records rec ON rec.record_id = r.record_id
-			WHERE rec.saved_scope = s.scope AND w.job_id IS NULL
-			AND w.at > COALESCE((SELECT max(created_at) FROM droid_jobs j WHERE j.type = ? AND j.scope = s.scope), 0))
-		ORDER BY s.scope`, TypeTidy, nanos(now.Add(-TidyEvery)), TypeTidy)
-	if err != nil {
-		return 0, err
-	}
-	var scopes []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		scopes = append(scopes, s)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return 0, err
-	}
 	n := 0
-	for _, s := range scopes {
-		queued, err := Enqueue(m, TypeTidy, s, map[string]any{}, now)
-		if err != nil {
+	for scope, latest := range t.pending {
+		var last sql.NullInt64
+		if err := db.QueryRow("SELECT max(created_at) FROM droid_jobs WHERE type = ? AND scope = ?", TypeTidy, scope).Scan(&last); err != nil {
 			return n, err
 		}
-		if queued {
-			n++
+		switch {
+		case last.Valid && latest <= last.Int64:
+			delete(t.pending, scope) // tidied since
+		case last.Valid && last.Int64 > nanos(now.Add(-TidyEvery)):
+			// Not due yet; kept for a later scan.
+		default:
+			queued, err := Enqueue(m, TypeTidy, scope, map[string]any{}, now)
+			if err != nil {
+				return n, err
+			}
+			if queued {
+				n++
+			}
+			delete(t.pending, scope)
 		}
 	}
 	return n, nil

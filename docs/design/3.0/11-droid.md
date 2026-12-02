@@ -136,7 +136,16 @@ evaluation.
   whose record changed is left out of listings at once and lapsed by the
   hourly `droid` task or when decided.
 - **The tidy trigger** reads a record's saved scope, so a record moved
-  into a bounty counts for the bounty it was saved in.
+  into a bounty counts for the bounty it was saved in. It scans only the
+  revisions added since its last scan (by rowid), outside the signet's
+  lock, and remembers bounties not yet due; a restart scans everything
+  once. A droid job's own revisions don't count.
+- **Repeats**: an action already open or declined on the same record,
+  heads and text (not the droid's reason) isn't proposed again.
+- **The role fails closed**: a role that can't be read is the droid's.
+- **Counts from outcomes**: the bounty's daily fixes and `upkeep revert`
+  read what each job applied from its outcome in `droid_jobs`, not by
+  scanning revisions.
 - **`mandalore upkeep revert`** writes as the owner on the signet's server
   device.
 

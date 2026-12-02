@@ -735,7 +735,14 @@ droid's backlog in `signet_status`. Tests: `internal/droid` (queue,
 leases, the third-lease failure, every report check, decisions, lapses,
 the open limit, revert) and the server's end-to-end tidy, refusals
 (raw `tools/call` and the call path, leased and not) and role change
-over OAuth through the cached handler.
+over OAuth through the cached handler. Self-review fixes: repeats keyed
+on the action, not its wording, and open ones counted; the role failing
+closed; the incremental tidy scan outside the lock; counts from job
+outcomes; read errors no longer lapse proposals; a proposed revision's
+text checked at report; storage errors kept apart from input errors;
+partial limits defaulted; `upkeep revert` refusing an unknown job and
+recognising an earlier run; new tests for a report failing partway, the
+trigger, and repeats reworded.
 
 
 - **`cmd/mandalore` and `internal/server/oauth_*`**: `mandalore server

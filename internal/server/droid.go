@@ -39,18 +39,26 @@ type DroidConfig struct {
 	Limits droid.Limits `json:"limits"`
 }
 
+// limits are the configured limits, each one not set taking the design's.
 func (c *DroidConfig) limits() droid.Limits {
+	l := droid.DefaultLimits
 	if c == nil {
-		return droid.DefaultLimits
+		return l
 	}
-	return c.Limits
+	for _, f := range []struct{ set, into *int }{{&c.Limits.Revisions, &l.Revisions}, {&c.Limits.Proposals, &l.Proposals},
+		{&c.Limits.BountyDaily, &l.BountyDaily}, {&c.Limits.OpenProposals, &l.OpenProposals}} {
+		if *f.set != 0 {
+			*f.into = *f.set
+		}
+	}
+	return l
 }
 
 func (c *DroidConfig) validate() error {
 	if c == nil {
 		return nil
 	}
-	return c.Limits.Validate()
+	return c.limits().Validate()
 }
 
 // ClaimInput is droid_claim's input.

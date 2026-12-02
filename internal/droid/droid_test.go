@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 var garden = memory.Scope{Kind: "project", ID: "garden"}
 
+// fixture's clock starts at the wall clock, since writes record it.
 type fixture struct {
 	t       *testing.T
 	m       *memory.Service
@@ -31,7 +33,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close() })
-	f := &fixture{t: t, m: m, device: sig.DeviceID, now: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), records: map[string]memory.Revision{}}
+	f := &fixture{t: t, m: m, device: sig.DeviceID, now: time.Now().UTC(), records: map[string]memory.Revision{}}
 	for name, w := range map[string]memory.Write{
 		"fact":     {Kind: "fact", Summary: "Beds are pine", Body: "The beds are pine.", Basis: "observation"},
 		"newer":    {Kind: "fact", Summary: "Beds are cedar", Body: "The beds were rebuilt in cedar.", Basis: "observation"},
@@ -221,6 +223,9 @@ func TestReportRefusals(t *testing.T) {
 // The bounty's daily limit counts every job's fixes that day.
 func TestBountyDailyLimit(t *testing.T) {
 	f := newFixture(t)
+	// Noon, so an hour later is the same UTC day.
+	y, mo, d := f.now.Date()
+	f.now = time.Date(y, mo, d, 12, 0, 0, 0, time.UTC)
 	limits := DefaultLimits
 	limits.BountyDaily = 1
 	job := f.claim("droid-a")
@@ -287,7 +292,10 @@ func TestProposalDecisions(t *testing.T) {
 	factWithdraw := Action{Kind: KindWithdraw, RecordID: fact.RecordID, ContentHeads: []string{fact.ID}, VisibilityHeads: f.visibilityHeads(fact), Reason: "replaced"}
 	newer := f.records["newer"]
 	newerWithdraw := Action{Kind: KindWithdraw, RecordID: newer.RecordID, ContentHeads: []string{newer.ID}, VisibilityHeads: f.visibilityHeads(newer), Reason: "replaced"}
-	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(dec, "Water on dry mornings"), factWithdraw, newerWithdraw}, limits, f.now)
+	// The declined action, reworded by the droid, is still a repeat.
+	reworded := revise(dec, "Water on dry mornings")
+	reworded.Reason = "the user waters in the morning now"
+	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{reworded, factWithdraw, newerWithdraw}, limits, f.now)
 	if err != nil || out.Repeated != 1 || len(out.Proposals) != 1 || out.OverOpen != 1 {
 		t.Errorf("repeat and open limit: %+v %v", out, err)
 	}
@@ -323,6 +331,20 @@ func TestRevert(t *testing.T) {
 	if err != nil || len(reverted) != 2 {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
+	defer func() {
+		again, err := Revert(f.m, job.ID)
+		if err != nil || len(again) != 2 {
+			t.Fatalf("revert again: %+v %v", again, err)
+		}
+		for _, r := range again {
+			if r.RecordID == fact.RecordID && !r.Already {
+				t.Errorf("a second revert didn't see the first: %+v", r)
+			}
+		}
+		if _, err := Revert(f.m, "job-unknown"); !errors.Is(err, ErrNoJob) {
+			t.Errorf("an unknown job: %v", err)
+		}
+	}()
 	for _, r := range reverted {
 		h, _ := f.m.History(r.RecordID)
 		v, _ := f.m.VisibilityHistory(r.RecordID, 0, 1)
@@ -342,5 +364,107 @@ func TestRevert(t *testing.T) {
 				t.Errorf("a record changed since was reverted: %+v", r)
 			}
 		}
+	}
+}
+
+// An action already open is not proposed again either, and a proposed
+// revision's text is checked when it's reported, so an accepted one can
+// always be applied.
+func TestOpenRepeatsAndProposalText(t *testing.T) {
+	f := newFixture(t)
+	dup := f.records["dup"]
+	withdraw := Action{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate"}
+	job := f.claim("droid-a")
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("first: %+v %v", out, err)
+	}
+	f.now = f.now.Add(TidyEvery)
+	job = f.claim("droid-a")
+	withdraw.Reason = "a duplicate, said differently"
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw}, DefaultLimits, f.now); err != nil || out.Repeated != 1 || len(out.Proposals) != 0 {
+		t.Errorf("an open action again: %+v %v", out, err)
+	}
+	f.now = f.now.Add(TidyEvery)
+	job = f.claim("droid-a")
+	empty := revise(f.records["decision"], "")
+	long := revise(f.records["decision"], "x")
+	long.Reason = strings.Repeat("r", memory.MaxReasonBytes)
+	for name, a := range map[string]Action{"an empty summary": empty, "a reason with no room for its prefix": long,
+		"a proposed revision without text": {Kind: KindPropose, Proposal: &Proposed{Kind: KindRevise, RecordID: f.records["fact"].RecordID, ContentHeads: []string{f.records["fact"].ID}, Reason: "r"}, Rationale: "why"}} {
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{a}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A report that fails partway applies nothing: its revision rolls back
+// with the failed proposal, and the job stays leased for a retry.
+func TestFailedReportRollsBack(t *testing.T) {
+	f := newFixture(t)
+	job := f.claim("droid-a")
+	store, _ := f.m.Store()
+	db := store.DB().Writer()
+	if _, err := db.Exec("CREATE TRIGGER fail_proposals BEFORE INSERT ON proposals BEGIN SELECT RAISE(ABORT, 'synthetic late failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	fact, dup := f.records["fact"], f.records["dup"]
+	actions := []Action{revise(fact, "Pine, replaced"), {Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate"}}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now); err == nil || !strings.Contains(err.Error(), "synthetic late failure") {
+		t.Fatalf("the forced failure: %v", err)
+	}
+	if v, _ := f.m.VisibilityHistory(fact.RecordID, 0, 1); len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != fact.ID {
+		t.Error("the revision survived the failed report")
+	}
+	if _, err := db.Exec("DROP TRIGGER fail_proposals"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 || len(out.Proposals) != 1 {
+		t.Errorf("the retry: %+v %v", out, err)
+	}
+}
+
+// The tidy trigger: a bounty with new records gets one job, not again
+// within a day, again after a day with newer records; a droid job's own
+// revisions and signet-wide records don't count.
+func TestTidier(t *testing.T) {
+	f := newFixture(t)
+	var tidier Tidier
+	queue := func() int {
+		t.Helper()
+		if err := tidier.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		n, err := tidier.Queue(f.m, DefaultLimits, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := queue(); n != 1 {
+		t.Fatalf("first scan queued %d", n)
+	}
+	job, err := Claim(f.m, "droid-a", []string{TypeTidy}, DefaultLimits, f.now)
+	if err != nil || job == nil {
+		t.Fatal(job, err)
+	}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(f.records["fact"], "Pine, replaced")}, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(TidyEvery + time.Minute)
+	if n := queue(); n != 0 {
+		t.Errorf("the job's own revision queued %d", n)
+	}
+	if _, err := f.m.Remember(memory.Write{Kind: "fact", Summary: "Signet-wide", Body: "x", Basis: "observation", Reason: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := queue(); n != 0 {
+		t.Errorf("a signet-wide record queued %d", n)
+	}
+	scope := garden
+	if _, err := f.m.Remember(memory.Write{Kind: "fact", Summary: "New", Body: "x", Basis: "observation", Reason: "r", Scope: &scope}); err != nil {
+		t.Fatal(err)
+	}
+	if n := queue(); n != 1 {
+		t.Errorf("a new record a day later queued %d", n)
 	}
 }

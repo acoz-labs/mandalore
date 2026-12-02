@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -916,11 +917,17 @@ func (a *authServer) touch(id string) {
 	}
 }
 
-// role is an installation's role in server.db; an agent when unknown.
+// role is an installation's role in server.db: an agent when it has no
+// row, and the droid, the less-privileged role, when it can't be read, so
+// a failed read never hands a droid the ordinary writes.
 func (a *authServer) role(installation string) string {
 	var role string
-	if a.state.DB.Reader.QueryRowContext(bg, "SELECT role FROM installations WHERE installation_id = ?", installation).Scan(&role) != nil || role != RoleDroid {
+	err := a.state.DB.Reader.QueryRowContext(bg, "SELECT role FROM installations WHERE installation_id = ?", installation).Scan(&role)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return RoleAgent
+	case err != nil || role == RoleDroid:
+		return RoleDroid
 	}
-	return role
+	return RoleAgent
 }

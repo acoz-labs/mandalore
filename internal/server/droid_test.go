@@ -153,11 +153,19 @@ func TestDroidRefusals(t *testing.T) {
 	d1 := Client{ID: "d1", Kind: "droid-harness", Scope: ScopeReadWrite, Role: RoleDroid}
 	rec := okResult(t, agent, "memory_save", saveArgs("refusal-request-0001", "A record"))["record_id"].(string)
 	own := proposeWithdrawal(t, g, rec, memory.Scope{Kind: "signet", ID: sig.SignetID})
+	// memory_save on a fact and on a decision; the other writes with a
+	// save's arguments, refused before they're read.
+	fact := saveArgs("refused-request-00002", "Must not save a fact")
+	fact["record"].(map[string]any)["kind"] = "fact"
 	refused := func(when string) {
 		t.Helper()
-		for _, name := range ordinaryWrites() {
+		for _, name := range append(ordinaryWrites(), "memory_save (fact)") {
 			args := map[string]any{"proposal_id": own, "decision": "accept"}
-			if name != "proposal_decide" {
+			switch name {
+			case "memory_save (fact)":
+				name, args = "memory_save", fact
+			case "proposal_decide":
+			default:
 				args = saveArgs("refused-request-00001", "Must not save")
 			}
 			if text := rawCallAs(t, h, droidToken, name, args, nil); !strings.Contains(text, "unknown tool") {
@@ -248,5 +256,23 @@ func TestRoleChangeAppliesOnTheNextRequest(t *testing.T) {
 	}
 	if err := SetInstallationRole(e.config, "installation-unknown", RoleDroid); err == nil {
 		t.Error("an unknown installation accepted")
+	}
+}
+
+// Droid limits not set take the design's; set ones are checked against
+// the maximums.
+func TestDroidLimitsConfig(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "droidlimits")
+	c := testConfig(t, sig)
+	c.Droid = &DroidConfig{Limits: droid.Limits{Revisions: 5}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if l := c.Droid.limits(); l.Revisions != 5 || l.Proposals != droid.DefaultLimits.Proposals || l.OpenProposals != droid.DefaultLimits.OpenProposals {
+		t.Errorf("limits %+v", l)
+	}
+	c.Droid.Limits.Proposals = droid.MaxLimits.Proposals + 1
+	if err := c.Validate(); err == nil {
+		t.Error("a limit over its maximum accepted")
 	}
 }

@@ -33,6 +33,8 @@ const help = `Mandalore — durable memory across tools
   mandalore server clients prune --config FILE   Remove expired installations now
   mandalore server clients revoke --config FILE --client ID|--installation ID
   mandalore server clients set-scope --config FILE --client ID|--installation ID --scope read|read-write [--signet SLUG]
+  mandalore server clients role --config FILE --installation ID --role agent|droid
+  mandalore upkeep revert --config FILE [--signet SLUG] JOB
   mandalore server canon refresh --config FILE [--signet SLUG]
                                                  Refresh configured canon references now
   mandalore server migrate preflight --clone PATH [--format json|text]

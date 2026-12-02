@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -55,6 +56,10 @@ type signet struct {
 	inflight, lookups *atomic.Int64
 	// matrix holds this signet's vectors for the configured model, which
 	// embed runs (a supervisor with nothing configured when there is none).
+	// tidier finds the bounties tidy is due for; tidyMu holds it for one
+	// upkeep run.
+	tidier droid.Tidier
+	tidyMu sync.Mutex
 	matrix *embedder.Matrix
 	embed  *embedder.Supervisor
 	// server is the server serving this signet, for its health,

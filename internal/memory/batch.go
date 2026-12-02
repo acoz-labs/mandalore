@@ -38,15 +38,6 @@ func (b *Batch) Remember(in Write) (Revision, error) {
 	return r, nil
 }
 
-// Move moves a record, as Service.Move does.
-func (b *Batch) Move(in MoveWrite) (MoveReceipt, error) {
-	m, receipt, err := b.s.prepareMove(in)
-	if err != nil || m == nil {
-		return receipt, err
-	}
-	return receipt, b.s.store.publishMove(*m)
-}
-
 // Visibility withdraws or restores a record, as ChangeVisibility does.
 func (b *Batch) Visibility(ctx context.Context, action string, in VisibilityWrite) (VisibilityReceipt, error) {
 	return b.s.changeVisibility(ctx, "", action, in, writeNewJSON, func(fn func() error) error { return fn() })

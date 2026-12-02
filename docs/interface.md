@@ -576,6 +576,9 @@ signet does **not** initialize Git in this slice; its receipt says so explicitly
 | `input.invalid`, `operation.unknown`, `operation.read_only` | 2 | Correct input/selection or honor the read-only boundary |
 | `memory.stale_heads` | 1 | Nothing was written; reread history (or, for a topic name, `memory scopes`) and submit the current heads; for a move, both the content and move heads |
 | `request.conflict` | 1 | Server only: the `request_id` was used with different input; nothing new was written |
+| `droid.not_leased` | 1 | Server only: `droid_report` on a job this droid doesn't hold, or whose lease ended; nothing was applied |
+| `proposal.decided` | 1 | Server only: `proposal_decide` the other way on a proposal already decided; nothing was written |
+| `upkeep.revert_failed` | 1 | `mandalore upkeep revert` couldn't revert the job, or no such job exists |
 | `save.incomplete` | 1 | Server only: a save may have been written; retry only identical input with the same `request_id` |
 | `store.busy` | 3 | Another writer owns the lock; retry after it finishes. A server tool waits 1 s for it, the admin CLI 5 s; retry a tool with the same `request_id` |
 | `operation.cancelled` | 130 | Cancelled before execution, or an interrupted read/server |

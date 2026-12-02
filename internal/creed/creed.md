@@ -43,8 +43,9 @@ state before acting on it, and treat conflicting records as unsettled.
 - Conflicts stay visible: don't pick a side silently.
 - Fail open: when Mandalore doesn't answer, there is no memory this time.
   Never queue a retry or claim a save that didn't return a receipt.
-- Every write takes a new `request_id`; retry an ambiguous response with
-  the same input and the same `request_id`.
+- Every memory write takes a new `request_id`; retry an ambiguous response
+  with the same input and the same `request_id`. `proposal_decide` takes
+  none: deciding again the same way returns the decision.
 
 ## The droid
 

@@ -738,6 +738,8 @@ mandalore server clients role --config FILE --installation ID --role droid
 
 `--role agent` makes it an ordinary agent again; `server clients list`
 shows each installation's role, and a change applies on its next request.
+If the role can't be read, the installation is treated as the droid, the
+role with fewer writes.
 A droid with a read-write grant gets `droid_claim` and `droid_report` and
 the read tools, and no other write: the server refuses it every ordinary
 write tool and `proposal_decide`, listed or not, so whatever it does goes
@@ -757,8 +759,9 @@ through its report.
   `fact` or `project-state` record, written by the droid with the job's ID
   in provenance and `upkeep: tidy: …` as the change reason. Withdrawals,
   and any change to a decision, preference, record the user directed, or
-  other kind, become proposals for the user. A proposal the user declined
-  isn't made again on the same heads.
+  other kind, become proposals for the user. An action already open, or
+  declined, on the same record, heads and text isn't proposed again,
+  however the droid words its reason.
 - **Limits** (`"droid": {"limits": {…}}`): per job 10 revisions and 10
   proposals, per bounty 20 fixes a day, per signet 50 open proposals (no
   tidy is queued while they are reached; further proposals are dropped).
