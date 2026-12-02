@@ -641,6 +641,23 @@ func schemaV1(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// schemaV2 indexes the columns a single write reads by, so a write's cost
+// doesn't grow with the signet (#301): one record's history by record_id,
+// the records a write touched by write_id, and a record's search entries by
+// owner_id. Indexes hold no data of their own.
+func schemaV2(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE INDEX revisions_by_record ON revisions(record_id);
+CREATE INDEX revisions_by_write ON revisions(write_id);
+CREATE INDEX visibility_events_by_record ON visibility_events(record_id);
+CREATE INDEX visibility_events_by_write ON visibility_events(write_id);
+CREATE INDEX record_moves_by_record ON record_moves(record_id);
+CREATE INDEX record_moves_by_write ON record_moves(write_id);
+CREATE INDEX search_items_by_owner ON search_items(owner_id);
+`)
+	return err
+}
+
 // AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row
 // whose primary key, any UNIQUE key or rowid already exists. It reads the
 // keys from the table as created, so it covers every one. A schema step

@@ -156,7 +156,10 @@ func (s *Service) SavePuckIdempotent(key string, in PuckWrite) (PuckReceipt, err
 	}
 	// The receipt's sanitizer notes come from the input's HTML, which the
 	// digest covers, so a replay's notes are the first save's.
-	err := s.store.db.lockWith(false, func() error {
+	// A puck write touches no record, so the store's lock refreshes no
+	// record_state (#301 derives only the records a write touched) and
+	// advances the read cache past it.
+	err := s.store.withLock(func() error {
 		path, digest, err := s.intent(key, "puck", in)
 		if err != nil {
 			return err

@@ -685,7 +685,7 @@ in flight to finish, at most 5 minutes, before they start.
 | `backup` | Every minute | Each stream | Checks the thresholds below |
 | `backup snapshot` | Daily, heavy | Each stream | A new generation; the start snapshot counts as the first day's. Retention then prunes old generations |
 | `restore drill` | Weekly, heavy | Each stream | Restores each destination's latest point and compares it with the live database |
-| `database check` | Weekly, heavy | Each signet, `server` | Integrity and foreign-key checks; for a signet, a rebuild-and-compare of its derived state |
+| `database check` | Daily and at every start for a signet, weekly for `server`; heavy | Each signet, `server` | Integrity and foreign-key checks; for a signet, the whole graph validated (a save validates only its own record) and a rebuild-and-compare of its derived state. A graph-validation failure is counted in the message, never quoted |
 | `blob sweep` | Weekly | Each signet | Deletes blobs unreferenced for 30 days |
 | `request keys` | Daily | Each signet | Deletes request keys older than 30 days |
 | `oauth sweep` | Hourly | `server` | Prunes expired tokens, installations and enrolment links |

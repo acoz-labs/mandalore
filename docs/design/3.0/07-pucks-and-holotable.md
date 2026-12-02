@@ -239,9 +239,11 @@ owner, with `via = 'page'`.
   content; `record` blocks name any record of the signet; `todos` blocks
   show the puck's bounty's open to-dos and take no input. A block keeps
   its type, and a removed block can't be changed (add a new one).
-- **Puck writes keep their own index rows** in their transaction and
-  don't run the per-write `record_state` scan; a takeaway saved with
-  `memory_save` is a record write and does.
+- **Puck writes keep their own index rows** in their transaction and go
+  through the store's ordinary write lock. Since #301 that lock derives
+  `record_state` only for the records a write touched, so a puck write
+  derives none and the read cache advances past it; a takeaway saved with
+  `memory_save` touches its record and derives it.
 - **Search pieces** are an `html` block's text (tags dropped, a line per
   block element), split at about 4 KiB, under the puck's title, while the
   block is live and the puck unarchived. A retitle or (un)archive

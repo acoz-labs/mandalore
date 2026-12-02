@@ -507,6 +507,11 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 	if err := memory.RebuildDerived(ctx, tx, id); err != nil {
 		return invalid("the history doesn't rebuild: %v", err)
 	}
+	// A save checks only its own record (#301), so an archive of a signet
+	// with a graph fault is refused here, before it becomes a live signet.
+	if err := memory.ValidateGraph(ctx, tx, id); err != nil {
+		return invalid("the history fails graph validation; check the source signet with mandalore signet check")
+	}
 	// The counts check covers every exported table, writes included.
 	for _, name := range names {
 		var n int

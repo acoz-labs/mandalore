@@ -85,6 +85,10 @@ go test -race ./...
 # concurrency the server-level tests don't. TestPlainBuildStepRunsEvery-
 # SkippedTest fails if this pattern misses one.
 go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut)$' ./internal/server/
+# A save's work and cost don't grow with the signet (#301): a deterministic
+# row count and a 2x ratio guard. Single-goroutine, so they skip under -race
+# (about 140 s there) and run here on a plain build.
+go test -count=1 -run '^TestSave(Work|Cost)DoesNotGrowWithSignet$' ./internal/memory/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

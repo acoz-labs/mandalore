@@ -266,6 +266,13 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	sched := &upkeep.Scheduler{State: s.upkeep, Tasks: tasks, Idle: func() bool { return s.inflight.Load() == 0 },
 		Logf: s.log.Printf}
+	for _, g := range s.signets {
+		// Saves validate only their own record (#301), so the whole graph
+		// is checked at every start.
+		if err := sched.DueNow(ctx, taskDatabaseCheck, g.config.Slug); err != nil {
+			s.log.Printf("upkeep: cannot schedule %s's start-time check", g.config.Slug)
+		}
+	}
 	for _, st := range streams {
 		if err := st.ship.Start(ctx); err != nil {
 			s.log.Printf("backup %s: no snapshot at start; the loop retries", st.name)
