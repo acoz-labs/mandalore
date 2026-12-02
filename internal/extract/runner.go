@@ -34,8 +34,11 @@ const (
 // "limit" (a bound ended the child; Bound names it) or "failed" (the child
 // crashed or broke the protocol).
 type Error struct {
-	Kind    string
-	Bound   string // "deadline", "memory", "cpu", "system" or "output", for Kind "limit"
+	Kind string
+	// Bound names the limit, for Kind "limit": "deadline", "memory",
+	// "cpu", "system" or "output" when the child was stopped, or "size"
+	// for a PDF over MaxPages or MaxText, which yields no text at all.
+	Bound   string
 	Message string
 }
 
@@ -46,9 +49,10 @@ func (e *Error) Error() string {
 	return "extract: " + e.Kind + ": " + e.Message
 }
 
-// Is lets errors.Is match ErrUnsupported and ErrEncrypted.
+// Is lets errors.Is match ErrUnsupported, ErrEncrypted and ErrPDFLimit.
 func (e *Error) Is(target error) bool {
-	return target == ErrUnsupported && e.Kind == "unsupported" || target == ErrEncrypted && e.Kind == "encrypted"
+	return target == ErrUnsupported && e.Kind == "unsupported" || target == ErrEncrypted && e.Kind == "encrypted" ||
+		target == ErrPDFLimit && e.Kind == "limit" && e.Bound == "size"
 }
 
 // Runner extracts text in a child process, one at a time.
@@ -186,7 +190,7 @@ func readResponse(stdout io.Reader) (Text, error) {
 		return Text{}, fmt.Errorf("bad response line: %w", err)
 	}
 	if resp.Error != "" {
-		return Text{}, &Error{Kind: resp.Kind, Message: resp.Error}
+		return Text{}, &Error{Kind: resp.Kind, Bound: resp.Bound, Message: resp.Error}
 	}
 	if resp.Size < 0 || resp.Size > MaxText {
 		return Text{}, &outputError{"response text over the limit"}

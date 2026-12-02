@@ -173,26 +173,47 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   the first compile takes about 1.8 s and 330 MiB, and each child after it
   starts in about 60 ms with about 50 MiB resident. `Runner.Warm` fills
   the cache.
+- **The requester's conditions on PDFium.** They accepted PDFium and
+  its binary growth on three conditions, met here:
+  - **Pinned.** The module is vendored as
+    `internal/extract/pdfium/pdfium.wasm`, copied unchanged from the
+    go-pdfium version `go.mod` pins (`bin/vendor-pdfium`). `bin/ci`
+    checks it against `SHA256SUMS`, and the child refuses to run a module
+    whose sha256 differs from the one compiled in. Nothing is fetched at
+    build or run time, and go-pdfium's own copy isn't linked.
+  - **Bounded, with no partial text.** Each extraction has the 10 s
+    deadline, the 256 MiB memory cap and a page cap of 5,000. A PDF with
+    more pages, or with more than 2 MiB of text, fails (`ErrPDFLimit`)
+    and yields no text at all. HTML and text types are still cut at 2 MiB
+    and marked truncated. The capture refuses to store any text from a
+    failed extraction (PR 5).
+  - **Hostile-PDF tests.** The rows below, deeply nested objects, a
+    decompression bomb and malformed cross-references among them, each
+    end within those bounds. The test asserts that each ends within the
+    deadline only in `bin/ci`'s plain-build step, not under `-race`.
 - **Hostile inputs** (`TestHostileInputsEndWithinBounds`, run on macOS and
   Linux). Each ends inside the child's bounds, and none reached the memory
   or CPU bound; `TestEachBoundEndsTheChild` shows each bound ending a
-  child built to hit it.
+  child built to hit it. "Refused" means an error and no text.
 
   | Input | How it ends |
   | --- | --- |
-  | A PDF array nested 200,000 deep, or a dictionary nested 100,000 deep | Refused by PDFium as bad format |
-  | A PDF stream declaring 2 GiB | Empty text |
-  | A page tree that contains itself; objects that refer to each other; a cross-reference chain that loops | Refused |
-  | A 512 MiB flate bomb | Empty text (PDFium decodes inside its 256 MiB) |
-  | 20,000 pages declaring a million | 5,000 pages, marked truncated |
-  | 600 pages, more than 2 MiB of text | Cut at 2 MiB, marked truncated |
+  | A PDF array nested 200,000 deep, or a dictionary nested 100,000 deep | Refused (bad format) |
+  | A page tree that contains itself; objects that refer to each other | Refused |
+  | A PDF stream declaring 2 GiB | No text |
+  | A 512 MiB flate bomb | No text: PDFium's decoding stops inside its 256 MiB |
+  | Malformed cross-references: a chain that loops, entries pointing outside the file, a table declaring two billion entries, a stream with field widths of 2^31 | No text: PDFium rebuilds the table by scanning |
+  | `startxref` past the end of the file | Refused |
+  | 20,000 pages (over the page cap); 600 pages with more than 2 MiB of text | Refused, no partial text |
   | Random bytes; a PDF cut off half way | Refused |
   | HTML nested 200,000 deep; 5,000 formatting elements reopened in every paragraph | Refused: the HTML parser stops at 512 open elements |
   | 400 formatting elements reopened in 20,000 paragraphs | Text |
-  | One 9 MiB paragraph; 10 MiB of Markdown headings | Cut at 2 MiB, marked truncated |
+  | One 9 MiB HTML paragraph; 10 MiB of Markdown headings | Cut at 2 MiB, marked truncated |
   | An element with 500,000 attributes; 10 MiB of form feeds and NULs | Text |
 - **Binary size.** PDFium's module (6 MB) and wazero's compiler add
-  about 14 MB to the server binary (55.8 to 69.8 MB on darwin/arm64).
+  about 14 MB to the server binary (55.8 to 69.8 MB on darwin/arm64),
+  accepted by the requester with the conditions above. The 3.0.0 release
+  notes list it.
 
 ## Reasons
 

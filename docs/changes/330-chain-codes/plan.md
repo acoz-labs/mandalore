@@ -53,6 +53,9 @@ Acceptance items, by the PR that proves them:
 | 7 | A 5 MiB PDF supplied through `attachment_save`, and the same through `chaincode_capture`, saves and extracts in a test (the requester's addition) | PR 3 (`attachment_save`), PR 5 (`chaincode_capture`) |
 | 8 | An unauthenticated request over 64 KiB is refused before its body is buffered (never buffered, and the connection closed), in a test (the requester's addition) | PR 3 |
 | 9 | Peak memory under the cap on concurrent large uploads is measured and stated in the PR, bounded by construction (the requester's addition) | PR 3, rechecked in PR 5 for capture |
+| 10 | PDFium's WebAssembly module is vendored and pinned by hash, the build checks it, and nothing is fetched at build or run time (the requester's condition on PDFium) | PR 1 (`bin/ci`'s sum check; the child refuses a changed module) |
+| 11 | Each extraction has a deadline and a page cap besides the 256 MiB memory cap; a PDF that hits a limit fails with no partial text, and a capture stores none (the requester's condition) | PR 1 (the extractor's bounds and `ErrPDFLimit`), PR 5 (capture stores nothing from a failed extraction) |
+| 12 | Hostile PDFs (deep nesting, a decompression bomb, malformed cross-references) each end within those bounds, time asserted only in `bin/ci`'s plain-build step (the requester's condition) | PR 1 |
 
 ### Deviations from the notes
 

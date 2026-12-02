@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -48,11 +50,21 @@ func onePage(content string) []byte {
 // HTML and floods of text. Each must end within the child's bounds, as
 // text no longer than MaxText or as an error; which bound ended it is
 // logged (note 12's build decisions list the table).
-func hostileInputs() []struct {
+// Outcomes a hostile input may be held to.
+const (
+	ended     = ""          // text within MaxText, or any error
+	truncated = "truncated" // text cut at MaxText and marked
+	refused   = "refused"   // an error, never text
+	noText    = "no text"   // empty text or an error, never partial text
+)
+
+type hostile struct {
 	name, mediaType string
 	data            []byte
-	truncated       bool // the text must come back cut at MaxText
-} {
+	want            string
+}
+
+func hostileInputs() []hostile {
 	var flood strings.Builder
 	flood.WriteString("BT /F1 8 Tf 10 TL 10 790 Td ")
 	for i := 0; i < 75; i++ {
@@ -62,32 +74,38 @@ func hostileInputs() []struct {
 	pages600 := strings.TrimSuffix(strings.Repeat("3 0 R ", 600), " ")
 	manyKids := strings.TrimSuffix(strings.Repeat("3 0 R ", 20000), " ")
 	bomb := flateOf(512 << 20)
-	return []struct {
-		name, mediaType string
-		data            []byte
-		truncated       bool
-	}{
-		{"pdf: array nested 200,000 deep", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R /X " + strings.Repeat("[", 200000) + " >>"), false},
-		{"pdf: dictionary nested 100,000 deep", "application/pdf", pdfWith("<< /Type /Catalog /X " + strings.Repeat("<< /A ", 100000) + strings.Repeat(">> ", 100000) + " >>"), false},
+	page := "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+	// xrefPDF is a one-page PDF whose cross-reference section and trailer
+	// are replaced by tail.
+	xrefPDF := func(tail string) []byte {
+		body := "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >> endobj\n"
+		return []byte(body + tail)
+	}
+	return []hostile{
+		{"pdf: array nested 200,000 deep", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R /X " + strings.Repeat("[", 200000) + " >>"), refused},
+		{"pdf: dictionary nested 100,000 deep", "application/pdf", pdfWith("<< /Type /Catalog /X " + strings.Repeat("<< /A ", 100000) + strings.Repeat(">> ", 100000) + " >>"), refused},
 		{"pdf: stream declaring 2 GiB", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>", "<< /Length 2147483647 >>\nstream\nBT ET\nendstream"), false},
-		{"pdf: page tree that contains itself", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [2 0 R] /Count 1 >>"), false},
-		{"pdf: objects that refer to each other", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>", "3 0 R", "2 0 R"), false},
-		{"pdf: cross-reference chain that loops", "application/pdf", []byte("%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer << /Size 2 /Root 1 0 R /Prev 45 >>\nstartxref\n45\n%%EOF\n"), false},
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>", "<< /Length 2147483647 >>\nstream\nBT ET\nendstream"), noText},
+		{"pdf: page tree that contains itself", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [2 0 R] /Count 1 >>"), refused},
+		{"pdf: objects that refer to each other", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>", "3 0 R", "2 0 R"), refused},
 		{"pdf: 512 MiB decompression bomb", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>",
-			fmt.Sprintf("<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream", len(bomb), bomb)), false},
-		{"pdf: 20,000 pages declaring a million", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
-			"<< /Type /Pages /Kids ["+manyKids+"] /Count 1000000 >>",
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-			"<< /Length 34 >>\nstream\nBT /F1 12 Tf 1 1 Td (page) Tj ET\nendstream", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"), false},
-		{"pdf: 600 pages, more than 2 MiB of text", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
-			"<< /Type /Pages /Kids ["+pages600+"] /Count 600 >>",
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", flood.Len(), flood.String()), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"), true},
-		{"pdf: random bytes", "application/pdf", bytes.Repeat([]byte{0x8f, 0x12, 0xff, 0x00, 0x7a}, 1<<20), false},
-		{"pdf: cut off half way", "application/pdf", onePage("BT /F1 12 Tf 72 700 Td (half) Tj ET")[:150], false},
-		{"html: 200,000 nested elements", "text/html", []byte(strings.Repeat("<div>", 200000) + "deep"), false},
+			fmt.Sprintf("<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream", len(bomb), bomb)), noText},
+		{"pdf xref: a chain that loops", "application/pdf", xrefPDF("xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer << /Size 2 /Root 1 0 R /Prev 200 >>\nstartxref\n200\n%%EOF\n"), noText},
+		{"pdf xref: startxref past the end of the file", "application/pdf", xrefPDF("startxref\n99999999\n%%EOF\n"), noText},
+		{"pdf xref: entries pointing outside the file", "application/pdf", xrefPDF("xref\n0 4\n0000000000 65535 f \n9999999999 00000 n \n9999999998 00000 n \n9999999997 00000 n \ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n180\n%%EOF\n"), noText},
+		{"pdf xref: a table declaring two billion entries", "application/pdf", xrefPDF("xref\n0 2147483647\n0000000000 65535 f \ntrailer << /Size 2147483647 /Root 1 0 R >>\nstartxref\n180\n%%EOF\n"), noText},
+		{"pdf xref: a stream with field widths of 2^31", "application/pdf", xrefPDF("4 0 obj << /Type /XRef /Size 5 /W [2147483647 2147483647 2147483647] /Root 1 0 R /Length 3 >>\nstream\nabc\nendstream endobj\nstartxref\n180\n%%EOF\n"), noText},
+		{"pdf: 20,000 pages, over the page cap", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids ["+manyKids+"] /Count 1000000 >>", page,
+			"<< /Length 34 >>\nstream\nBT /F1 12 Tf 1 1 Td (page) Tj ET\nendstream", font), refused},
+		{"pdf: 600 pages, over 2 MiB of text", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
+			"<< /Type /Pages /Kids ["+pages600+"] /Count 600 >>", page,
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", flood.Len(), flood.String()), font), refused},
+		{"pdf: random bytes", "application/pdf", bytes.Repeat([]byte{0x8f, 0x12, 0xff, 0x00, 0x7a}, 1<<20), refused},
+		{"pdf: cut off half way", "application/pdf", onePage("BT /F1 12 Tf 72 700 Td (half) Tj ET")[:150], refused},
+		{"html: 200,000 nested elements", "text/html", []byte(strings.Repeat("<div>", 200000) + "deep"), ended},
 		{"html: formatting elements reopened in every paragraph", "text/html", []byte(func() string {
 			var b strings.Builder
 			for i := 0; i < 5000; i++ {
@@ -95,7 +113,7 @@ func hostileInputs() []struct {
 			}
 			b.WriteString(strings.Repeat("<p>x", 5000))
 			return b.String()
-		}()), false},
+		}()), ended},
 		{"html: formatting elements reopened, kept under the depth limit", "text/html", []byte(func() string {
 			var b strings.Builder
 			for i := 0; i < 400; i++ {
@@ -103,14 +121,19 @@ func hostileInputs() []struct {
 			}
 			b.WriteString(strings.Repeat("<p>x", 20000))
 			return b.String()
-		}()), false},
-		{"html: one 9 MiB paragraph", "text/html", []byte("<p>" + strings.Repeat("word ", 9<<20/5)), true},
-		{"html: an element with 500,000 attributes", "text/html", []byte("<p " + strings.Repeat("a=b ", 500000) + ">x</p>"), false},
-		{"markdown: 10 MiB of headings", "text/markdown", bytes.Repeat([]byte("# heading\n"), 1<<20), true},
-		{"text: 10 MiB of form feeds and NULs", "text/plain", bytes.Repeat([]byte("\f\x00"), 5<<20), false},
+		}()), ended},
+		{"html: one 9 MiB paragraph", "text/html", []byte("<p>" + strings.Repeat("word ", 9<<20/5)), truncated},
+		{"html: an element with 500,000 attributes", "text/html", []byte("<p " + strings.Repeat("a=b ", 500000) + ">x</p>"), ended},
+		{"markdown: 10 MiB of headings", "text/markdown", bytes.Repeat([]byte("# heading\n"), 1<<20), truncated},
+		{"text: 10 MiB of form feeds and NULs", "text/plain", bytes.Repeat([]byte("\f\x00"), 5<<20), ended},
 	}
 }
 
+// TestHostileInputsEndWithinBounds runs each hostile input through the
+// real child and holds it to its outcome. A PDF never yields partial
+// text: one over the page or text cap fails (the requester's condition
+// on PDFium). Each ends within the extraction deadline; time is asserted
+// here because this runs only in bin/ci's plain-build step.
 func TestHostileInputsEndWithinBounds(t *testing.T) {
 	plainBuildOnly(t)
 	r := testRunner(t)
@@ -118,29 +141,58 @@ func TestHostileInputsEndWithinBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range hostileInputs() {
+		start := time.Now()
 		got, err := r.Extract(context.Background(), c.mediaType, c.data)
+		took := time.Since(start)
+		if took > Timeout+5*time.Second {
+			t.Errorf("%s: took %v, past the %v deadline", c.name, took, Timeout)
+		}
 		var e *Error
 		switch {
 		case err == nil:
 			if len(got.Text) > MaxText || !utf8.ValidString(got.Text) {
 				t.Errorf("%s: %d bytes of text, valid UTF-8 %v", c.name, len(got.Text), utf8.ValidString(got.Text))
 			}
-			if c.truncated && !got.Truncated {
+			switch {
+			case c.want == truncated && !got.Truncated:
 				t.Errorf("%s: not marked truncated", c.name)
+			case c.want == refused:
+				t.Errorf("%s: want an error, got %d bytes of text", c.name, len(got.Text))
+			case c.want == noText && got.Text != "":
+				t.Errorf("%s: want no text, got %q", c.name, got.Text)
+			case c.mediaType == "application/pdf" && got.Truncated:
+				t.Errorf("%s: a PDF came back with partial text", c.name)
 			}
-			t.Logf("%-56s text, %d bytes, %d pages, truncated %v", c.name, len(got.Text), got.Pages, got.Truncated)
-		case errors.As(err, &e) && e.Kind == "limit":
-			if c.truncated {
+			t.Logf("%-52s text, %d bytes, %d pages, truncated %v (%v)", c.name, len(got.Text), got.Pages, got.Truncated, took.Round(time.Millisecond))
+		case errors.As(err, &e) && (e.Kind == "limit" || e.Kind == "invalid" || e.Kind == "failed"):
+			if c.want == truncated {
 				t.Errorf("%s: want truncated text, got %v", c.name, err)
 			}
-			t.Logf("%-56s stopped by its %s bound", c.name, e.Bound)
-		case errors.As(err, &e) && (e.Kind == "invalid" || e.Kind == "failed"):
-			if c.truncated {
-				t.Errorf("%s: want truncated text, got %v", c.name, err)
-			}
-			t.Logf("%-56s refused: %s", c.name, e.Message)
+			t.Logf("%-52s %s %s: %s (%v)", c.name, e.Kind, e.Bound, e.Message, took.Round(time.Millisecond))
 		default:
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// The vendored module is the one pinned, and SHA256SUMS (which bin/ci
+// checks) names the same hash.
+func TestVendoredPDFiumMatchesItsPin(t *testing.T) {
+	if !moduleVerified() {
+		t.Fatal("pdfium/pdfium.wasm doesn't match pdfiumSHA256")
+	}
+	sums, err := os.ReadFile("pdfium/SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sums) != pdfiumSHA256+"  pdfium.wasm\n" {
+		t.Fatalf("SHA256SUMS is %q, want the pinned hash", sums)
+	}
+	saved := pdfiumModule
+	defer func() { pdfiumModule = saved }()
+	pdfiumModule = append([]byte{}, saved...)
+	pdfiumModule[len(pdfiumModule)/2] ^= 1
+	if _, err := pdfText([]byte("%PDF-1.4"), ""); !errors.Is(err, errModule) {
+		t.Fatalf("a changed module ran: %v", err)
 	}
 }

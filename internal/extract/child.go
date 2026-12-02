@@ -55,7 +55,8 @@ type response struct {
 	Truncated bool   `json:"truncated"`
 	Size      int    `json:"size"`
 	Error     string `json:"error,omitempty"`
-	Kind      string `json:"kind,omitempty"` // "unsupported", "encrypted" or "invalid"
+	Kind      string `json:"kind,omitempty"`  // "unsupported", "encrypted", "limit" or "invalid"
+	Bound     string `json:"bound,omitempty"` // "size", for a PDF over MaxPages or MaxText
 }
 
 // Child runs one extraction as the child process: the hidden `mandalore
@@ -86,6 +87,10 @@ func Child(in io.Reader, out io.Writer, build string) int {
 		return refuse(out, "unsupported", err.Error())
 	case errors.Is(err, ErrEncrypted):
 		return refuse(out, "encrypted", err.Error())
+	case errors.Is(err, ErrPDFLimit):
+		head, _ := json.Marshal(response{Error: err.Error(), Kind: "limit", Bound: "size"})
+		fmt.Fprintf(out, "%s\n", head)
+		return 2
 	case err != nil:
 		return refuse(out, "invalid", err.Error())
 	}
