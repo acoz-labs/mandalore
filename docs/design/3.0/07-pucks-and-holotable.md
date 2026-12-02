@@ -323,7 +323,9 @@ owner, with `via = 'page'`.
   connect. The plan had `wrote()` carry the changed puck, record and
   to-do IDs; re-reading needs no such list and can't miss a change a list
   left out, at the cost of a read per open stream per write (at most 64
-  streams).
+  streams). A write by another process (an admin command) wakes no
+  stream, so each stream also reads its puck again at every 25 s
+  heartbeat: such a write shows within one beat.
 - **The minimal to-do store** reads a bounty's open to-dos and ticks one
   done (title, notes and position copied from the head read). A tick of a
   done to-do writes nothing; a dropped one is refused. To-do versions take
@@ -334,7 +336,11 @@ owner, with `via = 'page'`.
   through the same sanitizer and the same readable-size check as
   `puck_save` (413 past it), so a page edit can't make a puck unreadable
   over MCP, and is idempotent by the page's `edit_id`, namespaced by
-  session.
+  session. Page edits take the signet's lock, as agents' tool calls do, so
+  they queue behind an agent's save rather than fail as busy. Every op of
+  an edit batch is checked before any is written; a stale version found
+  while writing stops the batch there, and the ticks written before it
+  stay (each is its own write).
 - **Link labels** are a span of class `host-label` after each external
   link, which the sanitizer's class list can't produce, so agent HTML
   can't forge one; the page's editor drops them before it reads a block

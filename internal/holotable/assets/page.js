@@ -112,6 +112,7 @@
     if (r.status === 409) say("Changed elsewhere; showing the current version.");
     else if (!r.ok) say("Not saved (" + r.status + ").");
     else say("Saved.");
+    return r.ok;
   }
 
   blocks.addEventListener("click", (ev) => {
@@ -131,16 +132,28 @@
       // The block's HTML without the page's own link labels.
       const copy = box ? box.cloneNode(true) : el("div");
       for (const label of copy.querySelectorAll("span.host-label")) label.remove();
-      const area = el("textarea", "html-editor");
-      area.value = copy.innerHTML;
-      const save = el("button", "save-html", "Save");
-      save.type = "button";
-      save.addEventListener("click", () => {
-        edit([{ op: "html", block_id: section.dataset.block, base_version: section.dataset.version, html: area.value }]);
-      });
-      section.append(area, save);
+      openEditor(section, copy.innerHTML);
     }
   });
+
+  // openEditor opens a block's editor with text. Saving closes it first, so
+  // the save's own change renders when it streams back instead of looking
+  // like a change from elsewhere; a save that fails reopens it with the
+  // owner's text.
+  function openEditor(section, text) {
+    const area = el("textarea", "html-editor");
+    area.value = text;
+    const save = el("button", "save-html", "Save");
+    save.type = "button";
+    save.addEventListener("click", async () => {
+      const value = area.value;
+      area.remove();
+      save.remove();
+      const ok = await edit([{ op: "html", block_id: section.dataset.block, base_version: section.dataset.version, html: value }]);
+      if (!ok) openEditor(section, value);
+    });
+    section.append(area, save);
+  }
 
   // An Edit button on each html block.
   for (const s of blocks.children) {
