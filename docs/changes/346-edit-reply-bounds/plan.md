@@ -30,9 +30,16 @@ body is read until its reply is written:
   slot is free (below): 16 × (64 KiB + 64 KiB + 112 KiB) = 3.75 MiB. A small edit whose reply
   turns out large takes a large slot as well (below); it still counts once
   in each figure, so the ceiling holds.
-- **Under the lock**, one edit per signet at a time loads what the write
-  already loads today (the board's stored elements); that is unchanged and
-  serialised by `g.mu`.
+- **Under the lock**, one edit per signet at a time also holds what its
+  checks and write build, as before this change, serialised by `g.mu`:
+  the board's stored elements the write loads, the checked copy of each
+  element, which can be up to about 6 times the element as sent (the
+  checker's JSON encoding escapes `<`, `>` and `&` as six bytes; an edit
+  of 12 MiB of such text checks to about 70 MiB before the board's bounds
+  refuse it), and its images decoded (about 9 MiB of a 12 MiB edit's
+  base64). So the figures above are what edits hold waiting and
+  answering; add up to about 80 MiB per signet for the one edit each is
+  checking. Bounding that is outside #346 and #345.
 
 ### What happens today
 

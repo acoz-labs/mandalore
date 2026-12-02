@@ -704,6 +704,13 @@ func writeEditReply(w http.ResponseWriter, rc *http.ResponseController, r editRe
 // for that answer (large says whether the edit holds one already).
 func (s *Server) applyEdits(g *signet, session *ownerSession, id string, in editRequest, large bool) (editReply, func()) {
 	release := func() {}
+	// A panic gives back a large slot taken for the answer.
+	defer func() {
+		if p := recover(); p != nil {
+			release()
+			panic(p)
+		}
+	}()
 	reply := s.applyEditsLocked(g, session, id, in, large, &release)
 	return reply, release
 }

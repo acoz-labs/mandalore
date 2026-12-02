@@ -229,6 +229,7 @@ function mount(container, { send, say, nonce }) {
         break;
       case "stop":
         stopped = true;
+        for (const [data, whole] of heldPushes.splice(0)) apply(data, whole);
         return;
       default: {
         // Not before then, even if a push asks for a flush meanwhile.

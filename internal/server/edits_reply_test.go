@@ -141,7 +141,7 @@ func stalledEditSave(t *testing.T, failsafe time.Duration) time.Duration {
 	if ok, _, code := envelope(t, res); !ok {
 		t.Fatalf("the save beside the stalled reply: %s", code)
 	}
-	if b.edits.Load() != 1 {
+	if b.edits.Load() != 0 {
 		t.Fatal("the edit's reply was all written: the reader didn't stall it")
 	}
 	// The stalled reader goes; its handler ends.

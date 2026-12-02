@@ -108,10 +108,10 @@
     if (kind === "todos") section.replaceChildren(renderTodos(data.todos));
   }
 
-  // edit sends a tick or an html edit. One the server couldn't take (a
-  // 5xx, often 503 while its edit slots are busy, or no answer) is sent
-  // again, the same body under the same edit_id, after 2 s, doubling to
-  // 30 s, never sooner than Retry-After, until it gets an answer.
+  // edit sends a tick or an html edit. One the server couldn't take yet
+  // (503, while its edit slots are busy, or no answer) is sent again, the
+  // same body under the same edit_id, after 2 s, doubling to 30 s, never
+  // sooner than Retry-After, until it gets another answer.
   async function edit(ops) {
     const body = JSON.stringify({ edit_id: crypto.randomUUID(), ops });
     let r;
@@ -122,7 +122,7 @@
           headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
           body,
         });
-        if (r.status < 500) break;
+        if (r.status !== 503) break;
       } catch { r = null; }
       say("Not saved yet; retrying.");
       const after = r ? Number(r.headers.get("Retry-After")) || 0 : 0;
