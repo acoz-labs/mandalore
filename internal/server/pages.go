@@ -221,6 +221,10 @@ func (g *signet) pageBlock(scope memory.Scope, b memory.Block) holotable.Block {
 		if t, err := g.memory.OpenTodos(scope); err == nil {
 			out.Todos = t
 		}
+	case "board":
+		if els, err := g.memory.BoardElements(b.BlockID, 0, false); err == nil {
+			out.Elements = len(els)
+		}
 	}
 	return out
 }
@@ -506,6 +510,12 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	// (each tick is its own write).
 	var html []memory.BlockWrite
 	var ticks []editOp
+	type boardEdit struct {
+		block    string
+		elements []memory.BoardElement
+		files    []memory.BoardFile
+	}
+	var boards []boardEdit
 	for i, op := range in.Ops {
 		b := block(op.BlockID)
 		switch {
@@ -538,10 +548,7 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 				http.Error(w, fmt.Sprintf("ops[%d]: %s", i, msg), status)
 				return
 			}
-			if _, err := m.ApplyBoardEdits(id, op.BlockID, elements, files); err != nil {
-				pageEditFailure(w, err)
-				return
-			}
+			boards = append(boards, boardEdit{op.BlockID, elements, files})
 		default:
 			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
 			return
@@ -557,6 +564,16 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	if len(html) > 0 {
 		key := signetdb.RequestKey("page", session.csrf, in.EditID)
 		if _, err := m.SavePuckIdempotent(key, memory.PuckWrite{PuckID: id, Blocks: html}); err != nil {
+			g.wrote()
+			pageEditFailure(w, err)
+			return
+		}
+	}
+	// Board edits merge by Excalidraw's version rule, so a batch sent
+	// twice changes nothing the second time.
+	for _, be := range boards {
+		if _, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files); err != nil {
+			g.wrote()
 			pageEditFailure(w, err)
 			return
 		}

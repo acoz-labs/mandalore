@@ -2,7 +2,6 @@ package memory
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -59,7 +58,8 @@ type BlockWrite struct {
 	RecordID    *string `json:"record_id,omitempty" jsonschema:"record blocks: the record to show live."`
 	Remove      bool    `json:"remove,omitempty" jsonschema:"Remove the block from the page (its history stays)."`
 	// Board blocks: the scene you want and the puck seq you read it at.
-	Elements []json.RawMessage `json:"elements,omitempty" jsonschema:"board blocks: the Excalidraw elements you want (the whole scene as you want it): the server sets versions; an element you read and left out is deleted; one changed by someone else since base_seq is kept and listed as a conflict."`
+	Elements []map[string]any  `json:"elements,omitempty" jsonschema:"board blocks: the Excalidraw elements you want (the whole scene as you want it): the server sets versions; an element you read and left out is deleted; one changed by someone else since base_seq is kept and listed as a conflict."`
+	Partial  bool              `json:"partial,omitempty" jsonschema:"board blocks: elements lists only the elements to change; none left out is deleted (delete one by sending it with isDeleted: true). For a board too large to send whole in one call."`
 	BaseSeq  *int64            `json:"base_seq,omitempty" jsonschema:"board blocks: the puck's seq when you read the scene (get on the block); needed to change an existing board's elements."`
 	Files    map[string]string `json:"files,omitempty" jsonschema:"board blocks: images by Excalidraw fileId, base64 PNG, JPEG, WebP or GIF, at most 5 MiB each."`
 	// Board and BoardFiles are Elements and Files as the server checked
@@ -520,7 +520,7 @@ func (s *Service) mergeBoard(tx *signetdb.Tx, p *Puck, blockID string, baseSeq i
 	if err := putBoardFiles(tx, blockID, w.BoardFiles); err != nil {
 		return err
 	}
-	applied, conflicts, err := mergeAgent(tx, blockID, p.Seq, baseSeq, w.Board)
+	applied, conflicts, err := mergeAgent(tx, blockID, p.Seq, baseSeq, w.Board, w.Partial)
 	if err != nil {
 		return err
 	}

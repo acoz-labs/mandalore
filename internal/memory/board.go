@@ -143,7 +143,10 @@ func putElement(tx *signetdb.Tx, blockID string, seq int64, id string, version, 
 // someone else added or changed after baseSeq that the agent didn't
 // mention is kept; one both changed keeps the other change and is listed
 // as a conflict.
-func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []BoardElement) (int, []BoardConflict, error) {
+//
+// A partial write lists only the elements to change: none left out is
+// deleted, so an agent can edit a board too large to send in one call.
+func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []BoardElement, partial bool) (int, []BoardConflict, error) {
 	stored, err := loadElements(tx, blockID)
 	if err != nil {
 		return 0, nil, err
@@ -185,6 +188,9 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			}
 			applied++
 		}
+	}
+	if partial {
+		return applied, conflicts, nil
 	}
 	ids := make([]string, 0, len(stored))
 	for id := range stored {

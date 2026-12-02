@@ -522,14 +522,14 @@ local CLI commands (`mandalore memory …` and `mandalore call`) until the
 | Tool | Grant | Does |
 | --- | --- | --- |
 | `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted), with conflicts apart; `in: ["journal"]` adds journal entries, newest first for an empty query; `"puck"` adds puck text, with each puck's link |
-| `get` | read | A record (revisions, moves, visibility decisions and current heads), a journal entry, or a puck (blocks with their versions, takeaways, link) by ID; an ID two items share needs `type` |
+| `get` | read | A record (revisions, moves, visibility decisions and current heads), a journal entry, a puck (blocks with their versions, takeaways, link) or a puck block (a board's elements, paged, with its `seq`) by ID; an ID two items share needs `type` |
 | `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
 | `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` and its `pucks` |
 | `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted. A session start begins with notices: one line per failing check, one for all warnings, a one-time line when a reported check recovers, the Creed-change line while `creed_version` is older than the server's, and once a day a pointer to the Creed for a harness that sends no version |
 | `creed_get` | read | The Creed: `creed_version`, `revision`, the Markdown text and the duties as JSON. The resource `mandalore://creed` holds the same text |
 | `signet_status` | read | This signet's and the server's health checks with their worst state, backup, the embedder (`up`, `down`, `refused` or `off`), adoption sources, the vector queue and the droid's jobs and open proposals, and the calling installation's fit over 14 days: duties seen and missing, the Creed version it reported, calls and errors by tool |
 | `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs; `puck` links a takeaway to the puck it came from |
-| `puck_save` | read-write | Create a puck (a page in a bounty) or change its title, archive state or blocks (`html`, sanitized on save; `record`; `todos`), returning the page link; a stale block is `item.stale` |
+| `puck_save` | read-write | Create a puck (a page in a bounty) or change its title, archive state or blocks (`html`, sanitized on save; `record`; `todos`; `board`, an Excalidraw scene merged by element version with `base_seq`, whole or `partial`), returning the page link; a stale block is `item.stale` |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
 | `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |

@@ -14,11 +14,12 @@ func bel(id string, x int, version, nonce int64, deleted bool) BoardElement {
 	return BoardElement{ID: id, Version: version, Nonce: nonce, IsDeleted: deleted, JSON: string(raw)}
 }
 
-// agentScene is the scene an agent sends: elements without versions.
-func agentScene(els ...BoardElement) ([]json.RawMessage, []BoardElement) {
-	raws := make([]json.RawMessage, len(els))
+// agentScene is the scene an agent sends, and the checked forms the
+// server would pass with it.
+func agentScene(els ...BoardElement) ([]map[string]any, []BoardElement) {
+	raws := make([]map[string]any, len(els))
 	for i, e := range els {
-		raws[i] = json.RawMessage(e.JSON)
+		_ = json.Unmarshal([]byte(e.JSON), &raws[i])
 	}
 	return raws, els
 }
@@ -213,5 +214,26 @@ func TestBoardFiles(t *testing.T) {
 	}
 	if data, err := s.Blob(hash); err != nil || string(data) != string(png) {
 		t.Fatalf("blob: %v", err)
+	}
+}
+
+// A partial write changes only what it lists; nothing left out is deleted,
+// and an element sent with isDeleted is.
+func TestBoardPartialWrite(t *testing.T) {
+	s := sqliteService(t)
+	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false))
+	r, err := s.Typed().SavePuckIdempotent("board-partial-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := r.Blocks[0].BlockID
+	raws, checked = agentScene(bel("a", 10, 0, 0, false), bel("c", 3, 0, 0, true))
+	seq := int64(1)
+	if _, err := s.Typed().SavePuckIdempotent("board-partial-0002", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Partial: true, Elements: raws, Board: checked}}}); err != nil {
+		t.Fatal(err)
+	}
+	st := boardState(t, s, block)
+	if st["a"].Version != 2 || st["b"].IsDeleted || st["b"].Version != 1 || !st["c"].IsDeleted {
+		t.Fatalf("partial write: %+v", st)
 	}
 }

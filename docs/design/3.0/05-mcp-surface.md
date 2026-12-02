@@ -206,6 +206,17 @@ that work across every kind of item.
   is `input.invalid` and nothing is saved. It joins the request digest
   only when given, so earlier digests are unchanged.
 
+### Build decisions (issue 3, #312 PR 5)
+
+- **Boards in `puck_save`.** A block of type `board` takes `elements` (the
+  Excalidraw scene you want), `base_seq` (the puck's `seq` from `get` on
+  the block; needed to change an existing board) and `files` (images by
+  fileId, base64). `partial: true` lists only the elements to change. The
+  receipt has each board's `elements_applied` and `conflicts`.
+- **`get` on a block** (`blk-…`, type `block`) returns the block; for a
+  board, its live elements paged within a result, `seq`, `element_count`
+  and its images' `/b/` paths.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are

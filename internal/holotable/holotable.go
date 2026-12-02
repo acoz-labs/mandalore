@@ -95,6 +95,8 @@ type Block struct {
 	HTML   template.HTML
 	Record *memory.RecordView
 	Todos  []memory.Todo
+	// Elements is a board's count of live elements.
+	Elements int
 }
 
 // Page is a puck page's data.
@@ -169,5 +171,6 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 {{define "block"}}<section class="block block-{{.Type}}" data-block="{{.ID}}" data-type="{{.Type}}" data-version="{{.Version}}" data-position="{{.Position}}">
 {{if eq .Type "html"}}<div class="content">{{.HTML}}</div>
 {{else if eq .Type "record"}}<div class="record">{{with .Record}}{{if eq .State "withdrawn"}}<p class="withdrawn">This record was withdrawn.</p>{{else if eq .State "missing"}}<p class="withdrawn">This record isn't in this signet.</p>{{else}}{{if eq .State "conflict"}}<p class="conflict">This record is in conflict: its current versions differ.</p>{{end}}{{range .Heads}}<article class="head"><h2>{{.Summary}}</h2><p class="body">{{.Body}}</p><p class="provenance">{{.Actor}}{{if .Harness}} via {{.Harness}}{{end}}, {{.At}}</p></article>{{end}}{{end}}{{end}}</div>
+{{else if eq .Type "board"}}<div class="board"><p class="board-note">Board: <span class="board-count">{{.Elements}}</span> elements.</p></div>
 {{else if eq .Type "todos"}}<ul class="todos">{{range .Todos}}<li data-todo="{{.TodoID}}" data-version="{{.VersionID}}"><button type="button" class="tick">Done</button> <span class="todo-title">{{.Title}}</span>{{with .Notes}}<span class="todo-notes">{{.}}</span>{{end}}</li>{{else}}<li class="empty">No open to-dos.</li>{{end}}</ul>
 {{end}}</section>{{end}}`))

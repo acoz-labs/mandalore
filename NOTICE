@@ -32,6 +32,8 @@ licence file ships with its source in the Go module cache and applies):
   zstd/internal/xxhash under MIT (its LICENSE.txt).
 - golang.org/x/net (the HTML5 parser for the puck HTML sanitizer):
   BSD-3-Clause.
+- golang.org/x/image (WebP headers for board images; fonts and outlines for
+  the board renderer): BSD-3-Clause.
 
 Runtime dependencies the operator supplies, not distributed with Mandalore
 (bin/fetch-embedder downloads them, pinned by SHA-256):

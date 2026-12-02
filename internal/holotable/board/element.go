@@ -21,10 +21,13 @@ import (
 
 // Bounds.
 const (
-	MaxElementBytes = 256 << 10 // one element's JSON
+	// MaxElementBytes is one element's JSON: within what get returns over
+	// MCP (a 64 KiB tool result), so an agent can read every element it
+	// might otherwise leave out of its scene and delete.
+	MaxElementBytes = 48 << 10
 	MaxElements     = 10_000    // per board, tombstones included
 	MaxBoardBytes   = 8 << 20   // stored element JSON per board
-	MaxPoints       = 10_000    // per linear or freedraw element
+	MaxPoints       = 2_000     // per linear or freedraw element, within MaxElementBytes
 	MaxTextBytes    = 64 << 10  // a text element's text
 	MaxCoordinate   = 1_000_000 // |x|, |y| and point coordinates
 	MaxSize         = 100_000   // |width|, |height|

@@ -92,7 +92,13 @@
         section.replaceChildren(renderHTML(b.html || ""), button);
       }
     }
-    else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
+    else if (b.type === "board" && !section.firstChild) {
+      const note = el("p", "board-note", "Board: ");
+      note.append(el("span", "board-count", "0"), document.createTextNode(" elements."));
+      const box = el("div", "board");
+      box.append(note);
+      section.replaceChildren(box);
+    } else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
     place(section);
   }
 
@@ -176,6 +182,24 @@
     document.title = p.title;
     if (ev.lastEventId) seq = Number(ev.lastEventId);
   });
+  // Boards: each board's scene, kept by Excalidraw's rule (a higher
+  // version wins; on a tie, the lower nonce). The board's editor reads it
+  // (#312 PR 6); until then the page shows the element count.
+  const scenes = new Map();
+  function applyElements(data, whole) {
+    const section = sectionOf(data.block_id);
+    if (!section) return;
+    let scene = scenes.get(data.block_id);
+    if (whole || !scene) { scene = new Map(); scenes.set(data.block_id, scene); }
+    for (const e of data.elements) {
+      const have = scene.get(e.id);
+      if (!have || e.version > have.version || (e.version === have.version && e.versionNonce < have.versionNonce)) scene.set(e.id, e);
+    }
+    const count = section.querySelector(".board-count");
+    if (count) count.textContent = String([...scene.values()].filter((e) => !e.isDeleted).length);
+  }
+  source.addEventListener("scene", (ev) => applyElements(JSON.parse(ev.data), true));
+  source.addEventListener("elements", (ev) => applyElements(JSON.parse(ev.data), false));
   source.addEventListener("record", (ev) => applyLive("record", JSON.parse(ev.data)));
   source.addEventListener("todos", (ev) => applyLive("todos", JSON.parse(ev.data)));
   source.addEventListener("open", () => say(""));

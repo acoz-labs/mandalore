@@ -360,3 +360,45 @@ owner, with `via = 'page'`.
   policy alone, none ran and each of those 16 reported a violation; with
   the sanitizer alone or both, no canary fired and no violation was
   reported.
+
+### Build decisions (#312 PR 5)
+
+- **Elements by allowlist** (`internal/holotable/board`). The types and keys
+  are Excalidraw 0.18.1's own (`rectangle`, `diamond`, `ellipse`, `line`,
+  `arrow`, `freedraw`, `text`, `image`, `frame`); any other type
+  (`embeddable`, `iframe`, `magicframe`, a later one) is refused, and
+  unknown keys and `customData` are dropped. Each key's value is checked
+  by kind and written back as normalized JSON. A colour outside a fixed
+  form becomes the default; a `link` the html link rule refuses becomes
+  null.
+- **Bounds.** Numbers are finite; coordinates within ±1,000,000 and sizes
+  within ±100,000; text up to 64 KiB; lists of ids, bindings and segments
+  up to 256. An element's JSON is at most **48 KiB**, not the plan's
+  256 KiB, so `get` can return every element over MCP (a tool result is
+  64 KiB): an agent can always read an element it might otherwise leave
+  out of its scene and delete. So a stroke holds at most **2,000 points**,
+  not 10,000. A board holds at most 10,000 elements, tombstones
+  included, and 8 MiB of element JSON.
+- **Images** are PNG, JPEG, WebP or GIF by their own bytes, at most 5 MiB,
+  with dimensions read from the header before anything decodes them (at
+  most 8,192 a side and 16 Mi pixels). A fileId names one image for good.
+- **Agents send the scene they want** (the note's rule): with `base_seq`
+  from `get` on the block, the server versions each change, tombstones
+  what the agent read and left out, keeps what others changed since, and
+  lists both-changed elements as conflicts. **A partial write** lists only
+  the elements to change and deletes nothing left out (delete one by
+  sending it with `isDeleted: true`), because an MCP request is capped at
+  64 KiB: a board of a few hundred elements can't be sent whole.
+- **The page sends its own versions**; a higher version wins, on a tie
+  the lower nonce. Page edits take the signet's lock like any write.
+- **`get` on a block** (`blk-…`) returns a board's live elements, as many
+  as fit one result, with the puck's `seq` to send as `base_seq`, and its
+  images as `/b/` paths. A reader that sees the `seq` change between pages
+  reads again.
+- **Events.** A connect sends each board's whole scene (`scene`); later
+  updates send the elements set after the stream's sequence number,
+  tombstones included (`elements`), from the same snapshot as the blocks.
+- **Acceptance 1** is shown at the protocol level by
+  `TestAgentAndPageConvergeOnOneBoard`: an agent over MCP and the page's
+  own requests edit one board in random interleavings and end with the
+  same scene, nothing either added lost.
