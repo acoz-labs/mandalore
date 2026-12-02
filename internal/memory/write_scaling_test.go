@@ -181,13 +181,17 @@ func TestWholeGraphWriteTimes(t *testing.T) {
 		long, err = s.RememberIdempotent(NewID("request"), w)
 		return err
 	})
-	timed("withdraw", func(int) error {
-		r := fresh()
+	var targets []Revision // made before the clock starts
+	for i := 0; i < 10; i++ {
+		targets = append(targets, fresh())
+	}
+	timed("withdraw", func(i int) error {
+		r := targets[i]
 		_, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "Synthetic"})
 		return err
 	})
-	timed("move", func(int) error {
-		r := fresh()
+	timed("move", func(i int) error {
+		r := targets[5+i]
 		_, err := s.Move(MoveWrite{RecordID: r.RecordID, Scope: Scope{Kind: "project", ID: "project-elsewhere"}, ContentHeads: []string{r.ID}, MoveHeads: []string{}, Reason: "Synthetic"})
 		return err
 	})
