@@ -427,13 +427,19 @@ owner, with `via = 'page'`.
   Excalidraw loads only for Chinese, Japanese and Korean text. It stays,
   since Excalidraw loads it; dropping it would draw such text in a
   system font.
-- **Three changes to Excalidraw's code**, made by the build and checked
+- **Changes to Excalidraw's code**, made by the build and each checked
   to apply exactly once. Excalidraw lists a public font CDN after
   `EXCALIDRAW_ASSET_PATH` as a fallback; the build drops it, so fonts load
   only from `/h/`. The font-subsetting worker (used on export) never
-  starts, and the image resizer runs as plain script, not WebAssembly, so
-  the policy needs neither `worker-src` nor `'wasm-unsafe-eval'`. Mermaid
-  import and languages other than English are left out.
+  starts. The image resizer (pica, which Excalidraw runs on every
+  inserted image) is asked for plain script only, in Excalidraw's call
+  and in the defaults of both copies of pica the bundle holds, so it
+  never compiles WebAssembly or starts a worker, for any input. The
+  policy therefore needs neither `worker-src` nor `'wasm-unsafe-eval'`;
+  the browser test fails if the page so much as constructs a worker
+  (#312 PR 6 review: it drops a 3,600 × 2,400 image, which the resizer
+  scales down). Mermaid import and languages other than English are left
+  out.
 - **The board's settings.** Embeds are off (`validateEmbeddable`), AI
   tools are off, and loading, saving and exporting files are hidden: the
   server holds the scene. Only the element types the server keeps are
@@ -447,7 +453,12 @@ owner, with `via = 'page'`.
   A send waits while the owner is mid-gesture (drawing, dragging,
   typing), so half-made elements aren't saved. A connect's scene drops an
   element the page had synced that the server no longer holds. Images
-  come from `/b/` and are handed to Excalidraw as data URLs.
+  come from `/b/` and are handed to Excalidraw as data URLs. An inserted
+  image is sent only once it has its fileId: Excalidraw sets the fileId
+  after resizing the file, without a new version, so an image sent
+  before then would never be sent again with its file (#312 PR 6
+  review: images of about 1,400 pixels or more, whose resize outlasts a
+  batch, never saved).
 - **Refusals and losses.** An element or image the server refuses is
   named in the refusal (`elements[j] (<id>)`, or `files`). The page holds
   it aside, with a note, until it changes, so it never stops the rest
@@ -462,14 +473,18 @@ owner, with `via = 'page'`.
 - **Conflicts (PR 5 review).** An element an agent sends back unchanged
   since `base_seq` is no conflict. The check reads the element's last
   change at or before `base_seq` from `board_changes`, finding it from
-  the log's key columns alone, so a long history costs a scan of keys,
-  not of stored elements.
+  the log's key columns, then reading only the matching rows. It still
+  scans the block's log up to `base_seq`, once per agent save that meets
+  a change made since: about 12 ms on a board with 100,000 logged
+  changes. An index on `(block_id, element_id, seq)` would bound it; it
+  needs a schema step and waits for board-history compaction (note 01's
+  open question).
 - **The policy** gains `data:` and `blob:` in `img-src`. Excalidraw's
   stylesheet uses `data:` images, Excalidraw draws every board image from
   a data URL, and it previews an inserted image through a `blob:` URL.
   Neither loads anything from the network, and the sanitizer still keeps
   only `/b/` images in HTML blocks. Nothing else was needed: no
-  `worker-src`, no style exceptions.
+  `worker-src` (no worker ever starts, above), no style exceptions.
 - **Acceptance 1 in a real browser.** The browser test's board run draws
   each element type with Excalidraw's own tools while an agent saves over
   MCP, and the page and the server end with the same scene. It also

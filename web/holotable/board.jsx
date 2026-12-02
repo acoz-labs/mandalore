@@ -121,6 +121,9 @@ function mount(container, { send, say, nonce }) {
     heldIds.clear();
     for (const e of api.getSceneElementsIncludingDeleted()) {
       if (synced(e) || (e.isDeleted && !known.has(e.id))) continue;
+      // Excalidraw sets an inserted image's fileId once it has resized the
+      // file, without a new version, so an image goes only once it has one.
+      if (e.type === "image" && !e.fileId && !e.isDeleted) continue;
       if (!sendable(e) || refused.get(e.id) === e.version) { held++; heldIds.add(e.id); continue; }
       if (e.type === "image" && e.fileId && !e.isDeleted && !knownFiles.has(e.fileId)) {
         const data = !badFiles.has(e.fileId) && imageData(files[e.fileId]);

@@ -380,13 +380,17 @@ vendored Excalidraw changes, and post its output in the PR.
 - In the shipped run it then opens a board holding an agent's rectangle,
   a text element with hostile rows 1 and 6, and an image. It draws a
   freehand stroke and each other kind of element with Excalidraw's own
-  tools, drops an image on the board (and an SVG, which the page must
-  hold aside while later edits still save), and runs five rounds of a page
+  tools, drops a small image and a 3,600 × 2,400 one (which Excalidraw
+  resizes) on the board, both of which must save, and an SVG, which the
+  page must hold aside while later edits still save, and runs five rounds
+  of a page
   rectangle beside an agent save over MCP (the harness's
   `POST /canary/mcp/<tool>`). The page and the server must end with the
   same elements, versions and nonces. It fails on any request off the
   server (`data:` and the page's own `blob:` URLs are local), any policy
-  violation, any worker, and no font loaded from `/h/`. It also opens
+  violation, any worker the page constructs (a tripwire on `Worker` and
+  `SharedWorker`, whether or not the policy would block it), and no font
+  loaded from `/h/`. It also opens
   Excalidraw's colour popover, main menu, help and library sidebar, which
   inject styles.
 - `--board-only` skips the hostile rows (quicker while working on the
@@ -425,10 +429,11 @@ Excalidraw's stylesheet and fonts. The assets are committed and embedded;
   every `http(s)` URL in the assets is in `web/holotable/allowed-urls.txt`
   (each group with its reason). The server also refuses to start with a
   missing, changed or unlisted asset.
-- The build changes Excalidraw in three places, each checked to apply
-  once (a new version that moves them fails the build): no public font
-  CDN after `EXCALIDRAW_ASSET_PATH`; no font-subsetting worker; no
-  WebAssembly in the image resizer. It leaves out Mermaid import and every
+- The build changes Excalidraw and pica in five places, each checked to
+  apply once (a new version that moves them fails the build): no public
+  font CDN after `EXCALIDRAW_ASSET_PATH`; no font-subsetting worker; the
+  image resizer asked for plain script only, in Excalidraw's call and in
+  both bundled copies of pica's defaults (no WebAssembly, no worker). It leaves out Mermaid import and every
   language but English.
 - Updating Excalidraw is its own PR: bump `web/holotable/package.json`,
   rerun `bin/vendor-holotable`, review the patches, the bundled-package
