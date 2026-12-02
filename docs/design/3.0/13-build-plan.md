@@ -30,8 +30,9 @@ decides the default gate) and the old-to-new migration on a real-size copy.
   last 2.x release, v2.5.1, so security and bug fixes can still ship as 2.5.x while
   `main` moves to 3.0.
 - **New public paths.** Puck pages and their events, edits and renders
-  (`/p/…`), blob downloads (`/b/…`), the pages' assets (`/h/…`), `/creed`
-  and `/ingest/…` are new public HTTP paths, so each joins the live deployment's web
+  (`/p/…`), blob downloads (`/b/…`), the pages' assets (`/h/…`), chain-code
+  pages (`/c/…`, build 4), `/creed` and `/ingest/…` are new public HTTP
+  paths, so each joins the live deployment's web
   firewall allowlist at rollout; the 3.0.0 release notes carry that step for
   the owner.
 - **Migration first, on copies.** Issue 1 runs the migration against

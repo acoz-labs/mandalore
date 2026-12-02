@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // Job types (11-droid.md, first jobs). findability labels puck pieces
@@ -54,6 +55,10 @@ const (
 	// KindNote is a finding with no action to apply, proposals only: the
 	// audit's catch-all bounties, near-duplicate names and the like.
 	KindNote = "note"
+	// KindRemoveChaincode, only proposed and only for one of the audit's
+	// removal candidates, removes an uncited chain code's text and
+	// snapshot (12-chain-codes.md, Removal).
+	KindRemoveChaincode = "remove_chaincode"
 	// KindLabel writes a one-line context label for a puck piece.
 	KindLabel = "label"
 )
@@ -150,6 +155,15 @@ type Action struct {
 	// inputs) and its one-line label.
 	ItemID string `json:"item_id,omitempty"`
 	Label  string `json:"label,omitempty"`
+	// ChaincodeID names a remove_chaincode proposal's chain code;
+	// NewestCitation, set by the server, is its newest citation when
+	// proposed, so a declined proposal returns only when its citations
+	// change.
+	ChaincodeID    string `json:"chaincode_id,omitempty"`
+	NewestCitation string `json:"newest_citation,omitempty"`
+	// LatestCapture, set by the server, is the chain code's newest capture
+	// when proposed: a capture since lapses the proposal.
+	LatestCapture string `json:"latest_capture,omitempty"`
 	// Proposal and Rationale make a propose action: the action proposed
 	// (revise or withdraw) and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
@@ -168,11 +182,12 @@ type Proposed struct {
 	Summary         string        `json:"summary,omitempty"`
 	Body            string        `json:"body,omitempty"`
 	Reason          string        `json:"reason,omitempty"`
+	ChaincodeID     string        `json:"chaincode_id,omitempty"`
 }
 
 func (p Proposed) action() Action {
 	return Action{Kind: p.Kind, RecordID: p.RecordID, ContentHeads: p.ContentHeads, VisibilityHeads: p.VisibilityHeads, MoveHeads: p.MoveHeads,
-		Scope: p.Scope, Summary: p.Summary, Body: p.Body, Reason: p.Reason}
+		Scope: p.Scope, Summary: p.Summary, Body: p.Body, Reason: p.Reason, ChaincodeID: p.ChaincodeID}
 }
 
 // Errors a claim, report or decision can return.
@@ -438,12 +453,12 @@ const (
 )
 
 // pieces are a findability job's inputs.
-func pieces(job *Job) map[string]memory.PuckPiece {
+func pieces(job *Job) map[string]memory.Piece {
 	var in struct {
-		Items []memory.PuckPiece `json:"items"`
+		Items []memory.Piece `json:"items"`
 	}
 	_ = json.Unmarshal(job.Inputs, &in)
-	out := map[string]memory.PuckPiece{}
+	out := map[string]memory.Piece{}
 	for _, p := range in.Items {
 		out[p.ItemID] = p
 	}
@@ -457,9 +472,22 @@ func validate(job *Job, a Action) error {
 	}
 	in := inner(a)
 	if a.Kind == KindPropose {
-		if a.Proposal == nil || !slices.Contains([]string{KindRevise, KindWithdraw, KindFile, KindNote}, a.Proposal.Kind) || strings.TrimSpace(a.Rationale) == "" {
-			return fmt.Errorf("%w: a proposal needs a revise, withdraw, file or note action and a rationale", ErrInvalid)
+		if a.Proposal == nil || !slices.Contains([]string{KindRevise, KindWithdraw, KindFile, KindNote, KindRemoveChaincode}, a.Proposal.Kind) || strings.TrimSpace(a.Rationale) == "" {
+			return fmt.Errorf("%w: a proposal needs a revise, withdraw, file, note or remove_chaincode action and a rationale", ErrInvalid)
 		}
+		p := a.Proposal
+		if p.Kind == KindRemoveChaincode {
+			// The chain code alone: nothing else would change its key.
+			if !removalCandidates(job)[p.ChaincodeID] || p.RecordID != "" || p.ContentHeads != nil || p.VisibilityHeads != nil || p.MoveHeads != nil ||
+				p.Scope != nil || p.Summary != "" || p.Body != "" || p.Reason != "" {
+				return fmt.Errorf("%w: remove_chaincode names only one of the job's removal candidates", ErrInvalid)
+			}
+		} else if p.ChaincodeID != "" {
+			return fmt.Errorf("%w: only remove_chaincode names a chain code", ErrInvalid)
+		}
+	}
+	if a.NewestCitation != "" || a.LatestCapture != "" || (a.Kind != KindPropose && a.ChaincodeID != "") {
+		return fmt.Errorf("%w: only a proposal names a chain code", ErrInvalid)
 	}
 	needsRecord := in.Kind == KindRevise || in.Kind == KindWithdraw || in.Kind == KindFile
 	switch {
@@ -547,6 +575,8 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			name = "a new state record"
 		case in.Kind == KindLabel:
 			name = in.ItemID
+		case in.Kind == KindRemoveChaincode:
+			name = in.ChaincodeID
 		}
 		if name != "" {
 			if seen[name] {
@@ -600,6 +630,21 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			in, rationale := inner(a), a.Reason
 			if a.Kind == KindPropose {
 				rationale = a.Rationale
+			}
+			if in.Kind == KindRemoveChaincode {
+				// Still uncited, unremoved and old enough now; the key names
+				// its newest citation as the server reads it.
+				st, err := m.RemovalState(in.ChaincodeID)
+				if err != nil {
+					return err
+				}
+				if !st.Exists || st.Removed || st.Cited || now.Sub(st.CapturedAt) < memory.RemovalAge {
+					out.Stale++
+					continue
+				}
+				in.NewestCitation, in.LatestCapture = st.NewestCitation, st.LatestCapture
+				propose(in, rationale, false)
+				continue
 			}
 			t, known := ts[in.RecordID]
 			if in.RecordID != "" && (!known || !placed(job, in.Kind, t.head, m.ID()) || (len(in.ContentHeads) > 0 && !current(in, t))) {
@@ -715,9 +760,9 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				out.Probes = append(out.Probes, ids...)
 			case f.Kind == KindLabel:
 				p := pieces(job)[f.ItemID]
-				err := b.LabelPuckPiece(p.BlockID, p.Chunk, p.VersionID, f.Label)
+				err := b.LabelPiece(p, f.Label)
 				if errors.Is(err, memory.ErrStaleHeads) {
-					out.Stale++ // the block changed since the job was queued
+					out.Stale++ // its text changed since the job was queued
 					continue
 				}
 				if err != nil {
@@ -910,6 +955,13 @@ func normalized(a Action) Action {
 // never text a withdrawal doesn't use.
 func key(a Action) string {
 	n := normalized(a)
+	if n.Kind == KindRemoveChaincode {
+		// A removal is its chain code and that chain code's newest
+		// citation when proposed: a declined one returns only when its
+		// citations change.
+		raw, _ := json.Marshal(Action{Kind: n.Kind, ChaincodeID: n.ChaincodeID, NewestCitation: n.NewestCitation})
+		return string(raw)
+	}
 	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads, Scope: n.Scope}
 	switch n.Kind {
 	case KindRevise:
@@ -1009,6 +1061,15 @@ func Open(m *memory.Service, scope string, all bool) ([]Proposal, error) {
 // unchanged reports whether a proposal's target still has the heads it was
 // made on.
 func unchanged(m *memory.Service, p Proposal) (bool, error) {
+	if p.Action.Kind == KindRemoveChaincode {
+		// Lapsed once cited, removed, cited differently or captured again
+		// since.
+		st, err := m.RemovalState(p.Action.ChaincodeID)
+		if err != nil {
+			return false, err
+		}
+		return st.Exists && !st.Removed && !st.Cited && st.NewestCitation == p.Action.NewestCitation && st.LatestCapture == p.Action.LatestCapture, nil
+	}
 	if p.Action.RecordID == "" {
 		return true, nil // a note on no record
 	}
@@ -1122,6 +1183,17 @@ func Decide(ctx context.Context, m *memory.Service, proposalID string, accept bo
 				out.ID = mv.ID
 			case KindNote:
 				// A finding with no action: the decision is the record.
+			case KindRemoveChaincode:
+				err := b.RemoveChaincode(p.Action.ChaincodeID, reason, p.ID)
+				if errors.Is(err, memory.ErrStaleHeads) {
+					// Cited or removed since: the proposal lapses.
+					state = "lapsed"
+					break
+				}
+				if err != nil {
+					return err
+				}
+				out.ID = p.Action.ChaincodeID
 			default:
 				return fmt.Errorf("%w: a proposal of kind %q", ErrInvalid, p.Action.Kind)
 			}
@@ -1441,23 +1513,47 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 	}
 	_ = json.Unmarshal([]byte(outcome), &o)
 	out := []Reverted{}
+	if len(o.Labels) == 0 {
+		return out, nil
+	}
+	// The pieces the job was offered: their class and the version labelled.
+	store, err := m.Store()
+	if err != nil {
+		return nil, err
+	}
+	var inputs string
+	if err := store.DB().Reader().QueryRow("SELECT inputs FROM droid_jobs WHERE job_id = ?", jobID).Scan(&inputs); err != nil {
+		return nil, err
+	}
+	offered := pieces(&Job{Inputs: json.RawMessage(inputs)})
 	for _, item := range o.Labels {
-		block, n, _ := strings.Cut(item, "#")
+		owner, n, _ := strings.Cut(item, "#")
 		chunk, err := strconv.Atoi(n)
 		if err != nil {
 			continue
 		}
+		p, ok := offered[item]
+		if !ok {
+			p = memory.Piece{ItemID: item, BlockID: owner, Chunk: chunk}
+		}
+		// The label's key: a puck piece's block, an attachment piece's
+		// version, a chain-code piece's chain code.
+		key := p.BlockID
+		switch p.Class {
+		case searchindex.ClassAttachment:
+			key = p.VersionID
+		case searchindex.ClassChaincode:
+			key = p.OwnerID
+		}
 		r := Reverted{Kind: "context-label", Item: item}
 		err = m.Batch(func(b *memory.Batch) error {
-			// The piece's two latest labels, and the block's current version
-			// and the order of its write.
 			type row struct {
 				label string
 				job   sql.NullString
 				order int64
 			}
 			rows, err := b.Query(`SELECT l.label, w.job_id, w.rowid FROM context_labels l JOIN writes w ON w.write_id = l.write_id
-				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 2`, block, chunk)
+				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 2`, key, chunk)
 			if err != nil {
 				return err
 			}
@@ -1473,12 +1569,6 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 				return err
 			}
-			var version string
-			var versionOrder int64
-			if err := b.QueryRow(`SELECT v.version_id, w.rowid FROM block_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.block_id = ?
-				AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, block).Scan(&version, &versionOrder); err != nil {
-				return err
-			}
 			switch {
 			case len(latest) == 0:
 				return nil
@@ -1488,11 +1578,39 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 			case latest[0].job.String != jobID:
 				r.Note = "labelled again since: left as it is"
 				return nil
-			case latest[0].order < versionOrder:
-				r.Note = "the block changed since: its label no longer counts"
-				return nil
 			}
-			if err := b.ClearPuckPieceLabel(block, chunk, version); err != nil {
+			switch p.Class {
+			case searchindex.ClassAttachment:
+				var current string
+				if err := b.QueryRow(`SELECT v.version_id FROM attachment_versions v WHERE v.attachment_id = ?
+					AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)`, p.OwnerID).Scan(&current); err != nil {
+					return err
+				}
+				if current != p.VersionID {
+					r.Note = "the attachment changed since: its label no longer counts"
+					return nil
+				}
+			case searchindex.ClassChaincode:
+				var removed bool
+				if err := b.QueryRow("SELECT EXISTS (SELECT 1 FROM chaincode_removals WHERE chaincode_id = ?)", p.OwnerID).Scan(&removed); err != nil {
+					return err
+				}
+				if removed {
+					r.Note = "the chain code was removed: its label no longer counts"
+					return nil
+				}
+			default:
+				var versionOrder int64
+				if err := b.QueryRow(`SELECT v.version_id, w.rowid FROM block_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.block_id = ?
+					AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, p.BlockID).Scan(&p.VersionID, &versionOrder); err != nil {
+					return err
+				}
+				if latest[0].order < versionOrder {
+					r.Note = "the block changed since: its label no longer counts"
+					return nil
+				}
+			}
+			if err := b.ClearPieceLabel(p); err != nil {
 				return err
 			}
 			r.By = "withdrawn"
@@ -1675,15 +1793,23 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM records)").Scan(&records); err != nil {
 				return out, err
 			}
-			if records == 1 {
-				if err := enqueue(TypeOrganisationAudit, "", map[string]any{}); err != nil {
+			candidates, err := auditCandidates(m, db, now)
+			if err != nil {
+				return out, err
+			}
+			if records == 1 || len(candidates) > 0 {
+				inputs := map[string]any{}
+				if len(candidates) > 0 {
+					inputs["removal_candidates"] = candidates
+				}
+				if err := enqueue(TypeOrganisationAudit, "", inputs); err != nil {
 					return out, err
 				}
 			}
 		}
 	}
-	// Findability: the oldest puck pieces with no label not offered lately,
-	// when due.
+	// Findability: the oldest pieces with no label not offered lately,
+	// puck pieces first, then attachment and chain-code pieces, when due.
 	if at, ok, err := last(TypeFindability, ""); err != nil {
 		return out, err
 	} else if !ok || at <= nanos(now.Add(-FindabilityEvery)) {
@@ -1704,7 +1830,7 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return out, err
 		}
-		items, err := m.UnlabelledPuckPieces(FindabilityBatch, FindabilityBytes, offered)
+		items, err := m.UnlabelledPieces(FindabilityBatch, FindabilityBytes, offered)
 		if err != nil {
 			return out, err
 		}
@@ -1782,8 +1908,10 @@ type Backlog struct {
 	// leased.
 	Unclaimed int `json:"unclaimed_3_days"`
 	Open      int `json:"open_proposals"`
-	// Unlabelled counts puck pieces waiting for a findability label.
-	Unlabelled int `json:"unlabelled_puck_pieces"`
+	// Unlabelled counts puck pieces waiting for a findability label;
+	// UnlabelledByClass counts every class's (puck, attachment, chaincode).
+	Unlabelled        int            `json:"unlabelled_puck_pieces"`
+	UnlabelledByClass map[string]int `json:"unlabelled_pieces"`
 }
 
 // Queue reports the backlog.
@@ -1802,6 +1930,63 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 	if err != nil {
 		return b, err
 	}
-	b.Unlabelled, err = m.UnlabelledPuckPieceCount()
+	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()
+	b.Unlabelled = b.UnlabelledByClass["puck"]
 	return b, err
+}
+
+// Removal candidates an audit lists (the plan's deviation on proposals):
+// at most AuditCandidates, oldest first, within AuditCandidateBytes of
+// input, leaving out any with an open or declined proposal naming its
+// newest citation.
+const (
+	AuditCandidates     = 20
+	AuditCandidateBytes = 8 << 10
+)
+
+func auditCandidates(m *memory.Service, db *sql.DB, now time.Time) ([]memory.RemovalCandidate, error) {
+	rows, err := db.Query(`SELECT (action ->> '$.chaincode_id') || '@' || COALESCE(action ->> '$.newest_citation', '') FROM proposals
+		WHERE state IN ('open', 'declined') AND action ->> '$.kind' = ?`, KindRemoveChaincode)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		known[k] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	all, err := m.RemovalCandidates(now, AuditCandidates, func(c memory.RemovalCandidate) bool { return known[c.ChaincodeID+"@"+c.NewestCitation] })
+	if err != nil {
+		return nil, err
+	}
+	out := []memory.RemovalCandidate{}
+	size := 0
+	for _, c := range all {
+		raw, _ := json.Marshal(c)
+		if size += len(raw); size > AuditCandidateBytes {
+			break
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// removalCandidates are an audit job's listed candidates, by chain code.
+func removalCandidates(job *Job) map[string]bool {
+	var in struct {
+		Candidates []memory.RemovalCandidate `json:"removal_candidates"`
+	}
+	_ = json.Unmarshal(job.Inputs, &in)
+	out := map[string]bool{}
+	for _, c := range in.Candidates {
+		out[c.ChaincodeID] = true
+	}
+	return out
 }

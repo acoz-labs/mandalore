@@ -860,6 +860,19 @@ under the tables above.
   marked `failing` and nothing is reported shipped until a seal works.
 - **Passkey enrolment times.** A passkey enrolled on 3.0 records its time;
   one migrated from 2.x has none, since 2.x kept none.
+- **Every chain code has a capture (#330 PR 5).** Bookmarks and
+  supplied files included, so `chaincode_captures` by URL finds every
+  chain code. A capture with no `final_url` and no `http_status` is
+  claimed (supplied or imported), not fetched. `CheckDB` checks both, and
+  that a bookmark has no blob.
+- **Context labels by owner (#330 PR 8).** `context_labels.owner_id` is
+  a puck piece's block, an attachment piece's attachment version, or a
+  chain-code piece's chain code: each is what its piece's text comes
+  from, so an attachment's new version starts unlabelled.
+- **Removed snapshots (#330 PR 8).** `/b/<sha256>` refuses a blob that a
+  removed chain code names and nothing live does (410), from the
+  removal's write on; the bytes stay in the database, exports and
+  backups until the weekly sweep deletes them 30 days after marking.
 
 ## Reasons
 

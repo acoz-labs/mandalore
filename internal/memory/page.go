@@ -227,12 +227,14 @@ func (s *Service) PuckChangesSince(id string, since int64) (PuckChanges, error) 
 	})
 }
 
-// Blob reads a stored file by its hash; a swept or unknown one is an error.
+// Blob reads a stored file by its hash to serve it; a swept or unknown one
+// is an error, and one only removed chain codes name is
+// signetdb.ErrSnapshotRemoved.
 func (s *Service) Blob(hash string) ([]byte, error) {
 	if s.store.db == nil {
 		return nil, errors.New("blobs need a signet.db signet")
 	}
-	return s.store.db.db.Blob(bg, hash)
+	return s.store.db.db.ServedBlob(bg, hash)
 }
 
 // PuckSnapshot is a puck's current blocks (removed ones included) with,

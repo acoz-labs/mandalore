@@ -504,6 +504,58 @@ Test pages, bookmark exports and fixtures are synthetic: invented titles,
   resolver that fails every lookup, and a scripted droid's removal proposal
   accepted.
 
+## Closing (PR 8)
+
+Every acceptance item, and the merged PR and merge commit that proved it:
+
+| # | Acceptance item | Proved by |
+| --- | --- | --- |
+| 1 | Capture refuses every non-public address, including a DNS answer that changes between check and connect and a redirect to any of them | PR 4, #334 (`e23977d`): `TestNonPublicAddressesAreRefused`, `TestADNSAnswerThatChangesIsNeverDialled`, `TestRedirectsAreCheckedAndCounted`, `TestHostFormsAreRefusedBeforeResolving`, `TestTheServersOwnNetworksAreRefused`. PR 5, #339 (`598b889`): `TestChaincodeCaptureRefusesNonPublicAddresses` through the tool, `TestUnreadableNetworksRefuseEverything`, `TestOperatorRefusedNetworks`, `TestRedirectsToLiteralsAndOddHosts`, and `TestCaptureRefusalsRevealNoAddresses` (review M1) |
+| 2 | A matching quote saves with its exact range; a quote not in the text is `input.invalid` | PR 6, #342 (`5fbb81c`): `TestCitationsResolveAndRefuse`, `TestCitationsCarryForward`, `TestBlockCitations`, `TestCitationPages` (review M1) |
+| 3 | A bookmark export imports without fetching, skips non-http schemes, imports duplicate URLs once | PR 7, #343 (`40a0c93`): `TestImportBookmarksCommand` with the resolver and dialer trapped, `TestParseExport`, `TestParseBounds`, `TestImportsNoNetworkPackage` |
+| 4 | A captured HTML snapshot downloaded from the server can't run script on the server's origin, in a real browser | PR 5, #339 (`598b889`): `bin/holotable-browser-test`'s snapshot rows, the HTML snapshot and a PNG/HTML polyglot, calibrated. PR 6, #342 (`5fbb81c`): its chain-code page rows, each layer alone, calibrated |
+| 5 | An uncited chain code is proposed for removal, not removed; accepting removes text and snapshot and keeps metadata | This PR: `TestRemovalCandidates`, `TestChaincodeRemovalProposals` (proposed, not removed; a listed one only; declined until its citations change; lapsed when cited since; accepted removes text and keeps metadata and citations; `/b/` refuses at once; the sweep deletes the bytes once marked past 30 days), `TestRemovedSnapshotIsNotServed` |
+| 6 | Merged to `main` after review; no tag, release or deploy | PR 1 #332 `0b03028`, PR 2 #335 `54c2f55`, PR 3 #336 `96d6860`, PR 4 #334 `e23977d`, PR 5 #339 `598b889`, PR 6 #342 `5fbb81c`, PR 7 #343 `40a0c93`, and this PR |
+| 7 | A 5 MiB PDF through `attachment_save`, and through `chaincode_capture`, saves and extracts | PR 3, #336 (`96d6860`): `TestLargeUploadsSaveExtractAndStayBounded`. PR 5, #339 (`598b889`): `TestChaincodeCapturePDFs` |
+| 8 | An unauthenticated request over 64 KiB is refused before its body is buffered | PR 3, #336 (`96d6860`): `TestUnauthenticatedBodiesAreNeverRead`, `TestUnauthenticatedBodiesCostNoRead`. Rechecked after #338 in PR 6 (`TestRefusalClosePathsDoNotOverlap`) |
+| 9 | Peak memory on concurrent large uploads measured and stated, bounded by construction | PR 3, #336 (`96d6860`), with the figures in `docs/server.md` (PR 5, #339); capture's heap rechecked in `TestChaincodeCapturePDFs` |
+| 10 | PDFium's WebAssembly module vendored and pinned by hash, nothing fetched | PR 1, #332 (`0b03028`): `TestVendoredPDFiumMatchesItsPin`, `bin/ci`'s sum check, `TestChildHasNoNetwork` |
+| 11 | Each extraction has a deadline and a page cap; a PDF that hits a limit leaves no partial text, and a capture stores none | PR 1, #332 (`0b03028`): `TestEachBoundEndsTheChild`, `ErrPDFLimit`. PR 5, #339 (`598b889`): `TestChaincodeCapturePDFs` (nothing stored) |
+| 12 | Hostile PDFs end within those bounds, time asserted only in the plain step | PR 1, #332 (`0b03028`): `TestHostileInputsEndWithinBounds` |
+
+Every deviation in the table above is in its note, checked note by
+note against the deviation rows (#347 review M1):
+
+- **Note 01**: schema 5's `attachment_text` (PR 2); every chain code
+  has a capture, claimed captures (PR 5); context labels by owner and
+  removed snapshots (PR 8).
+- **Note 02** (build decisions #330 PR 2): to-dos and attachments
+  searched by keyword only, embedding by allow-list, the evaluation set
+  unchanged.
+- **Note 05** (build decisions #330 PRs 2, 3, 5 and 6, and the settled
+  "Large uploads"): the item tools, large request bodies and their
+  refusals, capture and `capture.failed`, `cites` and citation paging.
+- **Note 06** (build decisions #330 PR 2, and PRs 5 and 6): Creed
+  versions 5 and 6, and the `cite` duty counted on `chaincode_capture`.
+- **Note 07** (Citations): cite links to `/c/` only for chain codes the
+  block's version cites (PR 6).
+- **Note 11** (build decisions #330 PR 8): findability for attachment
+  and chain-code pieces, and removal proposals.
+- **Note 12** (build decisions for PRs 1 and 4–8, and the settled open
+  questions on extraction and screenshots' text): the extractors, the
+  fetcher, chain codes and capture, limits, citations and the page,
+  the bookmark import, and removal.
+- **Note 13** (New public paths): `/c/`.
+
+Still open, for later builds:
+
+- A one-time upload URL instead of large request bodies, if memory ever
+  needs it (note 05).
+- Moving SQLite's temporary storage into memory for big one-write
+  imports (PR 7's measurement), a change to every signet connection.
+- Automatic removal, which stays out: nothing removes a chain code
+  without the user's accepted proposal.
+
 ## Rollback
 
 Each PR is a revert of its merge commit; nothing is released. The schema

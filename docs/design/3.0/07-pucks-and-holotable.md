@@ -360,8 +360,11 @@ owner, with `via = 'page'`.
   resumes from now.
 - **Citations** render as the validated `chc-` ID without a link until
   build 4 adds chain codes and their pages. Since #330 PR 6, a cite of a
-  chain code the block's version cites links to its page (`/c/`); see
-  note 12's build decisions.
+  chain code the block's version cites links to its owner page
+  (`/c/<chaincode-id>`, a new public path), showing the text with the
+  cited range marked; any other cite shows the bare ID as before, and
+  nothing is refused, so blocks saved in build 3 and the owner's edits
+  keep working. See note 12's build decisions.
 - **Live updates** put an `html` block's sanitized HTML into a
   `<template>` and import its content; every other piece of signet text
   goes in with `textContent`.

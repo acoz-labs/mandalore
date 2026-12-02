@@ -2,6 +2,8 @@ package droid
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -1172,7 +1174,7 @@ func pieceOwnerPuck(t *testing.T, f *fixture, block string) string {
 // refused.
 func TestFindabilityLimits(t *testing.T) {
 	f := newFixture(t)
-	var items []memory.PuckPiece
+	var items []memory.Piece
 	var actions []Action
 	for i := range FindabilityBatch {
 		_, block := f.puck(fmt.Sprintf("findability-limit-%04d", i), fmt.Sprintf("Page %d", i), fmt.Sprintf("<p>Synthetic page %d.</p>", i))
@@ -1253,7 +1255,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 	// Rest: the triggers offer the edited piece; left unlabelled, it rests
 	// and a newer piece is offered instead.
 	var tr Triggers
-	queue := func() map[string]memory.PuckPiece {
+	queue := func() map[string]memory.Piece {
 		t.Helper()
 		if err := tr.Scan(f.m); err != nil {
 			t.Fatal(err)
@@ -1282,5 +1284,291 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 	f.now = f.now.Add(FindabilityRest)
 	if in := queue(); len(in) != 2 {
 		t.Fatalf("after a day both are offered again: %+v", in)
+	}
+}
+
+// fixtureChaincode captures a synthetic page as a chain code.
+func fixtureChaincode(t *testing.T, f *fixture, key, text string) string {
+	t.Helper()
+	u, status := "https://example.com/"+key, 200
+	r, err := f.m.Typed().SaveChaincodeIdempotent(key, memory.ChaincodeWrite{Request: key, Kind: "page", Title: "Page " + key, Origin: "fetched",
+		URL: &u, FinalURL: &u, Status: &status, MediaType: "text/html", Content: []byte("<p>" + key + "</p>"), Text: &text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.ChaincodeID
+}
+
+// Findability offers attachment and chain-code pieces after puck pieces;
+// their labels reach search, an attachment's new version retires its
+// labels, health counts each class, and revert withdraws them.
+func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
+	f := newFixture(t)
+	_, block := f.puck("findability-class-01", "Beds", "<p>Cedar planks for the raised beds.</p>")
+	garden := memory.Scope{Kind: "project", ID: "garden"}
+	text, name, media := "Compost turns in six weeks.", "compost.txt", "text/plain"
+	att, err := f.m.Typed().SaveAttachmentIdempotent("findability-att-0001", memory.AttachmentWrite{Scope: &garden, Name: &name, MediaType: &media, Content: []byte(text)},
+		memory.Extracted{Text: &text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := fixtureChaincode(t, f, "findability-chc-01", "Mulch keeps moisture in.")
+	b, err := Queue(f.m, f.now)
+	if err != nil || b.UnlabelledByClass["puck"] != 1 || b.UnlabelledByClass["attachment"] != 1 || b.UnlabelledByClass["chaincode"] != 1 || b.Unlabelled != 1 {
+		t.Fatalf("backlog %+v %v", b, err)
+	}
+	var tr Triggers
+	if err := tr.Scan(f.m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Queue(f.m, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := Claim(f.m, "droid-a", []string{TypeFindability}, DefaultLimits, f.now)
+	if err != nil || job == nil {
+		t.Fatalf("claim: %+v %v", job, err)
+	}
+	var in struct {
+		Items []memory.Piece `json:"items"`
+	}
+	if err := json.Unmarshal(job.Inputs, &in); err != nil || len(in.Items) != 3 {
+		t.Fatalf("inputs %s %v", job.Inputs, err)
+	}
+	if in.Items[0].BlockID != block || in.Items[1].Class != "attachment" || in.Items[1].OwnerID != att.AttachmentID || in.Items[1].VersionID != att.VersionID ||
+		in.Items[2].Class != "chaincode" || in.Items[2].OwnerID != chain || in.Items[2].Text == "" {
+		t.Fatalf("order and shape %+v", in.Items)
+	}
+	attItem, chainItem := in.Items[1].ItemID, in.Items[2].ItemID
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindLabel, ItemID: attItem, Label: "Compost timing"},
+		{Kind: KindLabel, ItemID: chainItem, Label: "Mulch and moisture"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Labels) != 2 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	store, _ := f.m.Store()
+	label := func(item string) string {
+		var l sql.NullString
+		if err := store.DB().Reader().QueryRow("SELECT label FROM search_items WHERE item_id = ?", item).Scan(&l); err != nil {
+			t.Fatal(err)
+		}
+		return l.String
+	}
+	if label(attItem) != "Compost timing" || label(chainItem) != "Mulch and moisture" {
+		t.Fatalf("labels in search: %q %q", label(attItem), label(chainItem))
+	}
+	if b, _ := Queue(f.m, f.now); b.UnlabelledByClass["attachment"] != 0 || b.UnlabelledByClass["chaincode"] != 0 {
+		t.Fatalf("after labelling %+v", b)
+	}
+	// A new attachment version is new text: its pieces wait for a label.
+	text2 := "Compost turns in five weeks in summer."
+	if _, err := f.m.Typed().SaveAttachmentIdempotent("findability-att-0002", memory.AttachmentWrite{AttachmentID: att.AttachmentID, BaseVersion: att.VersionID, Content: []byte(text2)},
+		memory.Extracted{Text: &text2}); err != nil {
+		t.Fatal(err)
+	}
+	if label(attItem) != "" {
+		t.Fatalf("the new version kept the old label %q", label(attItem))
+	}
+	reverted, err := Revert(f.m, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := map[string]Reverted{}
+	for _, r := range reverted {
+		notes[r.Item] = r
+	}
+	if notes[chainItem].By != "withdrawn" || !strings.Contains(notes[attItem].Note, "attachment changed") {
+		t.Fatalf("revert %+v", reverted)
+	}
+	if label(chainItem) != "" {
+		t.Fatalf("revert left %q", label(chainItem))
+	}
+}
+
+// organisation-audit lists uncited chain codes 7 days old and proposes
+// their removal; only a listed one can be proposed, a cited one never; a
+// decline holds until its citations change; a citation since lapses a
+// proposal; accepting removes text and snapshot and keeps the metadata
+// and citations (acceptance 5).
+func TestChaincodeRemovalProposals(t *testing.T) {
+	f := newFixture(t)
+	uncited := fixtureChaincode(t, f, "removal-chc-uncited", "Old advice on hedges.")
+	cited := fixtureChaincode(t, f, "removal-chc-cited", "Current advice on hedges.")
+	later := fixtureChaincode(t, f, "removal-chc-later", "Advice cited after the proposal.")
+	cite := func(key, id string, supersede *memory.Revision, cites []memory.CiteWrite) memory.Revision {
+		t.Helper()
+		w := memory.Write{Kind: "fact", Summary: "Hedges " + key, Body: "Synthetic.", Basis: "user-direction", Reason: "Synthetic", Cites: &cites}
+		if supersede != nil {
+			w.RecordID, w.Supersedes = supersede.RecordID, []string{supersede.ID}
+		}
+		r, err := f.m.Typed().RememberIdempotent("removal-save-"+key, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cite("cited", cited, nil, []memory.CiteWrite{{ChaincodeID: cited}})
+	when := f.now.Add(memory.RemovalAge + time.Hour)
+	var tr Triggers
+	audit := func(now time.Time) *Job {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Queue(f.m, DefaultLimits, now); err != nil {
+			t.Fatal(err)
+		}
+		job, err := Claim(f.m, "droid-a", []string{TypeOrganisationAudit}, DefaultLimits, now)
+		if err != nil || job == nil {
+			t.Fatalf("claim %+v %v", job, err)
+		}
+		return job
+	}
+	job := audit(when)
+	listed := removalCandidates(job)
+	if !listed[uncited] || !listed[later] || listed[cited] || len(listed) != 2 {
+		t.Fatalf("candidates %s", job.Inputs)
+	}
+	propose := func(id string) Action {
+		return Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "Nothing cites it."}
+	}
+	m := f.as(job.ID)
+	for name, a := range map[string]Action{
+		"not listed":     propose(cited),
+		"with a record":  {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: uncited, RecordID: f.records["fact"].RecordID}, Rationale: "x"},
+		"not a proposal": {Kind: KindRemoveChaincode, ChaincodeID: uncited},
+	} {
+		if _, err := Report(m, "droid-a", job.ID, []Action{a}, DefaultLimits, when); !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	out, err := Report(m, "droid-a", job.ID, []Action{propose(uncited), propose(later)}, DefaultLimits, when)
+	if err != nil || len(out.Proposals) != 2 || len(out.Applied) != 0 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	// Proposed, not removed.
+	if st, _ := f.m.RemovalState(uncited); st.Removed {
+		t.Fatal("a proposal removed the chain code")
+	}
+	// Declined: not listed again while its citations stand.
+	if d, err := Decide(context.Background(), f.m, out.Proposals[0], false, when); err != nil || d.State != "declined" {
+		t.Fatalf("decline %+v %v", d, err)
+	}
+	// Cited since: the other proposal lapses when decided.
+	cite("later", later, nil, []memory.CiteWrite{{ChaincodeID: later}})
+	if d, err := Decide(context.Background(), f.m, out.Proposals[1], true, when); err != nil || d.State != "lapsed" {
+		t.Fatalf("a proposal on a chain code cited since: %+v %v", d, err)
+	}
+	when = when.Add(AuditEvery + time.Hour)
+	if job := audit(when); removalCandidates(job)[uncited] {
+		t.Fatalf("a declined candidate came back: %s", job.Inputs)
+	} else if _, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, when); err != nil {
+		t.Fatal(err)
+	}
+	// Its citations change (cited, then the citation dropped): listed again.
+	r := cite("uncited", uncited, nil, []memory.CiteWrite{{ChaincodeID: uncited}})
+	cite("uncited-drop", uncited, &r, []memory.CiteWrite{})
+	when = when.Add(AuditEvery + time.Hour)
+	job = audit(when)
+	if !removalCandidates(job)[uncited] {
+		t.Fatalf("citations changed, not listed: %s", job.Inputs)
+	}
+	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{propose(uncited)}, DefaultLimits, when)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	if d, err := Decide(context.Background(), f.m, out.Proposals[0], true, when); err != nil || d.State != "accepted" {
+		t.Fatalf("accept %+v %v", d, err)
+	}
+	st, _ := f.m.RemovalState(uncited)
+	view, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
+	if !st.Removed || err != nil || !view.Removed || view.Text != nil || view.SHA256 == nil || view.Title == "" || len(view.Captures) != 1 {
+		t.Fatalf("after accepting: %+v %+v %v", st, view, err)
+	}
+	if cs, _ := f.m.RevisionCitations([]string{r.ID}); len(cs[r.ID]) != 1 {
+		t.Fatalf("citations kept: %v", cs)
+	}
+	// The snapshot isn't served from now on; its bytes stay until the
+	// weekly sweep, run once its mark is past 30 days, deletes them.
+	ctx, sha := context.Background(), *view.SHA256
+	if _, err := f.m.Blob(sha); !errors.Is(err, signetdb.ErrSnapshotRemoved) {
+		t.Fatalf("served after removal: %v", err)
+	}
+	store, _ := f.m.Store()
+	if data, err := store.DB().Blob(ctx, sha); err != nil || len(data) == 0 {
+		t.Fatalf("bytes gone before the sweep: %v", err)
+	}
+	// The sweep marks it unreferenced as if 31 days ago (the delete
+	// trigger reads SQLite's own clock, so only the mark can move).
+	past, err := signetdb.Open(ctx, f.m.Root(), signetdb.Options{Now: func() time.Time { return time.Now().Add(-31 * 24 * time.Hour) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := past.SweepBlobs(ctx)
+	past.Close()
+	if err != nil || first.Marked != 1 {
+		t.Fatalf("marking: %+v %v", first, err)
+	}
+	if res, err := store.DB().SweepBlobs(ctx); err != nil || first.Deleted+res.Deleted != 1 {
+		t.Fatalf("the sweep past 30 days: %+v %+v %v", first, res, err)
+	}
+	if _, err := store.DB().Blob(ctx, sha); !errors.Is(err, signetdb.ErrContentRemoved) {
+		t.Fatalf("bytes after the sweep: %v", err)
+	}
+}
+
+// Capturing a chain code's page again lapses an open removal proposal:
+// an agent is about to cite it.
+func TestRecaptureLapsesRemovalProposal(t *testing.T) {
+	f := newFixture(t)
+	id := fixtureChaincode(t, f, "recapture-chc", "Advice on pruning.")
+	when := f.now.Add(memory.RemovalAge + time.Hour)
+	var tr Triggers
+	if err := tr.Scan(f.m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Queue(f.m, DefaultLimits, when); err != nil {
+		t.Fatal(err)
+	}
+	job, err := Claim(f.m, "droid-a", []string{TypeOrganisationAudit}, DefaultLimits, when)
+	if err != nil || job == nil || !removalCandidates(job)[id] {
+		t.Fatalf("claim %+v %v", job, err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "Uncited."}}, DefaultLimits, when)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	u, status, text := "https://example.org/mirror", 200, "Advice on pruning."
+	if _, err := f.m.Typed().SaveChaincodeIdempotent("recapture-chc-2", memory.ChaincodeWrite{Request: "again", Kind: "page", Title: "Again", Origin: "fetched",
+		URL: &u, FinalURL: &u, Status: &status, MediaType: "text/html", Content: []byte("<p>recapture-chc</p>"), Text: &text}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := Decide(context.Background(), f.m, out.Proposals[0], true, when); err != nil || d.State != "lapsed" {
+		t.Fatalf("accept after a recapture: %+v %v", d, err)
+	}
+	if st, _ := f.m.RemovalState(id); st.Removed {
+		t.Fatal("removed")
+	}
+}
+
+// A droid can't name a chain code outside a removal proposal, nor dress a
+// removal with anything but its chain code (#330 PR 8 attacker pass).
+func TestChaincodeIDsStayInRemovals(t *testing.T) {
+	f := newFixture(t)
+	id := fixtureChaincode(t, f, "stray-chc", "Text.")
+	job := &Job{Type: TypeOrganisationAudit, Inputs: json.RawMessage(`{"removal_candidates":[{"chaincode_id":"` + id + `"}]}`)}
+	rec := f.records["fact"]
+	for name, a := range map[string]Action{
+		"on a withdraw proposal": {Kind: KindPropose, Proposal: &Proposed{Kind: KindWithdraw, RecordID: rec.RecordID, ContentHeads: []string{rec.ID}, ChaincodeID: id}, Rationale: "x"},
+		"with heads":             {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id, ContentHeads: []string{rec.ID}}, Rationale: "x"},
+		"with a reason":          {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "vary the key"}, Rationale: "x"},
+		"a server field":         {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x", NewestCitation: "cit-x"},
+	} {
+		if err := validate(job, a); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := validate(job, Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x"}); err != nil {
+		t.Fatalf("a plain removal: %v", err)
 	}
 }

@@ -91,11 +91,12 @@ var droidInstructions = map[string]string{
 		"(or corrects it, naming its current revision IDs) from the journal entries since it last changed; a file action for each signet-wide record that clearly belongs in this bounty " +
 		"(its current revision and move IDs); and a describe action if the bounty has no name. Where several bounties could fit a record, propose a file with the bounty and a rationale instead.",
 	droid.TypeOrganisationAudit: "Audit how the signet is organised, reading with bounty_list, bounty_prime, search and get. Report propose actions only: a note for each catch-all bounty, " +
-		"near-duplicate bounty names, or other finding (with the record it concerns, if one), and a file for each signet-wide record that belongs in a bounty. Nothing is applied; the user decides each.",
+		"near-duplicate bounty names, or other finding (with the record it concerns, if one), and a file for each signet-wide record that belongs in a bounty. " +
+		"For each chain code in the inputs' removal_candidates (nothing current cites them), propose remove_chaincode with its chaincode_id and a rationale, unless get shows a reason to keep it. Nothing is applied; the user decides each.",
 	droid.TypeProbeQuestions: "Write probe questions for the records in the job's inputs, reading each with get. For each record, a probe action with 1–5 questions it answers, in other words " +
 		"than the record's own; optionally a probe action without a record holding near-miss questions no record answers. They test this signet's retrieval privately.",
-	droid.TypeFindability: "Label the puck pieces in the job's inputs, each given with its puck's title and its text: for each, a label action with its item_id and one line " +
-		"(at most 256 bytes) saying what the piece is about, in words someone searching for it would use that the text itself may not. Labels help search find the piece; they change nothing on the page.",
+	droid.TypeFindability: "Label the pieces in the job's inputs (puck, attachment and chain-code text), each given with a title and its text: for each, a label action with its item_id and one line " +
+		"(at most 256 bytes) saying what the piece is about, in words someone searching for it would use that the text itself may not. Labels help search find the piece; they change nothing else.",
 	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
 		"Report revise actions only for an older fact or project-state record, saying which newer record replaces it; everything else (withdrawing a duplicate or replaced record, " +
 		"resolving a contradiction, anything touching a decision or preference) as a propose action with a rationale. Name each record's current revision IDs. Write nothing else.",
@@ -199,6 +200,13 @@ func (s *signet) proposalDecide(ctx context.Context, c Client, raw []byte) api.E
 		return api.Failure("proposal.decided", "The proposal was already decided the other way; nothing was saved.", false)
 	case err != nil:
 		return saveFailure(err)
+	}
+	if d.State == "accepted" {
+		// An accepted removal frees its snapshot: the next capture reads
+		// the chain-code storage total afresh.
+		s.storageMu.Lock()
+		s.storageLoaded = false
+		s.storageMu.Unlock()
 	}
 	s.wrote()
 	return api.Success(d)

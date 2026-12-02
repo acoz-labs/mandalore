@@ -241,6 +241,42 @@ evaluation.
   `unlabelled_puck_pieces`, and "N puck pieces unlabelled" on the droid's
   upkeep line.
 
+### Build decisions (issue 4, #330 PR 8)
+
+- **`findability` labels attachment and chain-code pieces too**, after
+  puck pieces, each class oldest first, under the same 20 pieces and
+  40 KiB per job. An input names its class: an attachment piece its
+  attachment and version, a chain-code piece its chain code, which also
+  stands as its version (its text never changes), so the day's rest
+  works as for pucks. Jobs queued before this carry no class and are
+  puck pieces.
+- **Labels are keyed by what their text came from.** An attachment
+  piece's label is kept by attachment version and chunk, so a new
+  version retires it without the write-order rule; a chain-code piece's
+  by chain code and chunk. A label for an attachment that changed, or a
+  chain code removed, since the job was queued is stale. Health counts
+  unlabelled pieces per class; revert withdraws each class's labels by
+  the same rules, reading the job's inputs for the version it labelled.
+- **`organisation-audit` proposes chain-code removals.** Its inputs list
+  up to 20 removal candidates within 8 KiB, oldest first: chain codes no
+  current version cites (a record's unwithdrawn current head, or the
+  current version of a live block in an unarchived puck), captured at
+  least 7 days ago, without an open or declined proposal naming their
+  newest citation. The audit is queued for candidates even in a signet
+  with no records. A `remove_chaincode` proposal names one listed
+  chain code and no record; the server checks it is still uncited when
+  reported and stores its newest citation, which the proposal's key
+  names, so a declined one returns only when its citations change.
+- **Lapse and acceptance.** A removal proposal lapses once its chain
+  code is cited, removed, or cited differently. Accepting it removes the
+  chain code in the decision's write, after the same checks: a removal
+  row naming the proposal, its text deleted and unindexed. Its title,
+  URL, hash, captures and citations stay; `/b/` answers 410 for its
+  snapshot at once, unless something live names the same bytes; the
+  weekly blob sweep deletes the bytes 30 days after it marks them. The
+  server reads the chain-code storage total afresh after an accepted
+  decision.
+
 ## Reasons
 
 - Keeping models out of the server keeps it small and provider-neutral; any

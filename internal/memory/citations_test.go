@@ -3,7 +3,6 @@ package memory
 import (
 	"errors"
 	"fmt"
-	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,14 +23,7 @@ func removeChaincode(t *testing.T, s *Service, id string) {
 		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(bg, "INSERT INTO chaincode_removals (chaincode_id, reason, write_id) VALUES (?, 'test', ?)", id, tx.WriteID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(bg, "DELETE FROM chaincode_text WHERE chaincode_id = ?", id); err != nil {
-			return err
-		}
-		// Unindexed in the same write, as PR 8's removal will be.
-		return searchindex.IndexChaincode(bg, tx, id)
+		return putChaincodeRemoval(tx, id, "test", nil)
 	})
 	if err != nil {
 		t.Fatal(err)
