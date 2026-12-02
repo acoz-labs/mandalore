@@ -181,8 +181,17 @@ func expire(b *memory.Batch, now time.Time) error {
 	return err
 }
 
-// Expire runs expire on its own, for upkeep.
+// Expire runs expire on its own, for upkeep: only when a lease has lapsed,
+// so an idle queue takes no write lock.
 func Expire(m *memory.Service, now time.Time) error {
+	store, err := m.Store()
+	if err != nil {
+		return err
+	}
+	var lapsed int
+	if err := store.DB().Reader().QueryRow("SELECT count(*) FROM droid_jobs WHERE state = 'leased' AND lease_until <= ?", nanos(now)).Scan(&lapsed); err != nil || lapsed == 0 {
+		return err
+	}
 	return m.Batch(func(b *memory.Batch) error { return expire(b, now) })
 }
 
@@ -732,16 +741,26 @@ func LapseStale(m *memory.Service) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	var stale []string
+	for _, p := range all {
+		if ok, err := unchanged(m, p); err == nil && !ok {
+			stale = append(stale, p.ID)
+		}
+	}
+	if len(stale) == 0 {
+		// Nothing to lapse: no write lock.
+		return 0, nil
+	}
 	n := 0
 	err = m.Batch(func(b *memory.Batch) error {
-		for _, p := range all {
-			if ok, err := unchanged(m, p); err != nil || ok {
-				continue
-			}
-			if _, err := b.Exec("UPDATE proposals SET state = 'lapsed' WHERE proposal_id = ? AND state = 'open'", p.ID); err != nil {
+		for _, id := range stale {
+			res, err := b.Exec("UPDATE proposals SET state = 'lapsed' WHERE proposal_id = ? AND state = 'open'", id)
+			if err != nil {
 				return err
 			}
-			n++
+			if k, _ := res.RowsAffected(); k == 1 {
+				n++
+			}
 		}
 		return nil
 	})

@@ -183,7 +183,10 @@ func TestDroidRefusals(t *testing.T) {
 		a["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "refusals"}
 		return a
 	}())
-	if _, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:refusals", nil, s.now()); err != nil {
+	g.mu.Lock()
+	_, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:refusals", nil, s.now())
+	g.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if c := okResult(t, robot, "droid_claim", map[string]any{}); c["job"] == nil {

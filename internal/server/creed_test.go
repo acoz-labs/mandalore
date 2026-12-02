@@ -617,6 +617,9 @@ func TestObservationsArePrunedAfter90Days(t *testing.T) {
 // in scope, and returns the proposal's ID.
 func proposeWithdrawal(t *testing.T, g *signet, recordID string, scope memory.Scope) string {
 	t.Helper()
+	// As a tool call writes: under the signet's lock, beside its upkeep.
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	now := time.Now()
 	if _, err := droid.Enqueue(g.memory, droid.TypeTidy, memory.ScopeKey(scope), map[string]any{}, now); err != nil {
 		t.Fatal(err)
