@@ -99,17 +99,6 @@ func TestPuckRender(t *testing.T) {
 		t.Fatalf("a large board as PNG: %s %v", code, out)
 	}
 
-	// A board past the render's work budget comes back marked partial.
-	var heavy []any
-	for i := range 60 {
-		heavy = append(heavy, map[string]any{"id": fmt.Sprintf("h%02d", i), "type": "rectangle", "x": 0, "y": 0, "width": 4000, "height": 4000, "backgroundColor": "#ff0000"})
-	}
-	full := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000004", "puck": map[string]any{"scope": orchardScope, "title": "Heavy",
-		"blocks": []any{map[string]any{"type": "board", "elements": heavy}}}})["puck_id"].(string)
-	if _, out, code := call(map[string]any{"puck_id": full, "max_side": 4096}); code != "" || out["partial"] != true {
-		t.Fatalf("a board past the budget: %s %v", code, out)
-	}
-
 	// The owner's render paths: unsigned 401; signed, a sandboxed file.
 	if resp, _ := get(t, e.agent, "/p/"+puck+"/render.png"); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unsigned render: %d", resp.StatusCode)
@@ -129,9 +118,6 @@ func TestPuckRender(t *testing.T) {
 				t.Fatalf("%s: %v", path, err)
 			}
 		}
-	}
-	if resp, _ := get(t, e.browser, "/p/"+full+"/render.png"); resp.StatusCode != 200 || resp.Header.Get("X-Render-Partial") != "true" {
-		t.Fatalf("a partial render over HTTP: %d %v", resp.StatusCode, resp.Header)
 	}
 	for path, want := range map[string]int{"/p/" + plain + "/render.png": 404, "/p/" + puck + "/render.png?max=5000": 400, "/p/" + puck + "/render.svg?block=x": 400,
 		"/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8/render.png": 404, "/p/" + puck + "/render.gif": 404} {
@@ -185,5 +171,30 @@ func TestCancelledRenderFreesTheSlot(t *testing.T) {
 	}
 	if r, err := draw(context.Background(), render.Scene{Elements: heavy[:1]}, "png", 256); err != nil || len(r.Data) == 0 {
 		t.Fatalf("the next render: %v", err)
+	}
+}
+
+// A board past the render's work budget comes back marked partial, within
+// the render's 30 s deadline, to an agent and to the owner. A 4,096 px render of a heavy board: on a
+// plain build only, as bin/ci's plain step runs it; under the race
+// detector the render outlasts the deadline (#351).
+func TestPuckRenderMarksAHeavyBoardPartial(t *testing.T) {
+	plainBuildOnly(t)
+	e := startOAuth(t, testfixture.NewServerSignet(t, "renderheavy"))
+	var heavy []any
+	for i := range 60 {
+		heavy = append(heavy, map[string]any{"id": fmt.Sprintf("h%02d", i), "type": "rectangle", "x": 0, "y": 0, "width": 4000, "height": 4000, "backgroundColor": "#ff0000"})
+	}
+	full := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000004", "puck": map[string]any{"scope": orchardScope, "title": "Heavy",
+		"blocks": []any{map[string]any{"type": "board", "elements": heavy}}}})["puck_id"].(string)
+	raw, _ := json.Marshal(map[string]any{"puck_id": full, "max_side": 4096})
+	ok, out, code := envelope(t, textOf(e.server.signets["/mcp"].call(context.Background(), pageAgent, "puck_render", raw)))
+	if !ok || out["partial"] != true {
+		t.Fatalf("a board past the budget: %s %v", code, out)
+	}
+	// And for the owner, over HTTP.
+	e.enrollOwner(t)
+	if resp, _ := get(t, e.browser, "/p/"+full+"/render.png"); resp.StatusCode != 200 || resp.Header.Get("X-Render-Partial") != "true" {
+		t.Fatalf("a partial render over HTTP: %d %v", resp.StatusCode, resp.Header)
 	}
 }

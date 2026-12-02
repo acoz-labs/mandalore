@@ -92,7 +92,9 @@ go test -race ./...
 # (#330 PR 2). A trickled unauthenticated body's cut-off time is asserted
 # here, wall-clock (#337). So are a stalled edit reply's bounds: another
 # save's time, the places' release time and the heap's growth (#346).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded)$' ./internal/server/
+# A heavy board's render, marked partial within its deadline, outlasts the
+# deadline under the race detector (#351).
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/
