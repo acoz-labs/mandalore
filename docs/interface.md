@@ -445,8 +445,8 @@ on checkouts. A 3.0 server refuses a checkout until it is migrated with
 - A signet.db with an older schema upgrades in place, after a snapshot
   beside it, the first time this binary opens it for writing:
   `mandalore serve` does at start. Until then the read-only commands
-  (`signet check`, `signet export`) refuse it and say so. Schema 2 (#301)
-  adds indexes only.
+  (`signet check`, `signet export`) refuse it and say so. Schemas 2 (#301)
+  and 3 (#312, for pucks and to-dos) add indexes only.
 - `mandalore signet check FILE` checks a signet without changing it:
   SQLite's integrity and foreign-key checks, the 2.x validation of every
   record, source, device, registration, label and journal entry, and the
@@ -521,14 +521,15 @@ local CLI commands (`mandalore memory …` and `mandalore call`) until the
 
 | Tool | Grant | Does |
 | --- | --- | --- |
-| `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted), with conflicts apart; `in: ["journal"]` adds journal entries, newest first for an empty query |
-| `get` | read | A record (revisions, moves, visibility decisions and current heads) or a journal entry by ID; an ID two items share needs `type` |
+| `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted), with conflicts apart; `in: ["journal"]` adds journal entries, newest first for an empty query; `"puck"` adds puck text, with each puck's link |
+| `get` | read | A record (revisions, moves, visibility decisions and current heads), a journal entry, or a puck (blocks with their versions, takeaways, link) by ID; an ID two items share needs `type` |
 | `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
-| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` |
+| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` and its `pucks` |
 | `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted. A session start begins with notices: one line per failing check, one for all warnings, a one-time line when a reported check recovers, the Creed-change line while `creed_version` is older than the server's, and once a day a pointer to the Creed for a harness that sends no version |
 | `creed_get` | read | The Creed: `creed_version`, `revision`, the Markdown text and the duties as JSON. The resource `mandalore://creed` holds the same text |
 | `signet_status` | read | This signet's and the server's health checks with their worst state, backup, the embedder (`up`, `down`, `refused` or `off`), adoption sources, the vector queue and the droid's jobs and open proposals, and the calling installation's fit over 14 days: duties seen and missing, the Creed version it reported, calls and errors by tool |
-| `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs |
+| `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs; `puck` links a takeaway to the puck it came from |
+| `puck_save` | read-write | Create a puck (a page in a bounty) or change its title, archive state or blocks (`html`, sanitized on save; `record`; `todos`), returning the page link; a stale block is `item.stale` |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
 | `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |
@@ -587,6 +588,8 @@ signet does **not** initialize Git in this slice; its receipt says so explicitly
 | `input.invalid`, `operation.unknown`, `operation.read_only` | 2 | Correct input/selection or honor the read-only boundary |
 | `memory.stale_heads` | 1 | Nothing was written; reread history (or, for a topic name, `memory scopes`) and submit the current heads; for a move, both the content and move heads |
 | `request.conflict` | 1 | Server only: the `request_id` was used with different input; nothing new was written |
+| `item.stale` | 1 | Server only: a `puck_save` block change named an old `base_version`; the error carries the current block; nothing was written |
+| `limit.exceeded` | 1 | Server only: a `puck_save` html block over its size, depth or formatting limits; nothing was written |
 | `droid.not_leased` | 1 | Server only: `droid_report` on a job this droid doesn't hold, or whose lease ended; nothing was applied |
 | `proposal.decided` | 1 | Server only: `proposal_decide` the other way on a proposal already decided; nothing was written |
 | `upkeep.revert_failed` | 1 | `mandalore upkeep revert` couldn't revert the job, or no such job exists |

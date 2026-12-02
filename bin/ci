@@ -88,10 +88,10 @@ go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluat
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/
-# A save's work and cost don't grow with the signet (#301): a deterministic
-# row count and a 2x ratio guard. Single-goroutine, so they skip under -race
+# A save's work and cost don't grow with the signet (#301), nor a puck
+# save's (#312 PR 3): a deterministic row count and 2x ratio guards. Single-goroutine, so they skip under -race
 # (about 140 s there) and run here on a plain build.
-go test -count=1 -run '^TestSave(Work|Cost)DoesNotGrowWithSignet$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet)$' ./internal/memory/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

@@ -22,6 +22,8 @@ type writeIntent struct {
 	Move     *moveIntent   `json:"move,omitempty"`
 	// Visibility is a withdraw or restore's receipt (3.0's tools only).
 	Visibility *VisibilityReceipt `json:"visibility,omitempty"`
+	// Puck is a puck_save's receipt.
+	Puck *PuckReceipt `json:"puck,omitempty"`
 }
 
 // ErrRequestMismatch means a key was reused with different input or author.
@@ -61,7 +63,13 @@ func (s *Service) intent(key, operation string, payload any) (string, string, er
 func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) {
 	var result Revision
 	err := s.store.withLock(func() error {
-		path, digest, err := s.intent(key, "remember", input)
+		// A takeaway's puck joins the digest only when given, so every
+		// earlier digest stays the same.
+		var payload any = input
+		if input.Puck != nil {
+			payload = []any{input, *input.Puck}
+		}
+		path, digest, err := s.intent(key, "remember", payload)
 		if err != nil {
 			return err
 		}
