@@ -1516,3 +1516,59 @@ func TestChaincodeRemovalProposals(t *testing.T) {
 		t.Fatalf("bytes after the sweep: %v", err)
 	}
 }
+
+// Capturing a chain code's page again lapses an open removal proposal:
+// an agent is about to cite it.
+func TestRecaptureLapsesRemovalProposal(t *testing.T) {
+	f := newFixture(t)
+	id := fixtureChaincode(t, f, "recapture-chc", "Advice on pruning.")
+	when := f.now.Add(memory.RemovalAge + time.Hour)
+	var tr Triggers
+	if err := tr.Scan(f.m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Queue(f.m, DefaultLimits, when); err != nil {
+		t.Fatal(err)
+	}
+	job, err := Claim(f.m, "droid-a", []string{TypeOrganisationAudit}, DefaultLimits, when)
+	if err != nil || job == nil || !removalCandidates(job)[id] {
+		t.Fatalf("claim %+v %v", job, err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "Uncited."}}, DefaultLimits, when)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("report %+v %v", out, err)
+	}
+	u, status, text := "https://example.org/mirror", 200, "Advice on pruning."
+	if _, err := f.m.Typed().SaveChaincodeIdempotent("recapture-chc-2", memory.ChaincodeWrite{Request: "again", Kind: "page", Title: "Again", Origin: "fetched",
+		URL: &u, FinalURL: &u, Status: &status, MediaType: "text/html", Content: []byte("<p>recapture-chc</p>"), Text: &text}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := Decide(context.Background(), f.m, out.Proposals[0], true, when); err != nil || d.State != "lapsed" {
+		t.Fatalf("accept after a recapture: %+v %v", d, err)
+	}
+	if st, _ := f.m.RemovalState(id); st.Removed {
+		t.Fatal("removed")
+	}
+}
+
+// A droid can't name a chain code outside a removal proposal, nor dress a
+// removal with anything but its chain code (#330 PR 8 attacker pass).
+func TestChaincodeIDsStayInRemovals(t *testing.T) {
+	f := newFixture(t)
+	id := fixtureChaincode(t, f, "stray-chc", "Text.")
+	job := &Job{Type: TypeOrganisationAudit, Inputs: json.RawMessage(`{"removal_candidates":[{"chaincode_id":"` + id + `"}]}`)}
+	rec := f.records["fact"]
+	for name, a := range map[string]Action{
+		"on a withdraw proposal": {Kind: KindPropose, Proposal: &Proposed{Kind: KindWithdraw, RecordID: rec.RecordID, ContentHeads: []string{rec.ID}, ChaincodeID: id}, Rationale: "x"},
+		"with heads":             {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id, ContentHeads: []string{rec.ID}}, Rationale: "x"},
+		"with a reason":          {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "vary the key"}, Rationale: "x"},
+		"a server field":         {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x", NewestCitation: "cit-x"},
+	} {
+		if err := validate(job, a); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := validate(job, Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x"}); err != nil {
+		t.Fatalf("a plain removal: %v", err)
+	}
+}

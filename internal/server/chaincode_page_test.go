@@ -261,6 +261,14 @@ func TestRemovedSnapshotIsNotServed(t *testing.T) {
 	if r, body := get(t, e.browser, "/b/"+sha); r.StatusCode != http.StatusGone || strings.Contains(body, "A snapshot") {
 		t.Fatalf("after removal: %d %q", r.StatusCode, body)
 	}
+	// The same bytes captured again make a new, live chain code: served.
+	again := captureText(t, e, "snap-gone-00000003", "A snapshot to remove.")
+	if again["chaincode_id"] == id || again["sha256"] != sha {
+		t.Fatalf("recapture %v", again)
+	}
+	if r, _ := get(t, e.browser, "/b/"+sha); r.StatusCode != http.StatusOK {
+		t.Fatalf("a live chain code with the same bytes: %d", r.StatusCode)
+	}
 	tool(t, e, "attachment_save", map[string]any{"request_id": "snap-gone-00000002", "attachment": map[string]any{"scope": orchardScope, "name": "same.txt",
 		"media_type": "text/plain", "content": base64.StdEncoding.EncodeToString([]byte("A snapshot to remove."))}})
 	if r, _ := get(t, e.browser, "/b/"+sha); r.StatusCode != http.StatusOK {

@@ -465,7 +465,10 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   bookmarks with text take about 8.5 s of CPU, most of it SQLite's
   statement journal inside the one transaction; a loaded machine took
   about 23 s, and a re-import about 5 s
-  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire).
+  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire). The import
+  holds the write lock for all of that, so agents' saves meanwhile return
+  `store.busy` and retry; a busy import wrote nothing and can be rerun
+  (#343 review).
 - **No fetching**: the command's test traps Go's resolver and HTTP dialer
   and fails on any use. A calibration run with a request and a lookup
   added to the import trips both.

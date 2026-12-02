@@ -89,7 +89,8 @@ loopback peers only.
 ### Writes
 
 Each `signet.db` has one writer at a time. The server holds it between
-requests; an admin command takes it briefly. A tool's save waits up to 1 second
+requests; an admin command takes it briefly (a bookmark import, longer: see
+[Importing bookmarks](#importing-bookmarks)). A tool's save waits up to 1 second
 for another process's write lock, then returns `store.busy`: nothing was saved,
 and a retry with the same `request_id` is safe. The admin CLI waits up to
 5 seconds. Request keys are kept 30 days and pruned at each start.
@@ -506,7 +507,13 @@ fetched or resolved.
   statement journal inside the one transaction; a loaded test machine took
   about 23 s.
 
-It writes while the server runs, as `upkeep revert` does.
+It writes while the server runs, as `upkeep revert` does, but unlike other
+admin commands it holds the write lock for its whole transaction: about 9 s
+for 20,000 bookmarks on a quiet machine, up to about 45 s on a loaded one.
+Meanwhile agents' saves wait their second and return `store.busy`, with nothing
+saved; they can retry with the same `request_id` once the import ends. If the
+import itself can't get the lock (`store.busy`, after 5 s), nothing was
+written: run it again.
 
 ## Puck pages
 
