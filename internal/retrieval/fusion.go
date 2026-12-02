@@ -10,6 +10,7 @@ import "sort"
 // split); both start at 1, plain reciprocal rank fusion.
 const (
 	RRFK          = 60
+	KeywordK      = 15
 	KeywordWeight = 1.0
 	VectorWeight  = 1.0
 	// ListLimit is how many items each list contributes.
@@ -25,7 +26,7 @@ func Fuse(keyword, vector []string) []string {
 	score := map[string]float64{}
 	kRank, vRank := map[string]int{}, map[string]int{}
 	var ids []string
-	add := func(list []string, weight float64, ranks map[string]int) {
+	add := func(list []string, weight float64, k int, ranks map[string]int) {
 		for i, id := range list {
 			if i >= ListLimit {
 				break
@@ -37,11 +38,11 @@ func Fuse(keyword, vector []string) []string {
 			if _, known := score[id]; !known {
 				ids = append(ids, id)
 			}
-			score[id] += weight / float64(RRFK+i+1)
+			score[id] += weight / float64(k+i+1)
 		}
 	}
-	add(keyword, KeywordWeight, kRank)
-	add(vector, VectorWeight, vRank)
+	add(keyword, KeywordWeight, KeywordK, kRank)
+	add(vector, VectorWeight, RRFK, vRank)
 	rank := func(m map[string]int, id string) int {
 		if r, ok := m[id]; ok {
 			return r
