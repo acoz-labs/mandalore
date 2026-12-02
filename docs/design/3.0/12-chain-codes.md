@@ -158,21 +158,43 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   - an empty environment, input on stdin and text on stdout;
   - a check of the protocol version and the parent's build string, so
     after a binary swap captures fail until the restart;
-  - no network: its resolver refuses every name, and nothing in the
-    package links `net/http`;
+  - no network in practice: its parsers are pure Go and a WebAssembly
+    module with no sockets, nothing in the package links `net/http`, and
+    as a second layer its resolver refuses every name;
   - a CPU limit (10 s, ended on `SIGXCPU`);
   - a memory watchdog that exits past 512 MiB of runtime-mapped memory;
   - on Linux, `RLIMIT_DATA` of 1 GiB. The plan named `RLIMIT_AS`, but it
     starves Go's runtime, which reserves far more address space than it
     uses.
 
-  The parent kills the child past 10 s of wall time or 768 MiB resident
-  (sampled every 250 ms), reads at most 2 MiB of text, and runs one child
-  at a time. PDFium gets no filesystem and at most 256 MiB of linear
-  memory. Its compiled code is cached in a directory the server names:
-  the first compile takes about 1.8 s and 330 MiB, and each child after it
-  starts in about 60 ms with about 50 MiB resident. `Runner.Warm` fills
-  the cache.
+  The parent's bounds:
+  - it kills the child past 10 s of wall time, counted from the child's
+    start;
+  - it kills the child past 768 MiB resident, sampled every 250 ms; four
+    failed samples in a row stop the child too, so an unmeasured child
+    isn't left running;
+  - it reads at most 2 MiB of text;
+  - it runs one child at a time.
+
+  Only failures of kinds `invalid`, `encrypted` and `limit` say anything
+  about the input. A caller that waits more than 10 s for the slot fails
+  as `busy`, and one whose context ends fails as `canceled`, so a capture
+  queued behind a hostile one isn't blamed for it.
+
+  PDFium gets no filesystem and at most 256 MiB of linear memory. Growing
+  that memory copies it, so the child's peak can be about twice the cap,
+  and the 512 MiB watchdog ends what the cap doesn't. Its runtime closes
+  on context done, so a guest that never returns can't hold off the
+  garbage collector and with it the child's bounds
+  (`TestPDFRuntimeStopsALoopingGuest`).
+
+  PDFium's compiled code is cached in a directory the server names, which
+  must be its own, mode 0700. wazero loads the cache as machine code, so
+  `NewRunner` creates the directory 0700, refuses one others can reach,
+  and clears temporary files a killed child left mid-write. The first
+  compile takes about 1.8 s and 330 MiB; each child after it starts in
+  about 60 ms with about 50 MiB resident. `Runner.Warm` fills the cache,
+  with a CPU limit of 110 s instead of 10 s for slow hardware.
 - **The requester's conditions on PDFium.** They accepted PDFium and
   its binary growth on three conditions, met here:
   - **Pinned.** The module is vendored as
@@ -192,24 +214,26 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     end within those bounds. The test asserts that each ends within the
     deadline only in `bin/ci`'s plain-build step, not under `-race`.
 - **Hostile inputs** (`TestHostileInputsEndWithinBounds`, run on macOS and
-  Linux). Each ends inside the child's bounds, and none reached the memory
-  or CPU bound; `TestEachBoundEndsTheChild` shows each bound ending a
-  child built to hit it. "Refused" means an error and no text.
+  Linux). Each row is held to its exact outcome. `TestEachBoundEndsTheChild`
+  shows each of the child's bounds ending a child built to hit it.
+  "Refused" means the parser rejected the input: an error and no text.
 
   | Input | How it ends |
   | --- | --- |
   | A PDF array nested 200,000 deep, or a dictionary nested 100,000 deep | Refused (bad format) |
   | A page tree that contains itself; objects that refer to each other | Refused |
   | A PDF stream declaring 2 GiB | No text |
-  | A 512 MiB flate bomb | No text: PDFium's decoding stops inside its 256 MiB |
+  | A 512 MiB flate bomb | No text, in under 0.1 s and inside every bound |
+  | Forms drawing forms (ten times twelve deep, or twice thirty deep), a PDF "billion laughs" | Ended by the child's memory bound in about half a second, at about 680 MB resident |
   | Malformed cross-references: a chain that loops, entries pointing outside the file, a table declaring two billion entries, a stream with field widths of 2^31 | No text: PDFium rebuilds the table by scanning |
   | `startxref` past the end of the file | Refused |
-  | 20,000 pages (over the page cap); 600 pages with more than 2 MiB of text | Refused, no partial text |
+  | 20,000 pages (over the page cap); 600 pages with more than 2 MiB of text | Failed as over size, no partial text |
   | Random bytes; a PDF cut off half way | Refused |
   | HTML nested 200,000 deep; 5,000 formatting elements reopened in every paragraph | Refused: the HTML parser stops at 512 open elements |
   | 400 formatting elements reopened in 20,000 paragraphs | Text |
   | One 9 MiB HTML paragraph; 10 MiB of Markdown headings | Cut at 2 MiB, marked truncated |
-  | An element with 500,000 attributes; 10 MiB of form feeds and NULs | Text |
+  | An element with 500,000 attributes | Text |
+  | 10 MiB of form feeds and NULs | No text |
 - **Binary size.** PDFium's module (6 MB) and wazero's compiler add
   about 14 MB to the server binary (55.8 to 69.8 MB on darwin/arm64),
   accepted by the requester with the conditions above. The 3.0.0 release

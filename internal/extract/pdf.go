@@ -51,20 +51,32 @@ func moduleVerified() bool {
 	return hex.EncodeToString(sum[:]) == pdfiumSHA256
 }
 
+// pdfRuntimeConfig is wazero's configuration for PDFium.
+func pdfRuntimeConfig(cacheDir string) (wazero.RuntimeConfig, error) {
+	rc := wazero.NewRuntimeConfig().
+		WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
+		WithMemoryLimitPages(pdfMemoryPages).
+		// Close on context done keeps a guest that never returns from
+		// blocking the child's garbage collector, so its CPU and memory
+		// bounds still act (TestPDFRuntimeStopsALoopingGuest).
+		WithCloseOnContextDone(true)
+	if cacheDir == "" {
+		return rc, nil
+	}
+	cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	return rc.WithCompilationCache(cache), nil
+}
+
 func pdfText(data []byte, cacheDir string) (Text, error) {
 	if !moduleVerified() {
 		return Text{}, errModule
 	}
-	rc := wazero.NewRuntimeConfig().
-		WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
-		WithMemoryLimitPages(pdfMemoryPages).
-		WithCloseOnContextDone(true)
-	if cacheDir != "" {
-		cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
-		if err != nil {
-			return Text{}, err
-		}
-		rc = rc.WithCompilationCache(cache)
+	rc, err := pdfRuntimeConfig(cacheDir)
+	if err != nil {
+		return Text{}, err
 	}
 	pool, err := webassembly.InitWithWASM(webassembly.Config{
 		Context: context.Background(), MinIdle: 1, MaxIdle: 1, MaxTotal: 1, WASM: pdfiumModule,

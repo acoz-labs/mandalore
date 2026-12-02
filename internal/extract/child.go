@@ -48,6 +48,9 @@ type request struct {
 	MediaType string `json:"media_type"`
 	Size      int    `json:"size"`
 	CacheDir  string `json:"cache_dir,omitempty"`
+	// CPU is the child's CPU limit in seconds: childCPU, or more for Warm,
+	// whose first compile of PDFium may need it on slow hardware.
+	CPU int `json:"cpu,omitempty"`
 }
 
 type response struct {
@@ -71,11 +74,17 @@ func Child(in io.Reader, out io.Writer, build string) int {
 		return refuse(out, "invalid", "no request line")
 	}
 	var req request
-	if err := json.Unmarshal(line, &req); err != nil || req.Protocol != protocol || req.Build != build {
+	if err := json.Unmarshal(line, &req); err != nil {
+		return refuse(out, "invalid", "not an extraction request; this command is started only by the server")
+	}
+	if req.Protocol != protocol || req.Build != build {
 		return refuse(out, "invalid", "this extractor serves a different build; restart the server")
 	}
 	if req.Size < 0 || req.Size > MaxInput {
 		return refuse(out, "invalid", "input too large")
+	}
+	if req.CPU > 0 {
+		setCPU(min(req.CPU, warmCPU))
 	}
 	data := make([]byte, req.Size)
 	if _, err := io.ReadFull(r, data); err != nil {
@@ -110,6 +119,9 @@ func refuse(out io.Writer, kind, message string) int {
 // run extracts in this process. Only the child and tests call it.
 func run(mediaType string, data []byte, cacheDir string) (Text, error) {
 	k, params := kind(mediaType)
+	if k != "" && len(data) == 0 {
+		return Text{}, nil
+	}
 	switch k {
 	case "html":
 		return htmlText(data, mediaType)
@@ -123,9 +135,12 @@ func run(mediaType string, data []byte, cacheDir string) (Text, error) {
 	return Text{}, ErrUnsupported
 }
 
-// confine takes the network away from this process (no library call can
-// resolve or reach a host) and sets the CPU limit, plus the data-size
-// limit where the system enforces one (confine_linux.go).
+// confine makes the resolver refuse every name and sets the CPU limit,
+// plus the data-size limit where the system enforces one
+// (confine_linux.go). The resolver is a second layer only: what keeps the
+// child off the network is that its parsers are pure Go and a WebAssembly
+// module with no sockets, and nothing in the package links net/http
+// (TestExtractImportsNoHTTP).
 func confine() {
 	refused := func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("extract: no network in the extraction child")

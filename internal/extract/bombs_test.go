@@ -36,6 +36,23 @@ func flateOf(n int) []byte {
 	return b.Bytes()
 }
 
+// formFanout is a PDF "billion laughs": a page draws form X1, and each
+// form draws the next one fan times, levels deep; the last draws text.
+func formFanout(levels, fan int, text string) []byte {
+	objs := []string{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> /XObject << /X 6 0 R >> >> /Contents 4 0 R >>",
+		"<< /Length 6 >>\nstream\n/X Do\nendstream", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
+	for i := 0; i < levels; i++ {
+		c := strings.Repeat("/X Do ", fan)
+		if i == levels-1 {
+			c = text
+		}
+		res := fmt.Sprintf("<< /Font << /F1 5 0 R >> /XObject << /X %d 0 R >> >>", 7+i)
+		objs = append(objs, fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources %s /Length %d >>\nstream\n%s\nendstream", res, len(c), c))
+	}
+	return pdfWith(objs...)
+}
+
 // onePage is a catalog, a page tree and one page with the given content.
 func onePage(content string) []byte {
 	return pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
@@ -50,12 +67,14 @@ func onePage(content string) []byte {
 // HTML and floods of text. Each must end within the child's bounds, as
 // text no longer than MaxText or as an error; which bound ended it is
 // logged (note 12's build decisions list the table).
-// Outcomes a hostile input may be held to.
+// The outcome each hostile input is held to.
 const (
-	ended     = ""          // text within MaxText, or any error
-	truncated = "truncated" // text cut at MaxText and marked
-	refused   = "refused"   // an error, never text
-	noText    = "no text"   // empty text or an error, never partial text
+	text      = "text"         // text within MaxText, not truncated
+	truncated = "truncated"    // text cut at MaxText and marked
+	refused   = "refused"      // Kind "invalid": the parser refused it
+	noText    = "no text"      // empty text
+	overSize  = "limit size"   // a PDF over the page or text cap: no text
+	overMem   = "limit memory" // ended by the child's memory bound
 )
 
 type hostile struct {
@@ -93,19 +112,22 @@ func hostileInputs() []hostile {
 			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>",
 			fmt.Sprintf("<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream", len(bomb), bomb)), noText},
 		{"pdf xref: a chain that loops", "application/pdf", xrefPDF("xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer << /Size 2 /Root 1 0 R /Prev 200 >>\nstartxref\n200\n%%EOF\n"), noText},
-		{"pdf xref: startxref past the end of the file", "application/pdf", xrefPDF("startxref\n99999999\n%%EOF\n"), noText},
+		{"pdf xref: startxref past the end of the file", "application/pdf", xrefPDF("startxref\n99999999\n%%EOF\n"), refused},
 		{"pdf xref: entries pointing outside the file", "application/pdf", xrefPDF("xref\n0 4\n0000000000 65535 f \n9999999999 00000 n \n9999999998 00000 n \n9999999997 00000 n \ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n180\n%%EOF\n"), noText},
 		{"pdf xref: a table declaring two billion entries", "application/pdf", xrefPDF("xref\n0 2147483647\n0000000000 65535 f \ntrailer << /Size 2147483647 /Root 1 0 R >>\nstartxref\n180\n%%EOF\n"), noText},
 		{"pdf xref: a stream with field widths of 2^31", "application/pdf", xrefPDF("4 0 obj << /Type /XRef /Size 5 /W [2147483647 2147483647 2147483647] /Root 1 0 R /Length 3 >>\nstream\nabc\nendstream endobj\nstartxref\n180\n%%EOF\n"), noText},
 		{"pdf: 20,000 pages, over the page cap", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
 			"<< /Type /Pages /Kids ["+manyKids+"] /Count 1000000 >>", page,
-			"<< /Length 34 >>\nstream\nBT /F1 12 Tf 1 1 Td (page) Tj ET\nendstream", font), refused},
+			"<< /Length 34 >>\nstream\nBT /F1 12 Tf 1 1 Td (page) Tj ET\nendstream", font), overSize},
 		{"pdf: 600 pages, over 2 MiB of text", "application/pdf", pdfWith("<< /Type /Catalog /Pages 2 0 R >>",
 			"<< /Type /Pages /Kids ["+pages600+"] /Count 600 >>", page,
-			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", flood.Len(), flood.String()), font), refused},
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", flood.Len(), flood.String()), font), overSize},
+		{"pdf: forms drawing forms, ten times twelve deep, ending in text", "application/pdf", formFanout(12, 10, "BT /F1 1 Tf 1 1 Td (a) Tj ET"), overMem},
+		{"pdf: forms drawing forms, ten times twelve deep, ending in a line", "application/pdf", formFanout(12, 10, "0 0 m 1 1 l S"), overMem},
+		{"pdf: forms drawing forms, twice thirty deep", "application/pdf", formFanout(30, 2, "BT /F1 1 Tf 1 1 Td (a) Tj ET"), overMem},
 		{"pdf: random bytes", "application/pdf", bytes.Repeat([]byte{0x8f, 0x12, 0xff, 0x00, 0x7a}, 1<<20), refused},
 		{"pdf: cut off half way", "application/pdf", onePage("BT /F1 12 Tf 72 700 Td (half) Tj ET")[:150], refused},
-		{"html: 200,000 nested elements", "text/html", []byte(strings.Repeat("<div>", 200000) + "deep"), ended},
+		{"html: 200,000 nested elements", "text/html", []byte(strings.Repeat("<div>", 200000) + "deep"), refused},
 		{"html: formatting elements reopened in every paragraph", "text/html", []byte(func() string {
 			var b strings.Builder
 			for i := 0; i < 5000; i++ {
@@ -113,7 +135,7 @@ func hostileInputs() []hostile {
 			}
 			b.WriteString(strings.Repeat("<p>x", 5000))
 			return b.String()
-		}()), ended},
+		}()), refused},
 		{"html: formatting elements reopened, kept under the depth limit", "text/html", []byte(func() string {
 			var b strings.Builder
 			for i := 0; i < 400; i++ {
@@ -121,11 +143,11 @@ func hostileInputs() []hostile {
 			}
 			b.WriteString(strings.Repeat("<p>x", 20000))
 			return b.String()
-		}()), ended},
+		}()), text},
 		{"html: one 9 MiB paragraph", "text/html", []byte("<p>" + strings.Repeat("word ", 9<<20/5)), truncated},
-		{"html: an element with 500,000 attributes", "text/html", []byte("<p " + strings.Repeat("a=b ", 500000) + ">x</p>"), ended},
+		{"html: an element with 500,000 attributes", "text/html", []byte("<p " + strings.Repeat("a=b ", 500000) + ">x</p>"), text},
 		{"markdown: 10 MiB of headings", "text/markdown", bytes.Repeat([]byte("# heading\n"), 1<<20), truncated},
-		{"text: 10 MiB of form feeds and NULs", "text/plain", bytes.Repeat([]byte("\f\x00"), 5<<20), ended},
+		{"text: 10 MiB of form feeds and NULs", "text/plain", bytes.Repeat([]byte("\f\x00"), 5<<20), noText},
 	}
 }
 
@@ -148,30 +170,27 @@ func TestHostileInputsEndWithinBounds(t *testing.T) {
 			t.Errorf("%s: took %v, past the %v deadline", c.name, took, Timeout)
 		}
 		var e *Error
+		errors.As(err, &e)
+		outcome := ""
 		switch {
+		case err == nil && got.Truncated:
+			outcome = truncated
+		case err == nil && got.Text == "":
+			outcome = noText
 		case err == nil:
-			if len(got.Text) > MaxText || !utf8.ValidString(got.Text) {
-				t.Errorf("%s: %d bytes of text, valid UTF-8 %v", c.name, len(got.Text), utf8.ValidString(got.Text))
-			}
-			switch {
-			case c.want == truncated && !got.Truncated:
-				t.Errorf("%s: not marked truncated", c.name)
-			case c.want == refused:
-				t.Errorf("%s: want an error, got %d bytes of text", c.name, len(got.Text))
-			case c.want == noText && got.Text != "":
-				t.Errorf("%s: want no text, got %q", c.name, got.Text)
-			case c.mediaType == "application/pdf" && got.Truncated:
-				t.Errorf("%s: a PDF came back with partial text", c.name)
-			}
-			t.Logf("%-52s text, %d bytes, %d pages, truncated %v (%v)", c.name, len(got.Text), got.Pages, got.Truncated, took.Round(time.Millisecond))
-		case errors.As(err, &e) && (e.Kind == "limit" || e.Kind == "invalid" || e.Kind == "failed"):
-			if c.want == truncated {
-				t.Errorf("%s: want truncated text, got %v", c.name, err)
-			}
-			t.Logf("%-52s %s %s: %s (%v)", c.name, e.Kind, e.Bound, e.Message, took.Round(time.Millisecond))
-		default:
-			t.Errorf("%s: %v", c.name, err)
+			outcome = text
+		case e != nil && e.Kind == "invalid":
+			outcome = refused
+		case e != nil && e.Kind == "limit":
+			outcome = "limit " + e.Bound
 		}
+		if err == nil && (len(got.Text) > MaxText || !utf8.ValidString(got.Text)) {
+			t.Errorf("%s: %d bytes of text, valid UTF-8 %v", c.name, len(got.Text), utf8.ValidString(got.Text))
+		}
+		if outcome != c.want {
+			t.Errorf("%s: ended as %q (%v), want %q", c.name, outcome, err, c.want)
+		}
+		t.Logf("%-62s %-12s %d bytes (%v)", c.name, outcome, len(got.Text), took.Round(time.Millisecond))
 	}
 }
 

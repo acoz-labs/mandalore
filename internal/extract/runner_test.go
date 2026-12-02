@@ -8,11 +8,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tetratelabs/wazero"
 	"golang.org/x/sys/unix"
 )
 
@@ -198,16 +200,62 @@ func TestUnsupportedTypesStartNoChild(t *testing.T) {
 	}
 }
 
-// One child runs at a time; a caller that can't get the slot before its
-// deadline fails rather than waiting on.
+// One child runs at a time; a caller that can't get the slot in time
+// fails as busy, which says nothing about its input.
 func TestOneChildAtATime(t *testing.T) {
 	r := testRunner(t)
-	r.timeout = 200 * time.Millisecond
+	r.slotWait = 200 * time.Millisecond
 	r.slot <- struct{}{}
 	defer func() { <-r.slot }()
 	_, err := r.Extract(context.Background(), "text/plain", []byte("x"))
-	if got := limitBound(t, err); got != "deadline" {
-		t.Fatalf("got %q", got)
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != "busy" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A caller that gives up stops its child and is told so, not blamed for
+// its input.
+func TestCancelStopsTheChild(t *testing.T) {
+	r := fakeRunner(t, "silent", time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.started = func(int) { cancel() }
+	_, err := r.Extract(ctx, "text/plain", []byte("x"))
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != "canceled" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCacheDirMustBePrivate(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewRunner(exe, testBuild, ""); err == nil {
+		t.Error("an empty cache directory was accepted")
+	}
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewRunner(exe, testBuild, open); err == nil {
+		t.Error("a cache directory others can read was accepted")
+	}
+	made := filepath.Join(t.TempDir(), "cache")
+	if _, err := NewRunner(exe, testBuild, made); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(made); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("made %v, %v", info.Mode(), err)
+	}
+}
+
+func TestEmptyInputIsEmptyText(t *testing.T) {
+	for _, mt := range []string{"text/html", "text/plain", "text/markdown", "application/pdf"} {
+		if got, err := run(mt, nil, ""); err != nil || got.Text != "" {
+			t.Errorf("%s: %q, %v", mt, got.Text, err)
+		}
 	}
 }
 
@@ -242,5 +290,45 @@ func TestRunnerExtractsEachType(t *testing.T) {
 		if !strings.HasPrefix(got.Text, c.want) || got.Pages != c.pages {
 			t.Errorf("%s: got %q (%d pages)", c.mediaType, got.Text, got.Pages)
 		}
+	}
+}
+
+// loopForever is a WebAssembly module exporting f, which never returns:
+// (module (func (export "f") (loop (br 0)))).
+var loopForever = []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+	0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type: () -> ()
+	0x03, 0x02, 0x01, 0x00, // one function of type 0
+	0x07, 0x05, 0x01, 0x01, 'f', 0x00, 0x00, // export "f"
+	0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b} // loop br 0 end end
+
+// PDFium's runtime stops a guest that never returns once its context
+// ends; without that, the guest would hold off the garbage collector and,
+// with it, the child's own bounds.
+func TestPDFRuntimeStopsALoopingGuest(t *testing.T) {
+	rc, err := pdfRuntimeConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	rt := wazero.NewRuntimeWithConfig(ctx, rc)
+	defer rt.Close(ctx)
+	mod, err := rt.Instantiate(ctx, loopForever)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := mod.ExportedFunction("f").Call(call)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the looping guest returned without an error")
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the looping guest kept running after its context ended")
 	}
 }

@@ -50,7 +50,7 @@ func (w *builder) line(s string) {
 	if s[0] == '#' || s[0] == '\\' {
 		s = `\` + s
 	}
-	w.add(s)
+	w.add(s, false)
 }
 
 // heading adds a heading of level 1–6; an empty title adds nothing.
@@ -59,7 +59,7 @@ func (w *builder) heading(level int, title string) {
 	if title == "" {
 		return
 	}
-	w.add(strings.Repeat("#", min(max(level, 1), 6)) + " " + title)
+	w.add(strings.Repeat("#", min(max(level, 1), 6))+" "+title, true)
 }
 
 // page starts a new PDF page. The first call starts page 1.
@@ -78,7 +78,11 @@ func (w *builder) page() {
 	w.pages++
 }
 
-func (w *builder) add(s string) {
+// add writes a line. A line too long for the rest of MaxText is cut at a
+// rune boundary, so one huge paragraph isn't lost whole; a heading is
+// never cut (it would become an empty or partial heading) and an escaped
+// line keeps its escape and at least one rune.
+func (w *builder) add(s string, heading bool) {
 	if w.full {
 		return
 	}
@@ -87,14 +91,15 @@ func (w *builder) add(s string) {
 		n++
 	}
 	if w.b.Len()+n > MaxText {
-		// Keep what fits of a line too long for the rest, cut at a rune
-		// boundary, so one huge paragraph isn't lost whole.
 		w.full = true
+		if heading {
+			return
+		}
 		room := MaxText - w.b.Len() - (n - len(s))
 		for room > 0 && room < len(s) && !utf8.RuneStart(s[room]) {
 			room--
 		}
-		if room <= 0 {
+		if room <= 0 || s[0] == '\\' && room < 2 {
 			return
 		}
 		s = s[:room]

@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,9 +19,12 @@ import (
 
 // Limits the parent enforces from outside the child.
 const (
-	// Timeout is one extraction's wall-clock bound, waiting for the child
-	// slot included; the parent kills the child by PID past it.
+	// Timeout is one child's wall-clock bound, from its start; the parent
+	// kills it by PID past it.
 	Timeout = 10 * time.Second
+	// SlotWait is how long a caller waits for the one child slot before
+	// failing with Kind "busy", which says nothing about its own input.
+	SlotWait = 10 * time.Second
 	// maxRSS is the child's resident size at which the parent kills it,
 	// sampled every rssEvery: a bound that holds even if the child's own
 	// watchdog never runs.
@@ -27,12 +33,20 @@ const (
 	// warmTimeout bounds Warm, which compiles PDFium once (seconds, more
 	// under load) so later extractions load it from the cache.
 	warmTimeout = 2 * time.Minute
+	warmCPU     = 110 // seconds
+	// rssFailures is how many resident-size samples in a row may fail
+	// before the parent stops the child: an unmeasurable child isn't
+	// left unbounded.
+	rssFailures = 4
 )
 
 // Error is a failed extraction. Kind is "unsupported" (no extraction for
 // the type), "encrypted", "invalid" (the child could not read the input),
-// "limit" (a bound ended the child; Bound names it) or "failed" (the child
-// crashed or broke the protocol).
+// "limit" (a bound ended the child, or a PDF was over its size; Bound
+// names it), "busy" (the child slot stayed taken), "canceled" (the
+// caller's context ended) or "failed" (the child crashed or broke the
+// protocol). Only "invalid", "encrypted" and "limit" say anything about
+// the input.
 type Error struct {
 	Kind string
 	// Bound names the limit, for Kind "limit": "deadline", "memory",
@@ -62,17 +76,49 @@ type Runner struct {
 	build    string
 	cacheDir string
 	timeout  time.Duration
+	slotWait time.Duration
 	slot     chan struct{}
 	// started, if set, is called with each child's PID (tests).
 	started func(pid int)
 }
 
-// NewRunner returns a runner that starts exe (the server's own binary,
-// resolved once at start, so a swapped binary is never run by an old
-// server) as `exe extract`. build must equal the child's build string;
-// cacheDir, if not empty, keeps PDFium's compiled code between children.
-func NewRunner(exe, build, cacheDir string) *Runner {
-	return &Runner{exe: exe, args: []string{"extract"}, build: build, cacheDir: cacheDir, timeout: Timeout, slot: make(chan struct{}, 1)}
+// NewRunner returns a runner that starts exe as `exe extract`. exe is
+// started by path, so after an atomic swap an old server starts the new
+// binary; the child then refuses, because build must equal the child's
+// own build string. cacheDir keeps PDFium's compiled code between
+// children: wazero loads it as machine code, so it must be a directory
+// this user owns that no one else can read or write (NewRunner creates it
+// 0700, or refuses an existing one that isn't).
+func NewRunner(exe, build, cacheDir string) (*Runner, error) {
+	if err := privateDir(cacheDir); err != nil {
+		return nil, err
+	}
+	return &Runner{exe: exe, args: []string{"extract"}, build: build, cacheDir: cacheDir, timeout: Timeout, slotWait: SlotWait, slot: make(chan struct{}, 1)}, nil
+}
+
+// privateDir makes dir 0700 if it's missing, and refuses one that another
+// user owns or that others may read or write. It removes temporary files a
+// killed child left mid-write.
+func privateDir(dir string) error {
+	if dir == "" {
+		return errors.New("extract: the cache directory is required")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("extract: %s must be a directory owned by this user with mode 0700", dir)
+	}
+	stale, _ := filepath.Glob(filepath.Join(dir, "*", "*.tmp"))
+	for _, f := range stale {
+		_ = os.Remove(f)
+	}
+	return nil
 }
 
 // Extract returns the text of data, of the given media type, or an
@@ -84,26 +130,30 @@ func (r *Runner) Extract(ctx context.Context, mediaType string, data []byte) (Te
 	if len(data) > MaxInput {
 		return Text{}, &Error{Kind: "invalid", Message: fmt.Sprintf("input is %d bytes; the limit is %d", len(data), MaxInput)}
 	}
-	return r.extract(ctx, mediaType, data, r.timeout)
+	return r.extract(ctx, mediaType, data, r.timeout, childCPU)
 }
 
 // Warm runs one PDF extraction with a long deadline, so PDFium is
 // compiled into the cache before a capture needs it.
 func (r *Runner) Warm(ctx context.Context) error {
-	_, err := r.extract(ctx, "application/pdf", minimalPDF, warmTimeout)
+	_, err := r.extract(ctx, "application/pdf", minimalPDF, warmTimeout, warmCPU)
 	return err
 }
 
-func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, timeout time.Duration) (Text, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, timeout time.Duration, cpu int) (Text, error) {
+	wait := time.NewTimer(r.slotWait)
+	defer wait.Stop()
 	select {
 	case r.slot <- struct{}{}:
 		defer func() { <-r.slot }()
+	case <-wait.C:
+		return Text{}, &Error{Kind: "busy", Message: "the extractor stayed busy"}
 	case <-ctx.Done():
-		return Text{}, &Error{Kind: "limit", Bound: "deadline", Message: "waited too long for the extractor"}
+		return Text{}, &Error{Kind: "canceled", Message: ctx.Err().Error()}
 	}
-	head, _ := json.Marshal(request{Protocol: protocol, Build: r.build, MediaType: mediaType, Size: len(data), CacheDir: r.cacheDir})
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	head, _ := json.Marshal(request{Protocol: protocol, Build: r.build, MediaType: mediaType, Size: len(data), CacheDir: r.cacheDir, CPU: cpu})
 	cmd := exec.Command(r.exe, r.args...)
 	cmd.Env = []string{"GOMAXPROCS=2"}
 	cmd.Stdin = io.MultiReader(bytes.NewReader(append(head, '\n')), bytes.NewReader(data))
@@ -135,17 +185,30 @@ func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, tim
 	go func() {
 		ticker := time.NewTicker(rssEvery)
 		defer ticker.Stop()
+		failures := 0
 		for {
 			select {
 			case <-done:
 				return
-			case <-ctx.Done():
+			case <-deadline.C:
 				kill("deadline")
 				return
+			case <-ctx.Done():
+				kill("canceled")
+				return
 			case <-ticker.C:
-				if n, err := residentSize(pid); err == nil && n > maxRSS {
+				n, err := residentSize(pid)
+				switch {
+				case err != nil:
+					if failures++; failures >= rssFailures {
+						kill("memory")
+						return
+					}
+				case n > maxRSS:
 					kill("memory")
 					return
+				default:
+					failures = 0
 				}
 			}
 		}
@@ -161,12 +224,14 @@ func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, tim
 	why := bound
 	mu.Unlock()
 	if why == "" {
-		why = exitBound(waitErr)
+		why = exitBound(waitErr, stderr)
 	}
 	var refused *Error
 	switch {
 	case errors.As(readErr, &refused):
 		return Text{}, refused
+	case why == "canceled":
+		return Text{}, &Error{Kind: "canceled", Message: ctx.Err().Error()}
 	case why != "" && (readErr != nil || waitErr != nil):
 		return Text{}, &Error{Kind: "limit", Bound: why, Message: "the extraction was stopped at its bound"}
 	case readErr != nil:
@@ -207,7 +272,7 @@ func readResponse(stdout io.Reader) (Text, error) {
 
 // exitBound names the bound behind a child's exit: the watchdog's status,
 // or the kernel's CPU-limit signals.
-func exitBound(err error) string {
+func exitBound(err error, stderr *capped) string {
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
 		return ""
@@ -217,6 +282,12 @@ func exitBound(err error) string {
 		return "memory"
 	case exitCPU:
 		return "cpu"
+	case 2:
+		// Go's runtime exits 2 when an allocation fails, as RLIMIT_DATA
+		// makes it on Linux.
+		if strings.Contains(stderr.tail(), "out of memory") || strings.Contains(stderr.tail(), "cannot allocate memory") {
+			return "memory"
+		}
 	}
 	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		switch ws.Signal() {

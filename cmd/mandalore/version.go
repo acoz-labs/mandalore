@@ -1,7 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
 	"runtime"
+	"sync"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 )
@@ -18,5 +23,29 @@ func runtimeMetadata() (map[string]any, error) {
 }
 
 // extractBuild names this build to its extraction child, which refuses a
-// server built differently (internal/extract).
-func extractBuild() string { return version + "+" + sourceCommit }
+// server built differently (internal/extract). Release builds carry their
+// source commit; an unstamped build adds a hash of its own executable, so
+// two development builds don't pass for each other either.
+func extractBuild() string {
+	buildOnce.Do(func() {
+		built = version + "+" + sourceCommit
+		if sourceCommit != "" {
+			return
+		}
+		if exe, err := os.Executable(); err == nil {
+			if f, err := os.Open(exe); err == nil {
+				h := sha256.New()
+				if _, err := io.Copy(h, f); err == nil {
+					built += "dev-" + hex.EncodeToString(h.Sum(nil))[:16]
+				}
+				_ = f.Close()
+			}
+		}
+	})
+	return built
+}
+
+var (
+	buildOnce sync.Once
+	built     string
+)

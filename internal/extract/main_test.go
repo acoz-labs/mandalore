@@ -43,7 +43,11 @@ func testRunner(t *testing.T) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewRunner(exe, testBuild, cacheDir)
+	r, err := NewRunner(exe, testBuild, cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // plainOnly are the tests that skip under the race detector: they parse

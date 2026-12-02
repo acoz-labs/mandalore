@@ -443,6 +443,22 @@ Excalidraw's stylesheet and fonts. The assets are committed and embedded;
   list and every new URL, rerun the browser test with `--record`, and post
   the binary size.
 
+## The vendored PDFium
+
+The extractor (`internal/extract`) reads PDF text with PDFium compiled to
+WebAssembly, `internal/extract/pdfium/pdfium.wasm`, copied unchanged from
+the go-pdfium version `go.mod` pins. `SHA256SUMS` beside it and the
+`pdfiumSHA256` constant in `internal/extract/pdf.go` pin it: `bin/ci`
+checks the file, and the extraction child refuses a module whose hash
+differs. Nothing is fetched at build or run time.
+
+- `bin/vendor-pdfium` copies the module from the pinned go-pdfium and
+  rewrites `SHA256SUMS`. After raising go-pdfium, rerun it, update
+  `pdfiumSHA256`, rerun `bin/ci` (the page set and the hostile-input
+  table must still pass) and post the binary size in the PR.
+- `internal/extract/testdata/pages/` is the synthetic page set the
+  extractors were chosen on; its README says how each PDF was produced.
+
 ## Other development checks
 
 Menu presentation uses pinned Bubble Tea 2.0.9 and small terminal/ANSI/Unicode
