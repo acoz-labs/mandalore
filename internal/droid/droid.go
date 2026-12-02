@@ -102,6 +102,10 @@ type Action struct {
 	// decided on; VisibilityHeads, for a withdrawal, its visibility heads.
 	ContentHeads    []string `json:"expected_content_heads,omitempty"`
 	VisibilityHeads []string `json:"expected_visibility_heads,omitempty"`
+	// MoveHeads are the record's move IDs; a proposal stores them, and its
+	// visibility heads, whatever its kind, so it lapses when the user
+	// withdraws or moves the record.
+	MoveHeads []string `json:"expected_move_heads,omitempty"`
 	// Summary and Body are a revision's new text.
 	Summary string `json:"summary,omitempty"`
 	Body    string `json:"body,omitempty"`
@@ -275,8 +279,8 @@ type Outcome struct {
 
 // target is a record's current state, as the checks need it.
 type target struct {
-	head       memory.Revision
-	visibility []string
+	head              memory.Revision
+	visibility, moves []string
 }
 
 // targets reads the current single head of each record the actions name,
@@ -305,7 +309,11 @@ func targets(m *memory.Service, scope string, actions []Action) (map[string]targ
 		if err != nil {
 			return nil, err
 		}
-		out[id] = target{head: r, visibility: h.State.VisibilityHeads}
+		page, err := m.HistoryPage(id, 0, 1)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = target{head: r, visibility: h.State.VisibilityHeads, moves: page.MoveHeads}
 	}
 	return out, nil
 }
@@ -414,6 +422,9 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				out.Stale++
 				continue
 			}
+			// A proposal holds every head of its record as it stands, so a
+			// later withdrawal, restore or move by the user lapses it.
+			inner.VisibilityHeads, inner.MoveHeads = t.visibility, t.moves
 			switch {
 			case a.Kind == KindRevise && !protected(t.head) && slices.Contains(fixable[job.Type], t.head.Kind):
 				fixes = append(fixes, a)
@@ -509,8 +520,17 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			out.Proposals = append(out.Proposals, id)
 		}
 		outcome, _ := json.Marshal(out)
-		_, err = b.Exec("UPDATE droid_jobs SET state = 'done', finished_at = ?, outcome = ?, leased_by = NULL, lease_until = NULL WHERE job_id = ?", nanos(now), string(outcome), jobID)
-		return err
+		// Still this droid's lease, checked in the transaction that applies
+		// the report: a lease lost meanwhile rolls everything back.
+		res, err := b.Exec("UPDATE droid_jobs SET state = 'done', finished_at = ?, outcome = ?, leased_by = NULL, lease_until = NULL WHERE job_id = ? AND state = 'leased' AND leased_by = ?",
+			nanos(now), string(outcome), jobID, droid)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrNotLeased
+		}
+		return nil
 	})
 	if err != nil {
 		return Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}}, err
@@ -521,20 +541,23 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 // normalized is the exact action a proposal stores: the inner action, its
 // heads sorted, so the same action on the same heads compares equal.
 func normalized(a Action) Action {
-	a.ContentHeads, a.VisibilityHeads = sorted(a.ContentHeads), sorted(a.VisibilityHeads)
-	if a.Kind != KindWithdraw {
-		a.VisibilityHeads = nil
-	}
+	a.ContentHeads, a.VisibilityHeads, a.MoveHeads = sorted(a.ContentHeads), sorted(a.VisibilityHeads), sorted(a.MoveHeads)
 	a.Proposal, a.Rationale = nil, ""
 	return a
 }
 
-// key identifies a proposed action for repeats: its kind, record, heads
-// and, for a revision, its new text; not the droid's wording of why.
+// key identifies a proposed action for repeats: its kind, record and
+// heads, and for a revision its new text (a reworded revision is a new
+// proposal, as the note designs it); never the droid's wording of why, and
+// never text a withdrawal doesn't use.
 func key(a Action) string {
 	n := normalized(a)
-	k, _ := json.Marshal(Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, Summary: n.Summary, Body: n.Body})
-	return string(k)
+	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads}
+	if n.Kind == KindRevise {
+		k.Summary, k.Body = n.Summary, n.Body
+	}
+	raw, _ := json.Marshal(k)
+	return string(raw)
 }
 
 // checkText refuses an action whose text a write would refuse later: so a
@@ -631,10 +654,15 @@ func unchanged(m *memory.Service, p Proposal) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !slices.Equal(sorted(h.State.ContentHeads), p.Action.ContentHeads) {
-		return false, nil
+	page, err := m.HistoryPage(p.Action.RecordID, 0, 1)
+	if err != nil {
+		return false, err
 	}
-	return p.Action.Kind != KindWithdraw || slices.Equal(sorted(h.State.VisibilityHeads), p.Action.VisibilityHeads), nil
+	// Every head, whatever the proposal's kind: a user's correction,
+	// withdrawal, restore or move since lapses it.
+	return slices.Equal(sorted(h.State.ContentHeads), sorted(p.Action.ContentHeads)) &&
+		slices.Equal(sorted(h.State.VisibilityHeads), sorted(p.Action.VisibilityHeads)) &&
+		slices.Equal(sorted(page.MoveHeads), sorted(p.Action.MoveHeads)), nil
 }
 
 // Decision is a proposal's outcome.
@@ -849,43 +877,59 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	out := []Reverted{}
 	for _, f := range fixes {
 		r := Reverted{RecordID: f.record, Revision: f.revision}
-		hist, err := m.History(f.record)
-		if err != nil {
-			return out, err
-		}
-		v, err := m.VisibilityHistory(f.record, 0, 1)
-		if err != nil {
-			return out, err
-		}
-		var fix, previous memory.Revision
-		for _, h := range hist {
-			if h.ID == f.revision {
-				fix = h
+		// One record at a time, under the writer lock and in one
+		// transaction: a write or another revert can't come between the
+		// check and the correction.
+		err := m.Batch(func(b *memory.Batch) error {
+			hist, err := m.History(f.record)
+			if err != nil {
+				return err
 			}
-		}
-		for _, h := range hist {
-			if len(fix.Supersedes) == 1 && h.ID == fix.Supersedes[0] {
-				previous = h
+			v, err := m.VisibilityHistory(f.record, 0, 1)
+			if err != nil {
+				return err
 			}
-		}
-		if !slices.Equal(v.State.ContentHeads, []string{f.revision}) || previous.ID == "" {
-			// Reverted already, by an earlier run, or changed since.
+			page, err := m.HistoryPage(f.record, 0, 1)
+			if err != nil {
+				return err
+			}
+			var fix, previous memory.Revision
 			for _, h := range hist {
-				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == "revert upkeep job "+jobID {
-					r.By, r.Already = h.ID, true
+				if h.ID == f.revision {
+					fix = h
 				}
 			}
-			out = append(out, r)
-			continue
-		}
-		scope := fix.Scope
-		undo, err := m.Remember(memory.Write{RecordID: f.record, Supersedes: []string{f.revision}, Kind: previous.Kind, Scope: &scope,
-			Summary: previous.Summary, Body: previous.Body, Basis: previous.Evidence.Basis, Confidence: previous.Evidence.Confidence,
-			Volatility: previous.Volatility, Sensitivity: previous.Sensitivity, Reason: "revert upkeep job " + jobID})
+			for _, h := range hist {
+				if len(fix.Supersedes) == 1 && h.ID == fix.Supersedes[0] {
+					previous = h
+				}
+			}
+			if !slices.Equal(v.State.ContentHeads, []string{f.revision}) || previous.ID == "" {
+				// Reverted already, by an earlier run, or changed since.
+				for _, h := range hist {
+					if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == "revert upkeep job "+jobID {
+						r.By, r.Already = h.ID, true
+					}
+				}
+				return nil
+			}
+			// A correction names where the record is now.
+			scope := fix.Scope
+			if page.Scope != nil {
+				scope = *page.Scope
+			}
+			undo, err := b.Remember(memory.Write{RecordID: f.record, Supersedes: []string{f.revision}, Kind: previous.Kind, Scope: &scope,
+				Summary: previous.Summary, Body: previous.Body, Basis: previous.Evidence.Basis, Confidence: previous.Evidence.Confidence,
+				Volatility: previous.Volatility, Sensitivity: previous.Sensitivity, Reason: "revert upkeep job " + jobID})
+			if err != nil {
+				return err
+			}
+			r.By = undo.ID
+			return nil
+		})
 		if err != nil {
 			return out, err
 		}
-		r.By = undo.ID
 		out = append(out, r)
 	}
 	return out, nil

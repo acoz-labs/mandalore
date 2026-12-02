@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -277,5 +279,33 @@ func TestDroidLimitsConfig(t *testing.T) {
 	c.Droid.Limits.Proposals = droid.MaxLimits.Proposals + 1
 	if err := c.Validate(); err == nil {
 		t.Error("a limit over its maximum accepted")
+	}
+}
+
+// proposal_decide refuses a droid on its own, whatever the call path does.
+func TestProposalDecideRefusesADroidItself(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "decideself")
+	s, _, _ := startServer(t, droidConfig(t, sig))
+	g := s.signets["/mcp"]
+	v := g.proposalDecide(context.Background(), Client{ID: "d1", Kind: "droid-harness", Scope: ScopeReadWrite, Role: RoleDroid}, []byte(`{"proposal_id":"proposal-x","decision":"accept"}`))
+	if v.OK || v.Error.Code != "access.denied" {
+		t.Errorf("a droid deciding: %+v", v)
+	}
+}
+
+// An installation's role: an agent without a row, the droid when it can't
+// be read.
+func TestRoleReadFailsClosed(t *testing.T) {
+	st, err := serverdb.Create(context.Background(), filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &authServer{state: st}
+	if r := a.role("installation-unknown"); r != RoleAgent {
+		t.Errorf("no row: %s", r)
+	}
+	st.Close()
+	if r := a.role("installation-unknown"); r != RoleDroid {
+		t.Errorf("a failed read: %s", r)
 	}
 }

@@ -131,6 +131,7 @@ evaluation.
   refused whole; proposals over the signet's open limit are dropped and
   counted, and no tidy is queued while it is reached.
 - **Proposals hold a revise or withdraw action.** `proposal_decide`
+  refuses a droid itself, not only on the call path, and
   records the decision without a `request_id`: deciding again the same way
   returns the decision, the other way is `proposal.decided`. A proposal
   whose record changed is left out of listings at once and lapsed by the
@@ -141,7 +142,12 @@ evaluation.
   lock, and remembers bounties not yet due; a restart scans everything
   once. A droid job's own revisions don't count.
 - **Repeats**: an action already open or declined on the same record,
-  heads and text (not the droid's reason) isn't proposed again.
+  heads and text isn't proposed again. The text is a revision's new summary
+  and body only: a reworded revision is a new proposal, while a withdrawal
+  is the same whatever text or reason comes with it.
+- **Lapses**: a proposal stores every head of its record (content,
+  visibility and moves) whatever its kind, so the user's correction,
+  withdrawal, restore or move since lapses it.
 - **The role fails closed**: a role that can't be read is the droid's.
 - **Counts from outcomes**: the bounty's daily fixes and `upkeep revert`
   read what each job applied from its outcome in `droid_jobs`, not by
