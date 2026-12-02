@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
 	"log"
 	"net/http"
 	"os"
@@ -27,8 +28,12 @@ import (
 // loop runs outside it, so a slow destination never blocks reads or saves.
 type signet struct {
 	config SignetConfig
-	owner  string
-	auth   Authenticator
+	// origin is the server's public origin, for puck links; sanitizer
+	// cuts puck HTML for this server.
+	origin    string
+	sanitizer *sanitize.Sanitizer
+	owner     string
+	auth      Authenticator
 	// protected serves MCP behind OAuth bearer tokens; nil for local auth.
 	protected http.Handler
 	log       *log.Logger
@@ -114,7 +119,12 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// validated graph between writes; a write by another process (the admin
 	// CLI) is noticed by the store's version.
 	m.CacheReads()
-	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state,
+	sanitizer, err := sanitize.New(c.PublicURL)
+	if err != nil {
+		m.Close()
+		return nil, err
+	}
+	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state, origin: c.origin(), sanitizer: sanitizer,
 		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, kick: make(chan struct{}, 1)}
 	switch c.auth() {
 	case AuthLoopbackTrust:

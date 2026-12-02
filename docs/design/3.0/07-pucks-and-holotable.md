@@ -237,8 +237,13 @@ owner, with `via = 'page'`.
     at 20,000 × 512 with no imitation of the parser's closing rules: a
     mirror of its stack refused ordinary HTML that leaves `</td>` or
     `</li>` implied (#316 review round 3). The worst accepted block (255
-    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and 5 MiB;
-    the attack forms otherwise under 60 ms. A link inside a link is
+    nested `span`s, then `<hr>` to the cap) takes about 0.5 s and
+    15.7–17.8 MiB allocated (measured on the merged code); the attack
+    forms otherwise under 60 ms. The cap makes a block's effective size
+    smaller than 256 KiB: ordinary HTML reaches 20,000 tags at about
+    80–100 KiB, so a longer page is split across blocks. Over MCP a
+    block is bounded sooner, near 47 KiB as JSON encodes it (#312 PR 3),
+    and `puck_save`'s description tells agents to split long content. A link inside a link is
     removed, as the parser would split them. The parsed tree is also
     capped at 200,000 nodes, and the output is written through a buffer
     that stops at 256 KiB. Every error is one of the package's sentinels.
@@ -254,3 +259,41 @@ owner, with `via = 'page'`.
   - **Removal report**: element and attribute names and counts, at most
     32 kinds; a name the input made up is reported as "other", so the
     report never repeats content.
+
+### Build decisions (#312 PR 3)
+
+- **Storage.** A puck's title and archive state are `puck_versions`, a
+  linear chain; each block's content and position are `block_versions`,
+  a linear chain per block, and the current version is the one with no
+  child. Puck and block versions take new ID prefixes, `pv-` and `bv-`.
+  `item_ids` lists pucks (`puck`) and blocks (`block`).
+- **Positions** are fractional indexes in base 36 that never end in `0`,
+  so a block can always go between two others; equal positions sort by
+  block ID. A position is at most 64 characters: placing blocks again and
+  again at one spot lengthens it by about one character per five, and
+  past the cap the save asks for another spot.
+- **A puck belongs to a bounty** (a `project`, `account` or `task` scope)
+  and keeps it. At most 200 live blocks, 50 changes per save.
+- **Blocks.** `html` blocks hold sanitized HTML that must keep some
+  content; `record` blocks name any record of the signet; `todos` blocks
+  show the puck's bounty's open to-dos and take no input. A block keeps
+  its type, and a removed block can't be changed (add a new one).
+- **Indexes (schema step 3).** A puck save and a puck read join by
+  `puck_versions.puck_id`, `puck_blocks.puck_id`, `block_versions.block_id`
+  and `puck_refs.puck_id`, and a bounty's pucks and to-dos by `scope`, so
+  step 3 indexes them, with `todo_versions.todo_id` for the page's to-do
+  block. Without them one edit at 2,000 pucks cost 7.3× one at 100; with
+  them 1.1×, and `bin/ci`'s write-scaling step guards it at 2×.
+- **Puck writes keep their own index rows** in their transaction and go
+  through the store's ordinary write lock. Since #301 that lock derives
+  `record_state` only for the records a write touched, so a puck write
+  derives none and the read cache advances past it; a takeaway saved with
+  `memory_save` touches its record and derives it.
+- **Search pieces** are an `html` block's text (tags dropped, a line per
+  block element), split at about 4 KiB, under the puck's title, while the
+  block is live and the puck unarchived. A retitle or (un)archive
+  reindexes every `html` block of the puck. Puck text is searched by
+  keyword only and isn't embedded: meaning search keeps its top hits
+  before filtering by class, so long pucks would crowd records out of the
+  per-prompt context. Embedding it waits for a class-aware vector search. The tool surface is in
+  [the MCP surface](05-mcp-surface.md#build-decisions-issue-3-312-pr-3).

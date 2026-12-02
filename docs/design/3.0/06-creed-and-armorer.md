@@ -124,6 +124,13 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   else. A job's instructions come with the claim rather than from a
   separate versioned block in the Creed.
 
+### Build decisions (issue 3, #312 PR 3)
+
+- `creed_version` 3 adds the `show` duty (`puck_save`, then give the user
+  the link; save conclusions with `memory_save`'s `puck`) and the "Show
+  the user" capability. `puck_render` joins the duty when it is served
+  (#312 PR 7).
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

@@ -17,6 +17,13 @@ import (
 var schemaV2Indexes = []string{"record_moves_by_record", "record_moves_by_write", "revisions_by_record", "revisions_by_write",
 	"search_items_by_owner", "visibility_events_by_record", "visibility_events_by_write"}
 
+// schemaV3Indexes are the indexes step 3 adds (#312 PR 3).
+var schemaV3Indexes = []string{"block_versions_by_block", "puck_blocks_by_puck", "puck_refs_by_puck", "puck_versions_by_puck",
+	"pucks_by_scope", "todo_versions_by_todo", "todos_by_scope"}
+
+// latestSchema is the schema version this build writes.
+var latestSchema = len(signetdb.Kind.Steps)
+
 // dumpTables is every row of every table, in a fixed order, so two dumps
 // are equal only when no data changed.
 func dumpTables(t *testing.T, db *sql.DB) string {
@@ -75,9 +82,9 @@ func indexes(t *testing.T, db *sql.DB) map[string]bool {
 	return out
 }
 
-// A schema 1 signet.db upgrades in place to schema 2 at its first writable
-// open: a snapshot is written beside it first, the indexes appear, no row
-// changes, and a binary that knows only schema 1 then refuses it.
+// A schema 1 signet.db upgrades in place to the latest schema at its first
+// writable open: a snapshot is written beside it first, the indexes appear,
+// no row changes, and a binary that knows only schema 1 then refuses it.
 func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	s := sqliteService(t)
 	for i := 0; i < 20; i++ {
@@ -87,12 +94,12 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	}
 	path := s.Root()
 	s.store.Close()
-	// Schema 1 is schema 2 without its indexes.
+	// Schema 1 is the latest schema without the later steps' indexes.
 	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range schemaV2Indexes {
+	for _, name := range append(append([]string(nil), schemaV2Indexes...), schemaV3Indexes...) {
 		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +118,7 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	upgraded.Close()
-	snapshots, err := filepath.Glob(path + ".pre-v2-*")
+	snapshots, err := filepath.Glob(path + ".pre-v*")
 	if err != nil || len(snapshots) != 1 {
 		t.Fatalf("no snapshot before the upgrade: %v %v", snapshots, err)
 	}
@@ -121,11 +128,11 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	}
 	defer raw.Close()
 	var version int
-	if err := raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != latestSchema {
 		t.Fatalf("schema %d after the upgrade: %v", version, err)
 	}
 	have := indexes(t, raw)
-	for _, name := range schemaV2Indexes {
+	for _, name := range append(append([]string(nil), schemaV2Indexes...), schemaV3Indexes...) {
 		if !have[name] {
 			t.Errorf("index %s missing after the upgrade", name)
 		}
@@ -153,7 +160,8 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	}
 }
 
-// A new signet.db is created at schema 2 with its indexes.
+// A new signet.db is created at the latest schema with every step's
+// indexes.
 func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 	s := newDB(t, "")
 	raw, err := sql.Open("sqlite", "file:"+s.Root+"?mode=ro")
@@ -162,9 +170,63 @@ func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 	}
 	defer raw.Close()
 	have := indexes(t, raw)
-	for _, name := range schemaV2Indexes {
+	for _, name := range append(append([]string(nil), schemaV2Indexes...), schemaV3Indexes...) {
 		if !have[name] {
 			t.Errorf("index %s missing", name)
 		}
+	}
+}
+
+// A schema 2 signet.db with pucks upgrades to schema 3: a snapshot first,
+// the puck indexes appear, no row changes, and a schema 2 binary then
+// refuses it, so rollback is the snapshot (the plan's Rollback).
+func TestSchemaTwoUpgradesToThree(t *testing.T) {
+	s := sqliteService(t)
+	if _, err := s.Typed().SavePuckIdempotent("schema-three-puck", PuckWrite{Scope: &Scope{Kind: "project", ID: "orchard"}, Title: str("Pucks"),
+		Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}}); err != nil {
+		t.Fatal(err)
+	}
+	path := s.Root()
+	s.store.Close()
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range schemaV3Indexes {
+		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec("PRAGMA user_version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	before := dumpTables(t, raw)
+	raw.Close()
+	upgraded, err := OpenDB(path, DBOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded.Close()
+	if snaps, _ := filepath.Glob(path + ".pre-v3-*"); len(snaps) != 1 {
+		t.Fatalf("no snapshot before step 3: %v", snaps)
+	}
+	raw, err = sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	have := indexes(t, raw)
+	for _, name := range schemaV3Indexes {
+		if !have[name] {
+			t.Errorf("index %s missing after step 3", name)
+		}
+	}
+	if dumpTables(t, raw) != before {
+		t.Fatal("step 3 changed stored rows")
+	}
+	schemaTwo := signetdb.Kind
+	schemaTwo.Steps = schemaTwo.Steps[:2]
+	if _, err := sqlstore.Open(context.Background(), path, schemaTwo); !errors.Is(err, sqlstore.ErrNewerSchema) {
+		t.Fatalf("a schema 2 binary opened schema 3: %v", err)
 	}
 }

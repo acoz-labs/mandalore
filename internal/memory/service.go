@@ -111,6 +111,9 @@ type Write struct {
 	Sensitivity    string          `json:"sensitivity,omitempty" jsonschema:"Allowed values: public, private, sensitive, restricted. Defaults to private. Do not use low or high (those are confidence values)."`
 	Volatility     string          `json:"volatility,omitempty" jsonschema:"Allowed values: stable, drift-prone, live-state. Defaults to drift-prone."`
 	Confidence     string          `json:"confidence,omitempty" jsonschema:"Allowed values: low, medium, high. Defaults to medium."`
+	// Puck is memory_save's puck, given beside the record: the puck the
+	// takeaway came from (puck_refs).
+	Puck *PuckLink `json:"-"`
 }
 
 func (s *Service) scope(selected *Scope) Scope {
@@ -229,6 +232,10 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 		RecordedAt: at, EffectiveFrom: at, Authorship: s.author,
 		Evidence:   Evidence{Basis: input.Basis, Confidence: input.Confidence, SourceRefs: []string{source.ID}},
 		Supersedes: input.Supersedes, ChangeReason: input.Reason,
+		Puck: input.Puck,
+	}
+	if input.Puck != nil && s.store.db == nil {
+		return Revision{}, Source{}, invalidInput("puck needs a signet.db signet")
 	}
 	if err := checkRevisionInput(r); err != nil {
 		return Revision{}, Source{}, err

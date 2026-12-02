@@ -724,6 +724,11 @@ func (b *sqliteStore) putRevision(r Revision) error {
 	if err := itemID(tx, r.RecordID, "record"); err != nil {
 		return err
 	}
+	if r.Puck != nil {
+		if err := putPuckRef(tx, r.ID, *r.Puck); err != nil {
+			return err
+		}
+	}
 	return itemID(tx, r.ID, "revision")
 }
 
@@ -1336,7 +1341,8 @@ func (c DBCheck) OK() bool {
 const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT revision_id, 'revision' FROM revisions
 	UNION SELECT source_ref, 'source' FROM evidence_sources UNION SELECT entry_id, 'journal' FROM journal_entries
 	UNION SELECT label_id, 'label' FROM bounty_labels UNION SELECT event_id, 'visibility' FROM visibility_events
-	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions`
+	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
+	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks`
 
 // CheckDB checks a SQLite signet without changing it.
 func CheckDB(path string) (DBCheck, error) {

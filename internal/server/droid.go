@@ -242,8 +242,9 @@ func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 	// Embedded, so the packet's own fields keep their order.
 	v.Result = struct {
 		memory.PrimePacket
-		Proposals []droid.Proposal `json:"proposals"`
-	}{packet, open}
+		Proposals []droid.Proposal  `json:"proposals"`
+		Pucks     []PuckSummaryView `json:"pucks"`
+	}{packet, open, s.bountyPucks(in.Scope)}
 	return v
 }
 

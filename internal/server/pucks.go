@@ -1,0 +1,179 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+
+	"github.com/acoz-labs/mandalore/internal/api"
+	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/strictjson"
+)
+
+// PuckSaveInput is puck_save's input.
+type PuckSaveInput struct {
+	RequestID string           `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
+	Puck      memory.PuckWrite `json:"puck"`
+}
+
+// PuckSaveReceipt is puck_save's result: the save, and the page's link
+// for the human.
+type PuckSaveReceipt struct {
+	SignetID string `json:"signet_id"`
+	memory.PuckReceipt
+	Link    string `json:"link"`
+	Durable bool   `json:"durable"`
+	Backup  string `json:"backup"`
+}
+
+// puckLink is a puck's page: public_url/p/<puck-id>, the one form for
+// every server (docs/changes/312-pucks-holotable/plan.md).
+func (s *signet) puckLink(id string) string { return s.origin + "/p/" + id }
+
+// puckSave serves puck_save: each html block is sanitized before it is
+// stored, and the receipt lists what the sanitizer removed.
+func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope {
+	var in PuckSaveInput
+	if strictjson.Decode(raw, &in, maxPuckInputBytes) != nil {
+		return api.Failure("input.invalid", "Invalid puck_save input.", false)
+	}
+	key, err := requestKey(c, in.RequestID)
+	if err != nil {
+		return api.Failure("input.invalid", err.Error(), false)
+	}
+	for i := range in.Puck.Blocks {
+		b := &in.Puck.Blocks[i]
+		if b.HTML == nil {
+			continue
+		}
+		res, err := s.sanitizer.Sanitize(*b.HTML)
+		switch {
+		case errors.Is(err, sanitize.ErrTooLarge), errors.Is(err, sanitize.ErrTooDeep), errors.Is(err, sanitize.ErrTooComplex):
+			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
+		case err != nil:
+			return api.Failure("input.invalid", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
+		}
+		if n := encodedLen(res.HTML); n > maxReadableHTML {
+			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: the sanitized html is "+itoa(n)+" bytes as JSON; the limit is "+itoa(maxReadableHTML)+" so get can return it; nothing was saved.", false)
+		}
+		raw := *b.HTML
+		b.HTML, b.RawHTML = &res.HTML, &raw
+		for _, r := range res.Removed {
+			b.Sanitized = append(b.Sanitized, memory.Removal{What: r.What, Count: r.Count})
+		}
+	}
+	r, err := m.SavePuckIdempotent(key, in.Puck)
+	if err != nil {
+		return saveFailure(err)
+	}
+	return api.Success(PuckSaveReceipt{SignetID: m.ID(), PuckReceipt: r, Link: s.puckLink(r.PuckID), Durable: true, Backup: s.wrote()})
+}
+
+// maxPuckInputBytes bounds puck_save's input: blocks of HTML up to 256 KiB
+// each, within the MCP body limit.
+const maxPuckInputBytes = maxMCPBodyBytes
+
+func itoa(i int) string {
+	b, _ := json.Marshal(i)
+	return string(b)
+}
+
+// PuckView is a puck as get returns it, with its page link.
+type PuckView struct {
+	memory.Puck
+	Link string `json:"link"`
+	// NextOffset is where the next page of blocks starts; absent on the
+	// last page.
+	NextOffset *int `json:"next_offset,omitempty"`
+}
+
+// getPuckBytes is a puck page's budget: as much as a tool result may
+// carry.
+const getPuckBytes = api.MaxOutputBytes - 1024
+
+// maxReadableHTML bounds a block's HTML as JSON encodes it (escaping can
+// make it several times longer), so a block saved over MCP always fits a
+// page of its own with the puck's other fields.
+const maxReadableHTML = getPuckBytes - 16<<10
+
+// encodedLen is how long s is as a JSON string.
+func encodedLen(s string) int {
+	b, _ := json.Marshal(s)
+	return len(b)
+}
+
+// getPuck reads a page of a puck's blocks: from offset, at most limit,
+// as many as fit, and at least one while any remain. Takeaways come on
+// the first page.
+func (s *signet) getPuck(id string, offset, limit int) api.Envelope {
+	p, err := s.memory.Puck(id)
+	if err != nil {
+		if errors.Is(err, memory.ErrInvalidInput) {
+			return api.Failure("input.invalid", err.Error(), false)
+		}
+		return api.Failure("store.unavailable", "Cannot read the puck.", true)
+	}
+	all := p.Blocks
+	offset = min(offset, len(all))
+	if offset > 0 {
+		p.Takeaways = nil
+	}
+	p.Blocks = []memory.Block{}
+	view := &PuckView{Puck: p, Link: s.puckLink(p.PuckID)}
+	next := len(all)
+	view.NextOffset = &next // room for the field while sizing
+	base, err := json.Marshal(api.Success(GetResult{Type: "puck", Puck: view}))
+	if err != nil {
+		return api.Failure("output.invalid", "Cannot encode the puck.", false)
+	}
+	size := len(base)
+	end := offset
+	for end < len(all) && end-offset < limit {
+		b, err := json.Marshal(all[end])
+		if err != nil {
+			return api.Failure("output.invalid", "Cannot encode the puck.", false)
+		}
+		if size+len(b)+1 > getPuckBytes {
+			break
+		}
+		size += len(b) + 1
+		end++
+	}
+	if end == offset && offset < len(all) {
+		return api.Failure("output.invalid", "Block "+all[offset].BlockID+" is too large to read over MCP.", false)
+	}
+	view.Blocks = all[offset:end]
+	view.NextOffset = nil
+	if end < len(all) {
+		view.NextOffset = &end
+	}
+	return api.Success(GetResult{Type: "puck", Puck: view})
+}
+
+// PuckHitView is a search hit in puck text, with the page link.
+type PuckHitView struct {
+	memory.PuckHit
+	Link string `json:"link"`
+}
+
+// bountyPucks lists a bounty's unarchived pucks for bounty_prime.
+func (s *signet) bountyPucks(scope memory.Scope) []PuckSummaryView {
+	out := []PuckSummaryView{}
+	list, err := s.memory.BountyPucks(scope, primePucks)
+	if err != nil {
+		return out
+	}
+	for _, p := range list {
+		out = append(out, PuckSummaryView{PuckSummary: p, Link: s.puckLink(p.PuckID)})
+	}
+	return out
+}
+
+// primePucks is how many pucks bounty_prime lists, newest change first.
+const primePucks = 10
+
+// PuckSummaryView is a bounty's puck in bounty_prime.
+type PuckSummaryView struct {
+	memory.PuckSummary
+	Link string `json:"link"`
+}

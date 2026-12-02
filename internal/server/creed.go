@@ -258,6 +258,7 @@ var dutyEvidence = map[string][]string{
 	"pre-compact":   {"memory_context:pre-compact"},
 	"work-outcome":  {"journal_add"},
 	"proposals":     {"proposal_decide"},
+	"show":          {"puck_save"},
 }
 
 // observeWindow is how far back signet_status looks for a harness's calls.

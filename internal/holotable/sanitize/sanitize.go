@@ -253,9 +253,9 @@ func prepare(in string, report map[string]int, limit int) (string, error) {
 	}
 }
 
-// maxTags bounds the tags a block may hold: more than ordinary HTML in
-// the 64 KiB a puck_save carries, and with the parser's own 512-element
-// limit it bounds the parser's stack scans.
+// maxTags bounds the tags a block may hold; with the parser's own
+// 512-element limit it bounds the parser's stack scans. Ordinary HTML
+// reaches it at about 80–100 KiB, so longer pages go in several blocks.
 const maxTags = 20_000
 
 // rawText are the elements whose contents the tokenizer returns as

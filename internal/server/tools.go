@@ -61,8 +61,9 @@ var descriptions = map[string]string{
 }
 
 type RememberInput struct {
-	RequestID string       `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
-	Record    memory.Write `json:"record"`
+	RequestID string           `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
+	Record    memory.Write     `json:"record"`
+	Puck      *memory.PuckLink `json:"puck,omitempty" jsonschema:"The puck (and optionally its block) this record's takeaway came from; get on the puck lists it."`
 }
 
 type NameScopeInput struct {
@@ -192,13 +193,14 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("memory_save", limit(schema(new(RememberInput)), "record", map[string]int{"summary": memory.MaxSummaryBytes, "body": memory.MaxBodyBytes, "reason": memory.MaxReasonBytes}), false)
 	add("journal_add", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
 	add("bounty_save", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
+	add("puck_save", schema(new(PuckSaveInput)), false)
 	return server
 }
 
 func isWrite(name string) bool {
 	switch name {
 	case "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
-		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report":
+		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save":
 		return true
 	}
 	return false
@@ -288,6 +290,7 @@ func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) 
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
+	in.Record.Puck = in.Puck
 	r, err := m.RememberIdempotent(key, in.Record)
 	if err != nil {
 		return saveFailure(err)
@@ -376,6 +379,17 @@ func saveFailure(err error) api.Envelope {
 	}
 	if errors.Is(err, memory.ErrStaleLabels) {
 		return api.Failure("memory.stale_heads", memory.ErrStaleLabels.Error()+"; nothing was saved.", false)
+	}
+	if stale := (*memory.StaleBlockError)(nil); errors.As(err, &stale) {
+		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
+		current := stale.Current
+		out.Error.StaleBlock = &current
+		if !fitsJSON(out, api.MaxOutputBytes-1024) {
+			// The version is what a retry needs; get reads the HTML.
+			current.HTML = nil
+			out.Error.Message = stale.Error() + "; nothing was saved. The current html is left out; read it with get."
+		}
+		return out
 	}
 	if errors.Is(err, memory.ErrStaleHeads) {
 		return api.Failure("memory.stale_heads", memory.ErrStaleHeads.Error()+"; nothing was saved.", false)

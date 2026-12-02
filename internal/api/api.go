@@ -44,6 +44,8 @@ type Error struct {
 	ExportResult     *exportreport.Receipt       `json:"export_result,omitempty"`
 	VisibilityResult *memory.VisibilityReceipt   `json:"visibility_result,omitempty"`
 	UpgradeResult    *formatupgrade.Receipt      `json:"upgrade_result,omitempty"`
+	// StaleBlock is an item.stale's current block: merge and retry.
+	StaleBlock *memory.Block `json:"current_block,omitempty"`
 }
 type Envelope struct {
 	ProtocolVersion int    `json:"protocol_version"`
