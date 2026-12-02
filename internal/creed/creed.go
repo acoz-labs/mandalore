@@ -15,7 +15,7 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 3
+	Version  = 4
 	Revision = 1
 )
 
@@ -29,8 +29,9 @@ type Duty struct {
 }
 
 // Duties are this build's duties. cite arrives with the build that adds
-// its tool, raising Version; proposals came with the droid (version 2) and
-// show with pucks (version 3).
+// its tool, raising Version; proposals came with the droid (version 2),
+// show with pucks (version 3), and seeing a board with puck_render
+// (version 4).
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -45,7 +46,7 @@ var Duties = []Duty{
 	{ID: "proposals", Trigger: "memory_context or bounty_prime lists open upkeep proposals", Call: "proposal_decide",
 		Why: "Upkeep never changes the user's decisions alone: put each proposal to the user, then record the answer."},
 	{ID: "show", Trigger: "Something is better seen than read (a plan, a comparison, a page to work on together)", Call: "puck_save",
-		Why: "One page both can edit: save a puck in the bounty and give the user its link. Save conclusions as records with memory_save's puck, so they live in memory, not only on the page."},
+		Why: "One page both can edit: save a puck in the bounty and give the user its link. To see what the user drew on a board, call puck_render. Save conclusions as records with memory_save's puck, so they live in memory, not only on the page."},
 }
 
 //go:embed creed.md
@@ -83,5 +84,5 @@ func Instructions(write bool) string {
 // Tools are the tools the Creed names, which every server must serve.
 func Tools() []string {
 	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "signet_status",
-		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save"}
+		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render"}
 }

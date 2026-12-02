@@ -174,6 +174,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("get", maxLengths(schema(new(GetInput)), map[string]int{"id": 128, "type": 16}), true)
 	add("bounty_list", ops["memory_scopes"].InputSchema, true)
 	add("bounty_prime", ops["memory_prime"].InputSchema, true)
+	add("puck_render", schema(new(PuckRenderInput)), true)
 	if !c.CanWrite() {
 		return server
 	}
@@ -218,6 +219,10 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 	}
 	if name == "memory_context" {
 		return s.contextCall(ctx, c, raw)
+	}
+	if name == "puck_render" {
+		// Reads under the lock, draws outside it.
+		return s.puckRender(ctx, raw)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

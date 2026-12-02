@@ -17,7 +17,7 @@ import (
 // served since #296 PR 6b; memory_context, memory_withdraw, memory_restore
 // and memory_move keep their 2.x names.
 var (
-	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime"}
+	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime", "puck_render"}
 	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore", "proposal_decide", "puck_save"}
 )
 
@@ -25,6 +25,7 @@ var descriptions3 = map[string]string{
 	"search":       "Ranked search of the signet's memory: records by default, and with in: [\"journal\"] journal entries (an empty query lists the newest) and with \"puck\" text from pucks' html blocks, listed apart below records. One scope at a time; an omitted scope searches signet-wide memory. Conflicting records are listed apart and aren't settled guidance; an empty result doesn't prove absence.",
 	"get":          "One item by ID: a record with its revisions, moves, visibility decisions and current heads (what memory_save corrections, memory_move and memory_withdraw/restore need), a journal entry, or a puck with its blocks, their versions (what puck_save changes need), its page link and the records saved from it. Long histories and pucks are paged with offset and limit.",
 	"bounty_list":  "List bounties (named project, account and task scopes) and other scopes, with names, descriptions and record counts. A query finds a bounty by ID, name or description. Names are routing data, not answers.",
+	"puck_render":  renderDescription,
 	"bounty_prime": "Everything a session needs to start on a bounty: its name and description, state records, conflicts, current records, recent journal, open proposals and its pucks with their links, within a byte budget.",
 	"puck_save":    "Show the human something better seen than read: create a puck (a page for a bounty: scope and title) or change its title, archive state or blocks (html, a live record, the bounty's to-dos, an Excalidraw board), then give the human the returned link; it opens behind their passkey. HTML is sanitized on save (no script, styles or outside loads; the receipt lists what was removed); split long content across several html blocks, since one block holds about 40 KB. Change a block with its base_version from get; a stale one is item.stale with the current block. For a board, get the block, then send the scene you want with base_seq (the server sets versions; elements you read and left out are deleted; ones someone else changed since are kept and listed as conflicts), or partial: true with only the elements to change. Save conclusions as records with memory_save's puck. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
 	"memory_save":  "Save a confirmed preference, decision or project fact, or correct one: a correction keeps record_id and kind and supersedes the current revision IDs from get. Search first to avoid duplicates. Never save secrets or transcripts. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",

@@ -32,8 +32,10 @@ licence file ships with its source in the Go module cache and applies):
   zstd/internal/xxhash under MIT (its LICENSE.txt).
 - golang.org/x/net (the HTML5 parser for the puck HTML sanitizer):
   BSD-3-Clause.
-- golang.org/x/image (WebP headers for board images; fonts and outlines for
-  the board renderer): BSD-3-Clause.
+- golang.org/x/image (WebP headers for board images; the Go fonts, text
+  and image scaling for the board renderer): BSD-3-Clause.
+- github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef (stroking
+  and filling for the board renderer): BSD-3-Clause.
 
 The puck page's board (internal/holotable/assets/excalidraw), bundled by
 bin/vendor-holotable from web/holotable/package-lock.json:

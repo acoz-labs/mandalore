@@ -1,0 +1,125 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image/png"
+	"net/http"
+	"strings"
+	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/acoz-labs/mandalore/internal/testfixture"
+)
+
+// puck_render and /p/<puck>/render.(svg|png): a board drawn for an agent
+// (an image beside the receipt, or SVG text) and for the owner (a file,
+// sandboxed), each with its refusals.
+func TestPuckRender(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "render")
+	e := startOAuth(t, sig)
+	stroke := map[string]any{"id": "s1", "type": "freedraw", "x": 10, "y": 10, "points": [][2]float64{{0, 0}, {40, 20}, {80, 0}, {120, 30}}}
+	r := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000001", "puck": map[string]any{"scope": orchardScope, "title": "Board",
+		"blocks": []any{map[string]any{"type": "html", "html": "<p>Plan</p>"}, map[string]any{"type": "board", "elements": []any{rect("r1", 200), stroke}},
+			map[string]any{"type": "board", "elements": []any{rect("second", 0)}}}}})
+	puck := r["puck_id"].(string)
+	blocks := r["blocks"].([]any)
+	second := blocks[2].(map[string]any)["block_id"].(string)
+	plain := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000002", "puck": map[string]any{"scope": orchardScope, "title": "Text",
+		"blocks": []any{map[string]any{"type": "html", "html": "<p>No board</p>"}}}})["puck_id"].(string)
+	call := func(args map[string]any) (*sdk.CallToolResult, map[string]any, string) {
+		raw, _ := json.Marshal(args)
+		res := e.server.signets["/mcp"].call(context.Background(), pageAgent, "puck_render", raw)
+		ok, result, code := envelope(t, textOf(res))
+		if !ok {
+			return res, nil, code
+		}
+		return res, result, ""
+	}
+	// The first board, as an image no larger than asked.
+	res, out, code := call(map[string]any{"puck_id": puck, "max_side": 300})
+	if code != "" || out["element_count"] != float64(2) || out["format"] != "png" || !strings.HasSuffix(out["link"].(string), "/p/"+puck) {
+		t.Fatalf("render: %s %v", code, out)
+	}
+	var img *sdk.ImageContent
+	for _, c := range res.Content {
+		if ic, ok := c.(*sdk.ImageContent); ok {
+			img = ic
+		}
+	}
+	if img == nil || img.MIMEType != "image/png" || len(img.Data) != int(out["bytes"].(float64)) {
+		t.Fatalf("no PNG beside the receipt: %+v", res.Content)
+	}
+	pic, err := png.Decode(bytes.NewReader(img.Data))
+	if err != nil || max(pic.Bounds().Dx(), pic.Bounds().Dy()) > 300 {
+		t.Fatalf("the PNG: %v %v", err, pic.Bounds())
+	}
+	// SVG as text, and block_id picks a board.
+	_, out, code = call(map[string]any{"puck_id": puck, "block_id": second, "format": "svg"})
+	if code != "" || out["block_id"] != second || out["element_count"] != float64(1) || !strings.HasPrefix(out["svg"].(string), "<svg ") {
+		t.Fatalf("svg: %s %v", code, out)
+	}
+	for name, args := range map[string]map[string]any{
+		"no board":        {"puck_id": plain},
+		"unknown puck":    {"puck_id": "puck-01jdq5x8k2m4n6p8r0s2t4v6w8"},
+		"not a board":     {"puck_id": puck, "block_id": blocks[0].(map[string]any)["block_id"]},
+		"bad id":          {"puck_id": "x"},
+		"bad format":      {"puck_id": puck, "format": "gif"},
+		"max_side small":  {"puck_id": puck, "max_side": 10},
+		"max_side large":  {"puck_id": puck, "max_side": 5000},
+		"an unknown key":  {"puck_id": puck, "html": "<p>"},
+		"bad block shape": {"puck_id": puck, "block_id": "../x"},
+	} {
+		if _, _, code := call(args); code != "input.invalid" {
+			t.Errorf("%s: %s", name, code)
+		}
+	}
+	// An SVG larger than a tool result is refused with a pointer to png.
+	var many []any
+	for i := range 300 {
+		many = append(many, map[string]any{"id": fmt.Sprintf("t%03d", i), "type": "text", "x": i, "y": i * 30, "text": strings.Repeat("words ", 40)})
+	}
+	big := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000003", "puck": map[string]any{"scope": orchardScope, "title": "Big",
+		"blocks": []any{map[string]any{"type": "board", "elements": many[:100]}}}})
+	for part := 1; part < 3; part++ {
+		_, seq := boardScene(t, e, big["blocks"].([]any)[0].(map[string]any)["block_id"].(string))
+		tool(t, e, "puck_save", map[string]any{"request_id": fmt.Sprintf("render-puck-part%04d", part), "puck": map[string]any{"puck_id": big["puck_id"],
+			"blocks": []any{map[string]any{"block_id": big["blocks"].([]any)[0].(map[string]any)["block_id"], "base_seq": seq, "partial": true, "elements": many[part*100 : part*100+100]}}}})
+	}
+	if _, _, code := call(map[string]any{"puck_id": big["puck_id"], "format": "svg"}); code != "limit.exceeded" {
+		t.Fatalf("a large SVG: %s", code)
+	}
+	if _, out, code := call(map[string]any{"puck_id": big["puck_id"]}); code != "" || out["element_count"] != float64(300) {
+		t.Fatalf("a large board as PNG: %s %v", code, out)
+	}
+
+	// The owner's render paths: unsigned 401; signed, a sandboxed file.
+	if resp, _ := get(t, e.agent, "/p/"+puck+"/render.png"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unsigned render: %d", resp.StatusCode)
+	}
+	e.enrollOwner(t)
+	for path, ct := range map[string]string{"/p/" + puck + "/render.png": "image/png", "/p/" + puck + "/render.svg?block=" + second: "image/svg+xml",
+		"/p/" + puck + "/render.png?max=200": "image/png"} {
+		resp, body := get(t, e.browser, path)
+		h := resp.Header
+		if resp.StatusCode != 200 || h.Get("Content-Type") != ct || h.Get("Content-Security-Policy") != filePolicy || h.Get("Cross-Origin-Resource-Policy") != "same-origin" ||
+			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-store, no-transform" {
+			t.Fatalf("%s: %d %v", path, resp.StatusCode, h)
+		}
+		if ct == "image/png" {
+			pic, err := png.Decode(strings.NewReader(body))
+			if err != nil || (strings.HasSuffix(path, "200") && max(pic.Bounds().Dx(), pic.Bounds().Dy()) > 200) {
+				t.Fatalf("%s: %v", path, err)
+			}
+		}
+	}
+	for path, want := range map[string]int{"/p/" + plain + "/render.png": 404, "/p/" + puck + "/render.png?max=5000": 400, "/p/" + puck + "/render.svg?block=x": 400,
+		"/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8/render.png": 404, "/p/" + puck + "/render.gif": 404} {
+		if resp, _ := get(t, e.browser, path); resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}

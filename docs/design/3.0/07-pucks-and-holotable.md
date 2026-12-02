@@ -476,3 +476,52 @@ owner, with `via = 'page'`.
   records what the page sent for each element, which the board package
   checks the allowlist keeps unchanged, and the freehand stroke PR 7's
   renderer draws (acceptance 2).
+
+### Build decisions (#312 PR 7)
+
+- **The renderer** (`internal/holotable/render`) builds one geometry per
+  element type, which both outputs draw:
+  - rectangles (rounded when Excalidraw rounds them), diamonds and
+    ellipses, stroked and filled;
+  - lines, arrows (with simple arrowheads) and freehand strokes as
+    polylines;
+  - text in the Go font, line by line, aligned as the element says;
+  - images in their box, with a frame's name above it.
+  Each element is rotated about its centre, and elements draw in
+  Excalidraw's order (the fractional index). Fill styles all draw solid,
+  dashed and dotted strokes draw dashed, and the hand-drawn wobble isn't
+  imitated. In the PNG, rotated text is drawn level at its rotated
+  position; the SVG rotates it.
+- **SVG** writes only numbers it formats, colours parsed to RGBA again
+  (anything but a `#` hex colour or a known name becomes the default),
+  fixed attribute values, and text escaped as XML. Images are decoded and
+  written back as PNG data, at most 1,024 pixels a side. **PNG** is
+  rasterized from the same geometry with `rasterx` (strokes and fills)
+  and `x/image` (text and images), with no SVG parser. Each shape
+  rasterizes within its own box, and points closer than half a pixel to
+  the last are skipped: a board at the store's bounds (8 MiB of
+  2,000-point strokes) renders in about 0.4 s.
+- **Bounds:**
+  - **Size and area:** the PNG is at most 4,096 pixels on its longer side,
+    and the drawn area is the scene's bounds plus a margin, clipped to
+    ±1,000,000.
+  - **Text:** at most 200,000 characters per render.
+  - **Images:**
+    - only PNG, JPEG, WebP or GIF by their bytes, with the header checked
+      (8,192 a side, 16 Mpx) before decoding;
+    - GIFs draw their first frame;
+    - a JPEG with more than 64 scans isn't decoded (each progressive scan
+      is a decoding pass);
+    - at most 64 Mpx are decoded per render;
+    - anything else, or a missing file, draws a placeholder.
+  - **Concurrency:** one render at a time across the server.
+- **`rasterx` is pinned at its 2022 version** (`v0.0.0-20220730225603`),
+  the one other projects have used for years. A commit from four days
+  before this build adds Möbius transforms and CI, which the renderer
+  doesn't need, and hasn't had that use.
+- **Acceptance 2.** The 42-point freehand stroke the real Excalidraw drew
+  in PR 6's browser test renders with ink within a pixel of every point,
+  and nowhere outside its box (`TestFreehandStrokeRendersWhereItWasDrawn`).
+- **The owner's render paths**, `/p/<puck>/render.png` and `.svg`, sit
+  under `/p/`, which the web firewall already allows: no new path
+  prefix.

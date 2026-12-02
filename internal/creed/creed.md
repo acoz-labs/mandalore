@@ -22,7 +22,9 @@ state before acting on it, and treat conflicting records as unsettled.
 - **Show the user**: `puck_save` saves a puck, a page in a bounty with
   sanitized HTML, a live record and the bounty's to-dos, and returns its
   link, which opens behind the user's passkey and updates live; `get` on
-  the puck reads its blocks and the records saved from it.
+  the puck reads its blocks and the records saved from it; `puck_render`
+  shows a board as the user left it, freehand marks included, as an
+  image.
 - **Decide upkeep proposals**: `proposal_decide` records the user's
   answer to a proposal the droid made; `bounty_prime` lists the open ones.
 - **Fit and check**: `creed_get` returns this document; `signet_status`
@@ -39,7 +41,7 @@ state before acting on it, and treat conflicting records as unsettled.
 | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `event: pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
 | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps the bounty's state current |
 | `proposals` | `memory_context` or `bounty_prime` lists open upkeep proposals | Ask the user, then `proposal_decide` | Upkeep never changes the user's decisions alone |
-| `show` | Something is better seen than read | `puck_save` in the bounty, then give the user the link; save conclusions with `memory_save`'s `puck` | One page both can edit; conclusions live in memory |
+| `show` | Something is better seen than read | `puck_save` in the bounty, then give the user the link; `puck_render` to see what the user drew on a board; save conclusions with `memory_save`'s `puck` | One page both can edit; conclusions live in memory |
 
 ## Rules
 
