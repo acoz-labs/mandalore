@@ -770,8 +770,11 @@ through its report.
   in provenance and `upkeep: tidy: …` as the change reason. Withdrawals,
   and any change to a decision, preference, record the user directed, or
   other kind, become proposals for the user. An action already open, or
-  declined, on the same record, heads and text isn't proposed again,
-  however the droid words its reason.
+  declined, on the same record and heads isn't proposed again: for a
+  revision, with the same new text too (a reworded revision is new); for a
+  withdrawal, whatever text or reason comes with it. A proposal lapses
+  when its record's heads change: the user corrects, withdraws, restores or
+  moves it.
 - **Limits** (`"droid": {"limits": {…}}`): per job 10 revisions and 10
   proposals, per bounty 20 fixes a day, per signet 50 open proposals (no
   tidy is queued while they are reached; further proposals are dropped).

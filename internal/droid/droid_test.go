@@ -686,3 +686,70 @@ func TestTriggers(t *testing.T) {
 		t.Errorf("a second audit while one is queued: %v", q)
 	}
 }
+
+// A declined withdrawal isn't proposed again with text a withdrawal
+// doesn't use; a reworded revision is a new proposal (the note's "same
+// record, heads and text").
+func TestDeclinedWithdrawalStaysDeclined(t *testing.T) {
+	f := newFixture(t)
+	dup := f.records["dup"]
+	withdraw := Action{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate"}
+	job := f.claim("droid-a")
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw}, DefaultLimits, f.now)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("first: %+v %v", out, err)
+	}
+	if _, err := Decide(context.Background(), f.m, out.Proposals[0], false, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(TidyEvery)
+	job = f.claim("droid-a")
+	padded := withdraw
+	padded.Summary, padded.Body = "filler", "more filler"
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{padded}, DefaultLimits, f.now); err != nil || out.Repeated != 1 || len(out.Proposals) != 0 {
+		t.Errorf("the declined withdrawal with filler text: %+v %v", out, err)
+	}
+	f.now = f.now.Add(TidyEvery)
+	job = f.claim("droid-a")
+	dec := f.records["decision"]
+	first := revise(dec, "Water on dry mornings")
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{first}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("a revision: %+v %v", out, err)
+	}
+	f.now = f.now.Add(TidyEvery)
+	job = f.claim("droid-a")
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(dec, "Water at dawn")}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 || out.Repeated != 0 {
+		t.Errorf("a reworded revision: %+v %v", out, err)
+	}
+}
+
+// A proposal lapses when the user withdraws or moves its record, whatever
+// its kind: accepting a revision of a withdrawn record would otherwise put
+// a new head on it.
+func TestProposalsLapseOnWithdrawalAndMove(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	dec, user := f.records["decision"], f.records["user"]
+	job := f.claim("droid-a")
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(dec, "Water on dry mornings"), revise(user, "Compost on Saturdays")}, DefaultLimits, f.now)
+	if err != nil || len(out.Proposals) != 2 {
+		t.Fatalf("report: %+v %v", out, err)
+	}
+	if _, err := f.m.ChangeVisibility(ctx, "withdraw", memory.VisibilityWrite{RecordID: dec.RecordID, ContentHeads: []string{dec.ID}, VisibilityHeads: []string{}, Reason: "the user"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.Move(memory.MoveWrite{RecordID: user.RecordID, Scope: memory.Scope{Kind: "project", ID: "allotment"}, ContentHeads: []string{user.ID}, MoveHeads: []string{}, Reason: "the user"}); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ := Open(f.m, memory.ScopeKey(garden), false); len(open) != 0 {
+		t.Errorf("still listed: %+v", open)
+	}
+	for _, id := range out.Proposals {
+		if d, err := Decide(ctx, f.m, id, true, f.now); err != nil || d.State != "lapsed" {
+			t.Errorf("%s: %+v %v", id, d, err)
+		}
+	}
+	if v, _ := f.m.VisibilityHistory(dec.RecordID, 0, 1); len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != dec.ID {
+		t.Error("the withdrawn record gained a head")
+	}
+}

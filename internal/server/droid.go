@@ -172,6 +172,11 @@ func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
 // proposalDecide serves proposal_decide: the user's answer, recorded by
 // the agent that asked.
 func (s *signet) proposalDecide(ctx context.Context, c Client, raw []byte) api.Envelope {
+	// Its own check, beside the call path's: a droid never decides, not
+	// even its own proposals.
+	if c.Droid() {
+		return api.Failure("access.denied", "A droid installation writes only through droid_report.", false)
+	}
 	var in DecideInput
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || in.ProposalID == "" || (in.Decision != "accept" && in.Decision != "decline") {
 		return api.Failure("input.invalid", "proposal_decide needs proposal_id and decision accept or decline.", false)
