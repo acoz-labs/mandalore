@@ -423,9 +423,13 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		}
 		return hookOutput(hookEvent, text)
 	}
-	var vector []string
+	var vec meaning
 	if in.Event == "prompt" {
-		vector = s.vectorRanks(ctx, in.Prompt, func(string) bool { return true })
+		vec = s.vectorScores(ctx, in.Prompt, func(string) bool { return true })
+	}
+	gate := defaultGate
+	if s.server != nil && s.server.gate != nil {
+		gate = s.server.gate
 	}
 	type answer struct {
 		text string
@@ -443,7 +447,7 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 			return
 		}
 		session := s.contexts.session(c, in.Session)
-		r, err := memoryContextRanked(s.memory, in, session, func(string) []string { return vector })
+		r, err := memoryContextGated(s.memory, in, session, func(string) meaning { return vec }, gate)
 		// Delivered only if the caller still takes the answer.
 		if settled.CompareAndSwap(false, true) {
 			// The notices are worked out only for an answer that is

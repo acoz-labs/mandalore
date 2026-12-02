@@ -58,6 +58,10 @@ type Server struct {
 	embedding sync.WaitGroup
 	// observations counts calls per installation (06-creed-and-armorer.md);
 	// observing tracks its flush loop.
+	// gate is the per-prompt gate; judge runs its second stage's model,
+	// nil without one.
+	gate  Gate
+	judge *embedder.Supervisor
 	observations *observations
 	observing    sync.WaitGroup
 	// unembeddable holds items the embedder refused alone while healthy
@@ -119,6 +123,22 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	embed.Logf = s.log.Printf
 	s.embed = embed
+	if c.Gate != nil && c.Gate.SecondStage != nil {
+		judge, err := embedder.NewJudgeSupervisor(c.Gate.SecondStage, c.StateDir)
+		if err != nil {
+			return nil, fmt.Errorf("gate: second_stage: %w", err)
+		}
+		judge.Logf = s.log.Printf
+		s.judge = judge
+	}
+	if s.gate, err = newGate(c.Gate, func() *embedder.Client {
+		if s.judge == nil {
+			return nil
+		}
+		return s.judge.Client()
+	}); err != nil {
+		return nil, fmt.Errorf("gate: %w", err)
+	}
 	s.observations = newObservations()
 	state, err := openServerDB(c)
 	if err != nil {
@@ -191,6 +211,9 @@ func (s *Server) Close() error {
 	// The model process stops first, by its own PID; nothing outlives Close.
 	if s.embed != nil {
 		s.embed.Stop()
+	}
+	if s.judge != nil {
+		s.judge.Stop()
 	}
 	var errs []error
 	for _, g := range s.signets {
@@ -281,6 +304,9 @@ func (s *Server) Start(ctx context.Context) {
 		}
 		s.flushObservations(ctx, every)
 	}()
+	if s.judge != nil {
+		s.judge.Start()
+	}
 	if s.embed.Version() != "" {
 		s.embed.Start()
 		for _, g := range s.signets {

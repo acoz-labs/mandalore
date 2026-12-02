@@ -327,8 +327,14 @@ func relevant(m *memory.Service, prompt string) (records []memory.Revision, adde
 // gate still decides which records are relevant, on 2.x's measures; the
 // vector ranking only reorders the records it keeps (rulesGate).
 func relevantRanked(m *memory.Service, prompt string, vector []string) (records []memory.Revision, added [][]memory.Revision, conflicts, addedConflicts []memory.RevisionConflict, err error) {
-	var packets, withLeads []memory.Packet
-	reached := false
+	return relevantGated(m, prompt, meaning{ids: vector}, defaultGate)
+}
+
+// recallPrompt is 2.x's recall of a prompt for the gate: the whole prompt
+// first, then each question clause, skipping any with no significant
+// term; withLeads repeats them with an either-or prompt's options as leads
+// (reached says whether any clause had them).
+func recallPrompt(m *memory.Service, prompt string) (packets, withLeads []memory.Packet, reached bool, err error) {
 	for _, q := range append([]string{prompt}, questionClauses(prompt)...) {
 		query := significant(q)
 		if query == "" {
@@ -340,19 +346,30 @@ func relevantRanked(m *memory.Service, prompt string, vector []string) (records 
 		}
 		p, err := m.RecallAllNamed(query, names(q), l, contextRecallLimit)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, false, err
 		}
 		packets = append(packets, p)
 		if l := eitherOrLeads(q); l != nil {
 			if p, err = m.RecallAllNamed(query, names(q), l, contextRecallLimit); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, false, err
 			}
 			reached = true
 		}
 		withLeads = append(withLeads, p)
 	}
-	records, conflicts = defaultGate.Choose(packets, vector)
-	if !reached {
+	return packets, withLeads, reached, nil
+}
+
+// relevantGated is relevantRanked with a chosen gate and meaning search's
+// scores, which the fitted gate reads.
+func relevantGated(m *memory.Service, prompt string, vec meaning, gate Gate) (records []memory.Revision, added [][]memory.Revision, conflicts, addedConflicts []memory.RevisionConflict, err error) {
+	packets, withLeads, reached, err := recallPrompt(m, prompt)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	in := gateInput{m: m, prompt: prompt, packets: packets, meaning: vec}
+	records, conflicts = gate.Choose(in)
+	if !reached || !gate.Leads() {
 		return records, nil, conflicts, nil, nil
 	}
 	titled, newer := map[string]bool{}, map[string]memory.Revision{}
@@ -368,7 +385,8 @@ func relevantRanked(m *memory.Service, prompt string, vector []string) (records 
 		has := func(r memory.Revision) bool { return r.ID == id }
 		return slices.ContainsFunc(records, has) || slices.ContainsFunc(added, func(unit []memory.Revision) bool { return slices.ContainsFunc(unit, has) })
 	}
-	more, moreConflicts := defaultGate.Choose(withLeads, vector)
+	in.packets = withLeads
+	more, moreConflicts := gate.Choose(in)
 	for _, r := range more {
 		if !titled[r.ID] || kept(r.ID) {
 			continue
@@ -411,7 +429,28 @@ func choose(packets []memory.Packet) ([]memory.Revision, []memory.RevisionConfli
 // is the default; the fitted gate is built in #296 PR 4b, off by default.
 type Gate interface {
 	Version() string
-	Choose(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict)
+	Choose(in gateInput) ([]memory.Revision, []memory.RevisionConflict)
+	// Leads reports whether the gate also judges an either-or prompt's
+	// recall with its options as leads (2.x's rules do).
+	Leads() bool
+}
+
+// gateInput is what a gate judges one prompt on.
+type gateInput struct {
+	m      *memory.Service
+	prompt string
+	// packets are 2.x's recalls of the whole prompt (first) and its
+	// clauses.
+	packets []memory.Packet
+	// meaning is meaning search's ranking; empty without an embedder.
+	meaning meaning
+}
+
+// meaning is meaning search's ranking of one query: record IDs, best
+// first, and each one's cosine similarity (its best piece's).
+type meaning struct {
+	ids     []string
+	cosines []float64
 }
 
 // rulesGate is 2.x's rules (relevance and choose), unchanged in meaning:
@@ -421,9 +460,11 @@ type rulesGate struct{}
 
 func (rulesGate) Version() string { return EvaluationGateVersion }
 
-func (rulesGate) Choose(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict) {
-	return chooseRanked(packets, vector)
+func (rulesGate) Choose(in gateInput) ([]memory.Revision, []memory.RevisionConflict) {
+	return chooseRanked(in.packets, in.meaning.ids)
 }
+
+func (rulesGate) Leads() bool { return true }
 
 // defaultGate is the gate every per-prompt lookup uses.
 var defaultGate Gate = rulesGate{}
@@ -525,6 +566,16 @@ func memoryContext(m *memory.Service, in ContextInput, session *contextSession) 
 // memoryContextRanked is memoryContext with meaning search: vectors ranks
 // a prompt's records by meaning (nil, or a nil result, means keyword-only).
 func memoryContextRanked(m *memory.Service, in ContextInput, session *contextSession, vectors func(prompt string) []string) (contextResult, error) {
+	var scored func(string) meaning
+	if vectors != nil {
+		scored = func(p string) meaning { return meaning{ids: vectors(p)} }
+	}
+	return memoryContextGated(m, in, session, scored, defaultGate)
+}
+
+// memoryContextGated is memoryContextRanked with a chosen gate and meaning
+// search's scores.
+func memoryContextGated(m *memory.Service, in ContextInput, session *contextSession, vectors func(prompt string) meaning, gate Gate) (contextResult, error) {
 	budget := contextDefaultBytes
 	if in.BudgetBytes != nil {
 		budget = *in.BudgetBytes
@@ -540,11 +591,11 @@ func memoryContextRanked(m *memory.Service, in ContextInput, session *contextSes
 	case "prompt":
 		var p memory.Packet
 		var err error
-		var vector []string
+		var vec meaning
 		if vectors != nil {
-			vector = vectors(in.Prompt)
+			vec = vectors(in.Prompt)
 		}
-		if p.Current, added, p.Conflicts, addedConflicts, err = relevantRanked(m, in.Prompt, vector); err != nil {
+		if p.Current, added, p.Conflicts, addedConflicts, err = relevantGated(m, in.Prompt, vec, gate); err != nil {
 			return contextResult{}, err
 		}
 		p.Current = session.fresh(p.Current)

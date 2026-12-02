@@ -34,6 +34,10 @@ type evalEngine struct {
 	m *memory.Service
 	// vectors ranks records by meaning; nil keeps ranking keyword-only.
 	vectors func(query string, allow func(scope string) bool) []string
+	// scored is vectors with each record's cosine; gate is the per-prompt
+	// gate (the rules gate when nil).
+	scored func(query string, allow func(scope string) bool) meaning
+	gate   Gate
 	// fallbacks counts queries meaning search couldn't rank (the embedder
 	// failed or missed evalVectorDeadline), which then ranked keyword-only.
 	fallbacks *atomic.Int64
@@ -62,23 +66,79 @@ func (e evalEngine) Search(query string, scope memory.Scope) ([]string, error) {
 // piece of m's signet is embedded through client into a fresh matrix
 // first. The caller runs the embedder (internal/embedder.Supervisor).
 func EvaluationEngineHybrid(ctx context.Context, m *memory.Service, client *embedder.Client) (evaluation.Engine, error) {
+	e, err := hybridEvalEngine(ctx, m, client)
+	return e, err
+}
+
+func hybridEvalEngine(ctx context.Context, m *memory.Service, client *embedder.Client) (evalEngine, error) {
 	store, err := m.Store()
 	if err != nil {
-		return nil, err
+		return evalEngine{}, err
 	}
 	db := store.DB().Reader()
 	matrix := embedder.NewMatrix()
 	if err := embedAll(ctx, client, matrix, db); err != nil {
-		return nil, err
+		return evalEngine{}, err
 	}
 	fallbacks := &atomic.Int64{}
-	return evalEngine{m: m, fallbacks: fallbacks, vectors: func(query string, allow func(string) bool) []string {
-		ids, err := rankByMeaning(ctx, client, matrix, db, query, allow, evalVectorDeadline)
+	scored := func(query string, allow func(string) bool) meaning {
+		v, err := rankByMeaningScored(ctx, client, matrix, db, query, allow, evalVectorDeadline)
 		if err != nil {
 			fallbacks.Add(1)
 		}
-		return ids
+		return v
+	}
+	return evalEngine{m: m, fallbacks: fallbacks, scored: scored, vectors: func(query string, allow func(string) bool) []string {
+		return scored(query, allow).ids
 	}}, nil
+}
+
+// EvaluationEngineFitted is EvaluationEngineHybrid with the shipped fitted
+// gate deciding the per-prompt context, and judge, when not nil, as its
+// second stage with deadline (the evaluation's own, generous like its
+// embedding deadline, or judgeDeadline when zero). Explicit search has no
+// gate and ranks as EvaluationEngineHybrid's does.
+func EvaluationEngineFitted(ctx context.Context, m *memory.Service, client, judge *embedder.Client, deadline time.Duration) (evaluation.Engine, error) {
+	e, err := hybridEvalEngine(ctx, m, client)
+	if err != nil {
+		return nil, err
+	}
+	fit, err := retrieval.Fitted()
+	if err != nil {
+		return nil, err
+	}
+	g := fittedGate{fit: fit, deadline: deadline}
+	if judge != nil {
+		g.judge = judge.Judge
+	}
+	e.gate = g
+	return e, nil
+}
+
+// GateVersion is the gate a report measured.
+func (e evalEngine) GateVersion() string {
+	if e.gate == nil {
+		return EvaluationGateVersion
+	}
+	return e.gate.Version()
+}
+
+// PromptSignals are the fitted gate's signals for prompt, and false when
+// the gate would leave it to the rules: no meaning ranking, or no
+// significant term. The fitting run reads them.
+func (e evalEngine) PromptSignals(prompt string) (retrieval.Signals, bool, error) {
+	if e.scored == nil {
+		return retrieval.Signals{}, false, nil
+	}
+	packets, _, _, err := recallPrompt(e.m, prompt)
+	if err != nil {
+		return retrieval.Signals{}, false, err
+	}
+	vec := e.scored(prompt, func(string) bool { return true })
+	if len(packets) == 0 || len(vec.ids) == 0 {
+		return retrieval.Signals{}, false, nil
+	}
+	return signalsOf(gateInput{packets: packets, meaning: vec}), true, nil
 }
 
 // hybridSearch ranks record IDs for an explicit search in one scope, at
@@ -148,11 +208,15 @@ func hybridSearch(m *memory.Service, vectors func(query string, allow func(strin
 var injectedRecord = regexp.MustCompile(`, ([a-z][a-z0-9-]{2,127}), device `)
 
 func (e evalEngine) Context(prompt string) ([]string, int, error) {
-	var vectors func(string) []string
-	if e.vectors != nil {
-		vectors = func(p string) []string { return e.vectors(p, func(string) bool { return true }) }
+	var scored func(string) meaning
+	if e.scored != nil {
+		scored = func(p string) meaning { return e.scored(p, func(string) bool { return true }) }
 	}
-	r, err := memoryContextRanked(e.m, ContextInput{Event: "prompt", Prompt: prompt}, nil, vectors)
+	gate := e.gate
+	if gate == nil {
+		gate = defaultGate
+	}
+	r, err := memoryContextGated(e.m, ContextInput{Event: "prompt", Prompt: prompt}, nil, scored, gate)
 	if err != nil {
 		return nil, 0, err
 	}

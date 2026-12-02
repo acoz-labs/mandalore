@@ -42,6 +42,9 @@ const FlapWindow = 5 * time.Minute
 type Supervisor struct {
 	cfg    Config
 	socket string
+	// judge runs the model as the fitted gate's second stage (chat
+	// completions) instead of as the embedder.
+	judge bool
 
 	// Logf receives each failure's detail, which may name local paths;
 	// Status.Message carries only fixed phrases, since health reaches agents.
@@ -93,6 +96,26 @@ func NewSupervisor(cfg *Config, stateDir string) (*Supervisor, error) {
 		s.socket = p
 	}
 	s.status = Status{Configured: true, Since: time.Now(), Message: "starting"}
+	return s, nil
+}
+
+// NewJudgeSupervisor is NewSupervisor for the fitted gate's second stage
+// (02-retrieval.md): the same supervision, a small relevance model served
+// for chat completions, in its own private directory and socket.
+func NewJudgeSupervisor(cfg *Config, stateDir string) (*Supervisor, error) {
+	if cfg == nil {
+		return nil, errors.New("the second stage needs a model")
+	}
+	s, err := NewSupervisor(cfg, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	s.judge = true
+	if cfg.Supervised() {
+		if s.socket, err = judgeSocketPath(stateDir); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
@@ -262,6 +285,13 @@ func (s *Supervisor) checkModel() error {
 // configuration but the model path and the socket. --offline stops any
 // download, --log-disable keeps request text out of its output.
 func (s *Supervisor) args() []string {
+	if s.judge {
+		// Three slots, one per candidate the second stage asks about at
+		// once; a short context, since each question is one prompt and one
+		// record.
+		return []string{"--model", s.cfg.Model, "--ctx-size", fmt.Sprint(3 * JudgeContext), "--parallel", "3",
+			"--host", s.socket, "--no-webui", "--offline", "--log-disable"}
+	}
 	// Three slots: the worker's two-item batches take two, so a prompt's
 	// query never waits behind indexing.
 	return []string{"--model", s.cfg.Model, "--embedding", "--pooling", "last",
