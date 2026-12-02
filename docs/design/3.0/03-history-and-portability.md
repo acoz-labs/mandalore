@@ -209,7 +209,7 @@ scene) say why they change in place, and the board keeps a change log.
   page the database at the recorded WAL point, and segments replay onto
   it. A `VACUUM INTO` or logical copy would renumber pages. Since #312 PR
   1 the file is read after the lock is released, under a pin (below).
-- **How long a snapshot held the lock** (as built in this PR). A snapshot
+- **How long a snapshot held the lock** (as #283 PR 4 built it). A snapshot
   read, signed, encrypted and spooled the file while holding the write
   lock, with about three copies of it in memory at once. Measured in a
   test on a developer machine (`TestMeasureSnapshotLock`,
@@ -369,6 +369,6 @@ scene) say why they change in place, and the board keeps a change log.
   is the checkpoint of whatever the WAL holds, at most about 4 MiB between
   the server's checkpoints. A writer's remaining wait in the checkpointed
   rows comes while the copy runs outside the lock, not from the lock; it
-  is likely the copy's disk and CPU use (reading the file, sealing it, and
-  syncing a spool object of the same size), which this test doesn't
-  separate.
+  is likely reading and encrypting the file competing for disk and CPU,
+  which this test doesn't separate. #312 PR 1's review ruled out the
+  spool object's sync and Go's garbage collector.

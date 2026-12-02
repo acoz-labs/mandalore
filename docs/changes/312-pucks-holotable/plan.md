@@ -54,6 +54,9 @@ it.
 
 | Deviation | Note and section | PR |
 | --- | --- | --- |
+| The sanitizer refuses nesting deeper than 256 elements, not 512: browsers flatten trees deeper than 512 and count the page's own wrappers, so a deeper block would render as a different tree than the one checked | 07, build decisions (#312 PR 2) | 2 |
+| The sanitizer counts formatting elements left open (`a`, `b`, `em`, `strong` and the rest of the parser's list) from the tokens before parsing, and refuses more than 32 open at once or more than 256 Ki summed over the text after them (`limit.exceeded`); it also caps the parsed tree at 200,000 nodes and writes output through a 256 KiB buffer. The parser copies every open one into each new paragraph, so without this a 6 KB input built a 266 MB tree | 07, build decisions (#312 PR 2) | 2 |
+| The sanitizer is built with the server's public URL and removes absolute links to the server's own host (any port, case or trailing dot), IPv4 hosts in forms other than four dotted decimal parts, and ports over 65535, so the server's own paths can't be linked in absolute form | 07, build decisions (#312 PR 2) | 2 |
 | PNG renders are rasterized from the renderer's own geometry, not by parsing its SVG; one geometry layer feeds both outputs, so the server has no SVG parser | 07, "Boards", Render | 7 |
 | Excalidraw 0.18.1 ships only ES modules that import their dependencies by bare name, so it is bundled locally with a pinned `esbuild` from an integrity-pinned lockfile; the committed output is what's embedded and checked | 07, "Boards", Excalidraw's bundle | 6 |
 | Page assets (Mandalore's page script and stylesheet, Excalidraw's bundle, stylesheet and fonts) are served at `/h/<digest>/<file>`, a third new public path beside `/p/` and `/b/` | 07, "Boards"; 13, "New public paths" | 4 |
@@ -381,7 +384,9 @@ except for the elements marked "with content".
   (as browsers do), must be printable ASCII with no whitespace, backslash
   or control character, and either:
   - an absolute `http` or `https` URL with an ASCII host name or IP
-    literal, an optional port, no user information; or
+    literal other than the server's own host, an optional port up to
+    65535, no user information, and an IPv4 address only as four dotted
+    decimal parts; or
   - exactly a puck page path, `/p/puck-<ID alphabet>`, with nothing after
     it (no `/events`, `/edits`, `/render.*`, query or fragment); or
   - exactly `/creed`.
@@ -405,9 +410,11 @@ except for the elements marked "with content".
   both: `sanitize(sanitize(x)) == sanitize(x)`, and the output parsed in a
   `div` context and in a `template` context yields the tree it was
   serialized from.
-- **Limits**: 256 KiB before and after sanitizing; nesting deeper than 512
-  is refused with `limit.exceeded` before serializing; invalid UTF-8 is
-  `input.invalid`.
+- **Limits**: 256 KiB before and after sanitizing; nesting deeper than 256
+  is refused with `limit.exceeded` before serializing; more than 32
+  formatting elements open at once, or more than 256 Ki open elements
+  summed over the text after them, is `limit.exceeded` before parsing;
+  invalid UTF-8 is `input.invalid` (deviations, PR 2).
 
 ### The hostile-HTML table
 
