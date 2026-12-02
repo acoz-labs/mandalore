@@ -15,10 +15,10 @@ import (
 )
 
 type serverFlags struct {
-	signet, client, scope string
-	installation, format  string
-	label                 string // the one argument of server clients label
-	replace               bool
+	signet, client, scope, role string
+	installation, format        string
+	label                       string // the one argument of server clients label
+	replace                     bool
 }
 
 // serverConfig parses --config and the extra flags a command allows.
@@ -31,6 +31,7 @@ func serverConfig(name string, args []string, out io.Writer, allowed ...string) 
 	f.StringVar(&v.client, "client", "", "OAuth client ID")
 	f.StringVar(&v.installation, "installation", "", "OAuth client installation ID")
 	f.StringVar(&v.scope, "scope", "", "read or read-write")
+	f.StringVar(&v.role, "role", "", "agent or droid")
 	f.StringVar(&v.format, "format", "json", "json or text")
 	f.BoolVar(&v.replace, "replace", false, "Make the new passkey the only one")
 	// Arguments may sit between flags; only a command that allows "label"
@@ -81,7 +82,7 @@ func runServe(ctx context.Context, args []string, out, errout io.Writer) int {
 	return 0
 }
 
-const serverUsage = "Use server status|canon refresh|clients list|clients label|clients prune|clients revoke|clients set-scope|owner enroll|install-launchd --config FILE, server uninstall-launchd, or server migrate."
+const serverUsage = "Use server status|canon refresh|clients list|clients label|clients prune|clients revoke|clients set-scope|clients role|owner enroll|install-launchd --config FILE, server uninstall-launchd, or server migrate."
 
 func runServer(ctx context.Context, args []string, input io.Reader, out, errout io.Writer) int {
 	if len(args) == 0 {
@@ -190,6 +191,19 @@ func runClients(command string, args []string, out io.Writer) int {
 		}
 		return emit(out, api.Success(map[string]any{"client": f.client, "revoked": true, "installations": n,
 			"notice": fmt.Sprintf("Revoked the client and every installation of it (%d). To revoke one, use --installation ID from server clients list.", n)}))
+	case "role":
+		c, f, code, ok := serverConfig("server clients role", args, out, "installation", "role")
+		if !ok || f.installation == "" || f.role == "" {
+			return orUsage(out, code, ok, "Use server clients role --config FILE --installation ID --role agent|droid.")
+		}
+		if err := server.SetInstallationRole(c, f.installation, f.role); err != nil {
+			return emit(out, api.Failure("client.refused", err.Error(), false))
+		}
+		notice := "The installation is an agent again: it gets the ordinary tools on its next request."
+		if f.role == server.RoleDroid {
+			notice = "The installation is the droid: on its next request it gets droid_claim and droid_report and no ordinary write tool."
+		}
+		return emit(out, api.Success(map[string]any{"installation": f.installation, "role": f.role, "notice": notice}))
 	case "set-scope":
 		c, f, code, ok := serverConfig("server clients set-scope", args, out, "client", "installation", "scope", "signet")
 		if !ok || (f.client == "") == (f.installation == "") || f.scope == "" {
@@ -261,4 +275,29 @@ func orUsage(out io.Writer, code int, parsed bool, usage string) int {
 		return code
 	}
 	return bad(out, usage)
+}
+
+const upkeepUsage = "Use upkeep revert --config FILE [--signet SLUG] JOB: undo a droid job's fixes."
+
+// runUpkeep serves `mandalore upkeep revert`.
+func runUpkeep(args []string, out io.Writer) int {
+	if len(args) == 0 || args[0] != "revert" {
+		return bad(out, upkeepUsage)
+	}
+	c, f, code, ok := serverConfig("upkeep revert", args[1:], out, "signet", "label")
+	if !ok || f.label == "" {
+		return orUsage(out, code, ok, upkeepUsage)
+	}
+	reverted, err := server.RevertJob(c, f.signet, f.label)
+	if err != nil {
+		return emit(out, api.Failure("upkeep.revert_failed", err.Error(), false))
+	}
+	left := 0
+	for _, r := range reverted {
+		if r.By == "" {
+			left++
+		}
+	}
+	return emit(out, api.Success(map[string]any{"job_id": f.label, "revisions": reverted,
+		"notice": fmt.Sprintf("Reverted %d of the job's %d revisions; %d records changed since and were left as they are.", len(reverted)-left, len(reverted), left)}))
 }

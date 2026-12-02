@@ -112,6 +112,34 @@ server. It tells the owner when a model or gate change would hurt their own
 signet; it never leaves the server and is never part of the public
 evaluation.
 
+### Build decisions (issue 2, #296 PR 7)
+
+- **The droid writes only through its report.** A droid installation is
+  listed no ordinary write tool and no `proposal_decide`, and the call path
+  refuses each with `access.denied` from the request's own role, so
+  "proposals only" can't be bypassed and it can't accept its own proposal.
+  The role is read from `server.db` at every request and is part of the
+  handler cache key.
+- **What `tidy` applies**: revisions of a `fact` or `project-state`
+  record only, written with the job's ID and `upkeep: tidy: <reason>`;
+  every other kind, and anything protected, becomes a proposal. The
+  droid's `label` action is refused in build 2 (only `findability` uses
+  it, with builds 3 and 4).
+- **A report names each record once** and its current revision IDs; the
+  writes in one report share one transaction and one write time.
+- **Limits**: a report over the job's limits or the bounty's daily fixes is
+  refused whole; proposals over the signet's open limit are dropped and
+  counted, and no tidy is queued while it is reached.
+- **Proposals hold a revise or withdraw action.** `proposal_decide`
+  records the decision without a `request_id`: deciding again the same way
+  returns the decision, the other way is `proposal.decided`. A proposal
+  whose record changed is left out of listings at once and lapsed by the
+  hourly `droid` task or when decided.
+- **The tidy trigger** reads a record's saved scope, so a record moved
+  into a bounty counts for the bounty it was saved in.
+- **`mandalore upkeep revert`** writes as the owner on the signet's server
+  device.
+
 ## Reasons
 
 - Keeping models out of the server keeps it small and provider-neutral; any

@@ -54,6 +54,9 @@ var descriptions = map[string]string{
 	"signet_status":   "Health, backup, the embedder, adoption sources and upkeep backlog, and what the server has seen of this harness: duties carried out and missing, the Creed version it reported, errors by tool.",
 	"memory_move":     "Move a misfiled record to another scope, keeping its record_id, kind, content and history, rather than saving a copy and withdrawing the original. Needs the current revision IDs and move_heads from get, and a reason. Use one new request_id per move; retry an ambiguous response with identical input and the same request_id.",
 	"memory_withdraw": "Withhold a record from search and context without deleting its history. Needs the current content and visibility heads from get, and a reason. Use one new request_id per decision; retry an ambiguous response with identical input and the same request_id.",
+	"droid_claim":     "Claim one upkeep job (the droid only): its type, bounty, inputs, instructions, allowed actions and limits, leased for 20 minutes. Do the job by reading with get, search and bounty_prime, then report it with droid_report; write nothing else. No job queued returns job null.",
+	"droid_report":    "Report a claimed job's actions at once (the droid only): revise, withdraw and propose, each naming a record's current revision IDs and a reason. The server checks the whole report against the job's contract, applies small fixes as labelled revisions and makes the rest proposals for the user.",
+	"proposal_decide": "Record the user's answer to an upkeep proposal (bounty_prime lists open ones): accept applies the proposed action as your write, decline closes it. Ask the user first; never decide for them.",
 	"memory_restore":  "Restore a withdrawn record. Needs the current content and visibility heads from get, and a reason. Use one new request_id per decision; retry an ambiguous response with identical input and the same request_id.",
 }
 
@@ -120,7 +123,9 @@ func catalog() map[string]api.Operation {
 // handler returns the client's MCP handler, built once per installation and
 // scope. The caller holds s.mu.
 func (s *signet) handler(c Client) http.Handler {
-	key := c.ID + "\x00" + c.Installation + "\x00" + c.Kind + "\x00" + c.Harness + "\x00" + string(c.Scope)
+	// The role is part of the key: a role change takes effect on the
+	// installation's next request, with the tools that role gets.
+	key := c.ID + "\x00" + c.Installation + "\x00" + c.Kind + "\x00" + c.Harness + "\x00" + string(c.Scope) + "\x00" + c.Role
 	if h, ok := s.handlers[key]; ok {
 		return h
 	}
@@ -171,6 +176,13 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	if !c.CanWrite() {
 		return server
 	}
+	if c.Droid() {
+		// A droid writes only through its report.
+		add("droid_claim", schema(new(ClaimInput)), false)
+		add("droid_report", schema(new(ReportInput)), false)
+		return server
+	}
+	add("proposal_decide", schema(new(DecideInput)), false)
 	for _, name := range s.foundlingTools(true) {
 		add(name, ops[name].InputSchema, false)
 	}
@@ -186,7 +198,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 func isWrite(name string) bool {
 	switch name {
 	case "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
-		"memory_save", "journal_add", "bounty_save":
+		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report":
 		return true
 	}
 	return false
@@ -212,6 +224,22 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 	}
 	if isWrite(name) && !c.CanWrite() {
 		return result(api.Failure("access.denied", "This client is read-only.", false))
+	}
+	// Checked on every call, whatever the listing: the role comes with the
+	// request's client.
+	if refusedToDroid(c, name) {
+		if c.Droid() {
+			return result(api.Failure("access.denied", "A droid installation writes only through droid_report.", false))
+		}
+		return result(api.Failure("access.denied", "Only a droid installation claims and reports upkeep jobs.", false))
+	}
+	switch name {
+	case "droid_claim":
+		return result(s.droidClaim(c, raw))
+	case "droid_report":
+		return result(s.droidReport(c, raw))
+	case "proposal_decide":
+		return result(s.proposalDecide(ctx, c, raw))
 	}
 	switch name {
 	case "creed_get":

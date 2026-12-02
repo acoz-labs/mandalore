@@ -147,6 +147,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	if len(args) > 0 && args[0] == "eval" {
 		return runEval(args[1:], out)
 	}
+	if len(args) > 0 && args[0] == "upkeep" {
+		return runUpkeep(args[1:], out)
+	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrate3(ctx, args[1:], out)
 	}

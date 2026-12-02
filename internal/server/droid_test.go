@@ -1,0 +1,252 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/droid"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/testfixture"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+)
+
+const droidToken = "token-d1-droid-upkeep"
+
+// droidConfig is testConfig with a droid test client, d1.
+func droidConfig(t *testing.T, sig testfixture.ServerSignet) Config {
+	c := testConfig(t, sig)
+	c.TestClients = append(c.TestClients, TestClient{ID: "d1", Kind: "droid-harness", Scope: ScopeReadWrite, Token: droidToken, Signets: []string{"a"}, Role: RoleDroid})
+	return c
+}
+
+// ordinaryWrites are the writes a droid is refused, with arguments that
+// would succeed for an agent where that's easy to build.
+func ordinaryWrites() []string {
+	return []string{"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "foundling_promote", "foundling_canon_promote", "proposal_decide"}
+}
+
+// Acceptance 5, the tidy part: a droid installation claims tidy, reads with
+// get and search, and reports a revision (applied, labelled with the job)
+// and a withdrawal (a proposal, not applied); an agent sees the proposal
+// at session start and in bounty_prime, and accepts one and declines
+// another with proposal_decide.
+func TestDroidTidyEndToEnd(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "tidy")
+	s, h, _ := startServer(t, droidConfig(t, sig))
+	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
+	garden := map[string]any{"kind": "project", "id": "garden"}
+	save := func(id, summary string) map[string]any {
+		a := saveArgs(id, summary)
+		a["record"].(map[string]any)["scope"] = garden
+		a["record"].(map[string]any)["kind"] = "fact"
+		a["record"].(map[string]any)["basis"] = "observation"
+		return okResult(t, agent, "memory_save", a)
+	}
+	pine := save("tidy-request-0000001", "The beds are pine")
+	cedar := save("tidy-request-0000002", "The beds were rebuilt in cedar")
+	twin := save("tidy-request-0000003", "The beds were rebuilt in cedar, again")
+	// The droid upkeep queues tidy for the bounty with new records.
+	for _, g := range s.signets {
+		if r := s.droidUpkeep(g); r.State != "ok" || !strings.Contains(r.Message, "1 jobs queued (1 new)") {
+			t.Fatalf("droid upkeep: %+v", r)
+		}
+	}
+	claimed := okResult(t, robot, "droid_claim", map[string]any{"types": []string{"tidy"}})
+	job := claimed["job"].(map[string]any)
+	if job["type"] != "tidy" || job["scope"] != "project:garden" || claimed["instructions"] == "" || asJSON(job["allowed"]) != `["revise","withdraw","propose"]` {
+		t.Fatalf("claim: %v", claimed)
+	}
+	jobID := job["job_id"].(string)
+	// The droid reads as any agent.
+	okResult(t, robot, "search", map[string]any{"query": "beds", "scope": garden})
+	heads := func(rec string) (c, v []any) {
+		st := okResult(t, robot, "get", map[string]any{"id": rec})["visibility"].(map[string]any)["visibility"].(map[string]any)
+		return st["content_heads"].([]any), st["visibility_heads"].([]any)
+	}
+	pc, _ := heads(pine["record_id"].(string))
+	tc, tv := heads(twin["record_id"].(string))
+	report := okResult(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{
+		map[string]any{"kind": "revise", "record_id": pine["record_id"], "expected_content_heads": pc, "summary": "The beds were pine; replaced by cedar",
+			"body": "Replaced by " + cedar["record_id"].(string) + ".", "reason": "superseded by a newer record"},
+		map[string]any{"kind": "withdraw", "record_id": twin["record_id"], "expected_content_heads": tc, "expected_visibility_heads": tv, "reason": "duplicate of " + cedar["record_id"].(string)},
+	}})
+	if len(report["applied"].([]any)) != 1 || len(report["proposals"].([]any)) != 1 || report["converted"] != float64(1) {
+		t.Fatalf("report: %v", report)
+	}
+	revision := okResult(t, agent, "get", map[string]any{"id": pine["record_id"]})["record"].(map[string]any)
+	if !strings.Contains(asJSON(revision), "upkeep: tidy: superseded by a newer record") {
+		t.Errorf("the fix isn't labelled: %v", revision)
+	}
+	store, _ := s.signets["/mcp"].memory.Store()
+	var writtenBy string
+	store.DB().Reader().QueryRow("SELECT w.job_id FROM revisions r JOIN writes w ON w.write_id = r.write_id WHERE r.revision_id = ?", report["applied"].([]any)[0]).Scan(&writtenBy)
+	if writtenBy != jobID {
+		t.Errorf("writes.job_id %q, want %q", writtenBy, jobID)
+	}
+	if _, v := heads(twin["record_id"].(string)); len(v) != 0 {
+		t.Error("the withdrawal was applied")
+	}
+	// The agent's next session on the bounty raises it.
+	_, start := call(t, agent, "memory_context", map[string]any{"event": "session-start", "shape": "text", "bounty": garden})
+	if !strings.Contains(start, "1 upkeep proposals are open for this bounty") {
+		t.Errorf("session start: %s", start)
+	}
+	prime := okResult(t, agent, "bounty_prime", map[string]any{"scope": garden})
+	proposals := prime["proposals"].([]any)
+	if len(proposals) != 1 || proposals[0].(map[string]any)["action"].(map[string]any)["kind"] != "withdraw" {
+		t.Fatalf("bounty_prime proposals: %v", proposals)
+	}
+	id := proposals[0].(map[string]any)["proposal_id"].(string)
+	if d := okResult(t, agent, "proposal_decide", map[string]any{"proposal_id": id, "decision": "accept"}); d["state"] != "accepted" || d["id"] == "" {
+		t.Fatalf("accept: %v", d)
+	}
+	if _, v := heads(twin["record_id"].(string)); len(v) != 1 {
+		t.Error("the accepted withdrawal wasn't applied")
+	}
+	if r := okResult(t, agent, "search", map[string]any{"query": "cedar again", "scope": garden}); strings.Contains(asJSON(r["records"]), twin["record_id"].(string)) {
+		t.Error("the withdrawn duplicate is still found")
+	}
+	// A second job's proposal, declined.
+	pid := proposeWithdrawal(t, s.signets["/mcp"], cedar["record_id"].(string), memory.Scope{Kind: "project", ID: "garden"})
+	if d := okResult(t, agent, "proposal_decide", map[string]any{"proposal_id": pid, "decision": "decline"}); d["state"] != "declined" {
+		t.Errorf("decline: %v", d)
+	}
+	if code := failCode(t, agent, "proposal_decide", map[string]any{"proposal_id": pid, "decision": "accept"}); code != "proposal.decided" {
+		t.Errorf("accepting a declined proposal: %s", code)
+	}
+	// Reverting the job restores the fixed record.
+	reverted, err := RevertJob(s.config, "a", jobID)
+	if err != nil || len(reverted) != 1 || reverted[0].By == "" {
+		t.Fatalf("revert: %+v %v", reverted, err)
+	}
+	if r := okResult(t, agent, "get", map[string]any{"id": pine["record_id"]}); !strings.Contains(asJSON(r), "revert upkeep job "+jobID) {
+		t.Errorf("after revert: %v", r)
+	}
+}
+
+// A droid is refused every ordinary write and proposal_decide: a raw
+// tools/call fails (they aren't listed), and the call path refuses them
+// with access.denied whatever the listing, leased or not. An agent neither
+// sees nor can call the droid tools; a read-only droid can't claim.
+func TestDroidRefusals(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "droidrefusals")
+	s, h, _ := startServer(t, droidConfig(t, sig))
+	robot, agent := connect(t, h, "/mcp", droidToken), connect(t, h, "/mcp", writeToken)
+	listed := toolNamesOf(t, robot)
+	for _, name := range ordinaryWrites() {
+		if slices.Contains(listed, name) {
+			t.Errorf("the droid is listed %s", name)
+		}
+	}
+	if !slices.Contains(listed, "droid_claim") || !slices.Contains(listed, "droid_report") || !slices.Contains(listed, "get") {
+		t.Errorf("droid tools: %v", listed)
+	}
+	if agentTools := toolNamesOf(t, agent); slices.Contains(agentTools, "droid_claim") || slices.Contains(agentTools, "droid_report") || !slices.Contains(agentTools, "proposal_decide") {
+		t.Errorf("agent tools: %v", agentTools)
+	}
+	g := s.signets["/mcp"]
+	d1 := Client{ID: "d1", Kind: "droid-harness", Scope: ScopeReadWrite, Role: RoleDroid}
+	rec := okResult(t, agent, "memory_save", saveArgs("refusal-request-0001", "A record"))["record_id"].(string)
+	own := proposeWithdrawal(t, g, rec, memory.Scope{Kind: "signet", ID: sig.SignetID})
+	refused := func(when string) {
+		t.Helper()
+		for _, name := range ordinaryWrites() {
+			args := map[string]any{"proposal_id": own, "decision": "accept"}
+			if name != "proposal_decide" {
+				args = saveArgs("refused-request-00001", "Must not save")
+			}
+			if text := rawCallAs(t, h, droidToken, name, args, nil); !strings.Contains(text, "unknown tool") {
+				t.Errorf("%s, raw %s: %s", when, name, text)
+			}
+			raw, _ := json.Marshal(args)
+			if res := g.call(context.Background(), d1, name, raw); !res.IsError || !strings.Contains(textOf(res), "access.denied") {
+				t.Errorf("%s, call path %s: %s", when, name, textOf(res))
+			}
+		}
+	}
+	refused("not leased")
+	okResult(t, agent, "memory_save", func() map[string]any {
+		a := saveArgs("refusal-request-0002", "A bounty record")
+		a["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "refusals"}
+		return a
+	}())
+	if _, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:refusals", nil, s.now()); err != nil {
+		t.Fatal(err)
+	}
+	if c := okResult(t, robot, "droid_claim", map[string]any{}); c["job"] == nil {
+		t.Fatalf("claim: %v", c)
+	}
+	refused("leased")
+	if v, _ := g.memory.VisibilityHistory(rec, 0, 1); len(v.State.VisibilityHeads) != 0 {
+		t.Error("the droid's own proposal was applied")
+	}
+	// Only a droid claims; only with a read-write grant.
+	for _, c := range []Client{{ID: "c1", Kind: "claude-code", Scope: ScopeReadWrite}, {ID: "d2", Kind: "droid-harness", Scope: ScopeRead, Role: RoleDroid}} {
+		for _, name := range droidTools {
+			if res := g.call(context.Background(), c, name, []byte(`{}`)); !res.IsError || !strings.Contains(textOf(res), "access.denied") {
+				t.Errorf("%s %s: %s", c.ID, name, textOf(res))
+			}
+		}
+	}
+	if text := rawCallAs(t, h, writeToken, "droid_claim", map[string]any{}, nil); !strings.Contains(text, "unknown tool") {
+		t.Errorf("an agent's raw droid_claim: %s", text)
+	}
+}
+
+// The owner's role change applies on the installation's next request,
+// through the cached handler: agent to droid loses every ordinary write,
+// and back regains them.
+func TestRoleChangeAppliesOnTheNextRequest(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "rolechange")
+	e := startOAuth(t, sig)
+	e.enrollOwner(t)
+	h, err := auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
+		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
+			ClientName: "Synthetic Upkeep", RedirectURIs: []string{"http://127.0.0.1:43124/callback"}, GrantTypes: []string{"authorization_code", "refresh_token"}}},
+		AuthorizationCodeFetcher: e.fetcher(t, ScopeReadWrite), RequestRefreshToken: true, Client: e.agent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := e.connect(t, "/mcp", h)
+	if !slices.Contains(toolNamesOf(t, session), "memory_save") {
+		t.Fatal("an agent without memory_save")
+	}
+	okResult(t, session, "memory_save", saveArgs("role-request-0000001", "Saved as an agent"))
+	clients, err := Clients(e.config)
+	if err != nil || len(clients) != 1 || clients[0].Role != RoleAgent {
+		t.Fatalf("clients: %+v %v", clients, err)
+	}
+	installation := clients[0].Installation
+	if err := SetInstallationRole(e.config, installation, RoleDroid); err != nil {
+		t.Fatal(err)
+	}
+	tools := toolNamesOf(t, session)
+	if slices.Contains(tools, "memory_save") || !slices.Contains(tools, "droid_claim") {
+		t.Errorf("as the droid: %v", tools)
+	}
+	if _, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_save", Arguments: saveArgs("role-request-0000002", "Must not save")}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+		t.Errorf("the droid saved: %v", err)
+	}
+	if clients, _ := Clients(e.config); clients[0].Role != RoleDroid {
+		t.Errorf("listed role %s", clients[0].Role)
+	}
+	if err := SetInstallationRole(e.config, installation, RoleAgent); err != nil {
+		t.Fatal(err)
+	}
+	// The SDK client closes a session after an unknown tool; the same
+	// installation connects again with its token.
+	session = e.connect(t, "/mcp", h)
+	okResult(t, session, "memory_save", saveArgs("role-request-0000003", "Saved as an agent again"))
+	if err := SetInstallationRole(e.config, installation, "robot"); err == nil {
+		t.Error("an unknown role accepted")
+	}
+	if err := SetInstallationRole(e.config, "installation-unknown", RoleDroid); err == nil {
+		t.Error("an unknown installation accepted")
+	}
+}

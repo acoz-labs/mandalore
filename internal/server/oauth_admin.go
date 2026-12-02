@@ -16,12 +16,14 @@ import (
 // client with none, for `server clients list`. Installations of a client ID
 // metadata document share its ID, so each is listed on its own.
 type ClientInfo struct {
-	ID           string           `json:"id"`
-	Installation string           `json:"installation,omitempty"`
-	Label        string           `json:"label"`
-	Hint         string           `json:"hint"`
-	Name         string           `json:"name"`
-	Kind         string           `json:"kind"`
+	ID           string `json:"id"`
+	Installation string `json:"installation,omitempty"`
+	Label        string `json:"label"`
+	Hint         string `json:"hint"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	// Role is an approved installation's: agent, or droid (11-droid.md).
+	Role         string           `json:"role,omitempty"`
 	Status       string           `json:"status"` // pending, approved or expired
 	Registered   time.Time        `json:"registered"`
 	FirstSeen    time.Time        `json:"first_seen,omitzero"`
@@ -72,6 +74,11 @@ func Clients(c Config) ([]ClientInfo, error) {
 				info := base
 				info.Installation, info.Status, info.FirstSeen, info.LastUsed, info.Grants = in.ID, "approved", in.FirstSeen, in.LastUsed, maps.Clone(in.Grants)
 				info.Label, info.Hint, info.Tokens = in.Label, in.Hint, live[in.ID]
+				info.Role = RoleAgent
+				var role string
+				if store.db.DB.Reader.QueryRowContext(bg, "SELECT role FROM installations WHERE installation_id = ?", in.ID).Scan(&role) == nil {
+					info.Role = role
+				}
 				if st.expired(in, live, now) {
 					info.Status = "expired"
 				}
@@ -237,4 +244,26 @@ func setScope(c Config, slug string, scope Scope, target func(*oauthState) ([]*i
 		}
 		return nil
 	})
+}
+
+// SetInstallationRole marks an installation as the droid (11-droid.md) or
+// back as an agent. It is stored in server.db, which every OAuth save
+// keeps, and a running server reads it at each request.
+func SetInstallationRole(c Config, id, role string) error {
+	if role != RoleAgent && role != RoleDroid {
+		return errors.New(`role must be "agent" or "droid"`)
+	}
+	store, err := adminStore(c)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	res, err := store.db.DB.Writer.ExecContext(bg, "UPDATE installations SET role = ? WHERE installation_id = ?", role, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("unknown installation %q", id)
+	}
+	return nil
 }

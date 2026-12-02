@@ -107,8 +107,24 @@ type Action struct {
 	Reason  string `json:"reason,omitempty"`
 	// Proposal and Rationale make a propose action: the action proposed
 	// (revise or withdraw) and why.
-	Proposal  *Action `json:"proposal,omitempty"`
-	Rationale string  `json:"rationale,omitempty"`
+	Proposal  *Proposed `json:"proposal,omitempty"`
+	Rationale string    `json:"rationale,omitempty"`
+}
+
+// Proposed is the action a propose action proposes: an Action without a
+// proposal of its own.
+type Proposed struct {
+	Kind            string   `json:"kind"`
+	RecordID        string   `json:"record_id"`
+	ContentHeads    []string `json:"expected_content_heads"`
+	VisibilityHeads []string `json:"expected_visibility_heads,omitempty"`
+	Summary         string   `json:"summary,omitempty"`
+	Body            string   `json:"body,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
+}
+
+func (p Proposed) action() Action {
+	return Action{Kind: p.Kind, RecordID: p.RecordID, ContentHeads: p.ContentHeads, VisibilityHeads: p.VisibilityHeads, Summary: p.Summary, Body: p.Body, Reason: p.Reason}
 }
 
 // Errors a claim, report or decision can return.
@@ -285,6 +301,13 @@ func targets(m *memory.Service, scope string, actions []Action) (map[string]targ
 	return out, nil
 }
 
+// fixable lists, per job type, the record kinds its revisions may be
+// applied to: tidy revises an older fact or project-state record to say
+// which newer record replaces it (11-droid.md, first jobs).
+var fixable = map[string][]string{
+	TypeTidy: {"fact", "project-state"},
+}
+
 // protected reports whether a change to r may only be proposed: the user's
 // own decisions, preferences and directions (11-droid.md).
 func protected(r memory.Revision) bool {
@@ -345,7 +368,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			if a.Proposal == nil || (a.Proposal.Kind != KindRevise && a.Proposal.Kind != KindWithdraw) || strings.TrimSpace(a.Rationale) == "" {
 				return out, fmt.Errorf("%w: a proposal needs a revise or withdraw action and a rationale", ErrInvalid)
 			}
-			inner = *a.Proposal
+			inner = a.Proposal.action()
 		}
 		if inner.RecordID == "" || len(inner.ContentHeads) == 0 || strings.TrimSpace(inner.Reason) == "" && strings.TrimSpace(a.Rationale) == "" {
 			return out, fmt.Errorf("%w: every action names a record, its current heads and a reason", ErrInvalid)
@@ -372,7 +395,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		for _, a := range actions {
 			inner, rationale := a, a.Reason
 			if a.Kind == KindPropose {
-				inner, rationale = *a.Proposal, a.Rationale
+				inner, rationale = a.Proposal.action(), a.Rationale
 			}
 			t, ok := ts[inner.RecordID]
 			if !ok || !current(inner, t) {
@@ -380,7 +403,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				continue
 			}
 			switch {
-			case a.Kind == KindRevise && !protected(t.head):
+			case a.Kind == KindRevise && !protected(t.head) && slices.Contains(fixable[job.Type], t.head.Kind):
 				fixes = append(fixes, a)
 			case a.Kind == KindPropose:
 				proposals = append(proposals, proposal{inner, rationale})
@@ -753,4 +776,84 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// TidyEvery is how often one bounty may be tidied.
+const TidyEvery = 24 * time.Hour
+
+// QueueTidy queues tidy for each bounty with records written since its
+// last tidy job (by anyone but a droid job), at most once per TidyEvery,
+// unless the signet's open proposals are at the limit: a tidy job may
+// propose, and none is queued until some are decided (11-droid.md,
+// limits). It returns how many it queued.
+func QueueTidy(m *memory.Service, limits Limits, now time.Time) (int, error) {
+	store, err := m.Store()
+	if err != nil {
+		return 0, err
+	}
+	db := store.DB().Reader()
+	var open int
+	if err := db.QueryRow("SELECT count(*) FROM proposals WHERE state = 'open'").Scan(&open); err != nil {
+		return 0, err
+	}
+	if open >= limits.OpenProposals {
+		return 0, nil
+	}
+	rows, err := db.Query(`SELECT s.scope FROM scopes s WHERE s.kind <> 'signet'
+		AND COALESCE((SELECT max(created_at) FROM droid_jobs j WHERE j.type = ? AND j.scope = s.scope), 0) <= ?
+		AND EXISTS (SELECT 1 FROM revisions r JOIN writes w ON w.write_id = r.write_id JOIN records rec ON rec.record_id = r.record_id
+			WHERE rec.saved_scope = s.scope AND w.job_id IS NULL
+			AND w.at > COALESCE((SELECT max(created_at) FROM droid_jobs j WHERE j.type = ? AND j.scope = s.scope), 0))
+		ORDER BY s.scope`, TypeTidy, nanos(now.Add(-TidyEvery)), TypeTidy)
+	if err != nil {
+		return 0, err
+	}
+	var scopes []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		scopes = append(scopes, s)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, s := range scopes {
+		queued, err := Enqueue(m, TypeTidy, s, map[string]any{}, now)
+		if err != nil {
+			return n, err
+		}
+		if queued {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Backlog is the queue's state for health and signet_status.
+type Backlog struct {
+	Queued int `json:"queued"`
+	Leased int `json:"leased"`
+	// Failed counts jobs failed in the last week (not reported in three
+	// leases).
+	Failed int `json:"failed_last_week"`
+	Open   int `json:"open_proposals"`
+}
+
+// Queue reports the backlog.
+func Queue(m *memory.Service, now time.Time) (Backlog, error) {
+	var b Backlog
+	store, err := m.Store()
+	if err != nil {
+		return b, err
+	}
+	err = store.DB().Reader().QueryRow(`SELECT
+		(SELECT count(*) FROM droid_jobs WHERE state = 'queued'),
+		(SELECT count(*) FROM droid_jobs WHERE state = 'leased'),
+		(SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND finished_at >= ?),
+		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Open)
+	return b, err
 }

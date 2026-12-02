@@ -513,14 +513,19 @@ local CLI commands (`mandalore memory …` and `mandalore call`) until the
 | `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted), with conflicts apart; `in: ["journal"]` adds journal entries, newest first for an empty query |
 | `get` | read | A record (revisions, moves, visibility decisions and current heads) or a journal entry by ID; an ID two items share needs `type` |
 | `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
-| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`) |
+| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` |
 | `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted. A session start begins with notices: one line per failing check, one for all warnings, a one-time line when a reported check recovers, the Creed-change line while `creed_version` is older than the server's, and once a day a pointer to the Creed for a harness that sends no version |
 | `creed_get` | read | The Creed: `creed_version`, `revision`, the Markdown text and the duties as JSON. The resource `mandalore://creed` holds the same text |
-| `signet_status` | read | This signet's and the server's health checks with their worst state, backup, the embedder (`up`, `down`, `refused` or `off`), adoption sources, the vector queue, and the calling installation's fit over 14 days: duties seen and missing, the Creed version it reported, calls and errors by tool |
+| `signet_status` | read | This signet's and the server's health checks with their worst state, backup, the embedder (`up`, `down`, `refused` or `off`), adoption sources, the vector queue and the droid's jobs and open proposals, and the calling installation's fit over 14 days: duties seen and missing, the Creed version it reported, calls and errors by tool |
 | `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
 | `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |
+| `proposal_decide` | read-write, agents | Record the user's answer to an upkeep proposal: `accept` applies its action as the agent's write (the proposal ID in the change reason), `decline` closes it. Deciding again the same way returns the decision; a proposal whose record changed lapses |
+| `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job, and report its actions at once ([the droid](server.md#the-droid)) |
+
+A session start that names its `bounty` also gets a line for that
+bounty's open upkeep proposals, and one for the signet-wide ones.
 
 The 3.0 writes record no transport session, take a `request_id` and
 return 2.x's receipts and error codes.

@@ -46,6 +46,9 @@ type Config struct {
 	// Embedder is meaning search's model (docs/server.md); without it the
 	// server runs keyword-only.
 	Embedder *embedder.Config `json:"embedder,omitempty"`
+	// Droid sets the droid's limits (docs/server.md); without it, the
+	// design's.
+	Droid *DroidConfig `json:"droid,omitempty"`
 }
 
 // ServerDB is the server's own state database, in state_dir, where
@@ -84,6 +87,8 @@ type TestClient struct {
 	Scope   Scope    `json:"scope"`
 	Token   string   `json:"token"`
 	Signets []string `json:"signets"`
+	// Role is "droid" for a droid test client; empty or "agent" otherwise.
+	Role string `json:"role,omitempty"`
 }
 
 const (
@@ -222,6 +227,9 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if err := c.Droid.validate(); err != nil {
+		return err
+	}
 	if c.CanonRefreshMinutes != 0 && (c.CanonRefreshMinutes < 1 || c.CanonRefreshMinutes > 1440) {
 		return errors.New("canon_refresh_minutes requires 1–1440")
 	}
@@ -232,6 +240,9 @@ func (c Config) Validate() error {
 	for _, t := range c.TestClients {
 		if t.ID == "" || ids[t.ID] || strings.TrimSpace(t.Kind) == "" || !t.Scope.valid() || len(t.Token) < 16 || tokens[t.Token] || len(t.Signets) == 0 {
 			return errors.New("each test client needs a unique id, a kind, a scope, a unique token of 16+ bytes and signets")
+		}
+		if t.Role != "" && t.Role != RoleAgent && t.Role != RoleDroid {
+			return fmt.Errorf("test client %s: role must be agent or droid", t.ID)
 		}
 		for _, slug := range t.Signets {
 			if !slugs[slug] {

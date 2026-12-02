@@ -680,7 +680,20 @@ of the 2.x tools in 6b, so neither review carries the other.
   3.0) and `docs/foundlings.md`; the MCP-surface note's PR 6b build
   decisions.
 
-### PR 7: the droid contract, proposals and `tidy`
+### PR 7: the droid contract, proposals and `tidy` (as built)
+
+As planned below, with the build decisions in the droid note (what
+`tidy` applies, one action per record, limit handling, `proposal_decide`
+without a `request_id`, the trigger's saved scope) and the Creed's
+version 2. Also built: `internal/memory`'s `Batch` (one transaction, one
+write time, for a report or a decision), `Authorship.JobID` for
+`writes.job_id`, installation roles in `server clients list`, and the
+droid's backlog in `signet_status`. Tests: `internal/droid` (queue,
+leases, the third-lease failure, every report check, decisions, lapses,
+the open limit, revert) and the server's end-to-end tidy, refusals
+(raw `tools/call` and the call path, leased and not) and role change
+over OAuth through the cached handler.
+
 
 - **`cmd/mandalore` and `internal/server/oauth_*`**: `mandalore server
   clients role --installation ID --role droid|agent`, stored in the

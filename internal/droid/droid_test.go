@@ -38,6 +38,7 @@ func newFixture(t *testing.T) *fixture {
 		"decision": {Kind: "decision", Summary: "Water on dry evenings", Body: "Water the beds on dry evenings.", Basis: "observation"},
 		"user":     {Kind: "fact", Summary: "Compost on Sundays", Body: "The user turns compost on Sundays.", Basis: "user-direction"},
 		"dup":      {Kind: "fact", Summary: "Beds are cedar too", Body: "Cedar beds.", Basis: "observation"},
+		"howto":    {Kind: "procedure", Summary: "Oil the beds", Body: "Oil the beds each spring.", Basis: "observation"},
 	} {
 		w.Scope, w.Reason = &garden, "Synthetic fixture"
 		r, err := m.Remember(w)
@@ -145,13 +146,16 @@ func TestReportAppliesFixesAndProposesTheRest(t *testing.T) {
 		revise(fact, "Beds were pine; replaced"),
 		revise(dec, "Water on dry mornings"),
 		revise(user, "Compost on Saturdays"),
+		revise(f.records["howto"], "Oil the beds each autumn"),
 		withdraw,
 		stale,
 	}, DefaultLimits, f.now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Applied) != 1 || len(out.Proposals) != 3 || out.Converted != 3 || out.Stale != 1 {
+	// tidy applies only to an older fact or project-state record: the
+	// procedure's revision is proposed too.
+	if len(out.Applied) != 1 || len(out.Proposals) != 4 || out.Converted != 4 || out.Stale != 1 {
 		t.Fatalf("outcome %+v", out)
 	}
 	store, _ := f.m.Store()
@@ -173,7 +177,7 @@ func TestReportAppliesFixesAndProposesTheRest(t *testing.T) {
 		}
 	}
 	open, err := Open(f.m, memory.ScopeKey(garden), false)
-	if err != nil || len(open) != 3 {
+	if err != nil || len(open) != 4 {
 		t.Fatalf("open proposals: %+v %v", open, err)
 	}
 	if _, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, f.now.Add(2*time.Minute)); !errors.Is(err, ErrNotLeased) {

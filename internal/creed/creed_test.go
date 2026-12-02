@@ -2,6 +2,7 @@ package creed
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 // 600 bytes and point at creed_get.
 func TestCreed(t *testing.T) {
 	text := Text()
-	if !strings.Contains(text, "version 1") || strings.Contains(text, "{{") {
+	if !strings.Contains(text, fmt.Sprintf("version %d", Version)) || strings.Contains(text, "{{") {
 		t.Fatalf("version not filled: %.80s", text)
 	}
 	for _, tool := range Tools() {
