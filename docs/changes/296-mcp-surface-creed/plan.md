@@ -360,6 +360,15 @@ As built:
   - the `search index` upkeep task (daily, heavy): check and rebuild,
     FTS5 `optimize`, pruning of vectors for removed items and for older
     models once the current one covers every piece.
+- **#303 review round 1**: the worker stores a vector only for a piece
+  still indexed with the text it embedded (checked inside its write
+  transaction), deletes the vectors of pieces that are gone, and settles
+  removals while the embedder is down; a `unix://` endpoint's socket must
+  belong to the server's user, and `docs/server.md` says a port endpoint
+  isn't authenticated; `TestMain` checks at run time, under `-race`, that
+  every test `plainBuildOnly` skipped (through any helper) is in `bin/ci`'s
+  plain step; the model-hash cache and the matrix's delayed removal are in
+  the retrieval note.
 - **The race run's headroom** (the lead's request after #302): the eleven
   deterministic, single-goroutine server tests (`TestNewerFirstCostsNoCase`,
   `TestEitherOrProbes`, `TestEitherOrOrders`, `TestSameSubjectPairs`,
@@ -401,6 +410,11 @@ As built:
 
 ### PR 4: hybrid ranking and the gate
 
+- **Every vector hit is checked before it ranks** (#303 review round 1):
+  its piece must still be in `search_items`, a record in an allowed scope,
+  with a text hash equal to the hit's `ContentSHA256`. The matrix can
+  briefly hold a removed piece, so this filter is what keeps withdrawn
+  content out of meaning search.
 - **`internal/retrieval`**:
   - `Search`: top 50 by keyword and top 50 by vector, hard filters first,
     reciprocal rank fusion (`Σ 1/(60+rank)`), then the soft weights as

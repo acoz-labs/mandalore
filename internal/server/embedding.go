@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/embedder"
@@ -91,11 +92,13 @@ type queued struct {
 // embedSome embeds up to one batch of g's queue and returns how many queue
 // rows it settled.
 func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
+	// With the embedder down the worker still settles removals (rows whose
+	// piece is gone), so the matrix never keeps a withdrawn piece for long.
 	client := s.embed.Client()
-	if client == nil {
+	version := s.embed.Version()
+	if version == "" {
 		return 0, nil
 	}
-	version := s.embed.Version()
 	store, err := g.memory.Store()
 	if err != nil {
 		return 0, err
@@ -125,6 +128,9 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, err
 	}
+	if client == nil {
+		batch = slices.DeleteFunc(batch, func(q queued) bool { return q.exists })
+	}
 	if len(batch) == 0 {
 		return 0, nil
 	}
@@ -152,10 +158,31 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// The batch was read, and embedded, outside the lock: a write may have
+	// withdrawn or changed a piece since. Inside the write transaction a
+	// vector is stored only for a piece that is still indexed with the text
+	// it was made from; a piece that is gone loses every stored vector.
+	current := make([]bool, len(batch))
 	g.mu.Lock()
 	err = db.Transact(ctx, func(tx *signetdb.Tx) error {
 		for i, q := range batch {
-			if q.exists && !reused[i] && !parked[i] {
+			if !q.exists {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM embeddings WHERE item_id = ?", q.itemID); err != nil {
+					return err
+				}
+			} else {
+				var summary, body string
+				var label sql.NullString
+				err := tx.QueryRowContext(ctx, "SELECT summary, body, label FROM search_items WHERE item_id = ?", q.itemID).Scan(&summary, &body, &label)
+				switch {
+				case errors.Is(err, sql.ErrNoRows):
+				case err != nil:
+					return err
+				default:
+					current[i] = searchindex.ContentSHA256(searchindex.EmbedText(summary, body, label)) == q.sha
+				}
+			}
+			if current[i] && !reused[i] && !parked[i] {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO embeddings (item_id, model_version, content_sha256, vector) VALUES (?, ?, ?, ?)
 					ON CONFLICT (item_id, model_version) DO UPDATE SET content_sha256 = excluded.content_sha256, vector = excluded.vector`,
 					q.itemID, version, q.sha, encodeVector(vectors[i])); err != nil {
@@ -177,10 +204,13 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		key := g.config.Slug + "\x00" + q.itemID
 		switch {
 		case !q.exists:
-			// The piece is gone (withdrawn, superseded, moved to fewer heads);
-			// its stored vector went in the same transaction as the index.
+			// The piece is gone (withdrawn, superseded, moved to fewer heads).
 			g.matrix.Remove(q.itemID)
 			s.unembeddable.Delete(key)
+		case !current[i]:
+			// Gone or changed since it was read; its own queue row (queued
+			// by that write) settles it.
+			g.matrix.Remove(q.itemID)
 		case parked[i]:
 			g.matrix.Remove(q.itemID)
 			s.unembeddable.Store(key, true)

@@ -400,6 +400,32 @@ func TestEndpointIsWatched(t *testing.T) {
 	}
 }
 
+// A unix:// endpoint must be a socket this user owns; anything else at the
+// path is refused before any text is sent.
+func TestUnixEndpointMustBeOurSocket(t *testing.T) {
+	dir := shortDir(t)
+	sock := filepath.Join(dir, "embed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) }))
+	c, err := EndpointClient("unix://" + sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Health(context.Background()); err != nil {
+		t.Errorf("our own socket: %v", err)
+	}
+	file := filepath.Join(dir, "file.sock")
+	os.WriteFile(file, nil, 0600)
+	c, _ = EndpointClient("unix://" + file)
+	if err := c.Health(context.Background()); err == nil || !strings.Contains(err.Error(), "isn't a socket") {
+		t.Errorf("a file at the endpoint path: %v", err)
+	}
+}
+
 func TestNoEmbedderIsKeywordOnly(t *testing.T) {
 	s, err := NewSupervisor(nil, "")
 	if err != nil {

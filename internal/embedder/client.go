@@ -70,7 +70,16 @@ func EndpointClient(raw string) (*Client, error) {
 		return nil, err
 	}
 	if e.socket != "" {
-		return unixClient(e.socket, ""), nil
+		// Any local user could create a socket in a shared directory while
+		// the operator's server is down; only one the server's own user owns
+		// gets the signet's text, checked at every connection.
+		var d net.Dialer
+		return newClient(func(ctx context.Context) (net.Conn, error) {
+			if err := ownSocket(e.socket); err != nil {
+				return nil, err
+			}
+			return d.DialContext(ctx, "unix", e.socket)
+		}, "http://embedder", ""), nil
 	}
 	var d net.Dialer
 	return newClient(func(ctx context.Context) (net.Conn, error) {

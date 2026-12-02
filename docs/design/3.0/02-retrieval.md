@@ -254,10 +254,21 @@ about 1.4 s p95) are not part of 3.0.
   droid wrote one), then summary and body, cut at 8000 bytes so it fits
   the model's context however it tokenizes; the stored vector carries that
   text's SHA-256 and is reused, never recomputed, while it matches.
-- **Removed pieces leave meaning search at once** (PR 3). A piece that
-  goes (its record withdrawn or superseded to fewer heads) loses its
-  stored vectors in the same transaction as the index, and the worker then
-  drops it from the in-memory matrix.
+- **Removed pieces leave meaning search** (PR 3). A piece that goes (its
+  record withdrawn or superseded to fewer heads) loses its stored vectors
+  in the same transaction as the index. The worker drops it from the
+  in-memory matrix shortly after, even while the embedder is down, and
+  stores a vector only for a piece still indexed with the text it was made
+  from, checked inside its write transaction, so a withdrawal during an
+  embed can't bring a vector back. The matrix can still briefly hold a
+  removed piece (between the withdrawal and the worker, or during the
+  nightly reload), so every vector hit is checked against the current
+  index and the hit's text hash before it ranks (PR 4).
+- **The model's hash is re-checked only when the file changes** (PR 3).
+  Before each start the supervisor compares the file's size,
+  modification time and inode with the last file whose SHA-256 matched,
+  and hashes it again only when one differs. Anyone who could swap the
+  file while keeping all three already has write access to the model.
 - **An item the model refuses** (PR 3) while the embedder stays healthy
   is set aside after a retry on its own, so it can't hold up the queue; it
   stays findable by keyword, and the `embedder` check warns with the
