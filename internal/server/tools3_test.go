@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -318,14 +319,14 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 		}},
 		{"memory_withdraw", "memory_withdraw", func(t *testing.T) {
 			c, v, _ := heads()
-			okResult(t, session, "memory_withdraw", map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"})
+			okResult(t, session, "memory_withdraw", map[string]any{"request_id": "acc1-request-0000005", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"})
 			if r := okResult(t, session, "search", map[string]any{"query": "cedar beds", "scope": map[string]any{"kind": "project", "id": "allotment"}}); strings.Contains(asJSON(r["records"]), rec) {
 				t.Errorf("withdrawn but found: %v", r)
 			}
 		}},
 		{"memory_restore", "memory_restore", func(t *testing.T) {
 			c, v, _ := heads()
-			okResult(t, session, "memory_restore", map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"})
+			okResult(t, session, "memory_restore", map[string]any{"request_id": "acc1-request-0000006", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"})
 			if !inScope(map[string]any{"kind": "project", "id": "allotment"}) {
 				t.Error("the restored record isn't found again")
 			}
@@ -345,6 +346,17 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 	for _, name := range []string{"memory_scopes", "memory_prime", "memory_recall", "memory_history", "memory_visibility_history", "memory_journal", "memory_context", "memory_remember", "memory_journal_append", "memory_name_scope", "memory_move", "memory_withdraw", "memory_restore"} {
 		if !covered[name] {
 			t.Errorf("no 3.0 row for %s", name)
+		}
+	}
+	// The 2.x names that 3.0 replaced are gone: not listed, and not
+	// callable (#296 PR 6b).
+	served := toolNamesOf(t, session)
+	for _, name := range []string{"memory_scopes", "memory_prime", "memory_recall", "memory_history", "memory_visibility_history", "memory_journal", "memory_remember", "memory_journal_append", "memory_name_scope"} {
+		if slices.Contains(served, name) {
+			t.Errorf("%s is still listed", name)
+		}
+		if _, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: name, Arguments: map[string]any{}}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+			t.Errorf("%s answered: %v", name, err)
 		}
 	}
 }
@@ -414,12 +426,24 @@ func TestSearchMarksTruncation(t *testing.T) {
 // receipt.
 func TestTwoXAndThreeZeroWritesStayApart(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "generations")
+	// A 2.x save by client c1 before the upgrade, with the key 2.x's
+	// memory_remember gave it.
+	m := openSignetService(t, sig)
+	key, err := requestKey(Client{ID: "c1"}, "generation-request-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w memory.Write
+	if err := json.Unmarshal([]byte(asJSON(saveArgs("", "A 2.x save")["record"])), &w); err != nil {
+		t.Fatal(err)
+	}
+	twoX, err := m.RememberIdempotent(key, w)
+	m.Close()
+	if err != nil || !strings.HasPrefix(twoX.RecordID, "record-") || !strings.HasPrefix(twoX.ID, "revision-") {
+		t.Fatalf("2.x save: %+v %v", twoX, err)
+	}
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
-	twoX := okResult(t, session, "memory_remember", saveArgs("generation-request-1", "A 2.x save"))
-	if !strings.HasPrefix(twoX["record_id"].(string), "record-") || !strings.HasPrefix(twoX["id"].(string), "revision-") {
-		t.Errorf("2.x IDs: %v", twoX)
-	}
 	if code := failCode(t, session, "memory_save", saveArgs("generation-request-1", "A 2.x save")); code != "request.conflict" {
 		t.Errorf("the same request_id through memory_save: %s", code)
 	}
@@ -439,5 +463,48 @@ func TestPreCompactKeepsTheSessionStart(t *testing.T) {
 	_, start := call(t, session, "memory_context", map[string]any{"event": "session-start", "session": "session-precompact", "shape": "text"})
 	if !strings.Contains(start, "Scopes:") {
 		t.Errorf("session start after pre-compact: %s", start)
+	}
+}
+
+// memory_withdraw and memory_restore take a request_id: a retry returns the
+// first receipt, even though the decision changed the heads it names; a
+// changed retry is a conflict; no request_id is invalid.
+func TestWithdrawAndRestoreTakeARequestID(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "visibility3")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	rec := okResult(t, session, "memory_save", saveArgs("vis3-request-0000001", "Beds are cedar"))["record_id"].(string)
+	heads := func() (c, v []any) {
+		st := okResult(t, session, "get", map[string]any{"id": rec})["visibility"].(map[string]any)["visibility"].(map[string]any)
+		return st["content_heads"].([]any), st["visibility_heads"].([]any)
+	}
+	c, v := heads()
+	args := map[string]any{"request_id": "vis3-request-0000002", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"}
+	noID := map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"}
+	if code := failCode(t, session, "memory_withdraw", noID); code != "input.invalid" {
+		t.Errorf("no request_id: %s", code)
+	}
+	first := okResult(t, session, "memory_withdraw", args)
+	if again := okResult(t, session, "memory_withdraw", args); again["event_id"] != first["event_id"] || first["event_id"] == nil {
+		t.Errorf("retry: %v, first %v", again, first)
+	}
+	changed := map[string]any{}
+	for k, val := range args {
+		changed[k] = val
+	}
+	changed["reason"] = "Another reason"
+	if code := failCode(t, session, "memory_withdraw", changed); code != "request.conflict" {
+		t.Errorf("changed retry: %s", code)
+	}
+	if code := failCode(t, session, "memory_restore", args); code != "request.conflict" {
+		t.Errorf("the withdraw's request_id on restore: %s", code)
+	}
+	if r := okResult(t, session, "get", map[string]any{"id": rec}); len(r["visibility"].(map[string]any)["events"].(map[string]any)["items"].([]any)) != 1 {
+		t.Errorf("retries made more decisions: %v", r["visibility"])
+	}
+	c, v = heads()
+	okResult(t, session, "memory_restore", map[string]any{"request_id": "vis3-request-0000003", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"})
+	if r := okResult(t, session, "search", map[string]any{"query": "cedar beds"}); !strings.Contains(asJSON(r["records"]), rec) {
+		t.Errorf("restored record not found: %v", r)
 	}
 }

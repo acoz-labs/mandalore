@@ -296,8 +296,8 @@ func (s *Store) placeCorrection(r *Revision, records []Revision) error {
 type MoveWrite struct {
 	RecordID     string   `json:"record_id" jsonschema:"The record to move (record-...)."`
 	Scope        Scope    `json:"scope" jsonschema:"The destination: a project, account or task scope, or signet-wide scope with this signet's ID."`
-	ContentHeads []string `json:"expected_content_heads" jsonschema:"The record's current revision IDs (revision-...) from memory_history or recall; 1–32."`
-	MoveHeads    []string `json:"expected_move_heads" jsonschema:"The record's current move IDs (move_heads from memory_history); an explicit [] for a record never moved; at most 32."`
+	ContentHeads []string `json:"expected_content_heads" jsonschema:"The record's current revision IDs (revision-...) from get; 1–32."`
+	MoveHeads    []string `json:"expected_move_heads" jsonschema:"The record's current move IDs (move_heads from get); an explicit [] for a record never moved; at most 32."`
 	Reason       string   `json:"reason" jsonschema:"Why the record belongs in the destination."`
 }
 
@@ -339,7 +339,7 @@ func checkMoveHeads(field string, ids []string, least int) error {
 func (s *Service) prepareMove(in MoveWrite) (*RecordMove, MoveReceipt, error) {
 	out := MoveReceipt{SignetID: s.ID(), RecordID: in.RecordID, Scope: in.Scope}
 	if !identifier.MatchString(in.RecordID) {
-		return nil, out, invalidInput("record_id is invalid; copy it from recall or memory_history")
+		return nil, out, invalidInput("record_id is invalid; copy it from search or get")
 	}
 	if !validScope(in.Scope, s.ID()) {
 		return nil, out, invalidInput("scope must be a project, account or task scope, or signet-wide scope with this signet's ID")
@@ -363,7 +363,7 @@ func (s *Service) prepareMove(in MoveWrite) (*RecordMove, MoveReceipt, error) {
 	}
 	state, ok := states[in.RecordID]
 	if !ok {
-		return nil, out, invalidInput("record not found; copy record_id from recall or memory_history")
+		return nil, out, invalidInput("record not found; copy record_id from search or get")
 	}
 	p := state.Placement
 	// A record with both conflicts is settled by a move first: it must name

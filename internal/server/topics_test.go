@@ -46,31 +46,31 @@ func TestTopicsOverMCP(t *testing.T) {
 	_, h, _ := startServer(t, testConfig(t, a))
 	writer, reader := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", readToken)
 
-	_, text := call(t, writer, "memory_name_scope", nameArgs("name-request-atlas-01", "Atlas launch"))
+	_, text := call(t, writer, "bounty_save", nameArgs("name-request-atlas-01", "Atlas launch"))
 	label := receipt(t, text)
-	if _, again := call(t, writer, "memory_name_scope", nameArgs("name-request-atlas-01", "Atlas launch")); receipt(t, again).ID != label.ID {
+	if _, again := call(t, writer, "bounty_save", nameArgs("name-request-atlas-01", "Atlas launch")); receipt(t, again).ID != label.ID {
 		t.Fatal("retry made a second label")
 	}
-	if e := failure(t, mustCall(t, writer, "memory_name_scope", nameArgs("name-request-atlas-01", "Different"))); e.Code != "request.conflict" {
+	if e := failure(t, mustCall(t, writer, "bounty_save", nameArgs("name-request-atlas-01", "Different"))); e.Code != "request.conflict" {
 		t.Fatal(e)
 	}
-	_, text = call(t, writer, "memory_remember", scopedRemember("remember-state-0001", "project-state", "Atlas: drafting the checklist"))
+	_, text = call(t, writer, "memory_save", scopedRemember("remember-state-0001", "project-state", "Atlas: drafting the checklist"))
 	state := receipt(t, text)
 	for i, summary := range []string{"Checklist lives in the synthetic tracker", "Launch needs two reviewers"} {
-		_, text = call(t, writer, "memory_remember", scopedRemember("remember-fact-000"+string(rune('1'+i)), "fact", summary))
+		_, text = call(t, writer, "memory_save", scopedRemember("remember-fact-000"+string(rune('1'+i)), "fact", summary))
 		receipt(t, text)
 	}
 	for i, summary := range []string{"Drafted the first half", "Drafted the second half"} {
-		_, text = call(t, writer, "memory_journal_append", map[string]any{"request_id": "journal-entry-000" + string(rune('1'+i)), "entry": map[string]any{"kind": "outcome", "summary": summary, "scope": topic}})
+		_, text = call(t, writer, "journal_add", map[string]any{"request_id": "journal-entry-000" + string(rune('1'+i)), "entry": map[string]any{"kind": "outcome", "summary": summary, "scope": topic}})
 		receipt(t, text)
 	}
 
-	_, text = call(t, reader, "memory_scopes", map[string]any{"query": "Atlas launch"})
+	_, text = call(t, reader, "bounty_list", map[string]any{"query": "Atlas launch"})
 	scopes := decoded[memory.Page[memory.ScopeInfo]](t, text)
 	if len(scopes.Items) == 0 || scopes.Items[0].Scope.ID != "atlas-launch" || scopes.Items[0].Labels[0].Name != "Atlas launch" {
 		t.Fatalf("find by name: %s", text)
 	}
-	_, text = call(t, reader, "memory_prime", map[string]any{"scope": topic})
+	_, text = call(t, reader, "bounty_prime", map[string]any{"scope": topic})
 	p := decoded[memory.PrimePacket](t, text)
 	if len(p.Labels) != 1 || p.Labels[0].Description == "" || len(p.State) != 1 || p.State[0].ID != state.ID || len(p.Current) != 2 || len(p.Journal) != 2 {
 		t.Fatalf("prime: %s", text)
@@ -83,21 +83,21 @@ func TestTopicsOverMCP(t *testing.T) {
 	correction := scopedRemember("remember-state-0002", "project-state", "Atlas: reviewing the checklist")
 	correction["record"].(map[string]any)["record_id"] = state.RecordID
 	correction["record"].(map[string]any)["supersedes"] = []string{state.ID}
-	_, text = call(t, writer, "memory_remember", correction)
+	_, text = call(t, writer, "memory_save", correction)
 	corrected := receipt(t, text)
-	_, text = call(t, reader, "memory_prime", map[string]any{"scope": topic})
+	_, text = call(t, reader, "bounty_prime", map[string]any{"scope": topic})
 	if p = decoded[memory.PrimePacket](t, text); len(p.State) != 1 || p.State[0].ID != corrected.ID || strings.Contains(text, "drafting the checklist") {
 		t.Fatalf("after correction: %s", text)
 	}
-	_, text = call(t, reader, "memory_journal", map[string]any{"scope": topic, "limit": 5})
-	if j := decoded[memory.Page[memory.JournalEntry]](t, text); len(j.Items) != 2 || j.Items[0].Scope == nil {
+	_, text = call(t, reader, "search", map[string]any{"in": []string{"journal"}, "scope": topic, "limit": 5})
+	if j := decoded[SearchResult](t, text); len(j.Journal) != 2 || j.Journal[0].Scope == nil {
 		t.Fatalf("scoped journal: %s", text)
 	}
 
 	// The read-only client isn't served naming or journal writes at all.
 	for name, args := range map[string]map[string]any{
-		"memory_name_scope":     nameArgs("name-request-reader-1", "Reader"),
-		"memory_journal_append": {"request_id": "journal-reader-00001", "entry": map[string]any{"kind": "outcome", "summary": "s", "scope": topic}},
+		"bounty_save": nameArgs("name-request-reader-1", "Reader"),
+		"journal_add": {"request_id": "journal-reader-00001", "entry": map[string]any{"kind": "outcome", "summary": "s", "scope": topic}},
 	} {
 		if _, err := reader.CallTool(context.Background(), &sdk.CallToolParams{Name: name, Arguments: args}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
 			t.Fatalf("read-only %s: %v", name, err)
@@ -106,16 +106,16 @@ func TestTopicsOverMCP(t *testing.T) {
 	// Input errors are input.invalid with nothing written; stale heads aren't.
 	before := signetRows(t, a.Database)
 	bad := nameArgs("name-request-bad-0001", strings.Repeat("n", 257), label.ID)
-	if e := failure(t, mustCall(t, writer, "memory_name_scope", bad)); e.Code != "input.invalid" || e.WriteMayHaveOccurred || !strings.Contains(e.Message, "name is 257 bytes") {
+	if e := failure(t, mustCall(t, writer, "bounty_save", bad)); e.Code != "input.invalid" || e.WriteMayHaveOccurred || !strings.Contains(e.Message, "name is 257 bytes") {
 		t.Fatal(e)
 	}
 	if signetRows(t, a.Database) != before {
 		t.Fatal("refused naming wrote rows")
 	}
-	if e := failure(t, mustCall(t, writer, "memory_journal_append", map[string]any{"request_id": "journal-signet-00001", "entry": map[string]any{"kind": "k", "summary": "s", "scope": map[string]any{"kind": "signet", "id": a.SignetID}}})); e.Code != "input.invalid" {
+	if e := failure(t, mustCall(t, writer, "journal_add", map[string]any{"request_id": "journal-signet-00001", "entry": map[string]any{"kind": "k", "summary": "s", "scope": map[string]any{"kind": "signet", "id": a.SignetID}}})); e.Code != "input.invalid" {
 		t.Fatal(e)
 	}
-	_, text = call(t, writer, "memory_name_scope", nameArgs("name-request-atlas-02", "Atlas rollout", label.ID))
+	_, text = call(t, writer, "bounty_save", nameArgs("name-request-atlas-02", "Atlas rollout", label.ID))
 	receipt(t, text)
 }
 
@@ -150,19 +150,19 @@ func TestTopicToolSchemasStateLimits(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	tools := listTools(t, h, writeToken)
-	label := tools["memory_name_scope"]["label"].(map[string]any)["properties"].(map[string]any)
+	label := tools["bounty_save"]["label"].(map[string]any)["properties"].(map[string]any)
 	for field, limit := range map[string]float64{"name": 256, "description": 1024, "reason": 1024} {
 		p := label[field].(map[string]any)
 		if p["maxLength"] != limit || p["minLength"] != float64(1) {
 			t.Fatalf("%s: %v", field, p)
 		}
 	}
-	entry := tools["memory_journal_append"]["entry"].(map[string]any)["properties"].(map[string]any)
-	if entry["scope"] == nil || tools["memory_journal"]["scope"] == nil || tools["memory_scopes"]["query"] == nil || tools["memory_prime"]["budget_bytes"] == nil {
+	entry := tools["journal_add"]["entry"].(map[string]any)["properties"].(map[string]any)
+	if entry["scope"] == nil || tools["search"]["scope"] == nil || tools["bounty_list"]["query"] == nil || tools["bounty_prime"]["budget_bytes"] == nil {
 		t.Fatal("new parameters missing from tools/list")
 	}
-	if _, ok := listTools(t, h, readToken)["memory_prime"]; !ok {
-		t.Fatal("read clients don't get memory_prime")
+	if _, ok := listTools(t, h, readToken)["bounty_prime"]; !ok {
+		t.Fatal("read clients don't get bounty_prime")
 	}
 }
 
@@ -172,8 +172,8 @@ func TestMemoryContextIgnoresTopicData(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	writer := connect(t, h, "/mcp", writeToken)
-	call(t, writer, "memory_remember", scopedRemember("context-topic-0001", "fact", "Atlas checklist lives in the synthetic tracker"))
-	call(t, writer, "memory_remember", rememberArgs("context-topic-0002", "The zebrafinch build cache rotates on Tuesdays."))
+	call(t, writer, "memory_save", scopedRemember("context-topic-0001", "fact", "Atlas checklist lives in the synthetic tracker"))
+	call(t, writer, "memory_save", rememberArgs("context-topic-0002", "The zebrafinch build cache rotates on Tuesdays."))
 	events := []map[string]any{
 		// A fitted harness's start: an unversioned one gets the Creed
 		// pointer once a day, which isn't topic data.
@@ -194,10 +194,10 @@ func TestMemoryContextIgnoresTopicData(t *testing.T) {
 	if !strings.Contains(before[0], "atlas-launch") || !strings.Contains(before[2], "zebrafinch") {
 		t.Fatalf("context fixture injects nothing: %v", before)
 	}
-	receipt(t, mustCall(t, writer, "memory_name_scope", nameArgs("context-name-00001", "Atlas launch")))
+	receipt(t, mustCall(t, writer, "bounty_save", nameArgs("context-name-00001", "Atlas launch")))
 	other := map[string]any{"request_id": "context-name-00002", "label": map[string]any{"scope": map[string]any{"kind": "task", "id": "named-only"}, "name": "Atlas side task", "description": "Atlas launch checklist side work.", "reason": "r"}}
-	receipt(t, mustCall(t, writer, "memory_name_scope", other))
-	receipt(t, mustCall(t, writer, "memory_journal_append", map[string]any{"request_id": "context-journal-0001", "entry": map[string]any{"kind": "outcome", "summary": "Atlas launch checklist drafted", "scope": topic}}))
+	receipt(t, mustCall(t, writer, "bounty_save", other))
+	receipt(t, mustCall(t, writer, "journal_add", map[string]any{"request_id": "context-journal-0001", "entry": map[string]any{"kind": "outcome", "summary": "Atlas launch checklist drafted", "scope": topic}}))
 	after := snapshot()
 	for i := range before {
 		if before[i] != after[i] {

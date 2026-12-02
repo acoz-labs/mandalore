@@ -207,7 +207,7 @@ func TestSavesWorkWithTheEmbedderDown(t *testing.T) {
 	s, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
 	session := connect(t, h, "/mcp", writeToken)
 	receipt(t, mustText(t, session, rememberArgs("down-request-0000001", "Saved while the embedder is down.")))
-	if _, text := call(t, session, "memory_recall", map[string]any{"query": "embedder down"}); !strings.Contains(text, "Saved while the embedder is down") {
+	if _, text := call(t, session, "search", map[string]any{"query": "embedder down"}); !strings.Contains(text, "Saved while the embedder is down") {
 		t.Fatalf("keyword recall: %s", text)
 	}
 	if v, q := vectorCount(t, s, "synthetic-v1"); v != 0 || q != 1 {

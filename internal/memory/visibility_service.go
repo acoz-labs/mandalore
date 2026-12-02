@@ -89,10 +89,21 @@ func (s *Service) VisibilityHistory(recordID string, offset, limit int) (Visibil
 // ChangeVisibility never checkpoints or synchronizes. Expected heads are an
 // explicit compare-and-swap decision, not an instruction to pick a winner.
 func (s *Service) ChangeVisibility(ctx context.Context, action string, in VisibilityWrite) (out VisibilityReceipt, err error) {
-	return s.changeVisibility(ctx, action, in, writeNewJSON)
+	return s.changeVisibility(ctx, "", action, in, writeNewJSON)
 }
 
-func (s *Service) changeVisibility(ctx context.Context, action string, in VisibilityWrite, publish func(string, any) error) (out VisibilityReceipt, err error) {
+// ChangeVisibilityIdempotent records at most one withdraw or restore for a
+// principal-namespaced key, in signet.db only. A retry with the same input
+// returns the first receipt without rechecking the heads, so the decision
+// it made doesn't make the retry stale; a changed retry is refused.
+func (s *Service) ChangeVisibilityIdempotent(ctx context.Context, key, action string, in VisibilityWrite) (VisibilityReceipt, error) {
+	if s.store.db == nil {
+		return VisibilityReceipt{SignetID: s.ID(), Synchronization: "not-requested", Notice: "No visibility event saved."}, errors.New("an idempotent visibility decision needs a signet.db signet")
+	}
+	return s.changeVisibility(ctx, key, action, in, writeNewJSON)
+}
+
+func (s *Service) changeVisibility(ctx context.Context, key, action string, in VisibilityWrite, publish func(string, any) error) (out VisibilityReceipt, err error) {
 	out = VisibilityReceipt{SignetID: s.ID(), Synchronization: "not-requested", Notice: "No visibility event saved."}
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -117,6 +128,25 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 	err = s.store.WithExclusiveLock(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		var request, digest string
+		if key != "" {
+			request, digest, err = s.intent(key, "visibility", []any{action, in})
+			if err != nil {
+				return err
+			}
+			var intent writeIntent
+			err = s.store.readIntent(request, &intent)
+			if err == nil {
+				if intent.Digest != digest || intent.Visibility == nil || intent.Revision != nil || intent.Source != nil || intent.Journal != nil || intent.Label != nil || intent.Move != nil {
+					return ErrRequestMismatch
+				}
+				out = *intent.Visibility
+				return nil
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		records, err := s.store.revisions()
 		if err != nil {
@@ -149,6 +179,15 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 			out.Notice = "Visibility publication attempted; inspect this event ID before retrying. Delivery was not requested."
 			result := next[in.RecordID]
 			committed = &result
+			if key != "" {
+				// The receipt a retry gets, as the caller gets it below;
+				// it commits in the event's transaction.
+				receipt := out
+				receipt.State, receipt.DurableLocally, receipt.Notice = committed, true, visibilitySaved
+				if err := s.store.writeIntent(request, "visibility", writeIntent{Digest: digest, Visibility: &receipt}); err != nil {
+					return err
+				}
+			}
 			return s.store.db.putVisibility(e)
 		}
 		dir := filepath.Join(s.Root(), "memory/visibility", in.RecordID)
@@ -183,13 +222,15 @@ func (s *Service) changeVisibility(ctx context.Context, action string, in Visibi
 		result := next[in.RecordID]
 		out.State = &result
 		out.DurableLocally = true
-		out.Notice = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."
+		out.Notice = visibilitySaved
 		return ctx.Err()
 	})
 	if err == nil && committed != nil {
 		out.State = committed
 		out.DurableLocally = true
-		out.Notice = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."
+		out.Notice = visibilitySaved
 	}
 	return out, err
 }
+
+const visibilitySaved = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."

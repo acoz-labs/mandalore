@@ -70,7 +70,7 @@ func TestOAuthWritesRecordTheClientHarness(t *testing.T) {
 	chat := e.tokens(t, dcr, redirect, "/mcp", "", ScopeReadWrite)
 	write := func(token, id string) memory.Authorship {
 		t.Helper()
-		_, text := call(t, e.bearer(t, "/mcp", token), "memory_remember", rememberArgs(id, "Written by "+id))
+		_, text := call(t, e.bearer(t, "/mcp", token), "memory_save", rememberArgs(id, "Written by "+id))
 		return authorOf(t, a, receipt(t, text))
 	}
 	byDocument := write(doc["access_token"].(string), "harness-document-0001")
@@ -165,9 +165,11 @@ func session(a memory.Authorship) string {
 	return *a.SessionID
 }
 
-// #249 acceptance 2(a): on the initialize path each connection gets its own
-// session ID, which its writes carry, and reads return it.
-func TestWritesRecordTheTransportSession(t *testing.T) {
+// #249 acceptance 2(a), on 3.0: on the initialize path each connection
+// still gets its own session ID, but a 3.0 write records none (the
+// MCP-surface note's PR 5 build decision); device and harness are recorded,
+// and reads return the authorship.
+func TestThreeZeroWritesRecordNoTransportSession(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	var device string
@@ -176,15 +178,15 @@ func TestWritesRecordTheTransportSession(t *testing.T) {
 		s, traffic := sdkSession(t, h, writeToken, true, nil)
 		// The hook's own session value is an input, never authorship.
 		call(t, s, "memory_context", map[string]any{"event": "prompt", "prompt": "synthetic", "session": "hook-session-" + conn})
-		_, text := call(t, s, "memory_remember", rememberArgs("session-remember-"+conn+"-01", "Saved on connection "+conn))
+		_, text := call(t, s, "memory_save", rememberArgs("session-remember-"+conn+"-01", "Saved on connection "+conn))
 		record := authorOf(t, a, receipt(t, text))
-		_, text = call(t, s, "memory_journal_append", journalArgs("session-journal-"+conn+"-001"))
+		_, text = call(t, s, "journal_add", journalArgs("session-journal-"+conn+"-001"))
 		entry := journalAuthor(t, a, receipt(t, text))
 		methods, issued := traffic.seen()
 		if !slices.Contains(methods, "initialize") || len(issued) != 1 {
 			t.Fatalf("connection %s did not take the initialize path: methods %v, issued %v", conn, methods, issued)
 		}
-		if session(record) != issued[0] || session(entry) != issued[0] {
+		if record.SessionID != nil || entry.SessionID != nil {
 			t.Fatalf("connection %s: issued %s, recorded %s and %s", conn, issued[0], session(record), session(entry))
 		}
 		if i == 0 {
@@ -195,19 +197,20 @@ func TestWritesRecordTheTransportSession(t *testing.T) {
 		}
 		ids[issued[0]] = true
 		if i == 1 {
-			// Scope labels and moves carry it too, and reads return it.
-			_, text = call(t, s, "memory_name_scope", nameArgs("session-name-scope-01", "Atlas launch"))
+			// Scope labels and moves record none either, and reads return
+			// the authorship.
+			_, text = call(t, s, "bounty_save", nameArgs("session-name-scope-01", "Atlas launch"))
 			label := receipt(t, text)
 			labelAuthor := authorship(t, a.Database, "bounty_labels", "label_id", label.ID)
-			first := receipt(t, mustCall(t, s, "memory_remember", inScope("session-move-record-1", "Synthetic codename", projectX, "")))
+			first := receipt(t, mustCall(t, s, "memory_save", inScope("session-move-record-1", "Synthetic codename", projectX, "")))
 			m := decoded[MoveReceipt](t, mustCall(t, s, "memory_move", moveArgs("session-move-request1", first.RecordID, projectY, []string{first.ID}, []string{})))
-			history := mustCall(t, s, "memory_history", map[string]any{"record_id": first.RecordID})
-			journal := mustCall(t, s, "memory_journal", map[string]any{"query": "Synthetic outcome"})
+			history := mustCall(t, s, "get", map[string]any{"id": first.RecordID})
+			journal := mustCall(t, s, "search", map[string]any{"query": "Synthetic outcome", "in": []string{"journal"}})
 			// Prime returns authorship on its journal entries.
-			receipt(t, mustCall(t, s, "memory_journal_append", map[string]any{"request_id": "session-journal-scoped1", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic scoped outcome.", "scope": projectY}}))
-			prime := mustCall(t, s, "memory_prime", map[string]any{"scope": projectY})
-			want := `"session_id":"` + issued[0] + `"`
-			if session(labelAuthor) != issued[0] || !strings.Contains(history, want) || strings.Count(history, want) < 2 || !strings.Contains(journal, want) || !strings.Contains(prime, want) {
+			receipt(t, mustCall(t, s, "journal_add", map[string]any{"request_id": "session-journal-scoped1", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic scoped outcome.", "scope": projectY}}))
+			prime := mustCall(t, s, "bounty_prime", map[string]any{"scope": projectY})
+			want := `"device_id":"` + device + `","actor":"Synthetic Owner","harness":"claude-code","model":null,"session_id":null`
+			if labelAuthor.SessionID != nil || strings.Contains(history, issued[0]) || strings.Count(history, want) < 2 || !strings.Contains(journal, want) || !strings.Contains(prime, want) {
 				t.Fatalf("label %s, move %s: reads lack %s:\nhistory %s\njournal %s\nprime %s", session(labelAuthor), m.ID, want, history, journal, prime)
 			}
 		}
@@ -228,9 +231,9 @@ func TestSessionlessWritesRecordNoSession(t *testing.T) {
 		if stray != nil {
 			tag = "stray"
 		}
-		_, text := call(t, s, "memory_remember", rememberArgs("sessionless-remember-"+tag, "Saved sessionless"))
+		_, text := call(t, s, "memory_save", rememberArgs("sessionless-remember-"+tag, "Saved sessionless"))
 		record := authorOf(t, a, receipt(t, text))
-		_, text = call(t, s, "memory_journal_append", journalArgs("sessionless-journal-"+tag))
+		_, text = call(t, s, "journal_add", journalArgs("sessionless-journal-"+tag))
 		entry := journalAuthor(t, a, receipt(t, text))
 		methods, issued := traffic.seen()
 		if !slices.Contains(methods, "server/discover") || slices.Contains(methods, "initialize") || len(issued) != 0 {
@@ -242,11 +245,11 @@ func TestSessionlessWritesRecordNoSession(t *testing.T) {
 	}
 }
 
-// rawWrite sends one tools/call memory_remember with the given headers and
+// rawWrite sends one tools/call memory_save with the given headers and
 // returns the write's authorship.
 func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id string, headers map[string][]string) memory.Authorship {
 	t.Helper()
-	params := map[string]any{"name": "memory_remember", "arguments": rememberArgs(id, "Raw write "+id)}
+	params := map[string]any{"name": "memory_save", "arguments": rememberArgs(id, "Raw write "+id)}
 	if v := headers[protocolVersionHeader]; len(v) == 1 && v[0] == "2026-07-28" {
 		params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": v[0], "io.modelcontextprotocol/clientInfo": map[string]any{"name": "synthetic-client", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 	}
@@ -259,7 +262,7 @@ func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id s
 	}
 	if params["_meta"] != nil {
 		req.Header.Set("Mcp-Method", "tools/call")
-		req.Header.Set("Mcp-Name", "memory_remember")
+		req.Header.Set("Mcp-Name", "memory_save")
 	}
 	resp, err := httpClient(t, writeToken).Do(req)
 	if err != nil {
@@ -276,15 +279,13 @@ func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id s
 	return authorOf(t, a, receipt(t, out.Result.Content[0].(*sdk.TextContent).Text))
 }
 
-// #249 failure paths: a malformed, missing or doubled session header, or one
-// on a sessionless protocol, records null and the write succeeds. The server
-// keeps no session table, so an ID survives a restart.
-func TestSessionHeaderIsBoundedAndNeverFailsAWrite(t *testing.T) {
+// #249 failure paths, on 3.0: whatever the session header (malformed,
+// missing, doubled, on a sessionless protocol, or valid), a 3.0 write
+// succeeds and records null. Which headers name a session is
+// TestTransportSessionNeedsASessionProtocol's.
+func TestSessionHeaderNeverFailsAWrite(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
-	c := testConfig(t, a)
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	s, h, _ := startServerUntil(t, ctx, c)
+	_, h, _ := startServer(t, testConfig(t, a))
 	old := "2025-11-25"
 	for name, headers := range map[string]map[string][]string{
 		"129 bytes":  {protocolVersionHeader: {old}, sessionIDHeader: {strings.Repeat("A", 129)}},
@@ -299,28 +300,13 @@ func TestSessionHeaderIsBoundedAndNeverFailsAWrite(t *testing.T) {
 			t.Errorf("%s: recorded %q", name, *got.SessionID)
 		}
 	}
-	id := strings.Repeat("Z", 128)
-	if got := rawWrite(t, h, a, "bounded-128-bytes-0001", map[string][]string{protocolVersionHeader: {old}, sessionIDHeader: {id}}); session(got) != id {
-		t.Fatalf("128-byte ID recorded as %s", session(got))
-	}
-	// No protocol header means 2025-03-26, which has sessions.
-	if got := rawWrite(t, h, a, "bounded-no-version-0001", map[string][]string{sessionIDHeader: {"SYNTHETICSESSION0325"}}); session(got) != "SYNTHETICSESSION0325" {
-		t.Fatalf("2025-03-26 write recorded %s", session(got))
-	}
-	// A restarted server accepts an ID the previous one issued.
-	sdkS, traffic := sdkSession(t, h, writeToken, true, nil)
-	call(t, sdkS, "memory_scopes", map[string]any{})
-	_, issued := traffic.seen()
-	if len(issued) != 1 {
-		t.Fatalf("issued %v", issued)
-	}
-	stop()
-	h.Close()
-	s.wait()
-	s.Close()
-	_, h2, _ := startServer(t, c)
-	if got := rawWrite(t, h2, a, "bounded-after-restart-1", map[string][]string{protocolVersionHeader: {old}, sessionIDHeader: {issued[0]}}); session(got) != issued[0] {
-		t.Fatalf("after restart recorded %s, want %s", session(got), issued[0])
+	for name, headers := range map[string]map[string][]string{
+		"128 bytes":  {protocolVersionHeader: {old}, sessionIDHeader: {strings.Repeat("Z", 128)}},
+		"2025-03-26": {sessionIDHeader: {"SYNTHETICSESSION0325"}},
+	} {
+		if got := rawWrite(t, h, a, "valid-"+name+"-000001", headers); got.SessionID != nil {
+			t.Errorf("%s: recorded %q", name, *got.SessionID)
+		}
 	}
 }
 
@@ -329,7 +315,7 @@ func TestReadClientGetsASessionButCannotWrite(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	s, traffic := sdkSession(t, h, readToken, true, nil)
-	_, err := s.CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_remember", Arguments: rememberArgs("read-client-write-0001", "Refused")})
+	_, err := s.CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_save", Arguments: rememberArgs("read-client-write-0001", "Refused")})
 	if _, issued := traffic.seen(); len(issued) != 1 || err == nil || !strings.Contains(err.Error(), "unknown tool") {
 		t.Fatalf("read client: issued %v, write error %v", issued, err)
 	}
@@ -355,13 +341,13 @@ func TestRetryFromAnotherConnectionReturnsTheReceipt(t *testing.T) {
 	_, h, _ := startServer(t, testConfig(t, a))
 	first, _ := sdkSession(t, h, writeToken, true, nil)
 	second, _ := sdkSession(t, h, writeToken, true, nil)
-	_, text := call(t, first, "memory_remember", rememberArgs("retry-connection-0001", "Saved once"))
+	_, text := call(t, first, "memory_save", rememberArgs("retry-connection-0001", "Saved once"))
 	saved := receipt(t, text)
-	_, text = call(t, second, "memory_remember", rememberArgs("retry-connection-0001", "Saved once"))
+	_, text = call(t, second, "memory_save", rememberArgs("retry-connection-0001", "Saved once"))
 	if again := receipt(t, text); again.ID != saved.ID {
 		t.Fatalf("retry from a new connection wrote again: %s vs %s", again.ID, saved.ID)
 	}
-	if _, text = call(t, second, "memory_remember", rememberArgs("retry-connection-0001", "Changed")); !strings.Contains(text, "request.conflict") {
+	if _, text = call(t, second, "memory_save", rememberArgs("retry-connection-0001", "Changed")); !strings.Contains(text, "request.conflict") {
 		t.Fatalf("changed retry accepted: %s", text)
 	}
 }
@@ -406,7 +392,7 @@ func TestEarlierAuthorshipIsUnchanged(t *testing.T) {
 	journalRow := writeRow(t, a.Database, "journal_entries", "entry_id", e.ID)
 	_, h, _ := startServer(t, testConfig(t, a))
 	s, _ := sdkSession(t, h, writeToken, true, nil)
-	receipt(t, mustCall(t, s, "memory_remember", rememberArgs("after-change-write-01", "Written after 2.4.0")))
+	receipt(t, mustCall(t, s, "memory_save", rememberArgs("after-change-write-01", "Written after 2.4.0")))
 	if writeRow(t, a.Database, "revisions", "revision_id", r.ID) != recordRow || writeRow(t, a.Database, "journal_entries", "entry_id", e.ID) != journalRow {
 		t.Fatal("an earlier write's row changed")
 	}
@@ -415,8 +401,8 @@ func TestEarlierAuthorshipIsUnchanged(t *testing.T) {
 	if err != nil || string(stored) != want {
 		t.Fatalf("stored authorship %s", stored)
 	}
-	history := mustCall(t, s, "memory_history", map[string]any{"record_id": r.RecordID})
-	journal := mustCall(t, s, "memory_journal", map[string]any{"query": "before 2.4.0"})
+	history := mustCall(t, s, "get", map[string]any{"id": r.RecordID})
+	journal := mustCall(t, s, "search", map[string]any{"query": "before 2.4.0", "in": []string{"journal"}})
 	if !strings.Contains(history, `"authorship":`+want) || !strings.Contains(journal, `"authorship":`+want) {
 		t.Fatalf("reads changed earlier authorship:\nhistory %s\njournal %s", history, journal)
 	}
@@ -442,7 +428,7 @@ func TestRenamedDocumentClientWritesItsNewName(t *testing.T) {
 	token := e.tokens(t, docURL, redirect, "/mcp", "", ScopeReadWrite)["access_token"].(string)
 	write := func(id string) string {
 		t.Helper()
-		_, text := call(t, e.bearer(t, "/mcp", token), "memory_remember", rememberArgs(id, "Written by "+id))
+		_, text := call(t, e.bearer(t, "/mcp", token), "memory_save", rememberArgs(id, "Written by "+id))
 		return authorOf(t, a, receipt(t, text)).Harness
 	}
 	if got := write("renamed-client-before1"); got != "Synthetic Code (document on 127.0.0.1)" {

@@ -96,7 +96,7 @@ type Write struct {
 	Reason         string          `json:"reason"`
 	Scope          *Scope          `json:"scope,omitempty" jsonschema:"For a correction, preserve the original scope from recall/history. Omission selects signet-wide scope, not the original project/account scope automatically."`
 	RecordID       string          `json:"record_id,omitempty" jsonschema:"For a correction, the original record_id (record-...) from recall/history; supply together with supersedes. Omit both only for genuinely new knowledge, never to bypass validation with a duplicate/test record."`
-	Supersedes     []string        `json:"supersedes,omitempty" jsonschema:"For a correction, current revision IDs (revision-...) belonging to record_id, not record IDs. Supply record_id too. Inspect memory_history after validation errors rather than guessing IDs or creating another record."`
+	Supersedes     []string        `json:"supersedes,omitempty" jsonschema:"For a correction, current revision IDs (revision-...) belonging to record_id, not record IDs. Supply record_id too. Inspect the record with get after validation errors rather than guessing IDs or creating another record."`
 	Sensitivity    string          `json:"sensitivity,omitempty" jsonschema:"Allowed values: public, private, sensitive, restricted. Defaults to private. Do not use low or high (those are confidence values)."`
 	Volatility     string          `json:"volatility,omitempty" jsonschema:"Allowed values: stable, drift-prone, live-state. Defaults to drift-prone."`
 	Confidence     string          `json:"confidence,omitempty" jsonschema:"Allowed values: low, medium, high. Defaults to medium."`
@@ -112,7 +112,7 @@ func (s *Service) scope(selected *Scope) Scope {
 
 func (s *Service) validateScope(scope Scope) error {
 	if !identifier.MatchString(scope.ID) {
-		return errors.New("invalid scope ID; discover stored IDs with memory_scopes")
+		return errors.New("invalid scope ID; discover stored IDs with bounty_list")
 	}
 	switch scope.Kind {
 	case "signet":

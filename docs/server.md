@@ -243,32 +243,38 @@ Browsers treat `http://localhost` as a secure context, so passkeys and the
 
 ## Tools
 
-Read scope gets `memory_scopes`, `memory_prime`, `memory_recall`,
-`memory_history`, `memory_journal`, `memory_visibility_history` and
-`memory_context`. Read-write adds `memory_remember`, `memory_journal_append`,
-`memory_name_scope`, `memory_move`, `memory_withdraw` and `memory_restore`. Read clients never see write tools, and the call path refuses
-writes by scope as well. A signet with foundlings configured adds their tools
-(see [Foundlings](#foundlings)); one without them offers none.
+The server serves the 3.0 tools ([the
+list](interface.md#the-30-mcp-tools-in-progress-on-main-not-released)); 2.x's
+memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
+documented at its tag. Read scope gets `creed_get`, `signet_status`,
+`search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
+Read-write adds `memory_save`, `journal_add`, `bounty_save`, `memory_move`,
+`memory_withdraw` and `memory_restore`. Read clients never see write tools,
+and the call path refuses writes by scope as well. A signet with foundlings
+configured adds their tools (see [Foundlings](#foundlings)); one without them
+offers none.
 
 Server instructions are under 600 bytes and differ for
 read and read-write clients.
 
-`memory_remember`, `memory_journal_append`, `memory_name_scope` and `memory_move` take a required `request_id`
+Every write takes a required `request_id`
 (16–128 characters). A retry with identical input returns the original receipt;
 the same key with different input is refused with `request.conflict`. Keys are
-namespaced by client, and a key used by one of these tools is refused by the
-others with `request.conflict`.
+namespaced by client, and a key used by one write tool is refused by the
+others with `request.conflict`, as is a key a 2.x tool used before the
+upgrade. A retried `memory_withdraw` or `memory_restore` returns the first
+receipt even though its decision changed the heads it names.
 
-Text limits are in UTF-8 bytes: `memory_remember`'s summary 1–256, body
-1–8192 and reason 1–1024; `memory_journal_append`'s kind 1–64 and summary
-1–4096; `memory_name_scope`'s name 1–256, description 1–1024 and reason
+Text limits are in UTF-8 bytes: `memory_save`'s summary 1–256, body
+1–8192 and reason 1–1024; `journal_add`'s kind 1–64 and summary
+1–4096; `bounty_save`'s name 1–256, description 1–1024 and reason
 1–1024; `memory_move`'s reason 1–1024. The tool schemas state them as `maxLength`, which counts characters,
 so non-ASCII text can be refused below it. The save errors:
 
 | Code | Written? | What to do |
 | --- | --- | --- |
 | `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. |
-| `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread `memory_history` and supersede those. For `memory_name_scope`, reread `memory_scopes`; for `memory_move`, reread `memory_history` for both head lists. |
+| `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread them with `get` and supersede those. For `bounty_save`, reread `bounty_list`; for `memory_move`, `memory_withdraw` and `memory_restore`, reread `get` for the head lists. |
 | `request.conflict` | No | Use a new `request_id` for different input. |
 | `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). Retry with the same `request_id`. |
 | `save.incomplete` | Maybe | Retry only identical input with the same `request_id`; it completes or returns the original receipt. |
@@ -284,9 +290,10 @@ format 1 column applies to 2.x checkouts:
 | Changes the original `kind` or `scope` | `input.invalid` | `input.invalid` |
 | Uses the scope a moved record was in, not where it is now | `input.invalid`, naming the current scope | `input.invalid`, naming the current scope |
 
-`memory_context` (`event`: `start` or `prompt`, optional `prompt`, optional
-`budget_bytes` 256–4096, default 2048, optional `session`) answers the Claude
-plugin's hook. It returns Claude Code hook output JSON,
+`memory_context` (`event`: `session-start` or 2.x's `start`, `prompt` or
+`pre-compact`, optional `prompt`, optional `budget_bytes` 256–4096, default
+2048, optional `session`, `shape`, `bounty` and `creed_version`) answers a
+harness's hooks; the 2.x Claude plugin's hooks keep working. It returns Claude Code hook output JSON,
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"..."}}`
 (`SessionStart` for `start`), because Claude Code adds an `mcp_tool` hook's
 `additionalContext` to context but not its plain text. The budget applies to
@@ -328,7 +335,7 @@ plugin's hook. It returns Claude Code hook output JSON,
   instructions):`. The top 3 records always appear, each in an even share of
   the budget. A claim that doesn't fit its share is clipped at a rune boundary
   and ends in `…`, and its kind, scope, record ID and device are never clipped,
-  so `memory_history` can fetch the whole record. Matching conflicts follow,
+  so `get` can fetch the whole record. Matching conflicts follow,
   then further records that fit whole, then the scopes if there's room. At the
   256-byte minimum one record fits.
 - **Session.** With a `session` (at most 128 bytes; a longer value is
@@ -350,27 +357,27 @@ users may call it a bounty. It isn't a new scope kind, and the signet-wide
 scope can't be named. Topics never open or close: they collect knowledge and
 are corrected as things change.
 
-- `memory_scopes` takes an optional `query` (at most 2048 bytes) matched
+- `bounty_list` takes an optional `query` (at most 2048 bytes) matched
   against each scope's ID, name and description, best match first; without
   one, scopes are listed by kind and ID as before. Each item gains `labels`,
   the scope's current names as `{id, name, description}`: absent when
   unnamed, several when concurrent names conflict. Scopes with a name or
   scoped journal entries but no records are listed with `record_count` 0.
   Pages keep their 1–50 limit and 32 KiB budget.
-- `memory_name_scope` (read-write) takes `request_id` and a `label` with
+- `bounty_save` (read-write) takes `request_id` and a `label` with
   `scope`, `name` (1–256 bytes, one line), `description` (1–1024), `reason`
   (1–1024) and, to revise, `supersedes`: the current label IDs from
-  `memory_scopes`. On one server a scope gets one first name and later
+  `bounty_list`. On one server a scope gets one first name and later
   revisions supersede it; two clones that each name a scope before syncing
   leave two current names, shown as a conflict until a revision supersedes
   both. On format 2 a `supersedes` that isn't exactly the current heads is
   `memory.stale_heads`; on format 1 a revision of an older label is saved and
   the fork stays visible, as for records.
-- `memory_journal_append`'s `entry` takes an optional `scope`, and
-  `memory_journal` an optional `scope` filter; both take only project,
-  account or task scopes. Without the filter the journal returns scoped and
-  unscoped entries together; `query` applies alongside `scope`.
-- `memory_prime` (read) takes a `scope` and `budget_bytes` (1024–32768,
+- `journal_add`'s `entry` takes an optional `scope`, and `search` in the
+  journal (`in: ["journal"]`) an optional `scope` filter; both take only
+  project, account or task scopes. Without the filter the journal returns
+  scoped and unscoped entries together; `query` applies alongside `scope`.
+- `bounty_prime` (read) takes a `scope` and `budget_bytes` (1024–32768,
   default 8192) and returns, in order: `labels`; `state`, the current
   `project-state` records in full; `conflicts`, records with several heads,
   as record and head IDs; `current`, every other current record as a summary
@@ -381,7 +388,7 @@ are corrected as things change.
   whole items are dropped, never clipped, in this order of priority: names,
   descriptions, state, conflicts, the newest three journal entries, current,
   the rest of the journal. `matching_counts` and `truncated` say what was left
-  out. Fetch a body with `memory_recall` in the scope or `memory_history`.
+  out. Fetch a body with `search` in the scope or `get`.
 
 `memory_context` doesn't use names or scoped journal entries.
 
@@ -392,7 +399,7 @@ project, account, task or signet-wide. The record keeps its `record_id`, kind,
 content and history, so use it rather than saving a copy and withdrawing the
 original. It takes `request_id` and a `move` with `record_id`, `scope` (the
 destination), `expected_content_heads` (the current revision IDs, 1–32),
-`expected_move_heads` (`move_heads` from `memory_history`, an explicit `[]`
+`expected_move_heads` (`move_heads` from `get`, an explicit `[]`
 for a record never moved, at most 32) and `reason`. It is refused, with
 nothing written:
 
@@ -412,7 +419,7 @@ After a move, recall, prime, scopes, context, withheld-record discovery,
 export and canon reads find the record in its new scope only. A correction
 passes the new scope; one with the old scope is refused as `input.invalid`
 naming the current one. The stored revisions keep the scope the record was
-saved in, so `memory_history` shows that scope on each revision and the
+saved in, so `get` shows that scope on each revision and the
 current one in its top-level `scope`. History also gains, on every record,
 `move_heads`, `move_count` and `moves`. `moves` is filled on the first page
 only, newest first, each move with the scope it moved from (`from`). The
@@ -424,7 +431,7 @@ Moves follow the two-clone rule: two clones can each move a record before
 they sync, and both moves stay valid. Moves to the same scope agree, and the
 record is simply there. Moves to different scopes are a move conflict:
 recall and prime in each of those scopes list the record under `conflicts`
-with `move_scopes`, and never as current. `memory_scopes` counts it in each,
+with `move_scopes`, and never as current. `bounty_list` counts it in each,
 with `move_conflicts`. Synchronization reports `conflicted`, counting the
 record once, and its notice says to settle the moves with `memory_move`. A correction is refused until a move that names every move head
 settles it. If the record's revisions conflict too, that settling move must

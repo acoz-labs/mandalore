@@ -18,7 +18,7 @@ import (
 // memory_withdraw, memory_restore and memory_move keep their names.
 var (
 	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime"}
-	writeTools3 = []string{"memory_save", "journal_add", "bounty_save"}
+	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore"}
 )
 
 var descriptions3 = map[string]string{
@@ -248,7 +248,7 @@ var errNotTool3 = errors.New("not a 3.0 write")
 
 // call3Write serves the 3.0 writes with typed IDs; a 3.0 write records no
 // transport session (01-data-model.md, writes).
-func (s *signet) call3Write(c Client, name string, raw []byte) (api.Envelope, error) {
+func (s *signet) call3Write(ctx context.Context, c Client, name string, raw []byte) (api.Envelope, error) {
 	author, err := s.author(c, nil)
 	if err != nil {
 		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false), nil
@@ -265,6 +265,10 @@ func (s *signet) call3Write(c Client, name string, raw []byte) (api.Envelope, er
 		return s.journal(name, c, m, raw), nil
 	case "bounty_save":
 		return s.nameScope(name, c, m, raw), nil
+	case "memory_move":
+		return s.move(c, m, raw), nil
+	case "memory_withdraw", "memory_restore":
+		return s.visibility(ctx, name, c, m, raw), nil
 	}
 	return api.Envelope{}, errNotTool3
 }
@@ -288,4 +292,37 @@ func maxLengths(shared any, lengths map[string]int) any {
 		}
 	}
 	return schema
+}
+
+// VisibilityInput is memory_withdraw's and memory_restore's input: 2.x's,
+// with a request_id.
+type VisibilityInput struct {
+	RequestID       string   `json:"request_id" jsonschema:"Unique 16–128 character key, new for each decision; reuse it unchanged only to retry identical input."`
+	RecordID        string   `json:"record_id"`
+	ContentHeads    []string `json:"expected_content_heads" jsonschema:"The record's current content heads, from get."`
+	VisibilityHeads []string `json:"expected_visibility_heads" jsonschema:"The record's current visibility heads, from get; empty when it has none."`
+	Reason          string   `json:"reason"`
+}
+
+// visibility serves memory_withdraw and memory_restore: one decision per
+// request_id, a retry returning the first receipt.
+func (s *signet) visibility(ctx context.Context, tool string, c Client, m *memory.Service, raw []byte) api.Envelope {
+	var in VisibilityInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
+		return api.Failure("input.invalid", "Invalid "+tool+" input.", false)
+	}
+	key, err := requestKey(c, in.RequestID)
+	if err != nil {
+		return api.Failure("input.invalid", err.Error(), false)
+	}
+	action := strings.TrimPrefix(tool, "memory_")
+	r, err := m.ChangeVisibilityIdempotent(ctx, key, action, memory.VisibilityWrite{RecordID: in.RecordID, ContentHeads: in.ContentHeads, VisibilityHeads: in.VisibilityHeads, Reason: in.Reason})
+	if errors.Is(err, memory.ErrRequestMismatch) {
+		return api.Failure("request.conflict", "This request_id was already used with different input; nothing new was saved.", false)
+	}
+	if err != nil {
+		return api.VisibilityFailure(err, r)
+	}
+	s.wrote()
+	return api.Success(r)
 }

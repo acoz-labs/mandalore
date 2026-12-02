@@ -88,7 +88,7 @@ func TestOAuthFlowWithDynamicRegistration(t *testing.T) {
 	if label := deviceLabel(t, a.Database, device); !strings.HasPrefix(label, "Synthetic Chat (claude.ai), approved ") {
 		t.Fatalf("device label %q", label)
 	}
-	_, text := call(t, session, "memory_remember", rememberArgs("oauth-dcr-request-0001", "Saved through OAuth"))
+	_, text := call(t, session, "memory_save", rememberArgs("oauth-dcr-request-0001", "Saved through OAuth"))
 	saved := receipt(t, text)
 	if want := (memory.Authorship{DeviceID: device, Actor: "Synthetic Owner", Harness: "Synthetic Chat (redirect to claude.ai)"}); authorOf(t, a, saved) != want {
 		t.Fatalf("authorship %+v", authorOf(t, a, saved))
@@ -149,7 +149,7 @@ func TestOAuthFlowWithClientMetadataDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := e.connect(t, "/mcp", h)
-	if _, text := call(t, session, "memory_scopes", map[string]any{}); !strings.Contains(text, `"ok":true`) {
+	if _, text := call(t, session, "bounty_list", map[string]any{}); !strings.Contains(text, `"ok":true`) {
 		t.Fatalf("read failed: %s", text)
 	}
 	if hits.Load() != 1 {
@@ -411,11 +411,11 @@ func TestReadGrantCannotWrite(t *testing.T) {
 	if tok["scope"] != scopeRead {
 		t.Fatalf("scope %v", tok["scope"])
 	}
-	if names := toolNames(t, e, "/mcp", tok["access_token"].(string)); slices.Contains(names, "memory_remember") || !slices.Contains(names, "memory_recall") {
+	if names := toolNames(t, e, "/mcp", tok["access_token"].(string)); slices.Contains(names, "memory_save") || !slices.Contains(names, "search") {
 		t.Fatalf("read grant tools %v", names)
 	}
-	if _, err := e.bearer(t, "/mcp", tok["access_token"].(string)).CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_remember", Arguments: rememberArgs("read-grant-request-01", "Never saved")}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
-		t.Fatalf("read grant called memory_remember: %v", err)
+	if _, err := e.bearer(t, "/mcp", tok["access_token"].(string)).CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_save", Arguments: rememberArgs("read-grant-request-01", "Never saved")}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("read grant called memory_save: %v", err)
 	}
 	// Refresh can't widen a read grant either.
 	resp, out := e.postForm(t, e.agent, "/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {reader}, "refresh_token": {tok["refresh_token"].(string)}, "scope": {scopeWrite}})
@@ -424,13 +424,13 @@ func TestReadGrantCannotWrite(t *testing.T) {
 	}
 	writer := e.registerClient(t, "Writer", redirect)
 	wtok := e.tokens(t, writer, redirect, "/mcp", "", ScopeReadWrite)
-	if names := toolNames(t, e, "/mcp", wtok["access_token"].(string)); !slices.Contains(names, "memory_remember") {
+	if names := toolNames(t, e, "/mcp", wtok["access_token"].(string)); !slices.Contains(names, "memory_save") {
 		t.Fatalf("read-write tools %v", names)
 	}
 	if err := SetClientScope(e.config, writer, "", ScopeRead); err != nil {
 		t.Fatal(err)
 	}
-	if names := toolNames(t, e, "/mcp", wtok["access_token"].(string)); slices.Contains(names, "memory_remember") {
+	if names := toolNames(t, e, "/mcp", wtok["access_token"].(string)); slices.Contains(names, "memory_save") {
 		t.Fatalf("set-scope read left write tools %v", names)
 	}
 }

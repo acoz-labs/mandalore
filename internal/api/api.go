@@ -112,7 +112,7 @@ type JournalWrite struct {
 	Scope   *memory.Scope `json:"scope,omitempty" jsonschema:"The project, account or task scope (topic) this work belongs to. Omit for signet-wide work."`
 }
 type PrimeInput struct {
-	Scope       memory.Scope `json:"scope" jsonschema:"The project, account or task scope (topic) to load; find it with memory_scopes."`
+	Scope       memory.Scope `json:"scope" jsonschema:"The project, account or task scope (topic) to load; find it with bounty_list."`
 	BudgetBytes *int         `json:"budget_bytes,omitempty" jsonschema:"Default 8192; range 1024–32768 for the whole result."`
 }
 type Inspection struct {

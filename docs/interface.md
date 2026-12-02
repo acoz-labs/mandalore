@@ -499,8 +499,10 @@ process creates on first open.
 
 ## The 3.0 MCP tools (in progress on `main`, not released)
 
-From #296 PR 5 the server serves the 3.0 memory tools beside the 2.x ones,
-which PR 6b removes ([the design](design/3.0/05-mcp-surface.md)):
+From #296 PR 6b the server serves only the 3.0 memory tools over MCP
+([the design](design/3.0/05-mcp-surface.md)); the 2.x memory tools remain
+local CLI commands (`mandalore memory …` and `mandalore call`) until the
+3.0.0 release:
 
 | Tool | Grant | Does |
 | --- | --- | --- |
@@ -514,7 +516,7 @@ which PR 6b removes ([the design](design/3.0/05-mcp-surface.md)):
 | `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
-| `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get` |
+| `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |
 
 The 3.0 writes record no transport session, take a `request_id` and
 return 2.x's receipts and error codes.

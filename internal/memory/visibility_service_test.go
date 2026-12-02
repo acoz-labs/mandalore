@@ -105,7 +105,7 @@ func TestVisibilityPublicationFailureAndLateCancellationRemainInspectable(t *tes
 			in := VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "Explicit decision"}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			got, err := service.changeVisibility(ctx, "withdraw", in, func(path string, value any) error {
+			got, err := service.changeVisibility(ctx, "", "withdraw", in, func(path string, value any) error {
 				if err := writeNewJSON(path, value); err != nil {
 					return err
 				}

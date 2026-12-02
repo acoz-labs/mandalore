@@ -195,13 +195,13 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	result, err := session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_remember", Arguments: json.RawMessage(`{"request_id":"compiled-request-0001","record":{"kind":"fact","summary":"Compiled route","body":"Golden Trail","basis":"user-direction","reason":"Synthetic compiled test"}}`)})
+	result, err := session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_save", Arguments: json.RawMessage(`{"request_id":"compiled-request-0001","record":{"kind":"fact","summary":"Compiled route","body":"Golden Trail","basis":"user-direction","reason":"Synthetic compiled test"}}`)})
 	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte(`"durable":true`)) || !bytes.Contains(text, []byte(`"backup":"pending"`)) {
 		t.Fatalf("server write: %v %s", err, text)
 	}
-	result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: "memory_recall", Arguments: map[string]any{}})
+	result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"query": "compiled route"}})
 	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte("Golden Trail")) {
-		t.Fatalf("server recall: %v %s", err, text)
+		t.Fatalf("server search: %v %s", err, text)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		status, _ := json.Marshal(run(nil, "server", "status", "--config", config).Result)
