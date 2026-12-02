@@ -284,8 +284,11 @@ func tickEdit(block, todo, editID string) string {
 // maxLargeEdits take the large slots for their answers and stall there;
 // every other is refused with 503 before anything is written (the new
 // element each carries isn't on the board). The heap's growth stays under
-// the ceiling, asserted on a plain build only.
+// the ceiling. On a plain build only, as bin/ci's plain step runs it:
+// 24 answers of 7.6 MiB take about 13 s under the race detector, near the
+// package's timeout (docs/repository.md).
 func TestManySmallEditsWithLargeAnswersStayBounded(t *testing.T) {
+	plainBuildOnly(t)
 	b := newStaleBoard(t, "amplification")
 	const edits = 24
 	runtime.GC()
@@ -323,7 +326,7 @@ func TestManySmallEditsWithLargeAnswersStayBounded(t *testing.T) {
 	}
 	// The ceiling: 4 large edits (body, decoded copy, answer) and 16 small.
 	const ceiling = maxLargeEdits*3*maxEditBytes + maxSmallEdits*3*maxMCPBodyBytes
-	if grew := int64(after.HeapInuse) - int64(before.HeapInuse); !raceEnabled && grew > ceiling {
+	if grew := int64(after.HeapInuse) - int64(before.HeapInuse); grew > ceiling {
 		t.Errorf("the heap grew %d MiB with %d stalled answers; the ceiling is %d MiB", grew>>20, len(answered), ceiling>>20)
 	}
 }
