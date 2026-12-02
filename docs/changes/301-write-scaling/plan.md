@@ -73,9 +73,14 @@ so it is a design change and follows plan-first. It needs no schema change.
   - **How it advances.** It builds new slices and maps: the touched records'
     revisions and states are replaced, and every other record's entries and
     terms are copied over. Nothing `graph()` already handed out is mutated.
-  - **Otherwise** (a failed or rolled-back write, a cache that wasn't
-    current, or a write that names no record) the cache is dropped, or
-    re-stamped only when no record changed and it was current, as today.
+  - **A write that touches no record** (journal, label, foundling
+    registration, device), when the cache was current, re-stamps it with the
+    write's rowid and keeps its contents. This is new behaviour: today every
+    write drops the cache (`withExclusiveLock` in `store.go`). It is safe
+    because the cached graph holds only revisions and their states, which
+    such a write doesn't change.
+  - **Otherwise** (a failed or rolled-back write, or a cache that wasn't
+    current) the cache is dropped, as today.
 - **Session start** (`internal/server/tools.go`, `memory_context`).
   - Today the start notices are added only to a successful answer. When the
     start answer fails (for example, a read refuses an invalid graph), the
@@ -85,6 +90,8 @@ so it is a design change and follows plan-first. It needs no schema change.
   - The error text, which can quote content, is not included.
   - Nothing is marked delivered to the session, so the next start tries
     again.
+  - The fallback covers a failed read only. Invalid input (a bad budget, an
+    unknown event) and a cancelled call stay errors, as today.
 - **Upkeep** (`internal/server/upkeep.go`, `internal/server/server.go`).
   - The per-signet `database check` (`memory.CheckDB`, which already runs the
     whole-graph `Validate`) goes from weekly to daily.
@@ -117,7 +124,11 @@ so it is a design change and follows plan-first. It needs no schema change.
   - The upkeep design note (`docs/design/3.0/10-upkeep.md`) and the server
     docs' upkeep table (`docs/server.md`): database checks are daily and run
     at start, and they name the graph validation.
-  - The export-format doc's import checks (`docs/design/3.0/03-history-and-portability.md`).
+  - The export-format doc's import checks (`docs/signet-export-format.md`,
+    "What import checks") and the design note on export and import
+    (`docs/design/3.0/03-history-and-portability.md`).
+  - The interface reference (`docs/interface.md`, `signet export` and
+    `signet import`): export's validation field and import's new refusal.
   - Repository facts (`docs/repository.md`): a Known-mistakes line. A SQLite
     save validates per record, so a whole-graph rule belongs in `CheckDB`,
     import and `migrate verify`.
@@ -297,6 +308,10 @@ Each step leaves `bin/ci` green.
   revisions, events and moves, not with the signet. That is the stated
   bound. Corrections cap `supersedes` at 32 per write, but a record's history
   isn't capped, so the measurement includes a record with 200 revisions.
+- **Foundling citations.** A save citing a foundling source loads every
+  foundling registration (`validateOrigin`). That grows with the number of
+  registrations, not with records, and goes with the 2.x foundling tools in
+  3.0 build 5. The work-count guard counts it, and a plain save loads none.
 - **Start-time and daily checks.**
   - The PR reports `CheckDB`'s time at 10,000 records.
   - The check is a heavy upkeep task. It runs alone, beside the start
@@ -339,6 +354,8 @@ from real signets.
   - revisions loaded and schema-validated;
   - visibility events and moves loaded;
   - sources validated;
+  - foundling registrations loaded (`validateOrigin` loads them all for a
+    source with an external origin; a plain save loads none);
   - `record_state` rows read;
   - records re-derived and re-indexed.
 
@@ -371,7 +388,8 @@ from real signets.
      which must report `fail` with a content-free message.
   3. It opens a session. The real `memory_context` start output must carry
      "database check failing since … Tell the user." and the
-     "couldn't be read" line, and no content from the error.
+     "couldn't be read" line, and no content from the error. A start with
+     an invalid budget must still return its input error.
   4. `signet_status` must show the failing row.
   5. A save into an unrelated record must succeed, and a save into the
      faulty record must be refused.
@@ -386,7 +404,9 @@ from real signets.
   conflict, and journal and label writes. After them:
   - `CheckDB` must report no `record_state`, `item_ids` or search mismatch;
   - the advanced cache must equal a fresh whole-graph validation
-    (`reflect.DeepEqual` of revisions and states).
+    (`reflect.DeepEqual` of revisions and states);
+  - a journal or label write must re-stamp the cache without reloading it,
+    and the next read must still equal a fresh validation.
 - **For the verifier.** Run `bin/ci` and `bin/sdlc check`, and rerun the
   measurement test (named in the PR) at 10,000 on the candidate.
 
