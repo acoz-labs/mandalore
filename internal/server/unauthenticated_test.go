@@ -278,7 +278,9 @@ func TestAuthenticatedBodyIsNotCappedAsUnauthenticated(t *testing.T) {
 // server's slot at once while they trickle. An authenticated trickler,
 // sent last, shows the count is observed: it holds its device's place.
 // The counts are read only once every sender has reached the point where
-// it would hold a place: its handler began reading its body, or returned.
+// it would hold a place: its handler began reading its body or its reply,
+// or returned. (A place taken and given back before then isn't seen; one
+// kept is.)
 func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	shorten(t, &largeSlotWait, 50*time.Millisecond)
@@ -289,7 +291,7 @@ func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
 			signal := func() { once.Do(func() { reached <- r.URL.Path }) }
 			r.Body = &firstRead{ReadCloser: r.Body, read: signal}
 			defer signal()
-			h.ServeHTTP(w, r)
+			h.ServeHTTP(&replyStarted{ResponseWriter: w, started: signal}, r)
 		})
 	})
 	e.enrollOwner(t)
@@ -351,6 +353,24 @@ func (b *firstRead) Read(p []byte) (int, error) {
 	b.read()
 	return b.ReadCloser.Read(p)
 }
+
+// replyStarted calls started when its reply begins.
+type replyStarted struct {
+	http.ResponseWriter
+	started func()
+}
+
+func (w *replyStarted) WriteHeader(code int) {
+	w.started()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *replyStarted) Write(p []byte) (int, error) {
+	w.started()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *replyStarted) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // Once an unauthenticated body is in, or when there is none, the read
 // deadline no longer applies: a handler still working past it keeps its

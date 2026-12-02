@@ -499,7 +499,10 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxEditBytes))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		http.Error(w, "the edit is over 12 MiB", http.StatusRequestEntityTooLarge)
+		// End the read now: net/http would otherwise drain the rest of a
+		// chunked body, until its deadline, before the reply goes out.
+		_ = rc.SetReadDeadline(time.Now())
+		earlyRefusal(w, http.StatusRequestEntityTooLarge, "the edit is over 12 MiB")
 		return
 	}
 	if err != nil {
