@@ -187,7 +187,10 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		return nil
 	}
 	keptRead := false
-	var later []BoardElement
+	// later are elements someone else changed after base_seq that the
+	// agent sent changed; since, ones it sent as they stand now. Both
+	// count as kept and read if they stood at base_seq.
+	var later, since []BoardElement
 	for _, e := range want {
 		if mentioned[e.ID] {
 			return out, invalidInput("element %s is listed twice", e.ID)
@@ -205,6 +208,9 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 				return out, err
 			}
 		case st.deleted == e.IsDeleted && sameContent(st.json, e.JSON):
+			if st.seq > baseSeq {
+				since = append(since, e)
+			}
 			continue
 		case st.seq > baseSeq:
 			// Someone else changed it since base_seq: their change stands.
@@ -219,10 +225,20 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			}
 		}
 	}
-	if len(later) > 0 {
-		base, err := elementsAt(tx, blockID, baseSeq, later)
+	if keptRead || partial {
+		since = nil // nothing left to learn from them
+	}
+	if check := append(later[:len(later):len(later)], since...); len(check) > 0 {
+		base, err := elementsAt(tx, blockID, baseSeq, check)
 		if err != nil {
 			return out, err
+		}
+		for _, e := range check {
+			if b, ok := base[e.ID]; ok && !b.deleted {
+				// It stood at base_seq, so the agent kept one it read, even
+				// though someone else changed it since.
+				keptRead = true
+			}
 		}
 		for _, e := range later {
 			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameContent(b.json, e.JSON) {
