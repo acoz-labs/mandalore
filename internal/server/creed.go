@@ -58,9 +58,11 @@ type observations struct {
 	mu      sync.Mutex
 	pending map[obsKey]*obsCount
 	fit     map[fitKey]*fitState
-	// recovered and nudged hold session-start bookkeeping in memory only.
+	// unhealthy and nudged hold session-start bookkeeping in memory only,
+	// per installation and signet: the non-ok checks a session start has
+	// reported, and the UTC day of the last Creed pointer.
 	unhealthy map[string]bool
-	nudged    map[string]bool
+	nudged    map[string]string
 }
 
 type obsKey struct{ installation, slug, day, tool, event string }
@@ -76,7 +78,7 @@ type fitState struct {
 }
 
 func newObservations() *observations {
-	return &observations{pending: map[obsKey]*obsCount{}, fit: map[fitKey]*fitState{}, unhealthy: map[string]bool{}, nudged: map[string]bool{}}
+	return &observations{pending: map[obsKey]*obsCount{}, fit: map[fitKey]*fitState{}, unhealthy: map[string]bool{}, nudged: map[string]string{}}
 }
 
 func (o *observations) record(installation, slug, tool, event string, failed bool, now time.Time) {
@@ -379,6 +381,7 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []
 		return nil
 	}
 	var out []string
+	key := installationKey(c)
 	if rows, err := srv.upkeep.Health(ctx); err == nil {
 		var warn []string
 		o := srv.observations
@@ -387,18 +390,18 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []
 			if r.Scope != s.config.Slug && r.Scope != serverdb.HealthScopeServer {
 				continue
 			}
-			key := r.Scope + "\x00" + r.Check
+			check := key + "\x00" + s.config.Slug + "\x00" + r.Scope + "\x00" + r.Check
 			switch r.State {
 			case serverdb.HealthFail:
 				out = append(out, fmt.Sprintf("Mandalore: %s failing since %s (%s). Tell the user.", r.Check, time.Unix(0, r.Since).UTC().Format(time.DateOnly), r.Message))
-				o.unhealthy[key] = true
+				o.unhealthy[check] = true
 			case serverdb.HealthWarn:
 				warn = append(warn, r.Check)
-				o.unhealthy[key] = true
+				o.unhealthy[check] = true
 			default:
-				if o.unhealthy[key] {
+				if o.unhealthy[check] {
 					out = append(out, fmt.Sprintf("Mandalore: %s has recovered.", r.Check))
-					delete(o.unhealthy, key)
+					delete(o.unhealthy, check)
 				}
 			}
 		}
@@ -408,15 +411,14 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []
 			out = append(out, fmt.Sprintf("Mandalore: %d checks warn (%s); signet_status has details.", len(warn), strings.Join(warn, ", ")))
 		}
 	}
-	key := installationKey(c)
 	switch {
 	case in.CreedVersion != nil && *in.CreedVersion < creed.Version:
 		out = append(out, fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", *in.CreedVersion, creed.Version))
 	case in.CreedVersion == nil:
-		nudge := key + "\x00" + s.config.Slug + "\x00" + srv.now().UTC().Format(time.DateOnly)
+		who, day := key+"\x00"+s.config.Slug, srv.now().UTC().Format(time.DateOnly)
 		srv.observations.mu.Lock()
-		first := !srv.observations.nudged[nudge]
-		srv.observations.nudged[nudge] = true
+		first := srv.observations.nudged[who] != day
+		srv.observations.nudged[who] = day
 		srv.observations.mu.Unlock()
 		if first {
 			out = append(out, fmt.Sprintf("Mandalore has a Creed (v%d) saying when to call which tool: call creed_get to fit this harness, then pass creed_version here.", creed.Version))
@@ -453,11 +455,13 @@ func (s *signet) observe(c Client, name string, raw []byte, res *sdk.CallToolRes
 			CreedVersion *int   `json:"creed_version"`
 		}
 		if json.Unmarshal(raw, &in) == nil {
-			event = in.Event
-			if len(event) > 32 {
-				event = "invalid"
+			// Only the events the server knows are kept, so no client
+			// text becomes a row.
+			event = "invalid"
+			if _, known := hookEvents[in.Event]; known {
+				event = in.Event
 			}
-			if in.CreedVersion != nil && *in.CreedVersion > 0 && *in.CreedVersion <= 1000 {
+			if res != nil && !res.IsError && in.CreedVersion != nil && *in.CreedVersion > 0 && *in.CreedVersion <= 1000 {
 				s.server.observations.reportVersion(installationKey(c), s.config.Slug, *in.CreedVersion)
 			}
 		}

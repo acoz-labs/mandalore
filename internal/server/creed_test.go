@@ -73,6 +73,9 @@ func TestObservationsCountCallsNotContent(t *testing.T) {
 	okResult(t, session, "memory_save", saveArgs("observe-request-0001", "Synthetic secret-free summary"))
 	call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "sentinel-prompt-7f3a", "creed_version": 1})
 	call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "again"})
+	// An unknown event is client text: it counts as "invalid", and the
+	// failed call's Creed version isn't kept.
+	call(t, session, "memory_context", map[string]any{"event": "sentinel-event-9c2b", "creed_version": 7})
 	failCode(t, session, "get", map[string]any{"id": "rec-nothing-like-this"})
 	// The SDK refuses an unknown tool before dispatch; counted anyway, it
 	// would be "other".
@@ -97,7 +100,7 @@ func TestObservationsCountCallsNotContent(t *testing.T) {
 		got[tool+":"+event] = [2]int{calls, errs}
 	}
 	rows.Close()
-	want := map[string][2]int{"memory_save:": {1, 0}, "memory_context:prompt": {2, 0}, "get:": {1, 1}, "other:": {1, 1}}
+	want := map[string][2]int{"memory_save:": {1, 0}, "memory_context:prompt": {2, 0}, "get:": {1, 1}, "other:": {1, 1}, "memory_context:invalid": {1, 1}}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s: %v, want %v (all %v)", k, got[k], v, got)
@@ -111,24 +114,26 @@ func TestObservationsCountCallsNotContent(t *testing.T) {
 	}
 	// Nothing the client sent reaches server.db: scan every column of
 	// every table for the prompt, the unknown tool name and the summary.
-	var n int
 	for _, table := range serverTables(t, s) {
-		for _, sentinel := range []string{"sentinel-prompt-7f3a", "no_such_tool_xyz", "Synthetic secret-free summary"} {
+		for _, sentinel := range []string{"sentinel-prompt-7f3a", "sentinel-event-9c2b", "no_such_tool_xyz", "Synthetic secret-free summary"} {
 			if rowHas(t, s, table, sentinel) {
 				t.Errorf("%s holds %q", table, sentinel)
 			}
 		}
 	}
-	// A failed flush keeps the counts for the next.
-	s.observations.record("c1", "a", "search", "", false, s.now())
+	// A failed flush keeps the counts for the next. Its own observations,
+	// so the server's flush loop can't take the count first.
+	o := newObservations()
+	o.record("c1", "a", "search", "", false, s.now())
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if s.observations.flush(cancelled, s.state) == nil {
+	if o.flush(cancelled, s.state) == nil {
 		t.Fatal("a cancelled flush succeeded")
 	}
-	if err := s.observations.flush(context.Background(), s.state); err != nil {
+	if err := o.flush(context.Background(), s.state); err != nil {
 		t.Fatal(err)
 	}
+	var n int
 	s.state.DB.Reader.QueryRow("SELECT calls FROM client_observations WHERE tool = 'search'").Scan(&n)
 	if n != 1 {
 		t.Errorf("search calls after a failed flush: %d", n)
@@ -219,7 +224,9 @@ func TestSessionStartNotices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clk := &clock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+	// 23:50, so the advance below reaches a new UTC day without an hourly
+	// task coming due and changing the planted checks.
+	clk := &clock{t: time.Date(2026, 12, 2, 23, 50, 0, 0, time.UTC)}
 	s.clock = clk.now
 	startUntilCleanup(t, context.Background(), s)
 	h := httptest.NewServer(s.Handler())
@@ -254,7 +261,7 @@ func TestSessionStartNotices(t *testing.T) {
 	if strings.Contains(start(nil), "Mandalore has a Creed") {
 		t.Error("the Creed pointer came twice in a day")
 	}
-	clk.advance(24 * time.Hour)
+	clk.advance(20 * time.Minute)
 	if !strings.Contains(start(nil), "Mandalore has a Creed") {
 		t.Error("no Creed pointer the next day")
 	}
@@ -265,6 +272,11 @@ func TestSessionStartNotices(t *testing.T) {
 		t.Errorf("a fitted harness was told about the Creed:\n%s", text)
 	}
 	s.upkeep.SetHealth(ctx, "a", "database check", serverdb.HealthOK, "clean", clk.now().UnixNano())
+	// Another installation was never told it failed, so isn't told it
+	// recovered, and doesn't spend this one's line.
+	if _, text := call(t, connect(t, h, "/mcp", readToken), "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": creed.Version}); strings.Contains(text, "recovered") {
+		t.Errorf("another installation: %s", text)
+	}
 	recovered := start(creed.Version)
 	if !strings.Contains(recovered, "Mandalore: database check has recovered.") || strings.Contains(recovered, "failing") {
 		t.Errorf("recovery:\n%s", recovered)

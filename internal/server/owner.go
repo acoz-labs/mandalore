@@ -498,29 +498,33 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 		group_concat(DISTINCT o.tool || CASE WHEN o.event <> '' THEN ':' || o.event ELSE '' END), f.creed_version
 		FROM client_observations o LEFT JOIN installation_fit f ON f.installation_id = o.installation_id AND f.signet_slug = o.signet_slug
 		WHERE o.day >= ? GROUP BY o.installation_id, o.signet_slug ORDER BY o.installation_id, o.signet_slug`, since)
-	if err == nil {
-		for rows.Next() {
-			var row installationRow
-			var tools string
-			var version sql.NullInt64
-			if rows.Scan(&row.Installation, &row.Signet, &row.Calls, &row.Errors, &tools, &version) != nil {
-				continue
-			}
-			row.Creed = "none reported"
-			if version.Valid {
-				row.Creed = fmt.Sprintf("v%d", version.Int64)
-			}
-			seen := strings.Split(tools, ",")
-			var duties []string
-			for _, d := range creed.Duties {
-				if slices.ContainsFunc(dutyEvidence[d.ID], func(n string) bool { return slices.Contains(seen, n) }) {
-					duties = append(duties, d.ID)
-				}
-			}
-			row.Duties = strings.Join(duties, ", ")
-			data.Installations = append(data.Installations, row)
-		}
-		rows.Close()
+	if err != nil {
+		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+		return
 	}
+	for rows.Next() {
+		var row installationRow
+		var tools string
+		var version sql.NullInt64
+		if err := rows.Scan(&row.Installation, &row.Signet, &row.Calls, &row.Errors, &tools, &version); err != nil {
+			rows.Close()
+			a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+			return
+		}
+		row.Creed = "none reported"
+		if version.Valid {
+			row.Creed = fmt.Sprintf("v%d", version.Int64)
+		}
+		seen := strings.Split(tools, ",")
+		var duties []string
+		for _, d := range creed.Duties {
+			if slices.ContainsFunc(dutyEvidence[d.ID], func(n string) bool { return slices.Contains(seen, n) }) {
+				duties = append(duties, d.ID)
+			}
+		}
+		row.Duties = strings.Join(duties, ", ")
+		data.Installations = append(data.Installations, row)
+	}
+	rows.Close()
 	a.page(w, http.StatusOK, data)
 }

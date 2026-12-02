@@ -444,11 +444,13 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		}
 		session := s.contexts.session(c, in.Session)
 		r, err := memoryContextRanked(s.memory, in, session, func(string) []string { return vector })
-		if err == nil && in.Event == "start" {
-			r.text = withNotices(r.text, s.startNotices(ctx, c, in))
-		}
 		// Delivered only if the caller still takes the answer.
 		if settled.CompareAndSwap(false, true) {
+			// The notices are worked out only for an answer that is
+			// delivered, so a dropped one spends no one-time line.
+			if err == nil && in.Event == "start" {
+				r.text = withNotices(r.text, s.startNotices(ctx, c, in))
+			}
 			// pre-compact delivers nothing to the session: the session start
 			// that follows a compaction still lists the scopes.
 			if err == nil && in.Event != "pre-compact" {

@@ -427,6 +427,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// A refresh in flight finishes recording its receipts, within its budget.
 	s.refreshing.Wait()
 	s.delivering.Wait()
+	// The last observation flush writes server.db before its final upload.
+	s.observing.Wait()
 	final, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Each stream's final seal and upload; their bookkeeping is in
@@ -447,7 +449,6 @@ func (s *Server) Run(ctx context.Context) error {
 	// can take a while, and a service manager's kill may follow a stop.
 	s.upkeeping.Wait()
 	s.embedding.Wait()
-	s.observing.Wait()
 	defer s.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
