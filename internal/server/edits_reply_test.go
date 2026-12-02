@@ -489,7 +489,13 @@ func TestPageConvergesThroughOmitted(t *testing.T) {
 		}
 	}()
 	// Then the stream's copies (the server rewrites some of what the page
-	// sends, a version on) until it goes quiet.
+	// sends, a version on): its connect scene first, then until it goes
+	// quiet.
+	waitFor(t, "the stream's connect scene", func() bool {
+		scene.mu.Lock()
+		defer scene.mu.Unlock()
+		return !scene.last.IsZero()
+	})
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		scene.mu.Lock()
 		quiet := time.Since(scene.last) > 300*time.Millisecond
