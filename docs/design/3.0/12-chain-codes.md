@@ -384,8 +384,12 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 - **Writing citations.** `memory_save` takes `cites` beside `record`, as
   it takes `puck`; `puck_save` takes `cites` on a block change. Each is
   checked and stored in the version's own transaction: at most 20, one
-  of page, heading path and range or none, a quote of at most 500 bytes
-  and not with a range. A quote is found after white-space
+  of page (1 or more), heading path (at most 6 headings, 1 KiB in all)
+  and range or none, a quote of at most 500 bytes and not with a range.
+  The same chain code and locator given twice is stored once. A save
+  reads and normalizes each chain code's text once, however many quotes
+  it resolves: 20 quotes into one 2 MiB text cost about twice what one
+  does (`TestManyQuotesIntoOneLargeText`). A quote is found after white-space
   normalization, first in the page or section named, and the stored
   locator holds its exact code-point range. A section runs from its
   heading to the next heading at the same or a higher level. A bookmark
@@ -400,12 +404,16 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   so `cites` with `remove` is refused. Withdrawal makes no version and
   carries nothing. A correction carrying 20,000 citations took 0.76 s
   (`TestCarryingManyCitations`, bound 10 s).
-- **Reading them.** `get` shows each version's first 20 citations and
-  their count; `citation_offset` pages the first revision on a record's
-  page, or a block's current version.
+- **Reading them.** `get` shows each version's first citations, 20 at
+  most and fewer when they don't fit the 32 KiB page (each citation can
+  escape to a few KiB), with their count and `next_offset`;
+  `citation_offset` pages the first revision on a record's page, or a
+  block's current version. A block's get fits its citations beside its
+  HTML, down to the count alone.
 - **Checking them.** `CheckDB`, import and `migrate verify` check that a
   citation's chain code exists, that a removed chain code has no text,
-  and that each citation of a chain code with text has its range inside
+  that no citation of a chain code that never had text has a range or
+  quote, and that each citation of a chain code with text has its range inside
   the text and a quote matching it. Each text is read once, however
   many citations it has: 1,000 citations into one 2 MiB text check in
   about the time 10 do, and the guard fails when the text is re-read per
@@ -419,7 +427,9 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   to the page only when the block's version cites that chain code, in a
   link of class `cite-link` that the sanitizer can't produce; the page's
   editor unwraps those links before it reads a block back, as it drops
-  host labels. Other cites stay as they were.
+  host labels (a browser row checks the round trip). Other cites stay as
+  they were, and so do an empty cite and a cite inside a link, since a
+  browser splits nested links and the editor would save the split.
 - **The `cite` duty** (06) joins the Creed: capture, then cite. It is
   seen when an installation calls `chaincode_capture`.
 
