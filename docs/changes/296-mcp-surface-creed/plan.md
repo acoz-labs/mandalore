@@ -632,8 +632,9 @@ of the 2.x tools in 6b, so neither review carries the other.
 - **`internal/memory`**: `ChangeVisibilityIdempotent`, the visibility
   decision under a `request_id`, its receipt stored in the `requests` row
   that commits with the event (signet.db only).
-- **Messages**: error and schema text shared with the CLI names `get`,
-  `search` and `bounty_list`; `memory_context`'s conflict line says
+- **Messages**: error text shared with the CLI names no tool ("the
+  record's history", "the list of scopes"), since the CLI keeps its 2.x
+  commands; schema text names the MCP tool in parentheses (review round 1); `memory_context`'s conflict line says
   "inspect it with get". The no-move golden test (#250) maps that one line
   back to 2.2.0's wording before comparing; every other byte stays pinned.
 - **Tests moved** (each asserting the same behaviour through the 3.0 tool):
@@ -650,10 +651,13 @@ of the 2.x tools in 6b, so neither review carries the other.
   restart case of `TestSessionHeaderIsBoundedAndNeverFailsAWrite`) now
   assert the 3.0 behaviour: the write succeeds and records none, device and
   harness are recorded, and reads return the authorship. Recording a
-  session stays proven where it still happens: a foundling promotion (still
-  a 2.x tool) with a valid header and no protocol header records it
-  (`TestLegacyFoundlingsReadFromConfiguredRoots`), and which headers name a
-  session, including a 128-byte ID with no protocol header, is
+  session stays proven end to end where it still happens, on a foundling
+  promotion (still a 2.x tool) in `TestLegacyFoundlingsReadFromConfiguredRoots`:
+  a promotion over a real connection on the initialize path records the
+  issued ID, and after a restart a raw request with that ID records it too
+  (the restart assertion carried over). The test fails if the tool handler
+  passes empty headers (review round 1). Which headers name a session,
+  including a 128-byte ID with no protocol header, is
   `TestTransportSessionNeedsASessionProtocol`'s.
   `TestTwoXAndThreeZeroWritesStayApart` makes its 2.x write through the
   memory library with client c1's own authorship and key, as a pre-upgrade
@@ -664,7 +668,14 @@ of the 2.x tools in 6b, so neither review carries the other.
   stored, restore found again) and, in `internal/memory`,
   `TestChangeVisibilityIdempotent` (the same, plus a save's key on a
   withdraw and the withdraw's key on a save) and
-  `TestTypedWritesAreAnotherGeneration`.
+  `TestTypedWritesAreAnotherGeneration`; `TestFailedVisibilityLeavesNoReceipt`
+  forces the decision's insert to fail after its receipt is written and
+  finds neither (review round 1).
+- **A timing fix**: `TestModelVersionChangeReindexes` failed once under
+  load. The new server's own first index upkeep could drop the old vectors
+  once the new ones were complete, before the test checked they were kept;
+  the fake model now holds its first request, so the check runs while the
+  new vectors are incomplete.
 - **Docs**: `docs/interface.md`, `docs/server.md` (the tools section for
   3.0) and `docs/foundlings.md`; the MCP-surface note's PR 6b build
   decisions.

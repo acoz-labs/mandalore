@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -94,13 +93,19 @@ func canonConfig(t *testing.T) (Config, testfixture.ServerSignet, *canonSource, 
 
 func startCanonServer(t *testing.T, c Config, every time.Duration) (*Server, *httptest.Server) {
 	t.Helper()
+	return startCanonServerUntil(t, context.Background(), c, every)
+}
+
+// startCanonServerUntil serves until ctx ends or the test does.
+func startCanonServerUntil(t *testing.T, ctx context.Context, c Config, every time.Duration) (*Server, *httptest.Server) {
+	t.Helper()
 	t2 := fastTiming
 	t2.canon = every
 	s, err := newServer(c, &syncBuffer{}, t2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	startUntilCleanup(t, context.Background(), s)
+	startUntilCleanup(t, ctx, s)
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(h.Close)
 	return s, h
@@ -309,7 +314,9 @@ func TestLegacyFoundlingsReadFromConfiguredRoots(t *testing.T) {
 	}
 	config := testConfig(t, p)
 	config.Signets[0].Legacy = map[string]string{reg.FoundlingID: history}
-	s, url := startCanonServer(t, config, time.Hour)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	s, url := startCanonServerUntil(t, ctx, config, time.Hour)
 	reader := connect(t, url, "/mcp", readToken)
 	_, text := call(t, reader, "foundling_search", map[string]any{"foundling_id": reg.FoundlingID, "query": "Copper Finch"})
 	var found struct {
@@ -323,23 +330,44 @@ func TestLegacyFoundlingsReadFromConfiguredRoots(t *testing.T) {
 	}
 	origin := found.Result.Items[0].Origin
 	// A promotion is still a 2.x tool and records the transport session
-	// (#249): here a 2025-03-26 request, which sends no protocol header.
-	raw, _ := json.Marshal(map[string]any{"foundling_id": reg.FoundlingID, "registration_revision_id": reg.ID, "relative_locator": origin.RelativeLocator, "content_sha256": origin.ContentSHA256,
-		"write": map[string]any{"kind": "fact", "summary": "Project naming", "body": "Copper Finch was the historical name.", "basis": "import", "reason": "Adapt historical evidence"}})
-	ctx := withSession(context.Background(), http.Header{sessionIDHeader: {"SYNTHETICPROMOTESESSION1"}})
-	res := s.signets["/mcp"].call(ctx, Client{ID: "c1", Kind: "claude-code", Scope: ScopeReadWrite}, "foundling_promote", raw)
-	text = textOf(res)
-	var promoted struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			ID string `json:"id"`
-		} `json:"result"`
+	// (#249), end to end: a session issued on the initialize path reaches
+	// the revision through the request's headers.
+	promote := func(summary string) map[string]any {
+		return map[string]any{"foundling_id": reg.FoundlingID, "registration_revision_id": reg.ID, "relative_locator": origin.RelativeLocator, "content_sha256": origin.ContentSHA256,
+			"write": map[string]any{"kind": "fact", "summary": summary, "body": "Copper Finch was the historical name.", "basis": "import", "reason": "Adapt historical evidence"}}
 	}
-	if err := json.Unmarshal([]byte(text), &promoted); err != nil || !promoted.OK {
-		t.Fatal(text, err)
+	promotedSession := func(text string) string {
+		t.Helper()
+		var promoted struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				ID string `json:"id"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(text), &promoted); err != nil || !promoted.OK {
+			t.Fatal(text, err)
+		}
+		return session(authorship(t, p.Database, "revisions", "revision_id", promoted.Result.ID))
 	}
-	if got := authorship(t, p.Database, "revisions", "revision_id", promoted.Result.ID); session(got) != "SYNTHETICPROMOTESESSION1" {
-		t.Fatalf("promotion recorded session %s (%s)", session(got), text)
+	writer, traffic := sdkSession(t, url, writeToken, true, nil)
+	_, text = call(t, writer, "foundling_promote", promote("Project naming"))
+	_, issued := traffic.seen()
+	if len(issued) != 1 {
+		t.Fatalf("issued %v", issued)
+	}
+	if got := promotedSession(text); got != issued[0] {
+		t.Fatalf("promotion recorded session %s, want %s", got, issued[0])
+	}
+	// The server keeps no session table, so a restarted one accepts an ID
+	// the previous one issued.
+	stop()
+	url.Close()
+	s.wait()
+	s.Close()
+	_, url2 := startCanonServer(t, config, time.Hour)
+	text = rawCall(t, url2, "foundling_promote", promote("Project naming, again"), map[string][]string{protocolVersionHeader: {"2025-11-25"}, sessionIDHeader: {issued[0]}})
+	if got := promotedSession(text); got != issued[0] {
+		t.Fatalf("after restart recorded %s, want %s", got, issued[0])
 	}
 	if _, err := os.Stat(filepath.Join(p.Database+".local", ".mandalore/foundlings")); !os.IsNotExist(err) {
 		t.Fatal("server wrote a local connection", err)

@@ -249,7 +249,14 @@ func TestSessionlessWritesRecordNoSession(t *testing.T) {
 // returns the write's authorship.
 func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id string, headers map[string][]string) memory.Authorship {
 	t.Helper()
-	params := map[string]any{"name": "memory_save", "arguments": rememberArgs(id, "Raw write "+id)}
+	return authorOf(t, a, receipt(t, rawCall(t, h, "memory_save", rememberArgs(id, "Raw write "+id), headers)))
+}
+
+// rawCall sends one tools/call over plain HTTP with the given headers and
+// returns the tool's text.
+func rawCall(t *testing.T, h *httptest.Server, name string, args any, headers map[string][]string) string {
+	t.Helper()
+	params := map[string]any{"name": name, "arguments": args}
 	if v := headers[protocolVersionHeader]; len(v) == 1 && v[0] == "2026-07-28" {
 		params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": v[0], "io.modelcontextprotocol/clientInfo": map[string]any{"name": "synthetic-client", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 	}
@@ -262,7 +269,7 @@ func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id s
 	}
 	if params["_meta"] != nil {
 		req.Header.Set("Mcp-Method", "tools/call")
-		req.Header.Set("Mcp-Name", "memory_save")
+		req.Header.Set("Mcp-Name", name)
 	}
 	resp, err := httpClient(t, writeToken).Do(req)
 	if err != nil {
@@ -274,9 +281,9 @@ func rawWrite(t *testing.T, h *httptest.Server, a testfixture.ServerSignet, id s
 	}
 	raw, _ := io.ReadAll(resp.Body)
 	if err := json.Unmarshal(raw, &out); err != nil || len(out.Result.Content) == 0 {
-		t.Fatalf("%s: %d %s", id, resp.StatusCode, raw)
+		t.Fatalf("%s: %d %s", name, resp.StatusCode, raw)
 	}
-	return authorOf(t, a, receipt(t, out.Result.Content[0].(*sdk.TextContent).Text))
+	return out.Result.Content[0].(*sdk.TextContent).Text
 }
 
 // #249 failure paths, on 3.0: whatever the session header (malformed,

@@ -45,7 +45,7 @@ const (
 
 // ErrStaleLabels means a revision's supersedes no longer matches the scope's
 // current label heads (format 2), checked before any write.
-var ErrStaleLabels = fmt.Errorf("scope label heads changed; reread them with bounty_list before retrying: %w", ErrStaleHeads)
+var ErrStaleLabels = fmt.Errorf("scope label heads changed; reread the scope's current labels before retrying: %w", ErrStaleHeads)
 
 // scopesDir holds the files added in 2.2.0: labels and scoped journal entries.
 // Readers before 2.2.0 never open it.
@@ -298,7 +298,7 @@ type ScopeLabelWrite struct {
 	Name        string   `json:"name" jsonschema:"The topic's display name, one line."`
 	Description string   `json:"description" jsonschema:"What the topic is about and what belongs in it."`
 	Reason      string   `json:"reason" jsonschema:"Why it is named or renamed."`
-	Supersedes  []string `json:"supersedes,omitempty" jsonschema:"To revise a name, the scope's current label IDs (label-...) from bounty_list; omit only for a scope that has no name yet."`
+	Supersedes  []string `json:"supersedes,omitempty" jsonschema:"To revise a name, the scope's current label IDs (label-...) from the list of scopes (bounty_list over MCP); omit only for a scope that has no name yet."`
 }
 
 // prepareLabel checks caller input against the scope's labels and builds the
@@ -331,7 +331,7 @@ func (s *Service) prepareLabel(in ScopeLabelWrite, existing []ScopeLabel) (Scope
 	}
 	if len(in.Supersedes) == 0 {
 		if len(all) > 0 {
-			return l, invalidInput("this scope already has a name; to revise it, set supersedes to its current label IDs from bounty_list")
+			return l, invalidInput("this scope already has a name; to revise it, set supersedes to its current label IDs from the list of scopes")
 		}
 	} else if s.store.Signet.Version == 2 {
 		heads := []string{}
@@ -348,7 +348,7 @@ func (s *Service) prepareLabel(in ScopeLabelWrite, existing []ScopeLabel) (Scope
 		seen := map[string]bool{}
 		for _, id := range in.Supersedes {
 			if !all[id] || seen[id] {
-				return l, invalidInput("supersedes must name distinct label IDs of this scope; read them with bounty_list")
+				return l, invalidInput("supersedes must name distinct label IDs of this scope; read them from the list of scopes")
 			}
 			seen[id] = true
 		}

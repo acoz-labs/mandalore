@@ -104,7 +104,7 @@ func (s *Store) newRevisionFailure(err error, records []Revision, resume bool) e
 		return err
 	}
 	if s.Signet.Version == 2 || s.validateGraphWithSources(records, nil) == nil {
-		return invalidInput("record does not fit its history: a correction keeps the original record_id, kind and scope and supersedes existing revisions of that record; check it with get")
+		return invalidInput("record does not fit its history: a correction keeps the original record_id, kind and scope and supersedes existing revisions of that record; check the record's history")
 	}
 	return err
 }

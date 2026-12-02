@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -220,5 +221,40 @@ func TestTypedWritesAreAnotherGeneration(t *testing.T) {
 	}
 	if _, err := s.Typed().RememberIdempotent("shared-key", w); !errors.Is(err, ErrRequestMismatch) {
 		t.Fatalf("typed replay: %v", err)
+	}
+}
+
+// A decision whose write fails late, after its receipt was written in the
+// same transaction, leaves neither: the retry finds no receipt to replay
+// and decides afresh.
+func TestFailedVisibilityLeavesNoReceipt(t *testing.T) {
+	s := sqliteService(t)
+	ctx := context.Background()
+	r, err := s.RememberIdempotent("save-key", Write{Kind: "fact", Summary: "Synthetic fact", Body: "Synthetic body.", Basis: "user-direction", Reason: "Synthetic test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := s.store.db.db.Writer()
+	if _, err := db.Exec("CREATE TRIGGER fail_visibility BEFORE INSERT ON visibility_events BEGIN SELECT RAISE(ABORT, 'synthetic late failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	in := VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "Withdrawn in a test"}
+	if _, err := s.ChangeVisibilityIdempotent(ctx, "withdraw-key", "withdraw", in); err == nil || !strings.Contains(err.Error(), "synthetic late failure") {
+		t.Fatalf("the forced failure: %v", err)
+	}
+	var receipts int
+	if err := db.QueryRow("SELECT count(*) FROM requests WHERE tool = 'visibility'").Scan(&receipts); err != nil || receipts != 0 {
+		t.Fatalf("receipts left: %d %v", receipts, err)
+	}
+	if _, err := db.Exec("DROP TRIGGER fail_visibility"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ChangeVisibilityIdempotent(ctx, "withdraw-key", "withdraw", in)
+	if err != nil || got.EventID == "" {
+		t.Fatalf("retry: %+v %v", got, err)
+	}
+	h, err := s.VisibilityHistory(r.RecordID, 0, 50)
+	if err != nil || len(h.Events.Items) != 1 || h.Events.Items[0].ID != got.EventID {
+		t.Fatalf("decisions: %+v %v", h.Events.Items, err)
 	}
 }
