@@ -66,12 +66,16 @@ scene) say why they change in place, and the board keeps a change log.
   sources (without credentials or local paths), and `blobs/<sha256>`. It
   includes withdrawn and superseded content, because it is the whole signet.
   It leaves out derived tables (search index, embeddings, record state) and
-  everything in `server.db`.
+  everything in `server.db`. As built in #301, export first runs the
+  whole-graph check and reports it in its result (`validation`), but always
+  writes the archive: an export is the way out of a damaged signet.
 - **Import** (`mandalore signet import FILE --into DIR`) loads an archive
   into a new, empty signet only, checks every hash and count against the
   manifest, rebuilds derived tables and queues embeddings (as built in #283
   PR 7, nothing is queued: embeddings arrive with issue 2). It never merges
-  into an existing signet.
+  into an existing signet. As built in #301, it validates the whole graph
+  before committing and refuses an invalid one, so a fault in an archive
+  never becomes a live signet.
 - The archive format is documented and versioned apart from the database
   schema, so an archive from 3.0 imports into later versions, and it is
   readable without Mandalore.

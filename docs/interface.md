@@ -442,6 +442,11 @@ on checkouts. A 3.0 server refuses a checkout until it is migrated with
   creates an empty signet with a new server device and prints its signet ID,
   device ID and path. It refuses an existing file. Name it as a signet's
   `database` in the server configuration and the server serves it.
+- A signet.db with an older schema upgrades in place, after a snapshot
+  beside it, the first time this binary opens it for writing:
+  `mandalore serve` does at start. Until then the read-only commands
+  (`signet check`, `signet export`) refuse it and say so. Schema 2 (#301)
+  adds indexes only.
 - `mandalore signet check FILE` checks a signet without changing it:
   SQLite's integrity and foreign-key checks, the 2.x validation of every
   record, source, device, registration, label and journal entry, and the
@@ -454,6 +459,10 @@ on checkouts. A 3.0 server refuses a checkout until it is migrated with
   new `DIR/signet.db`, checking every hash and count, and never merges into an
   existing signet. Both print the signet ID and each table's row count; the
   format, and what it leaves out, is in [the export format](signet-export-format.md).
+  Export first runs the whole-graph check and reports it as `validation`
+  (`clean`, or `failed; run mandalore signet check on the signet`), but always
+  writes the archive. Import refuses an archive whose graph fails validation
+  with `signet.import_failed`.
 
 Migration from 2.x:
 

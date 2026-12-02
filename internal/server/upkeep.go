@@ -103,6 +103,11 @@ const (
 	firstDrill = time.Hour
 )
 
+// taskDatabaseCheck is a database's integrity check. A signet's also
+// validates its whole graph, which a save no longer does (#301), so it runs
+// daily and at every server start.
+const taskDatabaseCheck = "database check"
+
 // observationDays is how long client observation rows are kept.
 const observationDays = 90
 
@@ -145,23 +150,29 @@ func (s *Server) tasks() []upkeep.Task {
 		add("search index", slug, daily, true, func(ctx context.Context) *upkeep.Result { return s.indexUpkeep(ctx, g) })
 		add("droid", slug, hourly, false, func(ctx context.Context) *upkeep.Result { return s.droidUpkeep(g) })
 		path := g.config.Database
-		add("database check", slug, weekly, true, func(ctx context.Context) *upkeep.Result {
+		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
 			c, err := memory.CheckDB(path)
 			switch {
 			case err != nil:
 				return &upkeep.Result{State: serverdb.HealthFail, Message: "the database couldn't be checked"}
 			case !c.OK():
-				return &upkeep.Result{State: serverdb.HealthFail, Message: fmt.Sprintf("integrity errors: %d, foreign-key violations: %d, derived-state mismatches: %d; see mandalore signet check",
-					len(c.Integrity), c.ForeignKeys, len(c.RecordState)+len(c.ItemIDs))}
+				// The validation error can quote signet content, so the
+				// message only counts it.
+				invalid := 0
+				if c.Validation != "" {
+					invalid = 1
+				}
+				return &upkeep.Result{State: serverdb.HealthFail, Message: fmt.Sprintf("integrity errors: %d, foreign-key violations: %d, derived-state mismatches: %d, graph validation failures: %d; see mandalore signet check",
+					len(c.Integrity), c.ForeignKeys, len(c.RecordState)+len(c.ItemIDs), invalid)}
 			}
-			return &upkeep.Result{State: serverdb.HealthOK, Message: "integrity, foreign keys and derived state check clean"}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: "integrity, foreign keys, graph validation and derived state check clean"}
 		})
 		if g.ship != nil {
 			streams = append(streams, stream{slug, path, g.ship, true})
 		}
 	}
 	server := serverdb.HealthScopeServer
-	add("database check", server, weekly, true, func(ctx context.Context) *upkeep.Result {
+	add(taskDatabaseCheck, server, weekly, true, func(ctx context.Context) *upkeep.Result {
 		n, err := integrityErrors(ctx, s.state.DB.Reader)
 		switch {
 		case err != nil:
