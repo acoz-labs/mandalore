@@ -77,12 +77,14 @@ go test -race ./...
 # The race detector slows memory_context several times over; on a plain build
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.
-go test -count=1 -run '^TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency)$' ./internal/server/
-# The public evaluation (its floors, and acceptance 2's check against
-# v2.5.1's baseline) runs on a plain build too: it is deterministic and
-# single-threaded, and under the race detector each run takes minutes of the
-# server package's ten, which the package's other tests already come near.
-go test -count=1 -run '^(TestContextSelectionEvaluation|TestEvaluationMeetsTheBaseline|TestEvaluationCheckFailsAWeakerRanking)$' ./internal/server/
+# The deterministic, single-goroutine server tests (the latency
+# measurements, the public evaluation with acceptance 2's check against
+# v2.5.1's baseline, and the calibration sets) skip under -race
+# (plainBuildOnly) and run here on a plain build: under the race detector
+# they took about 220 s of the package's 600 s timeout and exercise no
+# concurrency the server-level tests don't. TestPlainBuildStepRunsEvery-
+# SkippedTest fails if this pattern misses one.
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs)$' ./internal/server/
 go vet ./...
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do

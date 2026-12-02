@@ -40,6 +40,7 @@ func contextFor(t testing.TB, m *memory.Service, event, prompt string) string {
 }
 
 func TestMemoryContextRanksAndStaysBounded(t *testing.T) {
+	plainBuildOnly(t)
 	f := testfixture.New(t, testfixture.Corpus{Records: 1000, Depth: 2, ConflictEvery: 17})
 	// Only the prompt's first 2048 bytes count; the padding is all stopwords.
 	text := contextFor(t, f.Service, "prompt", "Where is the signal-000001 checkpoint? "+strings.Repeat("please ", 400)+"unrelated")
@@ -135,6 +136,7 @@ func TestMemoryContextEmptySignet(t *testing.T) {
 // and empty for an unrelated prompt. Run under the race detector in bin/ci,
 // so the bound has headroom on plain builds.
 func TestMemoryContextLatencyOnLargeSignet(t *testing.T) {
+	plainBuildOnly(t)
 	f := testfixture.New(t, large)
 	f.Service.CacheReads() // as the server does
 	max := contextMaxBytes
@@ -162,6 +164,7 @@ func TestMemoryContextLatencyOnLargeSignet(t *testing.T) {
 // threshold and packing, warm p95 stays under the same 300 ms bound, far
 // below the hook's 3 s timeout. bin/ci runs it on a plain build.
 func TestMemoryContextLatencyOnEvaluationSignet(t *testing.T) {
+	plainBuildOnly(t)
 	m, e := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	m.CacheReads()
 	contextFor(t, m, "prompt", "warm the read cache")
@@ -188,6 +191,7 @@ func TestMemoryContextLatencyOnEvaluationSignet(t *testing.T) {
 // only past 1 s, and only on plain builds, which bin/ci runs; the race
 // detector slows this path several times over.
 func TestMemoryContextAfterWriteLatency(t *testing.T) {
+	plainBuildOnly(t)
 	f := testfixture.New(t, large)
 	f.Service.CacheReads()
 	samples := make([]time.Duration, 20)
@@ -729,6 +733,7 @@ func TestMemoryContextEitherOrKeeps250Lines(t *testing.T) {
 // may add only records the capitalised form injects, and drops none that
 // 2.5.0 (the rule off) injects, so "panel or turbine?" keeps its body matches.
 func TestEitherOrProbes(t *testing.T) {
+	plainBuildOnly(t)
 	m, _ := testfixture.LoadEvaluation(t, "testdata/context-eval.json")
 	var probes struct {
 		Records          []memory.Write

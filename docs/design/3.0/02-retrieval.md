@@ -220,6 +220,62 @@ about 1.4 s p95) are not part of 3.0.
   decisions first in 0 of 6 pairs (2.x: 6), which is the "newer decision
   first" soft weight fusion adds. The per-prompt context was unchanged;
   it still ranks with 2.x's scorer.
+- **A needed rebuild waits for the write lock** (PR 1, decided in PR 3
+  after #297's review). Opening a signet whose index differs from history
+  rebuilds it before serving; if another process holds the write lock past
+  the write wait, the server refuses the signet rather than serve a stale
+  index, which could show withdrawn or superseded content as current. The
+  operator restarts once the other process is done. An exact index whose
+  FTS5 check only needed the lock opens anyway.
+- **The embedder listens on a Unix socket** (PR 3). The supervised
+  `llama-server` (llama.cpp build b12909 or later) listens on
+  `state_dir/embedder/embed.sock` in a 0700 directory, not a loopback port
+  another local process could take first; there is no port fallback, and a
+  build that can't listen on a socket isn't supervised. `state_dir` must
+  leave the socket path within 103 bytes. Its key travels in its
+  environment (`LLAMA_API_KEY`), which holds nothing else of the
+  server's, since `llama-server` reads `LLAMA_ARG_*` variables as
+  arguments. An `endpoint` (loopback HTTP or a Unix socket) may stand in;
+  its host must resolve to loopback at every connection.
+- **The queue's model version** (PR 3). A write queues its pieces with an
+  empty model version, meaning whichever embedder the server runs, since a
+  signet doesn't know its server's configuration. A start queues, under
+  the configured version at priority 1, every piece without a current
+  vector: that is the re-index after a model change, and the backfill for
+  pieces indexed with no embedder running.
+- **After a model change** (PR 3). Query vectors come from the configured
+  model, so they can't be compared with another model's stored vectors:
+  until the new vectors cover the corpus, meaning search covers only the
+  pieces re-embedded so far, and keyword search the rest. The old
+  version's vectors are kept until then (in case the operator switches
+  back) and dropped by the nightly index upkeep once the new ones cover
+  every piece.
+- **The embedded text** (PR 3). A piece is embedded as its label (when the
+  droid wrote one), then summary and body, cut at 8000 bytes so it fits
+  the model's context however it tokenizes; the stored vector carries that
+  text's SHA-256 and is reused, never recomputed, while it matches.
+- **Removed pieces leave meaning search** (PR 3). A piece that goes (its
+  record withdrawn or superseded to fewer heads) loses its stored vectors
+  in the same transaction as the index. The worker drops it from the
+  in-memory matrix shortly after, even while the embedder is down, and
+  stores a vector only for a piece still indexed with the text it was made
+  from, checked inside its write transaction, so a withdrawal during an
+  embed can't bring a vector back. The matrix can still briefly hold a
+  removed piece (between the withdrawal and the worker, or during the
+  nightly reload), so every vector hit is checked against the current
+  index and the hit's text hash before it ranks (PR 4).
+- **The model's hash is re-checked only when the file changes** (PR 3).
+  Before each start the supervisor compares the file's size,
+  modification time and inode with the last file whose SHA-256 matched,
+  and hashes it again only when one differs. Anyone who could swap the
+  file while keeping all three already has write access to the model.
+- **An item the model refuses** (PR 3) while the embedder stays healthy
+  is set aside after a retry on its own, so it can't hold up the queue; it
+  stays findable by keyword, and the `embedder` check warns with the
+  count.
+- **Health without paths** (PR 3). The `embedder` check's message names no
+  local path, since health reaches agents; the cause goes to the server's
+  log.
 - **Evaluation sets and the baseline** (PR 2). A set is one group of the
   evaluation file, with the case trials and `no_memory` split into tuning
   and held-out. "Meets or beats 2.5.1" is checked set by set against

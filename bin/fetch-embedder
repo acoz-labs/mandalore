@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Fetch the embedder a 3.0 server supervises, pinned by hash, into DIR
+# (outside any Git repository). Opt-in: bin/ci never runs it, and no test
+# needs it. It prints the server configuration's "embedder" object.
+#
+#   bin/fetch-embedder DIR
+#
+# - llama.cpp build b12909's llama-server (Unix sockets, LLAMA_API_KEY);
+#   the release asset for this platform, checked against its SHA-256.
+# - Qwen3-Embedding-0.6B Q8_0 (Apache-2.0) from a pinned revision,
+#   checked against its SHA-256.
+# A file whose hash differs is refused and removed.
+set -euo pipefail
+
+dest=${1:?usage: bin/fetch-embedder DIR}
+build=b12909
+model_file=Qwen3-Embedding-0.6B-Q8_0.gguf
+model_rev=370f27d7550e0def9b39c1f16d3fbaa13aa67728
+model_sha=06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) asset=llama-$build-bin-macos-arm64.tar.gz
+    asset_sha=13b33f7ce475c97b9030c3873a8d1d0bbbfee70544ea2d177395fb962edddd73 ;;
+  Linux-x86_64) asset=llama-$build-bin-ubuntu-x64.tar.gz
+    asset_sha=ccccd27421ff50287d7cccc4a6e333f519693cbe5077f2c6af333fc562b7457d ;;
+  Linux-aarch64) asset=llama-$build-bin-ubuntu-arm64.tar.gz
+    asset_sha=d09eb09dc77a9538ba1fb8b7dd6823242467dde17e03f857389b31a2d37dc730 ;;
+  *) echo "fetch-embedder: no pinned llama.cpp build for $(uname -s)-$(uname -m); build $build yourself" >&2; exit 1 ;;
+esac
+
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd -P)
+if git -C "$dest" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "fetch-embedder: $dest is inside a Git repository; choose a directory outside it" >&2
+  exit 1
+fi
+
+sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# fetch URL FILE SHA: download to FILE unless it is already there with SHA.
+fetch() {
+  local url=$1 file=$2 want=$3
+  if [ -f "$file" ] && [ "$(sha256 "$file")" = "$want" ]; then
+    return
+  fi
+  rm -f "$file.part"
+  curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$file.part" "$url"
+  local got
+  got=$(sha256 "$file.part")
+  if [ "$got" != "$want" ]; then
+    rm -f "$file.part"
+    echo "fetch-embedder: $(basename "$file") has SHA-256 $got, not the pinned $want; refused" >&2
+    exit 1
+  fi
+  mv "$file.part" "$file"
+}
+
+fetch "https://github.com/ggml-org/llama.cpp/releases/download/$build/$asset" "$dest/$asset" "$asset_sha"
+fetch "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/$model_rev/$model_file" "$dest/$model_file" "$model_sha"
+
+if [ ! -d "$dest/llama-$build" ]; then
+  rm -rf "$dest/llama-$build.part"
+  mkdir "$dest/llama-$build.part"
+  tar -xzf "$dest/$asset" -C "$dest/llama-$build.part"
+  mv "$dest/llama-$build.part" "$dest/llama-$build"
+fi
+binary=$(find "$dest/llama-$build" -type f -name llama-server -perm -u+x | head -n 1)
+if [ -z "$binary" ]; then
+  echo "fetch-embedder: no llama-server in $asset" >&2
+  exit 1
+fi
+
+# JSON string escaping for the two paths.
+json() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+printf '{"embedder": {"binary": %s, "model": %s, "model_sha256": "%s"}}\n' "$(json "$binary")" "$(json "$dest/$model_file")" "$model_sha"

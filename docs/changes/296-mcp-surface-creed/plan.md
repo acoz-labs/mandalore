@@ -29,7 +29,7 @@ carries the plan; later PRs update this file when course changes.
 | --- | --- | --- |
 | 1 | This plan; the search index: `search_items`, `search_fts` and `item_ids` kept in the write's own transaction for records and journal entries; a backfill for migrated and imported signets; FTS5 keyword search with 2.x's column weights and the exact-identifier check, as a library nothing serves yet | The index never lags a write (supersede, withdraw, restore, move); a backfill equals the incremental index; the index survives a `VACUUM INTO` snapshot; FTS5's keyword ranking measured against 2.x's per evaluation set through the existing evaluation test |
 | 2 | The evaluation report format: `mandalore eval` writing `summary.json` and `questions.jsonl`, refusing an output directory inside any Git worktree, `--corrections`; v2.5.1's per-set results committed as the baseline; dozens of either-or prompts added to the tuning split; `bin/ci` compares every tuning set with the baseline | The report-format and tuning-data scope; the yardstick for acceptance 2 |
-| 3 | The embedder: configuration, the supervised `llama-server` (hash check, a private Unix socket or a confirmed loopback listener, the key in the environment, health check, restart with backoff) or a named compatible loopback endpoint; `embeddings` and `embed_queue`; one background worker that yields to prompt lookups; the in-memory vector matrix; model-version re-index; the embedder health check; a fake embedder for tests; an opt-in real-model run pinned by hash | The embedder scope; a port squatter never receives the key or signet text; saves and the 2.x tools keep working with the embedder absent, slow or crashing |
+| 3 | The embedder: configuration, the supervised `llama-server` (hash check, a private Unix socket, the key in the environment, health check, restart with backoff) or a named compatible loopback endpoint; `embeddings` and `embed_queue`; one background worker that yields to prompt lookups; the in-memory vector matrix; model-version re-index; the embedder health check; a fake embedder for tests; an opt-in real-model run pinned by hash | The embedder scope; no other local process can take its address or use it; saves and the 2.x tools keep working with the embedder absent, slow or crashing |
 | 4 | Hybrid ranking and the gate: fusion and the soft weights; the gate interface with the rules gate as default; the fitted gate and its second stage behind configuration, off; the per-prompt deadline and keyword-only fallback; per-prompt packing for the new classes; the 2.x `memory_recall` and `memory_context` switched onto it | Acceptance 2: keyword-only in `bin/ci` on every tuning set, and hybrid in the real-model run, both per question; the held-out split computed once on this frozen ranking |
 | 5 | The 3.0 tools beside the 2.x ones: `memory_context` (new events, `shape`, `creed_version`), `search`, `get`, `bounty_list`, `bounty_prime`, `memory_save`, `memory_withdraw`, `memory_restore`, `memory_move`, `journal_add`, `bounty_save`; new writes get typed IDs (`rec-`, `rev-`, …) and no transport session | Each new tool's contract, including grants, idempotent retries and stale heads; the replacement rows of acceptance 1 |
 | 6 | The Creed and client observations: the Creed text, `creed_version` and `revision`, server instructions under 600 bytes, `creed_get`, the `mandalore://creed` resource and the `/creed` owner page; `client_observations` and `installation_fit`; `signet_status`; session-start lines for failing checks, recovery and a changed Creed; the 13 2.x memory tools removed | Acceptance 1 (the mapping table, a test per row), 3 (a harness fitted only from the Creed) and 4 (every tool answers with the embedder stopped) |
@@ -81,10 +81,14 @@ Each is written into the note by the PR that makes it.
   Its only writes are `droid_report`, so "proposals only" can't be
   bypassed, and it can't accept its own proposal.
 - **The embedder listens on a Unix socket in a private directory** (PR
-  3), not a loopback port, when the pinned `llama-server` supports one; a
-  port could be taken by another local process first. If it doesn't, the
-  fallback is a loopback port confirmed as the child's own listener
-  before anything is sent (see PR 3).
+  3), not a loopback port, which another local process could take first.
+  There is no port fallback (the lead's plan-review ruling): the pinned
+  build listens on a socket, and one that can't isn't supervised.
+- **After a model change, meaning search covers only re-embedded pieces**
+  (PR 3), where the note says search keeps the old vectors until the new
+  ones cover the corpus: query vectors come from the configured model and
+  can't be compared with another model's. The old vectors are kept until
+  the new ones cover every piece, then dropped.
 - **With no embedder configured, the `embedder` check is `ok`** with the
   message "not configured; keyword-only" and `signet_status` reports
   `embedder: off` (PR 3, PR 6). Keyword-only by choice is not a fault;
@@ -222,7 +226,7 @@ Each is written into the note by the PR that makes it.
   deletes, takes a `VACUUM INTO` snapshot (the pre-upgrade path), opens the
   copy and checks the hits. If it fails, the fix is a schema step giving
   `search_items` an explicit `INTEGER PRIMARY KEY`, with its rollback
-  note. PR 3's nightly sampled index check catches any drift later.
+  note. PR 3's nightly index check (the whole index) catches any drift later.
 - **Docs**: the retrieval note's build decisions; `docs/retrieval.md`
   gains a 3.0 section.
 
@@ -280,8 +284,9 @@ As built:
   prompt's content words overlap a held-out variant of a case with the
   same expected record by more than 0.40 (Jaccard index, function words
   left out). The two #232 prompts above it are listed as known exceptions.
-  Seven of the first `either_or_choice` prompts were reworded to pass
-  (#302 review round 1).
+  Ten of the first `either_or_choice` prompts were reworded: the eight the
+  guard flags, and two more by judgement (#302 review round 1; the count
+  corrected after round 2).
 - **Docs**: `docs/development.md` (running `mandalore eval`, the
   corrections log format, where results may go, regenerating the
   baseline), `docs/repository.md` (`bin/eval-baseline`), the retrieval
@@ -289,65 +294,127 @@ As built:
 
 ### PR 3: the embedder
 
+As built:
+
 - **New package `internal/embedder`**:
-  - configuration: `binary`, `model`, `model_sha256`, or instead
-    `endpoint`, a compatible server at `http://127.0.0.1`, `http://[::1]`
-    or `http://localhost` (any port) or a Unix socket path; any other
-    host, scheme or userinfo is refused at start. Context 8192, last-token
-    pooling and the query instruction prefix are fixed in code;
-  - the supervisor: refuses a model whose SHA-256 differs before starting;
-    starts `llama-server` with fixed arguments (no shell, no extra
-    arguments from config); a random per-start API key passed in the
-    child's environment (`LLAMA_API_KEY`, confirmed on the pinned
-    version), never in argv; checks `/health`; restarts with backoff
-    (capped); stops the child by its own PID on shutdown;
-  - where it listens: a Unix socket inside a directory the server
-    creates with mode 0700 under its state directory, so no other user
-    can connect and no process can take the address first. If the pinned
-    `llama-server` can't listen on a Unix socket, a loopback port instead,
-    and the embedder counts as up only once the child is confirmed as the
-    port's listener: the child is alive, it has logged that it is
-    listening on that port, and the OS reports the listening socket as
-    owned by the child's PID (`/proc` on Linux, `libproc` on macOS).
-    Until then nothing is sent: not the key, not any text. A failed
-    confirmation kills the child and retries on a new port;
-  - the client: `/v1/embeddings`, two items per request, a per-request
-    deadline, no redirects followed, response bodies size-capped, vectors
-    checked for length 1024 and finite values;
-  - the worker: drains `embed_queue` by priority, checks before each
-    request whether a prompt lookup is waiting and waits for it;
-  - the matrix: all current vectors as one float32 matrix loaded at start
-    and updated on each write; dot-product search; vectors reused only
-    when model version and text hash match; a changed model version queues
-    a re-index (priority 1) and search keeps the old vectors until the new
-    ones cover the corpus.
-- **`internal/retrieval`**: queuing an item's embedding in the index
-  write's transaction.
-- **`internal/server`**: start and stop the supervisor and worker with
-  the server; the `embedder` health check through
-  `internal/serverdb/health.go` (a configured embedder down 5 minutes
-  warns; none configured is `ok` with "not configured; keyword-only");
-  an `upkeep` task for nightly index upkeep
-  (FTS5 `optimize`, a sampled index check against history).
-- **Test helper `internal/embedder/fakeembed`**: a small Go program that
-  speaks `/health` and `/v1/embeddings` with deterministic vectors on a
-  Unix socket or a port, reads its key from the environment as
-  `llama-server` does, and can be told to crash, hang, redirect or answer
-  wrongly. Tests build it into a
-  temporary directory; nothing downloads.
-- **New `bin/fetch-embedder`**: opt-in, outside `bin/ci`. Downloads the
-  Qwen3-Embedding-0.6B Q8_0 GGUF from a pinned revision into a cache
-  directory outside the repository and refuses it unless its SHA-256
-  matches the one in the script; checks a `llama-server` already on
-  `PATH` or named by the operator. CI never runs it.
-- **Docs**: `docs/server.md` (embedder configuration), `docs/development.md`
-  (running the server and its embedder locally: what the lead hands over
-  for acceptance 6), `NOTICE` for the model's Apache-2.0 licence as a
-  runtime dependency the operator supplies, the retrieval and upkeep
-  notes.
+  - `Config`: `binary`, `model`, `model_sha256`, or instead `endpoint` and
+    `model_version`. An `endpoint` is loopback HTTP (`127.0.0.1`, `[::1]`
+    or `localhost`) or a `unix://` socket; any other host, scheme, path,
+    user or query is refused, a host name must resolve to loopback at every
+    dial (a hosts file pointing `localhost` elsewhere is refused), and
+    redirects aren't followed. Context 8192, last-token pooling and the
+    query instruction are fixed in code.
+  - `Supervisor`:
+    - it refuses a model whose SHA-256 differs before every start, re-hashing
+      only a changed file;
+    - it starts `llama-server` with fixed arguments (no shell, `--offline`,
+      `--log-disable`, no web UI), listening on a Unix socket in a 0700
+      directory under `state_dir`, with a random per-start key in
+      `LLAMA_API_KEY` and an otherwise minimal environment;
+    - it counts the embedder as up only once `/health` answers on the
+      socket, checks health every 15 s, restarts with backoff (1 s doubling
+      to a minute) after an exit or three failed checks, and stops the child
+      by its own PID;
+    - it watches an `endpoint` the same way without starting anything;
+    - status messages name no local path (the cause goes to the log).
+  - `Client`: `/v1/embeddings`, two items per request, a 30 s deadline,
+    bodies capped at 1 MiB, every vector checked for 1024 finite values and
+    scaled to unit length.
+  - `Matrix`: one float32 slice per signet, exact dot-product search.
+  - Test helpers: `fakeembed` (a fake `llama-server` with failure modes)
+    and `embedtest` (builds it, short socket-safe directories).
+- **The lead's three plan-review lows** (round 2):
+  - **No loopback-port fallback.** The pinned build is llama.cpp b12909,
+    whose `llama-server` listens on a Unix socket and reads `LLAMA_API_KEY`.
+    A build that can't listen on the socket exits or never creates it, and
+    isn't supervised; the operator can use `endpoint` instead.
+  - **The socket path length** (103 bytes) is checked when the
+    configuration is validated, with a test on a long `state_dir`.
+  - **An `endpoint`'s host is resolved at every dial** and must be
+    loopback.
+- **`internal/searchindex`**:
+  - every piece written is queued in `embed_queue` in the same transaction,
+    under an empty model version that means "whichever embedder the server
+    runs";
+  - `EmbedText` and `ContentSHA256` define the text a vector is made from;
+  - #297 review low 1 is fixed: `Check` reports a read error instead of
+    treating it as a difference that triggers a rebuild.
+- **#302 review round 2's two lows**: a dangling link's relative target is
+  now read from the link's real directory (`EvalSymlinks` of its parent),
+  tested through a symlinked directory into a repository (refused) and
+  into a plain directory (written where the link points); and the plan's
+  count of reworded prompts is corrected to ten.
+- **#297 review low 2** (a needed rebuild while another process holds the
+  write lock refuses the signet) is kept and written into the retrieval
+  note as a decision: serving a stale index could show withdrawn content.
+- **`internal/server`**:
+  - `embedder` configuration;
+  - the supervisor's start and stop with the server;
+  - `embedLoop`, one worker draining every signet's queue, reusing a stored
+    vector for unchanged text and waiting while a `memory_context` lookup
+    is waiting or running;
+  - `loadVectors` at start, which fills the matrix and queues pieces without
+    a current vector at priority 1 (the re-index after a model change, and
+    the backfill for pieces indexed with no embedder);
+  - the `embedder` health task (every minute);
+  - the `search index` upkeep task (daily, heavy): check and rebuild,
+    FTS5 `optimize`, pruning of vectors for removed items and for older
+    models once the current one covers every piece.
+- **#303 review round 1**: the worker stores a vector only for a piece
+  still indexed with the text it embedded (checked inside its write
+  transaction), deletes the vectors of pieces that are gone, and settles
+  removals while the embedder is down; a `unix://` endpoint's socket must
+  belong to the server's user, and `docs/server.md` says a port endpoint
+  isn't authenticated; `TestMain` checks at run time, under `-race`, that
+  every test `plainBuildOnly` skipped (through any helper) is in `bin/ci`'s
+  plain step; the model-hash cache and the matrix's delayed removal are in
+  the retrieval note.
+- **The race run's headroom** (the lead's request after #302): the eleven
+  deterministic, single-goroutine server tests (`TestNewerFirstCostsNoCase`,
+  `TestEitherOrProbes`, `TestEitherOrOrders`, `TestSameSubjectPairs`,
+  `TestMemoryContextRanksAndStaysBounded`, the three latency tests, and
+  the three evaluation tests that already moved in PR 2) skip under
+  `-race` through one helper, `plainBuildOnly`, and run in `bin/ci`'s
+  plain-build step. `TestPlainBuildStepRunsEverySkippedTest` fails if the
+  step's pattern misses one, so no test leaves `bin/ci`. `internal/server`
+  under `-race` on a quiet machine: 381 s before, 160 s after; the plain
+  step takes about 86 s. The timeout is unchanged.
+- **From the fresh-context self-review**:
+  - an item the embedder refuses alone while healthy is set aside and
+    counted (health warns), so it can't stall the queue;
+  - a piece's embedding text is capped at 8000 bytes, within the model's
+    context however it tokenizes;
+  - a piece that goes (withdrawn, superseded) loses its stored vectors in
+    the same transaction and leaves the matrix when the worker sees it;
+  - a vector reused for unchanged text isn't rewritten;
+  - a PID file lets the next start stop a `llama-server` an earlier server
+    left running, after checking its command line names this server's
+    socket; the child stays in the server's process group, and on Linux
+    gets a parent-death signal;
+  - `llama-server` gets three slots, so a query never waits behind a
+    two-item batch;
+  - health warns when the embedder went down three times in five
+    minutes.
+- **New `bin/fetch-embedder`**: opt-in, outside `bin/ci`. It downloads
+  llama.cpp b12909's release asset for this platform and the model from
+  revision `370f27d`, refusing either unless its SHA-256 matches, into a
+  directory outside any Git repository, and prints the `embedder`
+  configuration.
+- **Opt-in `TestRealModelSmoke`** runs the real model under supervision.
+- **Docs**:
+  - `docs/server.md`: the embedder and the two new tasks;
+  - `docs/development.md`: a server and its embedder, locally, which is
+    what the lead hands over for acceptance 6;
+  - `NOTICE`: the two runtime dependencies the operator supplies;
+  - the retrieval and upkeep notes' build decisions.
 
 ### PR 4: hybrid ranking and the gate
 
+- **Every vector hit is checked before it ranks** (#303 review round 1):
+  its piece must still be in `search_items`, a record in an allowed scope,
+  with a text hash equal to the hit's `ContentSHA256`. The matrix can
+  briefly hold a removed piece, so this filter is what keeps withdrawn
+  content out of meaning search.
 - **`internal/retrieval`**:
   - `Search`: top 50 by keyword and top 50 by vector, hard filters first,
     reciprocal rank fusion (`Σ 1/(60+rank)`), then the soft weights as
@@ -526,11 +593,11 @@ dependencies allow.
   - an operator-supplied binary runs as a child: fixed arguments, no
     shell, no config-supplied flags, and the model file's hash checked
     before every start;
-  - another local process could take the port or call the embedder: it
-    listens on a Unix socket in a 0700 directory, or else on a loopback
-    port confirmed as owned by the child's PID before the key or any text
-    is sent (tested with a squatter on the port); the per-start key is in
-    the child's environment, not its argv, so `ps` doesn't show it;
+  - another local process could take the address or call the embedder:
+    it listens only on a Unix socket in a 0700 directory the server owns,
+    so no other user can connect and no process can bind the path first;
+    the per-start key is in the child's environment, not its argv, so `ps`
+    doesn't show it, and a request without it is refused;
   - the `endpoint` option can't name a remote or hosted service: only
     loopback hosts and Unix sockets are accepted, and redirects aren't
     followed;
@@ -600,16 +667,19 @@ dependencies allow.
   deliberately weakened ranking in a test).
 - **PR 3**: with the fake embedder: start, health, embed, crash and
   restart with backoff, hang past the deadline, wrong vector length, wrong
-  model hash refused before start, no child left after stop; with a
-  squatter already on the port (the fallback path), the squatter receives
-  no request, no key and no text, and the start retries elsewhere; the
-  Unix socket's directory is mode 0700; the key is in the child's
-  environment and absent from its argv; an `endpoint` with a non-loopback
+  model hash refused before start, no child left after stop; a build that
+  doesn't listen on the socket refused with the pinned build named; a file
+  that isn't a socket at the socket path refused; an over-long socket path
+  refused at validation; the Unix socket's directory is mode 0700; the key
+  is in the child's environment and absent from its argv, and the child's
+  environment holds nothing else of the server's; a request without the
+  key refused; a host name resolving anywhere but loopback refused; an `endpoint` with a non-loopback
   host, another scheme or userinfo is refused at start, and a redirecting
   endpoint is not followed; with no embedder configured the check is `ok`
   and says keyword-only; the worker
-  waits while a lookup is pending (a fetch hook, not a sleep); a model
-  version change re-indexes while search keeps old vectors; saves and all
+  waits while a lookup is pending (a test hook, not a sleep); a model
+  version change re-indexes, keeping the old vectors until the new cover
+  every piece; a damaged index is rebuilt by the upkeep task; saves and all
   22 2.x tools work with the embedder absent; the health check goes `warn`
   after 5 minutes down (fake clock). Opt-in real-model smoke run, its
   output in the PR.
