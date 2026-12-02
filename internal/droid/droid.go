@@ -161,6 +161,9 @@ type Action struct {
 	// change.
 	ChaincodeID    string `json:"chaincode_id,omitempty"`
 	NewestCitation string `json:"newest_citation,omitempty"`
+	// LatestCapture, set by the server, is the chain code's newest capture
+	// when proposed: a capture since lapses the proposal.
+	LatestCapture string `json:"latest_capture,omitempty"`
 	// Proposal and Rationale make a propose action: the action proposed
 	// (revise or withdraw) and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
@@ -472,13 +475,18 @@ func validate(job *Job, a Action) error {
 		if a.Proposal == nil || !slices.Contains([]string{KindRevise, KindWithdraw, KindFile, KindNote, KindRemoveChaincode}, a.Proposal.Kind) || strings.TrimSpace(a.Rationale) == "" {
 			return fmt.Errorf("%w: a proposal needs a revise, withdraw, file, note or remove_chaincode action and a rationale", ErrInvalid)
 		}
-		if a.Proposal.Kind == KindRemoveChaincode {
-			if a.Proposal.RecordID != "" || !removalCandidates(job)[a.Proposal.ChaincodeID] {
-				return fmt.Errorf("%w: remove_chaincode names one of the job's removal candidates, and no record", ErrInvalid)
+		p := a.Proposal
+		if p.Kind == KindRemoveChaincode {
+			// The chain code alone: nothing else would change its key.
+			if !removalCandidates(job)[p.ChaincodeID] || p.RecordID != "" || p.ContentHeads != nil || p.VisibilityHeads != nil || p.MoveHeads != nil ||
+				p.Scope != nil || p.Summary != "" || p.Body != "" || p.Reason != "" {
+				return fmt.Errorf("%w: remove_chaincode names only one of the job's removal candidates", ErrInvalid)
 			}
+		} else if p.ChaincodeID != "" {
+			return fmt.Errorf("%w: only remove_chaincode names a chain code", ErrInvalid)
 		}
 	}
-	if a.Kind != KindPropose && a.ChaincodeID != "" {
+	if a.NewestCitation != "" || a.LatestCapture != "" || (a.Kind != KindPropose && a.ChaincodeID != "") {
 		return fmt.Errorf("%w: only a proposal names a chain code", ErrInvalid)
 	}
 	needsRecord := in.Kind == KindRevise || in.Kind == KindWithdraw || in.Kind == KindFile
@@ -567,6 +575,8 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			name = "a new state record"
 		case in.Kind == KindLabel:
 			name = in.ItemID
+		case in.Kind == KindRemoveChaincode:
+			name = in.ChaincodeID
 		}
 		if name != "" {
 			if seen[name] {
@@ -632,7 +642,7 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 					out.Stale++
 					continue
 				}
-				in.NewestCitation = st.NewestCitation
+				in.NewestCitation, in.LatestCapture = st.NewestCitation, st.LatestCapture
 				propose(in, rationale, false)
 				continue
 			}
@@ -945,8 +955,14 @@ func normalized(a Action) Action {
 // never text a withdrawal doesn't use.
 func key(a Action) string {
 	n := normalized(a)
-	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads, Scope: n.Scope,
-		ChaincodeID: n.ChaincodeID, NewestCitation: n.NewestCitation}
+	if n.Kind == KindRemoveChaincode {
+		// A removal is its chain code and that chain code's newest
+		// citation when proposed: a declined one returns only when its
+		// citations change.
+		raw, _ := json.Marshal(Action{Kind: n.Kind, ChaincodeID: n.ChaincodeID, NewestCitation: n.NewestCitation})
+		return string(raw)
+	}
+	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads, Scope: n.Scope}
 	switch n.Kind {
 	case KindRevise:
 		k.Summary, k.Body = n.Summary, n.Body
@@ -1046,12 +1062,13 @@ func Open(m *memory.Service, scope string, all bool) ([]Proposal, error) {
 // made on.
 func unchanged(m *memory.Service, p Proposal) (bool, error) {
 	if p.Action.Kind == KindRemoveChaincode {
-		// Lapsed once cited, removed, or cited differently since.
+		// Lapsed once cited, removed, cited differently or captured again
+		// since.
 		st, err := m.RemovalState(p.Action.ChaincodeID)
 		if err != nil {
 			return false, err
 		}
-		return st.Exists && !st.Removed && !st.Cited && st.NewestCitation == p.Action.NewestCitation, nil
+		return st.Exists && !st.Removed && !st.Cited && st.NewestCitation == p.Action.NewestCitation && st.LatestCapture == p.Action.LatestCapture, nil
 	}
 	if p.Action.RecordID == "" {
 		return true, nil // a note on no record
