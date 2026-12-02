@@ -878,11 +878,14 @@ under the tables above.
   (`TestMeasureBackupGranularityAndRestore`): the drill restored at about
   3.2 ms per MiB and compared at about 1.9 ms per MiB (a 256 MiB signet:
   0.8 s and 0.5 s), and a snapshot holds the write lock for about 5.5 ms
-  per MiB (#283 PR 4). The lock is the first limit: at about 1 GiB a daily
-  snapshot holds saves for several seconds. So issue 3 either streams the
-  snapshot out of the lock or moves blobs out before signets reach about
-  1 GiB; the drill's restore time, recorded in health, shows when a signet
-  nears it.
+  per MiB (#283 PR 4). The lock was the first limit: at about 1 GiB a
+  daily snapshot held saves for several seconds. Issue 3 moved the copy out
+  of the lock (#312 PR 1): a daily snapshot, with the WAL already
+  checkpointed, now holds it for about 0.3 ms on 64 and 256 MiB alike
+  (otherwise the hold grows with the WAL, not the signet) ([history and
+  portability](03-history-and-portability.md)), so the lock no longer
+  forces blobs out of the database. The drill's restore time, recorded in health, is now the
+  figure to watch as signets grow.
 - **Board history compaction.** Freehand drawing writes many element
   versions. Should `board_changes` keep every version, or compact to one per
   element per hour after a month? Measure on real use first.
