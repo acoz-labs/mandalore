@@ -335,3 +335,54 @@ func TestBoardNoFalseConflict(t *testing.T) {
 		t.Fatalf("the page's change: %s", st["a"].JSON)
 	}
 }
+
+// #346: BoardLosers reads, without writing, the losers ApplyBoardEdits then
+// finds, in the order given, with the byte size of each stored copy (text
+// that isn't ASCII included), and only by the board's primary key.
+func TestBoardLosersMatchTheWrite(t *testing.T) {
+	s := sqliteService(t)
+	wide := bel("w", 1, 0, 0, false)
+	wide.JSON = strings.Replace(wide.JSON, `"type"`, `"text":"`+strings.Repeat("é", 300)+`","type"`, 1)
+	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false), wide)
+	r, err := s.Typed().SavePuckIdempotent("board-losers-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	puck, block := r.PuckID, r.Blocks[0].BlockID
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{bel("b", 2, 3, 1, false)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st := boardState(t, s, block)
+	in := []BoardElement{
+		bel("c", 30, st["c"].Version, st["c"].Nonce+1, false), // a tie it loses
+		bel("new", 4, 1, 1, false),                            // not stored: wins
+		bel("a", 10, st["a"].Version+1, 1, false),             // newer: wins
+		bel("w", 11, st["w"].Version, st["w"].Nonce+1, false), // loses, wide text
+		bel("b", 20, st["b"].Version-1, 0, false),             // older: loses
+	}
+	losers, err := s.BoardLosers(block, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := boardState(t, s, block); len(after) != len(st) || after["a"].Version != st["a"].Version {
+		t.Fatalf("BoardLosers wrote: %+v", after)
+	}
+	edit, err := s.ApplyBoardEdits(puck, block, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losers) != len(edit.Stale) {
+		t.Fatalf("losers %+v, the write's %v", losers, edit.Stale)
+	}
+	for i, l := range losers {
+		if l.ID != edit.Stale[i] || l.Bytes != len(edit.Current[i]) {
+			t.Errorf("loser %d: %+v, the write's %s of %d bytes", i, l, edit.Stale[i], len(edit.Current[i]))
+		}
+	}
+	if _, err := s.BoardLosers(block, []BoardElement{bel("a", 1, 1, 1, false), bel("a", 1, 1, 1, false)}); err == nil {
+		t.Error("an element listed twice")
+	}
+	if problem := indexed(queryPlan(t, s.store.db.db.Reader(), boardLoserQuery, block, "a"), []string{"sqlite_autoindex_board_elements_1"}); problem != "" {
+		t.Errorf("BoardLosers' query %s", problem)
+	}
+}

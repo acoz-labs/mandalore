@@ -108,12 +108,26 @@
     if (kind === "todos") section.replaceChildren(renderTodos(data.todos));
   }
 
+  // edit sends a tick or an html edit. One the server couldn't take yet
+  // (503, while its edit slots are busy, or no answer) is sent again, the
+  // same body under the same edit_id, after 2 s, doubling to 30 s, never
+  // sooner than Retry-After, until it gets another answer.
   async function edit(ops) {
-    const r = await fetch("/p/" + encodeURIComponent(puck) + "/edits", {
-      method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify({ edit_id: crypto.randomUUID(), ops }),
-    });
+    const body = JSON.stringify({ edit_id: crypto.randomUUID(), ops });
+    let r;
+    for (let tries = 0; ; tries++) {
+      try {
+        r = await fetch("/p/" + encodeURIComponent(puck) + "/edits", {
+          method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body,
+        });
+        if (r.status !== 503) break;
+      } catch { r = null; }
+      say("Not saved yet; retrying.");
+      const after = r ? Number(r.headers.get("Retry-After")) || 0 : 0;
+      await new Promise((done) => setTimeout(done, Math.min(30000, Math.max(2000 * 2 ** tries, after * 1000))));
+    }
     if (r.status === 409) say("Changed elsewhere; showing the current version.");
     else if (!r.ok) say("Not saved (" + r.status + ").");
     else say("Saved.");
@@ -235,11 +249,11 @@
     }
     if (r.status === 200) {
       const body = await r.json().catch(() => ({}));
-      return { result: "ok", current: (body.stale && body.stale[blockId]) || [] };
+      return { result: "ok", current: (body.stale && body.stale[blockId]) || [], omitted: (body.omitted && body.omitted[blockId]) || [] };
     }
     if (r.ok) return { result: "ok" };
     if (r.status === 401 || r.status === 403) { say("Signed out; reload the page to sign in again. Board changes since aren't saved."); return { result: "stop" }; }
-    if (r.status === 503 || r.status >= 500) { say("Board not saved yet; retrying."); return { result: "retry" }; }
+    if (r.status >= 500) { say("Board not saved yet; retrying."); return { result: "retry", after: Number(r.headers.get("Retry-After")) || 0 }; }
     const text = (await r.text()).slice(0, 300);
     const named = text.match(/elements\[\d+\] \(([A-Za-z0-9_-]+)\)/);
     if ((r.status === 400 || r.status === 413) && (named || /^ops\[\d+\]: files/.test(text))) {

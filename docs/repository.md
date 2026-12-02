@@ -296,6 +296,14 @@ Document any required deviation in `docs/development.md`.
   input and stores it a version on, so an owner's quick delete or move
   lost half the time. A random convergence test hit it once in many
   runs; `TestOwnerChangeBeatsTheServersRewrite` forces the tie.
+- Never write a response while holding a signet's lock: a client that
+  stops reading then holds every write to the signet. Build the response
+  under the lock, release it, then write under a write deadline (#346).
+  Moving a write out of a lock also removes the lock's serialising: bound
+  what the writes hold at once (#346's edit places), and check every
+  client that read the old order. The page's own board write can now be
+  pushed before its answer, so the board module holds pushes while a
+  batch is in flight (`TestOwnEventBeforeTheReply`).
 - A rasterizer's cost is the area it scans per draw call, not the shape's
   ink: draw each shape in its own box, and give every render a work
   budget (#327 attacker review: full-canvas shapes in a board within the

@@ -306,6 +306,9 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 		if err != nil {
 			return false
 		}
+		if event == "elements" && pageEventHeld != nil {
+			pageEventHeld()
+		}
 		var b strings.Builder
 		if idField != "" {
 			b.WriteString("id: " + idField + "\n")
@@ -498,6 +501,20 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	if size < 0 {
 		size = maxEditBytes
 	}
+	// Every edit takes a place before its body is read, and keeps it until
+	// its reply is written (#345): one of the few large slots for a large
+	// body, one of the small places for any other.
+	large := size > maxMCPBodyBytes
+	take := s.bodies.takeSmallEdit
+	if large {
+		take = s.bodies.takeEdit
+	}
+	release, ok := take()
+	if !ok {
+		earlyRefusal(w, http.StatusServiceUnavailable, "too many edits are in progress")
+		return
+	}
+	defer release()
 	rc := http.NewResponseController(w)
 	if !readDeadline(w, rc, largeDeadline(size)) {
 		return
@@ -532,19 +549,195 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	reply, releaseReply := s.applyEdits(g, session, id, in, large)
+	defer releaseReply()
+	if editReplyHeld != nil {
+		editReplyHeld()
+	}
+	writeEditReply(w, rc, reply)
+}
+
+// editReplyHeld, if set, runs after an edit is applied and the signet's
+// lock released, before its reply is written: tests hold the reply there
+// so the edit's own event reaches the page first. Nil in production.
+var editReplyHeld func()
+
+// pageEventHeld, if set, runs before a page's event stream sends changed
+// board elements: the browser test holds them there so the page sends an
+// edit without knowing a newer stored copy. Nil in production.
+var pageEventHeld func()
+
+// The most an edit's reply may be, stale copies and omitted IDs together:
+// smallReplyCap for an edit without a large slot, largeReplyCap with one.
+// Variables so tests can lower them.
+var (
+	smallReplyCap = maxMCPBodyBytes
+	largeReplyCap = maxEditBytes
+)
+
+// staleEntry is an element the page sent that lost to the stored one, in
+// op order: its stored copy (raw, once written) and that copy's size.
+type staleEntry struct {
+	block, id string
+	size      int
+	raw       json.RawMessage
+}
+
+// replyEmpty is the size of {"stale":{},"omitted":{}} and its newline.
+const replyEmpty = 26
+
+func quotedLen(s string) int {
+	q, _ := json.Marshal(s)
+	return len(q)
+}
+
+// replyFit is how many of losers, in op order, come back whole under
+// stale (the rest by ID only, under omitted), and the reply's size: an
+// upper bound on its encoding, at most limit unless the first is forced
+// in. The first comes back whole if it fits, or always when force is set.
+// An element is at most 48 KiB, under every cap, so each round the page
+// sends lands at least one loser.
+func replyFit(losers []staleEntry, limit int, force bool) (whole, size int) {
+	size = replyEmpty
+	blocks := map[string]bool{}
+	for _, l := range losers {
+		if !blocks[l.block] {
+			// The block's key, its brackets, colon and comma, in each map.
+			blocks[l.block] = true
+			size += 2 * (quotedLen(l.block) + 4)
+		}
+		size += quotedLen(l.id) + 1
+	}
+	for _, l := range losers {
+		next := size - quotedLen(l.id) - 1 + l.size + 1
+		if next > limit && !(whole == 0 && force) {
+			break
+		}
+		size, whole = next, whole+1
+	}
+	return whole, size
+}
+
+// staleReply encodes a 200: the first whole losers' stored copies under
+// stale, the rest's IDs under omitted, by block.
+func staleReply(losers []staleEntry, whole int) []byte {
+	var b bytes.Buffer
+	section := func(key string, from, to int, item func(staleEntry)) {
+		b.WriteString(`"` + key + `":{`)
+		for i := from; i < to; i++ {
+			l := losers[i]
+			if i == from || losers[i-1].block != l.block {
+				if i > from {
+					b.WriteString("],")
+				}
+				q, _ := json.Marshal(l.block)
+				b.Write(q)
+				b.WriteString(":[")
+			} else {
+				b.WriteByte(',')
+			}
+			item(l)
+		}
+		if to > from {
+			b.WriteByte(']')
+		}
+		b.WriteByte('}')
+	}
+	b.WriteByte('{')
+	section("stale", 0, whole, func(l staleEntry) { b.Write(l.raw) })
+	if whole < len(losers) {
+		b.WriteByte(',')
+		section("omitted", whole, len(losers), func(l staleEntry) {
+			q, _ := json.Marshal(l.id)
+			b.Write(q)
+		})
+	}
+	b.WriteString("}\n")
+	return b.Bytes()
+}
+
+// editReply is an edit's answer: made while the signet's lock is held and
+// written after it's released (#346), so a client that stops reading
+// can't hold the lock. body is the 200's JSON; text an error's message.
+type editReply struct {
+	code  int
+	text  string
+	body  []byte
+	retry bool // a 503 the page should retry: sends Retry-After
+}
+
+func editError(code int, text string) editReply { return editReply{code: code, text: text} }
+
+// writeEditReply writes an edit's answer under a write deadline counting
+// its size, as the body's read deadline does, so a client that stops
+// reading gives the edit's slot back.
+func writeEditReply(w http.ResponseWriter, rc *http.ResponseController, r editReply) {
+	if r.code == http.StatusNoContent {
+		w.WriteHeader(r.code)
+		return
+	}
+	body := r.body
+	if body == nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		body = []byte(r.text + "\n")
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	if r.retry {
+		w.Header().Set("Retry-After", "10")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	// The read deadline was set through the same writer, so this one can
+	// be too.
+	_ = rc.SetWriteDeadline(time.Now().Add(largeDeadline(int64(len(body)))))
+	w.WriteHeader(r.code)
+	_, _ = w.Write(body)
+	// Flushed under the deadline; cleared only once the reply is out, so
+	// the connection's next request doesn't inherit it.
+	if rc.Flush() == nil {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+}
+
+// applyEdits checks and writes an edit under the signet's lock and
+// returns its answer, unwritten, and the release of any large slot it took
+// for that answer (large says whether the edit holds one already).
+func (s *Server) applyEdits(g *signet, session *ownerSession, id string, in editRequest, large bool) (editReply, func()) {
+	release := func() {}
+	// A panic gives back a large slot taken for the answer.
+	defer func() {
+		if p := recover(); p != nil {
+			release()
+			panic(p)
+		}
+	}()
+	reply := s.applyEditsLocked(g, session, id, in, large, &release)
+	return reply, release
+}
+
+func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, in editRequest, large bool, release *func()) editReply {
 	// The signet's writes queue on its mutex, as agents' tool calls do
 	// (dispatch), rather than race for the store's try-lock.
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// takeLarge takes a large slot for a large answer, if one is free.
+	takeLarge := func() bool {
+		if large {
+			return true
+		}
+		r, ok := s.bodies.takeEdit()
+		if ok {
+			large, *release = true, r
+		}
+		return ok
+	}
 	m, err := g.pageAuthor()
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
+		return editError(http.StatusServiceUnavailable, "unavailable")
 	}
 	c, err := g.memory.PuckChangesSince(id, 0)
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
+		return editError(http.StatusServiceUnavailable, "unavailable")
 	}
 	block := func(bid string) *memory.Block {
 		for i := range c.Blocks {
@@ -565,24 +758,22 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		files    []memory.BoardFile
 	}
 	var boards []boardEdit
+	boardOps := map[string]bool{}
 	for i, op := range in.Ops {
 		b := block(op.BlockID)
 		switch {
 		case op.Op == "tick" && b != nil && b.Type == "todos":
 			if op.TodoID == "" || op.BaseVersion == "" {
-				http.Error(w, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i), http.StatusBadRequest)
-				return
+				return editError(http.StatusBadRequest, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i))
 			}
 			ticks = append(ticks, op)
 		case op.Op == "html" && b != nil && b.Type == "html":
 			res, err := g.sanitizer.Sanitize(op.HTML)
 			if err != nil {
-				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusUnprocessableEntity)
-				return
+				return editError(http.StatusUnprocessableEntity, fmt.Sprintf("ops[%d]: %v", i, err))
 			}
 			if err := readable(res.HTML); err != nil {
-				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusRequestEntityTooLarge)
-				return
+				return editError(http.StatusRequestEntityTooLarge, fmt.Sprintf("ops[%d]: %v", i, err))
 			}
 			text := res.HTML
 			var removed []memory.Removal
@@ -592,30 +783,49 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 			raw := op.HTML
 			html = append(html, memory.BlockWrite{BlockID: op.BlockID, BaseVersion: op.BaseVersion, HTML: &text, RawHTML: &raw, Sanitized: removed})
 		case op.Op == "elements" && b != nil && b.Type == "board":
+			// One op per board: losers would otherwise come back once per
+			// op. The page never sends two.
+			if boardOps[op.BlockID] {
+				return editError(http.StatusBadRequest, fmt.Sprintf("ops[%d]: block listed twice", i))
+			}
+			boardOps[op.BlockID] = true
 			elements, files, status, msg := s.pageBoard(g, op)
 			if status != 0 {
-				http.Error(w, fmt.Sprintf("ops[%d]: %s", i, msg), status)
-				return
+				return editError(status, fmt.Sprintf("ops[%d]: %s", i, msg))
 			}
 			boards = append(boards, boardEdit{op.BlockID, elements, files})
 		default:
-			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
-			return
+			return editError(http.StatusBadRequest, fmt.Sprintf("ops[%d]: not an edit this page can make", i))
 		}
+	}
+	// Before anything is written: the answer's size, from the losers the
+	// writes would find. One over the small cap needs a large slot; none
+	// free is 503 with nothing written, so the page's retry can't meet a
+	// tick it already made.
+	var expected []staleEntry
+	for _, be := range boards {
+		losers, err := g.memory.BoardLosers(be.block, be.elements)
+		if err != nil {
+			return editFailure(err)
+		}
+		for _, l := range losers {
+			expected = append(expected, staleEntry{block: be.block, id: l.ID, size: l.Bytes})
+		}
+	}
+	if _, size := replyFit(expected, largeReplyCap, false); size > smallReplyCap && !takeLarge() {
+		return editReply{code: http.StatusServiceUnavailable, text: "too many edits with large answers are in progress", retry: true}
 	}
 	for _, op := range ticks {
 		if _, err := m.TickTodo(c.Scope, op.TodoID, op.BaseVersion); err != nil {
 			g.wrote()
-			pageEditFailure(w, err)
-			return
+			return editFailure(err)
 		}
 	}
 	if len(html) > 0 {
 		key := signetdb.RequestKey("page", session.csrf, in.EditID)
 		if _, err := m.SavePuckIdempotent(key, memory.PuckWrite{PuckID: id, Blocks: html}); err != nil {
 			g.wrote()
-			pageEditFailure(w, err)
-			return
+			return editFailure(err)
 		}
 	}
 	// Board edits merge by Excalidraw's version rule, so a batch sent
@@ -623,25 +833,39 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	// Elements the page sent that lost (the stored one won) come back in
 	// the response with their stored form, for the page to adopt: nothing
 	// changed on the server, so no event carries them.
-	current := map[string][]json.RawMessage{}
+	var losers []staleEntry
 	for _, be := range boards {
 		r, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files)
 		if err != nil {
 			g.wrote()
-			pageEditFailure(w, err)
-			return
+			return editFailure(err)
 		}
-		if len(r.Current) > 0 {
-			current[be.block] = append(current[be.block], r.Current...)
+		for i, raw := range r.Current {
+			losers = append(losers, staleEntry{block: be.block, id: r.Stale[i], size: len(raw), raw: raw})
 		}
 	}
 	g.wrote()
-	if len(current) == 0 {
-		w.WriteHeader(http.StatusNoContent)
-		return
+	if len(losers) == 0 {
+		return editReply{code: http.StatusNoContent}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"stale": current})
+	// Within the cap the edit's slots allow. Another writer (the CLI) may
+	// have changed a board since the check: a small edit whose first loser
+	// then doesn't fit takes a large slot if one is free, and is otherwise
+	// written anyway, at most one element (48 KiB) and the omitted IDs over
+	// the small cap.
+	limit := smallReplyCap
+	if large {
+		limit = largeReplyCap
+	}
+	whole, _ := replyFit(losers, limit, false)
+	if whole == 0 && !large && takeLarge() {
+		limit = largeReplyCap
+		whole, _ = replyFit(losers, limit, false)
+	}
+	if whole == 0 {
+		whole, _ = replyFit(losers, limit, true)
+	}
+	return editReply{code: http.StatusOK, body: staleReply(losers, whole)}
 }
 
 // pageBoard checks the page's board elements and images. Images arrive as
@@ -683,18 +907,18 @@ func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memor
 	return elements, files, 0, ""
 }
 
-func pageEditFailure(w http.ResponseWriter, err error) {
+func editFailure(err error) editReply {
 	switch {
 	case errors.Is(err, memory.ErrLimitExceeded):
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return editError(http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, memory.ErrItemStale):
-		http.Error(w, "changed since it was read", http.StatusConflict)
+		return editError(http.StatusConflict, "changed since it was read")
 	case errors.Is(err, memory.ErrInvalidInput), errors.Is(err, memory.ErrRequestMismatch):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		return editError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, memory.ErrWriterBusy):
-		http.Error(w, "busy; retry", http.StatusServiceUnavailable)
+		return editError(http.StatusServiceUnavailable, "busy; retry")
 	default:
-		http.Error(w, "not saved", http.StatusInternalServerError)
+		return editError(http.StatusInternalServerError, "not saved")
 	}
 }
 

@@ -27,11 +27,23 @@ import (
 //     a deadline of 30 s plus 1 s per 256 KiB;
 //
 // and the SDK then reads that one buffer.
+//
+// The owner's page edits (puckEdits) are read under largeDeadline too.
+// Each first takes a place, server-wide and never waited for, kept until
+// its reply is written (#345, docs/changes/346-edit-reply-bounds/plan.md):
+// one of maxLargeEdits slots for a body over 64 KiB, or chunked, and one
+// of maxSmallEdits places for any other; a small edit whose reply is over
+// 64 KiB takes a large slot as well.
 const (
 	// maxLargeBody carries 8 MiB of file as base64 (10.67 MiB) and the
 	// rest of the request.
 	maxLargeBody      = 11 << 20
 	perDeviceInFlight = 8
+	// maxLargeEdits and maxSmallEdits bound the memory page edits hold at
+	// once: a large one's body and reply up to maxEditBytes each, a small
+	// one's up to 64 KiB each.
+	maxLargeEdits = 4
+	maxSmallEdits = 16
 )
 
 // prefixDeadline bounds the first 64 KiB of any body; a variable so tests
@@ -56,13 +68,31 @@ type bodyGate struct {
 	inflight map[string]int
 	large    map[string]bool
 	global   chan struct{}
+	edits    chan struct{} // the large page-edit slots
+	small    chan struct{} // the small page-edit places
 	// waited, if set, is called while a large request waits for the
 	// server's slot (tests).
 	waited func()
 }
 
 func newBodyGate() *bodyGate {
-	return &bodyGate{inflight: map[string]int{}, large: map[string]bool{}, global: make(chan struct{}, 1)}
+	return &bodyGate{inflight: map[string]int{}, large: map[string]bool{}, global: make(chan struct{}, 1), edits: make(chan struct{}, maxLargeEdits), small: make(chan struct{}, maxSmallEdits)}
+}
+
+// takeEdit takes one of the large page-edit slots, or reports none free.
+func (g *bodyGate) takeEdit() (func(), bool) { return takePlace(g.edits) }
+
+// takeSmallEdit takes one of the small page-edit places, or reports none
+// free.
+func (g *bodyGate) takeSmallEdit() (func(), bool) { return takePlace(g.small) }
+
+func takePlace(places chan struct{}) (func(), bool) {
+	select {
+	case places <- struct{}{}:
+		return func() { <-places }, true
+	default:
+		return nil, false
+	}
 }
 
 // enter admits one more request for a device, or reports it has
@@ -220,16 +250,18 @@ type bodyRead struct {
 
 // largeRate is the slowest a large body may arrive, after largeGrace: a
 // deadline of largeGrace plus Content-Length at this rate (74 s for
-// 11 MiB), so a slow sender gives the server's slot back.
-const largeRate = 256 << 10
+// 11 MiB), so a slow sender gives the server's slot back. A variable so
+// tests can shorten the deadline.
+var largeRate int64 = 256 << 10
 
 // largeGrace is the large body's deadline before its size is counted.
 var largeGrace = 30 * time.Second
 
 // largeDeadline is the read deadline of a body declaring n bytes. The
-// owner's page edits (puckEdits) get it too.
+// owner's page edits (puckEdits) get it too, and their replies it as a
+// write deadline.
 func largeDeadline(n int64) time.Duration {
-	return largeGrace + time.Duration(n)*time.Second/largeRate
+	return largeGrace + time.Duration(n)*time.Second/time.Duration(largeRate)
 }
 
 // readDeadline sets a request's read deadline d from now, or clears it
