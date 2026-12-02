@@ -459,26 +459,30 @@ func crossOrigin(path string) bool {
 
 // serve runs an authenticated client's MCP request.
 func (g *signet) serve(c Client, w http.ResponseWriter, r *http.Request) {
-	// A POST is a tool call or another client request; heavy upkeep waits
-	// for none to be in flight. A long-lived GET stream isn't counted.
-	if r.Method == http.MethodPost && g.inflight != nil {
-		g.inflight.Add(1)
-		defer g.inflight.Add(-1)
-	}
 	if r.Method == http.MethodPost {
+		// A device has at most perDeviceInFlight bodies being read at
+		// once; it leaves the count once its body is in, so a long-lived
+		// stream (subscriptions/listen) never holds a place.
 		leave, ok := g.server.bodies.enter(c.device())
 		if !ok {
-			earlyRefusal(w, http.StatusServiceUnavailable, "too many requests in flight from this device")
+			earlyRefusal(w, http.StatusServiceUnavailable, "too many requests from this device are sending their bodies")
 			return
 		}
-		defer leave()
-		release, ok := g.server.readBody(c, w, r)
+		read, ok := g.server.readBody(c, w, r)
+		leave()
 		if !ok {
 			return
 		}
+		r = read.request
 		// Held until the response is written: the read, the parse, the
 		// tool and extraction all count against the large-body slot.
-		defer release()
+		defer read.release()
+		// Heavy upkeep waits for no tool call to be in flight; a listen
+		// stream isn't one and would otherwise keep upkeep waiting.
+		if g.inflight != nil && read.method != "subscriptions/listen" {
+			g.inflight.Add(1)
+			defer g.inflight.Add(-1)
+		}
 	}
 	g.mu.Lock()
 	h := g.handler(c)

@@ -314,7 +314,7 @@ that work across every kind of item.
   and runs the strict decoder on the input with `content` blanked. The
   write's digest covers the content's SHA-256, not its base64.
 - **Peak memory**, measured with an 8 MiB file and a second upload
-  arriving: 230 MiB of Go heap in use above the start, garbage included.
+  arriving: 213 MiB of Go heap in use above the start, garbage and the in-process test clients' JSON encoding included.
   About 85 MiB of that is live:
   - the server's buffer;
   - the SDK's two reads of the body;

@@ -195,8 +195,8 @@ func TestLargeBodySlots(t *testing.T) {
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	_, _ = io.WriteString(conn, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 	head := make([]byte, 8)
-	if n, _ := io.ReadFull(conn, head); n > 0 && !bytes.HasPrefix(head[:n], []byte("HTTP/1.")) {
-		t.Fatalf("h2c answered: %q", head[:n])
+	if n, _ := io.ReadFull(conn, head); !bytes.HasPrefix(head[:n], []byte("HTTP/1.")) {
+		t.Fatalf("h2c got %q, not an HTTP/1 refusal", head[:n])
 	}
 }
 
@@ -211,8 +211,13 @@ func TestLargeCallReadsTheFirstFields(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"tools/call","params":"attachment_save","name":"attachment_save"}`:              false,
 		`  {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attachment_save","arguments":{"request`: true,
 	}
+	// A key twice, at the top or in params, fails: parsers differ on
+	// which copy wins (#330 PR 3 attacker pass).
+	cases[`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attachment_save","arguments":{}},"params":{"name":"signet_status"}}`] = false
+	cases[`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attachment_save","name":"signet_status","arguments":{}}}`] = false
+	cases[`{"jsonrpc":"2.0","method":"tools/call","method":"tools/list","params":{"name":"attachment_save"}}`] = false
 	for body, want := range cases {
-		if got := largeCall([]byte(body)); got != want {
+		if _, got := largeCall([]byte(body)); got != want {
 			t.Errorf("%s: %v", body, got)
 		}
 	}
@@ -251,7 +256,7 @@ func TestTheGoClientSendsNameBeforeArguments(t *testing.T) {
 	defer mu.Unlock()
 	for _, b := range bodies {
 		if bytes.Contains(b, []byte(`"tools/call"`)) {
-			if !largeCall(b[:maxMCPBodyBytes]) {
+			if _, ok := largeCall(b[:maxMCPBodyBytes]); !ok {
 				t.Fatalf("the Go client's tools/call doesn't pass the prefix check: %.200s", b)
 			}
 			return
@@ -291,6 +296,9 @@ func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 	for i := range full {
 		full[i] = byte('a' + i%26)
 	}
+	// Encoded before the baseline, so the clients' own copy of the base64
+	// isn't counted; their JSON encoding of the request still is.
+	fullB64 := base64.StdEncoding.EncodeToString(full)
 	runtime.GC()
 	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	metrics.Read(sample)
@@ -323,7 +331,7 @@ func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 			sess := connect(t, h, "/mcp", []string{writeToken, secondWriter}[i])
 			_, text := call(t, sess, "attachment_save", map[string]any{"request_id": fmt.Sprintf("large-full-%06d", i), "attachment": map[string]any{
 				"scope": map[string]any{"kind": "project", "id": "orchard"}, "name": fmt.Sprintf("full-%d.txt", i), "media_type": "application/octet-stream",
-				"content": base64.StdEncoding.EncodeToString(full)}})
+				"content": fullB64}})
 			results[i] = text
 		}()
 	}
@@ -349,5 +357,119 @@ func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 	// and the collector's slack on top (measured 230 MiB when written).
 	if growth > 320 {
 		t.Fatalf("a full-size upload took %.0f MiB of heap, over 320", growth)
+	}
+}
+
+// countingListener counts the bytes the server reads from its connections.
+type countingListener struct {
+	net.Listener
+	read *atomic.Int64
+}
+
+func (l countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	return countingConn{c, l.read}, err
+}
+
+type countingConn struct {
+	net.Conn
+	read *atomic.Int64
+}
+
+func (c countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+// The server reads no more of an unauthenticated request than its first
+// buffer holds (headers and at most a few KiB), however much is sent.
+func TestUnauthenticatedBodiesCostNoRead(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "unauth-count")
+	s, _, _ := startServer(t, testConfig(t, sig))
+	var read atomic.Int64
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &httptest.Server{Listener: countingListener{ln, &read}, Config: &http.Server{Handler: s.Handler()}}
+	h.Start()
+	defer h.Close()
+	status, _, closed := rawPost(t, h, "/mcp", "not-a-token", map[string]string{"Transfer-Encoding": "chunked"}, endless)
+	if !strings.HasPrefix(status, "401") || !closed {
+		t.Fatalf("%s closed %v", status, closed)
+	}
+	if n := read.Load(); n > 16<<10 {
+		t.Fatalf("the server read %d bytes of an unauthenticated request", n)
+	}
+}
+
+// Long-lived listen streams don't hold a device's places: more sessions
+// than the cap, each listening, and the device still connects and calls
+// (#330 PR 3 attacker pass: eight such sessions locked a device out).
+func TestListenStreamsDontLockADeviceOut(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "listen")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	for i := 0; i < perDeviceInFlight+2; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		t.Cleanup(cancel)
+		session, err := sdk.NewClient(&sdk.Implementation{Name: "listener", Version: "1"}, &sdk.ClientOptions{ToolListChangedHandler: func(context.Context, *sdk.ToolListChangedRequest) {}}).
+			Connect(ctx, &sdk.StreamableClientTransport{Endpoint: h.URL + "/mcp", HTTPClient: httpClient(t, writeToken), MaxRetries: -1, DisableStandaloneSSE: true}, nil)
+		if err != nil {
+			t.Fatalf("session %d: %v", i, err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+	}
+	okResult(t, connect(t, h, "/mcp", writeToken), "signet_status", map[string]any{})
+}
+
+// A large body must declare its length, and must arrive at the minimum
+// rate; a slow one gives the slot back. A slow prefix is cut off too.
+func TestSlowAndUndeclaredBodies(t *testing.T) {
+	savedPrefix, savedGrace := prefixDeadline, largeGrace
+	prefixDeadline, largeGrace = 300*time.Millisecond, 300*time.Millisecond
+	defer func() { prefixDeadline, largeGrace = savedPrefix, savedGrace }()
+	sig := testfixture.NewServerSignet(t, "slow")
+	s, h, _ := startServer(t, testConfig(t, sig))
+	head := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attachment_save","arguments":{"request_id":"`
+	pad := strings.Repeat("x", maxMCPBodyBytes)
+	// Chunked, no Content-Length: 411.
+	status, _, closed := rawPost(t, h, "/mcp", writeToken, map[string]string{"Transfer-Encoding": "chunked"}, func(conn net.Conn) {
+		body := head + pad
+		fmt.Fprintf(conn, "%x\r\n%s\r\n", len(body), body)
+	})
+	if !strings.HasPrefix(status, "411") || !closed {
+		t.Fatalf("chunked large body: %s", status)
+	}
+	// A prefix that stalls: 408.
+	status, _, _ = rawPost(t, h, "/mcp", writeToken, map[string]string{"Content-Length": "100"}, func(conn net.Conn) { _, _ = io.WriteString(conn, `{"jsonrpc"`) })
+	if !strings.HasPrefix(status, "408") {
+		t.Fatalf("stalled prefix: %s", status)
+	}
+	// A large body that stalls after its prefix: 408 once its deadline
+	// (the grace plus its size at the minimum rate) passes, and the slot
+	// is free again.
+	status, _, _ = rawPost(t, h, "/mcp", writeToken, map[string]string{"Content-Length": fmt.Sprint(len(head+pad) + 1000)}, func(conn net.Conn) { _, _ = io.WriteString(conn, head+pad) })
+	if !strings.HasPrefix(status, "408") {
+		t.Fatalf("stalled large body: %s", status)
+	}
+	select {
+	case s.bodies.global <- struct{}{}:
+		<-s.bodies.global
+	default:
+		t.Fatal("the server's slot is still held after a stalled body")
+	}
+}
+
+// A request admitted as large for one tool can't be dispatched to
+// another, whatever the SDK made of it.
+func TestALargeRequestRunsOnlyItsTool(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "pinned")
+	s, _, _ := startServer(t, testConfig(t, sig))
+	g := s.signets["/mcp"]
+	ctx := context.WithValue(context.Background(), largeToolKey{}, "attachment_save")
+	res := g.call(ctx, Client{ID: "c1", Kind: "synthetic-harness", Scope: ScopeReadWrite}, "signet_status", []byte(`{}`))
+	if !res.IsError && !strings.Contains(textOf(res), "input.invalid") {
+		t.Fatalf("another tool ran: %s", textOf(res))
 	}
 }

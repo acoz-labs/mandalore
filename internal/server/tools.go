@@ -216,6 +216,11 @@ func isWrite(name string) bool {
 }
 
 func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *sdk.CallToolResult {
+	// A large body was admitted for one tool; the SDK must dispatch that
+	// one, whatever a duplicate key might have made it read.
+	if want, ok := ctx.Value(largeToolKey{}).(string); ok && want != name {
+		return result(api.Failure("input.invalid", "A request over 64 KiB is only for the tool its prefix names.", false))
+	}
 	res := s.dispatch(ctx, c, name, raw)
 	s.observe(c, name, raw, res)
 	return res
