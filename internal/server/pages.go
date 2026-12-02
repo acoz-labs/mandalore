@@ -466,7 +466,8 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 			for _, r := range res.Removed {
 				removed = append(removed, memory.Removal{What: r.What, Count: r.Count})
 			}
-			html = append(html, memory.BlockWrite{BlockID: op.BlockID, BaseVersion: op.BaseVersion, HTML: &text, Sanitized: removed})
+			raw := op.HTML
+			html = append(html, memory.BlockWrite{BlockID: op.BlockID, BaseVersion: op.BaseVersion, HTML: &text, RawHTML: &raw, Sanitized: removed})
 		default:
 			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
 			return

@@ -100,6 +100,7 @@ The server's paths fall into these groups:
 | Paths | Who calls them | Protection |
 | --- | --- | --- |
 | `/authorize`, `/consent`, `/owner/*`, `/.well-known/*` | The owner's browser, and clients reading metadata | Owner passkey and session |
+| `/creed`, `/p/*`, `/b/*`, `/h/*` (3.0) | The owner's browser: the Creed page, puck pages, stored files and the pages' assets | Owner passkey and session |
 | `/mcp`, `/s/<slug>/mcp`, `/token`, `/revoke` | Claude's servers and Claude Code | OAuth bearer tokens and codes |
 | `/register` | Clients using dynamic registration, such as claude.ai | Nothing grants access before the owner approves, but anyone can use up the server's shared registration budget: allow it only from the clients that need it (rule 2) |
 | Anything else, including `/healthz` | Nobody from outside | None needed: block it |
@@ -114,8 +115,11 @@ Set up these rules:
 
    ```
    http.host eq "memory.example.com" and not (
-     http.request.uri.path in {"/authorize" "/consent" "/token" "/revoke" "/register" "/mcp"}
+     http.request.uri.path in {"/authorize" "/consent" "/token" "/revoke" "/register" "/mcp" "/creed"}
      or starts_with(http.request.uri.path, "/owner/")
+     or starts_with(http.request.uri.path, "/p/")
+     or starts_with(http.request.uri.path, "/b/")
+     or starts_with(http.request.uri.path, "/h/")
      or starts_with(http.request.uri.path, "/.well-known/")
      or (starts_with(http.request.uri.path, "/s/") and ends_with(http.request.uri.path, "/mcp"))
    )
@@ -174,7 +178,14 @@ Set up these rules:
    periods and Pro in periods of at most 1 minute.
 
 3. **Leave the rest open.** Allow everyone on `/authorize`, `/consent`,
-   `/owner/*` and `/.well-known/*`; the passkey protects them. Put no IP rule on
+   `/owner/*` and `/.well-known/*`, and with 3.0 on `/creed`, `/p/*`,
+   `/b/*` and `/h/*`; the passkey protects them.
+4. **Leave HTML alone (3.0).** Turn off Rocket Loader, email address
+   obfuscation and automatic analytics injection for the host. Puck pages
+   run only their own script, by nonce, under a strict content security
+   policy, so a feature that rewrites HTML or injects script breaks them.
+   Puck pages and their event streams are sent `Cache-Control: no-store,
+   no-transform`. Put no IP rule on
    `/mcp`, `/token` and `/revoke`; OAuth protects them.
 
 Don't put a managed challenge, JavaScript challenge or Bot Fight Mode in front

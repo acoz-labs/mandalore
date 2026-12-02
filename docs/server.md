@@ -439,6 +439,44 @@ record once, and its notice says to settle the moves with `memory_move`. A corre
 settles it. If the record's revisions conflict too, that settling move must
 name every content head as well, and a correction then settles the revisions.
 
+## Puck pages
+
+A puck (`puck_save`) has a page at `public_url/p/<puck-id>`, the link the
+receipt returns, for the owner's browser ([the
+design](design/3.0/07-pucks-and-holotable.md)). It needs the owner's
+passkey session, the one OAuth consent uses. Without one, the page path
+shows the sign-in page at the same URL and reloads after sign-in; it looks
+the same whether or not the puck exists. The other paths below answer 401
+without a session. The pages exist only with `auth: oauth`.
+
+| Path | Method | What |
+| --- | --- | --- |
+| `/p/<puck-id>` | GET | The page: the title, then each block. `html` blocks are sanitized again on every serve, with each external link's host shown after it; `record` blocks show the record's current head, or only that it was withdrawn; `todos` blocks list the bounty's open to-dos with a Done button |
+| `/p/<puck-id>/events` | GET | Server-sent events for the open page. Block and title changes carry the puck's sequence number and resume from `Last-Event-ID`; on every connect, and whenever a write changes one, each `record` and `todos` block's full state. A comment every 25 s keeps proxies from closing it. At most 8 streams per session and 64 per server, the oldest closed first; a stream ends when its session expires or is revoked, and at shutdown |
+| `/p/<puck-id>/edits` | POST | The page's edits: tick a to-do done, or change an `html` block's text, which is sanitized as `puck_save`'s is. JSON only, with the session's CSRF token in `X-CSRF-Token` and `Origin` the server's own; up to 1 MiB and 50 edits. A stale version is 409. Written as the owner, via `page` |
+| `/b/<sha256>` | GET | A stored file by its hash. PNG, JPEG, WebP and GIF, judged by their own bytes, are shown inline; anything else, SVG included, is a download |
+| `/h/<digest>/<file>` | GET | The page's own script and stylesheet; the digest changes with any byte, so they are cached as immutable |
+
+Every page response carries a content security policy that runs only the
+page's own script, by nonce, and loads nothing from another origin:
+`default-src 'none'; script-src 'nonce-…'; style-src 'self' 'nonce-…';
+font-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'none';
+object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action
+'none'`. Stored files and assets carry `default-src 'none'; sandbox`,
+`nosniff` and `Cross-Origin-Resource-Policy: same-origin`. Nothing is
+cached but the assets, and nothing may be transformed (`no-transform`).
+
+A puck ID is looked up in every signet the server serves, so the link
+keeps working when a second signet is added. If two signets hold the same
+ID, as when an imported copy is served beside its original, the page is
+refused with 409 and a `puck links` health line names both.
+
+`/p/`, `/b/` and `/h/` are new public paths: a release that serves them
+adds them to the firewall's path allowlist ([the 3.0.0 owner
+steps](releases/3.0.0.md)), and Cloudflare features that rewrite HTML or
+inject script must be off for the host ([the tunnel
+guide](deploy/cloudflare-tunnel.md#4-edge-rules)).
+
 ## Foundlings
 
 Foundlings follow [the foundlings contract](foundlings.md); the server adds how

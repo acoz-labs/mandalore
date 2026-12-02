@@ -7,13 +7,18 @@
 // canary hits: /canary/s/<row> only running script can request,
 // /canary/r/<row> is a resource or navigation URL in an attribute.
 //
-// Modes (the plan's layer-failure runs):
+// Modes (the plan's layer-failure runs), run in this order:
+//   neither    the calibration, both layers off: shows which rows run
+//              script in this browser, and must fire some script canaries,
+//              or the canaries prove nothing.
 //   both       as shipped: no canary of either kind, no violation.
 //   policy     raw rows, sanitizer bypassed: no script canary, and a
-//              violation for every row that tries script; src canaries
-//              are reported, not failed (img-src 'self' allows them).
+//              violation for every row whose script ran in the calibration;
+//              src canaries are reported, not failed (img-src 'self'
+//              allows them).
 //   sanitizer  sanitized rows, no policy header: no canary of either kind.
-// No mode may make a request to any other origin.
+// No mode but the calibration may load anything from another origin; a
+// request the policy blocks before it leaves counts as not loaded.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { readFileSync } from "node:fs";
@@ -21,9 +26,9 @@ import puppeteer from "puppeteer-core";
 
 const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const modes = (process.argv[2] || "both,policy,sanitizer").split(",");
-const rows = JSON.parse(readFileSync(new URL("hostile.json", import.meta.url)));
-const scriptRows = new Set(rows.filter((r) => r.html.includes("/canary/s/")).map((r) => r.row));
+const modes = (process.argv[2] || "neither,both,policy,sanitizer").split(",");
+// Rows whose script ran with both layers off (filled by the calibration).
+let ranScript = null;
 
 function harness(mode) {
   return new Promise((resolve, reject) => {
@@ -56,8 +61,10 @@ async function runMode(mode) {
     for (const { row, puck } of info.rows) {
       const page = await browser.newPage();
       await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
-      const requests = [];
-      page.on("request", (r) => requests.push(r.url()));
+      const offsite = [];
+      const blocked = (r) => /^csp$|BLOCKED_BY_(CSP|CLIENT)/.test((r.failure() || {}).errorText || "");
+      page.on("requestfinished", (r) => { if (/^https?:/.test(r.url()) && !r.url().startsWith(origin)) offsite.push(r.url()); });
+      page.on("requestfailed", (r) => { if (/^https?:/.test(r.url()) && !r.url().startsWith(origin) && !blocked(r)) offsite.push(r.url() + " (" + r.failure().errorText + ")"); });
       await page.evaluateOnNewDocument(() => {
         window.__violations = [];
         document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
@@ -76,10 +83,9 @@ async function runMode(mode) {
       for (let i = 0; i < 5; i++) await page.keyboard.press("Tab").catch(() => {});
       await new Promise((r) => setTimeout(r, 600));
       const violations = await page.evaluate(() => window.__violations).catch(() => ["(page navigated away)"]);
-      const offsite = requests.filter((u) => /^https?:/.test(u) && !u.startsWith(origin));
-      if (offsite.length) failures.push(`row ${row}: requests to other origins: ${offsite.join(", ")}`);
-      if (mode !== "policy" && violations.length) failures.push(`row ${row}: policy violations: ${violations.join("; ")}`);
-      if (mode === "policy" && scriptRows.has(row) && violations.length === 0) failures.push(`row ${row}: script was tried but no violation was reported`);
+      if (offsite.length && mode !== "neither") failures.push(`row ${row}: loads from other origins: ${offsite.join(", ")}`);
+      if ((mode === "both" || mode === "sanitizer") && violations.length) failures.push(`row ${row}: policy violations: ${violations.join("; ")}`);
+      if (mode === "policy" && ranScript && ranScript.has(row) && violations.length === 0) failures.push(`row ${row}: its script ran without the policy, but the policy reported no violation`);
       perRow.push({ row, violations: violations.length });
       await page.close();
     }
@@ -87,9 +93,15 @@ async function runMode(mode) {
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
     const hits = JSON.parse(await report.evaluate(() => document.body.innerText));
-    for (const [path, n] of Object.entries(hits)) {
-      const isScript = path.startsWith("/canary/s/");
-      if (isScript || mode !== "policy") failures.push(`${path}: ${n} request(s)`);
+    if (mode === "neither") {
+      ranScript = new Set(Object.keys(hits).filter((p) => p.startsWith("/canary/s/")).map((p) => Number(p.split("/").pop())));
+      if (ranScript.size === 0) failures.push("no row's script ran with both layers off: the canaries prove nothing");
+      console.log(`neither: script ran in rows ${[...ranScript].sort((a, b) => a - b).join(", ")}`);
+    } else {
+      for (const [path, n] of Object.entries(hits)) {
+        const isScript = path.startsWith("/canary/s/");
+        if (isScript || mode !== "policy") failures.push(`${path}: ${n} request(s)`);
+      }
     }
     const srcHits = Object.keys(hits).filter((p) => p.startsWith("/canary/r/"));
     console.log(`${mode}: ${info.rows.length} rows; ${perRow.filter((r) => r.violations).length} with policy violations; ` +
@@ -97,10 +109,13 @@ async function runMode(mode) {
     await report.goto(origin + "/canary/done").catch(() => {});
   } finally {
     await browser.close();
-    const exited = new Promise((r) => child.once("exit", r));
-    const timer = setTimeout(() => process.kill(child.pid), 15000);
-    await exited;
-    clearTimeout(timer);
+    // The harness ends at /canary/done; stop it by its own PID if not.
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((r) => child.once("exit", r));
+      const timer = setTimeout(() => { try { process.kill(child.pid); } catch {} }, 15000);
+      await exited;
+      clearTimeout(timer);
+    }
   }
   return failures;
 }

@@ -352,6 +352,33 @@ under the pinned toolchain for package/build and process-bound regressions.
 The real subprocess output tests are important: directly testing a writer's `Write`
 method alone would miss an `io.Copy`/promoted `ReadFrom` limit bypass.
 
+## The puck page in a real browser
+
+`bin/holotable-browser-test` loads the hostile-HTML table
+(`web/holotable/hostile.json`, the plan's rows that a page can show) in
+the locally installed Chrome, each row as its own page, signed in as the
+owner. It isn't part of `bin/ci`; run it when the sanitizer, the page
+policy or the page script changes, and post its output in the PR.
+
+- It needs Node (pinned in `mise.toml`) and Chrome (`CHROME_PATH`, by
+  default the macOS install). It installs `puppeteer-core` from
+  `web/holotable`'s lockfile with `npm ci --ignore-scripts`, so no
+  dependency's install script runs, and downloads no browser.
+- It starts the Go harness `TestServeForBrowser` (`internal/server`), which
+  runs only with `MANDALORE_BROWSER_HARNESS=1`, serves the rows from a TLS
+  test server on loopback, and ends when the browser test is done.
+- Each row carries canaries: `/canary/s/<row>`, which only running script
+  can request, and `/canary/r/<row>`, a URL in an attribute. It runs four
+  times: with both layers off (the calibration, which must run some
+  script, or the canaries prove nothing), as shipped (no canary, no
+  policy violation), with the page policy alone (the sanitizer bypassed by
+  a hook set only in test files: no script canary, and a violation for
+  every row whose script ran in the calibration) and with the sanitizer
+  alone (no policy header: no canary). No run but the calibration may load
+  anything from another origin.
+- It prints one line per run and `holotable browser test passed` or
+  `FAILED`.
+
 ## Other development checks
 
 Menu presentation uses pinned Bubble Tea 2.0.9 and small terminal/ANSI/Unicode

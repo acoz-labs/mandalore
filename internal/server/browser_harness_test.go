@@ -27,7 +27,8 @@ import (
 // MANDALORE_BROWSER_MODE picks the layers (the plan's layer-failure runs):
 // "both" as shipped; "policy" stores and serves each row's raw HTML, the
 // sanitizer bypassed, so the page policy stands alone; "sanitizer" serves
-// pages with no policy header, so the sanitizer stands alone. The hooks it
+// pages with no policy header, so the sanitizer stands alone; "neither"
+// turns both off, to calibrate which rows run script at all. The hooks it
 // sets exist for this and are set nowhere else.
 func TestServeForBrowser(t *testing.T) {
 	if os.Getenv("MANDALORE_BROWSER_HARNESS") == "" {
@@ -44,8 +45,15 @@ func TestServeForBrowser(t *testing.T) {
 		saved := pagePolicyFor
 		pagePolicyFor = func(string) string { return "" }
 		t.Cleanup(func() { pagePolicyFor = saved })
+	case "neither":
+		// The calibration: both layers off, so the test can show which
+		// rows run script in this browser and that its canaries work.
+		savedHTML, savedPolicy := pageHTML, pagePolicyFor
+		pageHTML = func(_ *signet, stored string) string { return stored }
+		pagePolicyFor = func(string) string { return "" }
+		t.Cleanup(func() { pageHTML, pagePolicyFor = savedHTML, savedPolicy })
 	default:
-		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy or sanitizer, not %q", mode)
+		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, sanitizer or neither, not %q", mode)
 	}
 	raw, err := os.ReadFile("../../web/holotable/hostile.json")
 	if err != nil {
@@ -91,15 +99,17 @@ func TestServeForBrowser(t *testing.T) {
 	}
 	var pucks []built
 	for _, row := range rows {
-		html := row.HTML + fmt.Sprintf("<p>row %d</p>", row.Row)
+		// The label first: a row that leaves svg or math open drops the
+		// rest of its block.
+		html := fmt.Sprintf("<p>row %d</p>", row.Row) + row.HTML
 		content := html
-		if mode == "policy" {
+		if mode == "policy" || mode == "neither" {
 			content = "<p>placeholder</p>"
 		}
 		r := tool(t, e, "puck_save", map[string]any{"request_id": fmt.Sprintf("browser-row-%08d", row.Row), "puck": map[string]any{"scope": orchardScope,
 			"title": fmt.Sprintf("Row %d", row.Row), "blocks": []any{map[string]any{"type": "html", "html": content}}}})
 		puck := r["puck_id"].(string)
-		if mode == "policy" {
+		if mode == "policy" || mode == "neither" {
 			// The raw row, stored past the sanitizer as a new version.
 			block := r["blocks"].([]any)[0].(map[string]any)
 			store, _ := g.memory.Store()
