@@ -6,6 +6,7 @@ import (
 	"mime"
 	"os"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
@@ -32,9 +33,10 @@ type AttachmentWrite struct {
 	BaseVersion  string  `json:"base_version,omitempty"`
 	Name         *string `json:"name,omitempty"`
 	MediaType    *string `json:"media_type,omitempty"`
-	Content      []byte  `json:"content,omitempty"`
-	Note         *string `json:"note,omitempty"`
-	Archived     *bool   `json:"archived,omitempty"`
+	// Content has no omitempty: an empty file and no content digest apart.
+	Content  []byte  `json:"content"`
+	Note     *string `json:"note,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
 }
 
 // Extracted is the text the caller extracted from a write's Content, out
@@ -73,8 +75,10 @@ func checkAttachmentName(name string) error {
 		return invalidInput("name is a relative path with '/' between parts, like notes/plan.md")
 	}
 	for _, r := range name {
-		if r < 0x20 || r == 0x7f || r == ' ' || r == ' ' {
-			return invalidInput("name has a control character")
+		// Controls, format characters (bidi overrides, zero-width marks)
+		// and line or paragraph separators would let a name spoof another.
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return invalidInput("name has a control, format or separator character")
 		}
 	}
 	for _, part := range strings.Split(name, "/") {
@@ -89,11 +93,19 @@ func checkAttachmentName(name string) error {
 // its type lowercased.
 func checkMediaType(mt string) (string, error) {
 	t, params, err := mime.ParseMediaType(mt)
-	if err != nil || len(mt) > 256 {
+	if err != nil || !strings.Contains(t, "/") {
 		return "", invalidInput("media_type is a media type like text/markdown")
 	}
-	return mime.FormatMediaType(strings.ToLower(t), params), nil
+	out := mime.FormatMediaType(strings.ToLower(t), params)
+	if out == "" || len(out) > 256 {
+		return "", invalidInput("media_type is a media type like text/markdown, at most 256 bytes")
+	}
+	return out, nil
 }
+
+// CheckAttachmentWrite checks a write's own fields, as a save will, so a
+// caller can refuse it before extracting anything.
+func CheckAttachmentWrite(in AttachmentWrite) error { return checkAttachmentWrite(&in) }
 
 func checkAttachmentWrite(in *AttachmentWrite) error {
 	if in.AttachmentID == "" {
@@ -283,7 +295,18 @@ func (s *Service) saveAttachment(in AttachmentWrite, text Extracted) (Attachment
 			return AttachmentReceipt{}, err
 		}
 	}
-	if in.AttachmentID != "" && next == cur {
+	// Text the current bytes don't have yet is a change: saving the same
+	// content again, or changing the media type to an extractable one,
+	// stores it under a new version.
+	addsText := false
+	if next.Blob.Valid && text.Text != nil {
+		var have int
+		if err := tx.QueryRowContext(bg, "SELECT count(*) FROM attachment_text WHERE attachment_id = ? AND blob_sha256 = ?", id, next.Blob.String).Scan(&have); err != nil {
+			return AttachmentReceipt{}, err
+		}
+		addsText = have == 0
+	}
+	if in.AttachmentID != "" && next == cur && !addsText {
 		return AttachmentReceipt{}, invalidInput("the save changes nothing")
 	}
 	if in.AttachmentID == "" {
@@ -322,7 +345,7 @@ func (s *Service) saveAttachment(in AttachmentWrite, text Extracted) (Attachment
 		switch {
 		case have > 0:
 			out.Text = "kept"
-		case in.Content != nil && text.Text != nil:
+		case text.Text != nil:
 			if _, err := tx.ExecContext(bg, "INSERT INTO attachment_text (attachment_id, blob_sha256, version_id, text) VALUES (?, ?, ?, ?)",
 				id, h, next.VersionID, *text.Text); err != nil {
 				return AttachmentReceipt{}, err

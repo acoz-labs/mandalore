@@ -152,8 +152,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("extractor: %w", err)
 	}
+	// An unusable cache directory (restored with another owner or mode)
+	// disables extraction rather than the server: attachments save
+	// without text and say so.
 	if s.extractor, err = extract.NewRunner(exe, c.ExtractBuild, c.ExtractCacheDir()); err != nil {
-		return nil, fmt.Errorf("extractor: %w", err)
+		s.log.Printf("text extraction off: %v", err)
+		s.extractor = nil
 	}
 	s.pages = &holotable.Hub{}
 	if s.assets, err = holotable.LoadAssets(); err != nil {
@@ -262,13 +266,15 @@ func (s *Server) Close() error {
 // and canon refresh. It returns once every snapshot is taken.
 func (s *Server) Start(ctx context.Context) {
 	// Compile PDFium into its cache before an attachment needs it.
-	s.upkeeping.Add(1)
-	go func() {
-		defer s.upkeeping.Done()
-		if err := s.extractor.Warm(ctx); err != nil && ctx.Err() == nil {
-			s.log.Printf("extractor warm-up failed: %v", err)
-		}
-	}()
+	if s.extractor != nil && s.config.ExtractWarm {
+		s.upkeeping.Add(1)
+		go func() {
+			defer s.upkeeping.Done()
+			if err := s.extractor.Warm(ctx); err != nil && ctx.Err() == nil {
+				s.log.Printf("extractor warm-up failed: %v", err)
+			}
+		}()
+	}
 	type stream struct {
 		ship *backup.Shipper
 		path string

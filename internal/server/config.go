@@ -56,6 +56,10 @@ type Config struct {
 	// extraction child must match (internal/extract). `mandalore serve`
 	// sets it at start; it isn't read from the file.
 	ExtractBuild string `json:"-"`
+	// ExtractWarm compiles PDFium into its cache at start (`mandalore
+	// serve` sets it); tests leave it off, since a race-built child takes
+	// minutes to compile it.
+	ExtractWarm bool `json:"-"`
 }
 
 // ExtractCacheDir is where PDFium's compiled code is kept: under

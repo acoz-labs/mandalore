@@ -291,9 +291,9 @@ func TestItemRulesFindBrokenRows(t *testing.T) {
 	}
 }
 
-// A to-do or attachment save's cost doesn't grow with the signet: changing
-// one in a signet of 2,000 of each costs at most 2× as much as in one of
-// 100. Single-goroutine, so it runs on a plain build in bin/ci's
+// A to-do or attachment save's cost doesn't grow with the signet:
+// changing one, and creating and moving a to-do in a bounty of 50, in a
+// signet of 2,000 of each costs at most 2× as much as in one of 100. Single-goroutine, so it runs on a plain build in bin/ci's
 // write-scaling step.
 func TestItemSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	if raceEnabled {
@@ -309,6 +309,9 @@ func TestItemSaveCostDoesNotGrowWithSignet(t *testing.T) {
 		services[i] = s
 		seedRecords(t, s, n/10)
 		seedItems(t, s, n)
+		for k := 0; k < 50; k++ {
+			saveTodo(t, s, fmt.Sprintf("orchard-%03d", k), TodoWrite{Scope: &orchard, Title: str(fmt.Sprintf("Orchard %d", k))})
+		}
 		td := saveTodo(t, s, "target-todo", TodoWrite{Scope: &orchard, Title: str("Target")})
 		at := saveAttachment(t, s, "target-att", AttachmentWrite{Scope: &orchard, Name: str("t.md"), MediaType: &md, Content: []byte("target")}, extracted("target"))
 		targets[i] = target{td.TodoID, td.VersionID, at.AttachmentID, at.VersionID}
@@ -324,6 +327,14 @@ func TestItemSaveCostDoesNotGrowWithSignet(t *testing.T) {
 			t.Fatal(err)
 		}
 		tg.todoVersion, tg.attVersion = td.VersionID, at.VersionID
+		// A create and a move read the bounty's positions.
+		created, err := services[i].SaveTodoIdempotent(fmt.Sprintf("create-%d-%06d", i, round), TodoWrite{Scope: &orchard, Title: str("New"), After: str("")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := services[i].SaveTodoIdempotent(fmt.Sprintf("move-%d-%06d", i, round), TodoWrite{TodoID: created.TodoID, BaseVersion: created.VersionID, After: &tg.todo}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := range services {
 		for k := range 3 {
@@ -350,5 +361,82 @@ func TestItemSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	t.Logf("a to-do and attachment save at 2,000 each costs %.2f× one at 100 (%s vs %s)", ratio, medians[1], medians[0])
 	if ratio > 2 {
 		t.Fatalf("a to-do and attachment save at 2,000 each costs %.1f× one at 100 (%s vs %s)", ratio, medians[1], medians[0])
+	}
+}
+
+// A bounty takes thousands of appended to-dos, done ones included, and
+// keeps their order (#330 PR 2 attacker pass: positions halved the space
+// left and ran out near 400).
+func TestManyTodosKeepTheirOrder(t *testing.T) {
+	s := sqliteService(t).Typed()
+	var last string
+	for i := 0; i < 1000; i++ {
+		r := saveTodo(t, s, fmt.Sprintf("many-%06d", i), TodoWrite{Scope: &orchard, Title: str(fmt.Sprintf("to-do %d", i))})
+		if r.Position <= last {
+			t.Fatalf("to-do %d at %q, not after %q", i, r.Position, last)
+		}
+		last = r.Position
+		if i%3 == 0 {
+			saveTodo(t, s, fmt.Sprintf("many-done-%06d", i), TodoWrite{TodoID: r.TodoID, BaseVersion: r.VersionID, State: str("done")})
+		}
+	}
+	if len(last) > 64 {
+		t.Fatalf("after 1,000 appends the position is %d characters", len(last))
+	}
+	first := ""
+	for i := 0; i < 200; i++ {
+		r := saveTodo(t, s, fmt.Sprintf("front-%06d", i), TodoWrite{Scope: &orchard, Title: str("front"), After: str("")})
+		if first != "" && r.Position >= first {
+			t.Fatalf("prepended %q, not before %q", r.Position, first)
+		}
+		first = r.Position
+	}
+	for _, k := range []string{"", "i", "z", "zz", "1", "0i", "1i"} {
+		if a := keyAfter(k); a <= k || strings.HasSuffix(a, "0") {
+			t.Errorf("keyAfter(%q) = %q", k, a)
+		}
+		if k != "" {
+			if b := keyBefore(k); b >= k || b == "" || strings.HasSuffix(b, "0") {
+				t.Errorf("keyBefore(%q) = %q", k, b)
+			}
+		}
+	}
+}
+
+// Saving the same bytes again stores text an earlier save couldn't
+// extract, under a new version; with nothing to add it changes nothing.
+func TestSavingTheSameBytesAgainAddsText(t *testing.T) {
+	s := sqliteService(t).Typed()
+	md := "text/markdown"
+	body := []byte("# Notes\nGrafting wax")
+	a := saveAttachment(t, s, "retry-1", AttachmentWrite{Scope: &orchard, Name: str("n.md"), MediaType: &md, Content: body}, Extracted{Reason: "extract: busy"})
+	if a.Text != "failed" {
+		t.Fatalf("first save %+v", a)
+	}
+	b := saveAttachment(t, s, "retry-2", AttachmentWrite{AttachmentID: a.AttachmentID, BaseVersion: a.VersionID, Content: body}, extracted("# Notes\nGrafting wax"))
+	if b.Text != "extracted" {
+		t.Fatalf("retry %+v", b)
+	}
+	if hits, _ := s.SearchAttachments("grafting", &orchard, 10); len(hits) != 1 {
+		t.Fatalf("search after the retry %+v", hits)
+	}
+	if _, err := s.SaveAttachmentIdempotent("retry-3", AttachmentWrite{AttachmentID: a.AttachmentID, BaseVersion: b.VersionID, Content: body}, extracted("x")); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a save that adds nothing: %v", err)
+	}
+	// An empty file and no content are different requests under one key.
+	empty := saveAttachment(t, s, "empty-1", AttachmentWrite{Scope: &orchard, Name: str("e.md"), MediaType: &md, Content: []byte{}}, Extracted{})
+	if _, err := s.SaveAttachmentIdempotent("empty-1", AttachmentWrite{Scope: &orchard, Name: str("e.md"), MediaType: &md}, Extracted{}); !errors.Is(err, ErrRequestMismatch) && !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("no content under the empty file's key: %v", err)
+	}
+	_ = empty
+	for _, name := range []string{"invoice‮fdp.exe", "zero​width", "c1\u0085control"} {
+		if _, err := s.SaveAttachmentIdempotent("spoof-"+name, AttachmentWrite{Scope: &orchard, Name: &name, MediaType: &md, Content: []byte("x")}, Extracted{}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("name %q: %v", name, err)
+		}
+	}
+	for _, mt := range []string{"foo", "text/plain; title*=utf-8''" + strings.Repeat("%E2%82%AC", 30)} {
+		if _, err := s.SaveAttachmentIdempotent("mt-"+mt[:3], AttachmentWrite{Scope: &orchard, Name: str("x"), MediaType: &mt, Content: []byte("x")}, Extracted{}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("media type %q: %v", mt, err)
+		}
 	}
 }

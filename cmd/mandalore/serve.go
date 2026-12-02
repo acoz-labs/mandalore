@@ -75,7 +75,7 @@ func runServe(ctx context.Context, args []string, out, errout io.Writer) int {
 	// The build string, like the executable path server.New resolves, is
 	// fixed now, at start: a binary swapped in later never passes for this
 	// one (#332 review).
-	c.ExtractBuild = extractBuild()
+	c.ExtractBuild, c.ExtractWarm = extractBuild(), true
 	s, err := server.New(c, errout)
 	if err != nil {
 		return emit(out, api.Failure("server.invalid", err.Error(), false))

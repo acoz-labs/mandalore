@@ -332,3 +332,23 @@ func TestPDFRuntimeStopsALoopingGuest(t *testing.T) {
 		t.Fatal("the looping guest kept running after its context ended")
 	}
 }
+
+// Warm runs beside the request slot: a request made while it compiles
+// isn't kept waiting behind it.
+func TestWarmLeavesTheSlotFree(t *testing.T) {
+	r := fakeRunner(t, "silent", time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	r.started = func(int) { close(started) }
+	done := make(chan error, 1)
+	go func() { done <- r.Warm(ctx) }()
+	<-started
+	if len(r.slot) != 0 {
+		t.Fatal("Warm holds the request slot")
+	}
+	cancel()
+	var e *Error
+	if err := <-done; !errors.As(err, &e) || e.Kind != "canceled" {
+		t.Fatalf("Warm ended with %v", err)
+	}
+}

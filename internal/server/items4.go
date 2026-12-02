@@ -113,7 +113,6 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 	}
 	a := in.Attachment
 	w := memory.AttachmentWrite{AttachmentID: a.AttachmentID, Scope: a.Scope, BaseVersion: a.BaseVersion, Name: a.Name, MediaType: a.MediaType, Note: a.Note, Archived: a.Archived}
-	var text memory.Extracted
 	if a.Content != nil {
 		if len(*a.Content) > base64.StdEncoding.EncodedLen(memory.MaxAttachmentBytes) {
 			return api.Failure("limit.exceeded", "content is over the 8 MiB limit; nothing was saved.", false)
@@ -123,33 +122,15 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 			return api.Failure("input.invalid", "content is standard, padded base64 with no line breaks; nothing was saved.", false)
 		}
 		w.Content = data
-		mediaType := ""
-		if a.MediaType != nil {
-			mediaType = *a.MediaType
-		} else if a.AttachmentID != "" {
-			if cur, err := s.memory.GetAttachment(a.AttachmentID, 0, 1, 0, 0); err == nil {
-				mediaType = cur.Current.MediaType
-			}
-		}
-		sum := sha256.Sum256(data)
-		needs, err := s.memory.AttachmentNeedsText(a.AttachmentID, hex.EncodeToString(sum[:]))
-		switch {
-		case err != nil:
-			return saveFailure(err)
-		case !needs:
-		case !extract.Supported(mediaType):
-			text.Reason = "unsupported"
-		default:
-			got, err := s.server.extractor.Extract(ctx, mediaType, data)
-			switch {
-			case err == nil:
-				text.Text = &got.Text
-			case errors.Is(err, extract.ErrUnsupported):
-				text.Reason = "unsupported"
-			default:
-				text.Reason = err.Error()
-			}
-		}
+	}
+	// Everything a save would refuse is refused before the extractor's one
+	// slot is used: the write's own fields, then a stale base version.
+	if err := memory.CheckAttachmentWrite(w); err != nil {
+		return itemFailure(err)
+	}
+	text, failure := s.attachmentText(ctx, w)
+	if failure != nil {
+		return *failure
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,6 +150,72 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 		return itemFailure(err)
 	}
 	return api.Success(AttachmentSaveReceipt{SignetID: m.ID(), AttachmentReceipt: r, Link: s.blobLink(r.SHA256), Durable: true, Backup: s.wrote()})
+}
+
+// attachmentText extracts the text a save would store: for new content,
+// or for the current bytes when only the media type changes, and only
+// when the attachment has no text for those bytes yet. A stale base
+// version is refused here, before extracting.
+func (s *signet) attachmentText(ctx context.Context, w memory.AttachmentWrite) (memory.Extracted, *api.Envelope) {
+	var text memory.Extracted
+	mediaType := ""
+	if w.MediaType != nil {
+		mediaType = *w.MediaType
+	}
+	data := w.Content
+	if w.AttachmentID != "" {
+		cur, err := s.memory.GetAttachment(w.AttachmentID, 0, 1, 0, 0)
+		if err != nil {
+			out := itemFailure(err)
+			return text, &out
+		}
+		if cur.Current.VersionID != w.BaseVersion {
+			out := itemFailure(&memory.StaleAttachmentError{Current: cur.Current.VersionID})
+			return text, &out
+		}
+		if mediaType == "" {
+			mediaType = cur.Current.MediaType
+		}
+		if data == nil && w.MediaType != nil && cur.Current.SHA256 != nil && (w.Archived == nil || !*w.Archived) {
+			if data, err = s.memory.Blob(*cur.Current.SHA256); err != nil {
+				data = nil
+			}
+		}
+	}
+	if data == nil {
+		return text, nil
+	}
+	sum := sha256.Sum256(data)
+	needs, err := s.memory.AttachmentNeedsText(w.AttachmentID, hex.EncodeToString(sum[:]))
+	switch {
+	case err != nil:
+		out := saveFailure(err)
+		return text, &out
+	case !needs:
+	case !extract.Supported(mediaType):
+		text.Reason = "unsupported"
+	case s.server.extractor == nil:
+		text.Reason = "extraction is off on this server"
+	default:
+		got, err := s.server.extractor.Extract(ctx, mediaType, data)
+		var e *extract.Error
+		switch {
+		case err == nil:
+			text.Text = &got.Text
+		case errors.As(err, &e) && e.Kind == "unsupported":
+			text.Reason = "unsupported"
+		case errors.As(err, &e):
+			// Only the kind and bound reach the client: the child's own
+			// messages can name local paths.
+			text.Reason = "extract: " + e.Kind
+			if e.Bound != "" {
+				text.Reason += " (" + e.Bound + ")"
+			}
+		default:
+			text.Reason = "extract: failed"
+		}
+	}
+	return text, nil
 }
 
 // AttachmentView is get's attachment: the stored view, its download link,

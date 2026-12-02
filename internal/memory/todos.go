@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -16,6 +17,38 @@ const (
 )
 
 var todoStates = map[string]bool{"open": true, "done": true, "dropped": true}
+
+// maxTodoPositionBytes bounds a to-do's position. Appending lengthens a
+// position by one character per 18 or so to-dos (keyAfter), so a bounty holds
+// thousands before placing at the end needs a move.
+const maxTodoPositionBytes = 256
+
+// keyAfter is a short position after a ("" for the start): the first
+// digit of a that can rise, raised, with what follows dropped; a with a
+// middle digit appended when every digit is the last.
+func keyAfter(a string) string {
+	for i := 0; i < len(a); i++ {
+		if d := strings.IndexByte(positionDigits, a[i]); d < len(positionDigits)-1 {
+			return a[:i] + string(positionDigits[d+1])
+		}
+	}
+	return a + "i"
+}
+
+// keyBefore is a position before b ("" for the end): the first digit of b
+// that can fall without leaving a trailing '0', lowered, with what follows
+// dropped; between("", b) when none can.
+func keyBefore(b string) string {
+	if b == "" {
+		return "i"
+	}
+	for i := 0; i < len(b); i++ {
+		if d := strings.IndexByte(positionDigits, b[i]); d > 1 {
+			return b[:i] + string(positionDigits[d-1])
+		}
+	}
+	return between("", b)
+}
 
 // TodoWrite creates a to-do (Scope and Title, no TodoID) or changes one
 // (TodoID and the BaseVersion read from get). Nil fields keep their value;
@@ -129,8 +162,9 @@ func currentTodo(q querier, todoID string) (Todo, Scope, error) {
 }
 
 // todoPositionAfter is a position just after the bounty's to-do after
-// ("" for first), or last when after is nil, skipping self.
-func todoPositionAfter(q querier, scope Scope, after *string, self string) (string, error) {
+// ("" for first), or last when after is nil, skipping self. A to-do
+// already in that place keeps cur, its position.
+func todoPositionAfter(q querier, scope Scope, after *string, self, cur string) (string, error) {
 	neighbour := func(aggregate, cond string, args ...any) (string, error) {
 		var p sql.NullString
 		err := q.QueryRowContext(bg, `SELECT `+aggregate+` FROM todos t
@@ -141,16 +175,22 @@ func todoPositionAfter(q querier, scope Scope, after *string, self string) (stri
 	switch {
 	case after == nil:
 		last, err := neighbour("max(v.position)", "")
-		return between(last, ""), err
+		return keyAfter(last), err
 	case *after == "":
 		first, err := neighbour("min(v.position)", "")
-		return between("", first), err
+		if cur != "" && (first == "" || cur < first) {
+			return cur, err
+		}
+		return keyBefore(first), err
 	}
 	ref, refScope, err := currentTodo(q, *after)
 	if err != nil || refScope != scope || *after == self {
 		return "", invalidInput("after names no other to-do of this bounty")
 	}
 	next, err := neighbour("min(v.position)", " AND v.position > ?", ref.Position)
+	if cur != "" && cur > ref.Position && (next == "" || cur < next) {
+		return cur, err
+	}
 	return between(ref.Position, next), err
 }
 
@@ -198,11 +238,11 @@ func (s *Service) saveTodo(in TodoWrite) (TodoReceipt, error) {
 		next.State = *in.State
 	}
 	if in.TodoID == "" || in.After != nil {
-		if next.Position, err = todoPositionAfter(tx, scope, in.After, cur.TodoID); err != nil {
+		if next.Position, err = todoPositionAfter(tx, scope, in.After, cur.TodoID, cur.Position); err != nil {
 			return TodoReceipt{}, err
 		}
-		if len(next.Position) > maxPositionBytes {
-			return TodoReceipt{}, invalidInput("the to-do's position grew past %d characters; place it elsewhere", maxPositionBytes)
+		if len(next.Position) > maxTodoPositionBytes {
+			return TodoReceipt{}, invalidInput("the to-do's position grew past %d characters; place it elsewhere", maxTodoPositionBytes)
 		}
 	}
 	if in.TodoID != "" && next.Title == cur.Title && equalPtr(next.Notes, cur.Notes) && next.State == cur.State && next.Position == cur.Position {

@@ -27,6 +27,10 @@ func TestTodoToolsOverMCP(t *testing.T) {
 	if got["type"] != "todo" || got["todo"].(map[string]any)["current"].(map[string]any)["title"] != "Net the quince tree" {
 		t.Fatalf("get %v", got)
 	}
+	listed := okResult(t, session, "search", map[string]any{"in": []string{"todo"}, "state": []string{"open"}, "scope": scope})
+	if todos := listed["todos"].([]any); len(todos) != 1 {
+		t.Fatalf("list %v", listed)
+	}
 	found := okResult(t, session, "search", map[string]any{"query": "quince", "in": []string{"todo"}, "state": []string{"open"}})
 	if todos := found["todos"].([]any); len(todos) != 1 || todos[0].(map[string]any)["todo_id"] != id {
 		t.Fatalf("search %v", found)
@@ -96,6 +100,22 @@ func TestAttachmentToolsOverMCP(t *testing.T) {
 			"scope": scope, "name": "x.txt", "media_type": "text/plain", "content": content}}); code != "input.invalid" {
 			t.Fatalf("content %q: %s", content, code)
 		}
+	}
+	// With no query, the to-do class lists by state; state needs the class.
+	// Changing only the media type to an extractable one extracts the
+	// current bytes.
+	plain := okResult(t, session, "attachment_save", map[string]any{"request_id": "att-save-0000005", "attachment": map[string]any{
+		"scope": scope, "name": "raw.bin", "media_type": "application/octet-stream", "content": base64.StdEncoding.EncodeToString([]byte("Espalier the apple"))}})
+	if plain["text"] != "none" {
+		t.Fatalf("octet-stream %v", plain)
+	}
+	retyped := okResult(t, session, "attachment_save", map[string]any{"request_id": "att-save-0000006", "attachment": map[string]any{
+		"attachment_id": plain["attachment_id"], "base_version": plain["version_id"], "media_type": "text/plain"}})
+	if retyped["text"] != "extracted" {
+		t.Fatalf("retyped %v", retyped)
+	}
+	if code := failCode(t, session, "search", map[string]any{"query": "x", "state": []string{"open"}}); code != "input.invalid" {
+		t.Fatalf("state without todo: %s", code)
 	}
 	// A type with no extraction saves without text.
 	png := okResult(t, session, "attachment_save", map[string]any{"request_id": "att-save-0000004", "attachment": map[string]any{

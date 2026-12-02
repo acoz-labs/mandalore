@@ -258,7 +258,11 @@ offers none.
 Attachment text is extracted in a child process: this binary, resolved
 once at start and run as `mandalore extract`. PDFium's compiled code is
 cached in `state_dir/cache/pdfium`, created 0700, about 21 MB, filled at
-start in the background. The child refuses a server from another build.
+start in the background; the warm-up runs beside the one extraction slot,
+so saves made meanwhile don't wait for it. If that directory exists with
+another owner or a mode other than 0700 (after a restore, say), the server
+starts with extraction off and says so in its log; attachments then save
+without text. The child refuses a server from another build.
 So between an atomic swap of the binary and the restart that follows it,
 attachments save without text (`text: failed`), and saving them again
 after the restart extracts it.

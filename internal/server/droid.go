@@ -220,8 +220,19 @@ func (s *signet) proposalLines(bounty *memory.Scope) []string {
 }
 
 // withProposals adds a bounty's open proposals to bounty_prime's result.
-// primeAttachments bounds bounty_prime's attachment list, newest first.
-const primeAttachments = 20
+// primeAttachments and primeTodos bound bounty_prime's lists: attachments
+// newest first, open to-dos in order.
+const (
+	primeAttachments = 20
+	primeTodos       = 50
+)
+
+// PrimeTodo is an open to-do as bounty_prime lists it.
+type PrimeTodo struct {
+	TodoID    string `json:"todo_id"`
+	VersionID string `json:"version_id"`
+	Title     string `json:"title"`
+}
 
 func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 	if !v.OK {
@@ -245,19 +256,28 @@ func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 		open = []droid.Proposal{}
 	}
 	// Embedded, so the packet's own fields keep their order.
-	todos, err := s.memory.OpenTodos(in.Scope)
+	open3, err := s.memory.OpenTodos(in.Scope)
 	if err != nil {
-		todos = []memory.Todo{}
+		return api.Failure("store.unavailable", "Cannot read the bounty's to-dos; retry.", true)
+	}
+	// Titles and IDs only, at most primeTodos: notes and the rest are
+	// get's, and the packet keeps near its budget.
+	todos := []PrimeTodo{}
+	for _, td := range open3 {
+		if len(todos) == primeTodos {
+			break
+		}
+		todos = append(todos, PrimeTodo{TodoID: td.TodoID, VersionID: td.VersionID, Title: td.Title})
 	}
 	attachments, err := s.memory.BountyAttachments(in.Scope, primeAttachments)
 	if err != nil {
-		attachments = []memory.AttachmentReceipt{}
+		return api.Failure("store.unavailable", "Cannot read the bounty's attachments; retry.", true)
 	}
 	v.Result = struct {
 		memory.PrimePacket
 		Proposals   []droid.Proposal           `json:"proposals"`
 		Pucks       []PuckSummaryView          `json:"pucks"`
-		Todos       []memory.Todo              `json:"todos"`
+		Todos       []PrimeTodo                `json:"todos"`
 		Attachments []memory.AttachmentReceipt `json:"attachments"`
 	}{packet, open, s.bountyPucks(in.Scope), todos, attachments}
 	return v
