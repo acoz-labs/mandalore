@@ -671,7 +671,8 @@ func TestClaimedURLs(t *testing.T) {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"ftp://example.com/", "javascript:alert(1)", "https://user:pw@example.com/", "file:///etc/passwd", "http://0x7f.1/", "not a url", ""} {
+	for _, bad := range []string{"ftp://example.com/", "javascript:alert(1)", "https://user:pw@example.com/", "file:///etc/passwd", "http://0x7f.1/", "not a url", "",
+		"http://[fe80::1%25en0]/", "http://localhost/", "http://a.localhost:8080/"} {
 		if err := CheckClaimedURL(bad); err == nil {
 			t.Errorf("%s accepted", bad)
 		}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/api"
@@ -132,14 +133,31 @@ func chaincodeKind(mediaType string, fromURL bool) string {
 }
 
 // chaincodeStorage returns the signet's running chain-code total, read
-// from the signet once.
+// from the signet until a read succeeds, then kept by each capture.
 func (s *signet) chaincodeStorage() (int64, error) {
-	s.storageOnce.Do(func() {
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
+	if !s.storageLoaded {
 		n, err := s.memory.ChaincodeStorage()
-		s.storageErr = err
+		if err != nil {
+			return 0, err
+		}
 		s.storageBytes.Store(n)
-	})
-	return s.storageBytes.Load(), s.storageErr
+		s.storageLoaded = true
+	}
+	return s.storageBytes.Load(), nil
+}
+
+// captureRequest is what a capture's request digest covers: the caller's
+// input, with supplied content by its hash. Fetched bytes, titles from
+// headings and the like are derived, so a retry is the same request.
+type captureRequest struct {
+	URL           *string `json:"url,omitempty"`
+	ContentSHA256 *string `json:"content_sha256,omitempty"`
+	MediaType     *string `json:"media_type,omitempty"`
+	Filename      *string `json:"filename,omitempty"`
+	Title         *string `json:"title,omitempty"`
+	Description   *string `json:"description,omitempty"`
 }
 
 // chaincodeCapture runs outside the signet lock while it fetches and
@@ -164,15 +182,13 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 		return api.Failure("input.invalid", "Give url to fetch, or content (with media_type) for a file you captured; nothing was saved.", false)
 	case content != nil && in.MediaType == nil:
 		return api.Failure("input.invalid", "content needs its media_type; nothing was saved.", false)
-	case in.Title != nil && (len(*in.Title) > memory.MaxChaincodeTitleBytes || strings.TrimSpace(*in.Title) == ""):
+	case in.Title != nil && (len(*in.Title) > memory.MaxChaincodeTitleBytes || cleanTitle(*in.Title) == ""):
 		return api.Failure("input.invalid", "title is 1–512 bytes; nothing was saved.", false)
 	case in.Description != nil && len(*in.Description) > memory.MaxChaincodeDescriptionBytes:
 		return api.Failure("input.invalid", "description is at most 4096 bytes; nothing was saved.", false)
 	}
-	if !s.server.captures.allow(c.device() + "\x00" + s.config.Slug) {
-		return api.Failure("limit.exceeded", "This installation has made 30 captures in the last hour; nothing was saved.", false)
-	}
 	w := memory.ChaincodeWrite{Origin: "supplied", URL: in.URL}
+	request := captureRequest{URL: in.URL, MediaType: in.MediaType, Filename: in.Filename, Title: in.Title, Description: in.Description}
 	if content != nil {
 		if len(content) > base64.StdEncoding.EncodedLen(memory.MaxAttachmentBytes) {
 			return api.Failure("limit.exceeded", "content is over the 8 MiB limit; nothing was saved.", false)
@@ -184,6 +200,38 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 			return api.Failure("input.invalid", "content is standard, padded base64 with no line breaks; nothing was saved.", false)
 		}
 		w.Content = data[:n]
+		sum := sha256.Sum256(w.Content)
+		h := hex.EncodeToString(sum[:])
+		request.ContentSHA256 = &h
+	}
+	w.Request = request
+	// author may enroll the client's device, which the signet lock
+	// guards; it's held only for that here, then again for the save.
+	s.mu.Lock()
+	author, err := s.author(c, nil)
+	s.mu.Unlock()
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	as, err := s.memory.As(author)
+	if err != nil {
+		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	}
+	m := as.Typed()
+	// A retry of a stored capture returns its receipt before anything is
+	// fetched or extracted, and doesn't count against the hourly limit.
+	// The digest names the author and the tool, so it's read as the save
+	// writes it.
+	if r, ok, err := m.ReplayChaincode(key, request); err != nil {
+		return saveFailure(err)
+	} else if ok {
+		return api.Success(ChaincodeCaptureReceipt{SignetID: s.memory.ID(), ChaincodeReceipt: r, Headings: s.headingsOf(r.ChaincodeID),
+			Link: s.origin + "/b/" + r.SHA256, Durable: true, Backup: s.wrote()})
+	}
+	if !s.server.captures.allow(c.device() + "\x00" + s.config.Slug) {
+		return api.Failure("limit.exceeded", "This installation has made 30 captures in the last hour; nothing was saved.", false)
+	}
+	if content != nil {
 		if w.MediaType, err = fetch.AllowedType(*in.MediaType, w.Content); err != nil {
 			return api.Failure("input.invalid", err.Error()+"; nothing was saved.", false)
 		}
@@ -211,18 +259,15 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 		return api.Failure("input.invalid", "description is for images; other kinds have their text extracted; nothing was saved.", false)
 	}
 	sum := sha256.Sum256(w.Content)
-	_, exists, err := s.memory.ChaincodeByContent(hex.EncodeToString(sum[:]))
+	sha := hex.EncodeToString(sum[:])
+	_, exists, err := s.memory.ChaincodeByContent(sha)
 	if err != nil {
 		return saveFailure(err)
 	}
 	var text extract.Text
 	if !exists {
-		total, err := s.chaincodeStorage()
-		if err != nil {
-			return saveFailure(err)
-		}
-		if limit := s.server.config.ChainCodes.maxStorage(); total+int64(len(w.Content)) > limit {
-			return api.Failure("limit.exceeded", "This signet's chain codes would pass their storage limit; nothing was saved.", false)
+		if failure, ok := s.overStorage(len(w.Content)); !ok {
+			return failure
 		}
 		switch {
 		case w.Kind == "image":
@@ -260,15 +305,21 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 	if ctx.Err() != nil {
 		return api.Failure("operation.cancelled", "Cancelled before execution.", false)
 	}
-	author, err := s.author(c, nil)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+	// Under the lock, which every capture of this signet takes: whether
+	// the bytes are stored now, and the storage cap, are settled here, so
+	// concurrent captures can't pass the cap together, and bytes whose
+	// chain code went away meanwhile aren't stored without their text.
+	if _, stored, err := s.memory.ChaincodeByContent(sha); err != nil {
+		return saveFailure(err)
+	} else if !stored {
+		if exists && w.Kind != "image" {
+			return captureFailed("the chain code these bytes matched changed meanwhile; retry")
+		}
+		if failure, ok := s.overStorage(len(w.Content)); !ok {
+			return failure
+		}
 	}
-	m, err := s.memory.As(author)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
-	}
-	r, err := m.Typed().SaveChaincodeIdempotent(key, w)
+	r, err := m.SaveChaincodeIdempotent(key, w)
 	if err != nil {
 		return saveFailure(err)
 	}
@@ -277,15 +328,50 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 	}
 	out := ChaincodeCaptureReceipt{SignetID: m.ID(), ChaincodeReceipt: r, Truncated: text.Truncated, Pages: text.Pages,
 		Link: s.origin + "/b/" + r.SHA256, Durable: true, Backup: s.wrote()}
+	if r.Deduplicated {
+		out.Headings = s.headingsOf(r.ChaincodeID)
+	} else {
+		out.Headings = receiptHeadings(text.Text)
+	}
+	return api.Success(out)
+}
+
+// overStorage refuses a new snapshot of size bytes that would pass the
+// signet's chain-code storage cap.
+func (s *signet) overStorage(size int) (api.Envelope, bool) {
+	total, err := s.chaincodeStorage()
+	if err != nil {
+		return saveFailure(err), false
+	}
+	if total+int64(size) > s.server.config.ChainCodes.maxStorage() {
+		return api.Failure("limit.exceeded", "This signet's chain codes would pass their storage limit; nothing was saved.", false), false
+	}
+	return api.Envelope{}, true
+}
+
+// receiptHeadings are at most maxReceiptHeadings of a text's headings,
+// within receiptHeadingBytes; get pages the rest.
+func receiptHeadings(text string) []extract.Heading {
+	var out []extract.Heading
 	size := 0
-	for _, h := range extract.Headings(text.Text) {
-		if len(out.Headings) == maxReceiptHeadings || size+len(h.Title) > receiptHeadingBytes {
+	for _, h := range extract.Headings(text) {
+		if len(out) == maxReceiptHeadings || size+len(h.Title) > receiptHeadingBytes {
 			break
 		}
 		size += len(h.Title)
-		out.Headings = append(out.Headings, h)
+		out = append(out, h)
 	}
-	return api.Success(out)
+	return out
+}
+
+// headingsOf reads a stored chain code's headings, for a receipt that
+// didn't extract (a replay, or bytes already stored).
+func (s *signet) headingsOf(id string) []extract.Heading {
+	v, err := s.memory.GetChaincode(id, 0, 0, memory.MaxChaincodeTextBytes)
+	if err != nil || v.Text == nil {
+		return nil
+	}
+	return receiptHeadings(*v.Text)
 }
 
 func containsCRLF(b []byte) bool {
@@ -297,29 +383,44 @@ func containsCRLF(b []byte) bool {
 	return false
 }
 
-// captureTitle is the given title, else the text's first heading, else
-// the file name, else the URL's host and path.
-func captureTitle(in ChaincodeCaptureInput, w memory.ChaincodeWrite, text extract.Text) string {
-	clip := func(s string) string {
-		s = strings.Join(strings.Fields(s), " ")
-		for len(s) > memory.MaxChaincodeTitleBytes {
-			_, size := utf8.DecodeLastRuneInString(s)
-			s = s[:len(s)-size]
+// cleanTitle makes a title one line of printable text: invalid UTF-8,
+// control and format characters (bidi overrides, zero-width marks) and
+// separators dropped, runs of white space as one space, at most
+// MaxChaincodeTitleBytes.
+func cleanTitle(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	s = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return ' '
 		}
-		return s
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	for len(s) > memory.MaxChaincodeTitleBytes {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
 	}
+	return s
+}
+
+// captureTitle is the given title, else the text's first heading, else
+// the file name, else the URL's host and path (as escaped), each cleaned.
+func captureTitle(in ChaincodeCaptureInput, w memory.ChaincodeWrite, text extract.Text) string {
+	clip := cleanTitle
 	if in.Title != nil {
 		return clip(*in.Title)
 	}
-	if hs := extract.Headings(text.Text); len(hs) > 0 && strings.TrimSpace(hs[0].Title) != "" {
+	if hs := extract.Headings(text.Text); len(hs) > 0 && clip(hs[0].Title) != "" {
 		return clip(hs[0].Title)
 	}
-	if in.Filename != nil && strings.TrimSpace(path.Base(*in.Filename)) != "" {
+	if in.Filename != nil && clip(path.Base(*in.Filename)) != "" {
 		return clip(path.Base(*in.Filename))
 	}
 	if in.URL != nil {
 		if u, err := url.Parse(*in.URL); err == nil && u.Host != "" {
-			return clip(u.Host + u.Path)
+			if t := clip(u.Host + u.EscapedPath()); t != "" {
+				return t
+			}
 		}
 		return clip(*in.URL)
 	}

@@ -155,11 +155,11 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	s.observations = newObservations()
 	s.bodies = newBodyGate()
-	refused, err := c.ChainCodes.refused()
+	fc, err := fetcherConfig(c)
 	if err != nil {
 		return nil, err
 	}
-	s.fetcher = fetch.New(fetch.Config{Ports: c.ChainCodes.ports(), Refused: refused, UserAgent: "Mandalore (chain-code capture)"})
+	s.fetcher = fetch.New(fc)
 	s.captures = newCaptureLimiter()
 	// The extractor's child is this binary, resolved now, at start.
 	exe, err := os.Executable()

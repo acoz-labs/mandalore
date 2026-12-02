@@ -237,3 +237,80 @@ func TestChaincodeCapturePDFs(t *testing.T) {
 		t.Fatalf("a refused capture stored something: %d → %d", before, after)
 	}
 }
+
+// A retry with identical input and the same request_id returns the first
+// receipt, its headings included, though the second call finds the bytes
+// stored and the page is fetched no more.
+func TestChaincodeCaptureRetries(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "capture-retry")
+	var fetched int
+	var mu sync.Mutex
+	_, h, _ := captureServer(t, testConfig(t, sig), http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched++
+		mu.Unlock()
+		site().ServeHTTP(rw, r)
+	}))
+	session := connect(t, h, "/mcp", writeToken)
+	args := map[string]any{"request_id": "capture-retry-0001", "url": "http://site.example/hedges"}
+	first := okResult(t, session, "chaincode_capture", args)
+	again := okResult(t, session, "chaincode_capture", args)
+	if again["chaincode_id"] != first["chaincode_id"] || again["title"] != "Hedge laying" || len(again["headings"].([]any)) != 2 {
+		t.Fatalf("retry %v", again)
+	}
+	if fetched != 1 {
+		t.Fatalf("fetched %d times", fetched)
+	}
+	args["url"] = "http://site.example/other"
+	if code := failCode(t, session, "chaincode_capture", args); code != "request.conflict" {
+		t.Fatalf("other input under the key: %s", code)
+	}
+}
+
+// Concurrent captures can't pass the storage cap together, and the hourly
+// limit is the tool's.
+func TestChaincodeCaptureCapAndRateUnderLoad(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "capture-cap")
+	c := testConfig(t, sig)
+	c.ChainCodes = &ChainCodeConfig{MaxStorageBytes: 1000}
+	s, h, _ := captureServer(t, c, site())
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			session := connect(t, h, "/mcp", writeToken)
+			body := base64.StdEncoding.EncodeToString([]byte(strings.Repeat(fmt.Sprint(i), 600)))
+			call(t, session, "chaincode_capture", map[string]any{"request_id": fmt.Sprintf("capture-cap-%06d", i), "content": body, "media_type": "text/plain"})
+		}()
+	}
+	wg.Wait()
+	if n, err := s.signets["/mcp"].memory.ChaincodeStorage(); err != nil || n > 1000 {
+		t.Fatalf("storage %d past the 1000-byte cap: %v", n, err)
+	}
+	s.captures = newCaptureLimiter()
+	session := connect(t, h, "/mcp", writeToken)
+	var last string
+	for i := 0; i <= capturesPerHour; i++ {
+		_, text := call(t, session, "chaincode_capture", map[string]any{"request_id": fmt.Sprintf("capture-rate-%06d", i), "url": "http://site.example/missing"})
+		_, _, last = envelope(t, text)
+	}
+	if last != "limit.exceeded" {
+		t.Fatalf("capture %d: %s", capturesPerHour+1, last)
+	}
+}
+
+// The production fetcher dials with the socket check and takes the
+// operator's settings; bad settings are refused at start.
+func TestFetcherConfigFromChainCodes(t *testing.T) {
+	c := Config{ChainCodes: &ChainCodeConfig{ExtraPorts: []int{8443}, RefusedNetworks: []string{"203.0.113.7", "198.51.100.0/24"}}}
+	fc, err := fetcherConfig(c)
+	if err != nil || fc.Dial != nil || len(fc.Ports) != 1 || len(fc.Refused) != 2 || fc.Refused[0].String() != "203.0.113.7/32" {
+		t.Fatalf("%+v %v", fc, err)
+	}
+	for _, bad := range []*ChainCodeConfig{{RefusedNetworks: []string{"::ffff:203.0.113.7"}}, {RefusedNetworks: []string{"not a network"}}, {ExtraPorts: []int{443}}, {MaxStorageBytes: -1}} {
+		if err := bad.validate(); err == nil {
+			t.Errorf("%+v accepted", bad)
+		}
+	}
+}

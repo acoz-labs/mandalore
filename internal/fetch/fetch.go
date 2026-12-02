@@ -237,7 +237,11 @@ func CheckClaimedURL(raw string) error {
 	if u.User != nil {
 		return refused("a URL with a user name or password")
 	}
-	if _, _, reason := checkHost(u.Hostname()); reason != "" && !strings.HasPrefix(u.Host, "[") {
+	host := u.Host
+	if p := u.Port(); p != "" {
+		host = strings.TrimSuffix(host, ":"+p)
+	}
+	if _, _, reason := checkHost(host); reason != "" {
 		return refused("%s", reason)
 	}
 	return nil

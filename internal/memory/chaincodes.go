@@ -20,6 +20,8 @@ const (
 	MaxChaincodeTitleBytes       = 512
 	MaxChaincodeDescriptionBytes = 4096
 	MaxChaincodeURLBytes         = 4096
+	// MaxChaincodeTextBytes is the most text a chain code keeps (note 12).
+	MaxChaincodeTextBytes = 2 << 20
 )
 
 var chaincodeKinds = map[string]bool{"page": true, "file": true, "pdf": true, "image": true}
@@ -28,16 +30,20 @@ var chaincodeKinds = map[string]bool{"page": true, "file": true, "pdf": true, "i
 // from. Text is the extracted text, or for an image the agent's
 // description; the caller extracts it outside the write lock.
 type ChaincodeWrite struct {
-	Kind      string  `json:"kind"`
-	Title     string  `json:"title"`
-	Origin    string  `json:"origin"` // fetched or supplied
-	URL       *string `json:"url,omitempty"`
-	FinalURL  *string `json:"final_url,omitempty"`
-	Status    *int    `json:"http_status,omitempty"`
-	MediaType string  `json:"media_type"`
-	// Content is digested by its SHA-256 (ContentSHA256), not re-encoded.
+	// Request is the caller's input, which alone the request digest
+	// covers: everything else is derived (a fetched page's bytes, the
+	// title from its first heading), so a retry that finds the bytes
+	// stored or the page changed is still the same request.
+	Request       any     `json:"request"`
+	Kind          string  `json:"-"`
+	Title         string  `json:"-"`
+	Origin        string  `json:"-"` // fetched or supplied
+	URL           *string `json:"-"`
+	FinalURL      *string `json:"-"`
+	Status        *int    `json:"-"`
+	MediaType     string  `json:"-"`
 	Content       []byte  `json:"-"`
-	ContentSHA256 string  `json:"content_sha256"`
+	ContentSHA256 string  `json:"-"`
 	Text          *string `json:"-"`
 }
 
@@ -109,6 +115,38 @@ func (s *Service) ChaincodeByContent(sha string) (string, bool, error) {
 		return found{id, err == nil}, err
 	})
 	return f.id, f.ok, err
+}
+
+// ReplayChaincode returns the receipt a key already holds for the same
+// request, before anything is fetched or extracted; a key used with other
+// input is ErrRequestMismatch, and an unused one returns false.
+func (s *Service) ReplayChaincode(key string, request any) (ChaincodeReceipt, bool, error) {
+	var out ChaincodeReceipt
+	if s.store.db == nil {
+		return out, false, nil
+	}
+	found := false
+	err := s.store.withLock(func() error {
+		path, digest, err := s.intent(key, "chaincode", ChaincodeWrite{Request: request})
+		if err != nil {
+			return err
+		}
+		var intent writeIntent
+		err = s.store.readIntent(path, &intent)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if intent.Digest != digest || intent.Chaincode == nil {
+			return ErrRequestMismatch
+		}
+		out, found = *intent.Chaincode, true
+		out.New = false
+		return nil
+	})
+	return out, found, err
 }
 
 // SaveChaincodeIdempotent applies a capture once per key.
@@ -261,7 +299,8 @@ const (
 	sqlChaincodeCaptures = `SELECT c.capture_id, c.url, c.final_url, c.http_status, c.write_id FROM chaincode_captures c
 		JOIN writes w ON w.write_id = c.write_id WHERE c.chaincode_id = ? ORDER BY w.rowid DESC LIMIT ?`
 	sqlChaincodeCaptureCount = "SELECT count(*) FROM chaincode_captures WHERE chaincode_id = ?"
-	sqlChaincodesByURL       = `SELECT DISTINCT chaincode_id FROM chaincode_captures WHERE url = ? AND chaincode_id <> ? LIMIT 20`
+	sqlChaincodesByURL       = `SELECT x.chaincode_id FROM chaincode_captures x JOIN writes w ON w.write_id = x.write_id
+		WHERE x.url = ? AND x.chaincode_id <> ? GROUP BY x.chaincode_id ORDER BY max(w.rowid) DESC LIMIT 20`
 )
 
 // GetChaincode reads a chain code with up to limit captures and textBytes

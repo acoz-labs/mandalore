@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+
+	"github.com/acoz-labs/mandalore/internal/fetch"
 )
 
 // ChainCodeConfig is the operator's chain-code settings.
@@ -67,7 +69,24 @@ func (c *ChainCodeConfig) refused() ([]netip.Prefix, error) {
 			}
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
+		// An IPv4 network written in mapped form would never match the
+		// IPv4 addresses the fetcher checks: refuse it rather than
+		// refuse nothing.
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("chain_codes.refused_networks: write %q as an IPv4 address or network", s)
+		}
 		out = append(out, p.Masked())
 	}
 	return out, nil
+}
+
+// fetcherConfig is the production fetcher's configuration: the system's
+// resolver and the default dialer with its socket check (Dial nil), the
+// operator's extra ports and refused networks.
+func fetcherConfig(c Config) (fetch.Config, error) {
+	refused, err := c.ChainCodes.refused()
+	if err != nil {
+		return fetch.Config{}, err
+	}
+	return fetch.Config{Ports: c.ChainCodes.ports(), Refused: refused, UserAgent: "Mandalore (chain-code capture)"}, nil
 }

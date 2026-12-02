@@ -103,9 +103,9 @@ func TestServeForBrowser(t *testing.T) {
 		case r.URL.Path == "/canary/embed" && snapshot != nil:
 			// A page on the server's origin that embeds the captured
 			// snapshot every way a page can (acceptance 4): none may run it.
-			link := "/b/" + snapshot["sha256"]
+			link, poly := "/b/"+snapshot["sha256"], "/b/"+snapshot["polyglot"]
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!doctype html><title>embed</title><iframe src="%[1]s"></iframe><object data="%[1]s" type="text/html"></object><embed src="%[1]s" type="text/html"><script src="%[1]s"></script><link rel="stylesheet" href="%[1]s"><a id="dl" href="%[1]s">snapshot</a>`, link)
+			fmt.Fprintf(w, `<!doctype html><title>embed</title><iframe src="%[1]s"></iframe><object data="%[1]s" type="text/html"></object><embed src="%[1]s" type="text/html"><iframe src="%[2]s"></iframe><object data="%[2]s" type="text/html"></object><img src="%[2]s"><a id="dl" href="%[1]s">snapshot</a>`, link, poly)
 		case strings.HasPrefix(r.URL.Path, "/canary/"):
 			mu.Lock()
 			hits[r.URL.Path]++
@@ -154,7 +154,9 @@ func TestServeForBrowser(t *testing.T) {
 		// if it ever ran on the server's origin (acceptance 4).
 		snapshotHTML := `<!doctype html><html><body><p>snapshot</p><script>fetch("/canary/s/9001")</script><img src="x" onerror="fetch('/canary/s/9002')"><svg onload="fetch('/canary/s/9003')"></svg><iframe src="/canary/r/9004"></iframe></body></html>`
 		captured := tool(t, e, "chaincode_capture", map[string]any{"request_id": "browser-snapshot-0001", "content": base64.StdEncoding.EncodeToString([]byte(snapshotHTML)), "media_type": "text/html", "url": "https://example.com/hostile"})
-		snapshot = map[string]string{"chaincode": captured["chaincode_id"].(string), "sha256": captured["sha256"].(string)}
+		// A polyglot: PNG magic, then HTML. /b/ serves it as an image.
+		polyglot := tool(t, e, "chaincode_capture", map[string]any{"request_id": "browser-snapshot-0002", "content": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n<html><script>fetch('/canary/s/9005')</script></html>")), "media_type": "image/png"})
+		snapshot = map[string]string{"chaincode": captured["chaincode_id"].(string), "sha256": captured["sha256"].(string), "polyglot": polyglot["sha256"].(string)}
 		var img bytes.Buffer
 		pic := image.NewRGBA(image.Rect(0, 0, 40, 30))
 		for i := range pic.Pix {

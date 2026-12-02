@@ -21,7 +21,7 @@ func capture(t *testing.T, s *Service, key string, w ChaincodeWrite) ChaincodeRe
 
 func fetchedPage(url, body, text string) ChaincodeWrite {
 	status := 200
-	return ChaincodeWrite{Kind: "page", Title: "Hedge laying", Origin: "fetched", URL: &url, FinalURL: &url, Status: &status,
+	return ChaincodeWrite{Request: map[string]string{"url": url, "body": body}, Kind: "page", Title: "Hedge laying", Origin: "fetched", URL: &url, FinalURL: &url, Status: &status,
 		MediaType: "text/html", Content: []byte(body), Text: &text}
 }
 
@@ -94,13 +94,13 @@ func TestChaincodeCaptureAndDeduplication(t *testing.T) {
 func TestImageDescriptionAndStorage(t *testing.T) {
 	s := sqliteService(t).Typed()
 	desc := "A sketch of a laid hedge, pleachers at forty-five degrees."
-	img := capture(t, s, "img-1", ChaincodeWrite{Kind: "image", Title: "Hedge sketch", Origin: "supplied", MediaType: "image/png",
+	img := capture(t, s, "img-1", ChaincodeWrite{Request: "img-1", Kind: "image", Title: "Hedge sketch", Origin: "supplied", MediaType: "image/png",
 		Content: []byte("\x89PNG\r\n\x1a\nrest"), Text: &desc})
 	view, err := s.GetChaincode(img.ChaincodeID, 10, 0, 4096)
 	if err != nil || view.TextSource != "agent" || *view.Text != desc || !view.Captures[0].Claimed {
 		t.Fatalf("image %+v %v", view, err)
 	}
-	capture(t, s, "img-2", ChaincodeWrite{Kind: "image", Title: "Same", Origin: "supplied", MediaType: "image/png", Content: []byte("\x89PNG\r\n\x1a\nrest")})
+	capture(t, s, "img-2", ChaincodeWrite{Request: "img-2", Kind: "image", Title: "Same", Origin: "supplied", MediaType: "image/png", Content: []byte("\x89PNG\r\n\x1a\nrest")})
 	if n, err := s.ChaincodeStorage(); err != nil || n != int64(len("\x89PNG\r\n\x1a\nrest")) {
 		t.Fatalf("storage %d %v", n, err)
 	}
@@ -167,5 +167,23 @@ func TestChaincodeCaptureCostDoesNotGrowWithSignet(t *testing.T) {
 	t.Logf("a capture at 2,000 chain codes costs %.2f× one at 100 (%s vs %s)", ratio, medians[1], medians[0])
 	if ratio > 2 {
 		t.Fatalf("a capture at 2,000 chain codes costs %.1f× one at 100 (%s vs %s)", ratio, medians[1], medians[0])
+	}
+}
+
+// A replay is found before anything is fetched: the same request returns
+// the first receipt, other input under the key is a conflict.
+func TestReplayChaincode(t *testing.T) {
+	s := sqliteService(t).Typed()
+	w := fetchedPage("https://example.com/a", "<p>a</p>", "a")
+	first := capture(t, s, "replay-1", w)
+	got, ok, err := s.ReplayChaincode("replay-1", w.Request)
+	if err != nil || !ok || got.ChaincodeID != first.ChaincodeID {
+		t.Fatalf("replay %+v %v %v", got, ok, err)
+	}
+	if _, _, err := s.ReplayChaincode("replay-1", "other"); !errors.Is(err, ErrRequestMismatch) {
+		t.Fatalf("other input: %v", err)
+	}
+	if _, ok, err := s.ReplayChaincode("replay-unused", w.Request); err != nil || ok {
+		t.Fatalf("unused key: %v %v", ok, err)
 	}
 }
