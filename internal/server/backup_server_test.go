@@ -499,8 +499,9 @@ func TestHealthzReportsTheWorstState(t *testing.T) {
 	if got := get(); got != "ok\n" {
 		t.Fatalf("with no checks: %q", got)
 	}
-	// The ok row sorts after the warning, so the last row read isn't the
-	// worst one.
+	// Ok rows sort before and after the warning, so neither the first
+	// nor the last row read is the worst one.
+	set("a", "blob sweep", serverdb.HealthOK)
 	set("server", "disk space", serverdb.HealthWarn)
 	set("server", "embedder", serverdb.HealthOK)
 	if got := get(); got != "warn\n" {

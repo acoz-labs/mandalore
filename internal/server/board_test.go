@@ -94,17 +94,54 @@ func (p *pageScene) follow(events <-chan sseEvent) {
 	p.mu.Unlock()
 }
 
-// reach waits until the page has applied every change through seq, and
-// reports false if the stream closed first. A connect sends no puck
+// reach waits until the page has applied every change through seq. It
+// fails the test if the stream closes first, or if the test binary's
+// deadline nears with no puck event for seq. A connect sends no puck
 // event, so seq must come from a write after the stream connected.
-func (p *pageScene) reach(seq int64) bool {
+func (p *pageScene) reach(t *testing.T, seq int64) {
+	t.Helper()
+	trip, done := deadlineNear(t), make(chan struct{})
+	defer close(done)
+	tripped := false
+	go func() {
+		select {
+		case <-trip:
+			p.mu.Lock()
+			tripped = true
+			p.changed.Broadcast()
+			p.mu.Unlock()
+		case <-done:
+		}
+	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for p.seq < seq && !p.ended {
+	for p.seq < seq && !p.ended && !tripped {
 		p.changed.Wait()
 	}
-	return p.seq >= seq
+	switch {
+	case p.seq >= seq:
+	case p.ended:
+		t.Fatalf("the page's stream closed at seq %d, before seq %d", p.seq, seq)
+	default:
+		t.Fatalf("the page's stream sent no puck event for seq %d before the test binary's deadline neared (it reached %d)", seq, p.seq)
+	}
 }
+
+// deadlineNear closes deadlineMargin before the test binary's -timeout,
+// so a wait that would hang the whole package fails this test with a
+// message, and its cleanups run, instead. It bounds only a hang: it fires
+// just before the package would be killed anyway, so it decides no
+// result. Without a deadline (-timeout 0) it never closes.
+func deadlineNear(t *testing.T) <-chan struct{} {
+	c := make(chan struct{})
+	if d, ok := t.Deadline(); ok {
+		timer := time.AfterFunc(time.Until(d)-deadlineMargin, func() { close(c) })
+		t.Cleanup(func() { timer.Stop() })
+	}
+	return c
+}
+
+const deadlineMargin = 10 * time.Second
 
 // excalidrawRestored is a server copy as the page holds it: Excalidraw's
 // restoreElements fills the fields a copy leaves out with its defaults,
@@ -417,9 +454,8 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 	// The page saves what is still unsaved until nothing is, each time
 	// after its stream has caught up with the board.
 	for round := 0; ; round++ {
-		if _, seq := boardScene(t, e, block); !scene.reach(seq) {
-			t.Fatalf("the page's stream closed before seq %d", seq)
-		}
+		_, seq := boardScene(t, e, block)
+		scene.reach(t, seq)
 		pending := scene.unsaved()
 		if len(pending) == 0 {
 			break
@@ -722,5 +758,64 @@ func TestOwnerChangeBeatsTheServersRewrite(t *testing.T) {
 	}
 	if len(seen) != len(stored) {
 		t.Errorf("the page sees %d elements, the board holds %d", len(seen), len(stored))
+	}
+}
+
+// A sequenced update sends a board's elements before the puck event that
+// carries the update's sequence number, so a page that has the puck
+// event has the elements too: a page resuming from the last event ID
+// misses none, and the convergence test's wait (reach) relies on it.
+func TestStreamSendsThePuckEventAfterItsElements(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "puckorder")
+	e := startOAuth(t, sig)
+	r := tool(t, e, "puck_save", map[string]any{"request_id": "puckorder-puck-0001", "puck": map[string]any{"scope": orchardScope, "title": "Order", "blocks": []any{
+		map[string]any{"type": "board", "elements": []any{rect("first", 0)}}}}})
+	puck, block := r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+	e.enrollOwner(t)
+	stream := openEvents(t, e, puck)
+	trip := deadlineNear(t)
+	recv := func() sseEvent {
+		t.Helper()
+		select {
+		case ev, open := <-stream.events:
+			if !open {
+				t.Fatal("the stream ended")
+			}
+			return ev
+		case <-trip:
+			t.Fatal("no event before the test binary's deadline neared")
+		}
+		return sseEvent{}
+	}
+	for recv().Event != "scene" {
+	}
+	_, seq := boardScene(t, e, block)
+	tool(t, e, "puck_save", map[string]any{"request_id": "puckorder-save-0001", "puck": map[string]any{"puck_id": puck, "blocks": []any{
+		map[string]any{"block_id": block, "base_seq": seq, "elements": []any{rect("first", 0), rect("second", 20)}}}}})
+	_, after := boardScene(t, e, block)
+	if after <= seq {
+		t.Fatalf("the save didn't move the seq: %d then %d", seq, after)
+	}
+	sawElements := false
+	for {
+		ev := recv()
+		switch ev.Event {
+		case "elements":
+			if strings.Contains(ev.Data, `"second"`) {
+				sawElements = true
+			}
+		case "puck":
+			n, err := strconv.ParseInt(ev.ID, 10, 64)
+			if err != nil {
+				t.Fatalf("puck event without a sequence number: %+v", ev)
+			}
+			if n < after {
+				continue
+			}
+			if !sawElements {
+				t.Fatalf("the puck event for seq %d came before the elements it covers", n)
+			}
+			return
+		}
 	}
 }
