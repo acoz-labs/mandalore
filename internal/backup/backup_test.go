@@ -1366,31 +1366,6 @@ func TestDrillFindsARestoredRowMissingLive(t *testing.T) {
 	}
 }
 
-// How long a snapshot holds the write lock for a signet of a given size,
-// for the note (run with MANDALORE_MEASURE_SNAPSHOT=1).
-func TestMeasureSnapshotLock(t *testing.T) {
-	if os.Getenv("MANDALORE_MEASURE_SNAPSHOT") == "" {
-		t.Skip("set MANDALORE_MEASURE_SNAPSHOT=1 to measure")
-	}
-	r := newRig(t, true)
-	actor := "Owner"
-	p := signetdb.Provenance{DeviceID: "device-server", Actor: &actor, Harness: "test", Via: signetdb.ViaCLI}
-	chunk := bytes.Repeat([]byte("x"), 1<<20)
-	for i := range 64 {
-		chunk[0] = byte(i)
-		if _, err := r.signet.Write(ctx, p, func(w *signetdb.Tx) error { _, err := w.PutBlob(append([]byte{}, chunk...)); return err }); err != nil {
-			t.Fatal(err)
-		}
-	}
-	start := time.Now()
-	if err := r.ship.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	held := time.Since(start)
-	info, _ := os.Stat(r.path)
-	t.Logf("snapshot of %d MiB held the write lock for %s", info.Size()>>20, held.Round(time.Millisecond))
-}
-
 // A generation's first object makes its folder, and on a new stream the
 // stream's folder too, so their entries are synced in their parents; a
 // later segment syncs only its generation's folder (PR 4 review low).

@@ -102,6 +102,12 @@ var (
 	// beforeCheckpoint runs inside the write lock, just before the
 	// checkpoint; a test proves no write can commit then.
 	beforeCheckpoint func(ctx context.Context)
+	// afterCheckpoint runs just after the checkpoint, still inside the
+	// write lock; the snapshot measurement times the checkpoint's share.
+	afterCheckpoint func()
+	// lockHeld sees how long each hold of the write lock lasted, from
+	// BEGIN IMMEDIATE to its rollback (the snapshot measurement).
+	lockHeld func(time.Duration)
 	// spoolWrite writes a spool object durably; a test fails it midway.
 	spoolWrite = writeSynced
 	// openStore opens a destination; a test swaps in one that fails.
@@ -220,6 +226,10 @@ func (s *Shipper) locked(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	if lockHeld != nil {
+		start := time.Now()
+		defer func() { lockHeld(time.Since(start)) }()
+	}
 	defer tx.Rollback()
 	return fn(tx)
 }
@@ -233,6 +243,9 @@ func (s *Shipper) checkpoint(ctx context.Context) (bool, error) {
 	var busy, log, done int
 	if err := s.ckpt.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &log, &done); err != nil {
 		return false, err
+	}
+	if afterCheckpoint != nil {
+		afterCheckpoint()
 	}
 	return busy == 0 && log == done, nil
 }
