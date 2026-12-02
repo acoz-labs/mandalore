@@ -169,7 +169,7 @@ async function runMode(mode) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A synthetic 24 × 16 PNG the owner inserts from disk, built here.
-function ownerPNG() {
+function ownerPNG(width = 24, height = 16) {
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data]);
     const out = Buffer.alloc(12 + data.length);
@@ -179,11 +179,14 @@ function ownerPNG() {
     return out;
   };
   const header = Buffer.alloc(13);
-  header.writeUInt32BE(24, 0);
-  header.writeUInt32BE(16, 4);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
   header.set([8, 2, 0, 0, 0], 8);
-  const rows = Buffer.alloc(16 * (1 + 24 * 3), 0x40);
-  for (let y = 0; y < 16; y++) rows[y * (1 + 24 * 3)] = 0;
+  const stride = 1 + width * 3;
+  const rows = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) rows.fill((x * 7 + y * 3) & 0xff, y * stride + 1 + x * 3, y * stride + 4 + x * 3);
+  }
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 
@@ -212,6 +215,19 @@ async function boardRun(browser, info, failures) {
   await page.evaluateOnNewDocument(() => {
     window.__violations = [];
     document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
+    // A tripwire on every worker the page tries to start, whether or not
+    // the policy would let it: the page must start none.
+    window.__workers = [];
+    for (const name of ["Worker", "SharedWorker"]) {
+      const real = window[name];
+      if (!real) continue;
+      window[name] = new Proxy(real, {
+        construct(target, args) {
+          window.__workers.push(name + " " + String(args[0]).slice(0, 60));
+          return Reflect.construct(target, args);
+        },
+      });
+    }
   });
   await page.goto(origin + "/p/" + info.board.puck, { waitUntil: "load", timeout: 15000 });
   const mcp = (tool, args) => page.evaluate(async (tool, args) => {
@@ -289,6 +305,10 @@ async function boardRun(browser, info, failures) {
   }, b64, name, type, x, y);
   await drop(ownerPNG().toString("base64"), "owner.png", "image/png", ...at(720, 300));
   await sleep(1000);
+  // A photo-sized image, which Excalidraw resizes before it saves: the
+  // resize outlasts a 150 ms batch, so it must save once it has a fileId.
+  await drop(ownerPNG(3600, 2400).toString("base64"), "photo.png", "image/png", ...at(760, 420));
+  await sleep(3000);
   // An SVG image the server doesn't keep: held on the page with a note,
   // and the edits after it still save (the rectangle checked below).
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#888"/></svg>';
@@ -344,10 +364,13 @@ async function boardRun(browser, info, failures) {
   if (!requests.some((u) => u.startsWith(origin + "/h/") && u.includes("/excalidraw/fonts/"))) fail("no font loaded from /h/");
   if (!requests.some((u) => /\/b\/[0-9a-f]{64}$/.test(u))) fail("the agent's image wasn't fetched");
   const pageImages = server.filter((e) => e.type === "image" && e.id !== "agent-image");
-  if (pageImages.length !== 1) fail(`the owner's images on the server: ${pageImages.length}, want the PNG only`);
-  const pageImage = pageImages[0];
+  if (pageImages.length !== 2) fail(`the owner's images on the server: ${pageImages.length}, want the two PNGs`);
+  const workers = await page.evaluate(() => window.__workers);
+  if (workers.length) fail("the page started workers: " + workers.join("; "));
   const files = (await mcp("get", { id: info.board.block })).result.block.files || {};
-  if (!pageImage || !/^\/b\/[0-9a-f]{64}$/.test(files[pageImage.fileId] || "")) fail(`the owner's image didn't reach the server: ${JSON.stringify(pageImage)} ${JSON.stringify(files)}`);
+  for (const pageImage of pageImages) {
+    if (!/^\/b\/[0-9a-f]{64}$/.test(files[pageImage.fileId] || "")) fail(`the owner's image didn't reach the server: ${JSON.stringify(pageImage)} ${JSON.stringify(files)}`);
+  }
   // Open Excalidraw's own UI (a colour popover, the main menu, the
   // help dialog, the library sidebar), which injects styles and portals.
   let opened = 0;

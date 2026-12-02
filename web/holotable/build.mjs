@@ -11,8 +11,10 @@
 //     module reports no worker URL, and Excalidraw subsets on the page's
 //     own thread instead, so the page policy needs no worker-src.
 //   - the image resizer (pica, when the owner inserts an image) runs as
-//     plain script, not WebAssembly, so the policy needs no
-//     'wasm-unsafe-eval'.
+//     plain script on the page's thread: never WebAssembly and never a
+//     worker, in Excalidraw's call and in pica's own defaults (both copies
+//     of pica the bundle holds), so the policy needs neither
+//     'wasm-unsafe-eval' nor worker-src.
 //   - Mermaid import (its own large dependency) and every language but
 //     English are left out; the board runs in English.
 import * as esbuild from "esbuild";
@@ -29,6 +31,8 @@ const patches = [
   { file: /chunk-K2UTITRG\.js$/, from: "return r.push(new URL(n,jn.ASSETS_FALLBACK_URL)),r", to: "return r" },
   { file: /subset-worker\.chunk\.js$/, from: "var s=import.meta.url?new URL(import.meta.url):void 0;", to: "var s=void 0;" },
   { file: /chunk-K2UTITRG\.js$/, from: 'n({features:["js","wasm"]})', to: 'n({features:["js"]})' },
+  { file: /pica[\\/]dist[\\/]pica\.js$/, from: "features: ['js', 'wasm', 'ww'],", to: "features: ['js']," },
+  { file: /image-blob-reduce[\\/]dist[\\/]image-blob-reduce\.esm\.mjs$/, from: "features: ['js', 'wasm', 'ww'],", to: "features: ['js']," },
 ];
 const applied = new Map();
 
@@ -44,7 +48,7 @@ const excalidraw = {
         : "export default {};",
       loader: "js",
     }));
-    build.onLoad({ filter: /@excalidraw[\\/]excalidraw[\\/]dist[\\/]prod[\\/].*\.js$/ }, (a) => {
+    build.onLoad({ filter: /(@excalidraw[\\/]excalidraw[\\/]dist[\\/]prod[\\/].*\.js|pica[\\/]dist[\\/]pica\.js|image-blob-reduce[\\/]dist[\\/]image-blob-reduce\.esm\.mjs)$/ }, (a) => {
       let text = readFileSync(a.path, "utf8");
       for (const p of patches) {
         if (!p.file.test(a.path)) continue;
