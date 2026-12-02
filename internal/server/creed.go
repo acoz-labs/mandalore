@@ -57,6 +57,10 @@ func installationKey(c Client) string {
 type observations struct {
 	mu      sync.Mutex
 	pending map[obsKey]*obsCount
+	// flushMu makes a flush and a read of the counts exclude each other,
+	// so a reader never sees counts after they leave memory and before
+	// their write commits.
+	flushMu sync.RWMutex
 	fit     map[fitKey]*fitState
 	// unhealthy and nudged hold session-start bookkeeping in memory only,
 	// per installation and signet: the non-ok checks a session start has
@@ -123,6 +127,8 @@ func (o *observations) readCreed(installation, slug string, now time.Time) {
 // flush adds the pending counts to client_observations and writes changed
 // fits to installation_fit, in one transaction.
 func (o *observations) flush(ctx context.Context, db *serverdb.Store) error {
+	o.flushMu.Lock()
+	defer o.flushMu.Unlock()
 	o.mu.Lock()
 	pending := o.pending
 	o.pending = map[obsKey]*obsCount{}
@@ -177,6 +183,8 @@ func (o *observations) flush(ctx context.Context, db *serverdb.Store) error {
 // the last days, by tool (memory_context by "memory_context:<event>"),
 // flushed and pending.
 func (o *observations) observedTools(ctx context.Context, db *serverdb.Store, installation, slug string, since time.Time) (calls, errors map[string]int, err error) {
+	o.flushMu.RLock()
+	defer o.flushMu.RUnlock()
 	calls, errors = map[string]int{}, map[string]int{}
 	name := func(tool, event string) string {
 		if event != "" {
