@@ -274,8 +274,17 @@ which may carry up to 11 MiB (8 MiB of file as base64). One such upload
 runs at a time server-wide and one per device; another gets 503 with
 `Retry-After`. A large body declares its `Content-Length` and must arrive
 within 30 s plus 1 s per 256 KiB (74 s for 11 MiB); the first 64 KiB of
-any body within 30 s. Each device has at most 8 bodies being sent at once. Every refusal closes the connection, so a
-refused body is never read. The server speaks HTTP/1.1 only.
+any body within 30 s. Each device has at most 8 bodies being sent at once.
+A refusal of a request whose body nobody read closes the connection, so a
+refused body is never read; other responses keep it. The server speaks
+HTTP/1.1 only.
+
+Expect memory to rise during an upload. An 8 MiB file with a second
+upload arriving measured about 210 MiB of Go heap above the server's
+start, and about 380 MiB peak resident size for the whole test process,
+which also held the two clients. A 5 MiB PDF capture measured about
+100 MiB of heap. One large upload runs at a time, so that is the
+ceiling; a plain-build test holds the heap under 320 MiB.
 
 Server instructions are under 600 bytes and differ for
 read and read-write clients.

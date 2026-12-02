@@ -396,11 +396,13 @@ func (s *Server) wait() {
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		refusal := &closeOnRefusal{ResponseWriter: w}
-		w = refusal
 		body := &readMark{ReadCloser: r.Body}
 		r.Body = body
-		defer refusal.finish(body)
+		// A request has a body to drain if it declares one or sends it
+		// chunked; GETs and the like don't.
+		refusal := &closeOnRefusal{ResponseWriter: w, body: body, hasBody: r.ContentLength != 0}
+		w = refusal
+		defer refusal.finish()
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/healthz" {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)

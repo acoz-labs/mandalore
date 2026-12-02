@@ -300,17 +300,21 @@ func (s *Server) readBody(c Client, w http.ResponseWriter, r *http.Request) (bod
 	return out, true
 }
 
-// closeOnRefusal closes the connection after any refusal (4xx or 5xx), so
-// net/http never drains a refused request's body to reuse the connection:
-// an unauthenticated client's body is read by no one (acceptance 8), and
-// a slow one can't hold the connection while it's drained.
+// closeOnRefusal closes the connection after a refusal (4xx or 5xx) of a
+// request whose body nobody read, so net/http never drains that body to
+// reuse the connection: an unauthenticated client's body is read by no one
+// (acceptance 8), and a slow one can't hold the connection while it's
+// drained. A refusal after the body was read, or of a request with no
+// body, keeps the connection (#336 review L2).
 type closeOnRefusal struct {
 	http.ResponseWriter
+	body    *readMark
+	hasBody bool
 	refused bool
 }
 
 func (c *closeOnRefusal) WriteHeader(code int) {
-	if code >= 400 {
+	if code >= 400 && c.hasBody && !c.body.read.Load() {
 		c.refused = true
 		c.Header().Set("Connection", "close")
 		// net/http otherwise reads up to 256 KiB of an unread body after
@@ -328,8 +332,8 @@ func (c *closeOnRefusal) Unwrap() http.ResponseWriter { return c.ResponseWriter 
 // the connection over and closes it once the reply is flushed: net/http
 // would otherwise close the request body, which reads up to 256 KiB of it
 // to keep the connection.
-func (c *closeOnRefusal) finish(body *readMark) {
-	if !c.refused || body.read.Load() {
+func (c *closeOnRefusal) finish() {
+	if !c.refused || c.body.read.Load() {
 		return
 	}
 	rc := http.NewResponseController(c.ResponseWriter)

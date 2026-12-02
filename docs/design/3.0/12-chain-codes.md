@@ -292,8 +292,12 @@ bookmark manager's export in the common Netscape bookmark HTML format:
     ZIP and other binary bodies declared as text are refused. With no
     declared type, the sniffed one is used if it's on the list. A charset
     is kept only if the decoder knows it, by its canonical name (UTF-7 is
-    dropped). The served snapshot is a download whatever its type, and
-    the extractor's own bounds cover what a PDF decompresses to.
+    dropped). `/b/` serves a snapshot as a download, except PNG, JPEG,
+    GIF and WebP judged by their bytes, which it serves as images. Every
+    snapshot is served with `nosniff` and a `sandbox` policy, so a
+    polyglot (image magic, then HTML) stays an image (#330 PR 5's
+    browser rows). The extractor's own bounds cover what a PDF
+    decompresses to.
 - **Errors.**
   - **Refused** means retrying can't help: the tool will answer
     `input.invalid`, or `limit.exceeded` when `Limit` marks a size

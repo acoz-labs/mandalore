@@ -225,7 +225,15 @@ func TestChaincodeCapturePDFs(t *testing.T) {
 	s, h, _ := captureServer(t, testConfig(t, sig), site())
 	session := connect(t, h, "/mcp", writeToken)
 	pdf := bigPDF(5 << 20)
-	r := okResult(t, session, "chaincode_capture", map[string]any{"request_id": "capture-pdf-00001", "content": base64.StdEncoding.EncodeToString(pdf), "media_type": "application/pdf", "filename": "grafting.pdf"})
+	encoded := base64.StdEncoding.EncodeToString(pdf)
+	measure := measureMemory()
+	r := okResult(t, session, "chaincode_capture", map[string]any{"request_id": "capture-pdf-00001", "content": encoded, "media_type": "application/pdf", "filename": "grafting.pdf"})
+	growth, rss := measure()
+	// Acceptance 9 rechecked for capture: the same bound as attachments.
+	t.Logf("a 5 MiB PDF capture: peak Go heap %.0f MiB above the start; peak resident size of the test process %.0f MiB", growth, rss)
+	if growth > 320 {
+		t.Fatalf("a 5 MiB capture took %.0f MiB of heap, over 320", growth)
+	}
 	if r["kind"] != "pdf" || r["size"].(float64) != float64(len(pdf)) || r["text_bytes"].(float64) == 0 {
 		t.Fatalf("receipt %v", r)
 	}
