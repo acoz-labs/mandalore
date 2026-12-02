@@ -115,9 +115,10 @@ func TestImportBookmarksCommand(t *testing.T) {
 		{"chaincode", "import-bookmarks", "--config", config, "--bounty", "project:orchard"},
 		{"chaincode", "import-bookmarks", "--config", config, "--bounty", "project:orchard", filepath.Join(dir, "missing.html")},
 		{"chaincode", "export"},
+		{"chaincode", "import-bookmarks", "--config", config, "--bounty", "project:orchard", dir},
 	} {
-		if code, v := cli(args...); code == 0 || v["ok"] != false {
-			t.Errorf("%v succeeded: %v", args, v)
+		if code, v := cli(args...); code == 0 || v["ok"] != false || strings.Contains(asJSON(v), dir) {
+			t.Errorf("%v succeeded or named the path: %v", args, v)
 		}
 	}
 }

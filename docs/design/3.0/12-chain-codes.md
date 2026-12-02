@@ -449,15 +449,23 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   `<DD>` after it is its note. It reads at most 64 MiB + 1 byte, refuses
   folders nested deeper than 64, more than 20,000 bookmarks and any token
   over 1 MiB, and cuts titles and notes to the store's limits, dropping
-  control and format characters. It imports `net/url` to parse and no
-  network package, which a test checks.
+  control and format characters. A bookmark's text is its URL, its folder
+  path (the innermost folders within 1 KiB, so a deep chain can't copy
+  32 KiB into every bookmark), tags and note, so every bookmark has a
+  search entry. A trailing slash is dropped but an escaped one (`%2F`)
+  is kept, and so is a fragment. It imports `net/url` to parse and no
+  network package, and the command's entry point imports no fetcher,
+  which tests check. A read error says the file can't be read, never its
+  path, and the record's summary takes the file's cleaned base name.
 - **The import** (`memory.ImportBookmarks`) reuses an unremoved bookmark
   chain code captured from the same normalized URL (an indexed read),
   writes new ones with their text, a claimed capture, an item ID and a
   search entry, then saves the record (`fact`, basis `import`) and cites
-  every bookmark whole, beyond `memory_save`'s 20. 20,000 bookmarks
-  import in about 3.5 s and re-import in about 0.9 s
-  (`TestImportTwentyThousandBookmarks`, bound 60 s).
+  every bookmark whole, once each, beyond `memory_save`'s 20. 20,000
+  bookmarks with text take about 8.5 s of CPU, most of it SQLite's
+  statement journal inside the one transaction; a loaded machine took
+  about 23 s, and a re-import about 5 s
+  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire).
 - **No fetching**: the command's test traps Go's resolver and HTTP dialer
   and fails on any use. A calibration run with a request and a lookup
   added to the import trips both.

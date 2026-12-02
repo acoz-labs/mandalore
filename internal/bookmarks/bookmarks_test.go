@@ -4,6 +4,7 @@ import (
 	"errors"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -50,7 +51,7 @@ func TestParseExport(t *testing.T) {
 		strings.Join(first.Tags, "|") != "pruning|winter" || first.Note != "Cut back to an outward bud." {
 		t.Fatalf("first %+v", first)
 	}
-	if first.Text() != "Folder: Orchard\nTags: pruning, winter\nCut back to an outward bud." {
+	if first.Text() != "https://example.com/Pruning\nFolder: Orchard\nTags: pruning, winter\nCut back to an outward bud." {
 		t.Fatalf("text %q", first.Text())
 	}
 	if g := r.Bookmarks[1]; g.URL != "http://example.org/whip" || strings.Join(g.Folder, "/") != "Orchard/Grafting" || g.Note != "" {
@@ -73,6 +74,8 @@ func TestNormalize(t *testing.T) {
 		"http://example.com:8080/x?q=1": "http://example.com:8080/x?q=1",
 		"https://[2001:DB8::1]:443/":    "https://[2001:db8::1]",
 		"https://example.com/a#Part":    "https://example.com/a#Part",
+		"https://example.com/a%2F":      "https://example.com/a%2F",
+		"https://example.com/a%2F/":     "https://example.com/a%2F",
 	} {
 		if got, reason := Normalize(in); got != want || reason != "" {
 			t.Errorf("%s: %q %q", in, got, reason)
@@ -135,5 +138,50 @@ func TestImportsNoNetworkPackage(t *testing.T) {
 				t.Errorf("%s imports %s", f, name)
 			}
 		}
+	}
+}
+
+// A deep folder chain doesn't multiply into every bookmark: the folder
+// line keeps the innermost folders within its cap.
+func TestDeepFoldersStayBounded(t *testing.T) {
+	var b strings.Builder
+	for i := range MaxDepth - 1 {
+		b.WriteString("<DT><H3>" + strconv.Itoa(i) + strings.Repeat("f", 500) + "</H3><DL><p>")
+	}
+	for i := range 100 {
+		b.WriteString(`<DT><A HREF="https://example.com/` + strconv.Itoa(i) + `">b</A>`)
+	}
+	r, err := Parse(strings.NewReader(b.String()))
+	if err != nil || len(r.Bookmarks) != 100 {
+		t.Fatalf("%v %d", err, len(r.Bookmarks))
+	}
+	text := r.Bookmarks[0].Text()
+	if len(text) > MaxTextBytes || len(text) > 2048 || !strings.Contains(text, strconv.Itoa(MaxDepth-2)+"fff") {
+		t.Fatalf("text of %d bytes, innermost folder kept %v", len(text), strings.Contains(text, strconv.Itoa(MaxDepth-2)+"fff"))
+	}
+}
+
+// An unclosed link's text doesn't spill into the next folder's name, and
+// entities are decoded once.
+func TestParserState(t *testing.T) {
+	r, err := Parse(strings.NewReader(`<DL><p><DT><A HREF="https://example.com/a">one<DT><H3>Folder</H3><DL><p><DT><A HREF="https://example.com/b">&amp;lt;b&amp;gt;</A></DL></DL>`))
+	if err != nil || len(r.Bookmarks) != 2 {
+		t.Fatalf("%v %+v", err, r.Bookmarks)
+	}
+	if r.Bookmarks[0].Title != "one" || strings.Join(r.Bookmarks[1].Folder, "/") != "Folder" || r.Bookmarks[1].Title != "&lt;b&gt;" {
+		t.Fatalf("%+v", r.Bookmarks)
+	}
+}
+
+// A read error says the file can't be read, never its path.
+func TestUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := Parse(f); !errors.Is(err, ErrUnreadable) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("%v", err)
 	}
 }
