@@ -320,8 +320,12 @@ that work across every kind of item.
   - **The SDK.** It reads that one buffer. Its own limit is a second
     bound: 11 MiB only for clients offered the tools, 64 KiB for the
     rest.
-  - **Refusals.** Every refusal (4xx or 5xx) closes the connection, so a
-    refused body, an unauthenticated one included, is never drained.
+  - **Refusals.** Every refusal (4xx or 5xx) closes the connection. When
+    nothing read the body, the server takes the connection over after the
+    reply and closes it: net/http would otherwise read up to 256 KiB of a
+    refused body to keep the connection, even with `Connection: close`.
+    So a refused body, an unauthenticated one included, is never read
+    past the server's first buffer (a counting-listener test).
 - **The upload's own copies.** `attachment_save` reads `content` in place
   and runs the strict decoder on the input with `content` blanked. The
   write's digest covers the content's SHA-256, not its base64.

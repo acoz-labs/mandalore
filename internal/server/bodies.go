@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -305,10 +306,12 @@ func (s *Server) readBody(c Client, w http.ResponseWriter, r *http.Request) (bod
 // a slow one can't hold the connection while it's drained.
 type closeOnRefusal struct {
 	http.ResponseWriter
+	refused bool
 }
 
 func (c *closeOnRefusal) WriteHeader(code int) {
 	if code >= 400 {
+		c.refused = true
 		c.Header().Set("Connection", "close")
 		// net/http otherwise reads up to 256 KiB of an unread body after
 		// the reply to keep the connection, Connection: close or not;
@@ -320,6 +323,34 @@ func (c *closeOnRefusal) WriteHeader(code int) {
 
 // Unwrap lets http.ResponseController reach the server's writer.
 func (c *closeOnRefusal) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+// finish runs after the handler. A refusal whose body nobody read takes
+// the connection over and closes it once the reply is flushed: net/http
+// would otherwise close the request body, which reads up to 256 KiB of it
+// to keep the connection.
+func (c *closeOnRefusal) finish(body *readMark) {
+	if !c.refused || body.read.Load() {
+		return
+	}
+	rc := http.NewResponseController(c.ResponseWriter)
+	if rc.Flush() != nil {
+		return
+	}
+	if conn, _, err := rc.Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
+
+// readMark notes whether anything read a request's body.
+type readMark struct {
+	io.ReadCloser
+	read atomic.Bool
+}
+
+func (m *readMark) Read(p []byte) (int, error) {
+	m.read.Store(true)
+	return m.ReadCloser.Read(p)
+}
 
 // Flush passes through for event streams.
 func (c *closeOnRefusal) Flush() {
