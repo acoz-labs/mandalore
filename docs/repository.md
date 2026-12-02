@@ -260,14 +260,25 @@ Document any required deviation in `docs/development.md`.
   reads the protected tables from the schema and fails until it does
   (#283 PR 1 review).
 
-- A SQLite save validates only its own record's history (#301); the whole
-  graph is validated by `CheckDB` (the daily and start-time `database
-  check`), import and `migrate verify`. A new rule that spans records goes
-  there, or into the save's per-record check (`record_write.go`) if a single
-  save can break it. A query a write runs must read by an indexed column:
-  `TestSaveWorkDoesNotGrowWithSignet` counts the rows a save loads, but only
-  `TestSaveCostDoesNotGrowWithSignet` (the 2× ratio) catches an unindexed
-  scan inside SQLite.
+- A SQLite save validates only its own record's history (#301), and
+  withdraw, restore, move and foundling promotion only the records they
+  touch (#320); the whole graph is validated by `CheckDB` (the daily and
+  start-time `database check`), import and `migrate verify`. A new rule that
+  spans records goes there, or into the write's per-record check
+  (`record_write.go`) if a single write can break it. A query a write runs
+  must read by an indexed column: the `…WorkDoesNotGrowWithSignet` guards
+  count the rows a write loads, but only the `…CostDoesNotGrowWithSignet`
+  ratio guards, or an `EXPLAIN QUERY PLAN` test, catch an unindexed scan
+  inside SQLite. An expression index is used only when the query repeats
+  its expression and any partial-index condition exactly.
+- A work-count guard proves nothing for a row kind its seed lacks: the
+  count is zero at both sizes. `seedRecords` holds every row kind the
+  guarded writes read, and the guard requires each counter to count
+  something (#320).
+- A schema upgrade's snapshot is named for the schema it goes to
+  (`signet.db.pre-v<latest>-…`), not the step that adds a given index; an
+  upgrade test that rolls a signet back to an older version must drop every
+  later step's indexes (`indexesAfter` in `schema_upgrade_test.go`).
 
 - Excalidraw changes some element fields without a new version: an
   inserted image's `fileId` arrives after its resize. A sync that sends by

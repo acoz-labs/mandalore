@@ -115,7 +115,7 @@ constraint; **check** means `CheckDB`, the scheduled check, import and
 | 9 | Promotion: the target record isn't withheld | record | n/a, per write |
 | 10 | Promotion: no withheld record anywhere cites a source with the same origin | the indexed lookup, then record for each candidate | n/a, per write |
 | 11 | Every other record's history is valid | no longer per write (below) | check |
-| 12 | Promotion: the registration is active and its head is the cited registration revision (`s.Foundling`), and the origin matches a registration (`validateOrigin`) | unchanged; reads every registration, so it grows with registrations, not records | check |
+| 12 | Promotion: the registration is active and its head is the cited registration revision (`s.Foundling`), and the origin matches a registration (`validateOrigin`) | unchanged; reads every registration, so it grows with registrations, not records | the origin match only; the registration's state and head are checked only at promotion |
 
 Rows 7, 8 and 10 are the cross-record invariants these writes can break;
 each keeps a save-time refusal and a test (Proof). Row 8 is the database's:

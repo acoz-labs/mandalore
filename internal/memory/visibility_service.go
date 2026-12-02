@@ -149,24 +149,15 @@ func (s *Service) changeVisibility(ctx context.Context, key, action string, in V
 				return err
 			}
 		}
-		records, err := s.store.revisions()
+		state, ok, resolve, err := s.visibilityTarget(in.RecordID)
 		if err != nil {
 			return err
 		}
-		states, err := s.store.validateGraphState(records, nil)
-		if err != nil {
-			return err
-		}
-		state, ok := states[in.RecordID]
 		if !ok || !sameHeads(in.ContentHeads, state.ContentHeads) || !sameHeads(in.VisibilityHeads, state.VisibilityHeads) {
 			return ErrStaleHeads
 		}
-		events, err := s.store.visibilityEvents()
-		if err != nil {
-			return err
-		}
 		e := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: in.RecordID, Action: action, Observed: append([]string{}, state.ContentHeads...), Parents: append([]string{}, state.VisibilityHeads...), Reason: in.Reason, RecordedAt: s.writeTime(), Authorship: s.author}
-		next, err := ResolveVisibility(records, append(events, e), memoizeDeviceValidation(s.store.deviceExists))
+		next, err := resolve(e)
 		if err != nil {
 			return err
 		}
@@ -232,6 +223,38 @@ func (s *Service) changeVisibility(ctx context.Context, key, action string, in V
 		out.Notice = visibilitySaved
 	}
 	return out, err
+}
+
+// visibilityTarget is a record's current state and a function that
+// validates a new event for it. On a SQLite signet both read only that
+// record's history, and the event's ID is checked against every stored ID
+// (#320); a file signet validates the whole graph.
+func (s *Service) visibilityTarget(recordID string) (VisibilityState, bool, func(VisibilityEvent) (map[string]VisibilityState, error), error) {
+	if s.store.db != nil {
+		h, state, ok, err := s.store.recordState(recordID)
+		return state, ok, func(e VisibilityEvent) (map[string]VisibilityState, error) {
+			if err := s.store.db.unusedIDs(e.ID); err != nil {
+				return nil, err
+			}
+			return s.store.historyStates(h.revisions, append(h.events, e), h.moves, nil)
+		}, err
+	}
+	records, err := s.store.revisions()
+	if err != nil {
+		return VisibilityState{}, false, nil, err
+	}
+	states, err := s.store.validateGraphState(records, nil)
+	if err != nil {
+		return VisibilityState{}, false, nil, err
+	}
+	state, ok := states[recordID]
+	return state, ok, func(e VisibilityEvent) (map[string]VisibilityState, error) {
+		events, err := s.store.visibilityEvents()
+		if err != nil {
+			return nil, err
+		}
+		return ResolveVisibility(records, append(events, e), memoizeDeviceValidation(s.store.deviceExists))
+	}, nil
 }
 
 const visibilitySaved = "Visibility decision saved locally; no checkpoint or delivery requested. Evidence is preserved, not erased. Previously read context and offline copies cannot be revoked."

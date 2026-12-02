@@ -1238,6 +1238,76 @@ func storedStatesOf(q querier, set recordSet) (map[string]stateRow, error) {
 	return out, rows.Err()
 }
 
+// originCitations is what foundling promotion's withheld-origin check
+// reads by: each record citing a source whose external origin has a content
+// hash, with that origin. It repeats the origin index's expression and
+// condition, so SQLite reads it through evidence_sources_by_origin_content
+// and revision_sources_by_source (#320).
+const originCitations = `SELECT DISTINCT r.record_id, s.external_origin FROM evidence_sources s
+	JOIN revision_sources rs ON rs.source_ref = s.source_ref
+	JOIN revisions r ON r.revision_id = rs.revision_id
+	WHERE json_valid(s.external_origin) AND json_extract(s.external_origin, '$.content_sha256') = ?`
+
+// originCitation is a record citing a source with an external origin.
+type originCitation struct {
+	recordID string
+	origin   ExternalOrigin
+}
+
+// promotionCandidates reads, in one snapshot, the records citing a source
+// whose origin has this content hash, with those origins, and the history
+// of those records and of target (a correction's record, or "").
+func (b *sqliteStore) promotionCandidates(target, contentSHA256 string) (recordHistory, []originCitation, error) {
+	type result struct {
+		h     recordHistory
+		cites []originCitation
+	}
+	r, err := readTx(b, func(q querier) (result, error) {
+		var out result
+		rows, err := q.QueryContext(bg, originCitations, contentSHA256)
+		if err != nil {
+			return out, err
+		}
+		defer rows.Close()
+		ids := map[string]bool{}
+		if target != "" {
+			ids[target] = true
+		}
+		for rows.Next() {
+			work.origins.Add(1)
+			var c originCitation
+			var raw string
+			if err := rows.Scan(&c.recordID, &raw); err != nil {
+				return out, err
+			}
+			if err := json.Unmarshal([]byte(raw), &c.origin); err != nil {
+				return out, fmt.Errorf("stored external origin: %w", err)
+			}
+			out.cites = append(out.cites, c)
+			ids[c.recordID] = true
+		}
+		if err := rows.Err(); err != nil {
+			return out, err
+		}
+		if len(ids) == 0 {
+			return out, nil
+		}
+		set := recordSet{cond: "record_id IN (?" + strings.Repeat(", ?", len(ids)-1) + ")"}
+		for id := range ids {
+			set.args = append(set.args, id)
+		}
+		if out.h.revisions, err = loadRevisionsOf(q, set); err != nil {
+			return out, err
+		}
+		if out.h.events, err = loadVisibilityEventsOf(q, set); err != nil {
+			return out, err
+		}
+		out.h.moves, err = loadMovesOf(q, set)
+		return out, err
+	})
+	return r.h, r.cites, err
+}
+
 // touchedBy is the set of records a write stored revisions, visibility
 // events or moves for: the only records whose state the write can change.
 // It is read from the rows under the write's ID (indexed), so no insert has
