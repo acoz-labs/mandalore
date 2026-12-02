@@ -54,7 +54,7 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 		record := args["record"].(map[string]any)
 		record[f.field] = strings.Repeat("x", f.limit+1)
 		before := signetRows(t, a.Database)
-		r, text := call(t, session, "memory_remember", args)
+		r, text := call(t, session, "memory_save", args)
 		e := failure(t, text)
 		want := f.field + " is " + strconv.Itoa(f.limit+1) + " bytes; the limit is " + strconv.Itoa(f.limit) + " UTF-8 bytes"
 		if !r.IsError || e.Code != "input.invalid" || e.Retryable || e.WriteMayHaveOccurred || e.InspectBeforeRetry || !strings.Contains(e.Message, want) {
@@ -65,7 +65,7 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 		}
 		// Nothing was stored, so the same request_id takes corrected input.
 		record[f.field] = strings.Repeat("x", f.limit)
-		_, text = call(t, session, "memory_remember", args)
+		_, text = call(t, session, "memory_save", args)
 		receipt(t, text)
 	}
 	// The issue's case: 363 characters of ASCII.
@@ -94,7 +94,7 @@ func TestRememberInputLimitsOverMCP(t *testing.T) {
 		t.Fatal(e)
 	}
 	journal := map[string]any{"request_id": "limit-journal-request-01", "entry": map[string]any{"kind": "outcome", "summary": strings.Repeat("j", 4097)}}
-	_, text := call(t, session, "memory_journal_append", journal)
+	_, text := call(t, session, "journal_add", journal)
 	if e := failure(t, text); e.Code != "input.invalid" || e.WriteMayHaveOccurred || !strings.Contains(e.Message, "summary is 4097 bytes; the limit is 4096") {
 		t.Fatal(e)
 	}
@@ -147,8 +147,8 @@ func TestWriteSchemasStateByteLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]map[string]float64{
-		"memory_remember":       {"record.summary": 256, "record.body": 8192, "record.reason": 1024},
-		"memory_journal_append": {"entry.kind": 64, "entry.summary": 4096},
+		"memory_save": {"record.summary": 256, "record.body": 8192, "record.reason": 1024},
+		"journal_add": {"entry.kind": 64, "entry.summary": 4096},
 	}
 	for _, tool := range tools.Tools {
 		b, _ := json.Marshal(tool.InputSchema)
@@ -172,6 +172,6 @@ func TestWriteSchemasStateByteLimits(t *testing.T) {
 
 func mustText(t *testing.T, session *sdk.ClientSession, args map[string]any) string {
 	t.Helper()
-	_, text := call(t, session, "memory_remember", args)
+	_, text := call(t, session, "memory_save", args)
 	return text
 }

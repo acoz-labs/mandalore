@@ -22,7 +22,7 @@ type FoundlingHistoryInput struct {
 type FoundlingSearchInput struct {
 	FoundlingID    string `json:"foundling_id"`
 	RegistrationID string `json:"registration_revision_id,omitempty" jsonschema:"Search revision; required above offset zero. Continue the same query."`
-	Query          string `json:"query" jsonschema:"Required nonempty query: 1–16 whitespace-separated literal terms; maximum 1024 UTF-8 bytes. Case-insensitive substring matches, no stemming. Broaden terms after no matches; unlike memory_recall, empty query is invalid."`
+	Query          string `json:"query" jsonschema:"Required nonempty query: 1–16 whitespace-separated literal terms; maximum 1024 UTF-8 bytes. Case-insensitive substring matches, no stemming. Broaden terms after no matches; unlike search, empty query is invalid."`
 	Limit          *int   `json:"limit,omitempty" jsonschema:"Default 3; range 1–10. Byte budget can return fewer."`
 	Offset         int    `json:"offset,omitempty" jsonschema:"Document rank: use result.next_offset, not an excerpt's byte offset."`
 	ExcerptBytes   *int   `json:"excerpt_bytes,omitempty" jsonschema:"Preview bytes: default 512; range 128–1024. Not complete evidence."`

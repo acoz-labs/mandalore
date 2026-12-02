@@ -143,11 +143,28 @@ that work across every kind of item.
   its 3.0 replacement is `request.conflict`, not a replay.
   `bounty` and `creed_version` are validated now; the proposal lines (PR
   7) and the Creed-change line (PR 6) use them.
-- **`request_id` on `memory_withdraw` and `memory_restore`** comes with
-  PR 6, when their 2.x input is retired: until then a 2.x caller's input
-  must keep working unchanged.
+- **`request_id` on `memory_withdraw` and `memory_restore`** came with
+  PR 6b, when their 2.x input was retired. A retry with the same input
+  returns the first receipt without rechecking the heads; a changed retry
+  is `request.conflict`.
 - **`memory_save`** takes 2.x's record input only: no `cites`, `puck` or
   `derived_from` until builds 4, 3 and 5.
+
+### Build decisions (issue 2, #296 PR 6b)
+
+- **The 2.x memory tools leave MCP.** `memory_scopes`, `memory_prime`,
+  `memory_recall`, `memory_history`, `memory_journal`,
+  `memory_visibility_history`, `memory_remember`, `memory_journal_append`
+  and `memory_name_scope` are no longer listed or callable; `memory_move`,
+  `memory_withdraw` and `memory_restore` stay under their names as 3.0
+  writes (typed, no transport session). The local CLI keeps its 2.x
+  commands until the 3.0.0 release.
+- **No MCP write records a transport session** now that every memory
+  write is a 3.0 tool. The foundling promotions, still 2.x tools, keep
+  recording it until build 5.
+- **Messages name the 3.0 tools.** Error messages and schema text shared
+  with the CLI point at `get`, `search` and `bounty_list`, and
+  `memory_context`'s conflict line says "inspect it with get".
 
 ## Reasons
 

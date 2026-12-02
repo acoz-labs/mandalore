@@ -285,7 +285,7 @@ checked immediately before publication, not locked forever against unrelated
 programs. Failed verification leaves no new source evidence or revision; later
 filesystem failures retain the sourced writer's existing partial-I/O semantics.
 
-Ordinary `memory_remember` still accepts structurally valid historical citations,
+Ordinary `memory_save` still accepts structurally valid historical citations,
 including citations to a subsequently disconnected registration. That is not the
 same guarantee as this dedicated verified promotion path. Disconnecting a foundling
 does not erase previously incorporated knowledge, provenance or supersession history.

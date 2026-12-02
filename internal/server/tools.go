@@ -21,13 +21,6 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Catalog operations served as is, by scope. Writes with a request_id and
-// memory_context are the server's own tools.
-var (
-	readTools  = []string{"memory_scopes", "memory_prime", "memory_recall", "memory_history", "memory_journal", "memory_visibility_history"}
-	writeTools = []string{"memory_withdraw", "memory_restore"}
-)
-
 // foundlingTools are the catalog's foundling operations for the references
 // this signet configures; a signet without any offers none.
 func (s *signet) foundlingTools(write bool) []string {
@@ -56,18 +49,12 @@ func (s *signet) foundlingTools(write bool) []string {
 }
 
 var descriptions = map[string]string{
-	"memory_scopes":             "List the stored scopes (signet, project, account, task) to route memory_recall and memory_prime, with each topic's name and description. A query finds a topic (a bounty) by ID, name or description. Names are routing data, not answers.",
-	"memory_recall":             "Search shared long-term memory for prior decisions, preferences, project facts and earlier work in one scope. Omitted scope searches signet-wide memory only. Conflicting heads are not settled guidance; an empty result does not prove absence.",
-	"memory_remember":           "Save a confirmed preference, decision or project fact. Recall first to avoid duplicates. A correction keeps record_id and kind, uses the record's current scope (memory_history shows it after a move) and supersedes the current revision IDs. Never save secrets or transcripts. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
-	"memory_journal_append":     "Record a concise, useful work outcome or decision trail, not a transcript. Set entry.scope to the topic's scope when the work belongs to one. Use one new request_id per entry; retry an ambiguous response with identical input and the same request_id.",
-	"memory_move":               "Move a misfiled record to another scope, keeping its record_id, kind, content and history, rather than saving a copy and withdrawing the original. Needs the current revision IDs and move_heads from memory_history, and a reason. Use one new request_id per move; retry an ambiguous response with identical input and the same request_id.",
-	"memory_name_scope":         "Name a project, account or task scope as a topic (a bounty), or revise its name and description by superseding its current label IDs from memory_scopes. Never put secrets in a name or description. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
-	"memory_context":            "Memory and notices for a lifecycle event: session-start, prompt or pre-compact. Hook output JSON by default (shape: text for the text alone). Hooks call it; the Creed (creed_get) says when.",
-	"creed_get":                 "The Mandalore Creed: what Mandalore offers and what a harness should do when, with its version and a JSON duties block. Read it to fit this harness.",
-	"signet_status":             "Health, backup, the embedder, adoption sources and upkeep backlog, and what the server has seen of this harness: duties carried out and missing, the Creed version it reported, errors by tool.",
-	"memory_withdraw":           "Withhold a record from recall without deleting its history. Needs the current content and visibility heads from memory_visibility_history, and a reason.",
-	"memory_restore":            "Restore a withdrawn record. Needs the current content and visibility heads from memory_visibility_history, and a reason.",
-	"memory_visibility_history": "A record's current content and visibility heads and its withdraw/restore decisions. Read it before withdrawing or restoring.",
+	"memory_context":  "Memory and notices for a lifecycle event: session-start, prompt or pre-compact. Hook output JSON by default (shape: text for the text alone). Hooks call it; the Creed (creed_get) says when.",
+	"creed_get":       "The Mandalore Creed: what Mandalore offers and what a harness should do when, with its version and a JSON duties block. Read it to fit this harness.",
+	"signet_status":   "Health, backup, the embedder, adoption sources and upkeep backlog, and what the server has seen of this harness: duties carried out and missing, the Creed version it reported, errors by tool.",
+	"memory_move":     "Move a misfiled record to another scope, keeping its record_id, kind, content and history, rather than saving a copy and withdrawing the original. Needs the current revision IDs and move_heads from get, and a reason. Use one new request_id per move; retry an ambiguous response with identical input and the same request_id.",
+	"memory_withdraw": "Withhold a record from search and context without deleting its history. Needs the current content and visibility heads from get, and a reason. Use one new request_id per decision; retry an ambiguous response with identical input and the same request_id.",
+	"memory_restore":  "Restore a withdrawn record. Needs the current content and visibility heads from get, and a reason. Use one new request_id per decision; retry an ambiguous response with identical input and the same request_id.",
 }
 
 type RememberInput struct {
@@ -171,7 +158,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 		}
 		return out
 	}
-	for _, name := range slices.Concat(readTools, s.foundlingTools(false)) {
+	for _, name := range s.foundlingTools(false) {
 		add(name, ops[name].InputSchema, true)
 	}
 	add("memory_context", schema(new(ContextInput)), true)
@@ -184,12 +171,11 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	if !c.CanWrite() {
 		return server
 	}
-	for _, name := range slices.Concat(writeTools, s.foundlingTools(true)) {
+	for _, name := range s.foundlingTools(true) {
 		add(name, ops[name].InputSchema, false)
 	}
-	add("memory_remember", limit(schema(new(RememberInput)), "record", map[string]int{"summary": memory.MaxSummaryBytes, "body": memory.MaxBodyBytes, "reason": memory.MaxReasonBytes}), false)
-	add("memory_journal_append", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
-	add("memory_name_scope", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
+	add("memory_withdraw", maxLengths(schema(new(VisibilityInput)), map[string]int{"reason": 4096}), false)
+	add("memory_restore", maxLengths(schema(new(VisibilityInput)), map[string]int{"reason": 4096}), false)
 	add("memory_move", limit(schema(new(MoveInput)), "move", map[string]int{"reason": memory.MaxReasonBytes}), false)
 	add("memory_save", limit(schema(new(RememberInput)), "record", map[string]int{"summary": memory.MaxSummaryBytes, "body": memory.MaxBodyBytes, "reason": memory.MaxReasonBytes}), false)
 	add("journal_add", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
@@ -199,7 +185,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 
 func isWrite(name string) bool {
 	switch name {
-	case "memory_remember", "memory_journal_append", "memory_name_scope", "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
+	case "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
 		"memory_save", "journal_add", "bounty_save":
 		return true
 	}
@@ -242,7 +228,7 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 	}
 	if slices.Contains(writeTools3, name) {
 		// The write handlers already kick the backup for their receipt.
-		v, _ := s.call3Write(c, name, raw)
+		v, _ := s.call3Write(ctx, c, name, raw)
 		return result(v)
 	}
 	if !isWrite(name) {
@@ -256,22 +242,11 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 	if err != nil {
 		return result(api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false))
 	}
-	var v api.Envelope
-	switch name {
-	case "memory_remember":
-		v = s.remember(name, c, m, raw)
-	case "memory_journal_append":
-		v = s.journal(name, c, m, raw)
-	case "memory_name_scope":
-		v = s.nameScope(name, c, m, raw)
-	case "memory_move":
-		v = s.move(c, m, raw)
-	default:
-		// Promotions record the client like every other write.
-		v = api.New(m, false).WithFoundlings(foundlings.NewConfigured(m, s.foundlings)).Call(ctx, name, raw)
-		if v.OK {
-			s.wrote()
-		}
+	// The foundling promotions, recording the client like every other
+	// write.
+	v := api.New(m, false).WithFoundlings(foundlings.NewConfigured(m, s.foundlings)).Call(ctx, name, raw)
+	if v.OK {
+		s.wrote()
 	}
 	return result(v)
 }

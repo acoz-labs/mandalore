@@ -62,7 +62,7 @@ const primeJournalFirst = 3
 func (s *Service) Prime(scope Scope, budgetBytes int) (PrimePacket, error) {
 	p := PrimePacket{SignetID: s.ID(), Scope: scope, Labels: []PrimeLabel{}, State: []Hit{}, Conflicts: []Conflict{}, Current: []PrimeItem{}, Journal: []JournalEntry{}, Notice: primeNotice}
 	if !topicScope(scope) {
-		return p, invalidInput("scope must be a project, account or task scope; find it with memory_scopes")
+		return p, invalidInput("scope must be a project, account or task scope; find it in the list of scopes")
 	}
 	if budgetBytes < 1024 || budgetBytes > 32768 {
 		return p, invalidInput("budget_bytes must be 1024–32768")

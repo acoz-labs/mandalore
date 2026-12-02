@@ -37,8 +37,8 @@ func TestMoveOverMCP(t *testing.T) {
 	s, h, _ := startServer(t, testConfig(t, a))
 	writer, reader := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", readToken)
 
-	first := receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00001", "Synthetic codename", projectX, "")))
-	second := receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00002", "Synthetic codename", projectX, first.RecordID, first.ID)))
+	first := receipt(t, mustCall(t, writer, "memory_save", inScope("move-remember-00001", "Synthetic codename", projectX, "")))
+	second := receipt(t, mustCall(t, writer, "memory_save", inScope("move-remember-00002", "Synthetic codename", projectX, first.RecordID, first.ID)))
 
 	args := moveArgs("move-request-000001", first.RecordID, projectY, []string{second.ID}, []string{})
 	text := mustCall(t, writer, "memory_move", args)
@@ -58,17 +58,17 @@ func TestMoveOverMCP(t *testing.T) {
 		scope map[string]any
 		want  int
 	}{{projectY, 1}, {projectX, 0}} {
-		p := decoded[memory.RecallPacket](t, mustCall(t, reader, "memory_recall", map[string]any{"scope": c.scope}))
-		if len(p.Current) != c.want || c.want == 1 && (p.Current[0].RecordID != first.RecordID || p.Current[0].Scope.ID != "example-y") {
-			t.Fatalf("recall in %v: %+v", c.scope, p)
+		p := decoded[SearchResult](t, mustCall(t, reader, "search", map[string]any{"query": "Synthetic codename", "scope": c.scope}))
+		if len(p.Records) != c.want || c.want == 1 && (p.Records[0].RecordID != first.RecordID || p.Records[0].Scope.ID != "example-y") {
+			t.Fatalf("search in %v: %+v", c.scope, p)
 		}
-		prime := decoded[memory.PrimePacket](t, mustCall(t, reader, "memory_prime", map[string]any{"scope": c.scope}))
+		prime := decoded[memory.PrimePacket](t, mustCall(t, reader, "bounty_prime", map[string]any{"scope": c.scope}))
 		if len(prime.Current) != c.want || c.want == 1 && prime.Current[0].RecordID != first.RecordID {
 			t.Fatalf("prime in %v: %+v", c.scope, prime)
 		}
 	}
-	text = mustCall(t, reader, "memory_history", map[string]any{"record_id": first.RecordID})
-	hist := decoded[memory.RecordHistory](t, text)
+	text = mustCall(t, reader, "get", map[string]any{"id": first.RecordID})
+	hist := *decoded[GetResult](t, text).Record
 	if len(hist.Items) != 2 || hist.Scope == nil || hist.Scope.ID != "example-y" || len(hist.Moves) != 1 {
 		t.Fatalf("history: %s", text)
 	}
@@ -77,10 +77,10 @@ func TestMoveOverMCP(t *testing.T) {
 	}
 
 	// A correction in the new scope succeeds; one in the old scope is refused.
-	if e := failure(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00003", "Synthetic codename", projectX, first.RecordID, second.ID))); e.Code != "input.invalid" || !strings.Contains(e.Message, "moved to project example-y") {
+	if e := failure(t, mustCall(t, writer, "memory_save", inScope("move-remember-00003", "Synthetic codename", projectX, first.RecordID, second.ID))); e.Code != "input.invalid" || !strings.Contains(e.Message, "moved to project example-y") {
 		t.Fatal(e)
 	}
-	receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00004", "Synthetic codename", projectY, first.RecordID, second.ID)))
+	receipt(t, mustCall(t, writer, "memory_save", inScope("move-remember-00004", "Synthetic codename", projectY, first.RecordID, second.ID)))
 
 	// A stale head is refused.
 	before := signetRows(t, a.Database)
@@ -92,7 +92,7 @@ func TestMoveOverMCP(t *testing.T) {
 	}
 	// A withdrawn record is refused too, writing nothing: signet.db has
 	// 2.x format 2's visibility, which the format 1 server fixture lacked.
-	w := receipt(t, mustCall(t, writer, "memory_remember", inScope("move-remember-00005", "Synthetic withdrawn", projectX, "")))
+	w := receipt(t, mustCall(t, writer, "memory_save", inScope("move-remember-00005", "Synthetic withdrawn", projectX, "")))
 	if _, err := s.signets["/mcp"].memory.ChangeVisibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: w.RecordID, ContentHeads: []string{w.ID}, VisibilityHeads: []string{}, Reason: "Synthetic"}); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestMemoryContextNamesMoveConflicts(t *testing.T) {
 		writeConcurrentMove(t, m.Root(), author, both.RecordID, z, heads, []string{})
 	})
 	text := contextFor(t, m, "prompt", "What is on the Heron release checklist?")
-	if want := "- Conflict: " + moved.RecordID + " has moves to 2 different scopes; inspect memory_history"; !strings.Contains(text, want) {
+	if want := "- Conflict: " + moved.RecordID + " has moves to 2 different scopes; inspect it with get"; !strings.Contains(text, want) {
 		t.Fatalf("move conflict line missing:\n%s", text)
 	}
 	text = contextFor(t, m, "prompt", "What is on the Lark rollout checklist?")

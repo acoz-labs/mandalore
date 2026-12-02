@@ -457,8 +457,9 @@ fitted gate and its second stage, off by default.
   weights matter once adopted items and pucks are indexed (builds 3–5),
   and the bounty weight once `search` and `memory_context` take a bounty
   (PR 5).
-- **Deviation:** the 2.x `memory_recall` tool keeps 2.x ranking until PR 6b
-  removes it (6b closes this deviation); the evaluation measures `hybridSearch`, which `search`
+- **Deviation (closed by PR 6b):** the 2.x `memory_recall` tool kept 2.x
+  ranking until PR 6b removed it from MCP; no MCP tool ranks the 2.x way
+  now, and only the local CLI's reads do; the evaluation measures `hybridSearch`, which `search`
   serves.
 - **Deadlines**: meaning search's 150 ms, past which the lookup is
   keyword-only; a hard deadline of 1 s on the whole per-prompt lookup, past
@@ -609,9 +610,9 @@ of the 2.x tools in 6b, so neither review carries the other.
   observations), the Creed note, and `docs/repository.md` (`/creed` joins
   the firewall allowlist at the 3.0.0 rollout).
 
-### PR 6b: removal of the 2.x memory tools
+### PR 6b: removal of the 2.x memory tools (as built)
 
-- **Removal**: the 13 2.x memory tools leave the served list, their
+- **Removal**: the 9 2.x memory tools 3.0 replaced leave the served list, their
   descriptions and dispatch; `memory_move`, `memory_withdraw` and
   `memory_restore` stay under their names as 3.0 tools. The foundling
   tools and their `api` catalog stay, and so do the local CLI's memory
@@ -628,8 +629,56 @@ of the 2.x tools in 6b, so neither review carries the other.
   restore and move included); acceptance 4's test drops its 2.x rows.
 - **Closes the 4a deviation**: with `memory_recall` gone, no MCP tool
   ranks the 2.x way; the CLI's local reads keep it (see the deviations).
-- **Docs**: `docs/interface.md` and `docs/server.md` lose the 2.x tool
-  sections; the MCP-surface note records the removal.
+- **`internal/memory`**: `ChangeVisibilityIdempotent`, the visibility
+  decision under a `request_id`, its receipt stored in the `requests` row
+  that commits with the event (signet.db only).
+- **Messages**: error text shared with the CLI names no tool ("the
+  record's history", "the list of scopes"), since the CLI keeps its 2.x
+  commands; schema text names the MCP tool in parentheses (review round 1); `memory_context`'s conflict line says
+  "inspect it with get". The no-move golden test (#250) maps that one line
+  back to 2.2.0's wording before comparing; every other byte stays pinned.
+- **Tests moved** (each asserting the same behaviour through the 3.0 tool):
+  `authorship_test.go`, `context_sessions_test.go`, `context_test.go`,
+  `creed_test.go`, `embedding_test.go`, `migrated_test.go`,
+  `moves_test.go`, `nomove_golden_test.go`, `oauth_installation_test.go`,
+  `oauth_test.go`, `remember_input_test.go`, `server_test.go`,
+  `tools3_test.go`, `topics_test.go`, and the server half of
+  `cmd/mandalore/process_test.go`.
+- **Assertions that couldn't carry over** (the MCP-surface note's PR 5
+  decision that 3.0 writes record no transport session): #249's tests that a
+  write records the connection's session ID
+  (`TestWritesRecordTheTransportSession`, the valid-header cases and the
+  restart case of `TestSessionHeaderIsBoundedAndNeverFailsAWrite`) now
+  assert the 3.0 behaviour: the write succeeds and records none, device and
+  harness are recorded, and reads return the authorship. Recording a
+  session stays proven end to end where it still happens, on a foundling
+  promotion (still a 2.x tool) in `TestLegacyFoundlingsReadFromConfiguredRoots`:
+  a promotion over a real connection on the initialize path records the
+  issued ID, and after a restart a raw request with that ID records it too
+  (the restart assertion carried over). The test fails if the tool handler
+  passes empty headers (review round 1). Which headers name a session,
+  including a 128-byte ID with no protocol header, is
+  `TestTransportSessionNeedsASessionProtocol`'s.
+  `TestTwoXAndThreeZeroWritesStayApart` makes its 2.x write through the
+  memory library with client c1's own authorship and key, as a pre-upgrade
+  write, so only the generation differs (it fails without the `@3.0`
+  digest suffix, as does the new `TestTypedWritesAreAnotherGeneration`).
+- **New tests**: `TestWithdrawAndRestoreTakeARequestID` (retry, changed
+  retry, no `request_id`, the withdraw's key on restore, one decision
+  stored, restore found again) and, in `internal/memory`,
+  `TestChangeVisibilityIdempotent` (the same, plus a save's key on a
+  withdraw and the withdraw's key on a save) and
+  `TestTypedWritesAreAnotherGeneration`; `TestFailedVisibilityLeavesNoReceipt`
+  forces the decision's insert to fail after its receipt is written and
+  finds neither (review round 1).
+- **A timing fix**: `TestModelVersionChangeReindexes` failed once under
+  load. The new server's own first index upkeep could drop the old vectors
+  once the new ones were complete, before the test checked they were kept;
+  the fake model now holds its first request, so the check runs while the
+  new vectors are incomplete.
+- **Docs**: `docs/interface.md`, `docs/server.md` (the tools section for
+  3.0) and `docs/foundlings.md`; the MCP-surface note's PR 6b build
+  decisions.
 
 ### PR 7: the droid contract, proposals and `tidy`
 
