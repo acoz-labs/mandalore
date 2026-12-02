@@ -195,13 +195,15 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("journal_add", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
 	add("bounty_save", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
 	add("puck_save", schema(new(PuckSaveInput)), false)
+	add("todo_save", schema(new(TodoSaveInput)), false)
+	add("attachment_save", schema(new(AttachmentSaveInput)), false)
 	return server
 }
 
 func isWrite(name string) bool {
 	switch name {
 	case "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
-		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save":
+		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "todo_save", "attachment_save":
 		return true
 	}
 	return false
@@ -223,6 +225,10 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 	if name == "puck_render" {
 		// Reads under the lock, draws outside it.
 		return s.puckRender(ctx, raw)
+	}
+	if res, ok := s.attachmentTool(ctx, c, name, raw); ok {
+		// Extracts outside the lock, saves under it.
+		return res
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

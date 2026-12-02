@@ -24,6 +24,9 @@ type writeIntent struct {
 	Visibility *VisibilityReceipt `json:"visibility,omitempty"`
 	// Puck is a puck_save's receipt.
 	Puck *PuckReceipt `json:"puck,omitempty"`
+	// Todo and Attachment are todo_save's and attachment_save's receipts.
+	Todo       *TodoReceipt       `json:"todo,omitempty"`
+	Attachment *AttachmentReceipt `json:"attachment,omitempty"`
 }
 
 // ErrRequestMismatch means a key was reused with different input or author.

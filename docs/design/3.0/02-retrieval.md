@@ -402,6 +402,23 @@ about 1.4 s p95) are not part of 3.0.
 - **The curve over thresholds** comes from the fitting run, not the
   report: a report records one point, at the shipped threshold.
 
+### Build decisions (issue 4, #330 PR 2)
+
+- **To-dos and attachments are searched by keyword only.** Like puck
+  text, they're listed apart from records, not fused with them by class
+  weight. A to-do is one piece (title and notes, its state the piece's
+  kind). An attachment's text is split at headings and page breaks into
+  sections, and each section into pieces of at most 4 KiB, under the
+  file's name and the heading path.
+- **Embedding is an allow-list:** records and journal entries. The
+  embedder's insert, its start-up load and its "every piece covered"
+  check read only those classes. Before this, a restart queued puck
+  pieces, and their missing vectors kept an old model's vectors from
+  being cleared.
+- **The public evaluation set doesn't grow with attachment questions.**
+  These classes never enter the fused ranking `memory_context` uses, so
+  there is nothing for the set to score.
+
 ## Reasons
 
 - Keyword search alone misses answers phrased differently from the question;

@@ -44,6 +44,7 @@ var governingWrite = map[string]string{
 	"journal_entries":                  "T.write_id",
 	"attachments":                      "T.created_write",
 	"attachment_versions":              "T.write_id",
+	"attachment_text":                  "(SELECT write_id FROM attachment_versions x WHERE x.version_id = T.version_id)",
 	"todos":                            "T.created_write",
 	"todo_versions":                    "T.write_id",
 	"pucks":                            "T.created_write",

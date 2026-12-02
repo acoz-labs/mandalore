@@ -29,7 +29,27 @@ const originIndexStep = 4
 var originIndexes = []string{"evidence_sources_by_origin_content", "revision_sources_by_source"}
 
 // stepIndexes are the indexes each schema step after the first adds.
-var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes}
+var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes}
+
+// attachmentStep is the step that adds attachment_text and the attachment,
+// chain-code and citation indexes (#330 PR 2).
+const attachmentStep = 5
+
+var attachmentIndexes = []string{"attachments_by_scope", "attachment_versions_by_attachment", "chaincodes_by_origin_url",
+	"chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_chaincode", "citations_by_revision", "citations_by_block_version"}
+
+// stepTables are the tables each schema step after the first adds;
+// dropping one drops its triggers with it.
+var stepTables = map[int][]string{attachmentStep: {"attachment_text"}}
+
+// tablesAfter are the tables the steps after step add.
+func tablesAfter(step int) []string {
+	var out []string
+	for n := step + 1; n <= latestSchema; n++ {
+		out = append(out, stepTables[n]...)
+	}
+	return out
+}
 
 // indexesAfter are the indexes the steps after step add.
 func indexesAfter(step int) []string {
@@ -120,6 +140,11 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	}
 	for _, name := range indexesAfter(1) {
 		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range tablesAfter(1) {
+		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,6 +241,11 @@ func TestSchemaTwoUpgradesToThree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, name := range tablesAfter(2) {
+		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := raw.Exec("PRAGMA user_version = 2"); err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +301,11 @@ func TestSchemaUpgradesToOriginIndexes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, name := range tablesAfter(originIndexStep - 1) {
+		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", originIndexStep-1)); err != nil {
 		t.Fatal(err)
 	}
@@ -302,5 +337,68 @@ func TestSchemaUpgradesToOriginIndexes(t *testing.T) {
 	older.Steps = older.Steps[:originIndexStep-1]
 	if _, err := sqlstore.Open(context.Background(), path, older); !errors.Is(err, sqlstore.ErrNewerSchema) {
 		t.Fatalf("a schema %d binary opened schema %d: %v", originIndexStep-1, originIndexStep, err)
+	}
+}
+
+// A signet.db one step before attachment_text upgrades to it: a snapshot
+// first, the table and indexes appear, no row changes, the new table is
+// append-only and refuses a replaced row, and a binary without the step
+// refuses it, so rollback is the snapshot (#330 PR 2).
+func TestSchemaUpgradesToAttachmentText(t *testing.T) {
+	s := sqliteService(t)
+	if _, err := s.Remember(syntheticWrite(1)); err != nil {
+		t.Fatal(err)
+	}
+	path := s.Root()
+	s.store.Close()
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range indexesAfter(attachmentStep - 1) {
+		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range tablesAfter(attachmentStep - 1) {
+		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", attachmentStep-1)); err != nil {
+		t.Fatal(err)
+	}
+	before := dumpTables(t, raw)
+	raw.Close()
+	upgraded, err := OpenDB(path, DBOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded.Close()
+	if snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", path, latestSchema)); len(snaps) != 1 {
+		t.Fatalf("no snapshot before step %d: %v", attachmentStep, snaps)
+	}
+	raw, err = sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	have := indexes(t, raw)
+	for _, name := range attachmentIndexes {
+		if !have[name] {
+			t.Errorf("index %s missing after step %d", name, attachmentStep)
+		}
+	}
+	if dumpTables(t, raw) != before {
+		t.Fatalf("step %d changed stored rows", attachmentStep)
+	}
+	var triggers int
+	if err := raw.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'attachment_text'").Scan(&triggers); err != nil || triggers != 3 {
+		t.Fatalf("attachment_text has %d triggers (want no-update, no-delete and the key guard): %v", triggers, err)
+	}
+	older := signetdb.Kind
+	older.Steps = older.Steps[:attachmentStep-1]
+	if _, err := sqlstore.Open(context.Background(), path, older); !errors.Is(err, sqlstore.ErrNewerSchema) {
+		t.Fatalf("a schema %d binary opened schema %d: %v", attachmentStep-1, attachmentStep, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/extract"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -544,6 +545,12 @@ func TestSupervisedEmbedderStopsWithTheServer(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	// Started as `<test binary> extract`, this binary is the extraction
+	// child the server's runner starts (internal/extract). Test configs
+	// leave ExtractBuild empty, so the child answers to "".
+	if len(os.Args) == 2 && os.Args[1] == "extract" {
+		os.Exit(extract.Child(os.Stdin, os.Stdout, ""))
+	}
 	code := m.Run()
 	embedtest.Cleanup()
 	// Under the race detector, every test plainBuildOnly skipped, through

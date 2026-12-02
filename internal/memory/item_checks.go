@@ -1,0 +1,60 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"strings"
+)
+
+// itemRules are cross-row rules over to-dos and attachments a single save
+// can't break but an import or a damaged file could (docs/repository.md:
+// rules spanning rows go in CheckDB, import and migrate verify). Each
+// query lists the IDs that break its rule.
+var itemRules = []struct{ name, query string }{
+	{"to-do without exactly one first version", `SELECT t.todo_id FROM todos t
+		WHERE (SELECT count(*) FROM todo_versions v WHERE v.todo_id = t.todo_id AND v.parent_id IS NULL) <> 1`},
+	{"to-do version whose parent is another to-do's", `SELECT v.version_id FROM todo_versions v
+		JOIN todo_versions p ON p.version_id = v.parent_id WHERE p.todo_id <> v.todo_id`},
+	{"attachment without exactly one first version", `SELECT a.attachment_id FROM attachments a
+		WHERE (SELECT count(*) FROM attachment_versions v WHERE v.attachment_id = a.attachment_id AND v.parent_id IS NULL) <> 1`},
+	{"attachment version whose parent is another attachment's", `SELECT v.version_id FROM attachment_versions v
+		JOIN attachment_versions p ON p.version_id = v.parent_id WHERE p.attachment_id <> v.attachment_id`},
+	{"attachment text not written by a version of its attachment naming its bytes", `SELECT x.attachment_id FROM attachment_text x
+		LEFT JOIN attachment_versions v ON v.version_id = x.version_id
+		WHERE v.version_id IS NULL OR v.attachment_id <> x.attachment_id OR v.blob_sha256 IS NOT x.blob_sha256`},
+}
+
+// checkItems lists every broken item rule as "<rule>: <id>".
+func checkItems(ctx context.Context, q querier) ([]string, error) {
+	out := []string{}
+	for _, r := range itemRules {
+		rows, err := q.QueryContext(ctx, r.query)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, r.name+": "+id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// validateItems is checkItems as an error, for import.
+func validateItems(ctx context.Context, q querier) error {
+	broken, err := checkItems(ctx, q)
+	if err != nil {
+		return err
+	}
+	if len(broken) > 0 {
+		return errors.New("invalid items: " + strings.Join(broken, "; "))
+	}
+	return nil
+}

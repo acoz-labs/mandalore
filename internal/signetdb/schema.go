@@ -612,16 +612,18 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 	return b.String()
 }
 
-// HistoryTables lists every history table: the append-only ones and the
-// three with one database-enforced exception each.
+// HistoryTables lists every history table: the append-only ones, the
+// three with one database-enforced exception each, and attachment_text,
+// which schema step 5 adds with its own triggers.
 func HistoryTables() []string {
-	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions")
+	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "attachment_text")
 }
 
 // guardedTables refuse an INSERT whose key already exists, whatever the
 // connection's settings: a REPLACE would otherwise delete the old row
 // without firing DELETE triggers unless recursive triggers are on, and
-// requests allows deletes for pruning.
+// requests allows deletes for pruning. These are the tables schema step 1
+// creates; a later step guards its own (attachment_text in step 5).
 func guardedTables() []string {
 	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "requests")
 }
@@ -689,6 +691,37 @@ CREATE INDEX evidence_sources_by_origin_content ON evidence_sources(json_extract
 CREATE INDEX revision_sources_by_source ON revision_sources(source_ref);
 `)
 	return err
+}
+
+// schemaAttachments (#330 PR 2) adds attachment_text, the extracted text
+// of an attachment's content, stored once per attachment and blob: the
+// version that first stored those bytes writes it, and a rename, a note
+// change or a return to earlier bytes reads the same row. Search is
+// derived from it, never re-extracted. It also indexes the columns
+// attachment, chain-code and citation reads join by.
+func schemaAttachments(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE attachment_text (
+  attachment_id TEXT NOT NULL REFERENCES attachments,
+  blob_sha256   TEXT NOT NULL,
+  version_id    TEXT NOT NULL REFERENCES attachment_versions,
+  text          TEXT NOT NULL,
+  PRIMARY KEY (attachment_id, blob_sha256)
+) STRICT;
+CREATE TRIGGER attachment_text_no_update BEFORE UPDATE ON attachment_text BEGIN SELECT RAISE(ABORT, 'attachment_text is append-only'); END;
+CREATE TRIGGER attachment_text_no_delete BEFORE DELETE ON attachment_text BEGIN SELECT RAISE(ABORT, 'attachment_text is append-only'); END;
+CREATE INDEX attachments_by_scope ON attachments(scope);
+CREATE INDEX attachment_versions_by_attachment ON attachment_versions(attachment_id);
+CREATE INDEX chaincodes_by_origin_url ON chaincodes(origin_url);
+CREATE INDEX chaincode_captures_by_chaincode ON chaincode_captures(chaincode_id);
+CREATE INDEX chaincode_captures_by_url ON chaincode_captures(url);
+CREATE INDEX citations_by_chaincode ON citations(chaincode_id);
+CREATE INDEX citations_by_revision ON citations(revision_id);
+CREATE INDEX citations_by_block_version ON citations(block_version_id);
+`); err != nil {
+		return err
+	}
+	return AddKeyGuard(ctx, tx, "attachment_text")
 }
 
 // AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row

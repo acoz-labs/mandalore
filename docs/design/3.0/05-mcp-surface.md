@@ -232,6 +232,67 @@ that work across every kind of item.
   board, its live elements paged within a result, `seq`, `element_count`
   and its images' `/b/` paths.
 
+### Build decisions (issue 4, #330 PR 2)
+
+- **`todo_save`** takes `request_id` and a `todo`: `scope` and `title` to
+  create one, else `todo_id` and the `base_version` read from `get`, with
+  any of `title` (1–256 bytes), `notes` (at most 4096; `""` clears them),
+  `state` (`open`, `done` or `dropped`) and `after` (another to-do of the
+  bounty, or `""` for first; a new to-do goes last). A stale
+  `base_version` is `item.stale`; a change that changes nothing is
+  `input.invalid`, and a move to where a to-do already is changes
+  nothing. Appending takes the shortest position after the last, about
+  one character per 18 to-dos, so a bounty holds thousands (positions are
+  at most 256 characters). The puck page's tick is a to-do version like
+  any other.
+- **`attachment_save`** takes `request_id` and an `attachment`:
+  - to create one: `scope`, `name`, `media_type` and `content`;
+  - to change one: `attachment_id` and its `base_version`, with any of
+    `name`, `media_type`, `content`, `note` and `archived`.
+
+  The fields:
+  - `name` is a relative path of at most 256 bytes, with no empty, `.`
+    or `..` part and no control, format or separator character (no bidi
+    overrides or zero-width marks).
+  - `media_type` is any valid `type/subtype`, at most 256 bytes as
+    stored.
+  - `content` is standard, padded base64 with no line breaks, at most
+    8 MiB of file. Until PR 3 raises the request limit, a tool call
+    carries about 23 KiB.
+  - `archived: true` makes a version with no file; new `content`
+    restores it.
+
+  Text is extracted in the extraction child, outside the signet's lock,
+  only for bytes the attachment has no text for yet. A media-type change
+  alone extracts the current bytes if they have no text. Text follows the
+  bytes, not the type: bytes that already have text keep it when retyped,
+  so `text/plain` retyped as `text/markdown` keeps unmarked headings, and
+  HTML retyped as `application/octet-stream` stays searchable as HTML.
+  New bytes are extracted under their own type. The write's fields and its
+  `base_version` are checked before extracting, so a refused save never
+  uses the extractor. The receipt's `text` says whether:
+  - `extracted`: new text stored;
+  - `kept`: the text these bytes already had;
+  - `none`: no text for this type, or the file is archived;
+  - `failed`, with `text_reason` (the failure's kind and bound only):
+    saving the same bytes again tries again, which stores the text under
+    a new version.
+
+  The receipt's `link` is the owner's `/b/<sha256>` download.
+- **`get`** reads to-dos (current version and history) and attachments
+  (current version, history, a page of text from `text_offset` with
+  `next_text_offset`, the download link, and the file as base64 when it
+  is at most 16 KiB and fits the page).
+- **`search`** takes `in: ["todo"]`, with `state` to filter, and
+  `in: ["attachment"]`. Each is listed apart from records (`todos`,
+  `attachments`), searched by keyword only, as puck text is. With no
+  query, `todo` lists to-dos in order. `state` without `todo` is
+  `input.invalid`. Attachment hits are one per file, its best piece.
+  `memory_context` never injects either.
+- **`bounty_prime`** adds the bounty's open to-dos (ID, version and title,
+  at most 50, in order) and its attachments (at most 20, newest change
+  first); `get` reads the rest.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are

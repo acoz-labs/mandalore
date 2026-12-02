@@ -130,26 +130,31 @@ func (r *Runner) Extract(ctx context.Context, mediaType string, data []byte) (Te
 	if len(data) > MaxInput {
 		return Text{}, &Error{Kind: "invalid", Message: fmt.Sprintf("input is %d bytes; the limit is %d", len(data), MaxInput)}
 	}
-	return r.extract(ctx, mediaType, data, r.timeout, childCPU)
+	return r.extract(ctx, mediaType, data, r.timeout, childCPU, true)
 }
 
 // Warm runs one PDF extraction with a long deadline, so PDFium is
-// compiled into the cache before a capture needs it.
+// compiled into the cache before a capture needs it. It runs beside the
+// one request slot, not in it, so requests made while it compiles aren't
+// kept waiting behind it; at most two children ever run, and only while
+// Warm does.
 func (r *Runner) Warm(ctx context.Context) error {
-	_, err := r.extract(ctx, "application/pdf", minimalPDF, warmTimeout, warmCPU)
+	_, err := r.extract(ctx, "application/pdf", minimalPDF, warmTimeout, warmCPU, false)
 	return err
 }
 
-func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, timeout time.Duration, cpu int) (Text, error) {
-	wait := time.NewTimer(r.slotWait)
-	defer wait.Stop()
-	select {
-	case r.slot <- struct{}{}:
-		defer func() { <-r.slot }()
-	case <-wait.C:
-		return Text{}, &Error{Kind: "busy", Message: "the extractor stayed busy"}
-	case <-ctx.Done():
-		return Text{}, &Error{Kind: "canceled", Message: ctx.Err().Error()}
+func (r *Runner) extract(ctx context.Context, mediaType string, data []byte, timeout time.Duration, cpu int, slotted bool) (Text, error) {
+	if slotted {
+		wait := time.NewTimer(r.slotWait)
+		defer wait.Stop()
+		select {
+		case r.slot <- struct{}{}:
+			defer func() { <-r.slot }()
+		case <-wait.C:
+			return Text{}, &Error{Kind: "busy", Message: "the extractor stayed busy"}
+		case <-ctx.Done():
+			return Text{}, &Error{Kind: "canceled", Message: ctx.Err().Error()}
+		}
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()

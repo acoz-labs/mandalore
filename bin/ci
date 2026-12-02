@@ -87,8 +87,10 @@ go test -race ./...
 # (plainBuildOnly) and run here on a plain build: under the race detector
 # they took about 220 s of the package's 600 s timeout and exercise no
 # concurrency the server-level tests don't. TestPlainBuildStepRunsEvery-
-# SkippedTest fails if this pattern misses one.
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut)$' ./internal/server/
+# SkippedTest fails if this pattern misses one. A PDF attachment's
+# extraction compiles PDFium in the test's child, minutes under -race
+# (#330 PR 2).
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/
@@ -97,10 +99,11 @@ go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanit
 go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopAtTheBudget)$' ./internal/holotable/render/
 # A save's work and cost don't grow with the signet (#301), nor a puck
 # save's (#312 PR 3), nor a withdraw's, restore's, move's or foundling
-# promotion's (#320): deterministic row counts and 2x ratio guards.
+# promotion's (#320), nor a to-do's or attachment's (#330 PR 2):
+# deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet)$' ./internal/memory/
 # The extractor's page-set scores, its hostile-input table and its
 # end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
 # when the race detector instruments it; single-goroutine, so they skip

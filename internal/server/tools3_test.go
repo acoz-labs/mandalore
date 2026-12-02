@@ -189,7 +189,7 @@ func TestSearch(t *testing.T) {
 	if len(j) != 2 || j[0].(map[string]any)["summary"] != "Bought citric acid" {
 		t.Errorf("newest journal first: %v", j)
 	}
-	if code := failCode(t, session, "search", map[string]any{"query": "x", "in": []string{"attachment"}}); code != "input.invalid" {
+	if code := failCode(t, session, "search", map[string]any{"query": "x", "in": []string{"chaincode"}}); code != "input.invalid" {
 		t.Errorf("an unindexed class: %s", code)
 	}
 }

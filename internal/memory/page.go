@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
@@ -101,8 +102,8 @@ type Todo struct {
 // MaxTodosShown bounds a todos block's list.
 const MaxTodosShown = 200
 
-// OpenTodos lists a bounty's open to-dos in position order. Build 3 has
-// no to-do tool; build 4's todo_save writes them and reuses this.
+// OpenTodos lists a bounty's open to-dos in position order (a todos
+// block, and bounty_prime).
 func (s *Service) OpenTodos(scope Scope) ([]Todo, error) {
 	out := []Todo{}
 	if s.store.db == nil {
@@ -156,9 +157,7 @@ func (s *Service) TickTodo(scope Scope, todoID, baseVersion string) (Todo, error
 		}
 		var notes sql.NullString
 		var key string
-		err = tx.QueryRowContext(bg, `SELECT t.scope, v.version_id, v.title, v.notes, v.state, v.position FROM todos t
-			JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-			WHERE t.todo_id = ?`, todoID).Scan(&key, &out.VersionID, &out.Title, &notes, &out.State, &out.Position)
+		err = tx.QueryRowContext(bg, sqlCurrentTodo, todoID).Scan(&key, &out.VersionID, &out.Title, &notes, &out.State, &out.Position)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && key != scopeKey(scope) {
 			return invalidInput("no to-do of this bounty has that ID")
 		}
@@ -181,6 +180,11 @@ func (s *Service) TickTodo(scope Scope, todoID, baseVersion string) (Todo, error
 		next.VersionID, next.State = signetdb.NewID("tv"), "done"
 		if _, err := tx.ExecContext(bg, `INSERT INTO todo_versions (version_id, todo_id, parent_id, title, notes, state, position, write_id)
 			VALUES (?, ?, ?, ?, ?, 'done', ?, ?)`, next.VersionID, todoID, out.VersionID, next.Title, textPtr(next.Notes), next.Position, tx.WriteID); err != nil {
+			return err
+		}
+		// The tick changes the to-do's search piece in its own
+		// transaction, as todo_save does.
+		if err := searchindex.IndexTodo(bg, tx, todoID); err != nil {
 			return err
 		}
 		out = next

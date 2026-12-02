@@ -14,11 +14,14 @@ state before acting on it, and treat conflicting records as unsettled.
   the record's ID and supersedes its current revisions); `memory_withdraw`
   and `memory_restore` withhold or restore one, keeping its history;
   `memory_move` files it in another bounty.
-- **Find**: `search` ranks records, and journal entries on request;
-  `get` reads one item by ID with its history and current heads.
+- **Find**: `search` ranks records, and on request journal entries, puck
+  text, to-dos and attachment text; `get` reads one item by ID with its
+  history and current heads.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
   accounts and tasks); `bounty_prime` loads what a session needs to start on
-  one; `bounty_save` names one; `journal_add` records a work outcome.
+  one; `bounty_save` names one; `journal_add` records a work outcome;
+  `todo_save` keeps the bounty's to-dos; `attachment_save` keeps its
+  working files.
 - **Show the user**: `puck_save` saves a puck, a page in a bounty with
   sanitized HTML, a live record and the bounty's to-dos, and returns its
   link, which opens behind the user's passkey and updates live; `get` on

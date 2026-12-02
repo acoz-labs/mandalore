@@ -696,6 +696,18 @@ only the records citing the same content. The step is permanent: the
 indexes stay after 3.0 build 5 retires the foundling tools, unless a later
 step drops them.
 
+Schema 5 (#330 PR 2) adds one history table, `attachment_text
+(attachment_id, blob_sha256, version_id, text)`, keyed by attachment and
+blob: an attachment's extracted text, stored once per content by the
+version that first stored those bytes, so a rename, a note change or a
+return to earlier bytes reads the same row. Search is rebuilt from it and
+never extracts again. It is append-only and key-guarded like the others;
+the restore drill dates it by its version's write. The step also indexes
+`attachments` by `scope`, `attachment_versions` by `attachment_id`,
+`chaincodes` by `origin_url`, `chaincode_captures` by `chaincode_id` and
+by `url`, and `citations` by `chaincode_id`, `revision_id` and
+`block_version_id`, the columns build 4's reads join by.
+
 ### Mapping from every 2.x signet object
 
 Every file in a format-2 signet, and the server state 2.x keeps beside it, has
