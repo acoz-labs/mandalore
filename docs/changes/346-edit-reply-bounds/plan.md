@@ -1,0 +1,228 @@
+# Plan: the owner's edit reply is written outside the signet's lock, and edit memory is bounded
+
+## Issue
+
+Refs #346, Refs #345. An owner's page edit (`POST /p/<puck>/edits`) can no
+longer stall the signet's writes, and the memory edits hold at once has a
+bound by construction: at most 4 large edits, each with a body and a reply
+of at most 12 MiB, and any number of small ones, each with a body and a
+reply of at most 64 KiB. An edit the server refuses for lack of a slot is
+never dropped: the page keeps it and resends it with backoff until it
+lands.
+
+### The memory bound, by construction
+
+- **Large edits**: at most 4 at once, server-wide (the slots). Each holds
+  a body of at most 12 MiB, its decoded copy (at most about the same), and
+  a reply of at most 12 MiB: about 4 × 36 MiB = 144 MiB in all.
+- **Small edits** (body at most 64 KiB, reply at most 64 KiB, no slot):
+  about 64 KiB + its decoded copy + 64 KiB each, times however many
+  connections the owner opens. The server caps connections for no other
+  request either; this is the same bound as any small request's.
+- **Under the lock**, one edit per signet at a time loads what the write
+  already loads today (the board's stored elements); that is unchanged and
+  serialised by `g.mu`.
+
+### What happens today
+
+- The handler (`puckEdits`, `internal/server/pages.go`) holds the signet's
+  mutex (`g.mu`) for its whole run, including writing the reply. A 200
+  lists, under `stale`, the stored form of every element the page sent
+  that lost to a newer version. On a large board that reply fills the
+  socket's buffers, so a client that stops reading holds `g.mu`, and with
+  it every write to the signet (MCP tool calls included), until the
+  connection ends: the server sets no write deadline.
+- Nothing bounds how many edit bodies (up to 12 MiB each, read under 30 s
+  plus 1 s per 256 KiB, #340) are read at once.
+- The reply can be far larger than the edit. Losers come back per op, and
+  nothing stops several ops naming the same board, so a 61 KB edit got a
+  30.6 MiB reply in the attacker probe of the first fix. A puck holds up to
+  200 blocks; a board up to 8 MiB of live elements and 100,000 tombstones,
+  and a losing tombstone comes back too.
+
+### Where this plan came from
+
+A first fix (write the reply after releasing the lock, 4 slots for bodies
+over 64 KiB) passed its own tests, but its attacker pass showed that,
+without the lock serialising replies, small edits with large replies pin
+memory without bound: 8 connections reading only the status line held
+293 MiB for 152 s. The lead ruled plan-first, with this design.
+
+### What the page does today (checked in the page code)
+
+- **Board batches** (`sendBoard` in `internal/holotable/assets/page.js`,
+  the board module's `flush` in `web/holotable/board.jsx`): a board's
+  changes go as one request with one `elements` op for that board; the
+  page never sends two ops for one board, or two boards in one request.
+  A 503 (or any 5xx, or a network error) is `retry`: the module tries
+  again after a fixed 2 s, with whatever is unsaved then, so nothing is
+  dropped, but there's no backoff. On a 200 it marks every element it
+  sent as saved except those listed in `stale`.
+- **To-do ticks and html block text** (`edit` in `page.js`): one op per
+  request. A 503 shows "Not saved (503)"; an html edit reopens its editor
+  with the owner's text, but nothing is resent; a tick is not retried.
+  A tick is under 64 KiB, so it never meets the cap, but an html edit's
+  raw text can be over 64 KiB before sanitizing (the stored text is under
+  about 48 KiB), so it can.
+
+## Files that change
+
+- **The edit handler** (`internal/server/pages.go`).
+  - The locked part becomes a function that returns the reply unwritten
+    (status, text or JSON). The handler releases `g.mu` and only then
+    writes it, with `Content-Length`, under a write deadline of 30 s plus
+    1 s per 256 KiB of the reply, cleared once it's flushed.
+  - An edit that names one board in more than one op is refused with 400
+    (`ops[i]: block listed twice`) before anything is written. The page
+    never sends one, so it can't reach a page.
+  - Under `g.mu`, after every op is checked and before any write, the
+    handler asks the store what each board op's losers would cost and
+    sums the reply's size, capped at 12 MiB.
+  - If that reply would be over 64 KiB and the edit holds no slot, it
+    tries to take one, without waiting. None free: 503 with
+    `Retry-After`, nothing written, so a retry can't meet a 409 on a tick
+    it already made.
+  - After the writes, the stale list is built in op order up to the cap:
+    12 MiB with a slot, 64 KiB without (the second bound holds even if
+    another writer, such as the CLI, changed the board between the check
+    and the write). Losers past the cap are listed by ID only, under a
+    new `omitted` key, so the page knows they weren't saved.
+- **The slots** (`internal/server/bodies.go`): 4 server-wide edit slots
+  (`maxLargeEdits`), separate from the one large-upload slot, so owner
+  edits and agent uploads don't wait on each other. An edit takes one
+  before reading a body over 64 KiB (or chunked), or before writing a
+  reply over 64 KiB; it keeps it until its reply is written. None free:
+  503 with `Retry-After: 10`, the connection closed unread when the body
+  isn't read yet.
+- **The store** (`internal/memory/board.go`): a read-only
+  `BoardStaleBytes(blockID, elements)` that returns how many bytes of
+  stored JSON the losers among `elements` would come back as. It reads
+  only the listed IDs by the table's primary key (`block_id,
+  element_id`), not the whole board, with a query-plan test as
+  `docs/repository.md` asks for an index a hot path depends on.
+  `ApplyBoardEdits` is unchanged.
+- **The board module** (`web/holotable/board.jsx`, rebuilt into
+  `internal/holotable/assets/excalidraw/board.js` by
+  `bin/vendor-holotable`): on a 200, an element listed in `omitted` stays
+  unsaved and goes again in the next batch. A `retry` waits 2 s, doubling
+  on each retry in a row up to 30 s, and back to 2 s after any answer
+  that isn't `retry`. A 503's `Retry-After` is a floor on that wait.
+- **The page** (`internal/holotable/assets/page.js`): `sendBoard` passes
+  `omitted` and `Retry-After` to the module. `edit` (ticks and html)
+  resends a 503 or network failure with the same `edit_id` and the same
+  backoff, saying "Not saved yet; retrying." until it lands, and only
+  then reports the outcome (an html edit reopens its editor on a final
+  refusal, as now).
+- **Docs**: `docs/server.md`, the edit endpoint's row (the slot, the 503,
+  the 400 for a repeated board, `omitted`, the reply's write deadline) and
+  the request-body paragraph (edits have their own 4 slots, apart from
+  the upload slot). `docs/repository.md` gets the lesson: never write a
+  reply while holding a signet's lock; build it, release, then write.
+- **Tests** (`internal/server/edits_reply_test.go`, the browser harness
+  `internal/server/browser_harness_test.go`, `web/holotable/browser-test.mjs`,
+  `internal/memory/board_test.go`), and the wall-clock test's name in
+  `bin/ci`'s plain step.
+
+## Order of work
+
+1. The reply built under the lock and written after it, with its write
+   deadline; the body slots. (Written and reviewed once already, on a
+   local branch; it comes in after this plan review.) Before step 2, the
+   convergence flake below is diagnosed and fixed where it lives (the
+   test's page model, or the page if the page has it too).
+2. The repeated-board refusal, the store's `BoardStaleBytes`, the reply's
+   size check and slot before any write, and the capped stale list with
+   `omitted`. Go tests for each.
+3. The page: `omitted`, backoff and `Retry-After` in the board module, the
+   retry in `edit`, the bundle rebuilt. The browser test's new step.
+4. Docs; `bin/ci`; the attacker and REVIEW.md passes again; the PR marked
+   ready.
+
+## Risks
+
+- **A page left with an element it thinks is saved.** Contained by
+  `omitted`: the page marks saved only what it sent that's neither in
+  `stale` nor in `omitted`. A page bundle older than the server can't see
+  `omitted`; it only matters past 12 MiB of losers on one board, which
+  the page's one-board batches reach only on a board with a great many
+  losing tombstones, and a reload then fixes it.
+- **Retries that never end.** The backoff caps at 30 s; an edit retried
+  that long is one the server keeps refusing for lack of a slot, which
+  frees within one edit's deadlines (at most 78 s to read, then the reply
+  at most 78 s). The page says it's retrying, so the owner sees it.
+- **A stalled owner holding all 4 slots** blocks large edits for up to
+  78 s plus 78 s each; small edits and agents are unaffected. Owner-only.
+- **The extra read before each board write** costs a primary-key lookup
+  per element sent, under the lock the write already holds; checked
+  against the existing cost guards (`TestPuckSaveCostDoesNotGrowWithSignet`
+  and its kind) staying green, and the query-plan test.
+- **Race-step time** (`internal/server` is near Go's 10-minute timeout
+  under `-race`): the stall test stores a 7.6 MiB board; its time under
+  `-race` goes in the PR, and if it adds more than about 10 s the race copy
+  uses a smaller board, keeping the large one on the plain step.
+- **Replies now reach the page after its own change's event.** With the
+  reply written after the lock is released, the event stream can deliver
+  the change an edit made before the edit's reply arrives. On the first
+  fix, the randomized page-and-agent convergence test
+  (`TestAgentAndPageConvergeOnOneBoard`) failed once in `bin/ci` and once
+  in 25 runs under `-race` (0 in 25 on `main`, 0 in 60 plain on either):
+  the page model sent an element without `x`, which the server refused.
+  That order was already possible before (the event is published before
+  the reply was written), only rarer. Step 1 finds out whether the real
+  board module (`board.jsx`) mishandles an event that beats its own
+  reply, as the model does, and fixes it there if so; 200 runs under
+  `-race` without a failure are its exit check.
+- **A tie with the release**: this must land before 3.0.0; no tag,
+  release or deploy here.
+
+## Proof
+
+Go tests (`GOFLAGS=-count=1`), each with the mutation that must fail it:
+
+- **Stalled reader (#346).** A client reads only the status line of a
+  7.6 MiB stale reply (more than the socket buffers: 4 MiB send, 4 KiB
+  receive), while an agent's save goes to the same signet. The save
+  completes within 5 s, asserted only in `bin/ci`'s plain step; on every
+  build, a 45 s fail-safe below the reply's own ~60 s deadline, and a
+  check that the reply was still stalled. Mutation: write the reply under
+  the lock; it fails.
+- **The write deadline gives the slot back.** With the grace shortened, a
+  large edit whose reader stalls has its connection closed and its slot
+  free within the deadline. Mutations: drop the write deadline; release
+  the slot before the reply. Each fails.
+- **The body cap (#345).** With 4 large edits holding slots, a fifth gets
+  503 with `Retry-After`, declared or chunked; a small edit still lands;
+  once the 4 end, a large edit lands. Mutations: no slot; no cap. Each
+  fails.
+- **The amplification probe.** Many small edits (each under 64 KiB, each
+  of whose losers would come back as MiBs) from clients that read only
+  the status line: each reply is at most 64 KiB, or the edit holds a slot
+  and the rest get 503 with nothing written (the board unchanged, ticks
+  not made); the heap grows by at most the bound plus slack. Mutations:
+  no reply slot; no 64 KiB cap. Each fails.
+- **The reply cap.** An edit with a slot whose losers are over 12 MiB
+  gets at most 12 MiB of `stale` and the rest in `omitted`; a repeated
+  board is 400 with nothing written. Mutations: no cap; no repeat check.
+- **Convergence.** The board test's model of the page
+  (`pageScene` in `internal/server/board_test.go`), taught `omitted`,
+  resends until every element it sent is adopted or saved, on a board
+  whose losers exceed the cap. Mutation: the model ignores `omitted`; it
+  never converges.
+
+In a real browser (`bin/holotable-browser-test`, Chrome, the real
+Excalidraw), a new step: the harness holds all 4 slots; the owner drops a
+large image on the board and saves a large html edit; each gets 503 (the
+test counts them); the harness frees the slots; both land (the server's
+scene and the html block hold them). Mutation: the board module treats
+`retry` as saved, and `edit` stops retrying; the step fails. Output posted
+in the PR.
+
+The independent verifier runs these tests and the browser test on the
+branch's head, and the attacker probe (many small edits with large
+replies, stalled readers) against a built server.
+
+## Rollback
+
+Revert the PR. Nothing stored changes shape; `omitted` is a new reply key
+only, and an older page ignores it. A reverted server goes back to
+writing under the lock, which brings back #346.
