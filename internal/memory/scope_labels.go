@@ -357,7 +357,7 @@ func (s *Service) prepareLabel(in ScopeLabelWrite, existing []ScopeLabel) (Scope
 	if supersedes == nil {
 		supersedes = []string{}
 	}
-	l = ScopeLabel{Version: 1, ID: NewID("label"), Scope: in.Scope, Name: in.Name, Description: in.Description, RecordedAt: time.Now().UTC().Format(time.RFC3339Nano), Authorship: s.author, Supersedes: supersedes, ChangeReason: in.Reason}
+	l = ScopeLabel{Version: 1, ID: NewID("label"), Scope: in.Scope, Name: in.Name, Description: in.Description, RecordedAt: s.writeTime(), Authorship: s.author, Supersedes: supersedes, ChangeReason: in.Reason}
 	if err := validateLabelGraph(append(slices.Clone(existing), l), s.store.deviceExists); err != nil {
 		return l, err
 	}

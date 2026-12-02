@@ -149,6 +149,28 @@ evaluation.
 - **`mandalore upkeep revert`** writes as the owner on the signet's server
   device.
 
+### Build decisions (issue 2, #296 PR 8)
+
+- **`bounty-upkeep`'s actions**: `state` writes a new `project-state`
+  record when the bounty has none, or corrects the one it names (a
+  user-directed one, or one of another kind, is proposed or dropped);
+  `file` moves only a signet-wide record into the job's own bounty;
+  `describe` only names a bounty that has no name. A filing where several
+  bounties fit is a proposed `file` naming the bounty.
+- **`organisation-audit` proposes `file` and `note`**: a `note` is a
+  finding with no action (a catch-all bounty, near-duplicate names); accepting
+  it records the user's answer and applies nothing. Merging or renaming
+  bounties stays a note.
+- **`probe-questions`** covers up to 20 records per job, signet-wide, daily;
+  each probe action holds 1–5 questions, replacing (retiring) the record's
+  earlier ones, and a probe without a record is a no-answer probe.
+- **The triggers** share one incremental scan of new revisions and
+  journal entries; a restart rescans once, which can queue every record for
+  probes again, 20 a day.
+- **`eval --signet`** reads the signet read-only, never writes it, and
+  reports by probe ID; its sets are `signet.probes` and
+  `signet.no_answer`, and its digest names the probes as a set file's does.
+
 ## Reasons
 
 - Keeping models out of the server keeps it small and provider-neutral; any
@@ -173,9 +195,13 @@ evaluation.
 
 - **Duplicate detection.** Should the server pre-compute candidate pairs by
   embedding similarity and hand them to `tidy`, rather than leaving the
-  droid to search? Probably yes; measure the droid's cost first.
-- **Several droids.** One droid at a time is assumed. Two (for example a
-  local model for labels, a stronger harness for tidying) would need claim
-  by job type, which the contract already allows.
-- **Proposal fatigue.** If proposals pile up undecided, should the droid
-  slow down per bounty?
+  droid to search? Probably yes; measure the droid's cost first. (Build 2:
+  the droid searches; no pairs are handed over.)
+- **Several droids.** Settled in build 2 as far as the contract goes: claim
+  takes job types, and each droid holds one job at a time, so a local model
+  for probes and a stronger harness for tidying can share the queue. What
+  remains is whether an owner wants it.
+- **Proposal fatigue.** Partly settled in build 2: while the signet's open
+  proposals are at their limit, no proposing job (tidy, bounty-upkeep, the
+  audit) is queued, and a declined or still-open action isn't proposed
+  again. Slowing per bounty is still open.

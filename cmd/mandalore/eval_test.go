@@ -11,8 +11,13 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
 func runEvalCLI(t *testing.T, args ...string) map[string]any {
@@ -189,4 +194,100 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	embedtest.Cleanup()
 	os.Exit(code)
+}
+
+// --signet runs a synthetic signet's own probes, read-only, through
+// retrieval and the gate, and reports hits and false injections by ID
+// only; it refuses a worktree, other run's flags, and a signet without
+// probes.
+func TestEvalSignetProbes(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "evalsignet")
+	m, err := memory.OpenServiceDB(sig.Database, memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic Owner", Harness: "test"},
+		memory.DBOptions{Via: signetdb.ViaCLI, LocalDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if v := runEvalCLI(t, "--signet", sig.Database, "--out", filepath.Join(dir, "none")); errorCode(v) != "input.invalid" {
+		t.Errorf("no probes: %v", v)
+	}
+	r, err := m.Remember(memory.Write{Kind: "fact", Summary: "The shed key hangs by the back door", Body: "The shed key hangs on a hook by the back door.", Basis: "observation", Reason: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := droid.Enqueue(m, droid.TypeProbeQuestions, "", map[string]any{"items": []string{r.RecordID}}, now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := droid.Claim(m, "test-droid", []string{droid.TypeProbeQuestions}, droid.DefaultLimits, now)
+	if err != nil || job == nil {
+		t.Fatal(job, err)
+	}
+	robot, err := m.As(memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic droid", Harness: "droid", JobID: job.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := droid.Report(robot, "test-droid", job.ID, []droid.Action{
+		{Kind: droid.KindProbe, RecordID: r.RecordID, Questions: []string{"Where does the shed key hang?"}},
+		{Kind: droid.KindProbe, Questions: []string{"How old is the apple tree?"}},
+	}, droid.DefaultLimits, now); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	before, _ := os.ReadFile(sig.Database)
+	out := filepath.Join(dir, "report")
+	if v := runEvalCLI(t, "--signet", sig.Database, "--out", out); v["ok"] != true {
+		t.Fatalf("eval --signet: %v", v)
+	}
+	var summary struct {
+		Sets map[string]struct {
+			Questions       int `json:"questions"`
+			Answered        int `json:"answered"`
+			HookTop1        int `json:"hook_top1"`
+			FalseInjections int `json:"false_injections"`
+		} `json:"sets"`
+		SetSHA256 string `json:"set_sha256"`
+	}
+	data, _ := os.ReadFile(filepath.Join(out, "summary.json"))
+	if err := json.Unmarshal(data, &summary); err != nil || summary.SetSHA256 == "" {
+		t.Fatalf("summary: %s %v", data, err)
+	}
+	if p := summary.Sets["signet.probes"]; p.Questions != 1 || p.Answered != 1 || p.HookTop1 != 1 {
+		t.Errorf("probes: %+v", p)
+	}
+	if n := summary.Sets["signet.no_answer"]; n.Questions != 1 || n.FalseInjections != 0 {
+		t.Errorf("no-answer probes: %+v", n)
+	}
+	// Only IDs and figures: no question or record text in the report.
+	for _, name := range []string{"summary.json", "questions.jsonl"} {
+		raw, _ := os.ReadFile(filepath.Join(out, name))
+		for _, text := range []string{"shed key", "apple tree", "back door"} {
+			if strings.Contains(string(raw), text) {
+				t.Errorf("%s holds %q", name, text)
+			}
+		}
+	}
+	if after, _ := os.ReadFile(sig.Database); !bytes.Equal(before, after) {
+		t.Error("eval --signet changed the signet")
+	}
+	inside, err := filepath.Abs(filepath.Join("..", "..", "eval-signet-results"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"inside a worktree":  {"--signet", sig.Database, "--out", inside},
+		"with --held-out":    {"--signet", sig.Database, "--out", filepath.Join(dir, "r1"), "--held-out"},
+		"with --set as well": {"--signet", sig.Database, "--set", "x.json", "--out", filepath.Join(dir, "r2")},
+		"with corrections":   {"--signet", sig.Database, "--out", filepath.Join(dir, "r3"), "--corrections", "c.jsonl"},
+	} {
+		if v := runEvalCLI(t, args...); v["ok"] != false {
+			t.Errorf("%s: %v", name, v)
+		}
+	}
+	if v := runEvalCLI(t, "--signet", sig.Database, "--out", inside); errorCode(v) != "eval.output_refused" {
+		t.Errorf("inside a worktree: %v", v)
+	}
+	if _, err := os.Stat(inside); !os.IsNotExist(err) {
+		t.Error("a refused run created its directory")
+	}
 }

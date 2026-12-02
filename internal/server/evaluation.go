@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -233,4 +236,52 @@ func injectedRecords(text string) []string {
 		}
 	}
 	return ids
+}
+
+// Probe sets in a signet's own report (11-droid.md, the signet's own gate
+// test).
+const (
+	SetSignetProbes   = "signet.probes"
+	SetSignetNoAnswer = "signet.no_answer"
+)
+
+// SignetProbes are a signet's current probe questions as evaluation
+// questions: each one a record answers, asked in context and searched in
+// the record's current scope, and each no-answer probe, which nothing
+// should answer. A probe whose record recall can't show (withdrawn,
+// conflicted) is left out. The digest names the probes, as a set file's
+// SHA-256 does: question IDs ("probe/<probe ID>") refer to it.
+func SignetProbes(m *memory.Service) ([]evaluation.Question, string, error) {
+	store, err := m.Store()
+	if err != nil {
+		return nil, "", err
+	}
+	recallable, err := m.RecallableRecordsAll()
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := store.DB().Reader().Query("SELECT probe_id, COALESCE(record_id, ''), question FROM probe_questions WHERE retired_write IS NULL ORDER BY probe_id")
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	h := sha256.New()
+	var out []evaluation.Question
+	for rows.Next() {
+		var id, record, question string
+		if err := rows.Scan(&id, &record, &question); err != nil {
+			return nil, "", err
+		}
+		q := evaluation.Question{ID: "probe/" + id, Set: SetSignetNoAnswer, Prompt: question}
+		if record != "" {
+			r, ok := recallable[record]
+			if !ok {
+				continue
+			}
+			q.Set, q.Expect, q.Query, q.Scope = SetSignetProbes, record, question, r.Scope
+		}
+		fmt.Fprintf(h, "%s\x00%s\x00%s\n", id, record, question)
+		out = append(out, q)
+	}
+	return out, hex.EncodeToString(h.Sum(nil)), rows.Err()
 }

@@ -108,6 +108,15 @@ Each is written into the note by the PR that makes it.
   13 2.x tools.
 - **The droid's `label` action is refused in build 2** (PR 7). Only
   `findability` uses it, and that job lands with builds 3 and 4.
+- **`proposal_decide` takes no `request_id`** (PR 7): deciding again the
+  same way returns the decision, the other way is `proposal.decided`.
+- **`tidy` applies revisions to `fact` and `project-state` records only**
+  (PR 7), and a report names each record once.
+- **Proposals hold `revise`, `withdraw`, `file` or `note`** (PR 7, PR 8): a
+  `note` is a finding with no action, for what the audit can't express as
+  one (merging or renaming bounties); accepting it applies nothing.
+- **`probe-questions` runs signet-wide, 20 records a day** (PR 8), rather
+  than per bounty.
 - **Observation counts are flushed to `server.db` once a minute and at
   shutdown** (PR 6a), not on every call: every `server.db` write is shipped
   by its backup stream, and a write per prompt would keep it busy. A crash
@@ -774,7 +783,19 @@ trigger, and repeats reworded.
 - **`cmd/mandalore`**: `mandalore upkeep revert JOB`.
 - **Docs**: the droid note, `docs/server.md`.
 
-### PR 8: the remaining jobs and the note
+### PR 8: the remaining jobs and the note (as built)
+
+As planned below, with the build decisions in the droid note: each job's
+actions (`state`, `file`, `describe`, `probe`, and the proposal kinds
+`file` and `note`), the triggers as one incremental scan, the health
+warning for jobs unclaimed 3 days, and `eval --signet`'s sets. Also built:
+`memory.Batch`'s `Move` and `NameScope`. Tests: each job in
+`internal/droid` (applied, proposed, stale, refused), the triggers, the
+three jobs over MCP by a droid installation (acceptance 5 with PR 7's
+tidy), and `eval --signet` on a synthetic signet (figures only, the signet
+unchanged, the worktree refused). The note's open questions record what
+build 2 settled.
+
 
 - **`internal/droid` and `internal/server/upkeep.go`**: `bounty-upkeep`
   (five or more journal entries since the state record changed;

@@ -87,6 +87,13 @@ type DecideInput struct {
 // droidInstructions are a job type's instructions, from the Creed's droid
 // section.
 var droidInstructions = map[string]string{
+	droid.TypeBountyUpkeep: "Keep one bounty's state current from its journal, reading with bounty_prime, search and get. Report a state action that writes the bounty's project-state record " +
+		"(or corrects it, naming its current revision IDs) from the journal entries since it last changed; a file action for each signet-wide record that clearly belongs in this bounty " +
+		"(its current revision and move IDs); and a describe action if the bounty has no name. Where several bounties could fit a record, propose a file with the bounty and a rationale instead.",
+	droid.TypeOrganisationAudit: "Audit how the signet is organised, reading with bounty_list, bounty_prime, search and get. Report propose actions only: a note for each catch-all bounty, " +
+		"near-duplicate bounty names, or other finding (with the record it concerns, if one), and a file for each signet-wide record that belongs in a bounty. Nothing is applied; the user decides each.",
+	droid.TypeProbeQuestions: "Write probe questions for the records in the job's inputs, reading each with get. For each record, a probe action with 1–5 questions it answers, in other words " +
+		"than the record's own; optionally a probe action without a record holding near-miss questions no record answers. They test this signet's retrieval privately.",
 	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
 		"Report revise actions only for an older fact or project-state record, saying which newer record replaces it; everything else (withdrawing a duplicate or replaced record, " +
 		"resolving a contradiction, anything touching a decision or preference) as a propose action with a rationale. Name each record's current revision IDs. Write nothing else.",
