@@ -252,7 +252,7 @@ func TestSnapshotCopyIsSafeOutsideTheLock(t *testing.T) {
 	if dump(t, out) != dump(t, r.path) || newestWrite(t, out) != newestWrite(t, r.path) {
 		t.Fatal("snapshot plus segments doesn't equal the live signet")
 	}
-	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true); !res.OK {
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0); !res.OK {
 		t.Fatalf("drill: %+v", res)
 	}
 }
