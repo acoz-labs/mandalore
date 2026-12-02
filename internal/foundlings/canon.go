@@ -417,15 +417,15 @@ func (m *Manager) fetchCanon(ctx context.Context, root string, reg memory.Foundl
 		return r, err
 	}
 	defer os.RemoveAll(stage)
-	if err = m.phase(ctx, reg.FoundlingID, phase); err != nil {
-		return r, err
-	}
 	if _, err = canonGit(ctx, stage, m.canonTransport != nil, "init", "--quiet"); err != nil {
 		return r, err
 	}
 	locator := reg.Source.Locator
 	if m.canonTransport != nil {
 		locator = m.canonTransport(locator)
+	}
+	if err = m.phase(ctx, reg.FoundlingID, phase); err != nil {
+		return r, err
 	}
 	if _, err = canonGit(ctx, stage, m.canonTransport != nil, "fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", locator, "refs/heads/"+reg.Branch); err != nil {
 		return r, err

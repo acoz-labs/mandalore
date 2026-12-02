@@ -20,8 +20,9 @@ type Manager struct {
 	memory         *memory.Service
 	canonTransport func(string) string
 	clock          func() time.Time
-	// phaseHook runs as each canon fetch phase ("fetch", "materialize")
-	// starts, in tests only, to stall or fail it.
+	// phaseHook runs in tests only, to stall or fail a canon fetch: with
+	// "fetch" just before the transport fetch, and with "materialize" as
+	// materialization starts.
 	phaseHook func(ctx context.Context, id, phase string) error
 	// canonDeadline bounds a canon refresh's budgets; nil is
 	// context.WithDeadline. Tests replace it to expire a budget at a point
