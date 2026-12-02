@@ -293,7 +293,9 @@ that work across every kind of item.
 - **Large uploads.** An MCP request body is read by the server, after
   authentication, never before; nothing earlier reads it.
   - **Every request.** The first 64 KiB are read under a 30 s deadline,
-    with at most 8 requests in flight per device.
+    with at most 8 bodies being read at once per device (a request
+    leaves the count once its body is in, so long-lived streams such as
+    `subscriptions/listen` hold no place, nor keep heavy upkeep waiting).
   - **Who may send more.** A body past 64 KiB must be one `tools/call` of
     `attachment_save` or `chaincode_capture`, with `method` and
     `params.name` before the arguments. The Go SDK's client sends them so,
@@ -302,9 +304,15 @@ that work across every kind of item.
   - **Slots.** A large body then takes its device's one large-body slot
     (busy: 503 at once) and the server's one (waited for 10 s, else 503
     with `Retry-After`). Both are held until the response is written.
-  - **The rest of the body.** Up to 11 MiB in all, under a 120 s
-    deadline, which is cleared once the body is in. 11 MiB in 120 s
-    needs about 94 KB/s upstream.
+  - **The rest of the body.** Up to 11 MiB in all, declared by
+    `Content-Length` (a chunked large body is 411) and read into one
+    buffer of that size, under a deadline of 30 s plus 1 s per 256 KiB
+    (74 s for 11 MiB), which is cleared once the body is in. A slow sender
+    gives the server's slot back rather than keeping it.
+  - **One tool.** `method` and `params.name` are read with no key twice
+    in the prefix, and the call is pinned to that tool: if the SDK
+    dispatches another (a duplicate key past the prefix), it is
+    `input.invalid`.
   - **The SDK.** It reads that one buffer. Its own limit is a second
     bound: 11 MiB only for clients offered the tools, 64 KiB for the
     rest.
