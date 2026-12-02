@@ -17,6 +17,9 @@ func (s *Store) checkFoundlingVisibility(recordID string, origin *ExternalOrigin
 	if s.Signet.Version == 1 {
 		return nil
 	}
+	if s.db != nil {
+		return s.checkOriginCitations(recordID, origin)
+	}
 	records, err := s.revisions()
 	if err != nil {
 		return err
@@ -46,6 +49,31 @@ func (s *Store) checkFoundlingVisibility(recordID string, origin *ExternalOrigin
 			if o != nil && o.SourceIdentity == origin.SourceIdentity && o.RelativeLocator == origin.RelativeLocator && o.ContentSHA256 == origin.ContentSHA256 {
 				return ErrVisibilityWithheld
 			}
+		}
+	}
+	return nil
+}
+
+// checkOriginCitations is checkFoundlingVisibility on a SQLite signet. It
+// reads only the records that cite the promoted content hash, plus the
+// target record, by index, and validates their histories; the whole graph
+// is validated by the database check (#320).
+func (s *Store) checkOriginCitations(recordID string, origin *ExternalOrigin) error {
+	h, cites, err := s.db.promotionCandidates(recordID, origin.ContentSHA256)
+	if err != nil {
+		return err
+	}
+	states, err := s.historyStates(h.revisions, h.events, h.moves, nil)
+	if err != nil {
+		return err
+	}
+	if recordID != "" && visibilityWithheld(states[recordID].State) {
+		return ErrVisibilityWithheld
+	}
+	for _, c := range cites {
+		o := c.origin
+		if visibilityWithheld(states[c.recordID].State) && o.SourceIdentity == origin.SourceIdentity && o.RelativeLocator == origin.RelativeLocator && o.ContentSHA256 == origin.ContentSHA256 {
+			return ErrVisibilityWithheld
 		}
 	}
 	return nil

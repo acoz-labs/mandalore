@@ -60,6 +60,17 @@ func newRowSignet(t *testing.T) rowSignet {
 	return x
 }
 
+// currentHeads is a record's state from its own history, which a fault in
+// another record doesn't stop.
+func currentHeads(t *testing.T, s *Service, recordID string) VisibilityState {
+	t.Helper()
+	_, st, ok, err := s.store.recordState(recordID)
+	if err != nil || !ok {
+		t.Fatalf("record %s: %v", recordID, err)
+	}
+	return st
+}
+
 // stored counts the rows a save would add.
 func (x rowSignet) stored(t *testing.T) int {
 	t.Helper()
@@ -239,8 +250,9 @@ func copyRevision(from, id, summary string) []string {
 }
 
 // A record whose stored history is already invalid refuses every save to
-// it, and not as the caller's fault; a save to another record succeeds; and
-// withdraw and move, which still validate the whole graph, refuse anywhere.
+// it, and not as the caller's fault; a save to another record succeeds.
+// Withdraw, restore and move do the same: refused on the faulty record,
+// accepted on another (#320).
 func TestRecordSaveRefusesARecordWithInvalidHistory(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -284,17 +296,15 @@ func TestRecordSaveRefusesARecordWithInvalidHistory(t *testing.T) {
 				`INSERT INTO visibility_event_observed (event_id, revision_id) VALUES ('visibility-cyclea', '` + x.head.ID + `'), ('visibility-cycleb', '` + x.head.ID + `')`,
 			}
 		}},
-		{"13 move cycle", func(x rowSignet) []string {
-			return []string{
-				`INSERT INTO record_moves (move_id, record_id, to_scope, reason, write_id) SELECT 'move-cyclea', r.record_id, rec.saved_scope, 'x', r.write_id FROM revisions r JOIN records rec USING (record_id) WHERE r.revision_id = '` + x.head.ID + `'`,
-				`INSERT INTO record_moves (move_id, record_id, to_scope, reason, write_id) SELECT 'move-cycleb', r.record_id, rec.saved_scope, 'x', r.write_id FROM revisions r JOIN records rec USING (record_id) WHERE r.revision_id = '` + x.head.ID + `'`,
-				`INSERT INTO record_move_parents (move_id, parent_id) VALUES ('move-cyclea', 'move-cycleb'), ('move-cycleb', 'move-cyclea')`,
-				`INSERT INTO record_move_observed (move_id, revision_id) VALUES ('move-cyclea', '` + x.head.ID + `'), ('move-cycleb', '` + x.head.ID + `')`,
-			}
-		}},
+		{"13 move cycle", func(x rowSignet) []string { return moveCycle(x.head.ID) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newRowSignet(t)
+			// Withdrawn first, so a restore of it can be tried.
+			if _, err := x.s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: x.target.RecordID, ContentHeads: []string{x.head.ID}, VisibilityHeads: []string{}, Reason: "Synthetic withdrawal"}); err != nil {
+				t.Fatal(err)
+			}
+			targetHeads := currentHeads(t, x.s, x.target.RecordID)
 			corrupt(t, x.s, c.sql(x)...)
 			r, src := x.correction(t)
 			before := x.stored(t)
@@ -308,13 +318,42 @@ func TestRecordSaveRefusesARecordWithInvalidHistory(t *testing.T) {
 			if _, err := x.s.Remember(syntheticWrite(300)); err != nil {
 				t.Fatalf("a save into another record: %v", err)
 			}
-			// Whole-graph writes still refuse while any record is invalid.
-			heads := []string{x.other.ID}
-			if _, err := x.s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: x.other.RecordID, ContentHeads: heads, VisibilityHeads: []string{}, Reason: "x"}); err == nil {
-				t.Fatal("a withdrawal passed on an invalid graph")
+			// Withdraw, restore and move of the faulty record refuse, with
+			// nothing written, and not as stale heads or bad input.
+			for name, write := range map[string]func() error{
+				"withdraw": func() error {
+					_, err := x.s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: x.target.RecordID, ContentHeads: targetHeads.ContentHeads, VisibilityHeads: targetHeads.VisibilityHeads, Reason: "x"})
+					return err
+				},
+				"restore": func() error {
+					_, err := x.s.ChangeVisibility(context.Background(), "restore", VisibilityWrite{RecordID: x.target.RecordID, ContentHeads: targetHeads.ContentHeads, VisibilityHeads: targetHeads.VisibilityHeads, Reason: "x"})
+					return err
+				},
+				"move": func() error {
+					_, err := x.s.Move(MoveWrite{RecordID: x.target.RecordID, Scope: Scope{Kind: "project", ID: "project-third"}, ContentHeads: targetHeads.ContentHeads, MoveHeads: []string{}, Reason: "x"})
+					return err
+				},
+			} {
+				before := x.stored(t)
+				if err := write(); err == nil || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrStaleHeads) {
+					t.Fatalf("a %s of a record with invalid history: %v", name, err)
+				}
+				if x.stored(t) != before {
+					t.Fatalf("a refused %s stored rows", name)
+				}
 			}
-			if _, err := x.s.Move(MoveWrite{RecordID: x.other.RecordID, Scope: Scope{Kind: "project", ID: "project-third"}, ContentHeads: heads, MoveHeads: []string{}, Reason: "x"}); err == nil {
-				t.Fatal("a move passed on an invalid graph")
+			// The same writes on valid records of this signet succeed.
+			st := currentHeads(t, x.s, x.other.RecordID)
+			if _, err := x.s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: x.other.RecordID, ContentHeads: st.ContentHeads, VisibilityHeads: st.VisibilityHeads, Reason: "x"}); err != nil {
+				t.Fatalf("a withdrawal of another record: %v", err)
+			}
+			st = currentHeads(t, x.s, x.other.RecordID)
+			if _, err := x.s.ChangeVisibility(context.Background(), "restore", VisibilityWrite{RecordID: x.other.RecordID, ContentHeads: st.ContentHeads, VisibilityHeads: st.VisibilityHeads, Reason: "x"}); err != nil {
+				t.Fatalf("a restore of another record: %v", err)
+			}
+			st = currentHeads(t, x.s, x.moved.RecordID)
+			if _, err := x.s.Move(MoveWrite{RecordID: x.moved.RecordID, Scope: Scope{Kind: "project", ID: "project-third"}, ContentHeads: st.ContentHeads, MoveHeads: st.Placement.MoveHeads, Reason: "x"}); err != nil {
+				t.Fatalf("a move of another record: %v", err)
 			}
 			check, err := CheckDB(x.s.Root())
 			if err != nil || check.Validation == "" {
@@ -334,9 +373,10 @@ func TestDatabaseRefusesWhatItHolds(t *testing.T) {
 	}
 	defer raw.Close()
 	for name, statements := range map[string][]string{
-		"2 duplicate revision ID": copyRevision(x.head.ID, x.head.ID, "summary"),
-		"8 missing parent":        {"INSERT INTO revision_parents (revision_id, parent_id) VALUES ('" + x.head.ID + "', 'revision-missing')"},
-		"15 unknown scope":        {`INSERT INTO records (record_id, kind, saved_scope, created_write) SELECT 'record-noscope', 'fact', 'project:project-missing', write_id FROM revisions WHERE revision_id = '` + x.head.ID + `'`},
+		"2 duplicate revision ID":    copyRevision(x.head.ID, x.head.ID, "summary"),
+		"8 missing parent":           {"INSERT INTO revision_parents (revision_id, parent_id) VALUES ('" + x.head.ID + "', 'revision-missing')"},
+		"8 move to an unknown scope": {`INSERT INTO record_moves (move_id, record_id, to_scope, reason, write_id) SELECT 'move-noscope', record_id, 'project:project-missing', 'x', write_id FROM revisions WHERE revision_id = '` + x.head.ID + `'`},
+		"15 unknown scope":           {`INSERT INTO records (record_id, kind, saved_scope, created_write) SELECT 'record-noscope', 'fact', 'project:project-missing', write_id FROM revisions WHERE revision_id = '` + x.head.ID + `'`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tx, err := raw.Begin()

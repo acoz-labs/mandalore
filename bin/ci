@@ -96,9 +96,11 @@ go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanit
 # on boards built to cost the most, timed on a plain build only (#312 PR 7).
 go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopAtTheBudget)$' ./internal/holotable/render/
 # A save's work and cost don't grow with the signet (#301), nor a puck
-# save's (#312 PR 3): a deterministic row count and 2x ratio guards. Single-goroutine, so they skip under -race
-# (about 140 s there) and run here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet)$' ./internal/memory/
+# save's (#312 PR 3), nor a withdraw's, restore's, move's or foundling
+# promotion's (#320): deterministic row counts and 2x ratio guards.
+# Single-goroutine, so they skip under -race (about 140 s there) and run
+# here on a plain build.
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet)$' ./internal/memory/
 # The extractor's page-set scores, its hostile-input table and its
 # end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
 # when the race detector instruments it; single-goroutine, so they skip

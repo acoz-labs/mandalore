@@ -361,15 +361,10 @@ func (s *Service) prepareMove(in MoveWrite) (*RecordMove, MoveReceipt, error) {
 	if err := checkMoveHeads("expected_move_heads", in.MoveHeads, 0); err != nil {
 		return nil, out, err
 	}
-	records, err := s.store.revisions()
+	state, ok, resolve, err := s.moveTarget(in.RecordID)
 	if err != nil {
 		return nil, out, err
 	}
-	states, err := s.store.validateGraphState(records, nil)
-	if err != nil {
-		return nil, out, err
-	}
-	state, ok := states[in.RecordID]
 	if !ok {
 		return nil, out, invalidInput("record not found; copy record_id from a search result or the record's history")
 	}
@@ -389,15 +384,45 @@ func (s *Service) prepareMove(in MoveWrite) (*RecordMove, MoveReceipt, error) {
 		return nil, out, nil
 	}
 	m := RecordMove{Version: 1, ID: NewID("move"), RecordID: in.RecordID, Scope: in.Scope, Observed: append([]string{}, state.ContentHeads...), Parents: append([]string{}, p.MoveHeads...), Reason: in.Reason, RecordedAt: s.writeTime(), Authorship: s.author}
-	moves, err := s.store.moves()
-	if err != nil {
-		return nil, out, err
-	}
-	if _, err := ResolvePlacements(records, append(moves, m), s.ID(), memoizeDeviceValidation(s.store.deviceExists)); err != nil {
+	if err := resolve(m); err != nil {
 		return nil, out, err
 	}
 	out.ID, out.Moved = m.ID, true
 	return &m, out, nil
+}
+
+// moveTarget is a record's current state and a function that validates a
+// new move for it. On a SQLite signet both read only that record's history,
+// and the move's ID is checked against every stored ID (#320); a file
+// signet validates the whole graph.
+func (s *Service) moveTarget(recordID string) (VisibilityState, bool, func(RecordMove) error, error) {
+	if s.store.db != nil {
+		h, state, ok, err := s.store.recordState(recordID)
+		return state, ok, func(m RecordMove) error {
+			if err := s.store.db.unusedIDs(m.ID); err != nil {
+				return err
+			}
+			_, err := s.store.historyStates(h.revisions, h.events, append(h.moves, m), nil)
+			return err
+		}, err
+	}
+	records, err := s.store.revisions()
+	if err != nil {
+		return VisibilityState{}, false, nil, err
+	}
+	states, err := s.store.validateGraphState(records, nil)
+	if err != nil {
+		return VisibilityState{}, false, nil, err
+	}
+	state, ok := states[recordID]
+	return state, ok, func(m RecordMove) error {
+		moves, err := s.store.moves()
+		if err != nil {
+			return err
+		}
+		_, err = ResolvePlacements(records, append(moves, m), s.ID(), memoizeDeviceValidation(s.store.deviceExists))
+		return err
+	}, nil
 }
 
 // publishMove writes a prepared move. The caller holds the writer lock.
