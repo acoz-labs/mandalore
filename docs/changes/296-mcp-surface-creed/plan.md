@@ -52,7 +52,39 @@ Acceptance items, by the PR that proves them:
 | 6 | The lead hands over the merged commit and local commands for the private run | Not a PR deliverable: PR 3 and PR 4a document the commands in `docs/development.md` that the lead hands over |
 | 7 | Merged after review; no tag, release or deploy | Every PR |
 
-### Deviations from the note, known now
+### Closing (PR 8): build 2 as merged
+
+Every acceptance item, by the merged PR that proved it:
+
+| # | Acceptance item | Proved by |
+| --- | --- | --- |
+| 1 | Every 2.x memory tool's job reachable through the new surface, a test per row; the 9 foundling tools still pass | #305 (PR 5: a 3.0 test per row beside the 2.x tools) and #308 (PR 6b: the 2.x names gone, every row on 3.0 tools alone); the foundling tests pass unchanged in every PR's `bin/ci` |
+| 2 | The public evaluation, rules gate, meets or beats 2.5.1 on every set, per question | #302 (PR 2: the baseline and per-question report) and #304 (PR 4a: keyword-only identical in `bin/ci`, hybrid with the real model on every set, held-out included); #309 (PR 4b) left the rules gate's results unchanged |
+| 3 | A harness configured only from the Creed passes a scripted session | #307 (PR 6a), over Streamable HTTP with an OAuth installation; #310 (PR 7) added the `proposals` duty to it |
+| 4 | With the embedder stopped every tool answers, keyword-only, and `signet_status` says so | #303 (PR 3), #304 (PR 4a) and #307 (PR 6a: every served tool); #308 and #310 kept the test to the served set |
+| 5 | The droid claims, performs and reports each of the four jobs on a synthetic signet; a withdrawal arrives as a proposal | #310 (PR 7: `tidy`, the withdrawal as a proposal) and PR 8 (this PR: `bounty-upkeep`, `organisation-audit`, `probe-questions`) |
+| 6 | The lead hands over the merged commit and local commands for the private run | Not a PR deliverable: `docs/development.md` holds the commands (#303, #304, #309) |
+| 7 | Merged to `main` after review; no tag, release or deploy | Every PR, each reviewed and merged; no tag, release, candidate or deploy, and the plugin and marketplace unchanged |
+
+**Deviations as built.** The list below is complete as built, and each one
+is folded back into its design note's build decisions:
+02-retrieval (#296 and #296 PR 4b), 05-mcp-surface (#296 PR 5 and PR 6b),
+06-creed-and-armorer (#296 PR 6a and PR 7), 10-upkeep (#296 PR 3) and
+11-droid (#296 PR 7 and PR 8).
+
+**Open questions this build settled**, in the notes' own lists:
+- fusion weights: plain fusion with fitted constants (02);
+- hook output shapes: `hook-json` and `text` (05);
+- several droids: claim by job type, one job per droid (11);
+- proposal fatigue, in part: no proposing job while open proposals are at
+  their limit, no repeat of an open or declined action (11).
+
+Still open, for later builds or 3.0.0 acceptance: the second-stage model
+and the fitted gate's adoption and stability at scale (02); shortened
+vectors (02); duplicate-pair hand-off to `tidy` (11); the notes' other
+questions.
+
+### Deviations from the notes, as built
 
 Each is written into the note by the PR that makes it.
 
