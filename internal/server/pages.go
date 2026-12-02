@@ -803,7 +803,7 @@ func (s *Server) chaincodePage(w http.ResponseWriter, r *http.Request, session *
 		}
 	}
 	var body bytes.Buffer
-	if err := holotable.RenderChaincode(&body, p); err != nil {
+	if err := renderChaincode(&body, p); err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -816,6 +816,10 @@ func (s *Server) chaincodePage(w http.ResponseWriter, r *http.Request, session *
 	h.Set("Referrer-Policy", "same-origin")
 	_, _ = w.Write(body.Bytes())
 }
+
+// renderChaincode writes the page; a hook the browser test replaces with
+// one that doesn't escape the text, to show the policy holds alone.
+var renderChaincode = holotable.RenderChaincode
 
 // chaincodePolicyFor is the chain-code page's policy: the puck page's, with
 // no script at all. A hook the browser test replaces to show escaping holds

@@ -370,6 +370,50 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   `sandbox`. The calibration serves the same snapshot inline as
   `text/html`, and all four canaries fire.
 
+### Build decisions (issue 4, #330 PR 6)
+
+- **Writing citations.** `memory_save` takes `cites` beside `record`, as
+  it takes `puck`; `puck_save` takes `cites` on a block change. Each is
+  checked and stored in the version's own transaction: at most 20, one
+  of page, heading path and range or none, a quote of at most 500 bytes
+  and not with a range. A quote is found after white-space
+  normalization, first in the page or section named, and the stored
+  locator holds its exact code-point range. A section runs from its
+  heading to the next heading at the same or a higher level. A bookmark
+  or an image without text is cited whole. Refusals name fields and
+  limits, never the caller's text.
+- **Carrying forward.** Omitted `cites` copies the parents' citations to
+  the new version, one row per chain code and locator across parents,
+  in one read per parent; `[]` clears them. A carried citation of a
+  chain code removed since is dropped, and the receipt's
+  `dropped_citations` names it, a replay included. A cites-only block
+  change makes a new version; a removed block's version cites nothing,
+  so `cites` with `remove` is refused. Withdrawal makes no version and
+  carries nothing. A correction carrying 20,000 citations took 0.76 s
+  (`TestCarryingManyCitations`, bound 10 s).
+- **Reading them.** `get` shows each version's first 20 citations and
+  their count; `citation_offset` pages the first revision on a record's
+  page, or a block's current version.
+- **Checking them.** `CheckDB`, import and `migrate verify` check that a
+  citation's chain code exists, that a removed chain code has no text,
+  and that each citation of a chain code with text has its range inside
+  the text and a quote matching it. Each text is read once, however
+  many citations it has: 1,000 citations into one 2 MiB text check in
+  about the time 10 do, and the guard fails when the text is re-read per
+  citation.
+- **The page.** `/c/<chaincode-id>` joins the owner pages: sign-in first,
+  then the title, origin, captures (a supplied file's URL marked
+  "claimed, not verified"), the text as escaped text with
+  `?cit=<citation-id>`'s range marked when that citation is of this chain
+  code, and the download link. Its policy allows no script at all.
+- **Inline cites.** A `<cite data-chaincode>` in an `html` block links
+  to the page only when the block's version cites that chain code, in a
+  link of class `cite-link` that the sanitizer can't produce; the page's
+  editor unwraps those links before it reads a block back, as it drops
+  host labels. Other cites stay as they were.
+- **The `cite` duty** (06) joins the Creed: capture, then cite. It is
+  seen when an installation calls `chaincode_capture`.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep

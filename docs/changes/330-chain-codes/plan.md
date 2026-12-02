@@ -88,6 +88,7 @@ it.
 | Removal proposals are signet-wide (chain codes have no bounty), so they show at session start under the existing one-line rule. At most 20 candidates per `organisation-audit` job, oldest first, within 8 KiB of inputs | 11, Proposals | 8 |
 | Context labels for chain-code pieces are keyed by the chain code (its text never changes); attachment labels by attachment version, so a new version retires them without build 3's write-order rule | 01, `context_labels`; 11, build decisions | 8 |
 | `/b/<sha256>` refuses a blob named only by removed chain codes, so a removed snapshot stops being served at once; board images and attachments are unaffected. The bytes stay in the database, exports and backups until the weekly sweep deletes them 30 days later | 01, Blobs; 12, Removal | 8 |
+| `get` shows each version's first 20 citations with their count; `citation_offset` pages the first revision on a record's page, or a block's current version, so a record citing 20,000 chain codes stays readable. The Creed gains the `cite` duty (capture, then cite), seen when an installation calls `chaincode_capture`, within the unreleased version 6. The heading parser moves to `internal/textformat`, which storage may import (the memory package's dependency rule forbids `internal/extract`) | 05, Tools; 06, Duties; 12, Citations | 6 |
 
 ## Files that change
 

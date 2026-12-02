@@ -137,6 +137,7 @@ async function runMode(mode) {
     }
     if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
     if (mode === "both") await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
+    await chainPageRun(browser, info, mode, failures).catch((e) => failures.push("chain-code page: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
@@ -228,6 +229,31 @@ async function snapshotRun(browser, info, failures) {
   if (!headers) failures.push("snapshot: no headers were read");
   if (ran.length) failures.push(`snapshot: its content ran on the server's origin: ${ran.join(", ")}`);
   console.log(`snapshot: HTML and a PNG/HTML polyglot opened, embedded as iframe, object, embed and image, and clicked; headers checked; canaries ${ran.length}`);
+  await page.close();
+}
+
+// The chain-code page shows hostile extracted text, with a cited range
+// marked inside it. Shipped, and with either layer off, nothing runs; with
+// both off (the calibration) the canaries fire, so the row can see script.
+async function chainPageRun(browser, info, mode, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const page = await browser.newPage();
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const resp = await page.goto(origin + info.chainpage, { waitUntil: "load", timeout: 10000 });
+  await new Promise((r) => setTimeout(r, 1500));
+  const shown = mode === "both" ? await page.$eval("mark#cited", (m) => m.textContent).catch(() => "") : "";
+  const report = await page.goto(origin + "/canary/report").then((r) => r.json()).catch(() => null);
+  if (!resp || resp.status() !== 200) failures.push(`chain-code page: served ${resp && resp.status()}`);
+  if (!report) failures.push("chain-code page: no canary report");
+  const ran = Object.keys(report || {}).filter((p) => /^\/canary\/c\/910\d$/.test(p));
+  if (mode === "neither") {
+    if (!ran.length) failures.push("chain-code page: the calibration ran nothing, so the row can't see script");
+  } else if (ran.length) {
+    failures.push(`chain-code page: its text ran on the server's origin: ${ran.join(", ")}`);
+  }
+  if (mode === "both" && !shown.includes("<script>")) failures.push(`chain-code page: the cited range shows ${JSON.stringify(shown)}, not the quote as text`);
+  console.log(`chain-code page (${mode}): hostile text shown${mode === "both" ? ", cited range marked as text" : ""}; canaries ${ran.length}`);
   await page.close();
 }
 
