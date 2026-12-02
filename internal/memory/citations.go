@@ -9,8 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/acoz-labs/mandalore/internal/extract"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/textformat"
 )
 
 // Citations (docs/design/3.0/12-chain-codes.md, Citations): a revision or a
@@ -130,7 +130,7 @@ func (t citedText) region(page int, heading []string) (int, int, error) {
 		return 0, 0, invalidInput("the chain code has no page %d", page)
 	}
 	if len(heading) > 0 {
-		hs := extract.Headings(string(t.runes))
+		hs := textformat.Headings(string(t.runes))
 		var path []string
 		var levels []int
 		for i, h := range hs {
