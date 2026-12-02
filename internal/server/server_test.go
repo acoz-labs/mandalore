@@ -210,7 +210,7 @@ func TestSignetsAreIsolated(t *testing.T) {
 		t.Fatalf("unknown token on B: status %d", code)
 	}
 	bWrites := count(t, b.Database, "writes")
-	_, text := call(t, connect(t, h, "/s/a/mcp", writeToken), "memory_remember", rememberArgs("isolation-request-0001", "Alpha only marker"))
+	_, text := call(t, connect(t, h, "/s/a/mcp", writeToken), "memory_save", rememberArgs("isolation-request-0001", "Alpha only marker"))
 	receipt(t, text)
 	if !containsText(t, a.Database, "Alpha only marker") {
 		t.Fatal("A's write missing from A")
@@ -243,9 +243,9 @@ func TestWritesRecordTheClient(t *testing.T) {
 	c := testConfig(t, a)
 	_, h, _ := startServer(t, c)
 	session := connect(t, h, "/mcp", writeToken)
-	_, text := call(t, session, "memory_remember", rememberArgs("authorship-request-01", "Recorded by c1"))
+	_, text := call(t, session, "memory_save", rememberArgs("authorship-request-01", "Recorded by c1"))
 	saved := receipt(t, text)
-	_, text = call(t, session, "memory_journal_append", map[string]any{"request_id": "authorship-journal-01", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic outcome by c1."}})
+	_, text = call(t, session, "journal_add", map[string]any{"request_id": "authorship-journal-01", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic outcome by c1."}})
 	entry := receipt(t, text)
 	devices := clientDevices(t, c, "a")
 	if devices["c1"] == "" {
@@ -302,32 +302,32 @@ func TestRequestIDReplay(t *testing.T) {
 	defer stop()
 	s, h, _ := startServerUntil(t, ctx, c)
 	session := connect(t, h, "/mcp", writeToken)
-	_, text := call(t, session, "memory_remember", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
+	_, text := call(t, session, "memory_save", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
 	first := receipt(t, text)
-	_, text = call(t, session, "memory_remember", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
+	_, text = call(t, session, "memory_save", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
 	if again := receipt(t, text); again.ID != first.ID || again.RecordID != first.RecordID || !again.Durable {
 		t.Fatalf("identical retry changed receipt: %+v vs %+v", again, first)
 	}
-	r, text := call(t, session, "memory_remember", rememberArgs("fixture-request-0001", "Different input"))
+	r, text := call(t, session, "memory_save", rememberArgs("fixture-request-0001", "Different input"))
 	if !r.IsError || !strings.Contains(text, "request.conflict") {
 		t.Fatalf("changed input accepted: %s", text)
 	}
-	if r, _ := call(t, session, "memory_remember", rememberArgs("short", "Too short a key")); !r.IsError {
+	if r, _ := call(t, session, "memory_save", rememberArgs("short", "Too short a key")); !r.IsError {
 		t.Fatal("short request_id accepted")
 	}
 	journal := map[string]any{"request_id": "fixture-journal-0001", "entry": map[string]any{"kind": "outcome", "summary": "Synthetic outcome."}}
-	_, text = call(t, session, "memory_journal_append", journal)
+	_, text = call(t, session, "journal_add", journal)
 	firstEntry := receipt(t, text)
-	_, text = call(t, session, "memory_journal_append", journal)
+	_, text = call(t, session, "journal_add", journal)
 	if receipt(t, text).ID != firstEntry.ID {
 		t.Fatal("journal retry changed receipt")
 	}
 	// Keys are namespaced by client: c2's identical key is a new operation.
-	_, text = call(t, connect(t, h, "/mcp", "token-c2-read-write"), "memory_remember", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
+	_, text = call(t, connect(t, h, "/mcp", "token-c2-read-write"), "memory_save", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
 	if other := receipt(t, text); other.ID == first.ID {
 		t.Fatal("clients share idempotency keys")
 	}
-	_, recalled := call(t, session, "memory_recall", map[string]any{"query": "synthetic fixtures"})
+	_, recalled := call(t, session, "search", map[string]any{"query": "synthetic fixtures"})
 	if strings.Count(recalled, "Use synthetic fixtures.") != 2 {
 		t.Fatalf("retries duplicated memory: %s", recalled)
 	}
@@ -337,7 +337,7 @@ func TestRequestIDReplay(t *testing.T) {
 	s.wait()
 	s.Close()
 	_, h2, _ := startServer(t, c)
-	_, text = call(t, connect(t, h2, "/mcp", writeToken), "memory_remember", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
+	_, text = call(t, connect(t, h2, "/mcp", writeToken), "memory_save", rememberArgs("fixture-request-0001", "Use synthetic fixtures."))
 	if receipt(t, text).ID != first.ID {
 		t.Fatal("restart lost the receipt")
 	}
@@ -359,26 +359,26 @@ func TestReadScopeHasNoWriteTools(t *testing.T) {
 		return names
 	}
 	read, write := tools(readToken), tools(writeToken)
-	for _, name := range append([]string{"memory_context"}, readTools...) {
+	for _, name := range append([]string{"memory_context"}, readTools3...) {
 		if !read[name] || !write[name] {
 			t.Fatalf("read tool %s missing", name)
 		}
 	}
-	for _, name := range append([]string{"memory_remember", "memory_journal_append", "memory_name_scope", "memory_move"}, writeTools...) {
+	for _, name := range writeTools3 {
 		if read[name] || !write[name] {
 			t.Fatalf("write tool %s: read=%v write=%v", name, read[name], write[name])
 		}
 	}
-	if len(read) != len(readTools)+1+len(readTools3) || len(write) != len(readTools)+len(writeTools)+5+len(readTools3)+len(writeTools3) {
+	if len(read) != 1+len(readTools3) || len(write) != 1+len(readTools3)+len(writeTools3) {
 		t.Fatalf("unexpected tools: %v", write)
 	}
-	r, err := connect(t, h, "/mcp", readToken).CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_remember", Arguments: rememberArgs("read-only-request-01", "Must not save")})
+	r, err := connect(t, h, "/mcp", readToken).CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_save", Arguments: rememberArgs("read-only-request-01", "Must not save")})
 	if err == nil && !r.IsError {
 		t.Fatal("read client wrote through MCP")
 	}
 	// The call path refuses writes by scope too, not only by tool listing.
 	g := s.signets["/mcp"]
-	for _, name := range append([]string{"memory_remember"}, writeTools3...) {
+	for _, name := range writeTools3 {
 		if res := g.call(context.Background(), Client{ID: "r1", Kind: "claude.ai", Scope: ScopeRead}, name, []byte(`{}`)); !res.IsError || !strings.Contains(textOf(res), "access.denied") {
 			t.Fatalf("read client %s accepted by call path: %s", name, textOf(res))
 		}
@@ -401,7 +401,7 @@ func TestBackupShipsAndRetries(t *testing.T) {
 	}
 	s, h, _ := startServer(t, c)
 	session := connect(t, h, "/mcp", writeToken)
-	_, text := call(t, session, "memory_remember", rememberArgs("backup-request-00001", "First backup"))
+	_, text := call(t, session, "memory_save", rememberArgs("backup-request-00001", "First backup"))
 	if got := receipt(t, text); got.Backup != "pending" || !got.Durable {
 		t.Fatalf("receipt %+v", got)
 	}
@@ -431,13 +431,13 @@ func TestBackupShipsAndRetries(t *testing.T) {
 	if err := os.Rename(dest, hidden); err != nil {
 		t.Fatal(err)
 	}
-	_, text = call(t, session, "memory_remember", rememberArgs("backup-request-00002", "Second backup"))
+	_, text = call(t, session, "memory_save", rememberArgs("backup-request-00002", "Second backup"))
 	receipt(t, text)
 	eventually(t, 5*time.Second, "status reports failing", func() bool {
 		st, err := Status(context.Background(), c)
 		return err == nil && len(st[0].Backup) == 1 && st[0].Backup[0].State == "failing"
 	})
-	_, text = call(t, session, "memory_remember", rememberArgs("backup-request-00003", "Third backup"))
+	_, text = call(t, session, "memory_save", rememberArgs("backup-request-00003", "Third backup"))
 	if got := receipt(t, text); got.Backup != "failing" || !got.Durable {
 		t.Fatalf("receipt with the destination missing %+v", got)
 	}
@@ -474,7 +474,7 @@ func TestLoopbackTrustAndHTTPBoundary(t *testing.T) {
 	if init.Instructions != creed.Instructions(false) {
 		t.Fatal("read instructions not served")
 	}
-	if _, text := call(t, session, "memory_scopes", map[string]any{}); !strings.Contains(text, `"ok":true`) {
+	if _, text := call(t, session, "bounty_list", map[string]any{}); !strings.Contains(text, `"ok":true`) {
 		t.Fatal(text)
 	}
 	for _, tc := range []struct {

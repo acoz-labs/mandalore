@@ -87,7 +87,7 @@ func TestMemoryContextAnswersInHookEnvelope(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	session := connect(t, h, "/mcp", writeToken)
-	call(t, session, "memory_remember", rememberArgs("context-envelope-01", "The zebrafinch build cache rotates on Tuesdays."))
+	call(t, session, "memory_save", rememberArgs("context-envelope-01", "The zebrafinch build cache rotates on Tuesdays."))
 	for _, tc := range []struct {
 		args map[string]any
 		hook string

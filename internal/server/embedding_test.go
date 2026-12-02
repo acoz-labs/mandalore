@@ -207,7 +207,7 @@ func TestSavesWorkWithTheEmbedderDown(t *testing.T) {
 	s, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
 	session := connect(t, h, "/mcp", writeToken)
 	receipt(t, mustText(t, session, rememberArgs("down-request-0000001", "Saved while the embedder is down.")))
-	if _, text := call(t, session, "memory_recall", map[string]any{"query": "embedder down"}); !strings.Contains(text, "Saved while the embedder is down") {
+	if _, text := call(t, session, "search", map[string]any{"query": "embedder down"}); !strings.Contains(text, "Saved while the embedder is down") {
 		t.Fatalf("keyword recall: %s", text)
 	}
 	if v, q := vectorCount(t, s, "synthetic-v1"); v != 0 || q != 1 {
@@ -228,15 +228,30 @@ func TestModelVersionChangeReindexes(t *testing.T) {
 	f := newFakeEndpoint(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	s1, _, _ := startServerUntil(t, ctx, embedConfig(t, f, "synthetic-v1", sig))
-	eventually(t, 5*time.Second, "v1 vectors", func() bool { v, _ := vectorCount(t, s1, "synthetic-v1"); return v == 2 })
+	eventually(t, 30*time.Second, "v1 vectors", func() bool { v, _ := vectorCount(t, s1, "synthetic-v1"); return v == 2 })
 	cancel()
 	s1.wait()
 	s1.Close()
+	// The new model's first embedding waits, so the old vectors are seen
+	// kept while the new ones don't cover every item yet. Without the hold,
+	// the new server's own first index upkeep could run after the new
+	// vectors were complete and rightly drop the old ones before the check.
+	hold, held := make(chan struct{}), make(chan struct{})
+	f.mu.Lock()
+	f.hold, f.held = hold, held
+	f.mu.Unlock()
 	s2, _, _ := startServer(t, embedConfig(t, f, "synthetic-v2", sig))
-	eventually(t, 5*time.Second, "v2 vectors", func() bool { v, q := vectorCount(t, s2, "synthetic-v2"); return v == 2 && q == 0 })
-	if v, _ := vectorCount(t, s2, "synthetic-v1"); v != 2 {
-		t.Fatalf("v1 vectors before the upkeep: %d", v)
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the new model was never asked for a vector")
 	}
+	if v, _ := vectorCount(t, s2, "synthetic-v1"); v != 2 {
+		close(hold)
+		t.Fatalf("v1 vectors while v2 is incomplete: %d", v)
+	}
+	close(hold)
+	eventually(t, 30*time.Second, "v2 vectors", func() bool { v, q := vectorCount(t, s2, "synthetic-v2"); return v == 2 && q == 0 })
 	for _, g := range s2.signets {
 		if r := s2.indexUpkeep(context.Background(), g); r.State != serverdb.HealthOK {
 			t.Fatalf("index upkeep: %+v", r)

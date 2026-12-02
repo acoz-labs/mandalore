@@ -68,3 +68,9 @@ func visibilityFailureEnvelope(e *visibilityFailure) Envelope {
 	out.Error.VisibilityResult = &e.result
 	return out
 }
+
+// VisibilityFailure is a failed withdraw or restore's envelope, carrying
+// its receipt, for callers outside the catalog.
+func VisibilityFailure(err error, r memory.VisibilityReceipt) Envelope {
+	return visibilityFailureEnvelope(&visibilityFailure{err: err, result: r})
+}

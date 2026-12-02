@@ -16,8 +16,9 @@ import (
 )
 
 // EvaluationEngine is the server's retrieval as `mandalore eval` and the
-// evaluation tests measure it: explicit search is memory_recall in the
-// record's scope with its defaults, and the per-prompt context is
+// evaluation tests measure it: explicit search is a search in the record's
+// scope with 2.x memory_recall's defaults, as v2.5.1's baseline measured
+// it, and the per-prompt context is
 // memory_context's prompt event with a fresh session.
 func EvaluationEngine(m *memory.Service) evaluation.Engine { return evalEngine{m: m} }
 

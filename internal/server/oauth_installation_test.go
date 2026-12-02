@@ -76,7 +76,7 @@ func (e *oauthEnv) codes() int {
 
 func canWrite(t *testing.T, e *oauthEnv, token string) bool {
 	t.Helper()
-	return slices.Contains(toolNames(t, e, "/mcp", token), "memory_remember")
+	return slices.Contains(toolNames(t, e, "/mcp", token), "memory_save")
 }
 
 // Issue #202: installations sharing one metadata-document client_id are
@@ -709,7 +709,7 @@ func TestInstallationsHaveTheirOwnAuthorship(t *testing.T) {
 	e.enrollOwner(t)
 	// 2.0.2 keyed a client's device by its client_id alone.
 	kind := clientKind(docURL, true, nil)
-	res := e.server.signets["/mcp"].call(context.Background(), Client{ID: docURL, Name: "Synthetic Code", Kind: kind, Scope: ScopeReadWrite}, "memory_remember", mustJSON(t, rememberArgs("authorship-before-0001", "Written before 2.0.3")))
+	res := e.server.signets["/mcp"].call(context.Background(), Client{ID: docURL, Name: "Synthetic Code", Kind: kind, Scope: ScopeReadWrite}, "memory_save", mustJSON(t, rememberArgs("authorship-before-0001", "Written before 2.0.3")))
 	before := receipt(t, res.Content[0].(*sdk.TextContent).Text)
 	shared := authorOf(t, a, before)
 
@@ -724,7 +724,7 @@ func TestInstallationsHaveTheirOwnAuthorship(t *testing.T) {
 	devices := map[string]string{}
 	write := func(token, id string) memory.Authorship {
 		t.Helper()
-		_, text := call(t, e.bearer(t, "/mcp", token), "memory_remember", rememberArgs(id, "Written by "+id))
+		_, text := call(t, e.bearer(t, "/mcp", token), "memory_save", rememberArgs(id, "Written by "+id))
 		return authorOf(t, a, receipt(t, text))
 	}
 	// Each installation writes twice, interleaved, so a handler or device
@@ -808,7 +808,7 @@ func TestUpgradeFrom202KeepsGrants(t *testing.T) {
 	// 2.0.2 enrolled one device per client_id.
 	old := map[string]memory.Authorship{}
 	for _, client := range []string{code, chat} {
-		res := e.server.signets["/mcp"].call(context.Background(), Client{ID: client, Name: st.Clients[client].Name, Kind: "claude.ai", Scope: ScopeReadWrite}, "memory_remember", mustJSON(t, rememberArgs("upgrade-before-"+client[len(client)-8:], "Written by 2.0.2")))
+		res := e.server.signets["/mcp"].call(context.Background(), Client{ID: client, Name: st.Clients[client].Name, Kind: "claude.ai", Scope: ScopeReadWrite}, "memory_save", mustJSON(t, rememberArgs("upgrade-before-"+client[len(client)-8:], "Written by 2.0.2")))
 		old[client] = authorOf(t, a, receipt(t, res.Content[0].(*sdk.TextContent).Text))
 	}
 
@@ -817,7 +817,7 @@ func TestUpgradeFrom202KeepsGrants(t *testing.T) {
 		if e.mcpStatus(t, "/mcp", f.access) != http.StatusOK || !canWrite(t, e, f.access) {
 			t.Fatalf("%s: a 2.0.2 access token stopped working", f.installation)
 		}
-		_, text := call(t, e.bearer(t, "/mcp", f.access), "memory_remember", rememberArgs("upgrade-after-"+f.installation, "Written by 2.0.3"))
+		_, text := call(t, e.bearer(t, "/mcp", f.access), "memory_save", rememberArgs("upgrade-after-"+f.installation, "Written by 2.0.3"))
 		got := authorOf(t, a, receipt(t, text))
 		devices[f.installation] = got.DeviceID
 		if shared := got.DeviceID == old[f.client].DeviceID; shared != (f.client == chat) {

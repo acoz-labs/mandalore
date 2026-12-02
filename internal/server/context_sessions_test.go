@@ -91,7 +91,7 @@ func TestPluginHookInputInjectsOncePerSession(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	mcp := connect(t, h, "/mcp", writeToken)
-	call(t, mcp, "memory_remember", rememberArgs("plugin-hook-input-01", "The zebrafinch build cache rotates on Tuesdays."))
+	call(t, mcp, "memory_save", rememberArgs("plugin-hook-input-01", "The zebrafinch build cache rotates on Tuesdays."))
 	ask := func(session string) string {
 		t.Helper()
 		in := map[string]string{}

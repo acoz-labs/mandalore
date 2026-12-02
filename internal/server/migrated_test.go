@@ -48,7 +48,7 @@ func TestMigratedClientKeepsWorking(t *testing.T) {
 	if status := e.mcpStatus(t, "/mcp", "synthetic-access"); status != http.StatusOK {
 		t.Fatalf("the 2.x access token: %d", status)
 	}
-	saved := receipt(t, mustCall(t, e.bearer(t, "/mcp", "synthetic-access"), "memory_remember", rememberArgs("migrated-client-0001", "Saved by a migrated client")))
+	saved := receipt(t, mustCall(t, e.bearer(t, "/mcp", "synthetic-access"), "memory_save", rememberArgs("migrated-client-0001", "Saved by a migrated client")))
 	if got := authorOf(t, a, saved); got.DeviceID != devices["client-dcr-synthetic"] || got.DeviceID == "" {
 		t.Fatalf("migrated client wrote as %+v, want its 2.x device %s", got, devices["client-dcr-synthetic"])
 	}

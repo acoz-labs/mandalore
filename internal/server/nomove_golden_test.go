@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,13 +152,13 @@ func noMoveReads(t *testing.T, svc *memory.Service, records []string) []goldenCa
 		if err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, goldenCall{"memory_context prompt " + prompt, text})
+		out = append(out, goldenCall{"memory_context prompt " + prompt, as220(text)})
 	}
 	text, err := contextOf(svc, ContextInput{Event: "start"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out = append(out, goldenCall{"memory_context start", text})
+	out = append(out, goldenCall{"memory_context start", as220(text)})
 	store, err := svc.Store()
 	if err != nil {
 		t.Fatal(err)
@@ -280,4 +281,11 @@ func writeNoMoveFixture(t *testing.T, format string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// as220 puts back 2.2.0's wording of the conflict hint, which #296 PR 6b
+// changed on purpose when memory_history left MCP: "inspect it with get".
+// Every other byte stays pinned.
+func as220(text string) string {
+	return strings.ReplaceAll(text, "; inspect it with get before relying on it.", "; inspect memory_history before relying on it.")
 }

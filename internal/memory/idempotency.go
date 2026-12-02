@@ -20,6 +20,8 @@ type writeIntent struct {
 	Journal  *JournalEntry `json:"journal,omitempty"`
 	Label    *ScopeLabel   `json:"label,omitempty"`
 	Move     *moveIntent   `json:"move,omitempty"`
+	// Visibility is a withdraw or restore's receipt (3.0's tools only).
+	Visibility *VisibilityReceipt `json:"visibility,omitempty"`
 }
 
 // ErrRequestMismatch means a key was reused with different input or author.

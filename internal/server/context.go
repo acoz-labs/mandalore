@@ -202,13 +202,13 @@ func eitherOrLeads(prompt string) []string {
 // conflictLine is a conflict's line, naming competing revisions and moves.
 func conflictLine(c memory.RevisionConflict) string {
 	if len(c.MoveScopes) == 0 {
-		return fmt.Sprintf("- Conflict: %s has %d competing revisions; inspect memory_history before relying on it.", c.RecordID, len(c.Revisions))
+		return fmt.Sprintf("- Conflict: %s has %d competing revisions; inspect it with get before relying on it.", c.RecordID, len(c.Revisions))
 	}
 	what := fmt.Sprintf("moves to %d different scopes", len(c.MoveScopes))
 	if len(c.Revisions) > 1 {
 		what = fmt.Sprintf("%d competing revisions and %s", len(c.Revisions), what)
 	}
-	return fmt.Sprintf("- Conflict: %s has %s; inspect memory_history before relying on it.", c.RecordID, what)
+	return fmt.Sprintf("- Conflict: %s has %s; inspect it with get before relying on it.", c.RecordID, what)
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

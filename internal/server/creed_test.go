@@ -22,8 +22,7 @@ import (
 
 // Every tool the Creed names is served to a write grant, and every served
 // tool is in the Creed except the foundling tools (build 5 folds them into
-// search, get and signet_status) and the 2.x memory tools (#296 PR 6b
-// removes them).
+// search, get and signet_status).
 func TestCreedToolsAreServed(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "creedtools")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -33,9 +32,8 @@ func TestCreedToolsAreServed(t *testing.T) {
 			t.Errorf("the Creed names %s, which isn't served", name)
 		}
 	}
-	twoX := []string{"memory_scopes", "memory_prime", "memory_recall", "memory_history", "memory_journal", "memory_visibility_history", "memory_remember", "memory_journal_append", "memory_name_scope"}
 	for _, name := range served {
-		if !slices.Contains(creed.Tools(), name) && !slices.Contains(twoX, name) && !strings.HasPrefix(name, "foundling_") {
+		if !slices.Contains(creed.Tools(), name) && !strings.HasPrefix(name, "foundling_") {
 			t.Errorf("%s is served but not in the Creed", name)
 		}
 	}
@@ -457,7 +455,6 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 	label := func(id, project string) map[string]any {
 		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Garden", "description": "The garden.", "reason": "Named in a test"}}
 	}
-	twoXSave := rememberArgs("acc4-request-0000002", "Saved through 2.x with the embedder down")
 	calls := []struct {
 		name string
 		args func() map[string]any
@@ -483,24 +480,12 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 		}, false},
 		{"memory_withdraw", func() map[string]any {
 			c, v, _ := heads()
-			return map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"}
+			return map[string]any{"request_id": "acc4-request-0000009", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Withdrawn in a test"}
 		}, false},
 		{"memory_restore", func() map[string]any {
 			c, v, _ := heads()
-			return map[string]any{"record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"}
+			return map[string]any{"request_id": "acc4-request-0000010", "record_id": rec, "expected_content_heads": c, "expected_visibility_heads": v, "reason": "Restored in a test"}
 		}, false},
-		// The 2.x memory tools, served until #296 PR 6b.
-		{"memory_scopes", func() map[string]any { return map[string]any{} }, false},
-		{"memory_prime", func() map[string]any { return map[string]any{"scope": garden} }, false},
-		{"memory_recall", func() map[string]any { return map[string]any{"query": "cedar beds"} }, false},
-		{"memory_history", func() map[string]any { return map[string]any{"record_id": rec} }, false},
-		{"memory_journal", func() map[string]any { return map[string]any{"query": "beds"} }, false},
-		{"memory_visibility_history", func() map[string]any { return map[string]any{"record_id": rec} }, false},
-		{"memory_remember", func() map[string]any { return twoXSave }, false},
-		{"memory_journal_append", func() map[string]any {
-			return map[string]any{"request_id": "acc4-request-0000007", "entry": map[string]any{"kind": "note", "summary": "A 2.x entry", "scope": garden}}
-		}, false},
-		{"memory_name_scope", func() map[string]any { return label("acc4-request-0000008", "orchard") }, false},
 	}
 	served := toolNamesOf(t, session)
 	covered := map[string]bool{}
