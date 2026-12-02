@@ -168,9 +168,11 @@ scene) say why they change in place, and the board keeps a change log.
     twice the stream's live database plus 64 MiB, at most 8 GiB, before
     reading it, or 8 GiB when no live database is there (a restore after
     losing the server), so a broken or hostile destination can't exhaust
-    memory. `backup restore --max-object BYTES` raises the bound for a
-    larger snapshot (#294); it never lowers it. Destinations upload in parallel, so a stalled one holds
-    up no other.
+    memory. `backup restore` and `backup drill` take `--max-object BYTES`
+    to raise the bound for a larger snapshot (#294, #300); it never lowers
+    it, and the largest int64 is accepted. The server's scheduled drill
+    keeps the live bound. Destinations upload in parallel, so a stalled one
+    holds up no other.
   - **Credentials** are read once at start with the backup keys and then
     removed from the server's environment, as the keys are; the drill
     reopens a store from the held values. A session token therefore
@@ -293,7 +295,8 @@ scene) say why they change in place, and the board keeps a change log.
   drill.
 - **The CLI.** `mandalore backup restore --config FILE --stream NAME --to
   DIR [--at TIME] [--destination NAME] [--max-object BYTES]` and `mandalore backup drill
-  --config FILE --stream NAME [--destination NAME]` read the backup section
+  --config FILE --stream NAME [--destination NAME] [--max-object BYTES]`
+  read the backup section
   of the server's configuration (#283 PR 5).
 - **How long a snapshot holds the lock** is measured below; issue 3
   moved the copy out of the lock (#312 PR 1, below).

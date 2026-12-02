@@ -609,9 +609,12 @@ operation is given up after a minute plus a second per MiB of the object
 (for a download, its declared size), so a stalled destination holds up
 neither the others nor the server's start or stop. Restore and the drill
 refuse an object larger than twice the stream's live database plus 64 MiB,
-at most 8 GiB, or 8 GiB when the live database is gone. `backup restore
---max-object BYTES` raises that bound for a larger snapshot; it never lowers
-it. Restore holds an object in memory, so size the host for the bound.
+at most 8 GiB, or 8 GiB when the live database is gone. `backup restore`
+and `backup drill` take `--max-object BYTES` to raise that bound for a larger
+snapshot; it never lowers it. The server's scheduled drill keeps the live
+bound, so a snapshot with an object above it fails that drill; drill it by
+hand with `--max-object`. Restore holds an object in memory, so size the host
+for the bound.
 
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write
@@ -658,11 +661,13 @@ identity offline, and delete the files.
   (twice the live database plus 64 MiB, at most 8 GiB; 8 GiB with no live
   database) before reading it; `--max-object` raises that bound to the given
   number of bytes and never lowers it. It needs the age identity, not the signing key.
-- `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
-  restores the latest point into a private temporary directory, checks it,
-  compares it with the live database the configuration names (`server.db` for
-  `server`), records the result in `upkeep.db` (status's `last_drill` and health) and
-  deletes the copy.
+- `mandalore backup drill --config FILE --stream NAME [--destination NAME]
+  [--max-object BYTES]` restores the latest point into a private temporary
+  directory, checks it, compares it with the live database the configuration
+  names (`server.db` for `server`), records the result in `upkeep.db`
+  (status's `last_drill` and health) and deletes the copy. It refuses an
+  object above the same bound as restore, and `--max-object` raises it the
+  same way.
 
 ## Upkeep and health
 

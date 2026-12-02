@@ -213,7 +213,7 @@ func (s *Server) tasks() []upkeep.Task {
 			// sums them up, and a failure retries within the hour.
 			failed := 0
 			for _, d := range s.config.Backup.Destinations {
-				if !backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet).OK {
+				if !backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet, 0).OK {
 					failed++
 				}
 			}

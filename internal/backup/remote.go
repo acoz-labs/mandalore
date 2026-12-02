@@ -97,7 +97,11 @@ var (
 	remoteDialTimeout = 30 * time.Second
 )
 
-func opTimeout(size int) time.Duration { return remoteOpTimeout + time.Duration(size>>20)*time.Second }
+// opTimeout saturates at about 136 years, so a declared size near the
+// largest int64 (which --max-object allows) can't wrap it negative (#300).
+func opTimeout(size int) time.Duration {
+	return remoteOpTimeout + time.Duration(min(size>>20, 1<<32))*time.Second
+}
 
 // Response bodies other than an object's are capped at maxSmallBody. An
 // object is capped by the limit its reader passes to Get, and a larger one

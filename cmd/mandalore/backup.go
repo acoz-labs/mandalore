@@ -89,8 +89,9 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		}
 		return emit(out, api.Success(map[string]any{"path": file, "point": p}))
 	case "drill":
-		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *config == "" || *stream == "" {
-			return bad(out, "backup drill requires --config FILE --stream NAME [--destination NAME]")
+		maxObject := f.Int64("max-object", 0, "Largest object to read, in bytes; raises the live bound, never lowers it")
+		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *config == "" || *stream == "" || *maxObject < 0 {
+			return bad(out, "backup drill requires --config FILE --stream NAME [--destination NAME] [--max-object BYTES]")
 		}
 		cfg, d, code := load()
 		if code >= 0 {
@@ -110,7 +111,8 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 			return emit(out, api.Failure("backup.state_unavailable", err.Error(), false))
 		}
 		defer state.Close()
-		r := backup.Drill(ctx, cfg, keys, state, d, *stream, live, *stream != "server")
+		// The same bound as restore: --max-object only raises the live one.
+		r := backup.Drill(ctx, cfg, keys, state, d, *stream, live, *stream != "server", max(*maxObject, objectLimit(live)))
 		if !r.OK {
 			failed := api.Failure("backup.drill_failed", "The restore drill failed; see result.", false)
 			failed.Result = r

@@ -491,11 +491,13 @@ Backup and restore read the `backup` section of the server configuration
   raises that bound to the given number of bytes and never lowers it. It
   needs the age identity from the environment variable the configuration
   names, but not the signing key.
-- `mandalore backup drill --config FILE --stream NAME [--destination NAME]`
-  restores the latest point into a private temporary directory, checks it,
-  compares it with the live database the configuration names (`server.db`
-  for `server`), records the result in `upkeep.db` (its health and
-  `last_drill`), and deletes the copy.
+- `mandalore backup drill --config FILE --stream NAME [--destination NAME]
+  [--max-object BYTES]` restores the latest point into a private temporary
+  directory, checks it, compares it with the live database the configuration
+  names (`server.db` for `server`), records the result in `upkeep.db` (its
+  health and `last_drill`), and deletes the copy. It refuses an object above
+  the same live bound as restore; `--max-object` raises it the same way. The
+  server's scheduled drill always uses the live bound.
 
 A SQLite signet keeps machine-local state (foundling connections and canon
 snapshots) in a directory beside it, `signet.db.local`, which a serving
