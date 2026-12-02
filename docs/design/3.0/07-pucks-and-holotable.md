@@ -220,3 +220,28 @@ owner, with `via = 'page'`.
   - **Removal report**: element and attribute names and counts, at most
     32 kinds; a name the input made up is reported as "other", so the
     report never repeats content.
+
+### Build decisions (#312 PR 3)
+
+- **Storage.** A puck's title and archive state are `puck_versions`, a
+  linear chain; each block's content and position are `block_versions`,
+  a linear chain per block, and the current version is the one with no
+  child. Puck and block versions take new ID prefixes, `pv-` and `bv-`.
+  `item_ids` lists pucks (`puck`) and blocks (`block`).
+- **Positions** are fractional indexes in base 36 that never end in `0`,
+  so a block can always go between two others; equal positions sort by
+  block ID.
+- **A puck belongs to a bounty** (a `project`, `account` or `task` scope)
+  and keeps it. At most 200 live blocks, 50 changes per save.
+- **Blocks.** `html` blocks hold sanitized HTML that must keep some
+  content; `record` blocks name any record of the signet; `todos` blocks
+  show the puck's bounty's open to-dos and take no input. A block keeps
+  its type, and a removed block can't be changed (add a new one).
+- **Puck writes keep their own index rows** in their transaction and
+  don't run the per-write `record_state` scan; a takeaway saved with
+  `memory_save` is a record write and does.
+- **Search pieces** are an `html` block's text (tags dropped, a line per
+  block element), split at about 4 KiB, under the puck's title, while the
+  block is live and the puck unarchived. A retitle or (un)archive
+  reindexes every `html` block of the puck. The tool surface is in
+  [the MCP surface](05-mcp-surface.md#build-decisions-issue-3-312-pr-3).

@@ -199,7 +199,7 @@ func TestSignetStatus(t *testing.T) {
 	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
 		t.Errorf("observed %s", got)
 	}
-	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals"]` {
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals","show"]` {
 		t.Errorf("missing %s", got)
 	}
 	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
@@ -427,6 +427,11 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	}
 	name, args = duty("work-outcome", map[string]any{"request_id": "acc3-request-0000003", "entry": map[string]any{"kind": "outcome", "summary": "Set the pruning plan", "scope": bounty}})
 	okResult(t, session, name, args)
+	name, args = duty("show", map[string]any{"request_id": "acc3-request-0000004", "puck": map[string]any{"scope": bounty, "title": "Pruning plan",
+		"blocks": []any{map[string]any{"type": "html", "html": "<h2>Plums</h2><p>Prune in summer.</p>"}}}})
+	if r := okResult(t, session, name, args); !strings.HasPrefix(r["link"].(string), "https://memory.example.com/p/puck-") {
+		t.Fatalf("show: %v", r)
+	}
 
 	// Upkeep proposes withdrawing the decision; the next session start on
 	// the bounty raises it, and the harness puts it to the user and
@@ -506,6 +511,9 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 		}, false},
 		{"proposal_decide", func() map[string]any {
 			return map[string]any{"proposal_id": proposeWithdrawal(t, srv.signets["/mcp"], rec, memory.Scope{Kind: "project", ID: "allotment"}), "decision": "decline"}
+		}, false},
+		{"puck_save", func() map[string]any {
+			return map[string]any{"request_id": "acc4-request-0000011", "puck": map[string]any{"scope": garden, "title": "Beds", "blocks": []any{map[string]any{"type": "html", "html": "<p>Cedar beds.</p>"}}}}
 		}, false},
 	}
 	served := toolNamesOf(t, session)

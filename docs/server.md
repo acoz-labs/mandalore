@@ -249,7 +249,7 @@ memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
 documented at its tag. Read scope gets `creed_get`, `signet_status`,
 `search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
 Read-write adds `memory_save`, `journal_add`, `bounty_save`, `memory_move`,
-`memory_withdraw` and `memory_restore`. Read clients never see write tools,
+`memory_withdraw`, `memory_restore` and `puck_save`. Read clients never see write tools,
 and the call path refuses writes by scope as well. A signet with foundlings
 configured adds their tools (see [Foundlings](#foundlings)); one without them
 offers none.
@@ -275,6 +275,8 @@ so non-ASCII text can be refused below it. The save errors:
 | --- | --- | --- |
 | `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. |
 | `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread them with `get` and supersede those. For `bounty_save`, reread `bounty_list`; for `memory_move`, `memory_withdraw` and `memory_restore`, reread `get` for the head lists. |
+| `item.stale` | No | A `puck_save` block change named a `base_version` that is no longer current; `error.current_block` holds the block as it is now. Merge and retry with its version. |
+| `limit.exceeded` | No | A `puck_save` html block is over 256 KiB, nested deeper than 256 elements, or leaves too many formatting elements open. |
 | `request.conflict` | No | Use a new `request_id` for different input. |
 | `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). Retry with the same `request_id`. |
 | `save.incomplete` | Maybe | Retry only identical input with the same `request_id`; it completes or returns the original receipt. |

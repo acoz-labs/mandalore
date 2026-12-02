@@ -166,6 +166,40 @@ that work across every kind of item.
   with the CLI point at `get`, `search` and `bounty_list`, and
   `memory_context`'s conflict line says "inspect it with get".
 
+### Build decisions (issue 3, #312 PR 3)
+
+- **`puck_save`** takes `request_id` and a `puck`: `scope` and `title` to
+  create one, else `puck_id`; optional `title` and `archived`; and up to
+  50 `blocks` changes, applied in order. A new block names its `type`
+  (`html`, `record` or `todos`; `board` is refused until board merge,
+  #312 PR 5); a change names `block_id` and the `base_version` read from
+  `get`, and a stale one is `item.stale` with the current block in
+  `error.current_block`. `after` places a block (after a block ID, or
+  first when empty); new blocks otherwise go last. `remove` takes a
+  block off the page and keeps its history. The receipt has the puck's
+  `seq`, each changed block's new `version_id`, what the sanitizer removed
+  from its HTML (names and counts) and the page `link`.
+- **One sequence number per save.** Every change in one `puck_save`
+  takes the same next number, so a page applies a save as one step.
+- **Effective HTML size over MCP.** A block's stored limit is 256 KiB,
+  but an MCP request body is capped at 64 KiB and a tool result too, so
+  a block written or read over MCP is bounded near 60 KiB. Raising the
+  cap is left until a real page needs it.
+- **`get` on a puck** returns its title, archive state, `seq`, live
+  blocks in page order with their versions, the records saved from it
+  (`takeaways`) and its `link`, paging blocks with `offset` and `limit`
+  within a tool result's 64 KiB.
+- **`search` with `in: ["puck"]`** returns puck text in its own `pucks`
+  list, after records, as journal entries are: each hit is a piece of an
+  `html` block with its puck's title, scope and link. Archived pucks and
+  removed blocks aren't searchable.
+- **`bounty_prime`** adds the bounty's 10 most recently changed
+  unarchived pucks with their links.
+- **`memory_save`'s `puck`** (`puck_id`, optional `block_id`) sits beside
+  `record` and is stored in `puck_refs`; a puck or block of another puck
+  is `input.invalid` and nothing is saved. It joins the request digest
+  only when given, so earlier digests are unchanged.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are

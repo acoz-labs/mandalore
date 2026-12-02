@@ -127,7 +127,12 @@ func (s *Store) IsDB() bool { return s.db != nil }
 
 // lock runs fn as one write transaction. A second write in this process
 // gets ErrWriterBusy, as a second 2.x writer does.
-func (b *sqliteStore) lock(fn func() error) error {
+func (b *sqliteStore) lock(fn func() error) error { return b.lockWith(true, fn) }
+
+// lockWith is lock; derive says whether the write may have changed a
+// record, so record_state is refreshed. A puck write keeps its own index
+// rows in its transaction and skips the per-write scan.
+func (b *sqliteStore) lockWith(derive bool, fn func() error) error {
 	if !b.mu.TryLock() {
 		return ErrWriterBusy
 	}
@@ -138,7 +143,7 @@ func (b *sqliteStore) lock(fn func() error) error {
 		if err := fn(); err != nil {
 			return err
 		}
-		if tx.WriteID == "" {
+		if tx.WriteID == "" || !derive {
 			return nil
 		}
 		return b.refreshDerived(tx)
@@ -652,6 +657,11 @@ func (b *sqliteStore) putRevision(r Revision) error {
 	}
 	if err := itemID(tx, r.RecordID, "record"); err != nil {
 		return err
+	}
+	if r.Puck != nil {
+		if err := putPuckRef(tx, r.ID, *r.Puck); err != nil {
+			return err
+		}
 	}
 	return itemID(tx, r.ID, "revision")
 }
@@ -1208,7 +1218,8 @@ func (c DBCheck) OK() bool {
 const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT revision_id, 'revision' FROM revisions
 	UNION SELECT source_ref, 'source' FROM evidence_sources UNION SELECT entry_id, 'journal' FROM journal_entries
 	UNION SELECT label_id, 'label' FROM bounty_labels UNION SELECT event_id, 'visibility' FROM visibility_events
-	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions`
+	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
+	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks`
 
 // CheckDB checks a SQLite signet without changing it.
 func CheckDB(path string) (DBCheck, error) {

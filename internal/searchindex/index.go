@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 // Reader is a transaction or connection the index reads through. Run
@@ -35,11 +37,12 @@ type Querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// Item classes in this build. Later builds add adopted items, pucks,
+// Item classes in this build. Later builds add adopted items,
 // attachments, chain codes and to-dos.
 const (
 	ClassRecord  = "record"
 	ClassJournal = "journal"
+	ClassPuck    = "puck"
 )
 
 // item is one search_items row.
@@ -113,6 +116,93 @@ func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) 
 	}
 	it.Identifiers = strings.TrimSpace(entryID + " " + scopeID(it.Scope))
 	return []item{it}, nil
+}
+
+// puckBlockItems are an html block's pieces: its text, split into chunks,
+// under its puck's title, while the block is live and the puck isn't
+// archived. Other block types have no text of their own.
+func puckBlockItems(ctx context.Context, q Reader, blockID string) ([]item, error) {
+	var puckID, typ, title string
+	var scope sql.NullString
+	var html sql.NullString
+	var removed, archived bool
+	err := q.QueryRowContext(ctx, `SELECT b.puck_id, b.type, p.scope, v.html, v.removed, pv.title, pv.archived
+		FROM puck_blocks b JOIN pucks p ON p.puck_id = b.puck_id
+		JOIN block_versions v ON v.block_id = b.block_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
+		JOIN puck_versions pv ON pv.puck_id = b.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = pv.version_id)
+		WHERE b.block_id = ?`, blockID).Scan(&puckID, &typ, &scope, &html, &removed, &title, &archived)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if typ != "html" || removed || archived || !html.Valid {
+		return nil, nil
+	}
+	var out []item
+	for n, chunk := range chunks(HTMLText(html.String), puckChunkBytes) {
+		out = append(out, item{ItemID: fmt.Sprintf("%s#%d", blockID, n), OwnerID: blockID, Class: ClassPuck, Scope: scope, Chunk: n,
+			Summary: title, Body: chunk, Identifiers: strings.TrimSpace(blockID + " " + puckID + " " + scopeID(scope))})
+	}
+	return out, nil
+}
+
+// puckChunkBytes is the most text one puck piece holds: about a long
+// record's body.
+const puckChunkBytes = 4096
+
+// chunks splits text into pieces of at most n bytes, at a line or space
+// where there is one, never inside a character.
+func chunks(text string, n int) []string {
+	var out []string
+	for text != "" {
+		if len(text) <= n {
+			out = append(out, text)
+			break
+		}
+		cut := strings.LastIndexAny(text[:n], "\n ")
+		if cut <= n/2 {
+			cut = n
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+		}
+		out = append(out, strings.TrimSpace(text[:cut]))
+		text = strings.TrimSpace(text[cut:])
+	}
+	return out
+}
+
+// HTMLText is sanitized HTML's text: tags dropped, a line break between
+// blocks, runs of spaces collapsed.
+func HTMLText(s string) string {
+	t := html.NewTokenizer(strings.NewReader(s))
+	var b strings.Builder
+	for {
+		switch t.Next() {
+		case html.ErrorToken:
+			lines := strings.Split(b.String(), "\n")
+			var kept []string
+			for _, l := range lines {
+				if l = strings.Join(strings.Fields(l), " "); l != "" {
+					kept = append(kept, l)
+				}
+			}
+			return strings.Join(kept, "\n")
+		case html.TextToken:
+			b.Write(t.Text())
+		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
+			name, _ := t.TagName()
+			switch string(name) {
+			case "p", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "dt", "dd",
+				"table", "ul", "ol", "dl", "details", "summary", "figure", "figcaption", "hr", "caption":
+				b.WriteByte('\n')
+			case "td", "th":
+				b.WriteByte(' ')
+			}
+		}
+	}
 }
 
 // unindex removes an owner's pieces from search_fts and search_items.
@@ -259,8 +349,19 @@ func IndexJournal(ctx context.Context, tx Querier, entryID string) error {
 	return replace(ctx, tx, ClassJournal, entryID, items)
 }
 
-// owners lists every record in record_state and every journal entry.
-func owners(ctx context.Context, q Reader) (records, entries []string, err error) {
+// IndexPuckBlock replaces an html block's pieces with its current text,
+// in the transaction that changed the block or its puck.
+func IndexPuckBlock(ctx context.Context, tx Querier, blockID string) error {
+	items, err := puckBlockItems(ctx, tx, blockID)
+	if err != nil {
+		return err
+	}
+	return replace(ctx, tx, ClassPuck, blockID, items)
+}
+
+// owners lists every record in record_state, every journal entry and
+// every html block.
+func owners(ctx context.Context, q Reader) (records, entries, blocks []string, err error) {
 	list := func(query string) ([]string, error) {
 		rows, err := q.QueryContext(ctx, query)
 		if err != nil {
@@ -278,10 +379,13 @@ func owners(ctx context.Context, q Reader) (records, entries []string, err error
 		return out, rows.Err()
 	}
 	if records, err = list("SELECT record_id FROM record_state ORDER BY record_id"); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	entries, err = list("SELECT entry_id FROM journal_entries ORDER BY entry_id")
-	return records, entries, err
+	if entries, err = list("SELECT entry_id FROM journal_entries ORDER BY entry_id"); err != nil {
+		return nil, nil, nil, err
+	}
+	blocks, err = list("SELECT block_id FROM puck_blocks WHERE type = 'html' ORDER BY block_id")
+	return records, entries, blocks, err
 }
 
 // Rebuild replaces the whole index with one derived from record_state and
@@ -294,9 +398,18 @@ func Rebuild(ctx context.Context, tx Querier) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items"); err != nil {
 		return err
 	}
-	records, entries, err := owners(ctx, tx)
+	records, entries, blocks, err := owners(ctx, tx)
 	if err != nil {
 		return err
+	}
+	for _, id := range blocks {
+		items, err := puckBlockItems(ctx, tx, id)
+		if err == nil {
+			err = insert(ctx, tx, items)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	for _, id := range records {
 		items, err := recordItems(ctx, tx, id)
@@ -323,7 +436,7 @@ func Rebuild(ctx context.Context, tx Querier) error {
 // differences by item ID; an empty list means search_items is exact.
 // CheckFTS checks the other half, search_fts against search_items.
 func Check(ctx context.Context, q Reader) ([]string, error) {
-	records, entries, err := owners(ctx, q)
+	records, entries, blocks, err := owners(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -344,8 +457,13 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 			return nil, err
 		}
 	}
+	for _, id := range blocks {
+		if err := add(puckBlockItems(ctx, q, id)); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := q.QueryContext(ctx, `SELECT item_id, owner_id, class, scope, kind, chunk, summary, body, identifiers FROM search_items
-		WHERE class IN ('record', 'journal')`)
+		WHERE class IN ('record', 'journal', 'puck')`)
 	if err != nil {
 		return nil, err
 	}

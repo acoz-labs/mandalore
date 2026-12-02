@@ -103,6 +103,9 @@ type Evidence struct {
 	SourceRefs []string `json:"source_refs"`
 }
 type Revision struct {
+	// Puck is the puck a new revision's takeaway came from; stored in
+	// puck_refs, not in the revision.
+	Puck           *PuckLink      `json:"-"`
 	VisibilityRefs *[]string      `json:"visibility_refs,omitempty"`
 	Version        int            `json:"schema_version"`
 	ID             string         `json:"id"`
