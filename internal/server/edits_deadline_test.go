@@ -95,18 +95,20 @@ func TestTricklingOwnerEditCutOffWithinTheDeadline(t *testing.T) {
 	}
 }
 
-// An edit must declare its length, at most the edit cap, and is refused
-// before any of its body is read otherwise.
-func TestUndeclaredOrOversizedEditIsRefused(t *testing.T) {
-	e, addr, puck, _, _ := editServer(t)
-	for name, c := range map[string]struct {
-		length, want string
-	}{
-		"chunked":  {"Transfer-Encoding: chunked\r\n", "HTTP/1.1 411"},
-		"over cap": {fmt.Sprintf("Content-Length: %d\r\n", maxEditBytes+1), "HTTP/1.1 413"},
-	} {
-		if status := rawReply(t, addr, editHead(t, e, puck, c.length)); !strings.HasPrefix(status, c.want) {
-			t.Errorf("%s: %s, want %s", name, status, c.want)
-		}
+// An edit over the cap is refused, before any of its body is read when it
+// declares its length. A chunked edit is read, up to the cap.
+func TestOversizedEditIsRefusedAndChunkedIsRead(t *testing.T) {
+	e, addr, puck, block, todo := editServer(t)
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", maxEditBytes+1))); !strings.HasPrefix(status, "HTTP/1.1 413") {
+		t.Errorf("declared over the cap: %s", status)
+	}
+	chunked := editHead(t, e, puck, "Transfer-Encoding: chunked\r\n")
+	edit := fmt.Sprintf(`{"edit_id":"edit-deadline-000002","ops":[{"op":"tick","block_id":%q,"todo_id":%q,"base_version":"x"}]}`, block, todo)
+	if status := rawReply(t, addr, chunked+fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(edit), edit)); status != "HTTP/1.1 409 Conflict" {
+		t.Errorf("a chunked edit: %s", status)
+	}
+	over := strings.Repeat(" ", maxEditBytes+1)
+	if status := rawReply(t, addr, chunked+fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(over), over)); !strings.HasPrefix(status, "HTTP/1.1 413") {
+		t.Errorf("chunked over the cap: %s", status)
 	}
 }
