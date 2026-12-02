@@ -152,7 +152,7 @@ func TestEmbeddingFillsVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hits := g.matrix.Search(vs[0], 1); len(hits) != 1 || hits[0].ItemID != cedar || hits[0].Score < 0.999 {
+	if hits := g.matrix.Search(vs[0], 1, nil); len(hits) != 1 || hits[0].ItemID != cedar || hits[0].Score < 0.999 {
 		t.Errorf("search: %+v, want %s", hits, cedar)
 	}
 	// Loading again queues nothing: every stored vector still matches.

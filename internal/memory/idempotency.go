@@ -34,6 +34,12 @@ func (s *Service) intent(key, operation string, payload any) (string, string, er
 	// every digest from before 2.4.0, which had none.
 	author := s.author
 	author.SessionID = nil
+	// A 3.0 tool's write (typed IDs, no transport session) is a different
+	// request from a 2.x tool's with the same key: reusing one key across
+	// the two is a conflict, never a replay of the other's receipt.
+	if s.typed {
+		operation += "@3.0"
+	}
 	b, err := json.Marshal([]any{operation, s.ID(), author, payload})
 	if err != nil {
 		return "", "", err

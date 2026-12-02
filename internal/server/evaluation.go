@@ -120,7 +120,7 @@ func hybridSearch(m *memory.Service, vectors func(query string, allow func(strin
 	if err != nil {
 		return nil, err
 	}
-	vector = slices.DeleteFunc(vector, func(id string) bool { return !recallable[id] })
+	vector = slices.DeleteFunc(vector, func(id string) bool { _, ok := recallable[id]; return !ok })
 	keyword := make([]string, 0, len(p.Current))
 	matching := map[string]bool{}
 	for _, r := range p.Current {

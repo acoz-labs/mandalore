@@ -35,10 +35,13 @@ const (
 )
 
 type ContextInput struct {
-	Event       string `json:"event" jsonschema:"start or prompt"`
-	Prompt      string `json:"prompt,omitempty" jsonschema:"The user's prompt; only the first 2048 bytes are used."`
-	BudgetBytes *int   `json:"budget_bytes,omitempty" jsonschema:"Default 2048; range 256–4096."`
-	Session     string `json:"session,omitempty" jsonschema:"The hook's session ID, at most 128 bytes; within one session a record is injected once."`
+	Event        string        `json:"event" jsonschema:"session-start (2.x's start is the same), prompt or pre-compact"`
+	Prompt       string        `json:"prompt,omitempty" jsonschema:"The user's prompt; only the first 2048 bytes are used."`
+	BudgetBytes  *int          `json:"budget_bytes,omitempty" jsonschema:"Default 2048; range 256–4096."`
+	Session      string        `json:"session,omitempty" jsonschema:"The hook's session ID, at most 128 bytes; within one session a record is injected once."`
+	Shape        string        `json:"shape,omitempty" jsonschema:"hook-json (the default): Claude Code hook output JSON wrapping the text; text: the text alone."`
+	Bounty       *memory.Scope `json:"bounty,omitempty" jsonschema:"The session's bounty, a project, account or task scope, as a hint."`
+	CreedVersion *int          `json:"creed_version,omitempty" jsonschema:"The Creed version this harness was fitted to (creed_get)."`
 }
 
 // Function words (memory.IsFunctionWord) and a few common verbs match nearly
@@ -583,8 +586,12 @@ func memoryContextRanked(m *memory.Service, in ContextInput, session *contextSes
 			}
 		}
 	case "start":
+	case "pre-compact":
+		// Before a harness compacts or ends a session: what to keep, then
+		// the scopes as at session start (06-creed-and-armorer.md, pre-compact).
+		out += "\n" + preCompactLine
 	default:
-		return contextResult{}, errors.New("event must be start or prompt")
+		return contextResult{}, errors.New("event must be session-start, start, prompt or pre-compact")
 	}
 	scopes, err := m.Scopes()
 	if err != nil {
@@ -643,7 +650,11 @@ type contextResult struct {
 }
 
 // hookEvents names the Claude Code hook each event answers.
-var hookEvents = map[string]string{"prompt": "UserPromptSubmit", "start": "SessionStart"}
+var hookEvents = map[string]string{"prompt": "UserPromptSubmit", "start": "SessionStart", "session-start": "SessionStart", "pre-compact": "PreCompact"}
+
+// preCompactLine is pre-compact's reminder: compaction loses what wasn't
+// saved.
+const preCompactLine = "Before compacting: save confirmed decisions, preferences and facts with memory_save (correcting, not duplicating), and the work's outcome with journal_add in its bounty."
 
 // hookOutput wraps context text in Claude Code's hook output envelope. An
 // mcp_tool hook's plain-text result is not added to the model's context, but

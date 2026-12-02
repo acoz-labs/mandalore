@@ -158,6 +158,9 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	ops := catalog()
 	add := func(name string, schema any, readOnly bool) {
 		description := descriptions[name]
+		if d, ok := descriptions3[name]; ok {
+			description = d
+		}
 		if description == "" {
 			description = ops[name].Description
 		}
@@ -181,6 +184,10 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 		add(name, ops[name].InputSchema, true)
 	}
 	add("memory_context", schema(new(ContextInput)), true)
+	add("search", maxLengths(schema(new(SearchInput)), map[string]int{"query": 2048}), true)
+	add("get", maxLengths(schema(new(GetInput)), map[string]int{"id": 128, "type": 16}), true)
+	add("bounty_list", ops["memory_scopes"].InputSchema, true)
+	add("bounty_prime", ops["memory_prime"].InputSchema, true)
 	if !c.CanWrite() {
 		return server
 	}
@@ -191,12 +198,16 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("memory_journal_append", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
 	add("memory_name_scope", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
 	add("memory_move", limit(schema(new(MoveInput)), "move", map[string]int{"reason": memory.MaxReasonBytes}), false)
+	add("memory_save", limit(schema(new(RememberInput)), "record", map[string]int{"summary": memory.MaxSummaryBytes, "body": memory.MaxBodyBytes, "reason": memory.MaxReasonBytes}), false)
+	add("journal_add", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
+	add("bounty_save", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
 	return server
 }
 
 func isWrite(name string) bool {
 	switch name {
-	case "memory_remember", "memory_journal_append", "memory_name_scope", "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote":
+	case "memory_remember", "memory_journal_append", "memory_name_scope", "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
+		"memory_save", "journal_add", "bounty_save":
 		return true
 	}
 	return false
@@ -217,6 +228,14 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	if isWrite(name) && !c.CanWrite() {
 		return result(api.Failure("access.denied", "This client is read-only.", false))
 	}
+	if v, ok := s.call3Read(ctx, name, raw); ok {
+		return result(v)
+	}
+	if slices.Contains(writeTools3, name) {
+		// The write handlers already kick the backup for their receipt.
+		v, _ := s.call3Write(c, name, raw)
+		return result(v)
+	}
 	if !isWrite(name) {
 		return result(api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw))
 	}
@@ -231,11 +250,11 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	var v api.Envelope
 	switch name {
 	case "memory_remember":
-		v = s.remember(c, m, raw)
+		v = s.remember(name, c, m, raw)
 	case "memory_journal_append":
-		v = s.journal(c, m, raw)
+		v = s.journal(name, c, m, raw)
 	case "memory_name_scope":
-		v = s.nameScope(c, m, raw)
+		v = s.nameScope(name, c, m, raw)
 	case "memory_move":
 		v = s.move(c, m, raw)
 	default:
@@ -248,10 +267,10 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	return result(v)
 }
 
-func (s *signet) remember(c Client, m *memory.Service, raw []byte) api.Envelope {
+func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) api.Envelope {
 	var in RememberInput
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
-		return api.Failure("input.invalid", "Invalid memory_remember input.", false)
+		return api.Failure("input.invalid", "Invalid "+tool+" input.", false)
 	}
 	key, err := requestKey(c, in.RequestID)
 	if err != nil {
@@ -264,10 +283,10 @@ func (s *signet) remember(c Client, m *memory.Service, raw []byte) api.Envelope 
 	return api.Success(Receipt{SignetID: m.ID(), ID: r.ID, RecordID: r.RecordID, Durable: true, Backup: s.wrote()})
 }
 
-func (s *signet) journal(c Client, m *memory.Service, raw []byte) api.Envelope {
+func (s *signet) journal(tool string, c Client, m *memory.Service, raw []byte) api.Envelope {
 	var in JournalInput
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
-		return api.Failure("input.invalid", "Invalid memory_journal_append input.", false)
+		return api.Failure("input.invalid", "Invalid "+tool+" input.", false)
 	}
 	key, err := requestKey(c, in.RequestID)
 	if err != nil {
@@ -280,10 +299,10 @@ func (s *signet) journal(c Client, m *memory.Service, raw []byte) api.Envelope {
 	return api.Success(Receipt{SignetID: m.ID(), ID: e.ID, Durable: true, Backup: s.wrote()})
 }
 
-func (s *signet) nameScope(c Client, m *memory.Service, raw []byte) api.Envelope {
+func (s *signet) nameScope(tool string, c Client, m *memory.Service, raw []byte) api.Envelope {
 	var in NameScopeInput
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
-		return api.Failure("input.invalid", "Invalid memory_name_scope input.", false)
+		return api.Failure("input.invalid", "Invalid "+tool+" input.", false)
 	}
 	key, err := requestKey(c, in.RequestID)
 	if err != nil {
@@ -377,6 +396,24 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 		return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
 	}
+	if err := checkContextInput(&in); err != nil {
+		return result(api.Failure("input.invalid", err.Error(), false))
+	}
+	hookEvent := in.Event
+	if in.Event == "session-start" {
+		in.Event = "start"
+	}
+	// Claude Code's PreCompact hook isn't known to take hookSpecificOutput,
+	// so pre-compact answers in text unless a caller asks for hook JSON.
+	if in.Event == "pre-compact" && in.Shape == "" {
+		in.Shape = "text"
+	}
+	output := func(text string) string {
+		if in.Shape == "text" {
+			return text
+		}
+		return hookOutput(hookEvent, text)
+	}
 	var vector []string
 	if in.Event == "prompt" {
 		vector = s.vectorRanks(ctx, in.Prompt, func(string) bool { return true })
@@ -400,7 +437,9 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		r, err := memoryContextRanked(s.memory, in, session, func(string) []string { return vector })
 		// Delivered only if the caller still takes the answer.
 		if settled.CompareAndSwap(false, true) {
-			if err == nil {
+			// pre-compact delivers nothing to the session: the session start
+			// that follows a compaction still lists the scopes.
+			if err == nil && in.Event != "pre-compact" {
 				session.delivered(r)
 			}
 			done <- answer{r.text, err}
@@ -414,7 +453,7 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		case a = <-done:
 		case <-timer.C:
 			if settled.CompareAndSwap(false, true) {
-				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, "")}}}
+				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: output("")}}}
 			}
 			a = <-done
 		}
@@ -427,7 +466,23 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 	case a.err != nil:
 		return result(api.Failure("input.invalid", a.err.Error(), false))
 	}
-	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, a.text)}}}
+	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: output(a.text)}}}
+}
+
+// checkContextInput checks memory_context's 3.0 inputs: shape, the bounty
+// hint and the Creed version. The bounty and version are accepted now and
+// used by later PRs (proposal lines, the Creed-change line).
+func checkContextInput(in *ContextInput) error {
+	if in.Shape != "" && in.Shape != "hook-json" && in.Shape != "text" {
+		return errors.New("shape must be hook-json or text")
+	}
+	if b := in.Bounty; b != nil && (b.Kind != "project" && b.Kind != "account" && b.Kind != "task" || b.ID == "") {
+		return errors.New("bounty must be a project, account or task scope")
+	}
+	if in.CreedVersion != nil && *in.CreedVersion < 1 {
+		return errors.New("creed_version starts at 1")
+	}
+	return nil
 }
 
 var errCancelled = errors.New("cancelled before execution")

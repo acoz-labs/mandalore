@@ -113,6 +113,42 @@ that work across every kind of item.
   `evidence_sources` row whose `external_origin` names the source, item and
   hash).
 
+### Build decisions (issue 2, #296 PR 5)
+
+- **The 3.0 tools beside the 2.x ones.** PR 5 serves `search`, `get`,
+  `bounty_list`, `bounty_prime`, `memory_save`, `journal_add` and
+  `bounty_save` beside the 13 2.x memory tools, which PR 6 removes; the
+  kept names (`memory_context`, `memory_move`, `memory_withdraw`,
+  `memory_restore`) take their 3.0 inputs where they differ.
+- **Typed IDs** are minted for new records (`rec-`) and revisions (`rev-`)
+  only. Sources, journal entries, labels, visibility events and moves have
+  no 3.0 prefix in the data model and keep 2.x shapes.
+- **`search`** covers one scope at a time, signet-wide when omitted (as
+  2.x's recall did). `in` takes `record` and `journal` in this build;
+  journal entries come from 2.x's journal search, so `search` in the
+  journal does exactly what `memory_journal` did. No `source` filter
+  until build 5.
+- **`get`** reads records (history, moves, visibility decisions and
+  current heads) and journal entries; other types come with the builds
+  that add them. Revisions page from `offset` and visibility decisions
+  from `visibility_offset`, and a page shrinks until the whole result fits
+  32 KiB.
+- **`memory_context`'s `pre-compact`** returns a reminder to save
+  takeaways and a journal entry, then the scopes as at session start. It
+  answers in `text` unless asked for `hook-json` (Claude Code's PreCompact
+  hook isn't known to take hook output), and doesn't count its scopes as
+  delivered, so the session start after a compaction still lists them.
+- **One `request_id`, one tool generation.** A 3.0 write's idempotency
+  digest names its generation, so a key used by a 2.x tool and again by
+  its 3.0 replacement is `request.conflict`, not a replay.
+  `bounty` and `creed_version` are validated now; the proposal lines (PR
+  7) and the Creed-change line (PR 6) use them.
+- **`request_id` on `memory_withdraw` and `memory_restore`** comes with
+  PR 6, when their 2.x input is retired: until then a 2.x caller's input
+  must keep working unchanged.
+- **`memory_save`** takes 2.x's record input only: no `cites`, `puck` or
+  `derived_from` until builds 4, 3 and 5.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are

@@ -497,6 +497,26 @@ A SQLite signet keeps machine-local state (foundling connections and canon
 snapshots) in a directory beside it, `signet.db.local`, which a serving
 process creates on first open.
 
+## The 3.0 MCP tools (in progress on `main`, not released)
+
+From #296 PR 5 the server serves the 3.0 memory tools beside the 2.x ones,
+which PR 6 removes ([the design](design/3.0/05-mcp-surface.md)):
+
+| Tool | Grant | Does |
+| --- | --- | --- |
+| `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted), with conflicts apart; `in: ["journal"]` adds journal entries, newest first for an empty query |
+| `get` | read | A record (revisions, moves, visibility decisions and current heads) or a journal entry by ID; an ID two items share needs `type` |
+| `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
+| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`) |
+| `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted |
+| `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs |
+| `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
+| `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
+| `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get` |
+
+The 3.0 writes record no transport session, take a `request_id` and
+return 2.x's receipts and error codes.
+
 ## Binding and provenance
 
 Selection is explicit `--binding`, then absolute `MANDALORE_BINDING`, then

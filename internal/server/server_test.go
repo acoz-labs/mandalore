@@ -367,7 +367,7 @@ func TestReadScopeHasNoWriteTools(t *testing.T) {
 			t.Fatalf("write tool %s: read=%v write=%v", name, read[name], write[name])
 		}
 	}
-	if len(read) != len(readTools)+1 || len(write) != len(readTools)+len(writeTools)+5 {
+	if len(read) != len(readTools)+1+len(readTools3) || len(write) != len(readTools)+len(writeTools)+5+len(readTools3)+len(writeTools3) {
 		t.Fatalf("unexpected tools: %v", write)
 	}
 	r, err := connect(t, h, "/mcp", readToken).CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_remember", Arguments: rememberArgs("read-only-request-01", "Must not save")})
@@ -376,8 +376,10 @@ func TestReadScopeHasNoWriteTools(t *testing.T) {
 	}
 	// The call path refuses writes by scope too, not only by tool listing.
 	g := s.signets["/mcp"]
-	if res := g.call(context.Background(), Client{ID: "r1", Kind: "claude.ai", Scope: ScopeRead}, "memory_remember", []byte(`{}`)); !res.IsError {
-		t.Fatal("read client write accepted by call path")
+	for _, name := range append([]string{"memory_remember"}, writeTools3...) {
+		if res := g.call(context.Background(), Client{ID: "r1", Kind: "claude.ai", Scope: ScopeRead}, name, []byte(`{}`)); !res.IsError || !strings.Contains(textOf(res), "access.denied") {
+			t.Fatalf("read client %s accepted by call path: %s", name, textOf(res))
+		}
 	}
 	if p, err := g.memory.Recall("Must not save", nil, 5, 4096); err != nil || p.MatchingCount != 0 {
 		t.Fatal("read client's write was saved")

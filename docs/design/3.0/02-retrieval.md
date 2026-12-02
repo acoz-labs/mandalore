@@ -334,6 +334,9 @@ about 1.4 s p95) are not part of 3.0.
   deadline. The evaluation gives a query 30 s and reports how many fell
   back (`meaning_fallbacks`), so its figures never mix in keyword-only
   answers silently.
+- **Scope before rank** (PR 5, after #304's review): the matrix keeps each
+  vector's scope and a scoped meaning search filters before it ranks, so
+  a small bounty in a large signet still gets its own nearest pieces.
 - **Meaning-only hits in explicit search** (PR 4a) must also be records
   recall can show as current in the scope: no content or move conflict,
   and no revision waiting to take effect (the index holds the newest

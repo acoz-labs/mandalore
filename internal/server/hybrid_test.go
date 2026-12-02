@@ -11,6 +11,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -63,11 +64,11 @@ func TestVectorHitsAreFilteredBeforeTheyRank(t *testing.T) {
 		t.Fatal(err)
 	}
 	vs, _ := g.embed.Client().Embed(context.Background(), []string{"Garden beds of cedar, unrelated text"})
-	g.matrix.Set(item, "0000", vs[0]) // a stale hash: the text it was made from is gone
+	g.matrix.Set(item, "0000", "signet:"+g.memory.ID(), vs[0]) // a stale hash: the text it was made from is gone
 	if got := g.vectorRanks(context.Background(), "garden beds of cedar unrelated text", everyScope); slices.Contains(got, ids[0]) {
 		t.Errorf("a vector whose text hash doesn't match ranked: %v", got)
 	}
-	g.matrix.Set("record-gone#0", "anything", vs[0])
+	g.matrix.Set("record-gone#0", "anything", "signet:"+g.memory.ID(), vs[0])
 	if got := g.vectorRanks(context.Background(), "garden beds of cedar unrelated text", everyScope); slices.Contains(got, "record-gone") {
 		t.Errorf("a piece no longer indexed ranked: %v", got)
 	}
@@ -370,4 +371,25 @@ func TestHybridEvaluationEngineCountsFallbacks(t *testing.T) {
 		t.Errorf("%d fallbacks after one failed query", fb.Fallbacks())
 	}
 	m.Close()
+}
+
+// A scoped meaning search ranks within the scope: a small bounty in a
+// large signet gets its own record although more than the candidate count
+// of pieces elsewhere are nearer the query (#304 review).
+func TestMeaningSearchKeepsToASmallScope(t *testing.T) {
+	big := memory.Scope{Kind: "project", ID: "big"}
+	var writes []memory.Write
+	for i := range 4*retrieval.ListLimit + 20 {
+		w := synthWrite(fmt.Sprintf("Cedar garden bed %d", i), "Cedar garden beds, raised and watered.")
+		w.Scope = &big
+		writes = append(writes, w)
+	}
+	small := synthWrite("Seed tray", "Seed trays on the windowsill near the garden.")
+	small.Scope = &memory.Scope{Kind: "project", ID: "small"}
+	writes = append(writes, small)
+	_, g, ids, _ := hybridSignet(t, writes...)
+	onlySmall := func(s string) bool { return s == "project:small" }
+	if got := g.vectorRanks(context.Background(), "cedar garden beds raised and watered", onlySmall); !slices.Equal(got, []string{ids[len(ids)-1]}) {
+		t.Errorf("the small bounty's record: %v", got)
+	}
 }
