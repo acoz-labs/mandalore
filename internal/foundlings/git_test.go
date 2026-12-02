@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -135,17 +137,41 @@ func TestGitProcessCancellationOutputLimitsAndSanitizedErrors(t *testing.T) {
 	bin := t.TempDir()
 	program := filepath.Join(bin, "git")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(program, []byte("#!/bin/sh\nsleep 30\n"), 0700); err != nil {
+	// The fake Git leaves a child in its process group and records the
+	// child's PID. Cancellation must kill the whole group, not just the leader
+	// (#319 review). The test cancels once the PID is recorded, so a busy
+	// machine can't cancel before the child exists.
+	pidFile := filepath.Join(bin, "child.pid")
+	script := "#!/bin/sh\nsleep 30 &\necho $! > '" + pidFile + ".tmp'\nmv '" + pidFile + ".tmp' '" + pidFile + "'\nwait\n"
+	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	if _, err := sourceGit(ctx, bin, "", "version"); !errors.Is(err, context.DeadlineExceeded) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := sourceGit(ctx, bin, "", "version")
+		done <- err
+	}()
+	child := 0
+	for tripwire := time.Now().Add(5 * time.Second); child == 0; time.Sleep(10 * time.Millisecond) {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			if child, err = strconv.Atoi(strings.TrimSpace(string(data))); err != nil {
+				t.Fatal(err)
+			}
+		} else if time.Now().After(tripwire) {
+			t.Fatal("fake Git never recorded its child", err)
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("process group outlived cancellation bound")
+	for tripwire := time.Now().Add(5 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(tripwire) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+			t.Fatal("process group child outlived cancellation")
+		}
 	}
 	// The output cases write a fixed amount past the cap and exit 0, so only
 	// the cap can fail them and no deadline races the machine's speed (#319).
