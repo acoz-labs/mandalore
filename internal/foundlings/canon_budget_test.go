@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,8 +70,8 @@ func bulkCanonFixture(t *testing.T, bulk string) (*Manager, memory.FoundlingRegi
 }
 
 // delayGit puts a Git wrapper first in PATH. It sleeps before the transport
-// fetch or the content batch, and logs each object-read process it starts.
-func delayGit(t *testing.T, fetch, batch time.Duration) string {
+// fetch, and logs the fetch and each object-read process it starts.
+func delayGit(t *testing.T, fetch time.Duration) string {
 	t.Helper()
 	realGit, e := exec.LookPath("git")
 	if e != nil {
@@ -79,8 +80,8 @@ func delayGit(t *testing.T, fetch, batch time.Duration) string {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "reads.log")
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	script := fmt.Sprintf("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nfetch) sleep %.3f; break;;\n--batch) echo batch >> %s; sleep %.3f; break;;\n--batch-check) echo check >> %s; break;;\nblob) echo blob >> %s; break;;\nesac\ndone\nexec %s \"$@\"\n",
-		fetch.Seconds(), quote(log), batch.Seconds(), quote(log), quote(log), quote(realGit))
+	script := fmt.Sprintf("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nfetch) echo fetch >> %s; sleep %.3f; break;;\n--batch) echo batch >> %s; break;;\n--batch-check) echo check >> %s; break;;\nblob) echo blob >> %s; break;;\nesac\ndone\nexec %s \"$@\"\n",
+		quote(log), fetch.Seconds(), quote(log), quote(log), quote(log), quote(realGit))
 	if e = os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -95,7 +96,9 @@ var canonRefreshPaths = map[string]canonRefresher{
 		return m.Refresh(context.Background())
 	},
 	"configured": func(m *Manager, reg memory.FoundlingRegistration) ([]CanonReceipt, error) {
-		return NewConfigured(m.memory, Config{Canon: []string{reg.FoundlingID}, Transport: m.canonTransport}).Refresh(context.Background())
+		c := NewConfigured(m.memory, Config{Canon: []string{reg.FoundlingID}, Transport: m.canonTransport})
+		c.canonDeadline, c.phaseHook = m.canonDeadline, m.phaseHook
+		return c.Refresh(context.Background())
 	},
 }
 
@@ -104,7 +107,7 @@ func TestCanonBulkFirstRefreshBatchesReadsWithinBudget(t *testing.T) {
 	for name, refresh := range canonRefreshPaths {
 		t.Run(name, func(t *testing.T) {
 			m, reg := bulkCanonFixture(t, bulk)
-			log := delayGit(t, 500*time.Millisecond, 0)
+			log := delayGit(t, 500*time.Millisecond)
 			// Available with no timeout phase means the reads finished inside the
 			// per-reference fetch budget; a wall-clock bound would only flake under load.
 			receipts, e := refresh(m, reg)
@@ -112,7 +115,7 @@ func TestCanonBulkFirstRefreshBatchesReadsWithinBudget(t *testing.T) {
 				t.Fatal(receipts, e)
 			}
 			reads, e := os.ReadFile(log)
-			if e != nil || string(reads) != "check\nbatch\n" {
+			if e != nil || string(reads) != "fetch\ncheck\nbatch\n" {
 				t.Fatalf("object reads were not batched: %q %v", reads, e)
 			}
 			got := recallTest(t, m, reg.FoundlingID)
@@ -123,41 +126,74 @@ func TestCanonBulkFirstRefreshBatchesReadsWithinBudget(t *testing.T) {
 	}
 }
 
+// expiringBudget is a refresh budget the test expires: Done closes, and Err
+// reports context.DeadlineExceeded, when the shared channel closes, not when
+// the wall clock reaches a deadline.
+type expiringBudget struct {
+	context.Context
+	expired chan struct{}
+}
+
+func (b expiringBudget) Done() <-chan struct{} { return b.expired }
+
+func (b expiringBudget) Err() error {
+	select {
+	case <-b.expired:
+		return context.DeadlineExceeded
+	default:
+		return b.Context.Err()
+	}
+}
+
+// expireAt runs the refresh's budgets from a test clock and runs them out
+// as the named phase starts, so the phase that times out never depends on
+// machine speed (#306). The Git wrapper's log ties each phase to the Git
+// work done before it: no fetch before "fetch", a fetch and no object reads
+// before "materialize".
+func expireAt(t *testing.T, m *Manager, reg memory.FoundlingRegistration, phase string) {
+	log := delayGit(t, 0)
+	expired := make(chan struct{})
+	var once sync.Once
+	m.canonDeadline = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+		return expiringBudget{parent, expired}, func() {}
+	}
+	m.phaseHook = func(_ context.Context, id, started string) error {
+		if id != reg.FoundlingID {
+			return nil
+		}
+		reads, _ := os.ReadFile(log)
+		if want := map[string]string{"fetch": "", "materialize": "fetch\n"}[started]; string(reads) != want {
+			t.Errorf("phase %s started after Git work %q, want %q", started, reads, want)
+		}
+		if started == phase {
+			once.Do(func() { close(expired) })
+		}
+		return nil
+	}
+}
+
 func TestCanonBulkBudgetExceededReportsPhase(t *testing.T) {
 	bulk := bulkCanonSource(t)
-	for _, phase := range []struct {
-		name         string
-		fetch, batch time.Duration
-	}{{"fetch", 2500 * time.Millisecond, 0}, {"materialize", 0, 2500 * time.Millisecond}} {
+	for _, phase := range []string{"fetch", "materialize"} {
 		for name, refresh := range canonRefreshPaths {
-			t.Run(phase.name+"/"+name+"/uncached", func(t *testing.T) {
+			t.Run(phase+"/"+name+"/uncached", func(t *testing.T) {
 				m, reg := bulkCanonFixture(t, bulk)
-				delayGit(t, phase.fetch, phase.batch)
-				start := time.Now()
+				expireAt(t, m, reg, phase)
 				receipts, e := refresh(m, reg)
-				elapsed := time.Since(start)
-				if e != nil || len(receipts) != 1 || receipts[0].State != "unavailable" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase.name {
+				if e != nil || len(receipts) != 1 || receipts[0].State != "unavailable" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase {
 					t.Fatal(receipts, e)
-				}
-				if elapsed >= canonRefreshBudget {
-					t.Fatalf("refresh outside its budget: %s", elapsed)
 				}
 				if encoded, _ := json.Marshal(receipts); strings.Contains(string(encoded), "Synthetic bulk") {
 					t.Fatal("timeout receipt exposed source content")
 				}
 			})
-			t.Run(phase.name+"/"+name+"/stale", func(t *testing.T) {
+			t.Run(phase+"/"+name+"/stale", func(t *testing.T) {
 				m, reg := bulkCanonFixture(t, bulk)
 				first := refreshTest(t, m)
-				delayGit(t, phase.fetch, phase.batch)
-				start := time.Now()
+				expireAt(t, m, reg, phase)
 				receipts, e := refresh(m, reg)
-				elapsed := time.Since(start)
-				if e != nil || len(receipts) != 1 || receipts[0].State != "stale" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase.name || receipts[0].Pin != first.Pin || receipts[0].Digest != first.Digest {
+				if e != nil || len(receipts) != 1 || receipts[0].State != "stale" || receipts[0].Reason != "timeout" || receipts[0].TimeoutPhase != phase || receipts[0].Pin != first.Pin || receipts[0].Digest != first.Digest {
 					t.Fatal(receipts, e)
-				}
-				if elapsed >= canonRefreshBudget {
-					t.Fatalf("stale validation outside its budget: %s", elapsed)
 				}
 				if got := recallTest(t, m, reg.FoundlingID); got.Reference.State != "stale" || len(got.Memory.Current) == 0 {
 					t.Fatal(got)
@@ -181,7 +217,7 @@ func TestCanonBlobsSplitsBatchesAtOutputCapAndRejectsMissingObjects(t *testing.T
 		files = append(files, treeFile{name: name, object: strings.TrimSpace(gitTest(t, stage, "hash-object", "-w", "blob"))})
 		want[name] = data
 	}
-	log := delayGit(t, 0, 0)
+	log := delayGit(t, 0)
 	docs, e := canonBlobs(context.Background(), stage, "git-sha1", files)
 	if e != nil || len(docs) != len(want) {
 		t.Fatal(len(docs), e)
