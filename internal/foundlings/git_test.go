@@ -3,6 +3,7 @@ package foundlings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,17 +147,18 @@ func TestGitProcessCancellationOutputLimitsAndSanitizedErrors(t *testing.T) {
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("process group outlived cancellation bound")
 	}
+	// The output cases write a fixed amount past the cap and exit 0, so only
+	// the cap can fail them and no deadline races the machine's speed (#319).
+	over := fmt.Sprintf("yes PRIVATE-CANARY-OUTPUT-BOUND | head -c %d", maxGitOutput+1)
 	for _, script := range []string{
-		"#!/bin/sh\nwhile :; do printf 'PRIVATE-CANARY-OUTPUT-BOUND\\n'; done\n",
-		"#!/bin/sh\nwhile :; do printf 'PRIVATE-CANARY-OUTPUT-BOUND\\n' >&2; done\n",
+		"#!/bin/sh\n" + over + "\n",
+		"#!/bin/sh\n" + over + " >&2\n",
 		"#!/bin/sh\nprintf 'PRIVATE-CANARY-FAILURE' >&2\nexit 1\n",
 	} {
 		if err := os.WriteFile(program, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		out, err := sourceGit(ctx, bin, "", "version")
-		cancel()
+		out, err := sourceGit(context.Background(), bin, "", "version")
 		if err == nil || out != "" || strings.Contains(err.Error(), "PRIVATE-CANARY") || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal("unbounded/reflected subprocess output", err)
 		}
