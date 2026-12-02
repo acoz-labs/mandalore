@@ -15,8 +15,8 @@ type Matrix struct {
 	ids    []string
 	shas   []string
 	scopes []string
-	data  []float32
-	index map[string]int
+	data   []float32
+	index  map[string]int
 }
 
 // NewMatrix is an empty matrix.
