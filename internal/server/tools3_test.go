@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -81,11 +82,8 @@ func TestThreeZeroToolsByGrant(t *testing.T) {
 			t.Errorf("%s by grant: read %v write %v", n, read, write)
 		}
 	}
-	readSession := connect(t, h, "/mcp", readToken)
-	r, err := readSession.CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_save", Arguments: saveArgs("grant-request-000001", "Refused")})
-	if err == nil && !strings.Contains(textOf(r), "access.denied") && !r.IsError {
-		t.Errorf("a read client saved: %s", textOf(r))
-	}
+	// The call path's refusal by grant, whatever the listing, is tested in
+	// TestReadScopeHasNoWriteTools.
 }
 
 // memory_save mints typed IDs, records no transport session, retries
@@ -331,4 +329,92 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 func asJSON(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)
+}
+
+// get pages a record's revisions past the first page whether or not it has
+// visibility decisions, and holds a page within 32 KiB however large the
+// revisions (#296 PR 5 review).
+func TestGetPagesHistory(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "paging")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	body := strings.Repeat("Long synthetic text. ", 380) // about 8 KiB
+	first := okResult(t, session, "memory_save", map[string]any{"request_id": "paging-request-00000", "record": map[string]any{"kind": "fact", "summary": "Revision 0", "body": body, "basis": "observation", "reason": "test"}})
+	rec, prev := first["record_id"].(string), first["id"].(string)
+	for i := 1; i < 7; i++ {
+		r := okResult(t, session, "memory_save", map[string]any{"request_id": fmt.Sprintf("paging-request-%05d", i), "record": map[string]any{"kind": "fact", "summary": fmt.Sprintf("Revision %d", i), "body": body, "basis": "observation", "reason": "test", "record_id": rec, "supersedes": []string{prev}}})
+		prev = r["id"].(string)
+	}
+	seen, offset := 0, 0
+	for pages := 0; pages < 10; pages++ {
+		_, text := call(t, session, "get", map[string]any{"id": rec, "offset": offset, "limit": 5})
+		if len(text) > getPageBytes {
+			t.Fatalf("a page of %d bytes", len(text))
+		}
+		ok, r, code := envelope(t, text)
+		if !ok {
+			t.Fatalf("page at offset %d: %s", offset, code)
+		}
+		page := r["record"].(map[string]any)
+		seen += len(page["items"].([]any))
+		next, more := page["next_offset"].(float64)
+		if !more {
+			break
+		}
+		offset = int(next)
+	}
+	if seen != 7 {
+		t.Errorf("paged through %d of 7 revisions", seen)
+	}
+}
+
+// search marks a result cut by its byte budget.
+func TestSearchMarksTruncation(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "truncation")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	for i := range 6 {
+		okResult(t, session, "memory_save", map[string]any{"request_id": fmt.Sprintf("trunc-request-%06d", i), "record": map[string]any{"kind": "fact", "summary": fmt.Sprintf("Cedar note %d", i), "body": strings.Repeat("cedar ", 60), "basis": "observation", "reason": "test"}})
+		okResult(t, session, "journal_add", map[string]any{"request_id": fmt.Sprintf("trunc-journal-%06d", i), "entry": map[string]any{"kind": "note", "summary": strings.Repeat("Cedar work ", 15)}})
+	}
+	r := okResult(t, session, "search", map[string]any{"query": "cedar", "in": []string{"record", "journal"}, "budget_bytes": 1024})
+	if r["truncated"] != true || len(asJSON(r)) > 1024 {
+		t.Errorf("truncated %v, %d bytes", r["truncated"], len(asJSON(r)))
+	}
+	if code := failCode(t, session, "search", map[string]any{"query": "cedar", "scope": map[string]any{"kind": "signet", "id": "signet-elsewhere"}}); code != "input.invalid" {
+		t.Errorf("another signet's scope: %s", code)
+	}
+}
+
+// The 2.x tools keep 2.x ID shapes beside the 3.0 tools, and one
+// request_id used by both is a conflict, not a replay of the other's
+// receipt.
+func TestTwoXAndThreeZeroWritesStayApart(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "generations")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	twoX := okResult(t, session, "memory_remember", saveArgs("generation-request-1", "A 2.x save"))
+	if !strings.HasPrefix(twoX["record_id"].(string), "record-") || !strings.HasPrefix(twoX["id"].(string), "revision-") {
+		t.Errorf("2.x IDs: %v", twoX)
+	}
+	if code := failCode(t, session, "memory_save", saveArgs("generation-request-1", "A 2.x save")); code != "request.conflict" {
+		t.Errorf("the same request_id through memory_save: %s", code)
+	}
+}
+
+// pre-compact answers in text by default and doesn't use up the session's
+// scope list: the session start after a compaction still lists scopes.
+func TestPreCompactKeepsTheSessionStart(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "precompact")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	okResult(t, session, "memory_save", saveArgs("precompact-request-1", "Garden beds are cedar"))
+	_, pre := call(t, session, "memory_context", map[string]any{"event": "pre-compact", "session": "session-precompact"})
+	if strings.HasPrefix(pre, "{") || !strings.Contains(pre, "Scopes:") {
+		t.Errorf("pre-compact: %s", pre)
+	}
+	_, start := call(t, session, "memory_context", map[string]any{"event": "session-start", "session": "session-precompact", "shape": "text"})
+	if !strings.Contains(start, "Scopes:") {
+		t.Errorf("session start after pre-compact: %s", start)
+	}
 }

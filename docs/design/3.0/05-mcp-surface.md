@@ -130,9 +130,17 @@ that work across every kind of item.
   until build 5.
 - **`get`** reads records (history, moves, visibility decisions and
   current heads) and journal entries; other types come with the builds
-  that add them.
+  that add them. Revisions page from `offset` and visibility decisions
+  from `visibility_offset`, and a page shrinks until the whole result fits
+  32 KiB.
 - **`memory_context`'s `pre-compact`** returns a reminder to save
-  takeaways and a journal entry, then the scopes as at session start.
+  takeaways and a journal entry, then the scopes as at session start. It
+  answers in `text` unless asked for `hook-json` (Claude Code's PreCompact
+  hook isn't known to take hook output), and doesn't count its scopes as
+  delivered, so the session start after a compaction still lists them.
+- **One `request_id`, one tool generation.** A 3.0 write's idempotency
+  digest names its generation, so a key used by a 2.x tool and again by
+  its 3.0 replacement is `request.conflict`, not a replay.
   `bounty` and `creed_version` are validated now; the proposal lines (PR
   7) and the Creed-change line (PR 6) use them.
 - **`request_id` on `memory_withdraw` and `memory_restore`** comes with

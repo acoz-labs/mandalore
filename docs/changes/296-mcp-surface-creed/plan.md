@@ -537,6 +537,13 @@ calibration tuned on too.
   and limits; `get` including a shared ID; `search` for records and the
   journal and an unindexed class; `memory_context`'s inputs; acceptance
   1's table, one row per 2.x memory tool.
+- **From the fresh-context self-review**: `get` pages revisions and
+  visibility decisions from separate offsets (one shared offset failed
+  past the first page) and fits a page to 32 KiB; `pre-compact` answers
+  in text by default and doesn't use up the session's scope list; a
+  `request_id` reused across a 2.x tool and its 3.0 replacement is a
+  conflict; `search` refuses another signet's scope; `query` and `id`
+  have schema length caps; 3.0 writes notify the backup once.
 - **#304 review's low, carried here**: a scoped meaning search took the
   200 nearest pieces across the whole signet before its scope filter, so a
   small bounty in a large signet could get no meaning hits. The matrix now

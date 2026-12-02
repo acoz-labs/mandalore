@@ -184,8 +184,8 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 		add(name, ops[name].InputSchema, true)
 	}
 	add("memory_context", schema(new(ContextInput)), true)
-	add("search", schema(new(SearchInput)), true)
-	add("get", schema(new(GetInput)), true)
+	add("search", maxLengths(schema(new(SearchInput)), map[string]int{"query": 2048}), true)
+	add("get", maxLengths(schema(new(GetInput)), map[string]int{"id": 128, "type": 16}), true)
 	add("bounty_list", ops["memory_scopes"].InputSchema, true)
 	add("bounty_prime", ops["memory_prime"].InputSchema, true)
 	if !c.CanWrite() {
@@ -232,10 +232,8 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 		return result(v)
 	}
 	if slices.Contains(writeTools3, name) {
+		// The write handlers already kick the backup for their receipt.
 		v, _ := s.call3Write(c, name, raw)
-		if v.OK {
-			s.wrote()
-		}
 		return result(v)
 	}
 	if !isWrite(name) {
@@ -405,6 +403,11 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 	if in.Event == "session-start" {
 		in.Event = "start"
 	}
+	// Claude Code's PreCompact hook isn't known to take hookSpecificOutput,
+	// so pre-compact answers in text unless a caller asks for hook JSON.
+	if in.Event == "pre-compact" && in.Shape == "" {
+		in.Shape = "text"
+	}
 	output := func(text string) string {
 		if in.Shape == "text" {
 			return text
@@ -434,7 +437,9 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		r, err := memoryContextRanked(s.memory, in, session, func(string) []string { return vector })
 		// Delivered only if the caller still takes the answer.
 		if settled.CompareAndSwap(false, true) {
-			if err == nil {
+			// pre-compact delivers nothing to the session: the session start
+			// that follows a compaction still lists the scopes.
+			if err == nil && in.Event != "pre-compact" {
 				session.delivered(r)
 			}
 			done <- answer{r.text, err}
