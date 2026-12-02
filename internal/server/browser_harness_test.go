@@ -1,0 +1,147 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/testfixture"
+)
+
+// TestServeForBrowser serves the hostile-HTML table to a real browser for
+// bin/holotable-browser-test (docs/development.md). It runs only with
+// MANDALORE_BROWSER_HARNESS=1: it saves one puck per row of
+// web/holotable/hostile.json, signs the owner in, prints the port, the
+// session cookie and the pucks on a line starting BROWSER_HARNESS, records
+// every request to /canary/…, answers /canary/report with them, and ends
+// at /canary/done or after ten minutes.
+//
+// MANDALORE_BROWSER_MODE picks the layers (the plan's layer-failure runs):
+// "both" as shipped; "policy" stores and serves each row's raw HTML, the
+// sanitizer bypassed, so the page policy stands alone; "sanitizer" serves
+// pages with no policy header, so the sanitizer stands alone; "neither"
+// turns both off, to calibrate which rows run script at all. The hooks it
+// sets exist for this and are set nowhere else.
+func TestServeForBrowser(t *testing.T) {
+	if os.Getenv("MANDALORE_BROWSER_HARNESS") == "" {
+		t.Skip("set MANDALORE_BROWSER_HARNESS=1 (bin/holotable-browser-test runs it)")
+	}
+	mode := os.Getenv("MANDALORE_BROWSER_MODE")
+	switch mode {
+	case "both":
+	case "policy":
+		saved := pageHTML
+		pageHTML = func(_ *signet, stored string) string { return stored }
+		t.Cleanup(func() { pageHTML = saved })
+	case "sanitizer":
+		saved := pagePolicyFor
+		pagePolicyFor = func(string) string { return "" }
+		t.Cleanup(func() { pagePolicyFor = saved })
+	case "neither":
+		// The calibration: both layers off, so the test can show which
+		// rows run script in this browser and that its canaries work.
+		savedHTML, savedPolicy := pageHTML, pagePolicyFor
+		pageHTML = func(_ *signet, stored string) string { return stored }
+		pagePolicyFor = func(string) string { return "" }
+		t.Cleanup(func() { pageHTML, pagePolicyFor = savedHTML, savedPolicy })
+	default:
+		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, sanitizer or neither, not %q", mode)
+	}
+	raw, err := os.ReadFile("../../web/holotable/hostile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Row  int    `json:"row"`
+		HTML string `json:"html"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	sig := testfixture.NewServerSignet(t, "browser")
+	e := startOAuth(t, sig)
+	var mu sync.Mutex
+	hits := map[string]int{}
+	done := make(chan struct{})
+	var once sync.Once
+	inner := e.handler.Load().(http.Handler)
+	e.handler.Store(http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/canary/report":
+			mu.Lock()
+			out, _ := json.Marshal(hits)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(out)
+		case r.URL.Path == "/canary/done":
+			once.Do(func() { close(done) })
+		case strings.HasPrefix(r.URL.Path, "/canary/"):
+			mu.Lock()
+			hits[r.URL.Path]++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			inner.ServeHTTP(w, r)
+		}
+	})))
+	g := e.server.signets["/mcp"]
+	type built struct {
+		Row  int    `json:"row"`
+		Puck string `json:"puck"`
+	}
+	var pucks []built
+	for _, row := range rows {
+		// The label first: a row that leaves svg or math open drops the
+		// rest of its block.
+		html := fmt.Sprintf("<p>row %d</p>", row.Row) + row.HTML
+		content := html
+		if mode == "policy" || mode == "neither" {
+			content = "<p>placeholder</p>"
+		}
+		r := tool(t, e, "puck_save", map[string]any{"request_id": fmt.Sprintf("browser-row-%08d", row.Row), "puck": map[string]any{"scope": orchardScope,
+			"title": fmt.Sprintf("Row %d", row.Row), "blocks": []any{map[string]any{"type": "html", "html": content}}}})
+		puck := r["puck_id"].(string)
+		if mode == "policy" || mode == "neither" {
+			// The raw row, stored past the sanitizer as a new version.
+			block := r["blocks"].([]any)[0].(map[string]any)
+			store, _ := g.memory.Store()
+			actor := "Synthetic Owner"
+			if _, err := store.DB().Write(context.Background(), signetdb.Provenance{DeviceID: g.device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+				_, err := w.ExecContext(context.Background(), `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
+					SELECT ?, block_id, version_id, position, ?, NULL, 0, seq, ? FROM block_versions WHERE version_id = ?`,
+					signetdb.NewID("bv"), html, w.WriteID, block["version_id"])
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pucks = append(pucks, built{row.Row, puck})
+	}
+	e.enrollOwner(t)
+	u, _ := url.Parse(publicURL)
+	var cookie *http.Cookie
+	for _, c := range e.browser.Jar.Cookies(u) {
+		if c.Name == sessionCookie {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no session cookie")
+	}
+	_, port, _ := strings.Cut(strings.TrimPrefix(e.tls.URL, "https://"), ":")
+	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks})
+	fmt.Printf("BROWSER_HARNESS %s\n", line)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Minute):
+		t.Fatal("the browser test never finished")
+	}
+}

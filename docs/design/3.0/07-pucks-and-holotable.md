@@ -297,3 +297,66 @@ owner, with `via = 'page'`.
   before filtering by class, so long pucks would crowd records out of the
   per-prompt context. Embedding it waits for a class-aware vector search. The tool surface is in
   [the MCP surface](05-mcp-surface.md#build-decisions-issue-3-312-pr-3).
+
+### Build decisions (#312 PR 4)
+
+- **One link form, looked up across signets.** A page is
+  `public_url/p/<puck-id>` on every server; the server finds the puck in
+  whichever signet holds it. A puck ID in two signets (an imported copy
+  served beside its original) is refused with 409 and a `puck links`
+  health line naming both. The session is checked first, so an unsigned
+  request gets the same sign-in page for any ID.
+- **Paths.** `/p/<puck>`, `/p/<puck>/events`, `/p/<puck>/edits`,
+  `/b/<sha256>` and the page's assets at `/h/<digest>/<file>`, each matched
+  exactly; anything else under them is 404. Only the page path answers an
+  unsigned request with the sign-in page; the others answer 401.
+- **The page policy** is the plan's: `default-src 'none'`; script by nonce
+  only; styles from the server and by nonce; fonts and images from the
+  server; `connect-src 'self'`; `frame-src`, `object-src` and
+  `form-action` `'none'` (the sign-in posts JSON, not a form);
+  `frame-ancestors` and `base-uri` `'none'`. PR 6 may add what the real
+  Excalidraw bundle needs.
+- **Events wake every open stream** after any write, and each stream
+  reads what changed on its own puck: block and title changes after its
+  last sequence number, and the full state of each record and todos block,
+  sent when it differs from what that stream last sent and always on a
+  connect. The plan had `wrote()` carry the changed puck, record and
+  to-do IDs; re-reading needs no such list and can't miss a change a list
+  left out, at the cost of a read per open stream per write (at most 64
+  streams). A write by another process (an admin command) wakes no
+  stream, so each stream also reads its puck again at every 25 s
+  heartbeat: such a write shows within one beat.
+- **The minimal to-do store** reads a bounty's open to-dos and ticks one
+  done (title, notes and position copied from the head read). A tick of a
+  done to-do writes nothing; a dropped one is refused. To-do versions take
+  the `tv-` prefix. Build 4's `todo_save` reuses both; once to-dos join
+  the `todo` search class, the tick must update their index rows.
+- **Page writes** are the owner on the signet's server device, harness
+  `mandalore-page`, `via = 'page'`. An `html` edit from the page goes
+  through the same sanitizer and the same readable-size check as
+  `puck_save` (413 past it), so a page edit can't make a puck unreadable
+  over MCP, and is idempotent by the page's `edit_id`, namespaced by
+  session. Page edits take the signet's lock, as agents' tool calls do, so
+  they queue behind an agent's save rather than fail as busy. Every op of
+  an edit batch is checked before any is written; a stale version found
+  while writing stops the batch there, and the ticks written before it
+  stay (each is its own write).
+- **Link labels** are a span of class `host-label` after each external
+  link, which the sanitizer's class list can't produce, so agent HTML
+  can't forge one; the page's editor drops them before it reads a block
+  back, so a save never stores them.
+- **One snapshot per stream update.** A stream takes a puck's changes and
+  its live blocks from one read, so a live block's state never goes out
+  before the block itself; a resume point past the puck's sequence number
+  resumes from now.
+- **Citations** render as the validated `chc-` ID without a link until
+  build 4 adds chain codes and their pages.
+- **Live updates** put an `html` block's sanitized HTML into a
+  `<template>` and import its content; every other piece of signet text
+  goes in with `textContent`.
+- **The real-browser test** (`bin/holotable-browser-test`) loads the
+  hostile table in Chrome with both layers, each alone, and neither (the
+  calibration). With both off, script ran in 16 of the 49 rows; with the
+  policy alone, none ran and each of those 16 reported a violation; with
+  the sanitizer alone or both, no canary fired and no violation was
+  reported.

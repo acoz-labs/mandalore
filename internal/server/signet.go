@@ -32,8 +32,10 @@ type signet struct {
 	// cuts puck HTML for this server.
 	origin    string
 	sanitizer *sanitize.Sanitizer
-	owner     string
-	auth      Authenticator
+	// device is the signet's server device, the owner's page writes' device.
+	device string
+	owner  string
+	auth   Authenticator
 	// protected serves MCP behind OAuth bearer tokens; nil for local auth.
 	protected http.Handler
 	log       *log.Logger
@@ -124,7 +126,7 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 		m.Close()
 		return nil, err
 	}
-	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state, origin: c.origin(), sanitizer: sanitizer,
+	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state, origin: c.origin(), sanitizer: sanitizer, device: device,
 		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, kick: make(chan struct{}, 1)}
 	switch c.auth() {
 	case AuthLoopbackTrust:
@@ -283,6 +285,10 @@ const (
 // wrote nudges the backup loop after a commit and returns the backup state
 // for the write's receipt. A failing backup never fails a save.
 func (s *signet) wrote() string {
+	// Open puck pages read what changed on their own puck.
+	if s.server != nil && s.server.pages != nil {
+		s.server.pages.Notify()
+	}
 	if s.ship == nil {
 		return backupOff
 	}

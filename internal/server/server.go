@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/holotable"
 	"io"
 	"log"
 	"net"
@@ -24,6 +25,9 @@ import (
 )
 
 type Server struct {
+	// pages wakes open puck pages after a write; assets are their files.
+	pages   *holotable.Hub
+	assets  *holotable.Assets
 	config  Config
 	timing  timing
 	log     *log.Logger
@@ -140,6 +144,10 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		return nil, fmt.Errorf("gate: %w", err)
 	}
 	s.observations = newObservations()
+	s.pages = &holotable.Hub{}
+	if s.assets, err = holotable.LoadAssets(); err != nil {
+		return nil, fmt.Errorf("page assets: %w", err)
+	}
 	state, err := openServerDB(c)
 	if err != nil {
 		return nil, errors.New("server state unavailable")
@@ -365,6 +373,18 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		if pagePath(r.URL.Path) {
+			if !s.hosts[strings.ToLower(r.Host)] {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			if origins := r.Header.Values("Origin"); len(origins) > 1 || (len(origins) == 1 && !s.origins[origins[0]]) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.servePages(w, r)
+			return
+		}
 		var endpoint http.Handler
 		if s.oauth != nil {
 			endpoint = s.oauth.endpoints[r.URL.Path]
@@ -453,6 +473,8 @@ func (s *Server) Run(ctx context.Context) error {
 	case err = <-served:
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Open pages' event streams never go idle by themselves.
+		s.pages.CloseAll()
 		err = server.Shutdown(shutdown)
 		cancel()
 	}

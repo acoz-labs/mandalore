@@ -69,6 +69,7 @@ and a separate server-state database ([design](design/3.0/README.md),
 | `internal/migrate2x` | `migrate from-2x` and `migrate verify`: read-only preflight, the pinned tree from Git objects, the archive, the mapping (`internal/memory/import2x.go`), verification against the 2.x reader, and 2.x server state into `server.db` |
 | `internal/serverdb` | `server.db`: OAuth, owner, sessions and observations, secrets only as SHA-256 hashes; the same schema in `upkeep.db` holds the backup's bookkeeping, the upkeep schedule and health |
 | `internal/upkeep` | The upkeep scheduler: tasks due by `jobs_schedule`, overlapping runs skipped, heavy tasks one at a time after tool calls; each task's health |
+| `internal/holotable` | Puck pages for the owner's browser: the page template, its own script and stylesheet (embedded, served at a digest path), external-link labels, and the hub that wakes open pages' event streams; `holotable/sanitize` is the allowlist HTML sanitizer every html block passes on save and on serve |
 
 ## Ownership and trust
 

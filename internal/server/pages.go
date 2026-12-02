@@ -1,0 +1,579 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/holotable"
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+)
+
+// The owner's puck pages (docs/design/3.0/07-pucks-and-holotable.md; the
+// plan's PR 4): /p/<puck> and its events and edits, /b/<sha256> for
+// stored files, /h/<digest>/<file> for the page's assets. Every path is
+// matched exactly and needs the owner's passkey session; only a page path
+// answers an unsigned request with the sign-in page.
+var (
+	puckRoute  = regexp.MustCompile(`^/p/(puck-[0-9a-hjkmnp-tv-z]{26})(/events|/edits)?$`)
+	blobRoute  = regexp.MustCompile(`^/b/([0-9a-f]{64})$`)
+	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9._-]+)$`)
+)
+
+// pagePath reports whether a path belongs to the pages.
+func pagePath(p string) bool {
+	return strings.HasPrefix(p, "/p/") || strings.HasPrefix(p, "/b/") || strings.HasPrefix(p, "/h/")
+}
+
+// Limits on the edit endpoint and the event stream.
+const (
+	maxEditBytes = 1 << 20
+	maxEditOps   = 50
+)
+
+// heartbeat is how often an idle event stream sends a comment, so proxies
+// keep it open; a variable so tests can shorten it.
+var heartbeat = 25 * time.Second
+
+// pagePolicy is a puck page's content security policy (the plan's
+// "Script in the owner's signed-in origin", layer 2).
+func pagePolicy(nonce string) string {
+	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self'; " +
+		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+}
+
+// Hooks the opt-in browser test replaces, from _test.go only, to show each
+// layer alone (the plan's layer-failure runs): pageHTML is an html block's
+// HTML as served, pagePolicyFor a page's policy ("" sends none).
+var (
+	pageHTML = func(g *signet, stored string) string {
+		res, err := g.sanitizer.Sanitize(stored)
+		if err != nil {
+			return ""
+		}
+		return holotable.LabelLinks(res.HTML)
+	}
+	pagePolicyFor = pagePolicy
+)
+
+// filePolicy is a stored file's or an asset's: nothing runs, even opened
+// directly.
+const filePolicy = "default-src 'none'; sandbox"
+
+func (s *Server) servePages(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store, no-transform")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if s.oauth == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	session := s.oauth.session(r)
+	if m := puckRoute.FindStringSubmatch(r.URL.Path); m != nil {
+		switch m[2] {
+		case "":
+			s.puckPage(w, r, session, m[1])
+		case "/events":
+			s.puckEvents(w, r, session, m[1])
+		case "/edits":
+			s.puckEdits(w, r, session, m[1])
+		}
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if session == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if m := blobRoute.FindStringSubmatch(r.URL.Path); m != nil {
+		s.blob(w, r, m[1])
+		return
+	}
+	if m := assetRoute.FindStringSubmatch(r.URL.Path); m != nil && m[1] == s.assets.Digest {
+		if a, ok := s.assets.Files[m[2]]; ok {
+			h.Set("Content-Type", a.ContentType)
+			h.Set("Content-Security-Policy", filePolicy)
+			h.Set("Cross-Origin-Resource-Policy", "same-origin")
+			h.Set("Cache-Control", "private, max-age=31536000, immutable, no-transform")
+			_, _ = w.Write(a.Data)
+			return
+		}
+	}
+	http.Error(w, "not found", http.StatusNotFound)
+}
+
+// errDuplicatePuck is a puck ID found in more than one served signet.
+var errDuplicatePuck = errors.New("duplicate puck")
+
+// findPuck finds the signet that holds a puck. Puck IDs are random, so
+// the page link has one form whatever the number of signets; an ID found
+// in two (an imported copy served beside its original) is refused, never
+// guessed, and a health line names both.
+func (s *Server) findPuck(id string) (*signet, error) {
+	var found []*signet
+	for _, g := range s.signets {
+		types, err := g.memory.ItemTypes(id)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range types {
+			if t == "puck" {
+				found = append(found, g)
+			}
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, nil
+	case 1:
+		return found[0], nil
+	}
+	if s.upkeep != nil {
+		_ = s.upkeep.SetHealth(context.Background(), "server", "puck links", serverdb.HealthWarn,
+			fmt.Sprintf("a puck ID is in signets %s and %s, as when an imported copy is served beside its original; its page link is refused", found[0].config.Slug, found[1].config.Slug),
+			time.Now().UnixNano())
+	}
+	return nil, errDuplicatePuck
+}
+
+// puckPage serves a puck's page, or the sign-in page at the same URL to an
+// unsigned request, which looks the same whether or not the puck exists.
+func (s *Server) puckPage(w http.ResponseWriter, r *http.Request, session *ownerSession, id string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if session == nil {
+		s.oauth.page(w, http.StatusOK, loginPage{})
+		return
+	}
+	g, err := s.findPuck(id)
+	switch {
+	case errors.Is(err, errDuplicatePuck):
+		http.Error(w, "this puck ID is in more than one signet this server serves; its page can't be chosen", http.StatusConflict)
+		return
+	case err != nil:
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	case g == nil:
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	c, err := g.memory.PuckChangesSince(id, 0)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	p := holotable.Page{Nonce: secret(), CSRF: session.csrf, AssetBase: s.assets.Base(), PuckID: id, Title: c.Title, Archived: c.Archived, Seq: c.Seq}
+	for _, b := range c.Blocks {
+		p.Blocks = append(p.Blocks, g.pageBlock(c.Scope, b))
+	}
+	var body bytes.Buffer
+	if err := holotable.Render(&body, p); err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	if policy := pagePolicyFor(p.Nonce); policy != "" {
+		h.Set("Content-Security-Policy", policy)
+	}
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "same-origin")
+	_, _ = w.Write(body.Bytes())
+}
+
+// pageBlock is a block as the page shows it: an html block's HTML
+// sanitized again (stored HTML is cut to the current allowlist) with its
+// external links' hosts labelled; a record or todos block's live view.
+func (g *signet) pageBlock(scope memory.Scope, b memory.Block) holotable.Block {
+	out := holotable.Block{ID: b.BlockID, Type: b.Type, Version: b.VersionID, Position: b.Position}
+	switch b.Type {
+	case "html":
+		if b.HTML != nil {
+			out.HTML = template.HTML(pageHTML(g, *b.HTML))
+		}
+	case "record":
+		if b.RecordID != nil {
+			if v, err := g.memory.RecordView(*b.RecordID); err == nil {
+				out.Record = &v
+			}
+		}
+	case "todos":
+		if t, err := g.memory.OpenTodos(scope); err == nil {
+			out.Todos = t
+		}
+	}
+	return out
+}
+
+// blockEvent is a sequenced block change as an event stream sends it.
+type blockEvent struct {
+	BlockID   string `json:"block_id"`
+	Type      string `json:"type"`
+	VersionID string `json:"version_id"`
+	Position  string `json:"position"`
+	Removed   bool   `json:"removed,omitempty"`
+	HTML      string `json:"html,omitempty"`
+}
+
+// puckEvents streams a puck's changes. Sequenced events (block and title
+// changes) carry the puck's sequence number and resume from Last-Event-ID
+// (or ?since= on a first connect) with nothing missed or repeated. On
+// every connect and reconnect, and whenever a write changes one, the
+// stream sends each live block's full state (record and todos), which a
+// page can apply twice safely, so a revision or a tick while it was away
+// is never missed (plan review round 2).
+func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *ownerSession, id string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if session == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	g, err := s.findPuck(id)
+	if err != nil || g == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	since := int64(0)
+	if v := r.Header.Get("Last-Event-ID"); v != "" {
+		since, _ = strconv.ParseInt(v, 10, 64)
+	} else if v := r.URL.Query().Get("since"); v != "" {
+		since, _ = strconv.ParseInt(v, 10, 64)
+	}
+	if since < 0 {
+		since = 0
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	sub := s.pages.Subscribe(session.csrf)
+	defer s.pages.Unsubscribe(sub)
+	ctx := r.Context()
+	expiry := time.NewTimer(time.Until(session.expires))
+	defer expiry.Stop()
+	beat := time.NewTicker(heartbeat)
+	defer beat.Stop()
+	live := map[string]string{} // block → the state last sent
+	send := func(event, idField string, data any) bool {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return false
+		}
+		var b strings.Builder
+		if idField != "" {
+			b.WriteString("id: " + idField + "\n")
+		}
+		b.WriteString("event: " + event + "\ndata: ")
+		b.Write(raw)
+		b.WriteString("\n\n")
+		if _, err := io.WriteString(w, b.String()); err != nil {
+			return false
+		}
+		return true
+	}
+	update := func(first bool) bool {
+		// One read: the changes and the live blocks come from one snapshot,
+		// so a block's live state never goes out before the block does.
+		c, err := g.memory.PuckChangesSince(id, -1)
+		if err != nil {
+			return false
+		}
+		if first && since > c.Seq {
+			since = c.Seq // a resume point from the future resumes now
+		}
+		// A stream that names no sequence number starts from the current
+		// one; one that does gets every change after it: blocks, then the
+		// puck's own state, the last carrying the new sequence number.
+		if since > 0 && c.Seq > since {
+			for _, b := range c.Blocks {
+				if b.Seq <= since {
+					continue
+				}
+				ev := blockEvent{BlockID: b.BlockID, Type: b.Type, VersionID: b.VersionID, Position: b.Position, Removed: b.Removed}
+				if b.Type == "html" && !b.Removed {
+					ev.HTML = string(g.pageBlock(c.Scope, b).HTML)
+				}
+				if !send("block", "", ev) {
+					return false
+				}
+			}
+			if !send("puck", strconv.FormatInt(c.Seq, 10), map[string]any{"title": c.Title, "archived": c.Archived}) {
+				return false
+			}
+		}
+		since = max(since, c.Seq)
+		// Live blocks: every one on a connect, then whichever changed.
+		for _, b := range c.Blocks {
+			if b.Removed {
+				continue
+			}
+			var event string
+			var data any
+			switch b.Type {
+			case "record":
+				event, data = "record", map[string]any{"block_id": b.BlockID, "view": g.pageBlock(c.Scope, b).Record}
+			case "todos":
+				event, data = "todos", map[string]any{"block_id": b.BlockID, "todos": g.pageBlock(c.Scope, b).Todos}
+			default:
+				continue
+			}
+			raw, _ := json.Marshal(data)
+			if !first && live[b.BlockID] == string(raw) {
+				continue
+			}
+			live[b.BlockID] = string(raw)
+			if !send(event, "", data) {
+				return false
+			}
+		}
+		flusher.Flush()
+		return true
+	}
+	if !update(true) {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sub.Done:
+			return
+		case <-expiry.C:
+			return
+		case <-beat.C:
+			if s.oauth.session(r) == nil {
+				return // revoked
+			}
+			// A write by another process (an admin command) wakes no
+			// stream; the heartbeat reads the puck again, so it shows
+			// within one beat.
+			if !update(false) {
+				return
+			}
+			if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-sub.Wake:
+			if s.oauth.session(r) == nil {
+				return
+			}
+			if !update(false) {
+				return
+			}
+		}
+	}
+}
+
+// editRequest is the page's edits: to-do ticks and html block text.
+type editRequest struct {
+	EditID string   `json:"edit_id"`
+	Ops    []editOp `json:"ops"`
+}
+
+type editOp struct {
+	Op          string `json:"op"` // tick or html
+	BlockID     string `json:"block_id"`
+	TodoID      string `json:"todo_id,omitempty"`
+	BaseVersion string `json:"base_version"`
+	HTML        string `json:"html,omitempty"`
+}
+
+// puckEdits takes the page's edits, written as the owner with via = 'page'.
+// JSON only, with the session's CSRF token in a header and an Origin that
+// is the server's own.
+func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *ownerSession, id string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if session == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Header.Get("Origin") != s.config.origin() {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.csrf)) != 1 {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "application/json" && !strings.HasPrefix(ct, "application/json;") {
+		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
+		return
+	}
+	var in editRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEditBytes))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || len(in.EditID) < 16 || len(in.EditID) > 128 || len(in.Ops) == 0 || len(in.Ops) > maxEditOps {
+		http.Error(w, "invalid edit", http.StatusBadRequest)
+		return
+	}
+	g, err := s.findPuck(id)
+	if err != nil || g == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	// The signet's writes queue on its mutex, as agents' tool calls do
+	// (dispatch), rather than race for the store's try-lock.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	m, err := g.pageAuthor()
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	c, err := g.memory.PuckChangesSince(id, 0)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	block := func(bid string) *memory.Block {
+		for i := range c.Blocks {
+			if c.Blocks[i].BlockID == bid {
+				return &c.Blocks[i]
+			}
+		}
+		return nil
+	}
+	// Every op is checked before any is written. A stale version found
+	// while writing stops the batch there; the ops written before it stay
+	// (each tick is its own write).
+	var html []memory.BlockWrite
+	var ticks []editOp
+	for i, op := range in.Ops {
+		b := block(op.BlockID)
+		switch {
+		case op.Op == "tick" && b != nil && b.Type == "todos":
+			if op.TodoID == "" || op.BaseVersion == "" {
+				http.Error(w, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i), http.StatusBadRequest)
+				return
+			}
+			ticks = append(ticks, op)
+		case op.Op == "html" && b != nil && b.Type == "html":
+			res, err := g.sanitizer.Sanitize(op.HTML)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusUnprocessableEntity)
+				return
+			}
+			if err := readable(res.HTML); err != nil {
+				http.Error(w, fmt.Sprintf("ops[%d]: %v", i, err), http.StatusRequestEntityTooLarge)
+				return
+			}
+			text := res.HTML
+			var removed []memory.Removal
+			for _, r := range res.Removed {
+				removed = append(removed, memory.Removal{What: r.What, Count: r.Count})
+			}
+			raw := op.HTML
+			html = append(html, memory.BlockWrite{BlockID: op.BlockID, BaseVersion: op.BaseVersion, HTML: &text, RawHTML: &raw, Sanitized: removed})
+		default:
+			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
+			return
+		}
+	}
+	for _, op := range ticks {
+		if _, err := m.TickTodo(c.Scope, op.TodoID, op.BaseVersion); err != nil {
+			g.wrote()
+			pageEditFailure(w, err)
+			return
+		}
+	}
+	if len(html) > 0 {
+		key := signetdb.RequestKey("page", session.csrf, in.EditID)
+		if _, err := m.SavePuckIdempotent(key, memory.PuckWrite{PuckID: id, Blocks: html}); err != nil {
+			pageEditFailure(w, err)
+			return
+		}
+	}
+	g.wrote()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func pageEditFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, memory.ErrItemStale):
+		http.Error(w, "changed since it was read", http.StatusConflict)
+	case errors.Is(err, memory.ErrInvalidInput), errors.Is(err, memory.ErrRequestMismatch):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, memory.ErrWriterBusy):
+		http.Error(w, "busy; retry", http.StatusServiceUnavailable)
+	default:
+		http.Error(w, "not saved", http.StatusInternalServerError)
+	}
+}
+
+// pageAuthor is the owner writing from a page: the server's own device,
+// the owner's name, via 'page'.
+func (g *signet) pageAuthor() (*memory.Service, error) {
+	return g.memory.As(memory.Authorship{DeviceID: g.device, Actor: g.owner, Harness: "mandalore-page", Via: signetdb.ViaPage})
+}
+
+// blob serves a stored file by its hash from whichever signet holds it
+// (they are the same bytes). PNG, JPEG, WebP and GIF, judged by their own
+// bytes, are shown inline; anything else, SVG included, is a download.
+func (s *Server) blob(w http.ResponseWriter, r *http.Request, hash string) {
+	var data []byte
+	for _, g := range s.signets {
+		b, err := g.memory.Blob(hash)
+		if err == nil {
+			data = b
+			break
+		}
+	}
+	if data == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Security-Policy", filePolicy)
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	if t := imageType(data); t != "" {
+		h.Set("Content-Type", t)
+	} else {
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("Content-Disposition", `attachment; filename="`+hash[:16]+`"`)
+	}
+	_, _ = w.Write(data)
+}
+
+// imageType is a raster image's type from its magic bytes, or "".
+func imageType(b []byte) string {
+	switch {
+	case bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case bytes.HasPrefix(b, []byte("\xff\xd8\xff")):
+		return "image/jpeg"
+	case bytes.HasPrefix(b, []byte("GIF87a")), bytes.HasPrefix(b, []byte("GIF89a")):
+		return "image/gif"
+	case len(b) >= 12 && bytes.Equal(b[:4], []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")):
+		return "image/webp"
+	}
+	return ""
+}

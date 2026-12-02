@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The opt-in real-browser test of the puck page (docs/development.md): the
+# hostile-HTML table in the locally installed Chrome, as shipped and with
+# each layer alone. Not part of bin/ci. Needs Node (pinned in mise.toml)
+# and Chrome (CHROME_PATH, default the macOS install). Installs its tooling
+# from web/holotable's lockfile with no install scripts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v node >/dev/null || { echo "node is required: mise install" >&2; exit 2; }
+if [[ ! -d web/holotable/node_modules ]]; then
+  (cd web/holotable && npm ci --ignore-scripts --no-audit --no-fund)
+fi
+exec node web/holotable/browser-test.mjs "$@"

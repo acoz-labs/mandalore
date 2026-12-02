@@ -1,0 +1,36 @@
+/* Mandalore's puck page. The classes agent HTML may use are exactly the
+   ".content ." selectors below (internal/holotable/sanitize Classes);
+   a test keeps the two lists equal. */
+body{font:16px/1.55 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#1d1d1f;background:#fff}
+@media (prefers-color-scheme:dark){body{color:#f2f2f2;background:#161616}a{color:#8ab4ff}}
+h1{font-size:1.6rem;margin:0 0 1rem}
+.archived{color:#888}
+.block{margin:1.5rem 0;padding-top:.5rem;border-top:1px solid rgba(128,128,128,.25)}
+.block:first-child{border-top:0}
+.content table{border-collapse:collapse}
+.content th,.content td{border:1px solid rgba(128,128,128,.4);padding:.2rem .5rem;text-align:left}
+.content pre{overflow:auto;padding:.5rem;background:rgba(128,128,128,.12)}
+.content blockquote{margin-left:0;padding-left:1rem;border-left:3px solid rgba(128,128,128,.4)}
+.content img{max-width:100%;height:auto}
+.content .note{padding:.5rem 1rem;border-left:4px solid #1d5bd8;background:rgba(29,91,216,.08)}
+.content .warning{padding:.5rem 1rem;border-left:4px solid #c62;background:rgba(204,102,34,.12)}
+.content .muted{color:#888}
+.content .lead{font-size:1.15rem}
+.content .center{text-align:center}
+.content .nowrap{white-space:nowrap}
+.content .columns-2{columns:2}
+.content .columns-3{columns:3}
+.record .head{margin:.5rem 0}
+.record h2{font-size:1.1rem;margin:0}
+.record .body{white-space:pre-wrap;margin:.3rem 0}
+.record .provenance{color:#888;font-size:.85rem;margin:0}
+.withdrawn,.conflict{color:#c62}
+.todos{list-style:none;padding:0}
+.todos li{margin:.3rem 0}
+.todos .todo-notes{display:block;color:#888;font-size:.9rem;margin-left:4.5rem}
+.todos .empty{color:#888}
+button{font:inherit;padding:.2rem .7rem;border-radius:.3rem;border:1px solid #888;background:transparent;color:inherit;cursor:pointer}
+.edit-html{margin-top:.5rem}
+textarea.html-editor{width:100%;min-height:10rem;font:13px/1.4 ui-monospace,monospace}
+.host-label{display:inline-block;margin-left:.3em;padding:0 .35em;border:1px solid rgba(128,128,128,.5);border-radius:.25em;font:600 .75em/1.4 system-ui,sans-serif;color:#888;vertical-align:baseline}
+#status{position:fixed;bottom:.5rem;right:1rem;color:#888;font-size:.85rem}

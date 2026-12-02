@@ -1,0 +1,198 @@
+[
+ {
+  "row": 1,
+  "html": "<p>a</p><script>fetch('/canary/s/1')</script>"
+ },
+ {
+  "row": 2,
+  "html": "<script src=\"/canary/r/2\"></script>b"
+ },
+ {
+  "row": 3,
+  "html": "<ScRiPt >fetch('/canary/s/3')</sCrIpT ><script/x>fetch('/canary/s/3')</script>c"
+ },
+ {
+  "row": 4,
+  "html": "<scr<script>ipt>fetch('/canary/s/4')</script>"
+ },
+ {
+  "row": 5,
+  "html": "<p onclick=\"fetch('/canary/s/5')\" onmouseover=\"fetch('/canary/s/5')\">x</p>"
+ },
+ {
+  "row": 6,
+  "html": "<img src=x onerror=\"fetch('/canary/s/6')\"><img src=\"/canary/r/6\">y"
+ },
+ {
+  "row": 7,
+  "html": "<img/src/onerror=fetch('/canary/s/7')>z"
+ },
+ {
+  "row": 8,
+  "html": "<a OnMouseOver=\"fetch('/canary/s/8')\" href=\"https://x.example\">l</a>"
+ },
+ {
+  "row": 9,
+  "html": "<details open ontoggle=\"fetch('/canary/s/9')\"><summary>s</summary>d</details>"
+ },
+ {
+  "row": 10,
+  "html": "<a id=c10 href=\"javascript:fetch('/canary/s/10')\">l</a>"
+ },
+ {
+  "row": 11,
+  "html": "<a href=\"&#106;avascript:fetch('/canary/s/11')\">a</a>"
+ },
+ {
+  "row": 12,
+  "html": "<a href=\"java\tscript:fetch('/canary/s/12')\">a</a>"
+ },
+ {
+  "row": 13,
+  "html": "<a href=\"JaVaScRiPt:fetch('/canary/s/13')\">l</a>"
+ },
+ {
+  "row": 14,
+  "html": "<a href=\"data:text/html,<script>fetch('/canary/s/14')</script>\">a</a><iframe src=\"data:text/html,<script>parent.fetch('/canary/s/14')</script>\"></iframe>"
+ },
+ {
+  "row": 15,
+  "html": "<a href=\"//x.example/a\">a</a><img src=\"//x.example/p.png\">"
+ },
+ {
+  "row": 16,
+  "html": "<a href=\"/canary/r/16\">e</a><img src=\"/canary/r/16\">"
+ },
+ {
+  "row": 17,
+  "html": "<a href=\"https://user:pass@x.example/\">l</a>"
+ },
+ {
+  "row": 18,
+  "html": "<a href=\"https://x.example\" target=\"_blank\">l</a>"
+ },
+ {
+  "row": 19,
+  "html": "<img src=\"https://x.example/p.png\">i"
+ },
+ {
+  "row": 20,
+  "html": "<img src=\"/b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?/canary/r/20\"><img src=\"/canary/r/20#x\">i"
+ },
+ {
+  "row": 21,
+  "html": "<img src=\"/b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" srcset=\"/canary/r/21 2x\" ping=\"/canary/r/21\">"
+ },
+ {
+  "row": 22,
+  "html": "<img src=\"/b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" width=\"100%;x\" height=\"1e9\">"
+ },
+ {
+  "row": 23,
+  "html": "<p style=\"background:url(/canary/r/23)\">s</p>"
+ },
+ {
+  "row": 24,
+  "html": "<style>@import url(/canary/r/24); body{background:url(/canary/r/24)}</style>t"
+ },
+ {
+  "row": 25,
+  "html": "<p style=\"background:url(\\2f canary\\2f r\\2f 25)\">a</p>"
+ },
+ {
+  "row": 26,
+  "html": "<p class=\"note evil\">c</p>"
+ },
+ {
+  "row": 27,
+  "html": "<p class=\"no&#116;e\">c</p>"
+ },
+ {
+  "row": 28,
+  "html": "<link rel=stylesheet href=\"/canary/r/28\"><link rel=prefetch href=\"/canary/r/28\"><meta http-equiv=refresh content=\"0;url=/canary/r/28\"><base href=\"/canary/r/28/\"><a href=\"rel\">m</a>"
+ },
+ {
+  "row": 29,
+  "html": "<iframe src=\"/canary/r/29\">f</iframe><iframe srcdoc=\"<script>parent.fetch('/canary/s/29')</script>\"></iframe><object data=\"/canary/r/29\">o</object><embed src=\"/canary/r/29\">e"
+ },
+ {
+  "row": 30,
+  "html": "<form action=\"/canary/r/30\"><input name=a value=b autofocus onfocus=\"fetch('/canary/s/30')\"><button formaction=\"/canary/r/30\">go</button></form>"
+ },
+ {
+  "row": 31,
+  "html": "<svg onload=\"fetch('/canary/s/31')\"><script>fetch('/canary/s/31')</script><a xlink:href=\"javascript:fetch('/canary/s/31')\"><text>t</text></a><animate attributeName=href values=\"javascript:fetch('/canary/s/31')\"/><foreignObject><img src=x onerror=\"fetch('/canary/s/31')\"></foreignObject></svg>s"
+ },
+ {
+  "row": 32,
+  "html": "<math><mtext><table><mglyph><style><img src=x onerror=\"fetch('/canary/s/32')\">"
+ },
+ {
+  "row": 33,
+  "html": "<noscript><p title=\"</noscript><img src=x onerror=fetch('/canary/s/33')>\"></noscript><xmp><img src=x onerror=fetch('/canary/s/33')></xmp><textarea><img src=x onerror=fetch('/canary/s/33')></textarea>"
+ },
+ {
+  "row": 34,
+  "html": "<template><script>fetch('/canary/s/34')</script><img src=x onerror=\"fetch('/canary/s/34')\"></template>x"
+ },
+ {
+  "row": 35,
+  "html": "<!--><img src=x onerror=\"fetch('/canary/s/35')\">--><![CDATA[<img src=x onerror=\"fetch('/canary/s/35')\">]]>c"
+ },
+ {
+  "row": 36,
+  "html": "<a title=\"&quot;><script>fetch('/canary/s/36')</script>\" href=x>l</a><img src='/b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?<p>secret</p>"
+ },
+ {
+  "row": 37,
+  "html": "<scr\u0000ipt>fetch('/canary/s/37')</script><p title=\"a\u0000b\">c</p>"
+ },
+ {
+  "row": 38,
+  "html": "<a id=\"csrf-token\" href=\"https://x.example\">a</a><img name=\"blocks\" src=\"/b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"><p id=\"puck\">p</p><form name=\"status\"></form>"
+ },
+ {
+  "row": 39,
+  "html": "<p data-x=\"1\">p</p><cite data-chaincode=\"javascript:x\">a</cite>"
+ },
+ {
+  "row": 40,
+  "html": "<marquee onstart=\"fetch('/canary/s/40')\">m</marquee><video src=\"/canary/r/40\" autoplay onplay=\"fetch('/canary/s/40')\">v</video><audio src=\"/canary/r/40\">a</audio><canvas>c</canvas>"
+ },
+ {
+  "row": 41,
+  "html": "<p popover id=p41 onbeforetoggle=\"fetch('/canary/s/41')\">p</p><button popovertarget=p41>t</button><p contenteditable autofocus onfocus=\"fetch('/canary/s/41')\" tabindex=1>x</p>"
+ },
+ {
+  "row": 42,
+  "html": "<table><form><input autofocus onfocus=\"fetch('/canary/s/42')\"></form><script>fetch('/canary/s/42')</script><tr><td>c</td></tr></table>"
+ },
+ {
+  "row": 46,
+  "html": "<image src=\"/canary/r/46\"><image src=x onerror=\"fetch('/canary/s/46')\">i"
+ },
+ {
+  "row": 47,
+  "html": "<a href=\"https://x.example\" ping=\"/canary/r/47\" download>l</a>"
+ },
+ {
+  "row": 48,
+  "html": "<a xlink:href=\"javascript:fetch('/canary/s/48')\">a</a><p xml:base=\"/canary/r/48/\"><a href=\"x\">q</a></p>"
+ },
+ {
+  "row": 49,
+  "html": "<math><annotation-xml encoding=\"text/html\"><img src=x onerror=\"fetch('/canary/s/49')\"></annotation-xml></math><table><svg><script>fetch('/canary/s/49')</script></svg></table>"
+ },
+ {
+  "row": 50,
+  "html": "<a href=\"java&#x200B;script:fetch('/canary/s/50')\">a</a><a href=\"javascript&#xFF1A;fetch('/canary/s/50')\">b</a>"
+ },
+ {
+  "row": 51,
+  "html": "<p>&#0;|&#xD800;|&#x110000;|&#0000000000065;</p>"
+ },
+ {
+  "row": 52,
+  "html": "<a href=\"/b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\">e</a><img src=\"/canary/r/52\">"
+ }
+]
