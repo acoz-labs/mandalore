@@ -1176,7 +1176,7 @@ func TestFindabilityLimits(t *testing.T) {
 	var actions []Action
 	for i := range FindabilityBatch {
 		_, block := f.puck(fmt.Sprintf("findability-limit-%04d", i), fmt.Sprintf("Page %d", i), fmt.Sprintf("<p>Synthetic page %d.</p>", i))
-		pp, err := f.m.UnlabelledPuckPieces(1, FindabilityBytes)
+		pp, err := f.m.UnlabelledPuckPieces(1, FindabilityBytes, nil)
 		if err != nil || len(pp) != 1 || pp[0].BlockID != block {
 			t.Fatalf("pieces: %+v %v", pp, err)
 		}
@@ -1195,5 +1195,92 @@ func TestFindabilityLimits(t *testing.T) {
 	out, err := Report(f.as(job.ID), "droid-a", job.ID, actions, Limits{Revisions: 1, Proposals: 1, BountyDaily: 1, OpenProposals: 1}, f.now)
 	if err != nil || len(out.Labels) != FindabilityBatch {
 		t.Fatalf("20 labels under a 1-revision limit: %+v %v", out, err)
+	}
+}
+
+// #312 PR 8 attacker review: revert withdraws a label even while its puck
+// is archived (it doesn't come back on unarchive); a label an edit
+// already retired is reported so, not "withdrawn"; a piece the droid
+// left unlabelled rests a day while the others go first.
+func TestFindabilityRevertAndRest(t *testing.T) {
+	f := newFixture(t)
+	puck, block := f.puck("findability-rev-0001", "Frogs", "<p>Amphibians in the pond.</p>")
+	label := func(jobID, droid, text string) {
+		t.Helper()
+		if _, err := Report(f.as(jobID), droid, jobID, []Action{{Kind: KindLabel, ItemID: block + "#0", Label: text}}, DefaultLimits, f.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pp, _ := f.m.UnlabelledPuckPieces(1, FindabilityBytes, nil)
+	job := f.claimType(TypeFindability, "", map[string]any{"items": pp})
+	label(job.ID, "droid-a", "Zebrawords about pond life")
+	archive := func(v bool) {
+		t.Helper()
+		if _, err := f.m.Typed().SavePuckIdempotent(fmt.Sprintf("findability-rev-arch-%v", v), memory.PuckWrite{PuckID: puck, Archived: &v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive(true)
+	if r, err := Revert(f.m, job.ID); err != nil || len(r) != 1 || r[0].By != "withdrawn" {
+		t.Fatalf("revert while archived: %+v %v", r, err)
+	}
+	archive(false)
+	if hits, _ := f.m.SearchPucks("zebrawords", nil, 5); len(hits) != 0 {
+		t.Fatalf("the reverted label came back on unarchive: %+v", hits)
+	}
+	if r, _ := Revert(f.m, job.ID); len(r) != 1 || !r[0].Already {
+		t.Errorf("revert again: %+v", r)
+	}
+	// Label it again, then edit the block: the label is retired by the edit.
+	f.now = f.now.Add(FindabilityEvery)
+	pp, _ = f.m.UnlabelledPuckPieces(1, FindabilityBytes, nil)
+	job2, _ := Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
+	if job2 == nil {
+		if _, err := Enqueue(f.m, TypeFindability, "", map[string]any{"items": pp}, f.now); err != nil {
+			t.Fatal(err)
+		}
+		job2, _ = Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
+	}
+	label(job2.ID, "droid-b", "Pond life")
+	p, _ := f.m.Puck(puck)
+	edited := "<p>Newts too.</p>"
+	if _, err := f.m.Typed().SavePuckIdempotent("findability-rev-edit", memory.PuckWrite{PuckID: puck, Blocks: []memory.BlockWrite{{BlockID: block, BaseVersion: p.Blocks[0].VersionID, HTML: &edited}}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Revert(f.m, job2.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
+		t.Fatalf("revert after an edit: %+v %v", r, err)
+	}
+	// Rest: the triggers offer the edited piece; left unlabelled, it rests
+	// and a newer piece is offered instead.
+	var tr Triggers
+	queue := func() map[string]memory.PuckPiece {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Queue(f.m, DefaultLimits, f.now); err != nil {
+			t.Fatal(err)
+		}
+		j, err := Claim(f.m, "droid-c", []string{TypeFindability}, DefaultLimits, f.now)
+		if err != nil || j == nil {
+			return nil
+		}
+		if _, err := Report(f.as(j.ID), "droid-c", j.ID, nil, DefaultLimits, f.now); err != nil {
+			t.Fatal(err)
+		}
+		return pieces(j)
+	}
+	f.now = f.now.Add(FindabilityEvery)
+	if in := queue(); len(in) != 1 || in[block+"#0"].ItemID == "" {
+		t.Fatalf("first offer: %+v", in)
+	}
+	_, newer := f.puck("findability-rev-0002", "Toads", "<p>Toads under the shed.</p>")
+	f.now = f.now.Add(FindabilityEvery)
+	if in := queue(); len(in) != 1 || in[newer+"#0"].ItemID == "" {
+		t.Fatalf("second offer, the declined piece resting: %+v", in)
+	}
+	f.now = f.now.Add(FindabilityRest)
+	if in := queue(); len(in) != 2 {
+		t.Fatalf("after a day both are offered again: %+v", in)
 	}
 }

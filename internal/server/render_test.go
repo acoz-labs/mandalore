@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/holotable/render"
 	"image/png"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -135,5 +138,52 @@ func TestPuckRender(t *testing.T) {
 		if resp, _ := get(t, e.browser, path); resp.StatusCode != want {
 			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
 		}
+	}
+}
+
+// A cancelled render frees the render slot (PR 7 review): one cancelled
+// while it waits for the slot never takes it, one cancelled mid-render
+// gives it up between elements, and the next render runs.
+func TestCancelledRenderFreesTheSlot(t *testing.T) {
+	var heavy [][]byte
+	for i := 0; i < 20_000; i++ {
+		heavy = append(heavy, []byte(fmt.Sprintf(`{"id":"r%d","type":"rectangle","x":%d,"y":0,"width":3000,"height":3000,"backgroundColor":"#ff0000"}`, i, i%50)))
+	}
+	scene := render.Scene{Elements: heavy}
+	// Waiting: the slot is held; a cancelled wait returns without it.
+	renderSlots <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := draw(ctx, scene, "png", 512); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled wait: %v", err)
+	}
+	<-renderSlots
+	if len(renderSlots) != 0 {
+		t.Fatal("a cancelled wait took the slot")
+	}
+	// Mid-render: cancelled after it starts, it returns and frees the slot.
+	ctx, cancel = context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := draw(ctx, scene, "png", 4096)
+		done <- err
+	}()
+	for len(renderSlots) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a cancelled render: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a cancelled render kept running")
+	}
+	if len(renderSlots) != 0 {
+		t.Fatal("a cancelled render kept the slot")
+	}
+	if r, err := draw(context.Background(), render.Scene{Elements: heavy[:1]}, "png", 256); err != nil || len(r.Data) == 0 {
+		t.Fatalf("the next render: %v", err)
 	}
 }

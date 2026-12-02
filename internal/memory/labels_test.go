@@ -17,7 +17,7 @@ func TestPuckPieceLabels(t *testing.T) {
 	html := "<p>Netting over the brassicas keeps the pigeons off.</p>"
 	r := savePuck(t, s, "labels-puck-00000001", PuckWrite{Scope: &orchard, Title: str("Pests"), Blocks: []BlockWrite{{Type: "html", HTML: &html}}})
 	block := r.Blocks[0].BlockID
-	pieces, err := s.UnlabelledPuckPieces(10, 1<<20)
+	pieces, err := s.UnlabelledPuckPieces(10, 1<<20, nil)
 	if err != nil || len(pieces) != 1 || pieces[0].ItemID != block+"#0" || pieces[0].Title != "Pests" || !strings.Contains(pieces[0].Text, "pigeons") {
 		t.Fatalf("unlabelled: %+v %v", pieces, err)
 	}

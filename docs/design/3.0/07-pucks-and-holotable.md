@@ -42,7 +42,9 @@ Mandalore's own page code.
   tombstone. An element added or changed by someone else after `base_seq`
   that the agent didn't mention is kept. An element both changed since
   `base_seq` keeps the other change, and the receipt lists it as a conflict
-  so the agent can read and retry.
+  so the agent can read and retry. A board too large for one call is
+  changed with `partial: true`, listing only the elements to change
+  (#312 PR 5).
 - **Push and edit.** `GET /p/<puck>/events` is a server-sent events stream of
   block and element changes, each tagged with the puck's sequence number;
   a reconnect sends `Last-Event-ID` and gets what it missed. `POST
@@ -57,13 +59,15 @@ Mandalore's own page code.
   `GET /p/<puck>/render.(svg|png)` (for the page, with the owner session)
   draw a board, including freehand strokes. The renderer is Go code
   in the server that draws element geometry (shapes, arrows, text, freedraw
-  paths, images) as SVG with Mandalore's own fonts, then rasterizes the SVG
-  for PNG. It does not imitate the hand-drawn look; agents need positions,
+  paths, images) as SVG with Mandalore's own fonts, and rasterizes the same
+  geometry for PNG, with no SVG parser (#312 PR 7). It does not imitate the hand-drawn look; agents need positions,
   shapes and marks, not style. It escapes all element text and never copies
   markup from a scene into the SVG.
 - **Excalidraw's bundle and fonts** are vendored at a pinned version,
-  embedded in the binary and served by Mandalore, with their licences in
-  `NOTICE`. No CDN.
+  bundled with the page's board module from an integrity-pinned lockfile
+  (Excalidraw 0.18.1 ships only ES modules), embedded in the binary and
+  served by Mandalore at `/h/<digest>/…`, with their licences in `NOTICE`.
+  No CDN (#312 PR 6).
 - **Images on boards** are stored as blobs (`board_files`), at most 5 MiB
   each.
 
@@ -80,12 +84,17 @@ Mandalore's own page code.
   removed, so the agent knows.
 - **Sandboxing.** Puck pages are served with a strict Content Security
   Policy: `default-src 'none'`; scripts only Mandalore's own, by nonce;
-  styles, fonts and images only from the server; `connect-src 'self'`;
-  `frame-ancestors 'none'`; `base-uri 'none'`; `form-action 'self'`.
-  Sanitized HTML is inserted into the page as data, never evaluated.
+  styles and fonts only from the server; images from the server and as
+  `data:` and `blob:` URLs, which the board draws with; `connect-src
+  'self'`; `frame-src`, `object-src` and `form-action` `'none'`;
+  `frame-ancestors 'none'`; `base-uri 'none'`. No `worker-src`: the page
+  starts no worker (#312 PR 4 and PR 6). Sanitized HTML is inserted into
+  the page as data, never evaluated.
 - **Serving stored files.** Blobs (board images, attachments) are served at
-  `/b/<sha256>` with the owner session, `X-Content-Type-Options: nosniff` and
-  the same policy. Only PNG, JPEG, WebP and GIF are served inline; every
+  `/b/<sha256>` with the owner session, `X-Content-Type-Options: nosniff`,
+  `Cross-Origin-Resource-Policy: same-origin` and a file's own policy,
+  `default-src 'none'; sandbox`, as are renders. Only PNG, JPEG, WebP and
+  GIF are served inline; every
   other type, SVG included, is served as a download
   (`Content-Disposition: attachment`), so no stored file runs as a page on
   the server's origin.
@@ -550,7 +559,13 @@ owner, with `via = 'page'`.
     of the review's boards in under 1.5 s.
   - **Time:** one render at a time across the server, each within 30 s,
     its wait for the slot included. The renderer checks for cancellation
-    between elements, so a dropped call frees the slot.
+    between elements, so a dropped call frees the slot
+    (`TestCancelledRenderFreesTheSlot`, #312 PR 8).
+  - **Memory:** one render's peak heap is about 430 MiB (PR 7 review):
+    the canvas (64 MiB at 4,096 a side) and the decoded images it keeps
+    for the render (up to 64 Mpx). The work budget doesn't lower it; the
+    single render slot bounds it to one such render. `docs/server.md`
+    says so for sizing the host.
 - **`rasterx` is pinned at its 2022 version** (`v0.0.0-20220730225603`),
   the one other projects have used for years. A commit from four days
   before this build adds Möbius transforms and CI, which the renderer

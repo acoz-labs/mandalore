@@ -425,12 +425,16 @@ const (
 )
 
 // Findability's batch: at most FindabilityBatch pieces per job, and as
-// many as FindabilityBytes of input (so a claim fits a tool result), every
-// FindabilityEvery.
+// many as FindabilityBytes of input (so a claim fits a tool result), at
+// most every FindabilityEvery (and one at a time: Enqueue). Pieces go
+// oldest first; a piece offered in the last FindabilityRest and left
+// unlabelled waits that long, so pieces the droid declines don't hold
+// back the rest.
 const (
 	FindabilityBatch = 20
 	FindabilityBytes = 40 << 10
-	FindabilityEvery = 6 * time.Hour
+	FindabilityEvery = time.Hour
+	FindabilityRest  = 24 * time.Hour
 )
 
 // pieces are a findability job's inputs.
@@ -1445,34 +1449,54 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 		}
 		r := Reverted{Kind: "context-label", Item: item}
 		err = m.Batch(func(b *memory.Batch) error {
-			var label string
-			var job sql.NullString
-			if err := b.QueryRow(`SELECT l.label, w.job_id FROM context_labels l JOIN writes w ON w.write_id = l.write_id
-				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 1`, block, chunk).Scan(&label, &job); err != nil {
+			// The piece's two latest labels, and the block's current version
+			// and the order of its write.
+			type row struct {
+				label string
+				job   sql.NullString
+				order int64
+			}
+			rows, err := b.Query(`SELECT l.label, w.job_id, w.rowid FROM context_labels l JOIN writes w ON w.write_id = l.write_id
+				WHERE l.owner_id = ? AND l.chunk = ? ORDER BY w.rowid DESC LIMIT 2`, block, chunk)
+			if err != nil {
+				return err
+			}
+			var latest []row
+			for rows.Next() {
+				var x row
+				if err := rows.Scan(&x.label, &x.job, &x.order); err != nil {
+					rows.Close()
+					return err
+				}
+				latest = append(latest, x)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			var version string
+			var versionOrder int64
+			if err := b.QueryRow(`SELECT v.version_id, w.rowid FROM block_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.block_id = ?
+				AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, block).Scan(&version, &versionOrder); err != nil {
 				return err
 			}
 			switch {
-			case label == "":
-				r.Already = true
+			case len(latest) == 0:
 				return nil
-			case job.String != jobID:
+			case latest[0].label == "" && len(latest) == 2 && latest[1].job.String == jobID:
+				r.Already = true // this job's label, withdrawn
+				return nil
+			case latest[0].job.String != jobID:
 				r.Note = "labelled again since: left as it is"
 				return nil
-			}
-			var version string
-			if err := b.QueryRow(`SELECT version_id FROM block_versions v WHERE block_id = ?
-				AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, block).Scan(&version); err != nil {
-				return err
-			}
-			err := b.ClearPuckPieceLabel(block, chunk, version)
-			if errors.Is(err, memory.ErrStaleHeads) {
+			case latest[0].order < versionOrder:
 				r.Note = "the block changed since: its label no longer counts"
 				return nil
 			}
-			if err == nil {
-				r.By = "withdrawn"
+			if err := b.ClearPuckPieceLabel(block, chunk, version); err != nil {
+				return err
 			}
-			return err
+			r.By = "withdrawn"
+			return nil
 		})
 		if err != nil {
 			return out, err
@@ -1658,12 +1682,29 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			}
 		}
 	}
-	// Findability: the newest puck pieces with no label, when due. Asked
-	// only then, so an idle signet costs one small query a few times a day.
+	// Findability: the oldest puck pieces with no label not offered lately,
+	// when due.
 	if at, ok, err := last(TypeFindability, ""); err != nil {
 		return out, err
 	} else if !ok || at <= nanos(now.Add(-FindabilityEvery)) {
-		items, err := m.UnlabelledPuckPieces(FindabilityBatch, FindabilityBytes)
+		offered := map[string]bool{}
+		rows, err := db.Query(`SELECT (i.value ->> '$.item_id') || '@' || (i.value ->> '$.version_id') FROM droid_jobs j, json_each(j.inputs, '$.items') i
+			WHERE j.type = ? AND j.created_at > ?`, TypeFindability, nanos(now.Add(-FindabilityRest)))
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var id sql.NullString
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return out, err
+			}
+			offered[id.String] = true
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return out, err
+		}
+		items, err := m.UnlabelledPuckPieces(FindabilityBatch, FindabilityBytes, offered)
 		if err != nil {
 			return out, err
 		}

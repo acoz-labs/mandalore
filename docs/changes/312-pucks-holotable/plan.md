@@ -72,7 +72,8 @@ it.
 | Page assets (Mandalore's page script and stylesheet, Excalidraw's bundle, stylesheet and fonts) are served at `/h/<digest>/<file>`, a third new public path beside `/p/` and `/b/` | 07, "Boards"; 13, "New public paths" | 4 |
 | `puck_render` returns a PNG as an MCP image (at most 4 MiB, drawn smaller until it fits) and SVG only when it fits a tool result; the renderer draws fills solid and rotated PNG text level | 05 and 07, build decisions (#312 PR 7) | 7 |
 | `rasterx` is pinned at its 2022 version, not the latest commit, made days before this build | 07, build decisions (#312 PR 7) | 7 |
-| A context label counts only while its block is unchanged (labels are tied to the text they describe); findability runs every 6 hours on at most 20 pieces and 40 KiB of input, and its labels don't count against the revision limits | 11, build decisions (issue 3, #312 PR 8) | 8 |
+| Every render has a work budget (128 Mi output pixels: shape boxes, stroke length, image boxes weighted 8, text glyph area), with partial renders marked; one render at a time within 30 s; the plan's caps alone allow boards that take minutes to draw | 07, build decisions (#312 PR 7) | 7 |
+| A context label counts only while its block is unchanged (labels are tied to the text they describe); findability runs at most hourly on the oldest 20 waiting pieces (40 KiB of input), resting a declined piece a day, and its labels don't count against the revision limits | 11, build decisions (issue 3, #312 PR 8) | 8 |
 | Citations render as the validated `chc-` ID without a link until build 4 adds chain codes and their snapshot pages; build 4 makes them links | 07, "Binding to live records" | 4 |
 | Build 3 has a minimal to-do store (read a bounty's open to-dos, tick one done); `todo_save` and to-do creation stay in build 4, which reuses it. Until then to-dos exist only in tests (direct inserts) | 13, row 3 and row 4 | 4 |
 | The page policy adds `frame-src 'none'`, `object-src 'none'` and `form-action 'none'` (the note says `'self'`; the in-place sign-in posts JSON, not a form), plus whatever PR 6 shows the real bundle needs, each with its reason | 07, "Sandboxing" | 4, 6 |
@@ -698,20 +699,46 @@ element, a missing or over-long `id`, a non-integer `version`.
 
 ## Closing (PR 8)
 
-Every acceptance item, and the merged PR that proved it:
+Every acceptance item, and the merged PR and merge commit that proved it:
 
 | # | Acceptance item | Proved by |
 | --- | --- | --- |
-| 1 | An agent and a browser edit one board at once and converge | #325 (protocol level in `bin/ci`, `TestAgentAndPageConvergeOnOneBoard`, with tombstone and version-bump mutations failing on every seed after #326's fixes) and #326 (the real Excalidraw in a real browser, `bin/holotable-browser-test`'s board run, output on the PR) |
-| 2 | The renderer shows a freehand mark drawn in the browser | #327 (`TestFreehandStrokeRendersWhereItWasDrawn`, on the stroke #326's browser test recorded) |
-| 3 | A hostile HTML block renders inert | #316 (the sanitizer, row by row) and #323 (served under the policy in a real browser, each layer alone) |
-| 4 | A puck page live-updates when an agent saves a record its block shows | #323 |
-| 5 | A snapshot of a signet with blobs no longer blocks writes for the whole copy, measured | #313 |
-| 6 | Merged after review; no tag, release or deploy | Every PR: #313, #316, #322, #323, #325, #326, #327 and this one |
+| 1 | An agent and a browser edit one board at once and converge | PR 5, #325 (`c235546`): the protocol level in `bin/ci`, `TestAgentAndPageConvergeOnOneBoard`; its deletion assertions, failing with tombstones off or the version bump removed on every seed, came with PR 6. PR 6, #326 (`48b4b92`): the real Excalidraw in a real browser, `bin/holotable-browser-test`'s board run, output on the PR |
+| 2 | The renderer shows a freehand mark drawn in the browser | PR 7, #327 (`a9eaa53`): `TestFreehandStrokeRendersWhereItWasDrawn`, on the stroke PR 6's browser test recorded |
+| 3 | A hostile HTML block renders inert | PR 2, #316 (`08fe9cf`): the sanitizer, row by row. PR 4, #323 (`c0d8374`): served under the policy in a real browser, each layer alone |
+| 4 | A puck page live-updates when an agent saves a record its block shows | PR 4, #323 (`c0d8374`): `TestPuckPageLiveUpdatesOnRecordSave` |
+| 5 | A snapshot of a signet with blobs no longer blocks writes for the whole copy, measured | PR 1, #313 (`8bf6d5e`) |
+| 6 | Merged after review; no tag, release or deploy | PR 1 #313 `8bf6d5e`, PR 2 #316 `08fe9cf`, PR 3 #322 `4d2f8b8`, PR 4 #323 `c0d8374`, PR 5 #325 `c235546`, PR 6 #326 `48b4b92`, PR 7 #327 `a9eaa53`, and this PR |
 
-Every deviation is in the table above and in the named note's build
-decisions, written by the PR that made it. Notes 01, 03, 05, 06, 07 and 11
-carry them.
+Every deviation in the table above is folded into its note, by the note:
+
+- **Note 03** (build decisions #312 PR 1): the snapshot copied outside the
+  write lock.
+- **Note 05** (build decisions, issue 3):
+  - PR 3: one sequence number per save; puck text searched by keyword and listed apart; an html block's effective size over MCP.
+  - PR 5: boards in `puck_save`, `get` on a block, `partial`.
+  - PR 7: `puck_render`'s PNG as an image and SVG when it fits.
+- **Note 06** (build decisions, issue 3):
+  - PR 3: Creed version 3 and the `show` duty.
+  - PR 7: version 4 with `puck_render`.
+- **Note 07** (build decisions #312 PR 2–8, with the main text updated):
+  - **PR 2, the sanitizer:** nesting at most 256 deep; formatting elements renamed; links to the server's own endpoints removed.
+  - **PR 4, the page:** the stricter policy (`frame-src`, `object-src` and `form-action` `'none'`); assets at `/h/`; streams woken by any write; citations as `chc-` IDs; the minimal to-do store.
+  - **PR 5, board merge:** 48 KiB elements and 2,000-point strokes; live and tombstone counts apart; `partial` writes.
+  - **PR 6, the vendored board:**
+    - Excalidraw bundled from a pinned lockfile;
+    - five checked patches;
+    - `img-src` with `data:` and `blob:`;
+    - no worker;
+    - assets and board module in one commit.
+  - **PR 7, the renderer:** PNG from the renderer's own geometry; the work budget; `rasterx` pinned.
+  - **PR 8:** findability's labels on pucks.
+- **Note 11** (build decisions, issue 3, #312 PR 8): context labels for puck
+  pieces, tied to their block's version.
+- **Note 13** (row 3 and "New public paths"): the minimal to-do store;
+  `/p/`, `/b/` and `/h/`, renders included.
+- **Note 01** (open questions): the conflict check's scan, left to board
+  history compaction.
 
 Settled by this build:
 
@@ -726,7 +753,8 @@ Still open, for later builds:
 - Note 01: board history grows without compaction; the conflict check's
   scan of a block's change log waits for an index on `(block_id,
   element_id, seq)` with that compaction.
-- Note 11: `findability` for attachment pieces (build 4).
+- Note 11: `findability` for attachment pieces (build 4); a context label
+  tied to its chunk's text rather than its block's version.
 
 ## Rollback
 

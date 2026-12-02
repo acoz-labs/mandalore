@@ -214,9 +214,11 @@ evaluation.
   again. A rebuild of the index derives the same labels from
   `context_labels`.
 - **The trigger** is "a piece without a label": `search_items.label IS
-  NULL`. Every 6 hours, if any piece waits, the newest pieces are queued
-  as one signet-wide job: at most 20, and at most 40 KiB of input as
-  JSON, so a claim fits a tool result. Each input carries the piece's
+  NULL`. At most hourly, and one job at a time, the oldest waiting pieces
+  are queued as one signet-wide job: at most 20, and at most 40 KiB of
+  input as JSON, so a claim fits a tool result. A piece offered in the
+  last day and left unlabelled (the same block version) rests a day, so
+  pieces the droid declines don't hold back the rest. Each input carries the piece's
   `item_id`, block, chunk, block version, puck title and text; the claim
   is the payload, and the droid needs no other read.
 - **The `label` action** names one of the job's inputs and its label. A
@@ -225,7 +227,16 @@ evaluation.
   the job's revision limit or the bounty's daily fixes: like probes, they
   add to a piece and change nothing of it. A report holds at most 20.
 - **Revert** withdraws each label the job wrote, with an empty label,
-  while it is still its piece's latest; the piece waits for a new one.
+  while it is still its piece's latest and counts (its block unchanged
+  since), even while the puck is archived, so it doesn't come back on
+  unarchive; the piece waits for a new one. A label an edit retired, or
+  one labelled again since, is left and noted.
+- **Known limit:** a label is keyed by its block and chunk number and
+  counts while the block's version is unchanged. Moving a block (a new
+  version) retires its labels though its text is the same, and a change to
+  how text is split into chunks would need labels written again. A hash
+  of the chunk's text beside each label would fix both; it needs a schema
+  step, left for when it matters.
 - **Health and `signet_status`** count the pieces waiting:
   `unlabelled_puck_pieces`, and "N puck pieces unlabelled" on the droid's
   upkeep line.
