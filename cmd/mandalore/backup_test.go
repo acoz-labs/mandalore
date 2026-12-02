@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,14 +86,29 @@ func TestBackupCommands(t *testing.T) {
 	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir(), "--max-object", "1073741824"}, ""); code != 0 || !v.OK {
 		t.Fatalf("restore above the cap with --max-object: %d %+v", code, v.Error)
 	}
-	if v, code = cli(t, []string{"backup", "drill", "--config", config, "--stream", "primary"}, ""); code != 0 || !v.OK {
-		t.Fatalf("drill: %d %+v", code, v)
+	if v, code = cli(t, []string{"backup", "drill", "--config", config, "--stream", "primary"}, ""); v.OK || code == 0 || v.Error.Code != "backup.drill_failed" || !strings.Contains(fmt.Sprint(v.Result.(map[string]any)["error"]), "larger than") {
+		t.Fatalf("drill above the cap: %d %+v", code, v)
+	}
+	if v, code = cli(t, []string{"backup", "drill", "--config", config, "--stream", "primary", "--max-object", "1073741824"}, ""); code != 0 || !v.OK {
+		t.Fatalf("drill above the cap with --max-object: %d %+v", code, v)
+	}
+	// The largest int64 is a valid flag, not an overflow that fails to
+	// decrypt a good backup (#300).
+	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir(), "--max-object", "9223372036854775807"}, ""); code != 0 || !v.OK {
+		t.Fatalf("restore with the largest --max-object: %d %+v", code, v.Error)
+	}
+	if v, code = cli(t, []string{"backup", "drill", "--config", config, "--stream", "primary", "--max-object", "9223372036854775807"}, ""); code != 0 || !v.OK {
+		t.Fatalf("drill with the largest --max-object: %d %+v", code, v)
+	}
+	objectLimit = backup.ObjectLimit
+	if v, code = cli(t, []string{"backup", "drill", "--config", config, "--stream", "primary", "--max-object", "1"}, ""); code != 0 || !v.OK {
+		t.Fatalf("drill with a flag below the live bound: %d %+v", code, v)
 	}
 	os.Unsetenv("CLI_BACKUP_IDENTITY")
 	if v, code = cli(t, []string{"backup", "restore", "--config", config, "--stream", "primary", "--to", t.TempDir()}, ""); v.OK || v.Error.Code != "backup.keys_unavailable" {
 		t.Fatalf("restore without the identity: %d %+v", code, v)
 	}
-	for _, args := range [][]string{{"backup"}, {"backup", "bogus"}, {"backup", "restore", "--stream", "primary"}, {"backup", "drill", "--config", config}, {"backup", "drill", "--config", config, "--stream", "unknown"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--at", "yesterday"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--max-object", "-1"}} {
+	for _, args := range [][]string{{"backup"}, {"backup", "bogus"}, {"backup", "restore", "--stream", "primary"}, {"backup", "drill", "--config", config}, {"backup", "drill", "--config", config, "--stream", "unknown"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--at", "yesterday"}, {"backup", "restore", "--config", config, "--stream", "x", "--to", dir, "--max-object", "-1"}, {"backup", "drill", "--config", config, "--stream", "primary", "--max-object", "-1"}} {
 		if v, code = cli(t, args, ""); v.OK || v.Error.Code != "input.invalid" || code != 2 {
 			t.Fatalf("%v: %d %+v", args, code, v)
 		}
