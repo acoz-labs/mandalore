@@ -186,6 +186,15 @@ evaluation.
   undoing those is a withdrawal or a rename, the user's to make).
 - **The unclaimed warning** waits until an installation is the droid, and
   counts only jobs never leased.
+- **Review round 1** (#311):
+  - a `note` states its finding in its reason, which is its identity for
+    repeats, so two findings are two proposals;
+  - a proposed `file` names a project, account or task bounty;
+  - a state record in conflict counts as the bounty's state record;
+  - revert leaves a filed record the user corrected since, or that is
+    now theirs (a decision, preference or direction), as for revisions;
+  - no-answer probes are capped at 100 active: the oldest retire as new
+    ones arrive.
 - **`eval --signet`** reads the signet read-only, never writes it, and
   reports by probe ID; its sets are `signet.probes` and
   `signet.unanswered`, and its digest names the probes as a set file's does.

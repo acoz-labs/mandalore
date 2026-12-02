@@ -912,3 +912,123 @@ func TestTriggerReviewFixes(t *testing.T) {
 		t.Errorf("%d records left waiting, want 4", len(restarted.probes))
 	}
 }
+
+// Round 1 of #311: a note states its finding, so two findings are two
+// proposals and declining one doesn't block the other; a proposed filing
+// names a real bounty.
+func TestNotesAndFilingScopes(t *testing.T) {
+	f := newFixture(t)
+	job := f.claimType(TypeOrganisationAudit, "", nil)
+	reasonless := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote}, Rationale: "a catch-all bounty"}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{reasonless}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a note without its finding: %v", err)
+	}
+	loose := f.loose("Hose fittings")
+	for name, scope := range map[string]memory.Scope{"signet-wide": {Kind: "signet", ID: f.m.ID()}, "a bogus bounty": {Kind: "project", ID: "X!"}} {
+		file := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &scope}, Rationale: "r"}
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{file}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a filing to %s: %v", name, err)
+		}
+	}
+	note := func(finding string) Action {
+		return Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, Reason: finding}, Rationale: "the audit"}
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("garden is a catch-all")}, DefaultLimits, f.now)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("first: %+v %v", out, err)
+	}
+	if _, err := Decide(context.Background(), f.m, out.Proposals[0], false, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(AuditEvery)
+	job = f.claimType(TypeOrganisationAudit, "", nil)
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("allotment and garden look like one bounty")}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 || out.Repeated != 0 {
+		t.Errorf("a second finding after one was declined: %+v %v", out, err)
+	}
+}
+
+// Round 1 of #311: revert leaves a filed record the user corrected since.
+func TestRevertLeavesACorrectedFiling(t *testing.T) {
+	f := newFixture(t)
+	loose := f.loose("Ladder rental")
+	job := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Reason: "garden"}}, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	scope := garden
+	if _, err := f.m.Remember(memory.Write{RecordID: loose.RecordID, Supersedes: []string{loose.ID}, Kind: "fact", Scope: &scope, Summary: "Ladder rental, by the user", Body: "x", Basis: "user-direction", Reason: "the user"}); err != nil {
+		t.Fatal(err)
+	}
+	reverted, err := Revert(f.m, job.ID)
+	if err != nil || len(reverted) != 1 || reverted[0].By != "" || !strings.Contains(reverted[0].Note, "changed since") {
+		t.Fatalf("revert: %+v %v", reverted, err)
+	}
+	if f.placement(loose.RecordID) != garden {
+		t.Error("a corrected record was moved back")
+	}
+}
+
+// Round 1 of #311: a bounty whose state record is in conflict has one, so
+// the droid doesn't add a competing record beside it.
+func TestConflictedStateRecordCounts(t *testing.T) {
+	f := newFixture(t)
+	scope := garden
+	state, err := f.m.Remember(memory.Write{Kind: "project-state", Scope: &scope, Summary: "Garden: state", Body: "State.", Basis: "observation", Reason: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.m.Remember(memory.Write{RecordID: state.RecordID, Supersedes: []string{state.ID}, Kind: "project-state", Scope: &scope, Summary: "Garden: newer", Body: "Newer.", Basis: "observation", Reason: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second child of the same parent, as a migrated 2.x fork arrives:
+	// signet.db's own writes refuse to make one.
+	store, _ := f.m.Store()
+	db := store.DB().Writer()
+	for _, q := range []string{
+		`INSERT INTO revisions SELECT 'revision-fork00000000000000000000000000', record_id, 'Garden: forked', 'Forked.', sensitivity, volatility, basis, confidence,
+			effective_from, last_verified_at, change_reason, extensions, origin_schema, write_id FROM revisions WHERE revision_id = ?`,
+		`INSERT INTO revision_parents SELECT 'revision-fork00000000000000000000000000', parent_id FROM revision_parents WHERE revision_id = ?`,
+		`INSERT INTO revision_sources SELECT 'revision-fork00000000000000000000000000', source_ref FROM revision_sources WHERE revision_id = ?`,
+	} {
+		if _, err := db.Exec(q, next.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if all, _ := f.m.RecallableRecords(&scope); func() bool { _, ok := all[state.RecordID]; return ok }() {
+		t.Fatal("the fork didn't make a conflict")
+	}
+	job := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindState, Summary: "Garden: competing", Body: "x", Reason: "entries"}}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 0 || out.Stale != 1 {
+		t.Errorf("a new state record beside a conflicted one: %+v %v", out, err)
+	}
+}
+
+// Round 1 of #311: no-answer probes are capped; the oldest retire.
+func TestNoAnswerProbesAreCapped(t *testing.T) {
+	f := newFixture(t)
+	store, _ := f.m.Store()
+	active := func() int {
+		var n int
+		store.DB().Reader().QueryRow("SELECT count(*) FROM probe_questions WHERE record_id IS NULL AND retired_write IS NULL").Scan(&n)
+		return n
+	}
+	for day := 0; active() < MaxNoAnswerProbes || day < 2; day++ {
+		job := f.claimType(TypeProbeQuestions, "", map[string]any{"items": []string{}})
+		var acts []Action
+		for i := 0; i < MaxProbeActions; i++ {
+			acts = append(acts, Action{Kind: KindProbe, Questions: []string{fmt.Sprintf("Day %d, question %d?", day, i)}})
+		}
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, acts, DefaultLimits, f.now); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(ProbesEvery)
+		if day > 10 {
+			t.Fatal("never reached the cap")
+		}
+	}
+	if n := active(); n != MaxNoAnswerProbes {
+		t.Errorf("%d active no-answer probes, want %d", n, MaxNoAnswerProbes)
+	}
+}

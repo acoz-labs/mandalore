@@ -787,8 +787,9 @@ through its report.
   files a signet-wide record into the bounty, and names a bounty that has
   none; filing where several bounties fit is a proposal. `organisation-audit`
   applies nothing: its findings are proposals, as a filing or a `note` that
-  accepting just closes. `probe-questions` writes up to five questions a
-  record answers (retiring its earlier ones) and no-answer questions.
+  accepting just closes; a note states its finding. `probe-questions`
+  writes up to five questions a record answers (retiring its earlier ones)
+  and no-answer questions, of which the newest 100 stay active.
 - **The signet's own gate test.** `mandalore eval --signet SIGNET.DB --out
   DIR` runs the signet's current probes, read-only, through retrieval and
   the gate (with `--embedder` and `--gate` as for the public run) and writes

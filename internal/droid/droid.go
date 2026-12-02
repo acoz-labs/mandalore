@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -404,6 +405,9 @@ func bountyOf(key string) (memory.Scope, bool) {
 // one action's questions (probe-questions' inputs are at most
 // ProbeBatch records).
 const (
+	// MaxNoAnswerProbes is how many no-answer probes stay active; older
+	// ones retire as new ones arrive.
+	MaxNoAnswerProbes = 100
 	MaxProbeActions   = 50
 	MaxProbeQuestions = 5
 	maxQuestionBytes  = 512
@@ -430,6 +434,12 @@ func validate(job *Job, a Action) error {
 		return fmt.Errorf("%w: a file action names the record's move heads ([] for one never moved)", ErrInvalid)
 	case in.Kind == KindFile && a.Kind == KindPropose && in.Scope == nil:
 		return fmt.Errorf("%w: a proposed file names the bounty it would go to", ErrInvalid)
+	case in.Kind == KindNote && strings.TrimSpace(in.Reason) == "":
+		// The note's text is the finding: without it every note would be
+		// the same proposal, and one declined would block every later one.
+		return fmt.Errorf("%w: a note states its finding in reason", ErrInvalid)
+	case in.Kind == KindFile && a.Kind == KindPropose && in.Scope != nil && !bountyScope(*in.Scope):
+		return fmt.Errorf("%w: a proposed file names a project, account or task bounty", ErrInvalid)
 	case in.Kind == KindNote && in.RecordID != "" && len(in.ContentHeads) == 0:
 		return fmt.Errorf("%w: a note naming a record names its current revision IDs", ErrInvalid)
 	case in.Kind == KindProbe && in.RecordID != "" && !slices.Contains(inputItems(job), in.RecordID):
@@ -713,18 +723,27 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 }
 
 // hasLabel reports whether a bounty has a current name.
-// hasState reports whether a bounty has a current project-state record.
+// hasState reports whether a bounty has a project-state record that isn't
+// withdrawn: one in conflict counts, so the droid doesn't add a competing
+// one beside it.
 func hasState(m *memory.Service, bounty memory.Scope) (bool, error) {
-	records, err := m.RecallableRecords(&bounty)
+	store, err := m.Store()
 	if err != nil {
 		return false, err
 	}
-	for _, r := range records {
-		if r.Kind == "project-state" {
-			return true, nil
-		}
-	}
-	return false, nil
+	var exists int
+	err = store.DB().Reader().QueryRow(`SELECT EXISTS (SELECT 1 FROM record_state s JOIN records r ON r.record_id = s.record_id
+		WHERE r.kind = 'project-state' AND s.current_scope = ? AND s.visibility <> 'withdrawn')`, memory.ScopeKey(bounty)).Scan(&exists)
+	return exists == 1, err
+}
+
+// bountyID is a bounty's ID, as the memory layer accepts it.
+var bountyID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,127}$`)
+
+// bountyScope reports whether s is a project, account or task scope the
+// memory layer would accept: not signet-wide, where a filing is a no-op.
+func bountyScope(s memory.Scope) bool {
+	return (s.Kind == "project" || s.Kind == "account" || s.Kind == "task") && bountyID.MatchString(s.ID)
 }
 
 // inputItems are the records a job's inputs list.
@@ -801,6 +820,14 @@ func writeProbes(b *memory.Batch, f Action) ([]string, error) {
 			return nil, err
 		}
 		ids = append(ids, id)
+	}
+	if f.RecordID == "" {
+		// No-answer probes have no record to retire them with: the oldest
+		// beyond the cap retire, so they can't pile up.
+		if _, err := b.Exec(`UPDATE probe_questions SET retired_write = ? WHERE record_id IS NULL AND retired_write IS NULL AND probe_id NOT IN
+			(SELECT probe_id FROM probe_questions WHERE record_id IS NULL AND retired_write IS NULL ORDER BY rowid DESC LIMIT ?)`, write, MaxNoAnswerProbes); err != nil {
+			return nil, err
+		}
 	}
 	return ids, nil
 }
@@ -1140,9 +1167,10 @@ func revertMoves(m *memory.Service, store *memory.Store, jobID, outcome string) 
 				return err
 			}
 			var from []memory.Scope
+			var observed []string
 			for _, e := range page.Moves {
 				if e.ID == mv.move {
-					from = e.From
+					from, observed = e.From, e.Observed
 				}
 				if len(page.MoveHeads) == 1 && e.ID == page.MoveHeads[0] && e.Reason == "revert upkeep job "+jobID {
 					r.By, r.Already = e.ID, true
@@ -1154,6 +1182,22 @@ func revertMoves(m *memory.Service, store *memory.Store, jobID, outcome string) 
 			if !slices.Equal(page.MoveHeads, []string{mv.move}) || len(from) != 1 {
 				r.Note = "moved again since: left as it is"
 				return nil
+			}
+			// As for a revision: corrected since, or now the user's own, it
+			// stays where it is.
+			if !slices.Equal(sorted(v.State.ContentHeads), sorted(observed)) {
+				r.Note = "changed since: left as it is"
+				return nil
+			}
+			hist, err := m.History(mv.record)
+			if err != nil {
+				return err
+			}
+			for _, h := range hist {
+				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && protected(h) {
+					r.Note = "the user's own record now: left as it is"
+					return nil
+				}
 			}
 			back, err := b.Move(memory.MoveWrite{RecordID: mv.record, Scope: from[0], ContentHeads: v.State.ContentHeads, MoveHeads: []string{mv.move}, Reason: "revert upkeep job " + jobID})
 			if err != nil {
