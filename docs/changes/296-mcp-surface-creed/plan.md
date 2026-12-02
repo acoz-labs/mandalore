@@ -506,27 +506,37 @@ as known exceptions (`short`: "Phone number in my signature?", 0.60;
 `filler_short`: "Which VLAN is the thermostat on?", 0.50), which v2.5.1's
 calibration tuned on too.
 
-### PR 5: the 3.0 tools beside the 2.x tools
+### PR 5: the 3.0 tools beside the 2.x tools (as built)
 
-- **`internal/server/tools3.go`** (new) and **`tools.go`**: the eleven
-  tools with their schemas, descriptions, grants and read-only hints:
-  - `search` (`query` ≤2048 bytes, `in`, `scope`, `source`, `limit`
-    1–50, `budget_bytes`; empty query lists newest first for the journal;
-    no `source` until build 5);
-  - `get` (`id`, optional `type`, `offset`, `limit`; a 32 KiB page; any
-    record or journal entry; `input.invalid` naming the types when an ID
-    is ambiguous);
-  - `bounty_list` and `bounty_prime` (2.x's scopes and prime, plus open
-    proposals once PR 7 lands);
-  - `memory_context` with `session-start` (and `start`), `prompt`,
-    `pre-compact`, `budget_bytes`, `session`, `bounty`, `creed_version`
-    and `shape` (`hook-json` default, `text`);
-  - `memory_save` (2.x's record input), `memory_withdraw`,
-    `memory_restore`, `memory_move`, `journal_add`, `bounty_save`, each
-    with `request_id` and 2.x's receipts and error codes.
-- **`internal/memory`**: new writes from the 3.0 tools mint typed IDs and
-  leave `transport_session` NULL; the 2.x tools keep their behaviour until
-  PR 6.
+- **`internal/server/tools3.go`**: `search`, `get`, `bounty_list`,
+  `bounty_prime`, `memory_save`, `journal_add` and `bounty_save`, listed
+  by grant and refused by grant on the call path.
+  - `search`: hybrid records (4a's `hybridSearch`; a meaning-only hit
+    shown from `RecallableRecords`), 2.x's conflicts apart, within
+    `budget_bytes`; `in: ["journal"]` through 2.x's journal search; one
+    scope, signet-wide when omitted.
+  - `get`: `item_ids` gives the type; records return `HistoryPage` and
+    `VisibilityHistory`, journal entries the entry; an ID two items share
+    asks for `type`.
+  - `bounty_list` and `bounty_prime` serve 2.x's `memory_scopes` and
+    `memory_prime`.
+  - `memory_save`, `journal_add` and `bounty_save` use 2.x's idempotent
+    writes with typed IDs and no transport session.
+- **`memory_context`**: `session-start`, `pre-compact`, `shape`, `bounty`
+  and `creed_version`; a 2.x hook body still gets 2.x's output.
+- **`internal/memory`**: `Service.Typed` (`rec-`/`rev-` IDs),
+  `ItemTypes`, `JournalEntry`, `HitOf`; `RecallableRecords` returns the
+  revision.
+- **Deviations** (in the MCP-surface note's build decisions): typed IDs
+  for records and revisions only; `search` one scope at a time, journal
+  through 2.x's search; `get` for records and journal entries;
+  `pre-compact`'s output; `request_id` on `memory_withdraw` and
+  `memory_restore` from PR 6.
+- **Tests** (`tools3_test.go`): grants; `memory_save`'s typed IDs, no
+  transport session, idempotent retry, changed retry, stale correction
+  and limits; `get` including a shared ID; `search` for records and the
+  journal and an unindexed class; `memory_context`'s inputs; acceptance
+  1's table, one row per 2.x memory tool.
 - **Docs**: `docs/interface.md` (the 3.0 tools), the MCP-surface note.
 
 ### PR 6: the Creed, observations and removal of the 2.x memory tools

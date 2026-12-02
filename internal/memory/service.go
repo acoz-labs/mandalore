@@ -5,11 +5,32 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 type Service struct {
 	store  *Store
 	author Authorship
+	// typed mints 3.0's typed IDs (rec-, rev-) for new records and
+	// revisions; the 2.x tools keep 2.x shapes (#296 PR 5).
+	typed bool
+}
+
+// Typed returns a copy of the service that mints 3.0's typed IDs for new
+// records and revisions (docs/design/3.0/01-data-model.md, IDs). Other
+// objects keep their 2.x ID shapes, which have no 3.0 prefix.
+func (s *Service) Typed() *Service {
+	c := *s
+	c.typed = true
+	return &c
+}
+
+func (s *Service) newID(kind, typed string) string {
+	if s.typed {
+		return signetdb.NewID(typed)
+	}
+	return NewID(kind)
 }
 
 func OpenService(root string, author Authorship) (*Service, error) {
@@ -173,7 +194,7 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 		return Revision{}, Source{}, invalidInput("correction requires both record_id and supersedes; a new record requires neither")
 	}
 	if input.RecordID == "" {
-		input.RecordID = NewID("record")
+		input.RecordID = s.newID("record", "rec")
 	}
 	if input.Sensitivity == "" {
 		input.Sensitivity = "private"
@@ -191,7 +212,7 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	source := Source{Version: 1, ID: NewID("source"), Kind: input.Basis, Summary: input.Reason, DeviceID: s.author.DeviceID, RecordedAt: at}
 	source.ExternalOrigin = input.ExternalOrigin
 	r := Revision{
-		Version: 1, ID: NewID("revision"), RecordID: input.RecordID,
+		Version: 1, ID: s.newID("revision", "rev"), RecordID: input.RecordID,
 		Kind: input.Kind, Scope: s.scope(input.Scope), Summary: input.Summary, Body: input.Body,
 		Sensitivity: input.Sensitivity, Volatility: input.Volatility,
 		RecordedAt: at, EffectiveFrom: at, Authorship: s.author,
@@ -219,6 +240,9 @@ type Hit struct {
 	Volatility string `json:"volatility"`
 	DeviceID   string `json:"device_id"`
 }
+
+// HitOf is a revision as a search hit.
+func HitOf(r Revision) Hit { return hit(r) }
 
 func hit(r Revision) Hit {
 	return Hit{ID: r.ID, RecordID: r.RecordID, Kind: r.Kind, Scope: r.Scope, Summary: r.Summary, Body: r.Body, Basis: r.Evidence.Basis, Confidence: r.Evidence.Confidence, Volatility: r.Volatility, DeviceID: r.Authorship.DeviceID}
@@ -328,7 +352,7 @@ func (s *Service) RecallScope(query string, scope *Scope) (Packet, error) {
 // (no revision waiting to take effect), placed in the scope. A meaning-only hit outside this set is dropped (#296 PR 4a review):
 // recall shows a conflicted record only among its conflicts, and never a
 // revision before it takes effect.
-func (s *Service) RecallableRecords(scope *Scope) (map[string]bool, error) {
+func (s *Service) RecallableRecords(scope *Scope) (map[string]Revision, error) {
 	selected := s.scope(scope)
 	if err := s.validateScope(selected); err != nil {
 		return nil, err
@@ -337,7 +361,7 @@ func (s *Service) RecallableRecords(scope *Scope) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]bool{}
+	out := map[string]Revision{}
 	for id, heads := range RecallableHeads(records, states, time.Now()) {
 		if len(heads) != 1 || states[id].Placement.Conflicted() || heads[0].Scope != selected {
 			continue
@@ -349,7 +373,7 @@ func (s *Service) RecallableRecords(scope *Scope) (map[string]bool, error) {
 		if ch := states[id].ContentHeads; len(ch) != 1 || ch[0] != heads[0].ID {
 			continue
 		}
-		out[id] = true
+		out[id] = heads[0]
 	}
 	return out, nil
 }
@@ -376,4 +400,44 @@ func (s *Service) Journal(query string, scope *Scope, limit int) ([]JournalEntry
 		return nil, invalidInput("journal scope must be a project, account or task scope; omit it for the whole journal")
 	}
 	return s.store.Journal(query, scope, limit)
+}
+
+// ItemTypes are the types item_ids holds for an ID (record, journal,
+// revision, …): usually one; 2.x IDs don't say their type, so two objects
+// of different types may share one (05-mcp-surface.md, get).
+func (s *Service) ItemTypes(id string) ([]string, error) {
+	if s.store.db == nil {
+		return nil, errors.New("item types need a SQLite signet")
+	}
+	rows, err := s.store.db.db.Reader().QueryContext(bg, "SELECT type FROM item_ids WHERE id = ? ORDER BY type", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// JournalEntry is one journal entry by ID.
+func (s *Service) JournalEntry(id string) (JournalEntry, error) {
+	if s.store.db == nil {
+		return JournalEntry{}, errors.New("journal entries by ID need a SQLite signet")
+	}
+	entries, err := s.store.db.journal()
+	if err != nil {
+		return JournalEntry{}, err
+	}
+	for _, e := range entries {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return JournalEntry{}, invalidInput("no journal entry %s", id)
 }

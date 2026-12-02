@@ -461,11 +461,11 @@ func TestRecallableRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got[plain.RecordID] || len(got) != 1 {
+	if _, ok := got[plain.RecordID]; !ok || len(got) != 1 {
 		t.Errorf("recallable: %v; want only %s (conflicted %s, future %s, withdrawn %s, moved %s)", got, plain.RecordID, conflicted.RecordID, future.RecordID, withdrawn.RecordID, moved.RecordID)
 	}
 	elsewhere, _ := s.RecallableRecords(&Scope{Kind: "project", ID: "elsewhere"})
-	if !elsewhere[moved.RecordID] {
+	if _, ok := elsewhere[moved.RecordID]; !ok {
 		t.Errorf("the moved record in its new scope: %v", elsewhere)
 	}
 }
