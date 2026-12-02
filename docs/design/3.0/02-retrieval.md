@@ -327,8 +327,21 @@ about 1.4 s p95) are not part of 3.0.
   tool keeps 2.x's ranking until it is removed (PR 6); `search` serves the
   hybrid one from PR 5.
 - **Deadlines** (PR 4a): a query's embedding gets 150 ms, past which the
-  lookup is keyword-only; the whole per-prompt lookup has a hard deadline
-  of 1 s, past which the hook gets nothing.
+  lookup is keyword-only; meaning search runs before the signet's lock is
+  taken. A prompt lookup has a hard deadline of 1 s from when the call
+  arrives: past it the hook gets nothing at once, and the late result's
+  records aren't counted as delivered. Session-start calls have no
+  deadline. The evaluation gives a query 30 s and reports how many fell
+  back (`meaning_fallbacks`), so its figures never mix in keyword-only
+  answers silently.
+- **Meaning-only hits in explicit search** (PR 4a) must also be records
+  recall can show as current in the scope: no content or move conflict,
+  and no revision waiting to take effect (the index holds the newest
+  text), checked at query time (`RecallableRecords`).
+- **No soft weights after fusion yet** (PR 4a): the keyword list carries
+  2.x's own (the decision and preference boost, newer-decision pairs within
+  a scope and kind). Plain fusion met v2.5.1 on every set; class, bounty
+  and recency weights wait until a set needs them.
 
 ## Reasons
 

@@ -446,6 +446,15 @@ fitted gate and its second stage, off by default.
   with one, 2.x's whole ranking in the scope fused with it, then the newer
   of two records on one subject ahead of the older, when the newer also
   matches the query by keyword, as in 2.x's recall.
+- **No soft weights after fusion** (deviation from the note's step 3):
+  the keyword list already carries 2.x's own weights (the 1.2 boost for
+  decisions and preferences inside its scorer, and its newer-decision
+  pairs, which are within one scope and kind, on one subject). Plain
+  fusion met or beat v2.5.1 on every set without more, so the class,
+  bounty and recency weights wait until a set needs them; the class
+  weights matter once adopted items and pucks are indexed (builds 3–5),
+  and the bounty weight once `search` and `memory_context` take a bounty
+  (PR 5).
 - **Deviation:** the 2.x `memory_recall` tool keeps 2.x ranking until PR 6
   removes it; the evaluation measures `hybridSearch`, which `search`
   serves.
@@ -482,8 +491,17 @@ held-out split computed once, on this frozen ranking):
 | `newer_decisions`, `older_only` | identical | equal (newer first 6 of 6) |
 | every other set, incl. `no_memory` both splits | identical | equal, false injections and bytes included |
 
-v2.5.1's figures are in brackets. No set does worse in either run. The
-held-out reading carries two #232 tuning prompts the overlap guard lists
+v2.5.1's figures are in brackets. No set does worse in either run.
+
+How often the held-out split ran: keyword-only once (on e395711), and
+hybrid twice, on e395711 and again on the final head after the self-review
+fixes, which changed no ranking on the public set: both hybrid runs agree
+question for question, with 0 queries falling back to keyword-only
+(`meaning_fallbacks`). No constant or prompt was chosen after any held-out
+run; the constants were fixed on the tuning split (commit 77f8bdd) before
+the first. The per-question hybrid report (every question whose result
+differs from v2.5.1's) is posted on the PR. The held-out reading carries
+two #232 tuning prompts the overlap guard lists
 as known exceptions (`short`: "Phone number in my signature?", 0.60;
 `filler_short`: "Which VLAN is the thermostat on?", 0.50), which v2.5.1's
 calibration tuned on too.
