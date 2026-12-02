@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
@@ -55,6 +57,14 @@ func newFakeEndpoint(t *testing.T) *fakeEndpoint {
 		f.mu.Lock()
 		f.texts = append(f.texts, in.Input...)
 		f.mu.Unlock()
+		for _, text := range in.Input {
+			// A text the model can't take (as llama-server answers one over
+			// its context): only this request fails, health stays fine.
+			if strings.Contains(text, "unembeddable") {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
 		type item struct {
 			Index     int       `json:"index"`
 			Embedding []float64 `json:"embedding"`
@@ -116,24 +126,26 @@ func TestEmbeddingFillsVectors(t *testing.T) {
 	if g.matrix.Len() != 3 {
 		t.Fatalf("matrix holds %d vectors", g.matrix.Len())
 	}
-	q, err := s.embed.Client().Query(context.Background(), "cedar garden beds")
+	// The matrix holds each piece's vector under that piece's item ID: the
+	// cedar record's own text finds the cedar record's piece first.
+	store, _ := g.memory.Store()
+	var cedar, summary, body string
+	if err := store.DB().Reader().QueryRow("SELECT item_id, summary, body FROM search_items WHERE summary = 'Garden beds are cedar'").Scan(&cedar, &summary, &body); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := s.embed.Client().Embed(context.Background(), []string{searchindex.EmbedText(summary, body, sql.NullString{})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hits := g.matrix.Search(q, 1); len(hits) != 1 || !strings.HasSuffix(hits[0].ItemID, "#0") {
-		t.Errorf("search: %+v", hits)
+	if hits := g.matrix.Search(vs[0], 1); len(hits) != 1 || hits[0].ItemID != cedar || hits[0].Score < 0.999 {
+		t.Errorf("search: %+v, want %s", hits, cedar)
 	}
-	requests := f.requests.Load()
-	// Reopening queues nothing new: every stored vector still matches.
-	if _, queued := vectorCount(t, s, "synthetic-v1"); queued != 0 {
-		t.Errorf("%d left in the queue", queued)
-	}
+	// Loading again queues nothing: every stored vector still matches.
 	if err := s.loadVectors(context.Background(), g); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if f.requests.Load() != requests {
-		t.Error("unchanged text was embedded again")
+	if _, queued := vectorCount(t, s, "synthetic-v1"); queued != 0 {
+		t.Errorf("%d queued for unchanged text", queued)
 	}
 }
 
@@ -252,6 +264,88 @@ func TestIndexUpkeepRebuildsADamagedIndex(t *testing.T) {
 	}
 }
 
+// One item the embedder refuses alone, while it stays healthy, is set aside;
+// the rest of the queue still gets vectors, and health warns.
+func TestOneBadItemDoesNotStallTheQueue(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "poison")
+	m := openSignetService(t, sig)
+	rememberAll(t, m, synthWrite("An unembeddable record", "First in the queue."), synthWrite("Alpha", "One."), synthWrite("Bravo", "Two."), synthWrite("Charlie", "Three."))
+	m.Close()
+	f := newFakeEndpoint(t)
+	s, _, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
+	eventually(t, 5*time.Second, "the other items' vectors", func() bool { v, q := vectorCount(t, s, "synthetic-v1"); return v == 3 && q == 0 })
+	if n := s.unembeddableCount(); n != 1 {
+		t.Fatalf("%d set aside", n)
+	}
+	r := embedderHealth(s.embed.Status(), time.Now(), 0, s.unembeddableCount())
+	if r.State != serverdb.HealthWarn || !strings.Contains(r.Message, "1 items couldn't be embedded") {
+		t.Errorf("health: %+v", r)
+	}
+}
+
+// A withdrawn record's vector leaves signet.db in the withdrawal's own
+// transaction and the matrix once the worker sees it.
+func TestWithdrawnRecordLeavesMeaningSearch(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "withdrawn")
+	m := openSignetService(t, sig)
+	ids := rememberAll(t, m, synthWrite("Withdrawn soon", "This will be withheld."), synthWrite("Stays", "This stays."))
+	m.Close()
+	f := newFakeEndpoint(t)
+	s, _, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
+	eventually(t, 5*time.Second, "vectors", func() bool { v, q := vectorCount(t, s, "synthetic-v1"); return v == 2 && q == 0 })
+	var g *signet
+	for _, x := range s.signets {
+		g = x
+	}
+	author, err := g.memory.As(memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic server", Harness: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	h, err := author.VisibilityHistory(ids[0], 0, 10)
+	if err == nil {
+		_, err = author.ChangeVisibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: ids[0], ContentHeads: h.State.ContentHeads, VisibilityHeads: h.State.VisibilityHeads, Reason: "synthetic"})
+	}
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := vectorCount(t, s, "synthetic-v1"); v != 1 {
+		t.Errorf("%d vectors right after the withdrawal, want 1", v)
+	}
+	eventually(t, 5*time.Second, "the matrix without it", func() bool { return g.matrix.Len() == 1 })
+}
+
+// A memory_context call counts as a lookup from before it waits for the
+// signet's lock, so the worker yields to a lookup that is queued too.
+func TestPromptLookupsAreCounted(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "lookups")
+	s, _, _ := startServer(t, testConfig(t, sig))
+	var g *signet
+	for _, x := range s.signets {
+		g = x
+	}
+	g.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.call(context.Background(), Client{ID: "r1", Kind: "claude.ai", Scope: ScopeRead}, "memory_context", []byte(`{"event":"prompt","prompt":"anything"}`))
+	}()
+	eventually(t, 5*time.Second, "the waiting lookup counted", func() bool { return s.lookups.Load() == 1 })
+	locked = false
+	g.mu.Unlock()
+	<-done
+	if n := s.lookups.Load(); n != 0 {
+		t.Errorf("%d lookups after the call", n)
+	}
+}
+
 func TestEmbedderHealth(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
@@ -265,8 +359,9 @@ func TestEmbedderHealth(t *testing.T) {
 		{"down 4 minutes", embedder.Status{Configured: true, Since: now.Add(-4 * time.Minute), Message: "down: restarting"}, serverdb.HealthOK, "keyword-only"},
 		{"down 5 minutes", embedder.Status{Configured: true, Since: now.Add(-5 * time.Minute), Message: "down: llama-server exited"}, serverdb.HealthWarn, "down since 2026-12-02T11:55:00Z"},
 		{"refused", embedder.Status{Configured: true, Refused: true, Since: now, Message: "refused: the model file's SHA-256 isn't model_sha256"}, serverdb.HealthWarn, "not started"},
+		{"flapping", embedder.Status{Configured: true, Up: true, Since: now, RecentDowns: 3}, serverdb.HealthWarn, "went down 3 times"},
 	} {
-		r := embedderHealth(c.st, now, 3)
+		r := embedderHealth(c.st, now, 3, 0)
 		if r.State != c.state || !strings.Contains(r.Message, c.has) {
 			t.Errorf("%s: %+v", c.name, r)
 		}
@@ -333,7 +428,9 @@ func TestSupervisedEmbedderStopsWithTheServer(t *testing.T) {
 	s.wait()
 	s.Close()
 	if syscall.Kill(pid, 0) == nil {
-		syscall.Kill(pid, syscall.SIGKILL)
+		if embedder.IsOurChild(pid, c.Embedder.Binary, filepath.Join(c.StateDir, "embedder", "embed.sock")) {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
 		t.Fatalf("child %d outlived the server", pid)
 	}
 }

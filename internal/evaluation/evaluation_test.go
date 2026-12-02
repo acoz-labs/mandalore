@@ -170,6 +170,39 @@ func TestWriteFollowsADanglingSymlink(t *testing.T) {
 	}
 }
 
+// A dangling link's relative target is read from the link's real
+// directory: through a symlinked directory into a repository it is refused,
+// and outside one the report lands where the OS would put it (#302 review
+// round 2).
+func TestADanglingRelativeLinkResolvesFromItsRealDirectory(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	os.MkdirAll(filepath.Join(repo, "sub"), 0700)
+	git(t, repo, "init", "-q")
+	other := filepath.Join(base, "other")
+	os.MkdirAll(filepath.Join(other, "sub"), 0700)
+	out := filepath.Join(base, "out")
+	os.MkdirAll(out, 0700)
+	os.Symlink(filepath.Join(repo, "sub"), filepath.Join(out, "into-repo"))
+	os.Symlink(filepath.Join(other, "sub"), filepath.Join(out, "into-other"))
+	os.Symlink("../escape", filepath.Join(repo, "sub", "l-dotdot"))
+	os.Symlink("../escape", filepath.Join(other, "sub", "l-dotdot"))
+	if err := Write(filepath.Join(out, "into-repo", "l-dotdot"), Summary{}, nil); !errors.Is(err, ErrInsideRepository) {
+		t.Errorf("a dangling link resolving into a repository: %v", err)
+	}
+	for _, p := range []string{filepath.Join(repo, "escape"), filepath.Join(out, "escape")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s was created", p)
+		}
+	}
+	if err := Write(filepath.Join(out, "into-other", "l-dotdot"), Summary{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "escape", "summary.json")); err != nil {
+		t.Errorf("the report isn't where the link points: %v", err)
+	}
+}
+
 func TestWriteMakesOwnerOnlyFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "report")
 	results := []Result{{ID: "short/0", Set: SetShort, Expect: "record-a", Context: []string{"record-a"}, Injected: true, Bytes: 10}}

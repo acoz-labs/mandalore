@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,11 +56,18 @@ func supervised(t *testing.T, m map[string]any, edit func(*Config)) (*Supervisor
 	if edit != nil {
 		edit(cfg)
 	}
-	s, err := NewSupervisor(cfg, filepath.Join(dir, "state"))
+	s, _ := supervisedWith(t, cfg, filepath.Join(dir, "state"))
+	return s, dir
+}
+
+// supervisedWith starts a supervisor for cfg with its state in state.
+func supervisedWith(t *testing.T, cfg *Config, state string) (*Supervisor, string) {
+	t.Helper()
+	s, err := NewSupervisor(cfg, state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.MkdirAll(filepath.Join(dir, "state"), 0700)
+	os.MkdirAll(state, 0700)
 	s.startTimeout, s.healthEvery, s.healthTimeout, s.minBackoff, s.maxBackoff, s.stopGrace = 3*time.Second, 50*time.Millisecond, time.Second, 20*time.Millisecond, 200*time.Millisecond, time.Second
 	var pids []int
 	var mu sync.Mutex
@@ -86,13 +95,15 @@ func supervised(t *testing.T, m map[string]any, edit func(*Config)) (*Supervisor
 		mu.Lock()
 		defer mu.Unlock()
 		for _, p := range pids {
-			if syscall.Kill(p, 0) == nil {
+			if syscall.Kill(p, 0) == nil && IsOurChild(p, s.cfg.Binary, s.socket) {
+				// Signalled only once its command line shows it is still the
+				// fake, so a reused PID is never hit.
 				syscall.Kill(p, syscall.SIGKILL)
 				t.Errorf("child %d outlived Stop", p)
 			}
 		}
 	})
-	return s, dir
+	return s, state
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
@@ -165,6 +176,46 @@ func TestSupervisorRunsEmbedsAndStops(t *testing.T) {
 	}
 	if st := s.Status(); st.Up || s.Client() != nil {
 		t.Errorf("status after stop: %+v", st)
+	}
+}
+
+// A child an earlier server left running (it died without stopping it) is
+// stopped, by its PID file's PID, before a new one starts.
+func TestSupervisorStopsAnOrphanFromAnEarlierRun(t *testing.T) {
+	dir := shortDir(t)
+	model, sum := fakeModel(t, dir)
+	state := filepath.Join(dir, "state")
+	os.MkdirAll(filepath.Join(state, "embedder"), 0700)
+	cfg := &Config{Binary: fakeBinary(t, dir, nil), Model: model, ModelSHA256: sum}
+	first, err := NewSupervisor(cfg, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := exec.Command(cfg.Binary, first.args()...)
+	orphan.Env = []string{"LLAMA_API_KEY=orphan"}
+	if err := orphan.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { orphan.Wait(); close(exited) }()
+	defer func() {
+		select {
+		case <-exited:
+		default:
+			orphan.Process.Kill()
+		}
+	}()
+	os.WriteFile(first.pidFile(), []byte(fmt.Sprint(orphan.Process.Pid)), 0600)
+	waitFor(t, "the orphan's socket", func() bool { _, err := os.Stat(first.socket); return err == nil })
+	s, _ := supervisedWith(t, cfg, state)
+	waitFor(t, "up", func() bool { return s.Status().Up })
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the orphan still runs")
+	}
+	if s.PID() == orphan.Process.Pid {
+		t.Error("the new child is the orphan")
 	}
 }
 
@@ -380,5 +431,34 @@ func TestMatrixSearchesExactly(t *testing.T) {
 	m.Set("c", "sha-c2", vec(1))
 	if got := m.Search(q, 3); m.Len() != 2 || got[0].ItemID != "c" || got[0].ContentSHA256 != "sha-c2" || got[1].ItemID != "a" {
 		t.Errorf("after remove and replace: %+v", got)
+	}
+}
+
+// The socket's directory must be a private directory of this user's: a
+// group- or world-readable one, or a link, is refused.
+func TestSocketDirectoryMustBePrivate(t *testing.T) {
+	base := shortDir(t)
+	ok := filepath.Join(base, "ok")
+	if err := privateDir(ok); err != nil {
+		t.Fatalf("a new directory: %v", err)
+	}
+	if info, _ := os.Stat(ok); info.Mode().Perm() != 0700 {
+		t.Errorf("created with %v", info.Mode().Perm())
+	}
+	open := filepath.Join(base, "open")
+	os.Mkdir(open, 0700)
+	os.Chmod(open, 0755)
+	if err := privateDir(open); err == nil {
+		t.Error("a 0755 directory was accepted")
+	}
+	link := filepath.Join(base, "link")
+	os.Symlink(ok, link)
+	if err := privateDir(link); err == nil {
+		t.Error("a link was accepted")
+	}
+	file := filepath.Join(base, "file")
+	os.WriteFile(file, nil, 0600)
+	if err := privateDir(file); err == nil {
+		t.Error("a file was accepted")
 	}
 }

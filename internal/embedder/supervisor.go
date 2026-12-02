@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -27,7 +28,13 @@ type Status struct {
 	// whose hash differs); it stays down until the configuration changes.
 	Refused bool
 	Message string
+	// RecentDowns counts the times it went down in the last FlapWindow, so
+	// an embedder that keeps restarting shows even while it is briefly up.
+	RecentDowns int
 }
+
+// FlapWindow is how far back Status counts downs.
+const FlapWindow = 5 * time.Minute
 
 // Supervisor keeps the embedder answering: it starts and watches a
 // llama-server (or, for an endpoint, watches it), and hands out a Client
@@ -45,6 +52,7 @@ type Supervisor struct {
 
 	mu       sync.Mutex
 	status   Status
+	downs    []time.Time
 	client   *Client
 	pid      int
 	verified fileStamp
@@ -100,7 +108,14 @@ func (s *Supervisor) Version() string {
 func (s *Supervisor) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.status
+	st := s.status
+	cutoff := time.Now().Add(-FlapWindow)
+	for _, t := range s.downs {
+		if t.After(cutoff) {
+			st.RecentDowns++
+		}
+	}
+	return st
 }
 
 // Client is the embedder's client while it is up, nil otherwise.
@@ -122,6 +137,12 @@ func (s *Supervisor) set(up bool, client *Client, msg string) {
 	defer s.mu.Unlock()
 	if up != s.status.Up {
 		s.status.Since = time.Now()
+		if !up {
+			s.downs = append(s.downs, s.status.Since)
+			if len(s.downs) > 20 {
+				s.downs = s.downs[len(s.downs)-20:]
+			}
+		}
 	}
 	s.status.Up, s.status.Message, s.client = up, msg, client
 }
@@ -191,6 +212,10 @@ func (s *Supervisor) loop() {
 	s.set(false, nil, "stopped")
 }
 
+// slots is llama-server's parallel sequences: BatchSize for the worker and
+// one for queries.
+const slots = BatchSize + 1
+
 // errRefused marks a failure restarting can't fix.
 var errRefused = errors.New("refused")
 
@@ -237,8 +262,10 @@ func (s *Supervisor) checkModel() error {
 // configuration but the model path and the socket. --offline stops any
 // download, --log-disable keeps request text out of its output.
 func (s *Supervisor) args() []string {
+	// Three slots: the worker's two-item batches take two, so a prompt's
+	// query never waits behind indexing.
 	return []string{"--model", s.cfg.Model, "--embedding", "--pooling", "last",
-		"--ctx-size", fmt.Sprint(2 * Context), "--parallel", "2", "--batch-size", fmt.Sprint(Context), "--ubatch-size", fmt.Sprint(Context),
+		"--ctx-size", fmt.Sprint(slots * Context), "--parallel", fmt.Sprint(slots), "--batch-size", fmt.Sprint(Context), "--ubatch-size", fmt.Sprint(Context),
 		"--host", s.socket, "--no-webui", "--offline", "--log-disable"}
 }
 
@@ -249,6 +276,7 @@ func (s *Supervisor) runChild() error {
 	if err := privateDir(filepath.Dir(s.socket)); err != nil {
 		return fmt.Errorf("%w: %v", errRefused, s.fail("the embedder's directory isn't private", err))
 	}
+	s.reapOrphan()
 	if info, err := os.Lstat(s.socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("%w: %v", errRefused, s.fail("something other than a socket is at the embedder's socket path", nil))
@@ -267,13 +295,19 @@ func (s *Supervisor) runChild() error {
 	cmd.Env = []string{"LLAMA_API_KEY=" + key, "PATH=/usr/bin:/bin", "HOME=" + filepath.Dir(s.socket), "TMPDIR=" + filepath.Dir(s.socket)}
 	cmd.Dir = filepath.Dir(s.socket)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The child stays in the server's process group, so a terminal's or
+	// launchd's signal to the group reaches it; on Linux the kernel also
+	// kills it if the server dies.
+	cmd.SysProcAttr = childAttrs()
 	if err := cmd.Start(); err != nil {
 		return s.fail("llama-server can't be started", err)
 	}
 	s.mu.Lock()
 	s.pid = cmd.Process.Pid
 	s.mu.Unlock()
+	// The PID file lets the next start stop this child if the server dies
+	// without stopping it.
+	os.WriteFile(s.pidFile(), []byte(fmt.Sprint(cmd.Process.Pid)), 0600)
 	// exited closes when the child exits, so every reader sees it; waitErr
 	// is set before.
 	exited := make(chan struct{})
@@ -285,6 +319,7 @@ func (s *Supervisor) runChild() error {
 		s.pid = 0
 		s.mu.Unlock()
 		os.Remove(s.socket)
+		os.Remove(s.pidFile())
 	}()
 	client := unixClient(s.socket, key)
 	if err := s.awaitReady(client, exited, &waitErr); err != nil {
@@ -383,4 +418,48 @@ func (s *Supervisor) watchEndpoint() error {
 	s.set(true, client, "up")
 	var none error
 	return s.watch(client, nil, &none)
+}
+
+func (s *Supervisor) pidFile() string {
+	return filepath.Join(filepath.Dir(s.socket), "llama-server.pid")
+}
+
+// reapOrphan stops a llama-server an earlier server left running (it died
+// without stopping its child): the PID in the PID file, but only while that
+// process's command line is this binary serving this socket, so a reused
+// PID never gets a signal. It signals that one PID, never a group or a name.
+func (s *Supervisor) reapOrphan() {
+	raw, err := os.ReadFile(s.pidFile())
+	if err != nil {
+		return
+	}
+	defer os.Remove(s.pidFile())
+	var pid int
+	if _, err := fmt.Sscan(string(raw), &pid); err != nil || pid <= 1 || !processAlive(pid) {
+		return
+	}
+	if !IsOurChild(pid, s.cfg.Binary, s.socket) {
+		return
+	}
+	if s.Logf != nil {
+		s.Logf("embedder: stopping a llama-server an earlier run left (PID %d)", pid)
+	}
+	syscall.Kill(pid, syscall.SIGTERM)
+	deadline := time.Now().Add(s.stopGrace)
+	for processAlive(pid) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(pid) && IsOurChild(pid, s.cfg.Binary, s.socket) {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+// IsOurChild reports whether process pid runs binary serving socket, by its
+// command line. Tests use it before signalling a PID they recorded.
+func IsOurChild(pid int, binary, socket string) bool {
+	cmd, err := commandLine(pid)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(cmd, binary+" ") && strings.Contains(cmd, " --host "+socket+" ")
 }

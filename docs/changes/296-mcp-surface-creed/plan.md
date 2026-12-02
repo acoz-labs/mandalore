@@ -226,7 +226,7 @@ Each is written into the note by the PR that makes it.
   deletes, takes a `VACUUM INTO` snapshot (the pre-upgrade path), opens the
   copy and checks the hits. If it fails, the fix is a schema step giving
   `search_items` an explicit `INTEGER PRIMARY KEY`, with its rollback
-  note. PR 3's nightly sampled index check catches any drift later.
+  note. PR 3's nightly index check (the whole index) catches any drift later.
 - **Docs**: the retrieval note's build decisions; `docs/retrieval.md`
   gains a 3.0 section.
 
@@ -284,8 +284,9 @@ As built:
   prompt's content words overlap a held-out variant of a case with the
   same expected record by more than 0.40 (Jaccard index, function words
   left out). The two #232 prompts above it are listed as known exceptions.
-  Seven of the first `either_or_choice` prompts were reworded to pass
-  (#302 review round 1).
+  Ten of the first `either_or_choice` prompts were reworded: the eight the
+  guard flags, and two more by judgement (#302 review round 1; the count
+  corrected after round 2).
 - **Docs**: `docs/development.md` (running `mandalore eval`, the
   corrections log format, where results may go, regenerating the
   baseline), `docs/repository.md` (`bin/eval-baseline`), the retrieval
@@ -338,6 +339,11 @@ As built:
   - `EmbedText` and `ContentSHA256` define the text a vector is made from;
   - #297 review low 1 is fixed: `Check` reports a read error instead of
     treating it as a difference that triggers a rebuild.
+- **#302 review round 2's two lows**: a dangling link's relative target is
+  now read from the link's real directory (`EvalSymlinks` of its parent),
+  tested through a symlinked directory into a repository (refused) and
+  into a plain directory (written where the link points); and the plan's
+  count of reworded prompts is corrected to ten.
 - **#297 review low 2** (a needed rebuild while another process holds the
   write lock refuses the signet) is kept and written into the retrieval
   note as a decision: serving a stale index could show withdrawn content.
@@ -354,6 +360,22 @@ As built:
   - the `search index` upkeep task (daily, heavy): check and rebuild,
     FTS5 `optimize`, pruning of vectors for removed items and for older
     models once the current one covers every piece.
+- **From the fresh-context self-review**:
+  - an item the embedder refuses alone while healthy is set aside and
+    counted (health warns), so it can't stall the queue;
+  - a piece's embedding text is capped at 8000 bytes, within the model's
+    context however it tokenizes;
+  - a piece that goes (withdrawn, superseded) loses its stored vectors in
+    the same transaction and leaves the matrix when the worker sees it;
+  - a vector reused for unchanged text isn't rewritten;
+  - a PID file lets the next start stop a `llama-server` an earlier server
+    left running, after checking its command line names this server's
+    socket; the child stays in the server's process group, and on Linux
+    gets a parent-death signal;
+  - `llama-server` gets three slots, so a query never waits behind a
+    two-item batch;
+  - health warns when the embedder went down three times in five
+    minutes.
 - **New `bin/fetch-embedder`**: opt-in, outside `bin/ci`. It downloads
   llama.cpp b12909's release asset for this platform and the model from
   revision `370f27d`, refusing either unless its SHA-256 matches, into a

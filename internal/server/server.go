@@ -56,6 +56,9 @@ type Server struct {
 	lookups   atomic.Int64
 	yielded   func()
 	embedding sync.WaitGroup
+	// unembeddable holds items the embedder refused alone while healthy
+	// (slug + "\x00" + item ID); they stay keyword-only, and health warns.
+	unembeddable sync.Map
 }
 
 var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle}
@@ -428,6 +431,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// Upkeep waits until after the final upload: a weekly database check
 	// can take a while, and a service manager's kill may follow a stop.
 	s.upkeeping.Wait()
+	s.embedding.Wait()
 	defer s.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

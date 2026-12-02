@@ -251,8 +251,17 @@ about 1.4 s p95) are not part of 3.0.
   back) and dropped by the nightly index upkeep once the new ones cover
   every piece.
 - **The embedded text** (PR 3). A piece is embedded as its label (when the
-  droid wrote one), then summary and body; the stored vector carries that
+  droid wrote one), then summary and body, cut at 8000 bytes so it fits
+  the model's context however it tokenizes; the stored vector carries that
   text's SHA-256 and is reused, never recomputed, while it matches.
+- **Removed pieces leave meaning search at once** (PR 3). A piece that
+  goes (its record withdrawn or superseded to fewer heads) loses its
+  stored vectors in the same transaction as the index, and the worker then
+  drops it from the in-memory matrix.
+- **An item the model refuses** (PR 3) while the embedder stays healthy
+  is set aside after a retry on its own, so it can't hold up the queue; it
+  stays findable by keyword, and the `embedder` check warns with the
+  count.
 - **Health without paths** (PR 3). The `embedder` check's message names no
   local path, since health reaches agents; the cause goes to the server's
   log.

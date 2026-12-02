@@ -192,7 +192,7 @@ func (s *Server) tasks() []upkeep.Task {
 	}
 	add("disk space", server, hourly, false, func(context.Context) *upkeep.Result { return s.diskHealth() })
 	add("embedder", server, time.Minute, false, func(ctx context.Context) *upkeep.Result {
-		return embedderHealth(s.embed.Status(), s.now(), s.embedBacklog(ctx))
+		return embedderHealth(s.embed.Status(), s.now(), s.embedBacklog(ctx), s.unembeddableCount())
 	})
 	if s.serverShip != nil {
 		streams = append(streams, stream{server, s.config.ServerDB(), s.serverShip, false})

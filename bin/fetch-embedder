@@ -59,6 +59,7 @@ fetch "https://github.com/ggml-org/llama.cpp/releases/download/$build/$asset" "$
 fetch "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/$model_rev/$model_file" "$dest/$model_file" "$model_sha"
 
 if [ ! -d "$dest/llama-$build" ]; then
+  rm -rf "$dest/llama-$build.part"
   mkdir "$dest/llama-$build.part"
   tar -xzf "$dest/$asset" -C "$dest/llama-$build.part"
   mv "$dest/llama-$build.part" "$dest/llama-$build"
@@ -69,4 +70,6 @@ if [ -z "$binary" ]; then
   exit 1
 fi
 
-printf '{"embedder": {"binary": "%s", "model": "%s", "model_sha256": "%s"}}\n' "$binary" "$dest/$model_file" "$model_sha"
+# JSON string escaping for the two paths.
+json() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+printf '{"embedder": {"binary": %s, "model": %s, "model_sha256": "%s"}}\n' "$(json "$binary")" "$(json "$dest/$model_file")" "$model_sha"

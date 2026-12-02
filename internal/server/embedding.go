@@ -27,8 +27,12 @@ import (
 const embedIdle = 2 * time.Second
 
 // embedderDownWarn is how long the embedder may be down before health
-// warns (10-upkeep.md, thresholds).
-const embedderDownWarn = 5 * time.Minute
+// warns (10-upkeep.md, thresholds); flappingDowns downs within that time
+// warn too, so an embedder that keeps restarting can't stay "ok".
+const (
+	embedderDownWarn = 5 * time.Minute
+	flappingDowns    = 3
+)
 
 func encodeVector(v []float32) []byte {
 	b := make([]byte, 4*len(v))
@@ -123,9 +127,10 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 	if len(batch) == 0 {
 		return 0, nil
 	}
-	// A vector already stored for identical text is reused, not recomputed.
+	// A vector already stored for identical text is reused, not recomputed
+	// or rewritten.
 	vectors := make([][]float32, len(batch))
-	var texts []string
+	reused := make([]bool, len(batch))
 	var need []int
 	for i, q := range batch {
 		if !q.exists {
@@ -136,29 +141,20 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		err := db.Reader().QueryRowContext(ctx, "SELECT content_sha256, vector FROM embeddings WHERE item_id = ? AND model_version = ?", q.itemID, version).Scan(&sha, &raw)
 		if err == nil && sha == q.sha {
 			if v, err := decodeVector(raw); err == nil {
-				vectors[i] = v
+				vectors[i], reused[i] = v, true
 				continue
 			}
 		}
-		texts = append(texts, q.text)
 		need = append(need, i)
 	}
-	if len(texts) > 0 {
-		if err := s.yieldToLookups(ctx); err != nil {
-			return 0, err
-		}
-		got, err := client.Embed(ctx, texts)
-		if err != nil {
-			return 0, err
-		}
-		for j, i := range need {
-			vectors[i] = got[j]
-		}
+	parked, err := s.embedBatch(ctx, client, batch, need, vectors)
+	if err != nil {
+		return 0, err
 	}
 	g.mu.Lock()
 	err = db.Transact(ctx, func(tx *signetdb.Tx) error {
 		for i, q := range batch {
-			if q.exists {
+			if q.exists && !reused[i] && !parked[i] {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO embeddings (item_id, model_version, content_sha256, vector) VALUES (?, ?, ?, ?)
 					ON CONFLICT (item_id, model_version) DO UPDATE SET content_sha256 = excluded.content_sha256, vector = excluded.vector`,
 					q.itemID, version, q.sha, encodeVector(vectors[i])); err != nil {
@@ -177,11 +173,66 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		return 0, err
 	}
 	for i, q := range batch {
-		if q.exists {
+		key := g.config.Slug + "\x00" + q.itemID
+		switch {
+		case !q.exists:
+			// The piece is gone (withdrawn, superseded, moved to fewer heads);
+			// its stored vector went in the same transaction as the index.
+			g.matrix.Remove(q.itemID)
+			s.unembeddable.Delete(key)
+		case parked[i]:
+			g.matrix.Remove(q.itemID)
+			s.unembeddable.Store(key, true)
+		default:
 			g.matrix.Set(q.itemID, q.sha, vectors[i])
+			s.unembeddable.Delete(key)
 		}
 	}
 	return len(batch), nil
+}
+
+// embedBatch fills vectors for the batch's indexes in need. When a request
+// fails, each item is tried alone; an item that fails alone while the
+// embedder still answers its health check is parked (it stays keyword-only
+// and is counted in health), so one bad item can't stall the queue. Any
+// other failure is returned and the batch stays queued.
+func (s *Server) embedBatch(ctx context.Context, client *embedder.Client, batch []queued, need []int, vectors [][]float32) (map[int]bool, error) {
+	parked := map[int]bool{}
+	if len(need) == 0 {
+		return parked, nil
+	}
+	texts := make([]string, len(need))
+	for j, i := range need {
+		texts[j] = batch[i].text
+	}
+	if err := s.yieldToLookups(ctx); err != nil {
+		return nil, err
+	}
+	got, err := client.Embed(ctx, texts)
+	if err == nil {
+		for j, i := range need {
+			vectors[i] = got[j]
+		}
+		return parked, nil
+	}
+	for _, i := range need {
+		if err := s.yieldToLookups(ctx); err != nil {
+			return nil, err
+		}
+		v, err := client.Embed(ctx, []string{batch[i].text})
+		if err == nil {
+			vectors[i] = v[0]
+			continue
+		}
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		herr := client.Health(hctx)
+		cancel()
+		if herr != nil {
+			return nil, err
+		}
+		parked[i] = true
+	}
+	return parked, nil
 }
 
 // yieldToLookups waits while any per-prompt lookup is in flight, so
@@ -240,13 +291,15 @@ func (s *Server) loadVectors(ctx context.Context, g *signet) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if len(missing) == 0 {
-		return nil
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().UnixNano()
 	return db.Transact(ctx, func(tx *signetdb.Tx) error {
+		// Rows queued for a model version no longer configured would never
+		// be taken; drop them.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM embed_queue WHERE model_version NOT IN (?, ?)", searchindex.AnyModel, version); err != nil {
+			return err
+		}
 		for _, id := range missing {
 			// An item already waiting (a fresh save's row) isn't queued twice.
 			if _, err := tx.ExecContext(ctx, `INSERT INTO embed_queue (item_id, model_version, priority, enqueued_at)
@@ -262,10 +315,14 @@ func (s *Server) loadVectors(ctx context.Context, g *signet) error {
 // embedderHealth is the embedder check's result: a configured embedder
 // down for embedderDownWarn warns; none configured is fine, keyword-only.
 // Messages carry no signet content and no local path.
-func embedderHealth(st embedder.Status, now time.Time, backlog int) *upkeep.Result {
+func embedderHealth(st embedder.Status, now time.Time, backlog, unembeddable int) *upkeep.Result {
 	switch {
 	case !st.Configured:
 		return &upkeep.Result{State: serverdb.HealthOK, Message: "not configured; keyword-only"}
+	case st.Up && st.RecentDowns >= flappingDowns:
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("up, but went down %d times in the last %s; search is keyword-only while it restarts", st.RecentDowns, embedderDownWarn)}
+	case st.Up && unembeddable > 0:
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("up; %d items couldn't be embedded and are found by keyword only; %d waiting", unembeddable, backlog)}
 	case st.Up:
 		return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("up; %d items waiting for vectors", backlog)}
 	case st.Refused:
@@ -274,6 +331,13 @@ func embedderHealth(st embedder.Status, now time.Time, backlog int) *upkeep.Resu
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("down since %s (%s); search is keyword-only", st.Since.UTC().Format(time.RFC3339), st.Message)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: "starting or restarting; search is keyword-only meanwhile"}
+}
+
+// unembeddableCount is how many items the embedder refused alone.
+func (s *Server) unembeddableCount() int {
+	n := 0
+	s.unembeddable.Range(func(any, any) bool { n++; return true })
+	return n
 }
 
 // embedBacklog counts queued items across signets.

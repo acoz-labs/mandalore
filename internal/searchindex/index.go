@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Reader is a transaction or connection the index reads through. Run
@@ -134,8 +135,22 @@ func EmbedText(summary, body string, label sql.NullString) string {
 	if label.Valid && label.String != "" {
 		text = label.String + "\n" + text
 	}
+	// A piece's text stays within the model's per-request context (8192
+	// tokens) however it tokenizes: no more bytes than that, cut at a rune
+	// boundary. A record body is at most 8 KiB, so only the tail of an
+	// unusually long one is left out of its vector; keyword search sees it.
+	if len(text) > MaxEmbedBytes {
+		cut := MaxEmbedBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
 	return text
 }
+
+// MaxEmbedBytes bounds the text a vector is made from.
+const MaxEmbedBytes = 8000
 
 // ContentSHA256 is the hex SHA-256 of a piece's embedding text.
 func ContentSHA256(text string) string {
@@ -163,9 +178,7 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 		}
 		// A new or changed piece is searchable by keyword at once; its
 		// vector waits in the queue, first in line (priority 0).
-		if _, err := tx.ExecContext(ctx, `INSERT INTO embed_queue (item_id, model_version, priority, enqueued_at) VALUES (?, ?, 0, ?)
-			ON CONFLICT (item_id, model_version) DO UPDATE SET priority = 0, enqueued_at = excluded.enqueued_at`,
-			it.ItemID, AnyModel, time.Now().UnixNano()); err != nil {
+		if err := queue(ctx, tx, it.ItemID); err != nil {
 			return err
 		}
 	}
@@ -176,26 +189,74 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 // record_state row. Call it in the write transaction that changed the row,
 // after the row is written.
 func IndexRecord(ctx context.Context, tx Querier, recordID string) error {
-	if err := unindex(ctx, tx, ClassRecord, recordID); err != nil {
-		return err
-	}
 	items, err := recordItems(ctx, tx, recordID)
 	if err != nil {
 		return err
 	}
-	return insert(ctx, tx, items)
+	return replace(ctx, tx, ClassRecord, recordID, items)
+}
+
+// replace swaps an owner's pieces for items. A piece that is gone (its
+// record withdrawn, or a head fewer) loses its stored vectors in the same
+// transaction, and is queued so the server drops it from its in-memory
+// matrix: no withdrawn content stays searchable by meaning.
+func replace(ctx context.Context, tx Querier, class, owner string, items []item) error {
+	rows, err := tx.QueryContext(ctx, "SELECT item_id FROM search_items WHERE class = ? AND owner_id = ?", class, owner)
+	if err != nil {
+		return err
+	}
+	var old []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		old = append(old, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if err := unindex(ctx, tx, class, owner); err != nil {
+		return err
+	}
+	if err := insert(ctx, tx, items); err != nil {
+		return err
+	}
+	kept := map[string]bool{}
+	for _, it := range items {
+		kept[it.ItemID] = true
+	}
+	for _, id := range old {
+		if kept[id] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM embeddings WHERE item_id = ?", id); err != nil {
+			return err
+		}
+		if err := queue(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queue asks the embedding worker to look at an item: embed it, or, if it
+// no longer exists, drop it from the matrix.
+func queue(ctx context.Context, tx Querier, id string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO embed_queue (item_id, model_version, priority, enqueued_at) VALUES (?, ?, 0, ?)
+		ON CONFLICT (item_id, model_version) DO UPDATE SET priority = 0, enqueued_at = excluded.enqueued_at`,
+		id, AnyModel, time.Now().UnixNano())
+	return err
 }
 
 // IndexJournal indexes a journal entry in the transaction that appended it.
 func IndexJournal(ctx context.Context, tx Querier, entryID string) error {
-	if err := unindex(ctx, tx, ClassJournal, entryID); err != nil {
-		return err
-	}
 	items, err := journalItem(ctx, tx, entryID)
 	if err != nil {
 		return err
 	}
-	return insert(ctx, tx, items)
+	return replace(ctx, tx, ClassJournal, entryID, items)
 }
 
 // owners lists every record in record_state and every journal entry.

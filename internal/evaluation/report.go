@@ -329,7 +329,13 @@ func resolveOutputDir(dir string, depth int) (string, error) {
 				return "", err
 			}
 			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(existing), target)
+				// The OS reads a relative target from the link's real
+				// directory, which may itself sit behind a symlink.
+				dir, err := filepath.EvalSymlinks(filepath.Dir(existing))
+				if err != nil {
+					return "", err
+				}
+				target = filepath.Join(dir, target)
 			}
 			return resolveOutputDir(filepath.Join(target, rest), depth+1)
 		}
