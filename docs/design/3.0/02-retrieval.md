@@ -243,7 +243,10 @@ about 1.4 s p95) are not part of 3.0.
   results can't sit in a private Git repository either.
 - **Either-or tuning data** (PR 2). The public set gains `either_or_choice`,
   32 tuning questions asking which of two options was chosen. v2.5.1's
-  rules inject the answer first for 30 of them.
+  rules inject the answer first for 26 of them. A test keeps answered
+  tuning prompts from rewording held-out questions about the same record
+  (content-word overlap at most 0.40), so tuning on them isn't partly
+  tuning on the held-out split.
 - **The keyword list is re-scored with 2.x's scorer** (PR 4). Because
   keyword search alone loses a top-3 place to 2.x, the keyword list that
   fusion and the keyword-only fallback use takes FTS5's candidates and

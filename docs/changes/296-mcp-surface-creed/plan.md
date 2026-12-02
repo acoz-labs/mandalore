@@ -270,11 +270,18 @@ As built:
   harness's hash differs from the baseline's. It runs on a plain build,
   in its own `bin/ci` step beside the latency checks, and skips under the
   race detector, where it alone took minutes of the server package's ten.
-  The existing floors test moves to that step too: on PR 1 the server
-  package already took 500–590 s of its 600 s under the race detector. The existing floors test
-  (`TestContextSelectionEvaluation` with its calibration checks) stays
-  unchanged beside it, as the plan said the floors would; its runner was
-  not moved into the library, so its assertions stay exactly as reviewed.
+  The existing floors test (`TestContextSelectionEvaluation` with its
+  calibration checks) runs in that step too, because on PR 1 the server
+  package already took 500–590 s of its 600 s under the race detector.
+  Its code and assertions are unchanged: its runner was not moved into
+  the library.
+- **Tuning prompts stay away from held-out ones**:
+  `TestTuningPromptsStayAwayFromHeldOut` fails when an answered tuning
+  prompt's content words overlap a held-out variant of a case with the
+  same expected record by more than 0.40 (Jaccard index, function words
+  left out). The two #232 prompts above it are listed as known exceptions.
+  Seven of the first `either_or_choice` prompts were reworded to pass
+  (#302 review round 1).
 - **Docs**: `docs/development.md` (running `mandalore eval`, the
   corrections log format, where results may go, regenerating the
   baseline), `docs/repository.md` (`bin/eval-baseline`), the retrieval

@@ -272,17 +272,43 @@ var ErrInsideRepository = errors.New("the output directory is inside a Git workt
 // CheckOutputDir refuses an output directory that is, or is inside, any
 // Git worktree or bare repository, whatever its remotes, after resolving
 // symlinks; and one that exists and isn't empty.
-func CheckOutputDir(dir string) error { return checkOutputDir(dir, 0) }
-
-func checkOutputDir(dir string, depth int) error {
-	if depth > 40 {
-		return errors.New("the output directory's symlinks don't resolve")
-	}
-	abs, err := filepath.Abs(dir)
+func CheckOutputDir(dir string) error {
+	resolved, err := resolveOutputDir(dir, 0)
 	if err != nil {
 		return err
 	}
-	// Resolve the deepest existing ancestor, then walk up from it.
+	for d := resolved; ; d = filepath.Dir(d) {
+		if isRepository(d) {
+			return ErrInsideRepository
+		}
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	entries, err := os.ReadDir(resolved)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case len(entries) > 0:
+		return errors.New("the output directory exists and isn't empty")
+	}
+	return nil
+}
+
+// resolveOutputDir is the real absolute path dir names, whether or not it
+// exists yet: ".." is resolved as text, existing symlinks are resolved, and
+// a dangling symlink is followed to where it points.
+func resolveOutputDir(dir string, depth int) (string, error) {
+	if depth > 40 {
+		return "", errors.New("the output directory's symlinks don't resolve")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	// Find the deepest existing ancestor; rest is what doesn't exist yet.
 	existing, rest := abs, ""
 	for {
 		if _, err := os.Lstat(existing); err == nil {
@@ -296,40 +322,23 @@ func checkOutputDir(dir string, depth int) error {
 		existing = parent
 	}
 	if info, err := os.Lstat(existing); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		// A symlink whose target doesn't exist yet: check where it points.
 		if _, err := os.Stat(existing); err != nil {
+			// A symlink whose target doesn't exist yet: follow it.
 			target, err := os.Readlink(existing)
 			if err != nil {
-				return err
+				return "", err
 			}
 			if !filepath.IsAbs(target) {
 				target = filepath.Join(filepath.Dir(existing), target)
 			}
-			return checkOutputDir(filepath.Join(target, rest), depth+1)
+			return resolveOutputDir(filepath.Join(target, rest), depth+1)
 		}
 	}
 	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
-		return err
+		return "", err
 	}
-	for d := resolved; ; d = filepath.Dir(d) {
-		if isRepository(d) {
-			return ErrInsideRepository
-		}
-		if filepath.Dir(d) == d {
-			break
-		}
-	}
-	if rest == "" {
-		entries, err := os.ReadDir(resolved)
-		if err != nil {
-			return err
-		}
-		if len(entries) > 0 {
-			return errors.New("the output directory exists and isn't empty")
-		}
-	}
-	return nil
+	return filepath.Join(resolved, rest), nil
 }
 
 // isRepository reports whether d holds a worktree's .git (a directory, or
@@ -353,10 +362,13 @@ func isRepository(d string) bool {
 // Write checks dir and writes summary.json and questions.jsonl into it,
 // creating it if needed, readable by the owner only. It checks the path it
 // creates (".." is resolved as text first, so a symlink before it can't
-// redirect the directory), then checks again where the created directory
-// actually is before writing.
+// redirect the directory; a dangling symlink is followed to its target),
+// then checks again where the created directory actually is before
+// writing.
 func Write(dir string, summary Summary, results []Result) error {
-	dir, err := filepath.Abs(dir)
+	// Create the directory where dir really points, so a dangling symlink
+	// gets its target created rather than failing on the link itself.
+	dir, err := resolveOutputDir(dir, 0)
 	if err != nil {
 		return err
 	}
