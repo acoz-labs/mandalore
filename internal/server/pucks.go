@@ -1,9 +1,13 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/holotable/board"
+	"regexp"
+	"sort"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
@@ -44,6 +48,9 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 	}
 	for i := range in.Puck.Blocks {
 		b := &in.Puck.Blocks[i]
+		if failure, ok := s.checkBoard(i, b); !ok {
+			return failure
+		}
 		if b.HTML == nil {
 			continue
 		}
@@ -68,6 +75,47 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 		return saveFailure(err)
 	}
 	return api.Success(PuckSaveReceipt{SignetID: m.ID(), PuckReceipt: r, Link: s.puckLink(r.PuckID), Durable: true, Backup: s.wrote()})
+}
+
+// checkBoard checks a block write's board elements and images, filling
+// the checked forms the store merges.
+func (s *signet) checkBoard(i int, b *memory.BlockWrite) (api.Envelope, bool) {
+	for j, el := range b.Elements {
+		raw, err := json.Marshal(el)
+		if err != nil {
+			return api.Failure("input.invalid", fmt.Sprintf("blocks[%d].elements[%d]: not a JSON object; nothing was saved.", i, j), false), false
+		}
+		e, err := board.Check(raw, s.sanitizer)
+		if err != nil {
+			return boardFailure(fmt.Sprintf("blocks[%d].elements[%d]", i, j), err), false
+		}
+		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
+	}
+	ids := make([]string, 0, len(b.Files))
+	for id := range b.Files {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		data, err := base64.StdEncoding.DecodeString(b.Files[id])
+		if err != nil || !fileIDPattern.MatchString(id) {
+			return api.Failure("input.invalid", fmt.Sprintf("blocks[%d].files: each file is a fileId and base64 image data; nothing was saved.", i), false), false
+		}
+		if _, err := board.CheckFile(data); err != nil {
+			return boardFailure(fmt.Sprintf("blocks[%d].files", i), err), false
+		}
+		b.BoardFiles = append(b.BoardFiles, memory.BoardFile{FileID: id, Data: data})
+	}
+	return api.Envelope{}, true
+}
+
+var fileIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func boardFailure(where string, err error) api.Envelope {
+	if errors.Is(err, board.ErrTooLarge) {
+		return api.Failure("limit.exceeded", where+": "+err.Error()+"; nothing was saved.", false)
+	}
+	return api.Failure("input.invalid", where+": "+err.Error()+"; nothing was saved.", false)
 }
 
 // maxPuckInputBytes bounds puck_save's input: blocks of HTML up to 256 KiB
@@ -186,4 +234,65 @@ const primePucks = 10
 type PuckSummaryView struct {
 	memory.PuckSummary
 	Link string `json:"link"`
+}
+
+// BlockView is a puck block as get returns it; a board's live elements
+// come paged by size, with the puck's seq to send back as base_seq.
+type BlockView struct {
+	memory.Block
+	PuckID       string            `json:"puck_id"`
+	Seq          int64             `json:"seq"`
+	Elements     []json.RawMessage `json:"elements,omitempty"`
+	ElementCount int               `json:"element_count,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
+	NextOffset   *int              `json:"next_offset,omitempty"`
+	Link         string            `json:"link"`
+}
+
+// getBlock reads one block. A board's live elements are paged from offset,
+// as many as fit a tool result and at least one while any remain; the
+// whole scene is read with one seq only if no save lands between pages,
+// so an agent rereads when a later page's seq differs.
+func (s *signet) getBlock(id string, offset int) api.Envelope {
+	read, err := s.memory.ReadBoard(id)
+	if err != nil {
+		if errors.Is(err, memory.ErrInvalidInput) {
+			return api.Failure("input.invalid", err.Error(), false)
+		}
+		return api.Failure("store.unavailable", "Cannot read the block.", true)
+	}
+	b, els, files := read.Block, read.Elements, read.Files
+	view := &BlockView{Block: b, PuckID: read.PuckID, Seq: read.Seq, Link: s.puckLink(read.PuckID)}
+	if b.Type != "board" || b.Removed {
+		return api.Success(GetResult{Type: "block", Block: view})
+	}
+	view.ElementCount = len(els)
+	view.Files = map[string]string{}
+	for f, hash := range files {
+		view.Files[f] = "/b/" + hash
+	}
+	offset = min(max(offset, 0), len(els))
+	next := len(els)
+	view.NextOffset = &next // room for the field while sizing
+	view.Elements = []json.RawMessage{}
+	base, err := json.Marshal(api.Success(GetResult{Type: "block", Block: view}))
+	if err != nil {
+		return api.Failure("output.invalid", "Cannot encode the board.", false)
+	}
+	size, end := len(base), offset
+	for end < len(els) && size+len(els[end].JSON)+1 <= getPuckBytes {
+		size += len(els[end].JSON) + 1
+		end++
+	}
+	if end == offset && offset < len(els) {
+		return api.Failure("output.invalid", "Element "+els[offset].ID+" is too large to read over MCP.", false)
+	}
+	for _, e := range els[offset:end] {
+		view.Elements = append(view.Elements, e.Element())
+	}
+	view.NextOffset = nil
+	if end < len(els) {
+		view.NextOffset = &end
+	}
+	return api.Success(GetResult{Type: "block", Block: view})
 }

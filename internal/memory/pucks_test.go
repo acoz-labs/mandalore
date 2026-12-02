@@ -134,7 +134,6 @@ func TestPuckSaveRules(t *testing.T) {
 		"no title":           {Scope: &orchard},
 		"long title":         {Scope: &orchard, Title: str(strings.Repeat("t", MaxPuckTitleBytes+1))},
 		"blank title":        {Scope: &orchard, Title: str("  ")},
-		"board":              {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "board"}}},
 		"unknown type":       {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "iframe"}}},
 		"html without html":  {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html"}}},
 		"empty html":         {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html", HTML: str(" ")}}},

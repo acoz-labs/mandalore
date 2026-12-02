@@ -74,11 +74,10 @@ func TestPuckSaveOverMCP(t *testing.T) {
 	if json.Unmarshal([]byte(text), &stale) != nil || stale.Error.Code != "item.stale" || stale.Error.Current["html"] != "<p>Mulch in November.</p>" {
 		t.Fatalf("stale: %s", text)
 	}
-	// Refusals: a block whose HTML is all removed, a board, and HTML the
-	// sanitizer refuses for its shape.
+	// Refusals: a block whose HTML is all removed, and HTML the sanitizer
+	// refuses for its shape.
 	for name, block := range map[string]map[string]any{
 		"only script": {"type": "html", "html": "<script>x</script>"},
-		"board":       {"type": "board"},
 	} {
 		if code := failCode(t, session, "puck_save", map[string]any{"request_id": "puck-refused-" + strings.ReplaceAll(name, " ", "-") + "-00", "puck": map[string]any{"puck_id": puck, "blocks": []any{block}}}); code != "input.invalid" {
 			t.Errorf("%s: %s", name, code)

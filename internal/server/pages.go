@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/acoz-labs/mandalore/internal/holotable/board"
 	"html/template"
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +42,7 @@ func pagePath(p string) bool {
 
 // Limits on the edit endpoint and the event stream.
 const (
-	maxEditBytes = 1 << 20
+	maxEditBytes = 12 << 20 // up to two 5 MiB images as base64, with elements
 	maxEditOps   = 50
 )
 
@@ -218,6 +221,10 @@ func (g *signet) pageBlock(scope memory.Scope, b memory.Block) holotable.Block {
 		if t, err := g.memory.OpenTodos(scope); err == nil {
 			out.Todos = t
 		}
+	case "board":
+		if els, err := g.memory.BoardElements(b.BlockID, 0, false); err == nil {
+			out.Elements = len(els)
+		}
 	}
 	return out
 }
@@ -299,17 +306,26 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 	update := func(first bool) bool {
 		// One read: the changes and the live blocks come from one snapshot,
 		// so a block's live state never goes out before the block does.
-		c, err := g.memory.PuckChangesSince(id, -1)
+		// A connect gets each board's whole scene; later updates, the
+		// elements set after the stream's sequence number.
+		elementsSince := since
+		if first {
+			elementsSince = 0
+		}
+		snap, err := g.memory.Snapshot(id, elementsSince)
 		if err != nil {
 			return false
 		}
+		c := snap.PuckChanges
 		if first && since > c.Seq {
 			since = c.Seq // a resume point from the future resumes now
 		}
 		// A stream that names no sequence number starts from the current
-		// one; one that does gets every change after it: blocks, then the
-		// puck's own state, the last carrying the new sequence number.
-		if since > 0 && c.Seq > since {
+		// one; one that does gets every change after it: blocks, then
+		// boards' elements, then the puck's own state, the last carrying
+		// the new sequence number.
+		sequenced := since > 0 && c.Seq > since
+		if sequenced {
 			for _, b := range c.Blocks {
 				if b.Seq <= since {
 					continue
@@ -322,6 +338,29 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 					return false
 				}
 			}
+		}
+		for _, b := range c.Blocks {
+			els, ok := snap.Elements[b.BlockID]
+			if !ok || !first && len(els) == 0 {
+				continue
+			}
+			raws := make([]json.RawMessage, len(els))
+			for i, e := range els {
+				raws[i] = e.Element()
+			}
+			files := map[string]string{}
+			for f, hash := range snap.Files[b.BlockID] {
+				files[f] = "/b/" + hash
+			}
+			event := "elements"
+			if first {
+				event = "scene"
+			}
+			if !send(event, "", map[string]any{"block_id": b.BlockID, "elements": raws, "files": files}) {
+				return false
+			}
+		}
+		if sequenced {
 			if !send("puck", strconv.FormatInt(c.Seq, 10), map[string]any{"title": c.Title, "archived": c.Archived}) {
 				return false
 			}
@@ -397,11 +436,15 @@ type editRequest struct {
 }
 
 type editOp struct {
-	Op          string `json:"op"` // tick or html
+	Op          string `json:"op"` // tick, html or elements
 	BlockID     string `json:"block_id"`
 	TodoID      string `json:"todo_id,omitempty"`
 	BaseVersion string `json:"base_version"`
 	HTML        string `json:"html,omitempty"`
+	// elements: the page's changed board elements with Excalidraw's own
+	// versions, and new images by fileId as data URLs.
+	Elements []json.RawMessage `json:"elements,omitempty"`
+	Files    map[string]string `json:"files,omitempty"`
 }
 
 // puckEdits takes the page's edits, written as the owner with via = 'page'.
@@ -467,6 +510,12 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	// (each tick is its own write).
 	var html []memory.BlockWrite
 	var ticks []editOp
+	type boardEdit struct {
+		block    string
+		elements []memory.BoardElement
+		files    []memory.BoardFile
+	}
+	var boards []boardEdit
 	for i, op := range in.Ops {
 		b := block(op.BlockID)
 		switch {
@@ -493,6 +542,13 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 			}
 			raw := op.HTML
 			html = append(html, memory.BlockWrite{BlockID: op.BlockID, BaseVersion: op.BaseVersion, HTML: &text, RawHTML: &raw, Sanitized: removed})
+		case op.Op == "elements" && b != nil && b.Type == "board":
+			elements, files, status, msg := s.pageBoard(g, op)
+			if status != 0 {
+				http.Error(w, fmt.Sprintf("ops[%d]: %s", i, msg), status)
+				return
+			}
+			boards = append(boards, boardEdit{op.BlockID, elements, files})
 		default:
 			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
 			return
@@ -508,6 +564,16 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	if len(html) > 0 {
 		key := signetdb.RequestKey("page", session.csrf, in.EditID)
 		if _, err := m.SavePuckIdempotent(key, memory.PuckWrite{PuckID: id, Blocks: html}); err != nil {
+			g.wrote()
+			pageEditFailure(w, err)
+			return
+		}
+	}
+	// Board edits merge by Excalidraw's version rule, so a batch sent
+	// twice changes nothing the second time.
+	for _, be := range boards {
+		if _, err := m.ApplyBoardEdits(id, be.block, be.elements, be.files); err != nil {
+			g.wrote()
 			pageEditFailure(w, err)
 			return
 		}
@@ -516,8 +582,49 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// pageBoard checks the page's board elements and images. Images arrive as
+// data URLs of a raster type.
+func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memory.BoardFile, int, string) {
+	var elements []memory.BoardElement
+	for j, raw := range op.Elements {
+		e, err := board.Check(raw, g.sanitizer)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, board.ErrTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			return nil, nil, status, fmt.Sprintf("elements[%d]: %v", j, err)
+		}
+		elements = append(elements, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
+	}
+	ids := make([]string, 0, len(op.Files))
+	for id := range op.Files {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var files []memory.BoardFile
+	for _, id := range ids {
+		_, payload, ok := strings.Cut(op.Files[id], ";base64,")
+		data, err := base64.StdEncoding.DecodeString(payload)
+		if !ok || err != nil || !fileIDPattern.MatchString(id) || !strings.HasPrefix(op.Files[id], "data:image/") {
+			return nil, nil, http.StatusBadRequest, "files: each is a fileId and a base64 image data URL"
+		}
+		if _, err := board.CheckFile(data); err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, board.ErrTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			return nil, nil, status, "files: " + err.Error()
+		}
+		files = append(files, memory.BoardFile{FileID: id, Data: data})
+	}
+	return elements, files, 0, ""
+}
+
 func pageEditFailure(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, memory.ErrLimitExceeded):
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 	case errors.Is(err, memory.ErrItemStale):
 		http.Error(w, "changed since it was read", http.StatusConflict)
 	case errors.Is(err, memory.ErrInvalidInput), errors.Is(err, memory.ErrRequestMismatch):

@@ -374,6 +374,9 @@ func saveFailure(err error) api.Envelope {
 	if errors.Is(err, memory.ErrRequestMismatch) {
 		return api.Failure("request.conflict", "This request_id was already used with different input; nothing new was saved.", false)
 	}
+	if errors.Is(err, memory.ErrLimitExceeded) {
+		return api.Failure("limit.exceeded", err.Error()+"; nothing was saved.", false)
+	}
 	if errors.Is(err, memory.ErrInvalidInput) {
 		return api.Failure("input.invalid", err.Error()+"; nothing was saved.", false)
 	}
