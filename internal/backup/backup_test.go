@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
