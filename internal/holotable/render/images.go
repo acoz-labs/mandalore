@@ -23,16 +23,28 @@ const (
 type images struct {
 	files  map[string][]byte
 	budget int
+	// done holds each file decoded (or refused, nil) once per render.
+	done map[string]image.Image
+	svg  map[string][]byte
 }
 
 func newImages(files map[string][]byte) *images {
-	return &images{files: files, budget: MaxImagePixels}
+	return &images{files: files, budget: MaxImagePixels, done: map[string]image.Image{}, svg: map[string][]byte{}}
 }
 
 // decode reads a file as a raster image, if it is one (PNG, JPEG, WebP or
 // GIF by its own bytes, the first frame of a GIF) within the bounds, and
 // the render's pixel budget allows it.
 func (m *images) decode(fileID string) image.Image {
+	if img, ok := m.done[fileID]; ok {
+		return img
+	}
+	img := m.decodeOnce(fileID)
+	m.done[fileID] = img
+	return img
+}
+
+func (m *images) decodeOnce(fileID string) image.Image {
 	data := m.files[fileID]
 	if !raster(data) {
 		return nil
@@ -56,22 +68,24 @@ func (m *images) decode(fileID string) image.Image {
 }
 
 // svgPNG is an image decoded and written back as PNG for an SVG render,
-// at most maxSVGImageDim a side and no larger than its box.
-func (m *images) svgPNG(fileID string, w, h float64) []byte {
-	src := m.decode(fileID)
-	if src == nil {
-		return nil
+// at most maxSVGImageDim a side, once per file.
+func (m *images) svgPNG(fileID string) []byte {
+	if data, ok := m.svg[fileID]; ok {
+		return data
 	}
-	b := src.Bounds()
-	tw := int(math.Max(1, math.Min(float64(b.Dx()), math.Min(maxSVGImageDim, math.Ceil(w)))))
-	th := int(math.Max(1, math.Min(float64(b.Dy()), math.Min(maxSVGImageDim, math.Ceil(h)))))
-	dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
-	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, xdraw.Src, nil)
-	var out bytes.Buffer
-	if png.Encode(&out, dst) != nil {
-		return nil
+	var out []byte
+	if src := m.decode(fileID); src != nil {
+		b := src.Bounds()
+		k := math.Min(1, maxSVGImageDim/math.Max(float64(b.Dx()), float64(b.Dy())))
+		dst := image.NewNRGBA(image.Rect(0, 0, max(1, int(float64(b.Dx())*k)), max(1, int(float64(b.Dy())*k))))
+		xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, xdraw.Src, nil)
+		var buf bytes.Buffer
+		if png.Encode(&buf, dst) == nil {
+			out = buf.Bytes()
+		}
 	}
-	return out.Bytes()
+	m.svg[fileID] = out
+	return out
 }
 
 // raster reports whether bytes start as PNG, JPEG, WebP or GIF.

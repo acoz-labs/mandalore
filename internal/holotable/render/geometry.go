@@ -128,11 +128,10 @@ func geometry(raws [][]byte) drawing {
 		}
 		els = append(els, e)
 	}
+	// Excalidraw's order: the fractional index; elements without one (older
+	// data) keep their stored order.
 	sort.SliceStable(els, func(i, j int) bool {
-		if els[i].Index != els[j].Index {
-			return els[i].Index < els[j].Index
-		}
-		return els[i].ID < els[j].ID
+		return els[i].Index != "" && els[j].Index != "" && els[i].Index < els[j].Index
 	})
 	var d drawing
 	textLeft := MaxTextRunes
@@ -168,6 +167,19 @@ func (d *drawing) add(e element, textLeft *int) {
 		y, h = y+h, -h
 	}
 	cx, cy := x+w/2, y+h/2
+	if (e.Type == "line" || e.Type == "arrow" || e.Type == "freedraw") && len(e.Points) > 0 {
+		// Excalidraw rotates a linear element about the centre of its
+		// points' box, which differs from x+w/2 when points go negative.
+		minX, minY, maxX, maxY := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+		for _, p := range e.Points {
+			if finite(p[0], p[1]) {
+				minX, minY, maxX, maxY = math.Min(minX, p[0]), math.Min(minY, p[1]), math.Max(maxX, p[0]), math.Max(maxY, p[1])
+			}
+		}
+		if finite(minX, maxX) && !math.IsInf(minX, 0) {
+			cx, cy = e.X+(minX+maxX)/2, e.Y+(minY+maxY)/2
+		}
+	}
 	rot := func(p point) point { return rotate(p, cx, cy, e.Angle) }
 	dash := dashFor(e.StrokeStyle, width)
 	addShape := func(path []segment, closed bool, fill rgba) {

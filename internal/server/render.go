@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -56,18 +57,25 @@ func (s *signet) boardScene(puckID, blockID string) (memory.BoardRead, render.Sc
 	return read, scene, nil
 }
 
-// draw renders a scene in one of the render slots.
-func draw(ctx context.Context, scene render.Scene, format string, side int) ([]byte, error) {
+// renderDeadline bounds one render, its wait for the slot included; the
+// renderer's work budget keeps a render well inside it.
+const renderDeadline = 30 * time.Second
+
+// draw renders a scene in one of the render slots. A cancelled call or a
+// render past its deadline gives the slot up between elements.
+func draw(ctx context.Context, scene render.Scene, format string, side int) (render.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, renderDeadline)
+	defer cancel()
 	select {
 	case renderSlots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return render.Result{}, ctx.Err()
 	}
 	defer func() { <-renderSlots }()
 	if format == "svg" {
-		return render.SVG(scene, side), nil
+		return render.SVG(ctx, scene, side)
 	}
-	return render.PNG(scene, side)
+	return render.PNG(ctx, scene, side)
 }
 
 // PuckRenderInput is puck_render's input.
@@ -87,8 +95,11 @@ type RenderResult struct {
 	Elements int    `json:"element_count"`
 	Format   string `json:"format"`
 	Bytes    int    `json:"bytes"`
-	Link     string `json:"link"`
-	SVG      string `json:"svg,omitempty"`
+	// Partial says a bound left part of the board undrawn; the render
+	// says so too.
+	Partial bool   `json:"partial,omitempty"`
+	Link    string `json:"link"`
+	SVG     string `json:"svg,omitempty"`
 }
 
 var puckIDPattern = regexp.MustCompile(`^puck-[0-9a-hjkmnp-tv-z]{26}$`)
@@ -130,35 +141,44 @@ func (s *signet) puckRender(ctx context.Context, raw []byte) *sdk.CallToolResult
 	if in.Format == "svg" {
 		svg, err := draw(ctx, scene, "svg", in.MaxSide)
 		if err != nil {
-			return result(api.Failure("operation.cancelled", "Cancelled before the render.", false))
+			return result(renderFailure(ctx))
 		}
-		out.SVG, out.Bytes = string(svg), len(svg)
+		out.SVG, out.Bytes, out.Partial = string(svg.Data), len(svg.Data), svg.Partial
 		if !fitsJSON(api.Success(out), api.MaxOutputBytes) {
 			return result(api.Failure("limit.exceeded", fmt.Sprintf("The SVG is %d bytes, more than a tool result holds; ask for png.", len(svg)), false))
 		}
 		return result(api.Success(out))
 	}
-	// A PNG too large for a tool result is drawn again smaller.
-	var png []byte
-	for side := in.MaxSide; ; side = side * 2 / 3 {
+	// A PNG too large for a tool result is drawn again smaller, at most
+	// twice.
+	var png render.Result
+	side := in.MaxSide
+	for try := 0; ; try++ {
 		png, err = draw(ctx, scene, "png", side)
 		if err != nil {
-			if ctx.Err() != nil {
-				return result(api.Failure("operation.cancelled", "Cancelled before the render.", false))
-			}
-			return result(api.Failure("render.failed", "The board couldn't be drawn.", false))
+			return result(renderFailure(ctx))
 		}
-		if len(png) <= maxRenderImageBytes {
+		if len(png.Data) <= maxRenderImageBytes {
 			break
 		}
-		if side*2/3 < minRenderSide {
-			return result(api.Failure("limit.exceeded", "The board's PNG is too large for a tool result at any size.", false))
+		if try == 2 || side*2/3 < minRenderSide {
+			return result(api.Failure("limit.exceeded", "The board's PNG is too large for a tool result; ask for a smaller max_side.", false))
 		}
+		side = side * 2 / 3
 	}
-	out.Bytes = len(png)
+	out.Bytes, out.Partial = len(png.Data), png.Partial
 	res := result(api.Success(out))
-	res.Content = append(res.Content, &sdk.ImageContent{Data: png, MIMEType: "image/png"})
+	res.Content = append(res.Content, &sdk.ImageContent{Data: png.Data, MIMEType: "image/png"})
 	return res
+}
+
+// renderFailure is a render that didn't finish: the call was cancelled, or
+// the render passed its deadline.
+func renderFailure(ctx context.Context) api.Envelope {
+	if ctx.Err() != nil {
+		return api.Failure("operation.cancelled", "Cancelled before the render finished.", false)
+	}
+	return api.Failure("render.failed", "The board couldn't be drawn in time.", true)
 }
 
 // puckRenderPage serves /p/<puck>/render.(svg|png) to the owner: the
@@ -218,6 +238,9 @@ func (s *Server) puckRenderPage(w http.ResponseWriter, r *http.Request, session 
 		return
 	}
 	h := w.Header()
+	if body.Partial {
+		h.Set("X-Render-Partial", "true")
+	}
 	h.Set("Content-Security-Policy", filePolicy)
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	if format == "svg" {
@@ -225,7 +248,7 @@ func (s *Server) puckRenderPage(w http.ResponseWriter, r *http.Request, session 
 	} else {
 		h.Set("Content-Type", "image/png")
 	}
-	_, _ = w.Write(body)
+	_, _ = w.Write(body.Data)
 }
 
 // renderDescription is puck_render's tool description.
