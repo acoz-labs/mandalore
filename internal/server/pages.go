@@ -404,6 +404,12 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 			if s.oauth.session(r) == nil {
 				return // revoked
 			}
+			// A write by another process (an admin command) wakes no
+			// stream; the heartbeat reads the puck again, so it shows
+			// within one beat.
+			if !update(false) {
+				return
+			}
 			if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
 				return
 			}
@@ -473,6 +479,10 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	// The signet's writes queue on its mutex, as agents' tool calls do
+	// (dispatch), rather than race for the store's try-lock.
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	m, err := g.pageAuthor()
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -491,16 +501,20 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		}
 		return nil
 	}
+	// Every op is checked before any is written. A stale version found
+	// while writing stops the batch there; the ops written before it stay
+	// (each tick is its own write).
 	var html []memory.BlockWrite
+	var ticks []editOp
 	for i, op := range in.Ops {
 		b := block(op.BlockID)
 		switch {
 		case op.Op == "tick" && b != nil && b.Type == "todos":
-			_, err := m.TickTodo(c.Scope, op.TodoID, op.BaseVersion)
-			if err != nil {
-				pageEditFailure(w, err)
+			if op.TodoID == "" || op.BaseVersion == "" {
+				http.Error(w, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i), http.StatusBadRequest)
 				return
 			}
+			ticks = append(ticks, op)
 		case op.Op == "html" && b != nil && b.Type == "html":
 			res, err := g.sanitizer.Sanitize(op.HTML)
 			if err != nil {
@@ -530,6 +544,13 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 			}
 		default:
 			http.Error(w, fmt.Sprintf("ops[%d]: not an edit this page can make", i), http.StatusBadRequest)
+			return
+		}
+	}
+	for _, op := range ticks {
+		if _, err := m.TickTodo(c.Scope, op.TodoID, op.BaseVersion); err != nil {
+			g.wrote()
+			pageEditFailure(w, err)
 			return
 		}
 	}

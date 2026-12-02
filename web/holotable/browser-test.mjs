@@ -96,6 +96,24 @@ async function runMode(mode) {
           return Boolean(area) && !area.value.includes("host-label");
         }).catch(() => false);
         if (!clean) failures.push(`row ${row}: the editor read the page's link labels back`);
+        if (row === info.rows[0].row) {
+          // An owner's edit: save, and the page shows the sanitized result
+          // with the editor closed, not a change from elsewhere.
+          await page.evaluate(() => {
+            const area = document.querySelector("textarea.html-editor");
+            area.value = '<p>edited by the owner <b>bold</b></p><script>fetch("/canary/s/edit")</script>';
+            document.querySelector("button.save-html").click();
+          }).catch((e) => failures.push(`edit: ${e.message}`));
+          await new Promise((r) => setTimeout(r, 1500));
+          const shown = await page.evaluate(() => ({
+            html: document.querySelector("section.block-html .content")?.innerHTML || "",
+            editor: Boolean(document.querySelector("textarea.html-editor")),
+            status: document.getElementById("status").textContent,
+          })).catch(() => ({ html: "", editor: true, status: "?" }));
+          if (!shown.html.includes("edited by the owner <b>bold</b>") || shown.html.includes("script") || shown.editor || /elsewhere/.test(shown.status)) {
+            failures.push(`edit: the page showed ${JSON.stringify(shown)}`);
+          }
+        }
       }
       if (mode === "policy" && ranScript && ranScript.has(row) && violations.length === 0) failures.push(`row ${row}: its script ran without the policy, but the policy reported no violation`);
       perRow.push({ row, violations: violations.length });

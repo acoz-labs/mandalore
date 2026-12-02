@@ -179,14 +179,14 @@ Set up these rules:
 
 3. **Leave the rest open.** Allow everyone on `/authorize`, `/consent`,
    `/owner/*` and `/.well-known/*`, and with 3.0 on `/creed`, `/p/*`,
-   `/b/*` and `/h/*`; the passkey protects them.
+   `/b/*` and `/h/*`; the passkey protects them. Put no IP rule on `/mcp`,
+   `/token` and `/revoke`; OAuth protects them.
 4. **Leave HTML alone (3.0).** Turn off Rocket Loader, email address
    obfuscation and automatic analytics injection for the host. Puck pages
    run only their own script, by nonce, under a strict content security
    policy, so a feature that rewrites HTML or injects script breaks them.
    Puck pages and their event streams are sent `Cache-Control: no-store,
-   no-transform`. Put no IP rule on
-   `/mcp`, `/token` and `/revoke`; OAuth protects them.
+   no-transform`.
 
 Don't put a managed challenge, JavaScript challenge or Bot Fight Mode in front
 of `/mcp`, `/token`, `/revoke` or `/register`: those callers are programs and can't solve

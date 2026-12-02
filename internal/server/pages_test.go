@@ -651,3 +651,67 @@ func TestFutureResumePointStillGetsChanges(t *testing.T) {
 	tool(t, e, "puck_save", map[string]any{"request_id": "page-future-0000001", "puck": map[string]any{"puck_id": puck, "title": "Later"}})
 	s.next(t, eventIs("puck", "Later"))
 }
+
+// #323 review M1: page edits queue on the signet's lock with agents' tool
+// calls, so an owner's tick while an agent saves is never refused as busy.
+func TestPageEditsQueueWithAgentSaves(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "pagequeue")
+	e := startOAuth(t, sig)
+	puck, _, _ := pagePuck(t, e)
+	e.enrollOwner(t)
+	block := blockOf(t, e, puck, "todos")
+	const n = 20
+	todos := make([]string, n)
+	for i := range todos {
+		todos[i] = insertTodo(t, e, fmt.Sprintf("Task %d", i))
+	}
+	open, _ := e.server.signets["/mcp"].memory.OpenTodos(orchard())
+	versions := map[string]string{}
+	for _, td := range open {
+		versions[td.TodoID] = td.VersionID
+	}
+	csrf := e.csrf(t, puck)
+	done := make(chan error, 1)
+	go func() {
+		for i := range n {
+			raw, _ := json.Marshal(map[string]any{"request_id": fmt.Sprintf("queue-agent-%08d", i), "record": map[string]any{
+				"kind": "fact", "summary": fmt.Sprintf("Agent note %d", i), "body": "x", "basis": "observation", "reason": "Synthetic", "scope": orchardScope}})
+			if res := e.server.signets["/mcp"].call(context.Background(), pageAgent, "memory_save", raw); res.IsError {
+				done <- fmt.Errorf("agent save %d: %s", i, textOf(res))
+				return
+			}
+		}
+		done <- nil
+	}()
+	for i, td := range todos {
+		r := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("edit-queue-%010d", i), "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": td, "base_version": versions[td]}}},
+			"X-CSRF-Token", csrf)
+		if r.StatusCode != http.StatusNoContent {
+			t.Fatalf("tick %d while an agent saves: %d", i, r.StatusCode)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// #323 review L2: every op of a batch is checked before any is written, so
+// a batch with an op refused on its face ticks nothing.
+func TestEditBatchIsCheckedFirst(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "pagebatch")
+	e := startOAuth(t, sig)
+	puck, _, todo := pagePuck(t, e)
+	e.enrollOwner(t)
+	open, _ := e.server.signets["/mcp"].memory.OpenTodos(orchard())
+	html := blockOf(t, e, puck, "html")
+	r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-batch-0000000001", "ops": []any{
+		map[string]any{"op": "tick", "block_id": blockOf(t, e, puck, "todos"), "todo_id": todo, "base_version": open[0].VersionID},
+		map[string]any{"op": "html", "block_id": html, "base_version": "x", "html": "<p>" + strings.Repeat("quince ", 20000) + "</p>"},
+	}})
+	if r.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("batch: %d", r.StatusCode)
+	}
+	if still, _ := e.server.signets["/mcp"].memory.OpenTodos(orchard()); len(still) != 1 {
+		t.Fatalf("a refused batch ticked its to-do: %d open", len(still))
+	}
+}
