@@ -249,8 +249,9 @@ func (s *Store) WithFormatUpgradeLock(fn func() error) error {
 
 func (s *Store) withExclusiveLock(allowPending bool, fn func() error) error {
 	if s.db != nil {
-		defer s.reads.drop()
-		return s.db.lock(fn)
+		c, err := s.db.lock(fn)
+		s.advanceReads(c, err)
+		return err
 	}
 	if err := s.checkDirectories(); err != nil {
 		return err

@@ -125,30 +125,57 @@ func (s *Store) Close() error {
 // IsDB reports whether the store is a SQLite signet.
 func (s *Store) IsDB() bool { return s.db != nil }
 
+// committed describes a write transaction for the read cache: the
+// signet's version when the write took the write lock, the write's own
+// version, and the records it touched.
+type committed struct {
+	before, after int64
+	wrote         bool // a writes row was stored
+	whole         bool // the write may touch any record (a migration)
+	touched       recordSet
+	any           bool // touched names at least one record
+}
+
 // lock runs fn as one write transaction. A second write in this process
 // gets ErrWriterBusy, as a second 2.x writer does.
-func (b *sqliteStore) lock(fn func() error) error {
+func (b *sqliteStore) lock(fn func() error) (committed, error) {
+	var c committed
 	if !b.mu.TryLock() {
-		return ErrWriterBusy
+		return c, ErrWriterBusy
 	}
 	defer b.mu.Unlock()
 	err := b.db.Transact(bg, func(tx *signetdb.Tx) error {
 		b.tx = tx
 		defer func() { b.tx = nil }()
+		// The transaction holds the write lock from its start, so this is
+		// the version the write builds on.
+		if err := tx.QueryRowContext(bg, "SELECT coalesce(max(rowid), 0) FROM writes").Scan(&c.before); err != nil {
+			return err
+		}
 		if err := fn(); err != nil {
 			return err
 		}
 		if tx.WriteID == "" {
 			return nil
 		}
-		return b.refreshDerived(tx)
+		c.wrote, c.whole = true, b.migration != ""
+		if err := tx.QueryRowContext(bg, "SELECT rowid FROM writes WHERE write_id = ?", tx.WriteID).Scan(&c.after); err != nil {
+			return err
+		}
+		if !c.whole {
+			var err error
+			if c.touched, c.any, err = touchedBy(tx, tx.WriteID); err != nil {
+				return err
+			}
+		}
+		return b.refreshDerived(tx, c)
 	})
 	if signetdb.IsBusy(err) {
 		// Another process held the write lock past the busy timeout: the
 		// same refusal a second 2.x writer gets.
-		return ErrWriterBusy
+		return c, ErrWriterBusy
 	}
-	return err
+	return c, err
 }
 
 // readTx runs a loader's queries in one read transaction, so they all see
@@ -244,8 +271,16 @@ func (w writeRow) authorship() Authorship {
 	return Authorship{DeviceID: w.device, Actor: w.actor.String, Harness: w.harness.String, Model: ptr(w.model), SessionID: ptr(w.transport)}
 }
 
-func loadWrites(q querier) (map[string]writeRow, error) {
-	rows, err := q.QueryContext(bg, "SELECT write_id, at, device_id, actor, harness, model, transport_session FROM writes")
+func loadWrites(q querier) (map[string]writeRow, error) { return loadWritesWhere(q, "") }
+
+// loadWritesWhere reads the writes rows that match a condition on
+// write_id, or every row for "".
+func loadWritesWhere(q querier, cond string, args ...any) (map[string]writeRow, error) {
+	query := "SELECT write_id, at, device_id, actor, harness, model, transport_session FROM writes"
+	if cond != "" {
+		query += " WHERE " + cond
+	}
+	rows, err := q.QueryContext(bg, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +380,17 @@ func link(tx *signetdb.Tx, table, a, bcol, id string, ids []string) error {
 // links reads a two-column link table into lists by the first column,
 // sorted: 2.x gives these lists no order.
 func links(q querier, table, a, bcol string) (map[string][]string, error) {
-	rows, err := q.QueryContext(bg, fmt.Sprintf("SELECT %s, %s FROM %s ORDER BY %[1]s, %[2]s", a, bcol, table))
+	return linksWhere(q, table, a, bcol, "")
+}
+
+// linksWhere is links for the rows whose first column matches a condition,
+// or every row for "".
+func linksWhere(q querier, table, a, bcol, cond string, args ...any) (map[string][]string, error) {
+	where := ""
+	if cond != "" {
+		where = " WHERE " + cond
+	}
+	rows, err := q.QueryContext(bg, fmt.Sprintf("SELECT %s, %s FROM %s%s ORDER BY %[1]s, %[2]s", a, bcol, table, where), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -513,32 +558,58 @@ func strictDecode(raw []byte, out any) error {
 
 func (b *sqliteStore) revisions() ([]Revision, error) { return readTx(b, loadRevisions) }
 
-func loadRevisions(q querier) ([]Revision, error) {
-	parents, err := links(q, "revision_parents", "revision_id", "parent_id")
+func loadRevisions(q querier) ([]Revision, error) { return loadRevisionsOf(q, recordSet{}) }
+
+// recordSet narrows a history loader to some records: a condition on a
+// record_id column and its arguments. The zero value loads every record.
+type recordSet struct {
+	cond string
+	args []any
+}
+
+// oneRecord is the history of one record.
+func oneRecord(id string) recordSet { return recordSet{"record_id = ?", []any{id}} }
+
+// on is the set's condition on an owner table's key column: the rows of
+// table whose record is in the set, or "" for every row.
+func (r recordSet) on(key, table string) string {
+	if r.cond == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s IN (SELECT %[1]s FROM %s WHERE %s)", key, table, r.cond)
+}
+
+func loadRevisionsOf(q querier, set recordSet) ([]Revision, error) {
+	parents, err := linksWhere(q, "revision_parents", "revision_id", "parent_id", set.on("revision_id", "revisions"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	sources, err := links(q, "revision_sources", "revision_id", "source_ref")
+	sources, err := linksWhere(q, "revision_sources", "revision_id", "source_ref", set.on("revision_id", "revisions"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	refs, err := links(q, "revision_visibility_refs", "revision_id", "event_id")
+	refs, err := linksWhere(q, "revision_visibility_refs", "revision_id", "event_id", set.on("revision_id", "revisions"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	writes, err := loadWrites(q)
+	writes, err := loadWritesWhere(q, set.on("write_id", "revisions"), set.args...)
 	if err != nil {
 		return nil, err
+	}
+	where := ""
+	if set.cond != "" {
+		where = "WHERE r." + set.cond
 	}
 	rows, err := q.QueryContext(bg, `SELECT r.revision_id, r.record_id, rec.kind, rec.saved_scope, r.summary, r.body, r.sensitivity,
 		r.volatility, r.basis, r.confidence, r.effective_from, r.last_verified_at, r.change_reason, r.extensions, r.origin_schema, r.write_id
-		FROM revisions r JOIN records rec ON rec.record_id = r.record_id ORDER BY r.record_id, r.revision_id`)
+		FROM revisions r JOIN records rec ON rec.record_id = r.record_id `+where+` ORDER BY r.record_id, r.revision_id`, set.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Revision{}
 	for rows.Next() {
+		work.revisions.Add(1)
 		var r Revision
 		var scope, writeID string
 		var effective int64
@@ -678,25 +749,34 @@ func (b *sqliteStore) visibilityEvents() ([]VisibilityEvent, error) {
 }
 
 func loadVisibilityEvents(q querier) ([]VisibilityEvent, error) {
-	parents, err := links(q, "visibility_event_parents", "event_id", "parent_id")
+	return loadVisibilityEventsOf(q, recordSet{})
+}
+
+func loadVisibilityEventsOf(q querier, set recordSet) ([]VisibilityEvent, error) {
+	parents, err := linksWhere(q, "visibility_event_parents", "event_id", "parent_id", set.on("event_id", "visibility_events"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	observed, err := links(q, "visibility_event_observed", "event_id", "revision_id")
+	observed, err := linksWhere(q, "visibility_event_observed", "event_id", "revision_id", set.on("event_id", "visibility_events"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	writes, err := loadWrites(q)
+	writes, err := loadWritesWhere(q, set.on("write_id", "visibility_events"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(bg, "SELECT event_id, record_id, action, reason, write_id FROM visibility_events ORDER BY event_id")
+	where := ""
+	if set.cond != "" {
+		where = " WHERE " + set.cond
+	}
+	rows, err := q.QueryContext(bg, "SELECT event_id, record_id, action, reason, write_id FROM visibility_events"+where+" ORDER BY event_id", set.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []VisibilityEvent{}
 	for rows.Next() {
+		work.events.Add(1)
 		e := VisibilityEvent{Version: 1}
 		var writeID string
 		if err := rows.Scan(&e.ID, &e.RecordID, &e.Action, &e.Reason, &writeID); err != nil {
@@ -733,26 +813,33 @@ func (b *sqliteStore) putVisibility(e VisibilityEvent) error {
 
 func (b *sqliteStore) moves() ([]RecordMove, error) { return readTx(b, loadMoves) }
 
-func loadMoves(q querier) ([]RecordMove, error) {
-	parents, err := links(q, "record_move_parents", "move_id", "parent_id")
+func loadMoves(q querier) ([]RecordMove, error) { return loadMovesOf(q, recordSet{}) }
+
+func loadMovesOf(q querier, set recordSet) ([]RecordMove, error) {
+	parents, err := linksWhere(q, "record_move_parents", "move_id", "parent_id", set.on("move_id", "record_moves"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	observed, err := links(q, "record_move_observed", "move_id", "revision_id")
+	observed, err := linksWhere(q, "record_move_observed", "move_id", "revision_id", set.on("move_id", "record_moves"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	writes, err := loadWrites(q)
+	writes, err := loadWritesWhere(q, set.on("write_id", "record_moves"), set.args...)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(bg, "SELECT move_id, record_id, to_scope, reason, write_id FROM record_moves ORDER BY move_id")
+	where := ""
+	if set.cond != "" {
+		where = " WHERE " + set.cond
+	}
+	rows, err := q.QueryContext(bg, "SELECT move_id, record_id, to_scope, reason, write_id FROM record_moves"+where+" ORDER BY move_id", set.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []RecordMove{}
 	for rows.Next() {
+		work.moves.Add(1)
 		m := RecordMove{Version: 1}
 		var scope, writeID string
 		if err := rows.Scan(&m.ID, &m.RecordID, &scope, &m.Reason, &writeID); err != nil {
@@ -932,6 +1019,7 @@ func loadRegistrations(q querier) ([]FoundlingRegistration, error) {
 	defer rows.Close()
 	out := []FoundlingRegistration{}
 	for rows.Next() {
+		work.registrations.Add(1)
 		var r FoundlingRegistration
 		var mode, branch, signet, kind, locator, alg, pin sql.NullString
 		var writeID string
@@ -1051,15 +1139,21 @@ type stateRow struct {
 // deriveStates computes record_state from history through q, with the 2.x
 // rules the engine reads by.
 func deriveStates(q querier, signetID string) (map[string]stateRow, error) {
-	records, err := loadRevisions(q)
+	return deriveStatesOf(q, signetID, recordSet{})
+}
+
+// deriveStatesOf derives record_state for a set of records only. A record's
+// state depends on its own revisions, events and moves alone.
+func deriveStatesOf(q querier, signetID string, set recordSet) (map[string]stateRow, error) {
+	records, err := loadRevisionsOf(q, set)
 	if err != nil {
 		return nil, err
 	}
-	events, err := loadVisibilityEvents(q)
+	events, err := loadVisibilityEventsOf(q, set)
 	if err != nil {
 		return nil, err
 	}
-	moves, err := loadMoves(q)
+	moves, err := loadMovesOf(q, set)
 	if err != nil {
 		return nil, err
 	}
@@ -1110,14 +1204,21 @@ func stateRowFor(st VisibilityState) stateRow {
 	return row
 }
 
-func storedStates(q querier) (map[string]stateRow, error) {
-	rows, err := q.QueryContext(bg, "SELECT record_id, heads, current_scope, visibility, content_conflict, move_conflict FROM record_state")
+func storedStates(q querier) (map[string]stateRow, error) { return storedStatesOf(q, recordSet{}) }
+
+func storedStatesOf(q querier, set recordSet) (map[string]stateRow, error) {
+	where := ""
+	if set.cond != "" {
+		where = " WHERE " + set.cond
+	}
+	rows, err := q.QueryContext(bg, "SELECT record_id, heads, current_scope, visibility, content_conflict, move_conflict FROM record_state"+where, set.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]stateRow{}
 	for rows.Next() {
+		work.stateRows.Add(1)
 		var id string
 		var r stateRow
 		if err := rows.Scan(&id, &r.heads, &r.scope, &r.visibility, &r.content, &r.move); err != nil {
@@ -1128,23 +1229,57 @@ func storedStates(q querier) (map[string]stateRow, error) {
 	return out, rows.Err()
 }
 
+// touchedBy lists the records a write stored revisions, visibility events
+// or moves for: the only records whose state the write can change. It reads
+// them from the rows under the write's ID, so no insert has to register its
+// record. ok is false when the write touched none.
+func touchedBy(q querier, writeID string) (set recordSet, ok bool, err error) {
+	rows, err := q.QueryContext(bg, `SELECT record_id FROM revisions WHERE write_id = ?1
+		UNION SELECT record_id FROM visibility_events WHERE write_id = ?1 UNION SELECT record_id FROM record_moves WHERE write_id = ?1`, writeID)
+	if err != nil {
+		return set, false, err
+	}
+	defer rows.Close()
+	var ids []any
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return set, false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return set, false, err
+	}
+	return recordSet{"record_id IN (?" + strings.Repeat(", ?", len(ids)-1) + ")", ids}, true, nil
+}
+
 // refreshDerived brings record_state, and the search index of every record
 // whose state changed, up to date inside the write's transaction, so
-// neither disagrees with committed history.
-func (b *sqliteStore) refreshDerived(tx *signetdb.Tx) error {
+// neither disagrees with committed history. Only the records the write
+// touched can change, so only they are derived (#301).
+func (b *sqliteStore) refreshDerived(tx *signetdb.Tx, c committed) error {
+	set := recordSet{} // a migration's rows come under many writes rows
+	if !c.whole {
+		if !c.any {
+			return nil
+		}
+		set = c.touched
+	}
 	signetID, err := b.db.Meta(bg, "signet_id")
 	if err != nil {
 		return err
 	}
-	want, err := deriveStates(tx, signetID)
+	want, err := deriveStatesOf(tx, signetID, set)
 	if err != nil {
 		return err
 	}
-	have, err := storedStates(tx)
+	have, err := storedStatesOf(tx, set)
 	if err != nil {
 		return err
 	}
 	for id, row := range want {
+		work.derived.Add(1)
 		if have[id] == row {
 			continue
 		}

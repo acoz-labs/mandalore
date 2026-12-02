@@ -30,6 +30,9 @@ func (s *Store) putSourcedLocked(r *Revision, source Source, verify func() error
 	if len(r.Evidence.SourceRefs) != 1 || r.Evidence.SourceRefs[0] != source.ID || r.Authorship.DeviceID != source.DeviceID {
 		return errors.New("revision and source must share evidence and authorship")
 	}
+	if s.db != nil {
+		return s.putRecordRevision(r, &source, verify, resume)
+	}
 	records, err := s.revisions()
 	if err != nil {
 		return err
