@@ -23,10 +23,13 @@ func syntheticWrite(i int) Write {
 
 // seedRecords stores n synthetic records in one write, through the store's
 // own inserts, without validating each save against the graph: seeding
-// through Remember would take time quadratic in n. The write's derived
-// state is refreshed as every write's is.
-func seedRecords(t testing.TB, s *Service, n int) {
+// through Remember would take time quadratic in n. Every tenth record is
+// withdrawn, restored and moved, so the signet has visibility events and
+// moves throughout. The write's derived state is refreshed as every
+// write's is. It returns the seeded revisions.
+func seedRecords(t testing.TB, s *Service, n int) []Revision {
 	t.Helper()
+	var seeded []Revision
 	// One write records one time, as a Batch's writes share one.
 	c := *s
 	c.at = time.Now().UTC().Format(time.RFC3339Nano)
@@ -41,12 +44,29 @@ func seedRecords(t testing.TB, s *Service, n int) {
 			if err := s.store.db.putSourced(r, src); err != nil {
 				return err
 			}
+			seeded = append(seeded, r)
+			if i%10 != 0 {
+				continue
+			}
+			withdraw := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: r.RecordID, Action: "withdraw", Observed: []string{r.ID}, Parents: []string{}, Reason: "Synthetic withdrawal", RecordedAt: c.at, Authorship: s.author}
+			restore := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: r.RecordID, Action: "restore", Observed: []string{r.ID}, Parents: []string{withdraw.ID}, Reason: "Synthetic restore", RecordedAt: c.at, Authorship: s.author}
+			move := RecordMove{Version: 1, ID: NewID("move"), RecordID: r.RecordID, Scope: Scope{Kind: "project", ID: "project-moved"}, Observed: []string{r.ID}, Parents: []string{}, Reason: "Synthetic move", RecordedAt: c.at, Authorship: s.author}
+			for _, put := range []func() error{
+				func() error { return s.store.db.putVisibility(withdraw) },
+				func() error { return s.store.db.putVisibility(restore) },
+				func() error { return s.store.db.putMove(move) },
+			} {
+				if err := put(); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return seeded
 }
 
 // scalingService is a SQLite signet opened as the server opens it: MCP

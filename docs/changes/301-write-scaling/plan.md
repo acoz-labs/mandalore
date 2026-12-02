@@ -46,7 +46,8 @@ version. Step 2 adds those seven indexes and nothing else.
 
 - **The new per-record validation** (`internal/memory/record_write.go`, new).
   - It loads one record's revisions, visibility events and moves with
-    indexed `WHERE record_id = ?` queries, inside the write's transaction.
+    indexed `WHERE record_id = ?` queries, through the reader pool while the
+    write holds the write lock and before its first insert.
   - It validates that record's history together with the new revision. It
     uses the functions the whole-graph pass uses: `validateRevisionGraph`,
     `ResolveVisibility` and `ResolvePlacements`, run on one record's rows.
@@ -306,9 +307,11 @@ Each step leaves `bin/ci` green.
 - **Concurrent writers.**
   - **One process.** `sqliteStore.mu` allows one write at a time.
   - **Several processes.** The write transaction takes SQLite's write lock
-    at `BEGIN IMMEDIATE`. The per-record loads run inside that transaction,
-    before its first insert, so they see exactly the committed state the
-    write builds on.
+    at `BEGIN IMMEDIATE`. The per-record loads read through the reader
+    pool, not the transaction, after `BEGIN IMMEDIATE` and before the
+    write's first insert. No other writer can commit in between, so they see
+    exactly the committed state the write builds on (as the 2.x write path
+    always read).
   - **A save racing a withdrawal, restore or move on the same record.** One
     of them runs first. Each side's compare-and-swap is checked against
     state derived inside its own transaction: the save's `supersedes` and

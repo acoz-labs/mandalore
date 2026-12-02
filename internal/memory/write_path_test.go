@@ -204,10 +204,10 @@ type saveWork struct {
 	Revisions, Events, Moves, Sources, Registrations, StateRows, Derived int64
 }
 
-func countSave(t *testing.T, s *Service, i int) saveWork {
+func countSave(t *testing.T, s *Service, w Write) saveWork {
 	t.Helper()
 	before := saveWork{work.revisions.Load(), work.events.Load(), work.moves.Load(), work.sources.Load(), work.registrations.Load(), work.stateRows.Load(), work.derived.Load()}
-	if _, err := s.RememberIdempotent(NewID("request"), syntheticWrite(i)); err != nil {
+	if _, err := s.RememberIdempotent(NewID("request"), w); err != nil {
 		t.Fatal(err)
 	}
 	return saveWork{work.revisions.Load() - before.Revisions, work.events.Load() - before.Events, work.moves.Load() - before.Moves,
@@ -221,23 +221,35 @@ func TestSaveWorkDoesNotGrowWithSignet(t *testing.T) {
 	if raceEnabled {
 		t.Skip("run on a plain build by bin/ci's write-scaling step")
 	}
-	var got []saveWork
+	var fresh, corrected []saveWork
 	for _, n := range []int{500, 5000} {
 		s := scalingService(t)
-		seedRecords(t, s, n)
+		seeded := seedRecords(t, s, n)
 		if _, _, err := s.store.graph(); err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, countSave(t, s, n))
+		fresh = append(fresh, countSave(t, s, syntheticWrite(n)))
+		// A correction into a record that was withdrawn, restored and
+		// moved: its history has events and moves to load.
+		w := syntheticWrite(0)
+		w.Body, w.RecordID, w.Supersedes = "Synthetic correction", seeded[0].RecordID, []string{seeded[0].ID}
+		w.Scope = &Scope{Kind: "project", ID: "project-moved"}
+		corrected = append(corrected, countSave(t, s, w))
 	}
-	if got[0] != got[1] {
-		t.Fatalf("a save's work grows with the signet: %+v at 500 records, %+v at 5,000", got[0], got[1])
+	t.Logf("a new record's save: %+v; a correction: %+v", fresh[0], corrected[0])
+	if fresh[0] != fresh[1] || corrected[0] != corrected[1] {
+		t.Fatalf("a save's work grows with the signet: new record %+v at 500 records, %+v at 5,000; correction %+v and %+v", fresh[0], fresh[1], corrected[0], corrected[1])
 	}
 	// A new record's save: its one revision validated and derived, the
 	// record re-derived once, one record_state row read, and no
 	// registration (only a foundling citation loads them).
-	if w := got[0]; w.Revisions > 4 || w.Sources > 4 || w.Derived != 1 || w.StateRows > 1 || w.Registrations != 0 || w.Events != 0 || w.Moves != 0 {
+	if w := fresh[0]; w.Revisions > 4 || w.Sources > 4 || w.Derived != 1 || w.StateRows > 1 || w.Registrations != 0 || w.Events != 0 || w.Moves != 0 {
 		t.Fatalf("a save did more work than its record: %+v", w)
+	}
+	// The correction loads its record's two events and one move, and no
+	// one else's.
+	if w := corrected[0]; w.Events == 0 || w.Moves == 0 || w.Events > 8 || w.Moves > 4 || w.Derived != 1 {
+		t.Fatalf("a correction's work isn't its record's: %+v", w)
 	}
 }
 
