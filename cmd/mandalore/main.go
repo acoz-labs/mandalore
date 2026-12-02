@@ -66,7 +66,7 @@ const help = `Mandalore — durable memory across tools
                                                  Restore a 3.0 database from its encrypted backup, verifying every object
   mandalore backup drill --config FILE --stream NAME [--destination NAME]
                                                  Restore into a temporary directory, compare with the live database, record health
-  mandalore eval --set FILE --out DIR [--corrections FILE] [--held-out]
+  mandalore eval --set FILE --out DIR [--corrections FILE] [--held-out] [--embedder FILE]
                                                  Run an evaluation set; write summary.json and questions.jsonl to a new DIR outside any Git repository
   mandalore memory recall --binding FILE [--query TEXT] [--scope-kind KIND --scope-id ID]
   mandalore memory scopes|history|journal|inspect --binding FILE [options]

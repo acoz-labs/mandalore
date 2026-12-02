@@ -308,6 +308,20 @@ func (s *Service) RecallAllNamed(query string, names, leads []string, limit int)
 	return s.store.Recall(Query{Text: query, Limit: limit, AllScopes: true, Names: names, Leads: leads}, time.Now())
 }
 
+// RecallScope is Recall's whole ranking in one scope, unbounded, as a
+// Packet: current heads best first, with the measures and the newer
+// record on each subject that hybrid search needs (#296). Recall trims
+// this to a limit and a byte budget; callers trim their own.
+func (s *Service) RecallScope(query string, scope *Scope) (Packet, error) {
+	if err := s.validateScope(s.scope(scope)); err != nil {
+		return Packet{}, err
+	}
+	if len(query) > 2048 {
+		return Packet{}, errors.New("recall requires query <=2048 bytes")
+	}
+	return s.store.Recall(Query{Text: query, Scope: s.scope(scope), ExactScope: true, Limit: int(^uint(0) >> 1)}, time.Now())
+}
+
 func (s *Service) Scopes() ([]ScopeInfo, error) { return s.store.Scopes() }
 func (s *Service) History(recordID string) ([]Revision, error) {
 	return s.store.History(recordID)

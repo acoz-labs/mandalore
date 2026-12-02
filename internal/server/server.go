@@ -139,7 +139,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		if err != nil {
 			return fail(err)
 		}
-		g.inflight, g.lookups, g.matrix = &s.inflight, &s.lookups, embedder.NewMatrix()
+		g.inflight, g.lookups, g.matrix, g.embed = &s.inflight, &s.lookups, embedder.NewMatrix(), s.embed
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
 	if c.Backup != nil {

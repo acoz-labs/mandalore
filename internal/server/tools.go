@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
@@ -222,10 +223,19 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 		if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 			return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
 		}
+		start := time.Now()
 		session := s.contexts.session(c, in.Session)
-		r, err := memoryContext(s.memory, in, session)
+		vectors := func(prompt string) []string {
+			return s.vectorRanks(ctx, prompt, func(string) bool { return true })
+		}
+		r, err := memoryContextRanked(s.memory, in, session, vectors)
 		if err != nil {
 			return result(api.Failure("input.invalid", err.Error(), false))
+		}
+		if time.Since(start) > contextDeadline {
+			// Past the hard deadline the hook gets nothing, and the session
+			// doesn't count these records as delivered (02-retrieval.md).
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, "")}}}
 		}
 		session.delivered(r)
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, r.text)}}}
