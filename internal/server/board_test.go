@@ -69,12 +69,11 @@ type pageScene struct {
 	known map[string][2]float64
 	base  map[string]map[string]any
 	rng   *rand.Rand
-	// last is when the stream last brought elements, for tests that wait
-	// for it to go quiet; the convergence test waits by seq instead.
-	last time.Time
 	// seq is the puck sequence number the page's stream has caught up
-	// to; ended, that the stream closed. changed wakes reach.
+	// to; scenes, how many connect scenes it has applied; ended, that the
+	// stream closed. changed wakes waiters.
 	seq     int64
+	scenes  int
 	ended   bool
 	changed *sync.Cond
 	// While a batch is in flight, pushes wait for its answer, as the
@@ -107,8 +106,27 @@ func (p *pageScene) follow(events <-chan sseEvent) {
 // reach waits until the page has applied every change through seq. It
 // fails the test if the stream closes first, or if the test binary's
 // deadline nears with no puck event for seq. A connect sends no puck
-// event, so seq must come from a write after the stream connected.
+// event, so seq must come from a write after the stream connected, or
+// be one connected recorded.
 func (p *pageScene) reach(t *testing.T, seq int64) {
+	t.Helper()
+	p.await(t, fmt.Sprintf("a puck event for seq %d", seq), func() bool { return p.seq >= seq })
+}
+
+// connected waits until the page has applied its stream's connect scene,
+// which the server read at or after before, a seq read before the stream
+// opened: the page then has every change through before.
+func (p *pageScene) connected(t *testing.T, before int64) {
+	t.Helper()
+	p.await(t, "the stream's connect scene", func() bool { return p.scenes > 0 })
+	p.mu.Lock()
+	p.seq = max(p.seq, before)
+	p.mu.Unlock()
+}
+
+// await waits until ok (called with mu held) holds, failing the test if
+// the stream closes first or the test binary's deadline nears.
+func (p *pageScene) await(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	trip, done := deadlineNear(t), make(chan struct{})
 	defer close(done)
@@ -125,15 +143,15 @@ func (p *pageScene) reach(t *testing.T, seq int64) {
 	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for p.seq < seq && !p.ended && !tripped {
+	for !ok() && !p.ended && !tripped {
 		p.changed.Wait()
 	}
 	switch {
-	case p.seq >= seq:
+	case ok():
 	case p.ended:
-		t.Fatalf("the page's stream closed at seq %d, before seq %d", p.seq, seq)
+		t.Fatalf("the page's stream closed at seq %d while waiting for %s", p.seq, what)
 	default:
-		t.Fatalf("the page's stream sent no puck event for seq %d before the test binary's deadline neared (it reached %d)", seq, p.seq)
+		t.Fatalf("still waiting for %s when the test binary's deadline neared (the page's stream reached seq %d)", what, p.seq)
 	}
 }
 
@@ -247,7 +265,6 @@ func (p *pageScene) apply(ev sseEvent) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.last = time.Now()
 	for _, e := range d.Elements {
 		p.copies[e["id"].(string)]++
 	}
@@ -255,8 +272,17 @@ func (p *pageScene) apply(ev sseEvent) {
 		p.held = append(p.held, ev)
 		return
 	}
-	for _, e := range d.Elements {
+	p.take(ev.Event, d.Elements)
+}
+
+// take applies a pushed event's elements (the caller holds mu).
+func (p *pageScene) take(event string, elements []map[string]any) {
+	for _, e := range elements {
 		p.receive(e)
+	}
+	if event == "scene" {
+		p.scenes++
+		p.changed.Broadcast()
 	}
 }
 
@@ -334,9 +360,7 @@ func (p *pageScene) answered(batch []any, resp *http.Response) {
 			Elements []map[string]any `json:"elements"`
 		}
 		if json.Unmarshal([]byte(ev.Data), &d) == nil && d.BlockID == p.block {
-			for _, e := range d.Elements {
-				p.receive(e)
-			}
+			p.take(ev.Event, d.Elements)
 		}
 	}
 }
@@ -961,6 +985,12 @@ func TestOwnEventBeforeTheReply(t *testing.T) {
 	scene.mu.Unlock()
 	send(held)
 	held = nil
+	// The pushes held during the batch are its own writes as stored, so
+	// nothing is left to send again. (A page that took them as newer
+	// copies would reapply its changes on them and send them all again.)
+	if pending := scene.unsaved(); len(pending) > 0 {
+		t.Fatalf("the batch's own pushed copies were taken as newer: %d elements to send again: %v", len(pending), pending)
+	}
 	// Whatever is still unsaved goes until nothing is.
 	for round := 0; ; round++ {
 		pending := scene.unsaved()
