@@ -60,6 +60,9 @@ type BlockWrite struct {
 	// Sanitized is what the server's sanitizer removed from HTML, for the
 	// receipt; it is set by the server, never read from input.
 	Sanitized []Removal `json:"-"`
+	// RawHTML is the HTML as the caller sent it, before the server
+	// sanitized it into HTML; the request digest covers it, not HTML.
+	RawHTML *string `json:"-"`
 }
 
 // PuckReceipt is puck_save's result.
@@ -156,13 +159,23 @@ func (s *Service) SavePuckIdempotent(key string, in PuckWrite) (PuckReceipt, err
 	if err := checkPuckWrite(in); err != nil {
 		return out, err
 	}
-	// The receipt's sanitizer notes come from the input's HTML, which the
-	// digest covers, so a replay's notes are the first save's.
+	// The digest covers each block's HTML as the caller sent it (RawHTML),
+	// not as sanitized: two different inputs that sanitize alike under one
+	// key are a conflict, and a replay's receipt, sanitizer notes included,
+	// is exactly the first save's for exactly its input.
+	payload := in
+	payload.Blocks = make([]BlockWrite, len(in.Blocks))
+	for i, b := range in.Blocks {
+		if b.RawHTML != nil {
+			b.HTML = b.RawHTML
+		}
+		payload.Blocks[i] = b
+	}
 	// A puck write touches no record, so the store's lock refreshes no
 	// record_state (#301 derives only the records a write touched) and
 	// advances the read cache past it.
 	err := s.store.withLock(func() error {
-		path, digest, err := s.intent(key, "puck", in)
+		path, digest, err := s.intent(key, "puck", payload)
 		if err != nil {
 			return err
 		}

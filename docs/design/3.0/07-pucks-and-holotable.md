@@ -278,6 +278,12 @@ owner, with `via = 'page'`.
   content; `record` blocks name any record of the signet; `todos` blocks
   show the puck's bounty's open to-dos and take no input. A block keeps
   its type, and a removed block can't be changed (add a new one).
+- **Indexes (schema step 3).** A puck save and a puck read join by
+  `puck_versions.puck_id`, `puck_blocks.puck_id`, `block_versions.block_id`
+  and `puck_refs.puck_id`, and a bounty's pucks and to-dos by `scope`, so
+  step 3 indexes them, with `todo_versions.todo_id` for the page's to-do
+  block. Without them one edit at 2,000 pucks cost 7.3× one at 100; with
+  them 1.1×, and `bin/ci`'s write-scaling step guards it at 2×.
 - **Puck writes keep their own index rows** in their transaction and go
   through the store's ordinary write lock. Since #301 that lock derives
   `record_state` only for the records a write touched, so a puck write
