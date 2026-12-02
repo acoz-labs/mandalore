@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -81,14 +82,16 @@ func trickle(t *testing.T, addr, head string, body int, interval time.Duration) 
 	}
 }
 
-// unauthenticatedRequests are requests that carry no credential, one per
-// kind of route: the OAuth endpoints, the owner's passkey ceremonies, the
-// consent form, a page with no owner session, and the health check. Each
-// declares a body of n bytes.
+// unauthenticatedRequests are requests that carry no valid credential, one
+// per kind of route: the OAuth endpoints, the owner's passkey ceremonies,
+// the consent form, a page with no or a forged owner session, the health
+// check, and MCP with no or a forged bearer token. Each declares a body of
+// n bytes.
 func unauthenticatedRequests(n int) map[string]string {
-	head := func(method, path, contentType string) string {
-		return fmt.Sprintf("%s %s HTTP/1.1\r\nHost: memory.example.com\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n", method, path, contentType, n)
+	head := func(method, path, contentType string, extra ...string) string {
+		return fmt.Sprintf("%s %s HTTP/1.1\r\nHost: memory.example.com\r\nContent-Type: %s\r\nContent-Length: %d\r\n%s\r\n", method, path, contentType, n, strings.Join(extra, ""))
 	}
+	forged := "Cookie: " + sessionCookie + "=forged\r\n"
 	const form, js = "application/x-www-form-urlencoded", "application/json"
 	return map[string]string{
 		"token":             head(http.MethodPost, "/token", form),
@@ -104,6 +107,10 @@ func unauthenticatedRequests(n int) map[string]string {
 		"page, signed out":  head(http.MethodGet, "/p/puck-0123456789abcdefghjkmnpqrs", js),
 		"edits, signed out": head(http.MethodPost, "/p/puck-0123456789abcdefghjkmnpqrs/edits", js),
 		"health check":      head(http.MethodGet, "/healthz", js),
+		"page, forged":      head(http.MethodGet, "/p/puck-0123456789abcdefghjkmnpqrs", js, forged),
+		"edits, forged":     head(http.MethodPost, "/p/puck-0123456789abcdefghjkmnpqrs/edits", js, forged, "Origin: "+publicURL+"\r\n"),
+		"mcp, no bearer":    head(http.MethodPost, "/mcp", js),
+		"mcp, forged":       head(http.MethodPost, "/mcp", js, "Authorization: Bearer forged\r\n"),
 	}
 }
 
@@ -233,4 +240,63 @@ func TestAuthenticatedBodyIsNotCappedAsUnauthenticated(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(out), `"result"`) {
 		t.Fatalf("status %d: %s", resp.StatusCode, out)
 	}
+}
+
+// Trickling senders on every unauthenticated route, at once and several
+// per route, hold neither the large-body slots nor a place in a device's
+// count of bodies being read: an authenticated large upload takes the
+// server's slot at once while they trickle. An authenticated trickler,
+// sent last, shows the count is observed: it holds its device's place.
+func TestTricklingSendersHoldNoLargeBodySlot(t *testing.T) {
+	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
+	shorten(t, &largeSlotWait, 50*time.Millisecond)
+	addr := serveHTTP(t, e.server)
+	e.enrollOwner(t)
+	client := e.registerClient(t, "Synthetic Code", "http://127.0.0.1:7/callback")
+	token := e.tokens(t, client, "http://127.0.0.1:7/callback", "/mcp", "", ScopeReadWrite)["access_token"].(string)
+	const body = 4000
+	open := func(head string) {
+		t.Helper()
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if _, err := io.WriteString(conn, head+"a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		for _, head := range unauthenticatedRequests(body) {
+			open(head)
+		}
+	}
+	open(fmt.Sprintf("POST /mcp HTTP/1.1\r\nHost: memory.example.com\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %d\r\n\r\n", token, body))
+	g := e.server.bodies
+	counts := func() (int, int) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		n := 0
+		for _, c := range g.inflight {
+			n += c
+		}
+		return n, len(g.large)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if n, _ := counts(); n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the authenticated trickler never began its body")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if inflight, large := counts(); inflight != 1 || large != 0 || len(g.global) != 0 {
+		t.Fatalf("bodies in flight %d (want only the authenticated one), device slots %d, server slot %d", inflight, large, len(g.global))
+	}
+	release, err := g.takeLarge(context.Background(), "dev-synthetic")
+	if err != nil {
+		t.Fatalf("an authenticated upload couldn't take the large-body slot: %v", err)
+	}
+	release()
 }
