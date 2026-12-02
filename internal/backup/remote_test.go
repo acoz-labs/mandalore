@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -506,7 +507,7 @@ func TestMeasureBackupGranularityAndRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.upload()
-			res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true)
+			res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
 			if !res.OK {
 				t.Fatalf("drill: %+v", res)
 			}
@@ -830,5 +831,38 @@ func TestObjectLimit(t *testing.T) {
 	}
 	if got := ObjectLimit(filepath.Join(t.TempDir(), "absent.db")); got != DefaultMaxObject {
 		t.Fatalf("limit without a database %d", got)
+	}
+}
+
+// A bound at the largest int64 reads the object: the stores read one byte
+// past the bound to catch an oversized body, and that byte must not wrap
+// the bound negative and report a valid backup as undecryptable (#300).
+func TestLargestObjectBoundRestores(t *testing.T) {
+	for _, kind := range []string{"directory", "s3", "sftp"} {
+		t.Run(kind, func(t *testing.T) {
+			saved := rigKind
+			rigKind = kind
+			t.Cleanup(func() { rigKind = saved })
+			r := newRig(t, true)
+			write(t, r.signet, "a write to restore")
+			r.poll()
+			r.upload()
+			if _, err := Restore(ctx, r.store(), "primary", r.keys, Target{MaxObject: math.MaxInt64}, filepath.Join(t.TempDir(), "x.db")); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, math.MaxInt64); !res.OK {
+				t.Fatalf("drill: %+v", res)
+			}
+		})
+	}
+}
+
+// The deadline for the largest declared size is long, not negative (#300).
+func TestOpTimeoutSaturates(t *testing.T) {
+	if got := opTimeout(math.MaxInt64); got < remoteOpTimeout+time.Duration(1<<32)*time.Second {
+		t.Fatalf("opTimeout(MaxInt64) = %s", got)
+	}
+	if got := opTimeout(3 << 20); got != remoteOpTimeout+3*time.Second {
+		t.Fatalf("opTimeout(3 MiB) = %s", got)
 	}
 }

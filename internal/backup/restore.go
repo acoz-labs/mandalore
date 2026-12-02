@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,9 +42,12 @@ func ObjectLimit(live string) int64 {
 	return min(2*info.Size()+64<<20, DefaultMaxObject)
 }
 
+// maxObject is the bound each store's Get receives. The stores read one
+// byte past it to catch an oversized body, so it stops one short of the
+// largest int64, where that byte would wrap the bound negative (#300).
 func (t Target) maxObject() int64 {
 	if t.MaxObject > 0 {
-		return t.MaxObject
+		return min(t.MaxObject, math.MaxInt64-1)
 	}
 	return DefaultMaxObject
 }
