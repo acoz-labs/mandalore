@@ -242,7 +242,7 @@ func injectedRecords(text string) []string {
 // test).
 const (
 	SetSignetProbes   = "signet.probes"
-	SetSignetNoAnswer = "signet.no_answer"
+	SetSignetNoAnswer = "signet.unanswered"
 )
 
 // SignetProbes are a signet's current probe questions as evaluation

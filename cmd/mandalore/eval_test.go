@@ -255,7 +255,7 @@ func TestEvalSignetProbes(t *testing.T) {
 	if p := summary.Sets["signet.probes"]; p.Questions != 1 || p.Answered != 1 || p.HookTop1 != 1 {
 		t.Errorf("probes: %+v", p)
 	}
-	if n := summary.Sets["signet.no_answer"]; n.Questions != 1 || n.FalseInjections != 0 {
+	if n := summary.Sets["signet.unanswered"]; n.Questions != 1 || n.FalseInjections != 0 {
 		t.Errorf("no-answer probes: %+v", n)
 	}
 	// Only IDs and figures: no question or record text in the report.

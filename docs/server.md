@@ -786,7 +786,7 @@ through its report.
 - **The signet's own gate test.** `mandalore eval --signet SIGNET.DB --out
   DIR` runs the signet's current probes, read-only, through retrieval and
   the gate (with `--embedder` and `--gate` as for the public run) and writes
-  the same report: sets `signet.probes` and `signet.no_answer`, with probe
+  the same report: sets `signet.probes` and `signet.unanswered`, with probe
   IDs and figures only. It refuses an output directory inside a Git
   worktree, as the public run does, and keeps the report off the signet.
 - **Undo.** `mandalore upkeep revert --config FILE [--signet SLUG] JOB`

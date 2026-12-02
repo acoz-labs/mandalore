@@ -169,7 +169,7 @@ evaluation.
   probes again, 20 a day.
 - **`eval --signet`** reads the signet read-only, never writes it, and
   reports by probe ID; its sets are `signet.probes` and
-  `signet.no_answer`, and its digest names the probes as a set file's does.
+  `signet.unanswered`, and its digest names the probes as a set file's does.
 
 ## Reasons
 
