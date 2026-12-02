@@ -12,7 +12,9 @@ import (
 
 // A record save on a SQLite signet validates what the save can break: the
 // new revision against its own record's history, by the same 2.x rules the
-// whole-graph pass applies, and the database's constraints. The whole graph
+// whole-graph pass applies, and the database's constraints. Withdraw,
+// restore and move do the same for their record, and foundling promotion
+// for the records citing the promoted content (#320). The whole graph
 // is validated by CheckDB on a schedule, at import and in migrate verify
 // (docs/changes/301-write-scaling/plan.md). A file signet keeps validating
 // the whole graph on every save.
@@ -20,7 +22,7 @@ import (
 // work counts the rows the engine loads, validates and derives. The scaling
 // guard reads it to show a save's work doesn't grow with the signet (#301).
 var work struct {
-	revisions, events, moves, sources, registrations, stateRows, derived atomic.Int64
+	revisions, events, moves, sources, registrations, stateRows, derived, origins atomic.Int64
 }
 
 // recordHistory is one record's stored history in a SQLite signet.
@@ -62,7 +64,7 @@ func (b *sqliteStore) unusedIDs(ids ...string) error {
 		return err
 	}
 	if n > 0 {
-		return errors.New("a new revision or source reuses a stored ID")
+		return errors.New("a new item reuses a stored ID")
 	}
 	return nil
 }
@@ -88,6 +90,21 @@ func (s *Store) historyStates(revisions []Revision, events []VisibilityEvent, mo
 		states[id] = st
 	}
 	return states, nil
+}
+
+// recordState is one record's stored history and its validated state, read
+// under the writer lock before the write's first insert. ok is false for a
+// record with no revisions.
+func (s *Store) recordState(recordID string) (h recordHistory, state VisibilityState, ok bool, err error) {
+	if h, err = s.db.history(oneRecord(recordID)); err != nil {
+		return h, state, false, err
+	}
+	states, err := s.historyStates(h.revisions, h.events, h.moves, nil)
+	if err != nil {
+		return h, state, false, err
+	}
+	state, ok = states[recordID]
+	return h, state, ok, nil
 }
 
 // putRecordRevision is a save on a SQLite signet: the new revision, and its

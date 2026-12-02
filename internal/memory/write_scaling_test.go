@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,21 +20,82 @@ func syntheticWrite(i int) Write {
 		Basis: "observation", Reason: "Synthetic scaling probe", Scope: &Scope{Kind: "project", ID: fmt.Sprintf("project-%02d", i%50)}}
 }
 
+// seededRegistrations is the number of foundling registrations every
+// seeded signet has, at every size: a promotion reads them all, which grows
+// with registrations, not records (#301, #320).
+const seededRegistrations = 5
+
+// guardOrigin is the external origin two seeded records cite (one visible,
+// one withdrawn and restored), so promoting it has the same two candidates
+// at every size (#320).
+func guardOrigin(reg FoundlingRegistration) *ExternalOrigin {
+	return seededOrigin(reg, "notes/guard.md", 0xfeed)
+}
+
+func seededOrigin(reg FoundlingRegistration, locator string, hash int) *ExternalOrigin {
+	return &ExternalOrigin{FoundlingID: reg.FoundlingID, RegistrationRevisionID: reg.ID, SourceIdentity: reg.Source, SourcePin: reg.Pin,
+		RelativeLocator: locator, ContentSHA256: fmt.Sprintf("%064x", hash)}
+}
+
+// seededRegistration is the seeded registration origins cite.
+func seededRegistration(t testing.TB, s *Service) FoundlingRegistration {
+	t.Helper()
+	regs, err := s.store.FoundlingRegistrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range regs {
+		if r.Source.Locator == "synthetic-source-0" {
+			return r
+		}
+	}
+	t.Fatal("no seeded registration")
+	return FoundlingRegistration{}
+}
+
 // seedRecords stores n synthetic records in one write, through the store's
 // own inserts, without validating each save against the graph: seeding
-// through Remember would take time quadratic in n. Every tenth record is
-// withdrawn, restored and moved, so the signet has visibility events and
-// moves throughout. The write's derived state is refreshed as every
-// write's is. It returns the seeded revisions.
+// through Remember would take time quadratic in n. The write's derived
+// state is refreshed as every write's is. It returns each record's first
+// revision.
+//
+// The signet has every row kind withdraw, restore, move and promotion read
+// (#320):
+//   - every tenth record is withdrawn, restored and moved;
+//   - every tenth record from the fifth is left withdrawn;
+//   - every tenth record from the seventh has a second revision;
+//   - record 3 is left in a visibility conflict;
+//   - seededRegistrations foundling registrations, and a fixed six records
+//     (1, 2, 4, 6, 8, 9) citing their origins: 1 and 2 cite guardOrigin, 2
+//     is withdrawn and restored, 4 and 8 are withdrawn.
 func seedRecords(t testing.TB, s *Service, n int) []Revision {
 	t.Helper()
+	for i := 0; i < seededRegistrations; i++ {
+		if _, err := s.WriteFoundling(FoundlingWrite{Name: fmt.Sprintf("Synthetic notes %d", i), Description: "Synthetic notes.", Source: FoundlingSource{Kind: "local", Locator: fmt.Sprintf("synthetic-source-%d", i)},
+			Pin: SourcePin{Algorithm: "sha256", Value: strings.Repeat("a", 64)}, State: "active", Reason: "Synthetic"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := seededRegistration(t, s)
+	origins := map[int]*ExternalOrigin{1: guardOrigin(reg), 2: guardOrigin(reg)}
+	for _, i := range []int{4, 6, 8, 9} {
+		origins[i] = seededOrigin(reg, fmt.Sprintf("notes/seeded-%d.md", i), i)
+	}
 	var seeded []Revision
 	// One write records one time, as a Batch's writes share one.
 	c := *s
 	c.at = time.Now().UTC().Format(time.RFC3339Nano)
 	err := s.store.withLock(func() error {
+		event := func(r Revision, action string, parents ...string) (VisibilityEvent, error) {
+			e := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: r.RecordID, Action: action, Observed: []string{r.ID}, Parents: append([]string{}, parents...), Reason: "Synthetic " + action, RecordedAt: c.at, Authorship: s.author}
+			return e, s.store.db.putVisibility(e)
+		}
 		for i := 0; i < n; i++ {
-			r, src, err := c.prepareRemember(syntheticWrite(i))
+			w := syntheticWrite(i)
+			if o := origins[i]; o != nil {
+				w.Basis, w.ExternalOrigin = "import", o
+			}
+			r, src, err := c.prepareRemember(w)
 			if err != nil {
 				return err
 			}
@@ -45,19 +105,45 @@ func seedRecords(t testing.TB, s *Service, n int) []Revision {
 				return err
 			}
 			seeded = append(seeded, r)
-			if i%10 != 0 {
-				continue
-			}
-			withdraw := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: r.RecordID, Action: "withdraw", Observed: []string{r.ID}, Parents: []string{}, Reason: "Synthetic withdrawal", RecordedAt: c.at, Authorship: s.author}
-			restore := VisibilityEvent{Version: 1, ID: NewID("visibility"), RecordID: r.RecordID, Action: "restore", Observed: []string{r.ID}, Parents: []string{withdraw.ID}, Reason: "Synthetic restore", RecordedAt: c.at, Authorship: s.author}
-			move := RecordMove{Version: 1, ID: NewID("move"), RecordID: r.RecordID, Scope: Scope{Kind: "project", ID: "project-moved"}, Observed: []string{r.ID}, Parents: []string{}, Reason: "Synthetic move", RecordedAt: c.at, Authorship: s.author}
-			for _, put := range []func() error{
-				func() error { return s.store.db.putVisibility(withdraw) },
-				func() error { return s.store.db.putVisibility(restore) },
-				func() error { return s.store.db.putMove(move) },
-			} {
-				if err := put(); err != nil {
+			head := r
+			if i%10 == 7 || i == 8 {
+				fix := syntheticWrite(i)
+				fix.Body, fix.RecordID, fix.Supersedes = "Synthetic correction", r.RecordID, []string{r.ID}
+				next, src, err := c.prepareRemember(fix)
+				if err != nil {
 					return err
+				}
+				next.Version, next.VisibilityRefs = 2, &refs
+				if err := s.store.db.putSourced(next, src); err != nil {
+					return err
+				}
+				head = next
+			}
+			switch {
+			case i%10 == 0 || i == 2:
+				withdraw, err := event(head, "withdraw")
+				if err != nil {
+					return err
+				}
+				if _, err := event(head, "restore", withdraw.ID); err != nil {
+					return err
+				}
+				if i == 2 {
+					break
+				}
+				move := RecordMove{Version: 1, ID: NewID("move"), RecordID: r.RecordID, Scope: Scope{Kind: "project", ID: "project-moved"}, Observed: []string{head.ID}, Parents: []string{}, Reason: "Synthetic move", RecordedAt: c.at, Authorship: s.author}
+				if err := s.store.db.putMove(move); err != nil {
+					return err
+				}
+			case i%10 == 5 || i == 4 || i == 8:
+				if _, err := event(head, "withdraw"); err != nil {
+					return err
+				}
+			case i == 3:
+				for k := 0; k < 2; k++ {
+					if _, err := event(head, "withdraw"); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -151,28 +237,31 @@ func TestWriteScalingTable(t *testing.T) {
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-// TestWholeGraphWriteTimes prints, at the size MANDALORE_WRITE_SCALING_FULL
-// names (for example 10000), the median of five of each write that still
-// validates the whole graph, the whole-graph check, and a save into a record
-// with 200 revisions (#301).
-func TestWholeGraphWriteTimes(t *testing.T) {
-	n, err := strconv.Atoi(os.Getenv("MANDALORE_WRITE_SCALING_FULL"))
-	if err != nil {
-		t.Skip("set MANDALORE_WRITE_SCALING_FULL to the size to measure")
+// TestHistoryWriteTimes prints, at each size MANDALORE_WRITE_SCALING_FULL
+// names (for example "1000,5000,10000"), the median of five of each of
+// withdraw, restore, move and foundling promotion, the whole-graph check,
+// and a save into a record with 200 revisions (#301, #320). Promotion runs
+// with 50 records already citing its content hash.
+func TestHistoryWriteTimes(t *testing.T) {
+	sizes := os.Getenv("MANDALORE_WRITE_SCALING_FULL")
+	if sizes == "" {
+		t.Skip("set MANDALORE_WRITE_SCALING_FULL to the sizes to measure")
 	}
-	s := scalingService(t)
-	seedRecords(t, s, n)
-	timeWrites(t, s, n, 2)
-	next := n + 10
-	fresh := func() Revision {
-		t.Helper()
-		next++
-		r, err := s.Remember(syntheticWrite(next))
+	t.Log("| Write | Records | Median |")
+	t.Log("| --- | ---: | ---: |")
+	for _, field := range strings.Split(sizes, ",") {
+		n, err := strconv.Atoi(field)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r
+		historyWriteTimes(t, n)
 	}
+}
+
+func historyWriteTimes(t *testing.T, n int) {
+	s := scalingService(t)
+	seedRecords(t, s, n)
+	timeWrites(t, s, n, 2)
 	timed := func(name string, fn func(i int) error) {
 		t.Helper()
 		var d []time.Duration
@@ -184,9 +273,12 @@ func TestWholeGraphWriteTimes(t *testing.T) {
 			d = append(d, time.Since(start))
 		}
 		sort.Slice(d, func(a, b int) bool { return d[a] < d[b] })
-		t.Logf("| %s | %.1f ms |", name, ms(d[2]))
+		t.Logf("| %s | %d | %.1f ms |", name, n, ms(d[2]))
 	}
-	long := fresh()
+	long, err := s.Remember(syntheticWrite(n + 11))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 199; i++ {
 		w := syntheticWrite(n + 11)
 		w.Body, w.RecordID, w.Supersedes = fmt.Sprintf("Synthetic correction %d", i), long.RecordID, []string{long.ID}
@@ -201,29 +293,21 @@ func TestWholeGraphWriteTimes(t *testing.T) {
 		long, err = s.RememberIdempotent(NewID("request"), w)
 		return err
 	})
-	var targets []Revision // made before the clock starts
-	for i := 0; i < 10; i++ {
-		targets = append(targets, fresh())
+	targets := guardTargets(t, s, 5, n+1000, false) // made before the clock starts
+	shared := targets[0].origin.ContentSHA256
+	for i := range targets {
+		targets[i].origin.ContentSHA256 = shared
 	}
-	timed("withdraw", func(i int) error {
-		r := targets[i]
-		_, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "Synthetic"})
-		return err
-	})
-	timed("move", func(i int) error {
-		r := targets[5+i]
-		_, err := s.Move(MoveWrite{RecordID: r.RecordID, Scope: Scope{Kind: "project", ID: "project-elsewhere"}, ContentHeads: []string{r.ID}, MoveHeads: []string{}, Reason: "Synthetic"})
-		return err
-	})
-	reg, err := s.WriteFoundling(FoundlingWrite{Name: "Notes", Description: "Synthetic notes.", Source: FoundlingSource{Kind: "local", Locator: "notes-folder"}, Pin: SourcePin{Algorithm: "sha256", Value: strings.Repeat("a", 64)}, State: "active", Reason: "Synthetic"})
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 50; i++ {
+		x := guardTarget{origin: seededOrigin(seededRegistration(t, s), fmt.Sprintf("notes/shared-%d.md", i), 0)}
+		x.origin.ContentSHA256 = shared
+		if err := historyWrite(s, "promotion", &x); err != nil {
+			t.Fatal(err)
+		}
 	}
-	timed("foundling promotion", func(i int) error {
-		origin := &ExternalOrigin{FoundlingID: reg.FoundlingID, RegistrationRevisionID: reg.ID, SourceIdentity: reg.Source, SourcePin: reg.Pin, RelativeLocator: fmt.Sprintf("notes/%d.md", i), ContentSHA256: strings.Repeat("b", 64)}
-		_, err := s.RememberFromFoundling(Write{Kind: "fact", Summary: "Synthetic promoted fact", Body: "Synthetic.", Basis: "import", Reason: "Synthetic", ExternalOrigin: origin}, func() error { return nil })
-		return err
-	})
+	for _, write := range historyWrites {
+		timed(write, func(i int) error { return historyWrite(s, write, &targets[i]) })
+	}
 	timed("whole-graph check (CheckDB)", func(int) error {
 		c, err := CheckDB(s.Root())
 		if err == nil && !c.OK() {

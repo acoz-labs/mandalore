@@ -688,6 +688,14 @@ and a puck page read by: `puck_versions`, `puck_blocks` and `puck_refs` by
 `puck_id`, `block_versions` by `block_id`, `pucks` and `todos` by `scope`,
 and `todo_versions` by `todo_id`.
 
+Schema 4 (#320) adds two indexes for foundling promotion's check that no
+withheld record cites the promoted origin: `evidence_sources` by the stored
+external origin's content hash (a partial expression index over valid JSON
+only), and `revision_sources` by `source_ref`. With them, promotion reads
+only the records citing the same content. The step is permanent: the
+indexes stay after 3.0 build 5 retires the foundling tools, unless a later
+step drops them.
+
 ### Mapping from every 2.x signet object
 
 Every file in a format-2 signet, and the server state 2.x keeps beside it, has

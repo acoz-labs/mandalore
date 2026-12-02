@@ -676,6 +676,21 @@ CREATE INDEX todo_versions_by_todo ON todo_versions(todo_id);
 	return err
 }
 
+// schemaOriginIndexes (step 4) indexes what foundling promotion looks up,
+// so its cost doesn't grow with the signet (#320): the sources whose stored
+// external origin has a content hash, and the revisions that cite a source.
+// The origin index covers only valid JSON, so a malformed origin can't fail
+// an insert or the upgrade; the database check still refuses such a row.
+// The step is permanent: the indexes outlive the 2.x foundling tools until
+// a later step drops them.
+func schemaOriginIndexes(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE INDEX evidence_sources_by_origin_content ON evidence_sources(json_extract(external_origin, '$.content_sha256')) WHERE json_valid(external_origin);
+CREATE INDEX revision_sources_by_source ON revision_sources(source_ref);
+`)
+	return err
+}
+
 // AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row
 // whose primary key, any UNIQUE key or rowid already exists. It reads the
 // keys from the table as created, so it covers every one. A schema step

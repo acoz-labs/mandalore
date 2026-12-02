@@ -56,7 +56,7 @@ func recordHeads(t *testing.T, s *Service, recordID string) VisibilityState {
 
 // A sole writer's cache advances across each kind of write and stays equal
 // to the whole graph validated afresh; the derived tables agree with
-// history after them all (#301).
+// history after them all (#301, #320).
 func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 	s := scalingService(t)
 	seedRecords(t, s, 40)
@@ -112,6 +112,12 @@ func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCurrentCache("move")
+	// A foundling promotion of an origin two seeded records cite (#320).
+	if _, err := s.RememberFromFoundling(Write{Kind: "fact", Summary: "Synthetic promoted fact", Body: "Synthetic.", Basis: "import", Reason: "Synthetic",
+		ExternalOrigin: guardOrigin(seededRegistration(t, s))}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	requireCurrentCache("promotion")
 	// A correction after the move is placed in the moved scope.
 	fix.Body, fix.Supersedes, fix.Scope = "Corrected after the move", []string{again.ID}, &elsewhere
 	moved, err := s.RememberIdempotent("after move", fix)
