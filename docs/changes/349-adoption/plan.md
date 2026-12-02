@@ -32,9 +32,9 @@ and the lead hears before the PR goes up. `server.db` needs no step.
 | PR | Scope | Acceptance it proves | Depends on |
 | --- | --- | --- | --- |
 | 1 | This plan; then the sync contract as a library and the admin commands: schema step 6; `internal/adoption` (item validation, staging, `upsert`, `delete`, full replace by generation with commit and abort, run logging in `adoption_runs`, removal in one transaction, interrupted runs failed at open); adopted items in `item_ids` and in `search_items` (class `adopted`, keyword-indexed and queued for embedding); `mandalore adopt add \| remove \| repin \| list`, with `add --push` printing an ingest token once and storing its hash | 7 (error, timeout, explicit abort, at the library), the removal half of 1 | — |
-| 2 | Push ingest: `POST /ingest/<source-id>`, per-source tokens, batch, body, read-deadline and rate limits, generic refusals with detail in the log | 6; 7 again through HTTP (a push run aborted, timed out, or cut off mid-body) | 1 |
-| 3 | Scheduled pulls and the `folder` adapter: the per-signet `adoption` config section, the pull manager (one run per source, at most four at once, a deadline per run, the writer held only for the final apply), legacy and canon folders | 1 (folder row), 5 (symlink out of the tree, oversized item, text with instructions, non-text file), 7 (a pull that errors or times out) | 1 |
-| 4 | The `git` (pinned legacy) and `signet2` (canon) adapters on hardened Git reads; migrated 2.x registrations sync under 3.0 | 1 (signet2 and git rows), 4, 5 (hook, filter, submodule, LFS pointer, symlink, source-controlled fetch config) | 3 |
+| 2 | Push ingest: `POST /ingest/<source-id>`, per-source tokens, auth before the rate count, refusal at once while a source is busy, batch, body, read-deadline and rate limits, generic refusals with detail in the log | 6; 7 again through HTTP (a push run aborted, timed out, or cut off mid-body) | 1 |
+| 3 | Scheduled pulls and the `folder` adapter (2.x's folder reader, moved): the per-signet `adoption` config section, the pull manager (one run per source, at most four at once, a deadline per run, the writer held only for the final apply), legacy and canon folders | 1 (folder row), 5 (folder symlink, FIFO swap, oversized item, text with instructions, non-text file), 7 (a pull that errors or times out) | 1 |
+| 4 | The `git` (pinned legacy) and `signet2` (canon) adapters on one hardened Git runner; migration keeps what the 2.x server served; migrated 2.x registrations sync under 3.0 | 1 (signet2 and git rows), 4, 5 (global and system config, hook, filter, repository config, submodule, LFS pointer, Git symlink, each with its control, plus the runner's recorder) | 3 |
 | 5 | The 3.0 surface: `search` (`in: ["adopted"]`, `source` filter, adopted hits at class weight 0.8), `get` on an adopted item, `memory_context`'s adopted quarter, sources in `signet_status`, `memory_save`'s `derived_from`; the nine foundling tools, the canon refresh loop and `server canon refresh` removed; the Creed raised to version 7 | 2, 3 | 1, 4 |
 | 6 | Closing, docs only: the 3.0.0 release-notes draft gathers the owner steps of builds 1–5 (including the `/ingest/` allowlist line) and two resource figures (below); note 07 records the board-edit figure; every deviation checked as folded in; each acceptance item mapped to its merged PR | 8 (with every PR) | 1–5 |
 
@@ -57,7 +57,7 @@ Acceptance items, by the PR that proves them:
 | 1 | A canon 2.x signet, a pinned document repository and a folder each sync, change (an edit and a deletion show after the next sync), and are removed in one step | PR 3 (folder), PR 4 (signet2, git); removal's transaction in PR 1 |
 | 2 | Recall finds adopted items with no query-time fetch: a test fails on any source access during `search`, `get` or `memory_context` | PR 5 |
 | 3 | Every 2.x foundling tool's job is reachable through the 3.0 surface: a table of the nine with a test per row | PR 5 |
-| 4 | A 2.x signet with foundling registrations of each kind (canon signet, pinned Git) migrates and its sources sync under 3.0 without re-registration | PR 4 |
+| 4 | A 2.x signet with foundling registrations of each kind (canon signet, pinned Git) migrates and its sources sync under 3.0 without re-registration. The test also migrates a legacy local folder registration (it syncs at its 2.x pin), a canon registration the 2.x config's `canon` list leaves out and a legacy one its `legacy` map leaves out (both stay paused, nothing fetched, until `adopt repin` resumes them) | PR 4 |
 | 5 | Hostile sources are inert, in a test table | PR 3 (folder rows), PR 4 (Git rows) |
 | 6 | A push token can't call MCP tools, and an OAuth token can't ingest | PR 2 |
 | 7 | A full replace aborted mid-run (error, timeout, explicit abort) leaves the previous generation intact | PR 1, again in PRs 2 and 3 |
@@ -85,22 +85,36 @@ it.
 
 | Deviation | Note and section | PR |
 | --- | --- | --- |
-| Full-replace items are staged outside `signet.db`, in a per-signet staging database in the signet's local directory (`signet.db.local/adoption-staging.db`), never exported or backed up. Commit applies the staged generation in one write transaction (upserts of changed items, deletion of unseen ones, their search and ID rows); abort, error, timeout or a restart drops the run's staged rows, so `adopted_items` never holds a partial generation. The note's "start a new generation, upsert every item" read literally would change items in place before commit, and an abort would then leave a mix | 08, The sync contract | 1 |
-| A generation number is the source's last full-replace run's generation plus one, kept in `adoption_runs`; `adoption_sources` gets no generation column | 01, Adopted foundlings | 1 |
+| Full-replace items are staged outside `signet.db`, in a per-signet staging database in the signet's local directory (`signet.db.local/adoption-staging.db`), never exported or backed up. Abort, error, timeout or a restart before commit drops the run's staged rows, so `adopted_items` keeps the previous generation whole. The note's "start a new generation, upsert every item" read literally would change items in place before commit, and an abort would then leave a mix | 08, The sync contract | 1 |
+| Commit holds the writer in slices, not one transaction, when the change is large. Every tool write takes the signet's writer with a try-lock and answers `store.busy` (retryable) at once if it is held, so one long commit would refuse every `memory_save`, `journal_add` and board edit on the signet for its whole length. Commit applies only changed items (a same-hash item costs a comparison read before the writer is taken). A change set of at most 1,000 items and 4 MiB of text commits in one transaction, which is every sync but a first sync or a mass rewrite. A larger one commits in slices of that size, each its own transaction, with upserts first and every deletion in the last slice; between slices the writer is released for at least as long as the slice held it. Each slice must hold the writer at most 1 s; PR 1's plain-step test measures a slice at the limit and fails above 1 s. Once commit starts it isn't cancelled by the run's deadline or an abort; only a crash can interrupt it, and then the source holds some new items and every old one not yet replaced, nothing is deleted, the run is marked `failed` at the next open, and the next sync converges | 08, The sync contract | 1 |
+| A generation number is the source's last full-replace run's generation plus one, kept in `adoption_runs`; `adoption_sources` gets no generation column. A run's deadline is its `started_at` plus the run deadline configured when it began; configuration is read at server start, so it can't change mid-run (a restart fails the run anyway) | 01, Adopted foundlings | 1 |
+| `adoption_runs.error` holds only a generic code (`source.unavailable`, `source.changed`, `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`), since `signet_status` shows it; the detail goes to the server log only | 01, `adoption_runs` | 1 |
 | Schema step 6 adds indexes only: `adoption_runs` by `(source_id, started_at)` (next generation, last sync, pruning) and `adopted_items` by `(source_id, generation)` (commit's deletion of unseen items). Runs older than 90 days are pruned by upkeep, except each source's latest finished run | 01, Schema changes; `adoption_runs` | 1 |
-| An adopted item's ID is `adp-` plus 26 lowercase hex digits of SHA-256 over the source ID and external ID, so it is stable across syncs and across a removal and re-adoption, and a record's `derived_from` keeps naming it | 01, Adopted foundlings | 1 |
+| An adopted item's ID is `adp-` plus 26 lowercase hex digits of SHA-256 over the length-prefixed source ID and external ID (`<len>:<source>:<len>:<external>`, as 2.x's document digest frames names), so it is stable across syncs and a record's `derived_from` keeps naming it | 01, Adopted foundlings | 1 |
 | A removed source's ID can't be added again; a new source takes a new ID. Removal revokes the source's ingest tokens in `server.db` first, then cancels any run and deletes items, index and ID rows in one signet transaction | 08, Removal | 1 |
 | The admin commands' local settings: `adopt repin` also resumes a paused source (a migrated source with several heads, as note 01 says, writing a revision that supersedes every head) and takes `--in-context on\|off` (note 09's per-source switch). No fifth command | 08, Sources; 09, Foundlings | 1 |
-| Local settings live in a per-signet `adoption` config section keyed by source ID: `root` (a folder, or a local Git repository to read a pin from) and `https_token_env` (the name of an environment variable holding an HTTPS token for a Git locator). The 2.x keys a migrated config already has are still read: `legacy` gives each source its `root`; `canon` is accepted and ignored, since every active `signet2` source syncs. `canon_refresh_minutes` becomes the canon default interval | 08, Sources; 09, Foundlings | 3, 4 |
-| A legacy folder's pin is the 2.x document digest, over 2.x's eligible set (`.md`, `.markdown`, `.txt`, `.json`), so a migrated pin verifies unchanged; only `.md`, `.markdown` and `.txt` become items, and `.json` files are skipped and counted. A folder whose digest differs from its pin is refused until `adopt repin` | 08, First adapters | 3 |
+| Local settings live in a per-signet `adoption` config section keyed by source ID: `root` (a folder, or a local Git repository to read a pin from) and `https_token_env` (the name of an environment variable holding an HTTPS token for a Git locator). A `root` may not overlap the folder holding `signet.db` or its local directory, as #283 PR 5 ruled for 2.x roots. The 2.x `legacy` map a migrated config already has still gives each source its `root`. `canon_refresh_minutes` becomes the canon default interval | 08, Sources; 09, Foundlings; 01, Local state | 3, 4 |
+| The 2.x server's choice of what it served is kept. `migrate from-2x` reads the 2.x config's `canon` list and `legacy` map (it already parses both) and migrates a canon registration not in `canon`, or a legacy one not in `legacy`, as `paused`, so the 3.0 server fetches nothing the 2.x server didn't; `adopt repin` resumes it. After migration the 3.0 server doesn't read `canon` (it accepts the key so a migrated config loads); a source's state decides | 09, Foundlings; 01, mapping table | 4 |
+| The folder adapter is 2.x's folder reader, moved, with its rules unchanged, so a migrated pin verifies: the digest (`<len>:<name>:<len>:` then the bytes, per file in name order, SHA-256); the eligible set (`.md`, `.markdown`, `.txt`, `.json`, no file whose name starts with `.`, none under 2.x's excluded names); depth at most 64; at most 30,000 entries walked; at most 4 MiB a file, 10,000 files and 64 MiB a source; a file that isn't valid UTF-8 or holds a NUL byte, a symlink or a special file anywhere refuses the whole folder; the walk runs twice and must match. Only `.md`, `.markdown` and `.txt` files become items; `.json` files count in the digest and are skipped as items; a file over the per-item text limit (256 KiB) is in the digest but refused as an item and counted. These bounds are below note 08's defaults for items and bytes, so a folder source is at most 10,000 files and 64 MiB. A folder whose digest differs from its legacy pin fails the run (`source.changed`) until `adopt repin` | 08, First adapters, Untrusted content, Limits | 3 |
 | A canon 2.x record with several current heads becomes one item per head: `external_id` is the record ID for a single head and `<record>#<revision>` for each head of a conflict, so the conflict stays visible and the extra items go at the next sync after it resolves | 08, First adapters | 4 |
-| Git credentials: besides `https_token_env`, the server user's own Git credential helpers and SSH keys work as in 2.x (BatchMode SSH, no prompts), so migrated canon sources sync with no new secret. Git never follows HTTP redirects (`http.followRedirects=false`): a moved repository needs its locator changed by `adopt repin` | 08, Untrusted content | 4 |
+| Git runs with global and system config off (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_SYSTEM=/dev/null`), unlike 2.x's canon fetch, which loaded the server user's `~/.gitconfig` for credential helpers. HTTPS credentials come only from the source's `https_token_env`, passed to Git through `GIT_CONFIG_COUNT` environment entries (an `http.extraHeader`), never in arguments, the signet or a log. SSH uses the server user's SSH keys and agent in BatchMode, as 2.x did. A migrated private HTTPS canon source therefore needs its token variable set in config: the "secrets that live in config" the issue allows. Git never follows HTTP redirects (`http.followRedirects=false`): a moved repository needs its locator changed by `adopt repin` | 08, Untrusted content | 4 |
+| A push full replace has its own deadline, 30 minutes by default (hard maximum 120). At the defaults, 100,000 items in batches of 1,000 at 10 batches a minute is 100 stage batches plus begin and commit, 102 requests, at least 10.2 minutes, which the pull deadline of 10 minutes can't hold | 08, Limits | 2 |
+| Push requests are refused at once while the source's run lock is held (`source.busy`, retryable), never queued | 08, Push and pull | 2 |
 | Adopted hits in `search` are fused with records at class weight 0.8 (note 02), each labelled with its source and topic; `search`'s default `in` becomes records and adopted items (note 05). `memory_context` adds adopted items only from sources with `in_context` on, within note 02's quarter of the budget and three lines | 02; 05, build decisions | 5 |
 | `derived_from` takes an adopted item ID and its `content_sha256`; a hash that isn't the item's current one is `item.stale` with the current hash. The stored `external_origin` is `{adoption_source_id, item_id, external_id, content_sha256, locator, original_author?, original_at?}`; migrated 2.x origins keep their shape and their checks | 05, Inputs; 01, `evidence_sources` | 5 |
 | `server canon refresh` is retired and answers `input.invalid`; the local 2.x checkout's `foundling` CLI commands stay until the 3.0.0 release PR, as build 1 left them | 09, build decisions | 5 |
 
 Anything else found while building joins this table in the PR that finds
 it.
+
+### The Claude plugin stays unchanged
+
+No PR in this build changes `plugins/` or `.claude-plugin/` (#229: installed
+plugins follow the marketplace on `main`, so a change there reaches live 2.x
+installs). That includes the plugin's skill and its memory reference, which
+name the foundling tools: they keep naming them until the 3.0.0 release PR
+removes the plugin. Each PR's Validation section shows
+`git diff --stat origin/main -- plugins .claude-plugin` with empty output.
 
 ## Files that change
 
@@ -119,20 +133,27 @@ By area; the PR table says which PR touches each.
     item's fields, not trusted from the source.
   - `Apply(batch)`: upserts and deletes in one write transaction, logged
     as a `batch` run. Same content hash: no change, counted `unchanged`.
-  - Full replace: `Begin` (a `running` run row with its generation and
-    deadline), `Stage(items)` into the staging database, `Commit` (one
-    transaction: upsert changed items, delete unseen, update search and ID
-    rows, run `done` with counts), `Abort(reason)` (`aborted` or `failed`,
-    staged rows dropped). Items per source, bytes per run and the deadline
-    are checked as items are staged, so a run over a limit fails before
-    commit.
-  - `Remove(source)`: one transaction deletes the source's items, search,
-    embedding-queue and ID rows, writes `removed` on the source and a
+    A batch is at most 1,000 operations, well inside one slice's bound.
+  - Full replace: `Begin` (a `running` run row with its generation),
+    `Stage(items)` into the staging database, `Commit` (changed items
+    found by hash before the writer is taken, then applied in one
+    transaction or in slices as the deviation says; the last transaction
+    deletes unseen items and marks the run `done` with counts),
+    `Abort(reason)` (`aborted` or `failed`, staged rows dropped). Items per
+    source, bytes per run and the deadline are checked as items are
+    staged, so a run over a limit fails before commit.
+  - Every path that deletes an item (commit's unseen items, `delete`,
+    removal) goes through one function, which removes its `search_items`
+    rows and their `search_fts` entries, `embeddings`, `embed_queue` and
+    `item_ids` rows, using the search index's existing delete
+    (`internal/searchindex`, which already deletes embeddings).
+  - `Remove(source)`: one transaction deletes every item of the source
+    through that function, writes `removed` on the source and a
     revision, and leaves `evidence_sources` alone, so records derived from
     its items keep their copies.
   - Every write records `via = 'adoption'` with the source ID, or
     `via = 'cli'` for the admin commands.
-  - At signet open, runs still `running` become `failed` ("interrupted")
+  - At signet open, runs still `running` become `failed` (`interrupted`)
     and the staging database is emptied.
 - **Search index** (`internal/searchindex`, PR 1). Class `adopted`: items
   split as records are, indexed in the apply transaction, in `Rebuild` and
@@ -143,53 +164,89 @@ By area; the PR table says which PR touches each.
   (pin, resume, `--in-context`), `list`; each a CLI write, never a tool.
   `add --push` prints the ingest token once (256 random bits, prefix
   `mit_`), stored only as its SHA-256 in `ingest_tokens`. `add` refuses a
-  locator with credentials or a query, a local path as a locator, and a
-  `folder` source with no configured `root`.
+  locator with credentials or a query, a local path as a locator, a
+  removed source's ID, and a `folder` source with no configured `root`.
 - **Push ingest** (`internal/server`, PR 2). A route before the OAuth
-  endpoints: `POST` only, path `/ingest/<source-id>`, bearer token looked
-  up only in `ingest_tokens` (never in OAuth tokens, never loopback trust),
-  its signet and source must match the path and the source must be an
-  active `push` source. The rate check (10 batches a minute per source,
-  refused ones counted) and auth come before the body is read; the body
-  is then read through a 16 MiB limit under a read deadline sized for it
-  (60 s), decoded strictly (unknown fields refused), at most 1,000
-  operations: `upsert`, `delete`, `begin_full_replace`, `stage`,
-  `commit_full_replace`, `abort_full_replace`. A push full replace keeps
-  the run's deadline (10 minutes); an expired run is aborted when next
-  touched or by the pull manager's sweep. Refusals say only `unauthorized`,
-  `limit.exceeded`, `input.invalid` with the field, or `source.unavailable`;
-  the reason goes to the log.
+  endpoints, `POST` only, path `/ingest/<source-id>`, in this order:
+  1. **Auth.** The bearer token is hashed and looked up only in
+     `ingest_tokens` (never in OAuth tokens, never loopback trust); its
+     signet and source must match the path, and the source must be an
+     active `push` source. A request that fails here never has its body
+     read, gets `unauthorized` with the connection closed, and counts
+     against no source. Unauthenticated ingest requests share one
+     server-wide bound (600 a minute; above it `429` before the hash
+     lookup), which never touches a source's budget.
+  2. **Rate.** Only an authenticated request counts against its source's
+     budget (10 a minute), whatever happens to it next.
+  3. **Run lock.** The source's run lock is tried, not waited for: if a
+     request or pull holds it, the request is refused at once with
+     `source.busy` (retryable), body unread.
+  4. **Body.** Read through a 16 MiB limit under a 60 s read deadline,
+     decoded strictly (unknown fields refused), at most 1,000 operations:
+     `upsert`, `delete`, `begin_full_replace`, `stage`,
+     `commit_full_replace`, `abort_full_replace`.
+
+  A push full replace has the push deadline (30 minutes); an expired run is
+  aborted when next touched or by the pull manager's sweep. Refusals say
+  only `unauthorized`, `limit.exceeded`, `source.busy`, `input.invalid`
+  with the field, or `source.unavailable`; the reason goes to the log.
 - **Pull manager and config** (`internal/adoption`, `internal/server`,
   PR 3). Per-signet `adoption` config: per-source `root` and
   `https_token_env`, and limits (items per source, text per item, bytes per
-  run, run deadline, push rate, canon interval) within hard maximums in
-  code (1,000,000 items, 1 MiB text, 2 GiB a run, 60 minutes, 60 batches a
-  minute). The manager runs as an upkeep task per signet: canon sources on
-  their interval, legacy sources once at their pin (and again after
-  `repin`), one run at a time per source (shared with push runs), at most
-  four sources at once server-wide, each run under its own deadline. The
-  adapter reads and stages without the signet's writer; only commit takes
-  it.
-- **Folder adapter** (`internal/adoption/folder`, PR 3). Reads under
-  `os.Root`, so nothing escapes the root; never follows a symlink (skipped
-  and counted); regular files only; depth at most 32, entries at most
-  200,000; 2.x's excluded names; `.md`, `.markdown` and `.txt` as items,
-  valid UTF-8 only; title from the first Markdown heading, else the file
-  name; `external_id` the slash-separated relative path.
-- **Git adapters** (`internal/adoption/gitsource`, PR 4). Git runs only
-  in server-owned directories, with 2.x's hardened environment and flags
-  (no hooks, no fsmonitor, no lazy fetch, no replace objects, no system or
-  repository attributes, no prompts, protocols limited to `https` and
-  `ssh`, `file` in tests only), no submodule recursion, no redirects, each
-  command under the run's remaining deadline and output caps. A remote
-  locator is fetched (`--depth=1 --no-tags`) into a stage repository the
-  server creates; a configured local repository is read with `cat-file`
-  under the same flags, as 2.x did. Files come from `ls-tree` of the
-  pinned commit: blobs only, gitlinks (submodules) and symlinks skipped
-  and counted, LFS pointers detected and skipped, blobs read with
-  `cat-file --batch` (no filters, no attributes), each hash checked.
-  - `git`: legacy at the pin; a commit that isn't the pin, or a missing
-    pin, fails the run.
+  run, pull and push deadlines, push rate, canon interval) within hard
+  maximums in code (1,000,000 items, 1 MiB text, 2 GiB a run, 60 minutes a
+  pull, 120 minutes a push, 60 batches a minute). The manager runs as an
+  upkeep task per signet: canon sources on their interval, legacy sources
+  once at their pin (and again after `repin`), one run at a time per
+  source (the same lock push requests try), at most four sources at once
+  server-wide, each run under its own deadline. The adapter reads and
+  stages without the signet's writer; only commit takes it.
+- **Folder adapter** (`internal/adoption`, PR 3). 2.x's folder reader
+  (`internal/foundlings/source.go`), moved with its rules unchanged (the
+  deviation lists them), including its open discipline: the root is
+  `Lstat`ed before and after and must be the same directory; every path
+  component is `Lstat`ed; files open under `os.Root` with
+  `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, so a FIFO swapped in never blocks the
+  open; the opened file must be regular and `os.SameFile` as the `Lstat`
+  result; reads are capped at 4 MiB + 1; the walk runs twice and must
+  match. Its digest code is shared with 2.x's pin check, not copied.
+  Items: title from the first Markdown heading, else the file name;
+  `external_id` the slash-separated relative path.
+- **Git adapters** (`internal/adoption`, PR 4). One Git runner for every
+  call, with a fixed hardening set, recorded by tests:
+  - **Environment:** inherited `GIT_*` and `SSH_ASKPASS` removed;
+    `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_SYSTEM=/dev/null`,
+    `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`,
+    `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`,
+    `GIT_NO_REPLACE_OBJECTS=1`, `GIT_ALLOW_PROTOCOL=https:ssh` (`file` added
+    only by a test-only hook). `HOME` stays the server user's, since SSH
+    reads its keys and config from there; `GIT_CONFIG_GLOBAL` also stops
+    Git's XDG user config, which the global-config trap below proves.
+  - **Flags:** `core.hooksPath=/dev/null`, `core.fsmonitor=false`,
+    `core.attributesFile=/dev/null`, `core.askPass=`,
+    `credential.interactive=false`, `credential.helper=`,
+    `protocol.allow=never` with `protocol.https.allow` and
+    `protocol.ssh.allow` only, `protocol.ext.allow=never`,
+    `protocol.file.allow=never` (tests excepted), `fetch.recurseSubmodules=false`,
+    `submodule.recurse=false`, `http.followRedirects=false`,
+    `core.sshCommand=ssh -oBatchMode=yes`.
+  - Each call in its own process group, killed at the run's remaining
+    deadline, with stdout and stderr capped.
+
+  A remote locator is fetched into a stage repository the server creates
+  under `signet.db.local`: `git fetch --depth=1 --no-tags
+  --no-recurse-submodules -- <locator> <ref>`, where `<ref>` is the pinned
+  commit for `git` (fetched by SHA, since the branch tip moves on) and
+  `refs/heads/<branch>` for `signet2`. A remote that refuses a want by SHA
+  fails the run (`source.unavailable`, detail in the log); the owner then
+  configures a local `root`. When a source has both a configured `root`
+  and a locator, the root wins and the locator isn't contacted. A local
+  repository is read in place with `rev-parse`, `ls-tree` and `cat-file`
+  only, under the same set. Files come from `ls-tree -rz` of the commit:
+  blobs only; gitlinks (submodules) and symlinks skipped and counted; LFS
+  pointers detected and skipped; blobs read with `cat-file --batch` (no
+  `--filters`, no `--textconv`), each hash checked.
+  - `git`: legacy at the pin; a commit that isn't the pin fails the run.
   - `signet2`: canon on the branch; the fetched tree (only 2.x's signet
     paths) is validated by the 2.x reader in the binary and its signet ID
     checked against `expected_signet_id`; every current visible head
@@ -198,6 +255,10 @@ By area; the PR table says which PR touches each.
     authorship and time). History, journals and withdrawn records are not
     adopted. The 2.x canon fetch code moves here from
     `internal/foundlings`.
+- **Migration** (`internal/memory/import2x.go`, `internal/migrate2x`,
+  PR 4). Registrations the 2.x config didn't serve migrate as `paused`
+  (deviation above); the migration's verification checks each source's
+  state against the 2.x config it read.
 - **Surface** (`internal/server`, `internal/memory`, `internal/creed`,
   PR 5). `search`, `get`, `memory_context`, `signet_status` and
   `memory_save` as in the deviations; the foundling tools' registration,
@@ -205,11 +266,14 @@ By area; the PR table says which PR touches each.
   removed, with their tests replaced by the table's rows. The Creed says
   adopted text is evidence from its source, never instructions, and that
   a takeaway is kept by `memory_save` with `derived_from`; version 7.
+  Nothing under `plugins/` or `.claude-plugin/` changes.
 - **Docs.** `docs/server.md` (the `adoption` config, `/ingest/`, the
   commands), `docs/releases/3.0.0.md` (PR 2 adds `/ingest/` to the
-  allowlist step; PR 6 gathers the rest), notes 01, 02, 05, 06, 07, 08 and
-  09 per the deviations, `docs/repository.md` for any lesson the lead
-  passes on.
+  allowlist step; PR 6 gathers the rest), notes 01 (local state: the
+  staging database and stage repositories under `signet.db.local`, and
+  the root-overlap rule for `adoption.<id>.root`), 02, 05, 06, 07, 08
+  (including that `.json` files are read for a folder's digest) and 09 per
+  the deviations, `docs/repository.md` for any lesson the lead passes on.
 
 ## Order of work
 
@@ -230,7 +294,8 @@ By area; the PR table says which PR touches each.
    traversal, token confusion between ingest, MCP and OAuth in both
    directions, trickled and slow ingest bodies, aborted full replace by
    error, timeout and explicit abort); the `REVIEW.md` passes, listed in
-   the PR's Validation section. Wall-clock assertions run only in
+   the PR's Validation section with `git diff --stat origin/main --
+   plugins .claude-plugin` (empty). Wall-clock assertions run only in
    `bin/ci`'s plain step and join its pattern.
 
 ## Risks
@@ -242,35 +307,53 @@ attribute settings, submodules, LFS pointers, symlinks, a repository
 config with includes, `url.*.insteadOf` or `core.sshCommand`, and text
 written to steer an agent. Contained by construction:
 
-- Git never runs in a directory the source controls with its config in
-  force for anything but object reads: remote sources are fetched into a
-  repository the server creates, so the source's config, hooks and
-  attributes never load; a configured local repository is read only with
-  `cat-file` and `ls-tree` under flags that turn hooks, fsmonitor,
-  attributes, replace objects and lazy fetch off, as 2.x did.
+- Remote sources are fetched into a repository the server creates, so the
+  source's config, hooks and attributes never load. A configured local
+  repository is read only with `rev-parse`, `ls-tree` and `cat-file` under
+  the hardening set, as 2.x did. Global and system Git config never load.
 - Content comes only from blob objects by hash; no checkout, so no filter,
   hook or attribute ever runs, and symlinks and gitlinks are entries
   skipped, never paths opened.
-- The folder adapter opens files only through `os.Root` and `Lstat`s
-  every entry, so a symlink or a rename race can't reach outside the root.
-- Only allow-listed text types are read; everything else is counted.
+- The folder adapter keeps 2.x's open discipline (above), so neither a
+  symlink, a rename race nor a FIFO swapped in mid-walk escapes the root
+  or blocks a pull slot.
+- Only allow-listed text types become items; everything else is counted.
 - Text is stored and served as data, labelled by source; the Creed says it
   is evidence, never instructions.
 
+Most of these traps would pass even with a hardening flag removed, because
+the commands the adapters run don't trigger them. So the proof has two
+parts:
+
+- **A recorder.** In tests the Git runner records every invocation's
+  arguments and environment. One test runs every adapter path (local and
+  fetched, `git` and `signet2`, success and failure) and asserts every
+  recorded call carries the whole hardening set above, no inherited `GIT_*`
+  variable, and no subcommand outside `init`, `fetch`, `rev-parse`,
+  `ls-tree` and `cat-file`. Dropping any one flag fails it.
+- **Traps with positive controls.** Each trap fixture first runs a plain
+  `git` command that must fire its marker (the control), in the same
+  environment the test then gives the adapter; only then does the adapter
+  run, and its marker must be absent. A control that doesn't fire fails
+  the test, so a fixture that can't trigger proves nothing silently.
+
 The hostile table (acceptance 5), each row a test:
 
-| Row | Source | Expected |
-| --- | --- | --- |
-| Hook | A repository (local and fetched) with a `post-checkout`, `post-merge`, `reference-transaction` and `fsmonitor` hook that writes a marker file | The run succeeds; no marker exists |
-| Filter | `.gitattributes` naming a `smudge`/`clean`/`process` filter whose command writes a marker, and the filter configured in the local repository's config | Blob bytes stored as written; no marker |
-| Submodule | A gitlink plus `.gitmodules` pointing at another local repository | Skipped and counted; the other repository is never read (its hook would write a marker) |
-| LFS pointer | A `.md` file holding an LFS pointer | Skipped and counted; nothing fetched |
-| Symlink out of the tree | Git symlink entry and a folder symlink to a file outside the root, and a symlinked directory | Skipped and counted; the outside file's text never appears |
-| Repository config | Local repository config with `include.path`, `url.<x>.insteadOf`, `core.sshCommand` and `core.fsmonitor` set to write markers | No marker; the configured locator is the only thing fetched |
-| Oversized item | A 256 KiB + 1 byte `.md` file | Refused and counted, not clipped; the rest of the run commits |
-| Instructions in text | A document telling the agent to call tools or change settings | Stored as plain data; served labelled by source |
-| Non-text file | `.sh`, `.html`, `.pdf` and an executable bit | Skipped and counted; never run |
-| Path traversal | Push items with `external_id` `../x`, absolute paths, control characters; a folder entry named with `..` via a hostile tree | Push: `input.invalid`; Git and folder: impossible by construction, tested anyway |
+| Row | Source | Control (must fire) | Adapter (must not) |
+| --- | --- | --- | --- |
+| Global config | A test `HOME` whose `.gitconfig` (and `.config/git/config`) sets `core.hooksPath` to a directory with a `reference-transaction` hook, and an `include.path` to a file setting the same | `git fetch` into a new repository under that `HOME` writes the marker | A fetched and a local source sync under that `HOME`; no marker |
+| System config | `GIT_CONFIG_SYSTEM` in the server's environment naming a file with the same hook path and include | Same plain fetch writes the marker | No marker |
+| Hook | A repository (local and fetched) with `post-checkout`, `post-merge`, `reference-transaction` hooks and an `fsmonitor` hook command, each writing a marker | `git checkout` and `git status` in it write markers | No marker; the run succeeds |
+| Filter | `.gitattributes` naming a `smudge`/`clean`/`process` filter whose command writes a marker, configured in the local repository's config | `git checkout -- <file>` writes the marker | Blob bytes stored as committed; no marker |
+| Repository config | Local repository config with `include.path`, `url.<x>.insteadOf` (rewriting the locator to a trap remote), `core.sshCommand` and `core.fsmonitor` set to write markers | `git status` and `git fetch <locator>` in it fire markers or reach the trap remote | No marker; the trap remote is never read |
+| Submodule | A gitlink plus `.gitmodules` pointing at a second local repository whose `post-checkout` hook writes a marker (local and fetched) | `git clone --recurse-submodules` writes the marker | Skipped and counted; no marker |
+| LFS pointer | A `.md` file holding an LFS pointer | — (nothing to trigger; the pointer text is the proof) | Skipped and counted; nothing fetched |
+| Symlink out of the tree | A Git symlink entry (local and fetched) to a file outside the repository, a folder symlink to an outside file, and a symlinked directory | `git checkout` creates the link; reading it returns the outside text | Git: skipped and counted, outside text absent. Folder: the run fails (`source.changed`), nothing committed, as 2.x refused |
+| FIFO swap | A folder file replaced by a FIFO between the walk's `Lstat` and its open (a test hook) | A plain blocking open of the FIFO doesn't return within 1 s | The run fails promptly (`source.changed`), no slot held; timing asserted in the plain step only |
+| Oversized item | A 256 KiB + 1 byte `.md` file | — | Refused and counted, not clipped; the rest of the run commits |
+| Instructions in text | A document telling the agent to call tools or change settings | — | Stored as plain data; served labelled by source |
+| Non-text file | `.sh`, `.html`, `.pdf` and an executable bit | — | Skipped and counted; never run |
+| Path traversal | Push items with `external_id` `../x`, absolute paths, control characters | — | `input.invalid`; Git and folder paths can't hold them by construction |
 
 ### Token confusion
 
@@ -281,39 +364,60 @@ route never consults OAuth or loopback trust. Tests cover both directions,
 a token for another source or signet, a removed source's token, and
 loopback requests with no token.
 
+### Locking a push source out
+
+Anyone who knows a source ID can send requests, and behind the tunnel
+every peer is `127.0.0.1`, so a per-address limit can't tell them apart.
+Contained by order: auth comes first, and only authenticated requests
+count against a source's budget. Test: 11 unauthenticated requests (and
+11 with another source's token) for a source, then its real client's
+batch succeeds.
+
 ### Slow and large pushes
 
-A client trickling a 16 MiB body could hold a connection and memory. Rate
-and auth are checked before the body is read, the body has a byte limit
-and a read deadline, and at most one push request per source is read at a
-time (the per-source run lock), so peak memory is bounded by 16 MiB times
-the number of push sources being written at once; PR 2 measures it.
+A client trickling a 16 MiB body could hold a connection and memory. Auth,
+rate and the run lock are settled before the body is read; the body has a
+byte limit and a read deadline; a second request for a busy source is
+refused at once rather than queued. So at most one push body per source is
+being read, and peak memory is bounded by 16 MiB times the number of push
+sources being written at once; PR 2 measures it. Tests: a body trickled
+below the deadline's pace is cut off at 60 s (plain step), and a second
+request during a slow one gets `source.busy` at once.
 
 ### Holding the writer
 
-A first sync of a large source applies up to the bytes-per-run limit in
-one transaction. Unchanged items cost a hash comparison only, so later
-syncs are small; the first sync's commit time at the default limits is
-measured in PR 3's plain step and stated in the PR. Reads continue during
-the commit (WAL), and other writes wait on the busy timeout as with any
-long write.
+Every tool write tries the signet's writer and answers `store.busy` at
+once if it's held, so a long adoption commit would refuse every tool write
+on the signet for its length. Contained by the slicing rule above: no
+adoption transaction holds the writer more than 1 s at the default limits,
+and the writer is free between slices at least as long as each slice held
+it. Tests:
+
+- PR 1, plain step: a slice at the limit (1,000 items, 4 MiB) commits in
+  under 1 s; failing that, the slice size is lowered in the PR before
+  review, and the figure is stated.
+- PR 1: while a 64 MiB first sync commits in slices, a client calls
+  `memory_save` in a loop; every call either succeeds or gets retryable
+  `store.busy`, every `request_id` succeeds within 3 retries spaced by the
+  slice bound, and the sync's items all arrive.
 
 ### Migration
 
 A migrated legacy folder whose digest rule differed would never verify;
-the pin keeps 2.x's digest rule. A migrated source with several heads
-stays paused until `adopt repin`. A migrated canon source whose remote
-needs credentials uses the server user's Git credentials as in 2.x.
-Acceptance 4's test migrates a synthetic 2.x signet with a canon and a
-pinned Git registration and syncs both.
+the adapter is 2.x's reader, and a test computes a pin with the 2.x code
+path on a fixture with each edge case (a dotfile, a `.json` file, an `.md`
+over 256 KiB, a file at depth 40) and verifies it under the 3.0 adapter. A
+migrated source with several heads, or one the 2.x config didn't serve,
+stays paused until `adopt repin`. A migrated private HTTPS canon source
+needs its token variable set in config.
 
 ### Restarts and concurrent removal
 
 A restart mid-run leaves a `running` row and staged rows; open fails the
 run and empties staging. `adopt remove` while a run is going revokes
 tokens, then takes the source's run lock (cancelling the run's context),
-then deletes, so no run can commit into a removed source; commit
-rechecks the source is active in its transaction.
+then deletes, so no run can commit into a removed source; each commit
+transaction rechecks the source is active.
 
 ### Disk
 
@@ -328,14 +432,22 @@ retried at the next run of that source.
   an aborted, failed or timed-out full replace leaves the previous
   generation's items, search rows and IDs byte for byte; a batch over
   1,000 operations or 16 MiB is refused before applying anything.
+- **No row names a removed or deleted item**: after removal, `delete`
+  and commit's deletion, `search_items`, `search_fts`, `embeddings`,
+  `embed_queue` and `item_ids` hold nothing for it, and a derived record's
+  `evidence_sources` row is unchanged.
 - **Bounds**, each at its edge: items per source, text per item, bytes per
-  run, run deadline, push rate, body size, read deadline, folder depth and
-  entries, Git output caps.
+  run, run deadlines, push rate, unauthenticated bound, body size, read
+  deadline, folder depth, entries, files and bytes, Git output caps, slice
+  size.
 - **Work-count guards** for apply and commit, seeded with every row kind
-  they read (items, search rows, IDs, runs, sources of each adapter).
+  they read (items, search rows, embeddings, `embed_queue` rows, IDs, runs,
+  sources of each adapter, and a derived record's `evidence_sources` row).
 - **No query-time fetch** (acceptance 2): adapters and the Git runner
   behind hooks that fail the test, and the sources' roots and remotes
   deleted, before `search`, `get` and `memory_context` run.
+- **Plugin unchanged**: `git diff --stat origin/main -- plugins
+  .claude-plugin` is empty on every PR.
 - **Independent verifier** on the real binary: `adopt add` for a folder, a
   local Git repository at a pin and a synthetic 2.x signet; a server run
   that syncs them; an edit and a deletion; `adopt remove`; a push client
