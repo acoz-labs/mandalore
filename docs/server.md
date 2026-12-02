@@ -822,6 +822,30 @@ are dropped once the new ones cover every item. With the embedder absent,
 stopped or crashing, every tool still answers and saves still work;
 search is keyword-only until it is back.
 
+### The gate
+
+Which prompts get memory is decided by 2.x's rules unless the
+configuration chooses the fitted gate, which is off by default and not
+yet the default for any release ([retrieval](design/3.0/02-retrieval.md)):
+
+```json
+"gate": {"kind": "fitted", "second_stage": {"endpoint": "unix:///ABSOLUTE/PATH.sock", "model_version": "…"}}
+```
+
+- `kind` is `rules` (the default) or `fitted`. The fitted gate needs the
+  embedder, and the model its shipped fit was made for; the server refuses
+  any other. Without a meaning ranking (the embedder down or slow) a prompt
+  is judged by the rules.
+- `second_stage`, optional, is a small relevance model served for chat
+  completions, configured like the embedder (supervised with `binary`,
+  `model` and `model_sha256`, in `state_dir/judge`, or an endpoint). It is
+  asked only about prompts whose score is close to the threshold, three
+  records at once within 150 ms; anything but a timely yes is no. Each
+  question is cut to 2 KiB of prompt and 4 KiB of record. No model is
+  recommended yet.
+- Remove the `gate` key before rolling back to an earlier build: earlier
+  builds refuse a configuration key they don't know.
+
 ## Moving from 2.x
 
 A 2.x server served Git checkouts and pushed each to a remote; 3.0 reads only

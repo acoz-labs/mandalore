@@ -461,19 +461,24 @@ const vectorDeadline = 150 * time.Millisecond
 // ranking is then keyword search alone (02-retrieval.md, when the embedder
 // is down).
 func (g *signet) vectorRanks(ctx context.Context, query string, allow func(scope string) bool) []string {
+	return g.vectorScores(ctx, query, allow).ids
+}
+
+// vectorScores is vectorRanks with each record's cosine similarity.
+func (g *signet) vectorScores(ctx context.Context, query string, allow func(scope string) bool) meaning {
 	if g.embed == nil || g.matrix == nil {
-		return nil
+		return meaning{}
 	}
 	client := g.embed.Client()
 	if client == nil {
-		return nil
+		return meaning{}
 	}
 	store, err := g.memory.Store()
 	if err != nil {
-		return nil
+		return meaning{}
 	}
-	ids, _ := rankByMeaning(ctx, client, g.matrix, store.DB().Reader(), query, allow, vectorDeadline)
-	return ids
+	m, _ := rankByMeaningScored(ctx, client, g.matrix, store.DB().Reader(), query, allow, vectorDeadline)
+	return m
 }
 
 // rankByMeaning embeds query (within deadline) and returns the records of
@@ -482,20 +487,27 @@ func (g *signet) vectorRanks(ctx context.Context, query string, allow func(scope
 // once, at most retrieval.ListLimit. A failed embedding, a missed deadline
 // included, returns nil and the error: the caller ranks by keyword alone.
 func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB, query string, allow func(scope string) bool, deadline time.Duration) ([]string, error) {
+	m, err := rankByMeaningScored(ctx, client, matrix, db, query, allow, deadline)
+	return m.ids, err
+}
+
+// rankByMeaningScored is rankByMeaning with each record's cosine
+// similarity: its best piece's, the first one ranked.
+func rankByMeaningScored(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB, query string, allow func(scope string) bool, deadline time.Duration) (meaning, error) {
 	if matrix.Len() == 0 {
-		return nil, nil
+		return meaning{}, nil
 	}
 	qctx, cancel := context.WithTimeout(ctx, deadline)
 	q, err := client.Query(qctx, query)
 	cancel()
 	if err != nil {
-		return nil, err
+		return meaning{}, err
 	}
 	// Scope first, then rank: a small bounty in a large signet still gets
 	// its own nearest pieces (#304 review). More hits than a list needs,
 	// since staleness filters some.
 	hits := matrix.Search(q, 4*retrieval.ListLimit, allow)
-	var out []string
+	var out meaning
 	seen := map[string]bool{}
 	for _, h := range hits {
 		var owner, class string
@@ -512,8 +524,9 @@ func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedde
 			continue // changed since; its new vector is queued
 		}
 		seen[owner] = true
-		out = append(out, owner)
-		if len(out) == retrieval.ListLimit {
+		out.ids = append(out.ids, owner)
+		out.cosines = append(out.cosines, float64(h.Score))
+		if len(out.ids) == retrieval.ListLimit {
 			break
 		}
 	}

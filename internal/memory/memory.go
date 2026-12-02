@@ -182,6 +182,10 @@ type Packet struct {
 	// AbsentNames lists the query's names (Query.Names) that no candidate
 	// contains.
 	AbsentNames []string `json:"-"`
+	// Unfound is the share of the query's topical terms that no candidate
+	// contains, from 0 to 1 (0 for an empty query): one of the fitted
+	// gate's signals (02-retrieval.md, the no-answer gate).
+	Unfound float64 `json:"-"`
 }
 
 func (s *Store) validateGraph(records []Revision) error {
@@ -553,13 +557,13 @@ func IsFunctionWord(term string) bool { return functionWords[term] }
 // A nil query matches every candidate equally. strengths gives each content
 // score as a share of the most a record could score, which is IDF-normalized:
 // matching the query's rare terms counts for more than matching common ones.
-func rank(query []string, names, leads map[string]bool, candidates []termIndex) (content, function, strengths, evidence, anchors []float64, incidental, titled []bool, missing []string) {
+func rank(query []string, names, leads map[string]bool, candidates []termIndex) (content, function, strengths, evidence, anchors []float64, incidental, titled []bool, missing []string, topicalTerms int) {
 	if query == nil {
 		content = make([]float64, len(candidates))
 		for i := range content {
 			content[i] = 1
 		}
-		return content, make([]float64, len(candidates)), content, content, content, make([]bool, len(candidates)), make([]bool, len(candidates)), nil
+		return content, make([]float64, len(candidates)), content, content, content, make([]bool, len(candidates)), make([]bool, len(candidates)), nil, 0
 	}
 	seen := map[string]bool{}
 	var topical, common []string
@@ -578,7 +582,7 @@ func rank(query []string, names, leads map[string]bool, candidates []termIndex) 
 	}
 	content, strengths, evidence, anchors, incidental, titled, missing = bm25(topical, names, leads, candidates)
 	function, _, _, _, _, _, _ = bm25(common, names, leads, candidates)
-	return content, function, strengths, evidence, anchors, incidental, titled, missing
+	return content, function, strengths, evidence, anchors, incidental, titled, missing, len(topical)
 }
 
 // bm25 scores candidates on distinct terms, with document frequencies and
@@ -765,7 +769,10 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 			leads[t[0]] = true
 		}
 	}
-	content, function, strengths, evidence, anchors, incidental, titled, missing := rank(query, names, leads, candidates)
+	content, function, strengths, evidence, anchors, incidental, titled, missing, topicalTerms := rank(query, names, leads, candidates)
+	if topicalTerms > 0 {
+		p.Unfound = float64(len(missing)) / float64(topicalTerms)
+	}
 	for _, t := range missing {
 		if names[t] {
 			p.AbsentNames = append(p.AbsentNames, t)

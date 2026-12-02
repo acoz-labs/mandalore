@@ -368,13 +368,24 @@ func (s *Service) RecallableRecords(scope *Scope) (map[string]Revision, error) {
 	if err := s.validateScope(selected); err != nil {
 		return nil, err
 	}
+	return s.recallable(&selected)
+}
+
+// RecallableRecordsAll is RecallableRecords over every scope, as the
+// per-prompt context recalls: the records the fitted gate may add by
+// meaning.
+func (s *Service) RecallableRecordsAll() (map[string]Revision, error) {
+	return s.recallable(nil)
+}
+
+func (s *Service) recallable(selected *Scope) (map[string]Revision, error) {
 	records, states, err := s.store.graph()
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]Revision{}
 	for id, heads := range RecallableHeads(records, states, time.Now()) {
-		if len(heads) != 1 || states[id].Placement.Conflicted() || heads[0].Scope != selected {
+		if len(heads) != 1 || states[id].Placement.Conflicted() || selected != nil && heads[0].Scope != *selected {
 			continue
 		}
 		// The search index holds the record's content heads, which can

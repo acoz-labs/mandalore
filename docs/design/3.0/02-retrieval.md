@@ -324,8 +324,8 @@ about 1.4 s p95) are not part of 3.0.
   and with one, 2.x's whole ranking in the scope fused with meaning
   search's; the newer of two records on a subject goes ahead of the older
   only when it also matches by keyword, as in 2.x. The 2.x `memory_recall`
-  tool keeps 2.x's ranking until it is removed (PR 6); `search` serves the
-  hybrid one from PR 5.
+  tool kept 2.x's ranking until it was removed (PR 6b); `search` serves
+  the hybrid one from PR 5.
 - **Deadlines** (PR 4a): a query's embedding gets 150 ms, past which the
   lookup is keyword-only; meaning search runs before the signet's lock is
   taken. A prompt lookup has a hard deadline of 1 s from when the call
@@ -345,6 +345,40 @@ about 1.4 s p95) are not part of 3.0.
   2.x's own (the decision and preference boost, newer-decision pairs within
   a scope and kind). Plain fusion met v2.5.1 on every set; class, bounty
   and recency weights wait until a set needs them.
+
+### Build decisions (issue 2, #296 PR 4b)
+
+- **The fitted gate decides per prompt**: one logistic score over the four
+  signals (meaning search's best cosine and its lead over the second; the
+  whole prompt's best keyword strength; the share of its topical terms in
+  no record) says whether the prompt gets memory. When it does, the
+  records are the whole prompt's keyword matches (not incidental ones)
+  fused with meaning search's records that recall could show as current,
+  newer first, at most 10; conflicts are those the rules would show. A
+  prompt with no significant term, or without a meaning ranking, goes to
+  the rules gate in full, either-or leads included; otherwise the rules'
+  either-or leads aren't part of it.
+- **The shipped fit** (`fitted-1`) is in `internal/retrieval/fitted-gate.json`,
+  for Qwen3-Embedding-0.6B Q8_0 only: the configuration and `mandalore eval`
+  refuse it with any other model. Fitted on the public tuning split by
+  batch gradient descent (deterministic), its threshold keeps false
+  injections on the tuning prompts within the rules gate's on the same
+  prompts and ranking (5). On the tuning split it scores below the rules
+  gate (case prompts' hook top-1 685 against 737); it stays off by default.
+- **Without a second stage**, a score in the band is decided by the
+  threshold alone, so configuring none doesn't make the gate stricter.
+  With one, the top three candidates are asked at once within 150 ms and
+  only those answered yes are kept; none, an error or a timeout gives
+  nothing, conflicts included, and the prompt never waits past the
+  deadline. Each question is cut to 2 KiB of prompt and 4 KiB of record,
+  within the model's 2,048-token slot. A report's `gate_version` names the
+  second stage's model. The band is fixed at 0.05.
+- **The second stage runs under the embedder's supervision** in its own
+  private directory and socket (`state_dir/judge`), served for chat
+  completions, or at a loopback or `unix://` endpoint. No model is chosen;
+  it is tested with a fake.
+- **The curve over thresholds** comes from the fitting run, not the
+  report: a report records one point, at the shipped threshold.
 
 ## Reasons
 

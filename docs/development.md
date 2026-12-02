@@ -491,3 +491,21 @@ go build -o ~/mandalore-dev/mandalore ./cmd/mandalore
   MANDALORE_EMBEDDER_BINARY=… MANDALORE_EMBEDDER_MODEL=… MANDALORE_EMBEDDER_SHA256=… \
     go test -count=1 -run TestRealModelSmoke -v ./internal/embedder
   ```
+
+- `mandalore eval --embedder FILE --gate fitted` measures the fitted gate
+  (on the model its fit was made for only), and `--second-stage FILE`
+  adds a second stage from a file holding its object. The report's
+  `gate_version` names the gate. Its second-stage deadline is 30 s, like
+  its embedding deadline, so a slow machine measures the same gate.
+- The opt-in fitting run refits the gate on the public tuning split with
+  the real model; `bin/ci` never runs it. Save the object
+  `bin/fetch-embedder` printed as a file, outside any repository:
+
+  ```sh
+  MANDALORE_FIT_GATE_EMBEDDER=~/mandalore-embedder/embedder.json \
+  MANDALORE_FIT_GATE_OUT=$PWD/internal/retrieval/fitted-gate.json \
+    go test -count=1 -run 'TestFitGate$' -v ./internal/server
+  ```
+
+  It logs the prompt counts, the hit-against-false-injection curve and the
+  parameters; a changed model or tuning split needs a refit.

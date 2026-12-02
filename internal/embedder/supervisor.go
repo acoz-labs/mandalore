@@ -42,6 +42,9 @@ const FlapWindow = 5 * time.Minute
 type Supervisor struct {
 	cfg    Config
 	socket string
+	// judge runs the model as the fitted gate's second stage (chat
+	// completions) instead of as the embedder.
+	judge bool
 
 	// Logf receives each failure's detail, which may name local paths;
 	// Status.Message carries only fixed phrases, since health reaches agents.
@@ -73,7 +76,11 @@ type fileStamp struct {
 // NewSupervisor checks the configuration and the socket path. A nil
 // *Config means no embedder: the server runs keyword-only.
 func NewSupervisor(cfg *Config, stateDir string) (*Supervisor, error) {
-	s := &Supervisor{startTimeout: 2 * time.Minute, healthEvery: 15 * time.Second, healthTimeout: 5 * time.Second,
+	return newSupervisor(cfg, stateDir, false)
+}
+
+func newSupervisor(cfg *Config, stateDir string, judge bool) (*Supervisor, error) {
+	s := &Supervisor{judge: judge, startTimeout: 2 * time.Minute, healthEvery: 15 * time.Second, healthTimeout: 5 * time.Second,
 		minBackoff: time.Second, maxBackoff: time.Minute, stopGrace: 5 * time.Second,
 		stop: make(chan struct{}), done: make(chan struct{})}
 	if cfg == nil {
@@ -86,7 +93,11 @@ func NewSupervisor(cfg *Config, stateDir string) (*Supervisor, error) {
 	}
 	s.cfg = *cfg
 	if cfg.Supervised() {
-		p, err := SocketPath(stateDir)
+		socket := SocketPath
+		if judge {
+			socket = judgeSocketPath
+		}
+		p, err := socket(stateDir)
 		if err != nil {
 			return nil, err
 		}
@@ -94,6 +105,24 @@ func NewSupervisor(cfg *Config, stateDir string) (*Supervisor, error) {
 	}
 	s.status = Status{Configured: true, Since: time.Now(), Message: "starting"}
 	return s, nil
+}
+
+// NewJudgeSupervisor is NewSupervisor for the fitted gate's second stage
+// (02-retrieval.md): the same supervision, a small relevance model served
+// for chat completions, in its own private directory and socket.
+func NewJudgeSupervisor(cfg *Config, stateDir string) (*Supervisor, error) {
+	if cfg == nil {
+		return nil, errors.New("the second stage needs a model")
+	}
+	return newSupervisor(cfg, stateDir, true)
+}
+
+// role names what the supervised model is, in messages and logs.
+func (s *Supervisor) role() string {
+	if s.judge {
+		return "second stage"
+	}
+	return "embedder"
 }
 
 // Version is the configured model's version, "" with no embedder.
@@ -223,7 +252,7 @@ var errRefused = errors.New("refused")
 // error with only the public phrase.
 func (s *Supervisor) fail(public string, cause error) error {
 	if s.Logf != nil && cause != nil {
-		s.Logf("embedder: %s: %v", public, cause)
+		s.Logf("%s: %s: %v", s.role(), public, cause)
 	}
 	return errors.New(public)
 }
@@ -262,6 +291,13 @@ func (s *Supervisor) checkModel() error {
 // configuration but the model path and the socket. --offline stops any
 // download, --log-disable keeps request text out of its output.
 func (s *Supervisor) args() []string {
+	if s.judge {
+		// Three slots, one per candidate the second stage asks about at
+		// once; a short context, since each question is one prompt and one
+		// record.
+		return []string{"--model", s.cfg.Model, "--ctx-size", fmt.Sprint(3 * JudgeContext), "--parallel", "3",
+			"--host", s.socket, "--no-webui", "--offline", "--log-disable"}
+	}
 	// Three slots: the worker's two-item batches take two, so a prompt's
 	// query never waits behind indexing.
 	return []string{"--model", s.cfg.Model, "--embedding", "--pooling", "last",
@@ -274,12 +310,12 @@ func (s *Supervisor) runChild() error {
 		return err
 	}
 	if err := privateDir(filepath.Dir(s.socket)); err != nil {
-		return fmt.Errorf("%w: %v", errRefused, s.fail("the embedder's directory isn't private", err))
+		return fmt.Errorf("%w: %v", errRefused, s.fail("the "+s.role()+"'s directory isn't private", err))
 	}
 	s.reapOrphan()
 	if info, err := os.Lstat(s.socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("%w: %v", errRefused, s.fail("something other than a socket is at the embedder's socket path", nil))
+			return fmt.Errorf("%w: %v", errRefused, s.fail("something other than a socket is at the "+s.role()+"'s socket path", nil))
 		}
 		os.Remove(s.socket)
 	}
@@ -381,7 +417,7 @@ func (s *Supervisor) watch(c *Client, exited <-chan struct{}, waitErr *error) er
 				continue
 			}
 			if failures++; failures >= 3 {
-				return s.fail("the embedder failed three health checks in a row", err)
+				return s.fail("the "+s.role()+" failed three health checks in a row", err)
 			}
 		}
 	}
@@ -442,7 +478,7 @@ func (s *Supervisor) reapOrphan() {
 		return
 	}
 	if s.Logf != nil {
-		s.Logf("embedder: stopping a llama-server an earlier run left (PID %d)", pid)
+		s.Logf("%s: stopping a llama-server an earlier run left (PID %d)", s.role(), pid)
 	}
 	syscall.Kill(pid, syscall.SIGTERM)
 	deadline := time.Now().Add(s.stopGrace)

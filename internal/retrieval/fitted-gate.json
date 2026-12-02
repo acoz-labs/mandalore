@@ -1,0 +1,15 @@
+{
+  "version": "fitted-1",
+  "model_version": "Qwen3-Embedding-0.6B-Q8_0@sha256:06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+  "weights": [
+    6.780958744934586,
+    1.3318048956239614,
+    3.5330386214065683,
+    -2.7792487745929324
+  ],
+  "bias": -2.641651340956658,
+  "threshold": 0.8911914797311293,
+  "band": 0.05,
+  "set_sha256": "03f41fd85b0048412734c378e4d494b678deffb2bf9eed2a334caaef9e03db38",
+  "max_false_injections": 5
+}

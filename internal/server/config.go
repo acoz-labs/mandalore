@@ -49,6 +49,9 @@ type Config struct {
 	// Droid sets the droid's limits (docs/server.md); without it, the
 	// design's.
 	Droid *DroidConfig `json:"droid,omitempty"`
+	// Gate chooses the per-prompt gate (docs/server.md); without it, 2.x's
+	// rules.
+	Gate *GateConfig `json:"gate,omitempty"`
 }
 
 // ServerDB is the server's own state database, in state_dir, where
@@ -228,6 +231,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := c.Droid.validate(); err != nil {
+		return err
+	}
+	if err := c.Gate.validate(c); err != nil {
 		return err
 	}
 	if c.CanonRefreshMinutes != 0 && (c.CanonRefreshMinutes < 1 || c.CanonRefreshMinutes > 1440) {
