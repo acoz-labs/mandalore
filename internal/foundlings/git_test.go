@@ -164,8 +164,14 @@ func TestGitProcessCancellationOutputLimitsAndSanitizedErrors(t *testing.T) {
 		}
 	}
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = syscall.Kill(child, syscall.SIGKILL)
+		t.Fatal("Git call outlived cancellation")
 	}
 	for tripwire := time.Now().Add(5 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(tripwire) {
