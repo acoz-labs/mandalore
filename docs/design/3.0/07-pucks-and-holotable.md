@@ -162,3 +162,46 @@ owner, with `via = 'page'`.
   on a phone-sized screen; check on real phones.
 - **Sharing a puck read-only** with someone who isn't the owner: not in
   3.0.
+
+### Build decisions (#312 PR 2)
+
+- **The sanitizer's allowlist** (`internal/holotable/sanitize`), positive:
+  anything not listed is removed, and a removed element's text is kept
+  unless it is removed with its content.
+  - **Elements and their attributes**, beside `class` on every one:
+    `h1`–`h6`, `p`, `blockquote`, `pre`, `code`, `hr`, `br`, `ul`, `ol`
+    (`start`, 1–6 digits), `li`, `dl`, `dt`, `dd`, `table`, `caption`,
+    `thead`, `tbody`, `tfoot`, `tr`, `th` and `td` (`colspan` and
+    `rowspan`, 1–100; `scope` on `th`), `details` (`open`), `summary`,
+    `figure`, `figcaption`, `em`, `strong`, `b`, `i`, `u`, `s`, `del`,
+    `ins`, `mark`, `small`, `sub`, `sup`, `kbd`, `samp`, `var`, `q`,
+    `span`, `abbr` (`title`), `cite` (`data-chaincode`, a `chc-` ID), `a`
+    (`href`, `title`; the server sets `rel="noopener noreferrer"`) and
+    `img` (`src`, `alt`, `width` and `height`, 1–4096).
+  - **Class names**: `note`, `warning`, `muted`, `lead`, `center`,
+    `nowrap`, `columns-2`, `columns-3`.
+  - **Removed with content**: `script`, `style`, `template`, `svg`, `math`
+    and anything in their namespaces, `iframe`, `frame`, `frameset`,
+    `object`, `embed`, `applet`, `portal`, `noscript`, `noembed`,
+    `noframes`, `xmp`, `plaintext`, `title`, `textarea`, `select`,
+    `option`, `head`. Comments are removed.
+  - **Links** keep an absolute `http` or `https` URL with an ASCII host
+    and no user information, after a shape check that refuses anything
+    Go's and a browser's URL parsers could read differently, rebuilt
+    from its parsed parts; or exactly `/p/<puck id>` or `/creed`.
+    **Images** keep only `/b/<64 lowercase hex>`; an `img` without one is
+    removed. Bidi controls and zero-width characters are removed from
+    link text.
+  - Attributes with a namespace or a colon in the name are removed, and
+    so are `id` and `name` (no rule keeps them). Table parts outside a
+    table's structure are removed, their text kept.
+  - **Limits**: 256 KiB before and after; nesting deeper than 512
+    elements is refused (the parser's own limit is also 512); invalid
+    UTF-8 is refused.
+  - **Fixed point**: the output sanitizes to itself and parses to the same
+    tree in a `div` and in a `template`. The sanitizer runs extra passes
+    until it settles, and refuses input that doesn't settle in four
+    passes or parses differently in a `template`.
+  - **Removal report**: element and attribute names and counts, at most
+    32 kinds; a name the input made up is reported as "other", so the
+    report never repeats content.
