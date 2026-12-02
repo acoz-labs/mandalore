@@ -145,7 +145,7 @@ func (s *signet) puckRender(ctx context.Context, raw []byte) *sdk.CallToolResult
 		}
 		out.SVG, out.Bytes, out.Partial = string(svg.Data), len(svg.Data), svg.Partial
 		if !fitsJSON(api.Success(out), api.MaxOutputBytes) {
-			return result(api.Failure("limit.exceeded", fmt.Sprintf("The SVG is %d bytes, more than a tool result holds; ask for png.", len(svg)), false))
+			return result(api.Failure("limit.exceeded", fmt.Sprintf("The SVG is %d bytes, more than a tool result holds; ask for png.", len(svg.Data)), false))
 		}
 		return result(api.Success(out))
 	}
