@@ -374,6 +374,12 @@ func formattingAttacks() map[string]string {
 		}
 		out["joined by "+sep] = tail(b.String(), "<p>x")
 	}
+	// Deep stacks: the parser scans its open elements at many tags, so
+	// work is tags × depth (#316 PR 2's own attack review).
+	out["deep spans, hr"] = tail(strings.Repeat("<span>", 254)+strings.Repeat("<hr>", 50000), "</y>")
+	out["deep x, end p"] = tail(strings.Repeat("<x>", 510), "</p>")
+	out["deep x, li"] = tail(strings.Repeat("<x>", 510), "<li>")
+	out["deep spans, unknown end"] = tail(strings.Repeat("<span>", 254), "</mdl-fmt-a>")
 	for name, oc := range map[string][2]string{
 		"marquee":  {"<marquee>", "</marquee>"},
 		"object":   {"<object>", "</object>"},
@@ -437,7 +443,10 @@ var forbiddenInPrepared = map[string]bool{"svg": true, "math": true, "html": tru
 // must not get, and prepare changes nothing on it.
 func checkPrepared(t *testing.T, in string) {
 	t.Helper()
-	out := prepare(in, map[string]int{})
+	out, err := prepare(in, map[string]int{})
+	if err != nil {
+		return
+	}
 	tok := html.NewTokenizer(strings.NewReader(out))
 	for {
 		tt := tok.Next()
@@ -451,7 +460,7 @@ func checkPrepared(t *testing.T, in string) {
 			}
 		}
 	}
-	if again := prepare(out, map[string]int{}); again != out {
+	if again, _ := prepare(out, map[string]int{}); again != out {
 		t.Fatalf("prepare isn't idempotent: %q -> %q -> %q", in, out, again)
 	}
 }
@@ -468,7 +477,7 @@ func TestPrepareNeverJoinsText(t *testing.T) {
 		"a &amp; b &lt;c&gt;":        "a &amp; b &lt;c&gt;",
 		"<style>a<b</style><p>x</p>": "<style>a<b</style><p>x</p>",
 	} {
-		if got := prepare(in, map[string]int{}); got != want {
+		if got, _ := prepare(in, map[string]int{}); got != want {
 			t.Errorf("prepare(%q) = %q, want %q", in, got, want)
 		}
 		checkPrepared(t, in)

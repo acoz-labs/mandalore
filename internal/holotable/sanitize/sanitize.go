@@ -164,19 +164,28 @@ const fmtPrefix = "mdl-fmt-"
 //
 // Every other tag is written from its name and attributes. Running prepare
 // on its own output changes nothing.
-func prepare(in string, report map[string]int) string {
+//
+// prepare also bounds the parser's other cost: many of its steps (a p, li
+// or heading start tag, any end tag it doesn't know) scan the stack of open
+// elements, so its work is tags × depth. A mirror of that stack, which
+// pops only where the parser certainly closes the element too and so is
+// never shallower than the parser's, is summed at every tag written; past
+// stackBudget the input is ErrTooComplex before the parser runs.
+func prepare(in string, report map[string]int) (string, error) {
 	t := html.NewTokenizer(strings.NewReader(in))
 	var b strings.Builder
 	b.Grow(len(in))
 	drop, dropDepth := "", 0 // the foreign element being dropped
 	rawNext := false         // the next text token is a raw-text element's contents
+	var stack []string       // the mirror of the parser's open elements
+	spent := 0
 	for {
 		tt := t.Next()
 		if tt == html.ErrorToken {
 			if drop != "" {
 				report["content after an unclosed "+drop]++
 			}
-			return b.String()
+			return b.String(), nil
 		}
 		raw := rawNext && tt == html.TextToken
 		rawNext = false
@@ -230,6 +239,13 @@ func prepare(in string, report map[string]int) string {
 			// The tokenizer reads a raw-text element's contents raw after
 			// its start tag, self-closing or not; so will the parser.
 			rawNext = tt != html.EndTagToken && rawText[tok.Data]
+			stack = mirror(stack, tt, tok.Data)
+			if len(stack) > parserDepth {
+				return "", ErrTooDeep // the parser itself stops at 512
+			}
+			if spent += len(stack) + 1; spent > stackBudget {
+				return "", ErrTooComplex
+			}
 			writeTag(&b, tt, tok)
 		case html.CommentToken:
 			report["comment"]++
@@ -237,6 +253,52 @@ func prepare(in string, report map[string]int) string {
 			report["doctype"]++
 		}
 	}
+}
+
+// stackBudget bounds the sum of the open-element stack's depth over the
+// tags of a block: a well-formed 256 KiB block spends well under a tenth
+// of it.
+const stackBudget = 2_000_000
+
+// parserDepth is the parser's own limit on open elements.
+const parserDepth = 512
+
+// void elements are never pushed: the parser pops them at once.
+var void = map[string]bool{"area": true, "base": true, "basefont": true, "bgsound": true, "br": true, "col": true,
+	"embed": true, "hr": true, "image": true, "img": true, "input": true, "keygen": true, "link": true, "meta": true,
+	"param": true, "source": true, "track": true, "wbr": true}
+
+// sameCloses are the elements a start tag of the same name closes when one
+// is the current node: the parser closes it then too (it is in every
+// scope as the current node). Any heading closes a heading.
+var sameCloses = map[string]bool{"p": true, "li": true, "dd": true, "dt": true, "option": true, "td": true, "th": true, "tr": true}
+
+func heading(name string) bool {
+	return len(name) == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6'
+}
+
+// mirror applies a tag to the mirror stack. It pops only what the parser
+// certainly pops: the current node at its own end tag, or at a start tag
+// that closes it. Everything else stays, so the mirror is never shallower
+// than the parser's stack and the budget never undercounts.
+func mirror(stack []string, tt html.TokenType, name string) []string {
+	top := ""
+	if len(stack) > 0 {
+		top = stack[len(stack)-1]
+	}
+	if tt == html.EndTagToken {
+		if top == name {
+			return stack[:len(stack)-1]
+		}
+		return stack
+	}
+	if top != "" && (top == name && sameCloses[name] || heading(top) && heading(name)) {
+		stack = stack[:len(stack)-1]
+	}
+	if void[name] {
+		return stack // a non-void element's self-closing slash is ignored
+	}
+	return append(stack, name)
 }
 
 // rawText are the elements whose contents the tokenizer returns as
@@ -271,7 +333,11 @@ func writeTag(b *strings.Builder, tt html.TokenType, tok html.Token) {
 
 // pass parses s in a div, walks it against the allowlist and serializes.
 func (z *Sanitizer) pass(s string, report map[string]int) (string, error) {
-	nodes, err := parse(prepare(s, report), divContext())
+	prepared, err := prepare(s, report)
+	if err != nil {
+		return "", err
+	}
+	nodes, err := parse(prepared, divContext())
 	if err != nil {
 		return "", err
 	}

@@ -229,7 +229,15 @@ owner, with `via = 'page'`.
     sanitizer's tree, not as a browser would repair the input:
     `<b><p>x</b>y` keeps `y` bold, where a browser would split the `b`.
     The output is consistent and safe; only the input's misnesting is
-    read differently. A link inside a link is
+    read differently. The prepass also bounds the parser's other cost:
+    many of its steps scan the stack of open elements, so its work is
+    tags × depth (254 nested `span`s and 50,000 `<hr>` took 1.25 s). A
+    mirror of that stack, which pops only where the parser certainly
+    pops too and so is never shallower, is summed at every tag; past 2
+    million the block is `limit.exceeded`, and past 512 deep (the
+    parser's own limit) it is refused as too deep. Every attack form
+    measured at 256 KiB then takes under 60 ms, and a well-formed 197 KB
+    block 70 ms. A link inside a link is
     removed, as the parser would split them. The parsed tree is also
     capped at 200,000 nodes, and the output is written through a buffer
     that stops at 256 KiB. Every error is one of the package's sentinels.
