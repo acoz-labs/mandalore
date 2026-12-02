@@ -165,3 +165,60 @@ func TestVisibilityRestoreCannotIgnoreNewContent(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+// A withdraw under a key happens once: a retry returns the first receipt,
+// even though the decision changed the heads it names; a changed retry, the
+// key on restore, and the key of another kind of write are all refused, and
+// so is the withdraw's key on a save.
+func TestChangeVisibilityIdempotent(t *testing.T) {
+	s := sqliteService(t)
+	ctx := context.Background()
+	r, err := s.RememberIdempotent("save-key", Write{Kind: "fact", Summary: "Synthetic fact", Body: "Synthetic body.", Basis: "user-direction", Reason: "Synthetic test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := VisibilityWrite{RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "Withdrawn in a test"}
+	first, err := s.ChangeVisibilityIdempotent(ctx, "withdraw-key", "withdraw", in)
+	if err != nil || first.EventID == "" || !first.DurableLocally || first.State == nil {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	again, err := s.ChangeVisibilityIdempotent(ctx, "withdraw-key", "withdraw", in)
+	if err != nil || again.EventID != first.EventID || !again.DurableLocally || again.Notice != first.Notice {
+		t.Fatalf("retry: %+v %v", again, err)
+	}
+	changed := in
+	changed.Reason = "Another reason"
+	for name, call := range map[string]func() error{
+		"changed retry": func() error {
+			_, err := s.ChangeVisibilityIdempotent(ctx, "withdraw-key", "withdraw", changed)
+			return err
+		},
+		"key on restore": func() error { _, err := s.ChangeVisibilityIdempotent(ctx, "withdraw-key", "restore", in); return err },
+		"a save's key":   func() error { _, err := s.ChangeVisibilityIdempotent(ctx, "save-key", "withdraw", in); return err },
+		"the key on a save": func() error {
+			_, err := s.RememberIdempotent("withdraw-key", Write{Kind: "fact", Summary: "Other", Body: "Other.", Basis: "user-direction", Reason: "r"})
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, ErrRequestMismatch) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	h, err := s.VisibilityHistory(r.RecordID, 0, 50)
+	if err != nil || len(h.Events.Items) != 1 {
+		t.Fatalf("decisions stored: %+v %v", h.Events.Items, err)
+	}
+}
+
+// A 2.x tool's write and a 3.0 tool's are different requests: the same key
+// and input through the typed service is a conflict, never a replay.
+func TestTypedWritesAreAnotherGeneration(t *testing.T) {
+	s := sqliteService(t)
+	w := Write{Kind: "fact", Summary: "Synthetic fact", Body: "Synthetic body.", Basis: "user-direction", Reason: "Synthetic test"}
+	if _, err := s.RememberIdempotent("shared-key", w); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Typed().RememberIdempotent("shared-key", w); !errors.Is(err, ErrRequestMismatch) {
+		t.Fatalf("typed replay: %v", err)
+	}
+}

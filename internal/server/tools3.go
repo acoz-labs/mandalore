@@ -13,9 +13,9 @@ import (
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
 
-// The 3.0 tools (docs/design/3.0/05-mcp-surface.md). They are served beside
-// the 2.x memory tools until #296 PR 6 removes those; memory_context,
-// memory_withdraw, memory_restore and memory_move keep their names.
+// The 3.0 tools (docs/design/3.0/05-mcp-surface.md), the only memory tools
+// served since #296 PR 6b; memory_context, memory_withdraw, memory_restore
+// and memory_move keep their 2.x names.
 var (
 	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime"}
 	writeTools3 = []string{"memory_save", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore"}

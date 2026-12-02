@@ -209,8 +209,8 @@ func TestCorrectionErrorsByFormat(t *testing.T) {
 			refused(t, s, "missing", correct(func(w *Write) { w.Supersedes = []string{"revision-missing"} }), format.missing)
 			refused(t, s, "other record", correct(func(w *Write) { w.Supersedes = []string{other.ID} }), format.missing)
 			refused(t, s, "unknown record", correct(func(w *Write) { w.RecordID = "record-unknown" }), format.missing)
-			refused(t, s, "changed kind", correct(func(w *Write) { w.Kind = "decision" }), ErrInvalidInput, "memory_history")
-			refused(t, s, "changed scope", correct(func(w *Write) { w.Scope = &Scope{Kind: "project", ID: "project-example"} }), ErrInvalidInput, "memory_history")
+			refused(t, s, "changed kind", correct(func(w *Write) { w.Kind = "decision" }), ErrInvalidInput, "check it with get")
+			refused(t, s, "changed scope", correct(func(w *Write) { w.Scope = &Scope{Kind: "project", ID: "project-example"} }), ErrInvalidInput, "check it with get")
 			if _, err := s.RememberIdempotent("correct", correct(func(*Write) {})); err != nil {
 				t.Fatal(err)
 			}

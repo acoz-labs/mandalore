@@ -257,7 +257,7 @@ offers none.
 Server instructions are under 600 bytes and differ for
 read and read-write clients.
 
-Every write takes a required `request_id`
+Every memory write takes a required `request_id`
 (16–128 characters). A retry with identical input returns the original receipt;
 the same key with different input is refused with `request.conflict`. Keys are
 namespaced by client, and a key used by one write tool is refused by the

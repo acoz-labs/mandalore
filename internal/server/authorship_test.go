@@ -367,6 +367,11 @@ func TestTransportSessionNeedsASessionProtocol(t *testing.T) {
 	if transportSession(nil) != nil {
 		t.Error("no headers recorded a session")
 	}
+	// No protocol header at all means 2025-03-26, which has sessions; a
+	// 128-byte ID is the longest kept.
+	if got := transportSession(http.Header{sessionIDHeader: {strings.Repeat("Z", 128)}}); got == nil || len(*got) != 128 {
+		t.Error("a 128-byte ID without a protocol header wasn't recorded")
+	}
 }
 
 // #249 acceptance 3: a record and journal entry written before 2.4.0

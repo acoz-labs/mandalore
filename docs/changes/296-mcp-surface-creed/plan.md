@@ -612,7 +612,7 @@ of the 2.x tools in 6b, so neither review carries the other.
 
 ### PR 6b: removal of the 2.x memory tools (as built)
 
-- **Removal**: the 13 2.x memory tools leave the served list, their
+- **Removal**: the 9 2.x memory tools 3.0 replaced leave the served list, their
   descriptions and dispatch; `memory_move`, `memory_withdraw` and
   `memory_restore` stay under their names as 3.0 tools. The foundling
   tools and their `api` catalog stay, and so do the local CLI's memory
@@ -649,14 +649,22 @@ of the 2.x tools in 6b, so neither review carries the other.
   (`TestWritesRecordTheTransportSession`, the valid-header cases and the
   restart case of `TestSessionHeaderIsBoundedAndNeverFailsAWrite`) now
   assert the 3.0 behaviour: the write succeeds and records none, device and
-  harness are recorded, and reads return the authorship. Which headers name
-  a session keeps its unit test (`TestTransportSessionNeedsASessionProtocol`),
-  since the foundling promotions still use it.
+  harness are recorded, and reads return the authorship. Recording a
+  session stays proven where it still happens: a foundling promotion (still
+  a 2.x tool) with a valid header and no protocol header records it
+  (`TestLegacyFoundlingsReadFromConfiguredRoots`), and which headers name a
+  session, including a 128-byte ID with no protocol header, is
+  `TestTransportSessionNeedsASessionProtocol`'s.
   `TestTwoXAndThreeZeroWritesStayApart` makes its 2.x write through the
-  memory library with the key 2.x's tool used, as a pre-upgrade write.
-- **New test**: `TestWithdrawAndRestoreTakeARequestID` (retry, changed
+  memory library with client c1's own authorship and key, as a pre-upgrade
+  write, so only the generation differs (it fails without the `@3.0`
+  digest suffix, as does the new `TestTypedWritesAreAnotherGeneration`).
+- **New tests**: `TestWithdrawAndRestoreTakeARequestID` (retry, changed
   retry, no `request_id`, the withdraw's key on restore, one decision
-  stored, restore found again).
+  stored, restore found again) and, in `internal/memory`,
+  `TestChangeVisibilityIdempotent` (the same, plus a save's key on a
+  withdraw and the withdraw's key on a save) and
+  `TestTypedWritesAreAnotherGeneration`.
 - **Docs**: `docs/interface.md`, `docs/server.md` (the tools section for
   3.0) and `docs/foundlings.md`; the MCP-surface note's PR 6b build
   decisions.

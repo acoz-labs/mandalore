@@ -19,7 +19,8 @@ No live migration is implied.
 
 Development format2 adds `memory_withheld`, `memory_visibility_history`,
 `memory_withdraw` and
-`memory_restore` to the shared CLI and server contract. Ordinary format1 use remains
+`memory_restore` to the shared CLI and server contract (over MCP since 3.0,
+visibility history is read with `get`). Ordinary format1 use remains
 supported. These operations do not automatically upgrade a bank.
 
 For explicit historical inspection/restoration when the ID is unknown,
@@ -47,7 +48,9 @@ Mutation input contains `record_id`, explicit `expected_content_heads` and
 the supplied heads must still match under the writer lock. Each head list is
 bounded to 256 IDs and the reason to 4096 bytes. An empty visibility list must be
 supplied explicitly. Stale decisions fail with `memory.stale_heads`, not an
-automatic retry or timestamp winner. These are non-idempotent saves. CLI calls
+automatic retry or timestamp winner. Through the CLI these are
+non-idempotent saves; over MCP (3.0) they also take a `request_id`, and a
+retry returns the first receipt. CLI calls
 save locally; through the server, the server backs them up. Read-only rejects
 them before decoding. The receipt distinguishes event identity, resulting
 visibility, confirmed local durability and whether publication may have occurred. Partial or
@@ -57,7 +60,8 @@ retrying. Only these two MCP tools advertise the additional error receipt schema
 Withdrawal preserves content, provenance and Git history. It does not delete
 journals or source references, revoke offline copies, or remove already-read
 model context. Restore resolves the selected visibility heads, not conflicting
-content revisions. `memory_history` still exposes historical content; visibility
+content revisions. History (`get` over MCP, `mandalore memory history` in
+the CLI) still exposes historical content; visibility
 history supplies the separate decisions and their provenance, paged under a
 32 KiB result bound. Neither kind of history is automatically current guidance.
 

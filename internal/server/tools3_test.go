@@ -243,8 +243,8 @@ func TestMemoryContextThreeZeroInputs(t *testing.T) {
 }
 
 // Acceptance 1: every 2.x memory tool's job is done through the 3.0
-// surface, one row per tool; the 2.x tools stay served beside them until
-// #296 PR 6.
+// surface alone, one row per tool, and the 2.x names 3.0 replaced are gone
+// (#296 PR 6b).
 func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "acceptance1")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -421,15 +421,27 @@ func TestSearchMarksTruncation(t *testing.T) {
 	}
 }
 
-// The 2.x tools keep 2.x ID shapes beside the 3.0 tools, and one
-// request_id used by both is a conflict, not a replay of the other's
+// A 2.x tool's save made before the upgrade keeps 2.x ID shapes, and the
+// same request_id on memory_save is a conflict, not a replay of its
 // receipt.
 func TestTwoXAndThreeZeroWritesStayApart(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "generations")
-	// A 2.x save by client c1 before the upgrade, with the key 2.x's
-	// memory_remember gave it.
-	m := openSignetService(t, sig)
-	key, err := requestKey(Client{ID: "c1"}, "generation-request-1")
+	s, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	// A 2.x save by client c1 before the upgrade: c1's own authorship, the
+	// key 2.x's memory_remember gave it, and the untyped service it used.
+	// Only the generation differs from the memory_save below.
+	c1 := Client{ID: "c1", Kind: "claude-code", Scope: ScopeReadWrite}
+	g := s.signets["/mcp"]
+	author, err := g.author(c1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := g.memory.As(author)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := requestKey(c1, "generation-request-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,12 +450,9 @@ func TestTwoXAndThreeZeroWritesStayApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	twoX, err := m.RememberIdempotent(key, w)
-	m.Close()
 	if err != nil || !strings.HasPrefix(twoX.RecordID, "record-") || !strings.HasPrefix(twoX.ID, "revision-") {
 		t.Fatalf("2.x save: %+v %v", twoX, err)
 	}
-	_, h, _ := startServer(t, testConfig(t, sig))
-	session := connect(t, h, "/mcp", writeToken)
 	if code := failCode(t, session, "memory_save", saveArgs("generation-request-1", "A 2.x save")); code != "request.conflict" {
 		t.Errorf("the same request_id through memory_save: %s", code)
 	}
