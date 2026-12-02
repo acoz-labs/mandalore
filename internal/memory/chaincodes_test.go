@@ -3,11 +3,11 @@ package memory
 import (
 	"errors"
 	"fmt"
-	"sort"
-	"time"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func capture(t *testing.T, s *Service, key string, w ChaincodeWrite) ChaincodeReceipt {
