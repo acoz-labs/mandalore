@@ -18,8 +18,16 @@
 //     element or image the server still refuses is held aside the same
 //     way (until it changes), so it never stops the rest saving; any
 //     other refusal pauses sending, and a signed-out session stops it.
-//   - An element the page sent that lost to the stored one comes back in
-//     the response, and the page adopts it.
+//   - An owner's change never loses to the server's copy: when a newer
+//     server copy of an element the owner has changed but not yet saved
+//     arrives (in a push, or in an edit's response because the page's
+//     save lost the tie), the page reapplies the owner's change on top of
+//     it, one version higher, and saves that. The change is the keys the
+//     owner changed since the server copy the element derives from, so
+//     another party's change to other keys is kept too. (The server
+//     rewrites some input, an upper-case colour or link host, and stores
+//     it a version on: an owner's delete or move made before that copy
+//     arrived used to tie it and lose half the time.)
 //   - Links on elements open in a new tab, never in the page's own.
 import "./asset-path.js";
 import { createElement as h, useEffect } from "react";
@@ -39,6 +47,22 @@ const MAX_SIZE = 1e5;
 const MAX_FONT_SIZE = 1000;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const BLOB_PATH = /^\/b\/[0-9a-f]{64}$/;
+
+// rebase is the owner's change (the keys of mine that differ from base,
+// the server copy it was made from; every key when there was none) on top
+// of the server's newer copy, one version higher with a new nonce.
+const BOOKKEEPING = new Set(["version", "versionNonce", "updated"]);
+function rebase(mine, base, server) {
+  const out = { ...server };
+  for (const k of Object.keys(mine)) {
+    if (BOOKKEEPING.has(k)) continue;
+    if (!base || JSON.stringify(mine[k]) !== JSON.stringify(base[k])) out[k] = mine[k];
+  }
+  out.version = server.version + 1;
+  out.versionNonce = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+  out.updated = Date.now();
+  return out;
+}
 
 const wins = (a, b) => !b || a.version > b.version || (a.version === b.version && a.versionNonce < b.versionNonce);
 
@@ -106,6 +130,11 @@ function mount(container, { send, say, nonce }) {
   const heldIds = new Set();
   let stopped = false;
 
+  // base: the server's copy each element's local state derives from (the
+  // last one received or saved), what an unsaved change is measured
+  // against.
+  const base = new Map();
+
   const learn = (e) => {
     if (wins(e, known.get(e.id))) known.set(e.id, { version: e.version, versionNonce: e.versionNonce });
   };
@@ -158,7 +187,12 @@ function mount(container, { send, say, nonce }) {
     switch (r.result) {
       case "ok": {
         const lost = new Set((r.current || []).map((e) => e.id));
-        for (const e of sent) if (!lost.has(e.id)) learn(e);
+        for (const e of sent) {
+          if (!lost.has(e.id)) {
+            learn(e);
+            base.set(e.id, e);
+          }
+        }
         for (const id of Object.keys(batch.files)) knownFiles.add(id);
         if (lost.size) apply({ elements: r.current }, false);
         break;
@@ -217,9 +251,30 @@ function mount(container, { send, say, nonce }) {
 
   function apply(data, whole) {
     if (timer) flush();
+    const local = api.getSceneElementsIncludingDeleted();
+    // The owner's unsaved changes: elements changed since the copy the
+    // server holds, as far as the page knows.
+    const unsaved = new Map();
+    for (const e of local) if (!synced(e)) unsaved.set(e.id, e);
     const incoming = restoreElements(data.elements, null, { repairBindings: true });
+    const fromServer = new Map(incoming.map((e) => [e.id, e]));
+    let rebased = false;
     for (const e of data.elements) learn(e);
-    let next = reconcileElements(api.getSceneElementsIncludingDeleted(), incoming, api.getAppState());
+    let next = reconcileElements(local, incoming, api.getAppState()).map((e) => {
+      const server = fromServer.get(e.id);
+      if (!server) return e;
+      const mine = unsaved.get(e.id);
+      if (!mine) {
+        base.set(e.id, server);
+        return e;
+      }
+      if (e.version === mine.version && e.versionNonce === mine.versionNonce) return e; // the owner's change stands
+      // The server's copy won over the owner's unsaved change: reapply it.
+      const merged = rebase(mine, base.get(e.id), e);
+      base.set(e.id, server);
+      rebased = true;
+      return merged;
+    });
     if (whole) {
       // A connect's scene holds every live element: one this page had
       // synced that isn't in it was deleted while the page was away.
@@ -227,6 +282,7 @@ function mount(container, { send, say, nonce }) {
       next = next.filter((e) => live.has(e.id) || !known.has(e.id) || !synced(e));
     }
     api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
+    if (rebased) schedule(); // the reapplied changes go out in the next batch
     loadFiles(data.files);
   }
 
@@ -269,6 +325,17 @@ function mount(container, { send, say, nonce }) {
     flush,
     elements: () => (ready ? api.getSceneElements() : []),
     held: () => [...heldIds],
+    // For the browser test: add an element as if drawn, and change one as
+    // an owner's edit would (a new version, here with a chosen nonce).
+    testAdd: (raw) => {
+      const [e] = restoreElements([raw], null);
+      api.updateScene({ elements: [...api.getSceneElementsIncludingDeleted(), e], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+    },
+    testEdit: (id, props, nonce) => {
+      const next = api.getSceneElementsIncludingDeleted().map((e) =>
+        e.id === id ? { ...e, ...props, version: e.version + 1, versionNonce: nonce, updated: Date.now() } : e);
+      api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+    },
   };
 }
 

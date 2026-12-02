@@ -584,13 +584,24 @@ owner, with `via = 'page'`.
   the label, so a puck can be found by what it is about as well as by
   its words. A label counts only while the block's text is the one it
   was written for (11-droid.md, build decisions #312 PR 8).
-- **An edit before the echo of a normalized element can lose.** When the
-  server rewrites a page element (a key dropped, a colour's case), it
-  stores it a version on with a new nonce (#312 PR 5). An edit the page
-  makes to its own copy before that version streams back ties it, and
-  Excalidraw's rule (the lower nonce) settles the tie either way. Elements
-  the real Excalidraw makes are kept unchanged (the recorded elements'
-  test), so this arises only for an element the server normalizes. The
-  convergence test's page deletes only elements whose server copy it
-  holds; a flaky `bin/ci` run (one seed in many, under the race detector)
-  showed the race.
+- **An owner's change never loses to the server's copy** (#312 PR 8
+  review). The server rewrites some ordinary owner input (an upper-case
+  link host or hex colour, a link with a space or to the server itself, a
+  colour name off the list) and stores it a version on with a new nonce
+  (PR 5). An owner's delete or move made before that copy arrived tied
+  it, and Excalidraw's rule kept the server's copy half the time. Now,
+  when a newer server copy beats an element the owner has changed but
+  not yet saved (in a push, or in an edit's response), the page reapplies
+  the owner's change on top of it, one version higher with a new nonce,
+  and saves that. The change is the keys the owner changed since the
+  server copy the element derives from, so another party's change to
+  other keys stays. One rule on the page, with no copy of the server's
+  rewriting.
+  - **Proof:** `TestOwnerChangeBeatsTheServersRewrite` draws with each
+    rewrite and deletes or moves at once, with a nonce that loses the tie.
+    It fails on every case without the rule.
+  - **In the browser:** the browser test's board run does the same with
+    the real board module and fails without the rule.
+  - **Convergence:** `TestAgentAndPageConvergeOnOneBoard`'s page follows
+    the same rule and deletes elements whether or not their server copy
+    has reached it.

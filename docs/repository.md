@@ -274,6 +274,12 @@ Document any required deviation in `docs/development.md`.
   version must wait for such a field, or it sends the element without it
   and never again (#326 review). Check new Excalidraw versions with the
   browser test's large-image drop.
+- Excalidraw's merge rule alone drops an unsaved local change that loses
+  a tie. The board's page reapplies the owner's change on top of the
+  server's newer copy instead (#328 review): the server rewrites some
+  input and stores it a version on, so an owner's quick delete or move
+  lost half the time. A random convergence test hit it once in many
+  runs; `TestOwnerChangeBeatsTheServersRewrite` forces the tie.
 - A rasterizer's cost is the area it scans per draw call, not the shape's
   ink: draw each shape in its own box, and give every render a work
   budget (#327 attacker review: full-canvas shapes in a board within the
