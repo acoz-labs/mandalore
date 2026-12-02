@@ -230,7 +230,9 @@ owner, with `via = 'page'`.
   `item_ids` lists pucks (`puck`) and blocks (`block`).
 - **Positions** are fractional indexes in base 36 that never end in `0`,
   so a block can always go between two others; equal positions sort by
-  block ID.
+  block ID. A position is at most 64 characters: placing blocks again and
+  again at one spot lengthens it by about one character per five, and
+  past the cap the save asks for another spot.
 - **A puck belongs to a bounty** (a `project`, `account` or `task` scope)
   and keeps it. At most 200 live blocks, 50 changes per save.
 - **Blocks.** `html` blocks hold sanitized HTML that must keep some
@@ -243,5 +245,8 @@ owner, with `via = 'page'`.
 - **Search pieces** are an `html` block's text (tags dropped, a line per
   block element), split at about 4 KiB, under the puck's title, while the
   block is live and the puck unarchived. A retitle or (un)archive
-  reindexes every `html` block of the puck. The tool surface is in
+  reindexes every `html` block of the puck. Puck text is searched by
+  keyword only and isn't embedded: meaning search keeps its top hits
+  before filtering by class, so long pucks would crowd records out of the
+  per-prompt context. Embedding it waits for a class-aware vector search. The tool surface is in
   [the MCP surface](05-mcp-surface.md#build-decisions-issue-3-312-pr-3).

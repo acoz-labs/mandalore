@@ -79,14 +79,20 @@ type BlockReceipt struct {
 
 // Puck is a puck as get shows it: its live blocks in page order.
 type Puck struct {
-	PuckID    string     `json:"puck_id"`
-	Scope     Scope      `json:"scope"`
-	Title     string     `json:"title"`
-	Archived  bool       `json:"archived"`
-	Seq       int64      `json:"seq"`
-	Blocks    []Block    `json:"blocks"`
-	Takeaways []Takeaway `json:"takeaways"`
+	PuckID   string  `json:"puck_id"`
+	Scope    Scope   `json:"scope"`
+	Title    string  `json:"title"`
+	Archived bool    `json:"archived"`
+	Seq      int64   `json:"seq"`
+	Blocks   []Block `json:"blocks"`
+	// Takeaways are the newest MaxTakeaways records saved from the puck;
+	// TakeawayCount counts them all.
+	Takeaways     []Takeaway `json:"takeaways,omitempty"`
+	TakeawayCount int        `json:"takeaway_count"`
 }
+
+// MaxTakeaways is how many takeaways a puck read lists.
+const MaxTakeaways = 50
 
 // Block is one live block at its current version.
 type Block struct {
@@ -398,6 +404,9 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 		}
 		next.Position = between(last, "")
 	}
+	if len(next.Position) > maxPositionBytes {
+		return BlockReceipt{}, invalidInput("blocks[%d]: too many blocks were placed at this spot; place it after another block", i)
+	}
 	if cur == nil {
 		next.BlockID = signetdb.NewID("blk")
 		if _, err := tx.ExecContext(bg, "INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES (?, ?, ?, ?)",
@@ -467,6 +476,10 @@ func positionAfter(blocks []Block, after, self string) (string, error) {
 	}
 	return "", errors.New("after names no live block of this puck")
 }
+
+// maxPositionBytes bounds a position. Inserting again and again at one
+// spot lengthens positions by about one digit per five inserts.
+const maxPositionBytes = 64
 
 // positionDigits are a fractional index's digits, in sort order.
 const positionDigits = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -559,8 +572,11 @@ func (s *Service) Puck(id string) (Puck, error) {
 			}
 		}
 		p.Blocks = live
+		if err := q.QueryRowContext(bg, "SELECT count(*) FROM puck_refs WHERE puck_id = ?", id).Scan(&p.TakeawayCount); err != nil {
+			return p, err
+		}
 		rows, err := q.QueryContext(bg, `SELECT r.record_id, f.revision_id, COALESCE(f.block_id, '') FROM puck_refs f
-			JOIN revisions r ON r.revision_id = f.revision_id WHERE f.puck_id = ? ORDER BY f.revision_id`, id)
+			JOIN revisions r ON r.revision_id = f.revision_id WHERE f.puck_id = ? ORDER BY r.rowid DESC LIMIT ?`, id, MaxTakeaways)
 		if err != nil {
 			return p, err
 		}
@@ -587,7 +603,10 @@ func (s *Service) BountyPucks(scope Scope, limit int) ([]PuckSummary, error) {
 		rows, err := q.QueryContext(bg, `SELECT p.puck_id, v.title, s.seq FROM pucks p
 			JOIN puck_versions v ON v.puck_id = p.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = v.version_id)
 			JOIN puck_sequences s ON s.puck_id = p.puck_id
-			WHERE p.scope = ? AND v.archived = 0 ORDER BY v.rowid DESC, p.puck_id LIMIT ?`, scopeKey(scope), limit)
+			WHERE p.scope = ? AND v.archived = 0
+			ORDER BY max((SELECT rowid FROM writes WHERE write_id = v.write_id),
+				COALESCE((SELECT max(w.rowid) FROM block_versions bv JOIN puck_blocks b ON b.block_id = bv.block_id
+					JOIN writes w ON w.write_id = bv.write_id WHERE b.puck_id = p.puck_id), 0)) DESC, p.puck_id LIMIT ?`, scopeKey(scope), limit)
 		if err != nil {
 			return out, err
 		}
@@ -656,11 +675,12 @@ func (s *Service) SearchPucks(query string, scope *Scope, limit int) ([]PuckHit,
 // putPuckRef links a revision to the puck (and block) its takeaway came
 // from, in the revision's transaction.
 func putPuckRef(tx *signetdb.Tx, revisionID string, l PuckLink) error {
-	var scope string
-	if err := tx.QueryRowContext(bg, "SELECT scope FROM pucks WHERE puck_id = ?", l.PuckID).Scan(&scope); errors.Is(err, sql.ErrNoRows) {
-		return invalidInput("puck names no puck in this signet")
-	} else if err != nil {
+	var n int
+	if err := tx.QueryRowContext(bg, "SELECT count(*) FROM pucks WHERE puck_id = ?", l.PuckID).Scan(&n); err != nil {
 		return err
+	}
+	if n == 0 {
+		return invalidInput("puck names no puck in this signet")
 	}
 	var block any
 	if l.BlockID != "" {

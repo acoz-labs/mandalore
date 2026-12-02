@@ -234,6 +234,13 @@ func TestPuckTextInSearch(t *testing.T) {
 	if len(find("medlar", nil)) != 1 || len(find("medlar", &Scope{Kind: "project", ID: "elsewhere"})) != 0 {
 		t.Fatal("scope filter")
 	}
+	// Puck text is found by keyword only: it isn't queued for vectors,
+	// which would crowd records out of meaning search.
+	var queued int
+	s.store.db.db.Reader().QueryRow("SELECT count(*) FROM embed_queue WHERE item_id LIKE 'blk-%'").Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("%d puck pieces queued for embedding", queued)
+	}
 	indexExact(t, s)
 	// A retitle reindexes; archiving takes the text out; unarchiving brings
 	// it back.
@@ -324,6 +331,13 @@ func TestBountyPucks(t *testing.T) {
 	list, err := s.BountyPucks(orchard, 10)
 	if err != nil || len(list) != 1 || list[0].PuckID != a.PuckID {
 		t.Fatalf("bounty pucks: %+v %v", list, err)
+	}
+	// Most recently changed first: a block change counts, not only a
+	// retitle.
+	c := savePuck(t, s, "puck-bounty-0005", PuckWrite{Scope: &orchard, Title: str("C2")})
+	savePuck(t, s, "puck-bounty-0006", PuckWrite{PuckID: a.PuckID, Blocks: []BlockWrite{{Type: "todos"}}})
+	if list, _ = s.BountyPucks(orchard, 10); len(list) != 2 || list[0].PuckID != a.PuckID || list[1].PuckID != c.PuckID {
+		t.Fatalf("order after a block change: %+v", list)
 	}
 	// item_ids knows pucks and blocks, and signet check agrees.
 	types, err := s.ItemTypes(a.PuckID)

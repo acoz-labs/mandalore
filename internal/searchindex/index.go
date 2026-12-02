@@ -267,7 +267,12 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 			return err
 		}
 		// A new or changed piece is searchable by keyword at once; its
-		// vector waits in the queue, first in line (priority 0).
+		// vector waits in the queue, first in line (priority 0). Puck text
+		// isn't embedded: meaning search keeps its top hits before it
+		// filters by class, so long pucks would crowd records out.
+		if it.Class == ClassPuck {
+			continue
+		}
 		if err := queue(ctx, tx, it.ItemID); err != nil {
 			return err
 		}
@@ -318,7 +323,7 @@ func replace(ctx context.Context, tx Querier, class, owner string, items []item)
 		kept[it.ItemID] = true
 	}
 	for _, id := range old {
-		if kept[id] {
+		if kept[id] || class == ClassPuck {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM embeddings WHERE item_id = ?", id); err != nil {

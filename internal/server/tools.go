@@ -382,7 +382,13 @@ func saveFailure(err error) api.Envelope {
 	}
 	if stale := (*memory.StaleBlockError)(nil); errors.As(err, &stale) {
 		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
-		out.Error.StaleBlock = &stale.Current
+		current := stale.Current
+		out.Error.StaleBlock = &current
+		if !fitsJSON(out, api.MaxOutputBytes-1024) {
+			// The version is what a retry needs; get reads the HTML.
+			current.HTML = nil
+			out.Error.Message = stale.Error() + "; nothing was saved. The current html is left out; read it with get."
+		}
 		return out
 	}
 	if errors.Is(err, memory.ErrStaleHeads) {

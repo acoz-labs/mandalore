@@ -107,3 +107,49 @@ func TestPuckSaveOverMCP(t *testing.T) {
 		}
 	}
 }
+
+// get pages a puck's blocks: every block is read once by following
+// next_offset, a page always holds at least one block while any remain,
+// and takeaways come on the first page. HTML whose JSON escaping would not
+// fit a page is refused on save, so every block saved over MCP is
+// readable over MCP.
+func TestPuckGetPaging(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "paging")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	// Each & becomes &amp; and then &amp; in JSON: 2,000 of them are
+	// about 20 KB of result from 2 KB of input.
+	block := map[string]any{"type": "html", "html": "<p>" + strings.Repeat("&", 2000) + "</p>"}
+	r := okResult(t, session, "puck_save", map[string]any{"request_id": "puck-paging-0000001", "puck": map[string]any{"scope": orchardScope, "title": "Paging",
+		"blocks": []any{block, block, block, block, block, block}}})
+	puck := r["puck_id"].(string)
+	okResult(t, session, "memory_save", map[string]any{"request_id": "puck-paging-0000002", "puck": map[string]any{"puck_id": puck}, "record": map[string]any{
+		"kind": "fact", "summary": "Paged", "body": "Six blocks.", "basis": "observation", "reason": "Synthetic", "scope": orchardScope}})
+	seen, pages := 0, 0
+	offset := 0
+	for {
+		p := okResult(t, session, "get", map[string]any{"id": puck, "offset": offset, "limit": 50})["puck"].(map[string]any)
+		blocks := p["blocks"].([]any)
+		if len(blocks) == 0 {
+			t.Fatalf("an empty page at offset %d", offset)
+		}
+		if _, has := p["takeaways"]; (pages == 0) != has {
+			t.Fatalf("page %d takeaways: %v", pages, p["takeaways"])
+		}
+		seen += len(blocks)
+		pages++
+		next, ok := p["next_offset"].(float64)
+		if !ok {
+			break
+		}
+		offset = int(next)
+	}
+	if seen != 6 || pages < 2 {
+		t.Fatalf("read %d blocks in %d pages", seen, pages)
+	}
+	// A block whose escaped HTML would not fit a page is refused.
+	big := map[string]any{"type": "html", "html": "<p>" + strings.Repeat("&", 6000) + "</p>"}
+	if code := failCode(t, session, "puck_save", map[string]any{"request_id": "puck-paging-0000003", "puck": map[string]any{"puck_id": puck, "blocks": []any{big}}}); code != "limit.exceeded" {
+		t.Fatalf("unreadable block: %s", code)
+	}
+}

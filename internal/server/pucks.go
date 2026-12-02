@@ -53,6 +53,9 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 		case err != nil:
 			return api.Failure("input.invalid", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
 		}
+		if n := encodedLen(res.HTML); n > maxReadableHTML {
+			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: the sanitized html is "+itoa(n)+" bytes as JSON; the limit is "+itoa(maxReadableHTML)+" so get can return it; nothing was saved.", false)
+		}
 		b.HTML = &res.HTML
 		for _, r := range res.Removed {
 			b.Sanitized = append(b.Sanitized, memory.Removal{What: r.What, Count: r.Count})
@@ -84,10 +87,23 @@ type PuckView struct {
 }
 
 // getPuckBytes is a puck page's budget: as much as a tool result may
-// carry. A block too large for it can't be read over MCP; puck_save's
-// request has the same 64 KiB bound, so one written over MCP fits.
+// carry.
 const getPuckBytes = api.MaxOutputBytes - 1024
 
+// maxReadableHTML bounds a block's HTML as JSON encodes it (escaping can
+// make it several times longer), so a block saved over MCP always fits a
+// page of its own with the puck's other fields.
+const maxReadableHTML = getPuckBytes - 16<<10
+
+// encodedLen is how long s is as a JSON string.
+func encodedLen(s string) int {
+	b, _ := json.Marshal(s)
+	return len(b)
+}
+
+// getPuck reads a page of a puck's blocks: from offset, at most limit,
+// as many as fit, and at least one while any remain. Takeaways come on
+// the first page.
 func (s *signet) getPuck(id string, offset, limit int) api.Envelope {
 	p, err := s.memory.Puck(id)
 	if err != nil {
@@ -97,21 +113,40 @@ func (s *signet) getPuck(id string, offset, limit int) api.Envelope {
 		return api.Failure("store.unavailable", "Cannot read the puck.", true)
 	}
 	all := p.Blocks
-	if offset > len(all) {
-		offset = len(all)
+	offset = min(offset, len(all))
+	if offset > 0 {
+		p.Takeaways = nil
 	}
-	for n := min(limit, len(all)-offset); n >= 0; n-- {
-		p.Blocks = all[offset : offset+n]
-		out := GetResult{Type: "puck", Puck: &PuckView{Puck: p, Link: s.puckLink(p.PuckID)}}
-		if offset+n < len(all) {
-			next := offset + n
-			out.Puck.NextOffset = &next
-		}
-		if fitsJSON(api.Success(out), getPuckBytes) {
-			return api.Success(out)
-		}
+	p.Blocks = []memory.Block{}
+	view := &PuckView{Puck: p, Link: s.puckLink(p.PuckID)}
+	next := len(all)
+	view.NextOffset = &next // room for the field while sizing
+	base, err := json.Marshal(api.Success(GetResult{Type: "puck", Puck: view}))
+	if err != nil {
+		return api.Failure("output.invalid", "Cannot encode the puck.", false)
 	}
-	return api.Failure("output.invalid", "The puck's page doesn't fit; read it with a smaller limit.", false)
+	size := len(base)
+	end := offset
+	for end < len(all) && end-offset < limit {
+		b, err := json.Marshal(all[end])
+		if err != nil {
+			return api.Failure("output.invalid", "Cannot encode the puck.", false)
+		}
+		if size+len(b)+1 > getPuckBytes {
+			break
+		}
+		size += len(b) + 1
+		end++
+	}
+	if end == offset && offset < len(all) {
+		return api.Failure("output.invalid", "Block "+all[offset].BlockID+" is too large to read over MCP.", false)
+	}
+	view.Blocks = all[offset:end]
+	view.NextOffset = nil
+	if end < len(all) {
+		view.NextOffset = &end
+	}
+	return api.Success(GetResult{Type: "puck", Puck: view})
 }
 
 // PuckHitView is a search hit in puck text, with the page link.

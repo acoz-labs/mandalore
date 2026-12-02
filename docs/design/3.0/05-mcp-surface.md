@@ -182,19 +182,25 @@ that work across every kind of item.
 - **One sequence number per save.** Every change in one `puck_save`
   takes the same next number, so a page applies a save as one step.
 - **Effective HTML size over MCP.** A block's stored limit is 256 KiB,
-  but an MCP request body is capped at 64 KiB and a tool result too, so
-  a block written or read over MCP is bounded near 60 KiB. Raising the
-  cap is left until a real page needs it.
+  but an MCP request body is capped at 64 KiB and a tool result too.
+  `puck_save` refuses a block whose sanitized HTML, as JSON encodes it,
+  is over 47 KiB (`limit.exceeded`), so every block saved over MCP can be
+  read back over MCP; JSON escaping can make HTML several times longer.
+  Raising the caps is left until a real page needs it.
 - **`get` on a puck** returns its title, archive state, `seq`, live
-  blocks in page order with their versions, the records saved from it
-  (`takeaways`) and its `link`, paging blocks with `offset` and `limit`
-  within a tool result's 64 KiB.
+  blocks in page order with their versions, and its `link`, paging blocks
+  with `offset` and `limit` within a tool result's 64 KiB; a page holds at
+  least one block while any remain. The first page also lists the newest
+  50 records saved from the puck (`takeaways`) and how many there are
+  (`takeaway_count`). An `item.stale` error that would not fit a result
+  leaves the current block's HTML out and says so.
 - **`search` with `in: ["puck"]`** returns puck text in its own `pucks`
   list, after records, as journal entries are: each hit is a piece of an
   `html` block with its puck's title, scope and link. Archived pucks and
   removed blocks aren't searchable.
 - **`bounty_prime`** adds the bounty's 10 most recently changed
-  unarchived pucks with their links.
+  unarchived pucks with their links (a title, archive or block change
+  counts).
 - **`memory_save`'s `puck`** (`puck_id`, optional `block_id`) sits beside
   `record` and is stored in `puck_refs`; a puck or block of another puck
   is `input.invalid` and nothing is saved. It joins the request digest
