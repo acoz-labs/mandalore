@@ -105,6 +105,59 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   agent captures the page, which makes a full chain code with a snapshot.
 - At most 20,000 bookmarks per import.
 
+### Build decisions (issue 4, #330 PR 4)
+
+- **The fetcher** (`internal/fetch`, a library until PR 5 calls it). Every
+  check is an allow-list:
+  - **Addresses.** IPv4 is public only outside every IANA
+    special-purpose block (this network, private, shared, loopback,
+    link-local, IETF protocol assignments, documentation, AS112, AMT,
+    the 6to4 relay, benchmarking, multicast, reserved and broadcast).
+    IPv6 is public only inside `2000::/3` and outside `2001::/23`,
+    `2001:db8::/32`, `2002::/16`, `2620:4f:8000::/48` and `3fff::/20`.
+    `2001::/23` is refused whole, Teredo, benchmarking and ORCHID among
+    it. Every form that embeds an IPv4 address (mapped, compatible,
+    NAT64) lies outside `2000::/3`, so it's refused, never unwrapped. An
+    address with a zone is refused.
+  - **Host forms, before any lookup.** Refused: `localhost` and
+    `*.localhost` (trailing dot or not), an IPv6 literal with a zone, and
+    any host the WHATWG URL rule reads as IPv4 (a last label of digits
+    or `0x` hex) that isn't a canonical dotted quad. So `2130706433`,
+    `0x7f.1`, `127.1` and `0177.0.0.1` never reach a resolver that might
+    read them as an address.
+  - **Connections.** The transport's dialer resolves the name once
+    through an injected resolver, refuses the whole name if any answer
+    isn't public, and connects to the checked address, never to the name.
+    The socket's `Control` hook checks the address again as it connects.
+  - **Requests.** No proxy (the environment's is ignored), no cookie
+    jar, `Authorization` and `Cookie` stripped on every redirect, URLs
+    with user info refused, `Accept-Encoding: identity`, and any other
+    content coding refused (nothing is decompressed).
+  - **Bounds.**
+    - Response headers: at most 64 KiB.
+    - Body: read through a 10 MiB + 1 limit; a larger body, or a larger
+      declared `Content-Length`, is refused as a size limit, never cut.
+    - A 15 s deadline over the whole exchange.
+    - At most 5 redirects, each URL checked like the first.
+    - At most 4 fetches at once.
+  - **Types.** The allow-list is checked on the declared type and the
+    body. A PDF or image must start with its magic bytes; a text type
+    whose body is binary is refused; with no declared type, the sniffed
+    one is used if it's on the list.
+- **Errors.**
+  - **Refused** means retrying can't help: the tool will answer
+    `input.invalid`, or `limit.exceeded` when `Limit` marks a size
+    refusal. That covers a scheme, port, host or address, a type,
+    redirects, a content coding, and an HTTP status other than 2xx
+    except 429 and 5xx.
+  - **Failed** may work later (`capture.failed`): a timeout, a
+    connection or resolution failure, 429 or 5xx, or a busy fetcher.
+- **Tests** reach only local servers. A resolver the test controls hands
+  out public-looking addresses, and the test's dial routes each one to a
+  local listener, failing the test if anything non-public is ever
+  dialled. The host-form rows run through the production resolver to
+  show it's never asked.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep
