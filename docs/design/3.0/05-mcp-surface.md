@@ -256,9 +256,8 @@ that work across every kind of item.
     overrides or zero-width marks).
   - `media_type` is any valid `type/subtype`, at most 256 bytes as
     stored.
-  - `content` is standard, padded base64 with no line breaks, at most
-    8 MiB of file. Until PR 3 raises the request limit, a tool call
-    carries about 23 KiB.
+  - `content` is standard, padded base64 with no escapes or line breaks,
+    at most 8 MiB of file (see "Large uploads" below, #330 PR 3).
   - `archived: true` makes a version with no file; new `content`
     restores it.
 
@@ -293,6 +292,57 @@ that work across every kind of item.
   at most 50, in order) and its attachments (at most 20, newest change
   first); `get` reads the rest.
 
+### Build decisions (issue 4, #330 PR 3)
+
+- **Large uploads.** An MCP request body is read by the server, after
+  authentication, never before; nothing earlier reads it.
+  - **Every request.** The first 64 KiB are read under a 30 s deadline,
+    with at most 8 bodies being read at once per device (a request
+    leaves the count once its body is in, so long-lived streams such as
+    `subscriptions/listen` hold no place, nor keep heavy upkeep waiting).
+  - **Who may send more.** A body past 64 KiB must be one `tools/call` of
+    `attachment_save` or `chaincode_capture`, with `method` and
+    `params.name` before the arguments. The Go SDK's client sends them so,
+    and a test proves it. The client must be offered the tool (write
+    access, not the droid); anything else is 413.
+  - **Slots.** A large body then takes its device's one large-body slot
+    (busy: 503 at once) and the server's one (waited for 10 s, else 503
+    with `Retry-After`). Both are held until the response is written.
+  - **The rest of the body.** Up to 11 MiB in all, declared by
+    `Content-Length` (a chunked large body is 411) and read into one
+    buffer of that size, under a deadline of 30 s plus 1 s per 256 KiB
+    (74 s for 11 MiB), which is cleared once the body is in. A slow sender
+    gives the server's slot back rather than keeping it.
+  - **One tool.** `method` and `params.name` are read with no key twice
+    in the prefix, and the call is pinned to that tool: if the SDK
+    dispatches another (a duplicate key past the prefix), it is
+    `input.invalid`.
+  - **The SDK.** It reads that one buffer. Its own limit is a second
+    bound: 11 MiB only for clients offered the tools, 64 KiB for the
+    rest.
+  - **Refusals.** Every refusal (4xx or 5xx) closes the connection. When
+    nothing read the body, the server takes the connection over after the
+    reply and closes it: net/http would otherwise read up to 256 KiB of a
+    refused body to keep the connection, even with `Connection: close`.
+    So a refused body, an unauthenticated one included, is never read
+    past the server's first buffer (a counting-listener test).
+- **The upload's own copies.** `attachment_save` reads `content` in place
+  and runs the strict decoder on the input with `content` blanked. The
+  write's digest covers the content's SHA-256, not its base64.
+- **Peak memory**, measured with an 8 MiB file and a second upload
+  arriving: 213 MiB of Go heap in use above the start, garbage and the in-process test clients' JSON encoding included.
+  About 85 MiB of that is live:
+  - the server's buffer;
+  - the SDK's two reads of the body;
+  - the SDK's copies of `params` and of the arguments;
+  - the decoded file;
+  - SQLite's bind.
+
+  One large request runs at a time, so that is the bound. A test holds it
+  under 320 MiB in `bin/ci`'s plain step.
+- **HTTP/1.1 only.** The server configures no HTTP/2 or h2c, and a test
+  shows h2c refused; the deadlines and slots assume HTTP/1.1.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are
@@ -326,10 +376,9 @@ that work across every kind of item.
 
 ## Open questions
 
-- **Large uploads.** `attachment_save` and `chaincode_capture` carry files as
-  base64 inside the tool call, up to 8 MiB, below the 25 MiB a blob may
-  hold. Larger files would need a one-time upload URL; decide when a real
-  need appears.
+- **Large uploads.** Settled by the requester (#330): files ride in the
+  tool call as base64, up to 8 MiB; see the build decisions (#330 PR 3).
+  A one-time upload URL stays the way to go past that.
 - **Hook output shapes.** `hook-json` covers the harness that needs JSON
   today. If another harness needs a different envelope, add a shape rather
   than a harness-specific tool. (Build 2: `hook-json` and `text`.)

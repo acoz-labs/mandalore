@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/extract"
@@ -103,9 +106,9 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 	if refusedToDroid(c, "attachment_save") {
 		return api.Failure("access.denied", "A droid installation writes only through droid_report.", false)
 	}
-	var in AttachmentSaveInput
-	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
-		return api.Failure("input.invalid", "Invalid attachment_save input.", false)
+	in, content, err := decodeAttachmentSave(raw)
+	if err != nil {
+		return api.Failure("input.invalid", err.Error(), false)
 	}
 	key, err := requestKey(c, in.RequestID)
 	if err != nil {
@@ -113,15 +116,16 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 	}
 	a := in.Attachment
 	w := memory.AttachmentWrite{AttachmentID: a.AttachmentID, Scope: a.Scope, BaseVersion: a.BaseVersion, Name: a.Name, MediaType: a.MediaType, Note: a.Note, Archived: a.Archived}
-	if a.Content != nil {
-		if len(*a.Content) > base64.StdEncoding.EncodedLen(memory.MaxAttachmentBytes) {
+	if content != nil {
+		if len(content) > base64.StdEncoding.EncodedLen(memory.MaxAttachmentBytes) {
 			return api.Failure("limit.exceeded", "content is over the 8 MiB limit; nothing was saved.", false)
 		}
-		data, err := base64.StdEncoding.Strict().DecodeString(*a.Content)
-		if err != nil {
+		data := make([]byte, base64.StdEncoding.DecodedLen(len(content)))
+		n, err := base64.StdEncoding.Strict().Decode(data, content)
+		if err != nil || bytes.ContainsAny(content, "\r\n") {
 			return api.Failure("input.invalid", "content is standard, padded base64 with no line breaks; nothing was saved.", false)
 		}
-		w.Content = data
+		w.Content = data[:n]
 	}
 	// Everything a save would refuse is refused before the extractor's one
 	// slot is used: the write's own fields, then a stale base version.
@@ -150,6 +154,54 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 		return itemFailure(err)
 	}
 	return api.Success(AttachmentSaveReceipt{SignetID: m.ID(), AttachmentReceipt: r, Link: s.blobLink(r.SHA256), Durable: true, Backup: s.wrote()})
+}
+
+// rawString keeps a JSON string value's bytes as the decoder hands them
+// over, quotes included, without copying them.
+type rawString struct{ data []byte }
+
+func (r *rawString) UnmarshalJSON(b []byte) error { r.data = b; return nil }
+
+// decodeAttachmentSave decodes attachment_save's input without copying
+// its content (up to 10.67 MiB of base64) the several times the strict
+// decoder would: the content's bytes are found in place, and the strict
+// decoder checks everything else (unknown fields, duplicate keys, types)
+// on a copy of the input with the content blanked. It returns the
+// content's base64, or nil when there is none.
+func decodeAttachmentSave(raw []byte) (AttachmentSaveInput, []byte, error) {
+	var in AttachmentSaveInput
+	invalid := errors.New("Invalid attachment_save input.")
+	if len(raw) > maxLargeBody || !utf8.Valid(raw) {
+		return in, nil, invalid
+	}
+	var lean struct {
+		Attachment struct {
+			Content *rawString `json:"content"`
+		} `json:"attachment"`
+	}
+	if err := json.Unmarshal(raw, &lean); err != nil {
+		return in, nil, invalid
+	}
+	skeleton := raw
+	var content []byte
+	if c := lean.Attachment.Content; c != nil && c.data != nil && string(c.data) != "null" {
+		v := c.data
+		// The value aliases raw: find where, without searching.
+		start := cap(raw) - cap(v)
+		if len(v) < 2 || start < 0 || start+len(v) > len(raw) || &raw[start] != &v[0] || v[0] != '"' || v[len(v)-1] != '"' {
+			return in, nil, invalid
+		}
+		content = v[1 : len(v)-1]
+		if bytes.IndexByte(content, '\\') >= 0 {
+			return in, nil, errors.New("content is standard, padded base64 with no escapes or line breaks; nothing was saved")
+		}
+		skeleton = make([]byte, 0, len(raw)-len(content))
+		skeleton = append(append(append(skeleton, raw[:start]...), `""`...), raw[start+len(v):]...)
+	}
+	if strictjson.Decode(skeleton, &in, api.MaxInputBytes) != nil {
+		return in, nil, invalid
+	}
+	return in, content, nil
 }
 
 // attachmentText extracts the text a save would store: for new content,

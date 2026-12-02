@@ -63,6 +63,9 @@ type Server struct {
 	embedding sync.WaitGroup
 	// extractor extracts attachment and chain-code text in a bounded child.
 	extractor *extract.Runner
+	// bodies admits MCP request bodies: per-device counts and the
+	// large-body slots (bodies.go).
+	bodies *bodyGate
 	// gate is the per-prompt gate; judge runs its second stage's model,
 	// nil without one.
 	gate  Gate
@@ -147,6 +150,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		return nil, fmt.Errorf("gate: %w", err)
 	}
 	s.observations = newObservations()
+	s.bodies = newBodyGate()
 	// The extractor's child is this binary, resolved now, at start.
 	exe, err := os.Executable()
 	if err != nil {
@@ -382,6 +386,11 @@ func (s *Server) wait() {
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refusal := &closeOnRefusal{ResponseWriter: w}
+		w = refusal
+		body := &readMark{ReadCloser: r.Body}
+		r.Body = body
+		defer refusal.finish(body)
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/healthz" {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -454,11 +463,40 @@ func crossOrigin(path string) bool {
 
 // serve runs an authenticated client's MCP request.
 func (g *signet) serve(c Client, w http.ResponseWriter, r *http.Request) {
-	// A POST is a tool call or another client request; heavy upkeep waits
-	// for none to be in flight. A long-lived GET stream isn't counted.
-	if r.Method == http.MethodPost && g.inflight != nil {
+	// Heavy upkeep waits for no tool call to be in flight, from the
+	// moment its body starts to arrive; a listen stream, once its method
+	// shows, isn't one and would otherwise keep upkeep waiting.
+	counted := r.Method == http.MethodPost && g.inflight != nil
+	if counted {
 		g.inflight.Add(1)
-		defer g.inflight.Add(-1)
+		defer func() {
+			if counted {
+				g.inflight.Add(-1)
+			}
+		}()
+	}
+	if r.Method == http.MethodPost {
+		// A device has at most perDeviceInFlight bodies being read at
+		// once; it leaves the count once its body is in, so a long-lived
+		// stream (subscriptions/listen) never holds a place.
+		leave, ok := g.server.bodies.enter(c.device())
+		if !ok {
+			earlyRefusal(w, http.StatusServiceUnavailable, "too many requests from this device are sending their bodies")
+			return
+		}
+		read, ok := g.server.readBody(c, w, r)
+		leave()
+		if !ok {
+			return
+		}
+		r = read.request
+		// Held until the response is written: the read, the parse, the
+		// tool and extraction all count against the large-body slot.
+		defer read.release()
+		if counted && read.method == "subscriptions/listen" {
+			g.inflight.Add(-1)
+			counted = false
+		}
 	}
 	g.mu.Lock()
 	h := g.handler(c)
