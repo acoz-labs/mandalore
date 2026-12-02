@@ -98,7 +98,7 @@ func hybridEvalEngine(ctx context.Context, m *memory.Service, client *embedder.C
 // second stage with deadline (the evaluation's own, generous like its
 // embedding deadline, or judgeDeadline when zero). Explicit search has no
 // gate and ranks as EvaluationEngineHybrid's does.
-func EvaluationEngineFitted(ctx context.Context, m *memory.Service, client, judge *embedder.Client, deadline time.Duration) (evaluation.Engine, error) {
+func EvaluationEngineFitted(ctx context.Context, m *memory.Service, client, judge *embedder.Client, judgeVersion string, deadline time.Duration) (evaluation.Engine, error) {
 	e, err := hybridEvalEngine(ctx, m, client)
 	if err != nil {
 		return nil, err
@@ -107,7 +107,7 @@ func EvaluationEngineFitted(ctx context.Context, m *memory.Service, client, judg
 	if err != nil {
 		return nil, err
 	}
-	g := fittedGate{fit: fit, deadline: deadline}
+	g := fittedGate{fit: fit, deadline: deadline, judgeVersion: judgeVersion}
 	if judge != nil {
 		g.judge = judge.Judge
 	}

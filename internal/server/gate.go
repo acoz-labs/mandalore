@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/embedder"
@@ -86,22 +85,30 @@ type fittedGate struct {
 	// deadline is the second stage's, judgeDeadline unless a test or the
 	// evaluation sets it.
 	deadline time.Duration
+	// judgeVersion names the second stage's model, so reports of two
+	// second stages can be told apart.
+	judgeVersion string
 }
 
 func (g fittedGate) Version() string {
 	v := g.fit.Version
 	if g.judge != nil {
-		v += "+second-stage"
+		v += "+second-stage:" + g.judgeVersion
 	}
 	return v
 }
 
 // Leads: the fitted gate scores the prompt once; the rules' either-or
-// leads are part of 2.x's rules, not of its signals.
-func (g fittedGate) Leads() bool { return false }
+// leads are part of 2.x's rules, not of its signals. Where it falls back
+// to the rules, it is the rules in full, either-or leads included.
+func (g fittedGate) Leads(in gateInput) bool { return fallsBack(in) }
+
+// fallsBack reports whether the fitted gate leaves a prompt to the rules:
+// no meaning ranking, or no significant term.
+func fallsBack(in gateInput) bool { return len(in.meaning.ids) == 0 || len(in.packets) == 0 }
 
 func (g fittedGate) Choose(in gateInput) ([]memory.Revision, []memory.RevisionConflict) {
-	if len(in.meaning.ids) == 0 || len(in.packets) == 0 {
+	if fallsBack(in) {
 		return rulesGate{}.Choose(in)
 	}
 	score := g.fit.Score(signalsOf(in))
@@ -195,9 +202,10 @@ func (g fittedGate) candidates(in gateInput) ([]memory.Revision, []memory.Revisi
 	return out, conflicts
 }
 
-// ask puts each candidate to the second stage at once, within the
-// deadline, and keeps those it answers yes for, in order. A timeout or an
-// error is no.
+// ask puts each candidate to the second stage at once and keeps those it
+// answers yes for by the deadline, in order. A timeout or an error is no;
+// the prompt never waits past the deadline, even for a judge that ignores
+// its context.
 func (g fittedGate) ask(prompt string, candidates []memory.Revision) []memory.Revision {
 	deadline := g.deadline
 	if deadline == 0 {
@@ -205,17 +213,27 @@ func (g fittedGate) ask(prompt string, candidates []memory.Revision) []memory.Re
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	yes := make([]bool, len(candidates))
-	var wg sync.WaitGroup
+	type answer struct {
+		i   int
+		yes bool
+	}
+	answers := make(chan answer, len(candidates))
 	for i, r := range candidates {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
 			ok, err := g.judge(ctx, prompt, r.Summary+"\n"+r.Body)
-			yes[i] = err == nil && ok && ctx.Err() == nil
+			answers <- answer{i, err == nil && ok}
 		}()
 	}
-	wg.Wait()
+	yes := make([]bool, len(candidates))
+collect:
+	for range candidates {
+		select {
+		case a := <-answers:
+			yes[a.i] = a.yes
+		case <-ctx.Done():
+			break collect
+		}
+	}
 	var out []memory.Revision
 	for i, r := range candidates {
 		if yes[i] {
@@ -237,6 +255,7 @@ func newGate(c *GateConfig, judge func() *embedder.Client) (Gate, error) {
 	}
 	g := fittedGate{fit: fit}
 	if c.SecondStage != nil {
+		g.judgeVersion = c.SecondStage.Version()
 		g.judge = func(ctx context.Context, prompt, text string) (bool, error) {
 			client := judge()
 			if client == nil {

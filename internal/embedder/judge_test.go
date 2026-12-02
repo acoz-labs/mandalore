@@ -19,7 +19,8 @@ func TestJudge(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in chatRequest
 		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(r.Body).Decode(&in) != nil || len(in.Messages) != 2 ||
-			in.MaxTokens > 2 || in.Temperature != 0 || !strings.Contains(in.Messages[1].Content, "the prompt") || !strings.Contains(in.Messages[1].Content, "the note") {
+			in.MaxTokens > 2 || in.Temperature != 0 || !strings.Contains(in.Messages[1].Content, "the prompt") || !strings.Contains(in.Messages[1].Content, "the note") ||
+			len(in.Messages[1].Content) > JudgePromptBytes+JudgeNoteBytes+100 {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -43,6 +44,14 @@ func TestJudge(t *testing.T) {
 		if got, err := ask(one(content), 200); err != nil || got != want {
 			t.Errorf("%q: %v %v", content, got, err)
 		}
+	}
+	// A long prompt and note are cut to the budget, not refused.
+	reply, status = one("yes"), 200
+	if got, err := c.Judge(context.Background(), "the prompt "+strings.Repeat("é", 4000), "the note "+strings.Repeat("x", 8192)); err != nil || !got {
+		t.Errorf("a long note: %v %v", got, err)
+	}
+	if clip("aé", 2) != "a" || clip("abc", 5) != "abc" {
+		t.Error("clip cuts inside a rune")
 	}
 	two := `{"choices":[{"message":{"content":"yes"}},{"message":{"content":"yes"}}]}`
 	for name, c := range map[string]struct {

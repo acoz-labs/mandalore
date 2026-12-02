@@ -159,9 +159,6 @@ func loopbackAddr(ctx context.Context, lookup func(context.Context, string) ([]n
 // accepts (sun_path is 104 bytes on macOS, 108 on Linux, with a NUL).
 const MaxSocketPath = 103
 
-// SocketPath is where a supervised llama-server listens: a 0700 directory
-// under the server's state directory. A state directory too deep for a
-// socket path is refused at start rather than failing inside the child.
 // JudgeContext is the second stage's context per question, in tokens.
 const JudgeContext = 2048
 
@@ -174,6 +171,9 @@ func judgeSocketPath(stateDir string) (string, error) {
 	return p, nil
 }
 
+// SocketPath is where a supervised llama-server listens: a 0700 directory
+// under the server's state directory. A state directory too deep for a
+// socket path is refused at start rather than failing inside the child.
 func SocketPath(stateDir string) (string, error) {
 	p := filepath.Join(stateDir, "embedder", "embed.sock")
 	if len(p) > MaxSocketPath {

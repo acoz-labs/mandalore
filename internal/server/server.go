@@ -56,12 +56,12 @@ type Server struct {
 	lookups   atomic.Int64
 	yielded   func()
 	embedding sync.WaitGroup
-	// observations counts calls per installation (06-creed-and-armorer.md);
-	// observing tracks its flush loop.
 	// gate is the per-prompt gate; judge runs its second stage's model,
 	// nil without one.
-	gate         Gate
-	judge        *embedder.Supervisor
+	gate  Gate
+	judge *embedder.Supervisor
+	// observations counts calls per installation (06-creed-and-armorer.md);
+	// observing tracks its flush loop.
 	observations *observations
 	observing    sync.WaitGroup
 	// unembeddable holds items the embedder refused alone while healthy

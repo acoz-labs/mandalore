@@ -369,7 +369,7 @@ func relevantGated(m *memory.Service, prompt string, vec meaning, gate Gate) (re
 	}
 	in := gateInput{m: m, prompt: prompt, packets: packets, meaning: vec}
 	records, conflicts = gate.Choose(in)
-	if !reached || !gate.Leads() {
+	if !reached || !gate.Leads(in) {
 		return records, nil, conflicts, nil, nil
 	}
 	titled, newer := map[string]bool{}, map[string]memory.Revision{}
@@ -432,7 +432,7 @@ type Gate interface {
 	Choose(in gateInput) ([]memory.Revision, []memory.RevisionConflict)
 	// Leads reports whether the gate also judges an either-or prompt's
 	// recall with its options as leads (2.x's rules do).
-	Leads() bool
+	Leads(in gateInput) bool
 }
 
 // gateInput is what a gate judges one prompt on.
@@ -464,7 +464,7 @@ func (rulesGate) Choose(in gateInput) ([]memory.Revision, []memory.RevisionConfl
 	return chooseRanked(in.packets, in.meaning.ids)
 }
 
-func (rulesGate) Leads() bool { return true }
+func (rulesGate) Leads(gateInput) bool { return true }
 
 // defaultGate is the gate every per-prompt lookup uses.
 var defaultGate Gate = rulesGate{}

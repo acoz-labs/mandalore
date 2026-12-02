@@ -792,8 +792,11 @@ yet the default for any release ([retrieval](design/3.0/02-retrieval.md)):
   completions, configured like the embedder (supervised with `binary`,
   `model` and `model_sha256`, in `state_dir/judge`, or an endpoint). It is
   asked only about prompts whose score is close to the threshold, three
-  records at once within 150 ms; anything but a timely yes is no. No model
-  is recommended yet.
+  records at once within 150 ms; anything but a timely yes is no. Each
+  question is cut to 2 KiB of prompt and 4 KiB of record. No model is
+  recommended yet.
+- Remove the `gate` key before rolling back to an earlier build: earlier
+  builds refuse a configuration key they don't know.
 
 ## Moving from 2.x
 

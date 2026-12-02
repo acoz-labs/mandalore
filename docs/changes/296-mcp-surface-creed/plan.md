@@ -539,9 +539,17 @@ calibration tuned on too.
   rules-gate run equals `main`'s question by question on all 1118 tuning
   questions (context, search and bytes).
 - **Deviations** (in the retrieval note's build decisions): which records
-  a passing prompt gets; no either-or leads; without a second stage the
+  a passing prompt gets; no either-or leads (except where it falls back to
+  the rules, which it then follows in full); without a second stage the
   threshold decides a score in the band; the curve over thresholds from
   the fitting run rather than the report.
+- **Self-review fixes**: the fallback to the rules keeps their either-or
+  leads; the second stage's question is cut to its slot (a long record was
+  always a no); the deadline holds against a judge that ignores its
+  context; the server's gate wiring is tested from a configuration; the
+  report names the second stage's model; the judge's socket path is
+  checked on its own; products in the score and fit are rounded, so a fit
+  is the same on every platform.
 
 ### PR 5: the 3.0 tools beside the 2.x tools (as built)
 

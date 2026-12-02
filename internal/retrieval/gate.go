@@ -68,7 +68,9 @@ type FittedGate struct {
 func (g FittedGate) Score(s Signals) float64 {
 	z := g.Bias
 	for i, x := range s.vector() {
-		z += g.Weights[i] * x
+		// The conversion rounds the product, so no platform fuses it into
+		// a multiply-add: the same parameters score the same everywhere.
+		z += float64(g.Weights[i] * x)
 	}
 	return 1 / (1 + math.Exp(-z))
 }
@@ -142,7 +144,7 @@ func Fit(examples []Example, maxFalse int, band float64) (FittedGate, error) {
 			x := e.Signals.vector()
 			z := b
 			for i := range x {
-				z += w[i] * x[i]
+				z += float64(w[i] * x[i])
 			}
 			y := 0.0
 			if e.Answer {
@@ -150,12 +152,12 @@ func Fit(examples []Example, maxFalse int, band float64) (FittedGate, error) {
 			}
 			d := 1/(1+math.Exp(-z)) - y
 			for i := range x {
-				gw[i] += d * x[i]
+				gw[i] += float64(d * x[i])
 			}
 			gb += d
 		}
 		for i := range w {
-			w[i] -= rate * (gw[i]/n + l2*w[i])
+			w[i] -= float64(rate * (gw[i]/n + float64(l2*w[i])))
 		}
 		b -= rate * gb / n
 	}

@@ -163,17 +163,18 @@ func hybridEngine(m *memory.Service, file string, fitted bool, judgeFile, work s
 	}
 	stop := sup.Stop
 	var judge *embedder.Client
+	judgeVersion := ""
 	if judgeFile != "" {
 		j, err := startModel(judgeFile, "second_stage", state, embedder.NewJudgeSupervisor)
 		if err != nil {
 			sup.Stop()
 			return nil, "", nil, err
 		}
-		judge, stop = j.Client(), func() { j.Stop(); sup.Stop() }
+		judge, judgeVersion, stop = j.Client(), j.Version(), func() { j.Stop(); sup.Stop() }
 	}
 	// The evaluation's second-stage deadline is generous, as its embedding
 	// deadline is, so a slow machine measures the same gate as a fast one.
-	engine, err := server.EvaluationEngineFitted(context.Background(), m, sup.Client(), judge, 30*time.Second)
+	engine, err := server.EvaluationEngineFitted(context.Background(), m, sup.Client(), judge, judgeVersion, 30*time.Second)
 	if err != nil {
 		stop()
 		return nil, "", nil, err

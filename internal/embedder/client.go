@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Limits on one embedding request.
@@ -235,6 +236,9 @@ const judgeInstruction = "You decide whether a stored note answers a user's mess
 // any error: the caller treats an error as no as well, so the hook stays
 // quiet rather than guess.
 func (c *Client) Judge(ctx context.Context, prompt, text string) (bool, error) {
+	// Within one slot's context: a longer question is cut, not refused, so
+	// a long note isn't always a no.
+	prompt, text = clip(prompt, JudgePromptBytes), clip(text, JudgeNoteBytes)
 	body, err := json.Marshal(chatRequest{Messages: []chatMessage{
 		{Role: "system", Content: judgeInstruction},
 		{Role: "user", Content: "Message:\n" + prompt + "\n\nNote:\n" + text + "\n\nDoes the note answer the message?"},
@@ -268,4 +272,22 @@ func (c *Client) Judge(ctx context.Context, prompt, text string) (bool, error) {
 	}
 	// "Yes", "yes." and the like; "yesterday" or "yes, but" are not a yes.
 	return strings.Trim(strings.ToLower(r.Choices[0].Message.Content), " \t\n.!") == "yes", nil
+}
+
+// The second stage's input budget, in bytes: together about 1,500 tokens
+// of English at worst, inside JudgeContext with the instruction.
+const (
+	JudgePromptBytes = 2048
+	JudgeNoteBytes   = 4096
+)
+
+// clip cuts s to at most n bytes at a rune boundary.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

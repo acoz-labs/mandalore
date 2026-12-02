@@ -356,7 +356,8 @@ about 1.4 s p95) are not part of 3.0.
   fused with meaning search's records that recall could show as current,
   newer first, at most 10; conflicts are those the rules would show. A
   prompt with no significant term, or without a meaning ranking, goes to
-  the rules gate. The rules' either-or leads aren't part of it.
+  the rules gate in full, either-or leads included; otherwise the rules'
+  either-or leads aren't part of it.
 - **The shipped fit** (`fitted-1`) is in `internal/retrieval/fitted-gate.json`,
   for Qwen3-Embedding-0.6B Q8_0 only: the configuration and `mandalore eval`
   refuse it with any other model. Fitted on the public tuning split by
@@ -368,7 +369,10 @@ about 1.4 s p95) are not part of 3.0.
   threshold alone, so configuring none doesn't make the gate stricter.
   With one, the top three candidates are asked at once within 150 ms and
   only those answered yes are kept; none, an error or a timeout gives
-  nothing, conflicts included. The band is fixed at 0.05.
+  nothing, conflicts included, and the prompt never waits past the
+  deadline. Each question is cut to 2 KiB of prompt and 4 KiB of record,
+  within the model's 2,048-token slot. A report's `gate_version` names the
+  second stage's model. The band is fixed at 0.05.
 - **The second stage runs under the embedder's supervision** in its own
   private directory and socket (`state_dir/judge`), served for chat
   completions, or at a loopback or `unix://` endpoint. No model is chosen;

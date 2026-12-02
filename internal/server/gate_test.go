@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -163,13 +165,81 @@ func TestFittedGateSecondStage(t *testing.T) {
 	if got, conflicts := failing.Choose(unsure(0.52)); len(got) != 0 || len(conflicts) != 0 {
 		t.Errorf("errors count as no: %v", recordIDs(got))
 	}
-	slow := judge(func(string) (bool, error) { time.Sleep(300 * time.Millisecond); return true, nil })
+	// A judge that never answers, and ignores its context: the prompt
+	// still goes on at the deadline, with nothing.
+	release := make(chan struct{})
+	defer close(release)
+	stuck := judge(func(string) (bool, error) { <-release; return true, nil })
 	start := time.Now()
-	if got, _ := slow.Choose(unsure(0.52)); len(got) != 0 {
+	if got, _ := stuck.Choose(unsure(0.52)); len(got) != 0 {
 		t.Errorf("a timeout counts as no: %v", recordIDs(got))
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Error("the second stage held the prompt past its deadline")
+	if waited := time.Since(start); waited > stuck.deadline+time.Second {
+		t.Errorf("the second stage held the prompt %s past a %s deadline", waited, stuck.deadline)
+	}
+}
+
+// Where the fitted gate leaves a prompt to the rules (no meaning ranking),
+// it is the rules in full, either-or leads included: a lowercase either-or
+// prompt whose record only the leads find gets the same records as under
+// the rules gate.
+func TestFittedGateFallsBackToTheWholeRules(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "gatefallback")
+	m := openSignetService(t, sig)
+	t.Cleanup(func() { m.Close() })
+	rememberAll(t, m,
+		synthWrite("Kopia nightly backups", "The laptop backs up with kopia every night."),
+		synthWrite("Garden watering", "Water the beds on dry evenings."),
+		synthWrite("Office printer", "The printer is on the second floor."))
+	g := fittedGate{fit: byCosine}
+	prompt := "kopia or borg?"
+	r1, a1, c1, ac1, err := relevantGated(m, prompt, meaning{}, rulesGate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r1) == 0 && len(a1) == 0 {
+		t.Fatal("the rules inject nothing here; the test shows nothing")
+	}
+	r2, a2, c2, ac2, _ := relevantGated(m, prompt, meaning{}, g)
+	if !reflect.DeepEqual([]any{r1, a1, c1, ac1}, []any{r2, a2, c2, ac2}) {
+		t.Errorf("the fallback differs from the rules: %v %v, rules %v %v", recordIDs(r2), a2, recordIDs(r1), a1)
+	}
+	t.Logf("rules: records %v, additions %d", recordIDs(r1), len(a1))
+	if !g.Leads(gateInput{}) || g.Leads(gateInput{packets: []memory.Packet{{}}, meaning: meaning{ids: []string{"r"}}}) {
+		t.Error("leads only where the fitted gate falls back")
+	}
+}
+
+// A configuration with the fitted gate and a second stage builds that
+// gate, naming the second stage's model, and its judge reaches the second
+// stage's own supervised client.
+func TestFittedGateFromConfiguration(t *testing.T) {
+	fit, err := retrieval.Fitted()
+	if err != nil {
+		t.Fatal(err)
+	}
+	judge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"yes"}}]}`))
+	}))
+	t.Cleanup(judge.Close)
+	sig := testfixture.NewServerSignet(t, "gatewiring")
+	c := embedConfig(t, newFakeEndpoint(t), fit.ModelVersion, sig)
+	c.Gate = &GateConfig{Kind: "fitted", SecondStage: &embedder.Config{Endpoint: judge.URL, ModelVersion: "synthetic-judge"}}
+	s, _, _ := startServer(t, c)
+	if v := s.gate.Version(); v != fit.Version+"+second-stage:synthetic-judge" {
+		t.Fatalf("gate %s", v)
+	}
+	eventually(t, 30*time.Second, "the second stage up", func() bool { return s.judge.Status().Up })
+	if yes, err := s.gate.(fittedGate).judge(context.Background(), "a prompt", "a note"); err != nil || !yes {
+		t.Fatalf("judge through the configuration: %v %v", yes, err)
+	}
+	s.Close()
+	if s.judge.Status().Up {
+		t.Error("the second stage outlived the server")
 	}
 }
 
@@ -220,9 +290,9 @@ func TestMemoryContextUsesTheConfiguredGate(t *testing.T) {
 // switchGate is a gate a test can change while the server runs.
 type switchGate struct{ g atomic.Pointer[Gate] }
 
-func (s *switchGate) set(g Gate)      { s.g.Store(&g) }
-func (s *switchGate) Version() string { return (*s.g.Load()).Version() }
-func (s *switchGate) Leads() bool     { return (*s.g.Load()).Leads() }
+func (s *switchGate) set(g Gate)              { s.g.Store(&g) }
+func (s *switchGate) Version() string         { return (*s.g.Load()).Version() }
+func (s *switchGate) Leads(in gateInput) bool { return (*s.g.Load()).Leads(in) }
 func (s *switchGate) Choose(in gateInput) ([]memory.Revision, []memory.RevisionConflict) {
 	return (*s.g.Load()).Choose(in)
 }
@@ -236,7 +306,7 @@ func TestEvaluationEngineFitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := EvaluationEngineFitted(context.Background(), m, client, nil, 0)
+	e, err := EvaluationEngineFitted(context.Background(), m, client, nil, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
