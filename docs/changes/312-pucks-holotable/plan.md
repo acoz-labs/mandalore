@@ -68,9 +68,17 @@ serves (one indexed lookup each, at most 16). There is no `/s/<slug>/` form
 for pages, events, edits, renders or blobs, so adding a second signet
 changes no stored link. Blobs are content-addressed, so `/b/<sha256>`
 serves the bytes from whichever signet holds them; they are the same bytes.
-A puck ID found in two signets (only possible through a crafted import) is
-refused with 409 and a health line, never guessed. This keeps the note, so
-it's not a deviation; PR 4 writes it into 07's build decisions.
+The order is fixed: **session check first, then the lookup across
+signets, then 409** for an ID found in more than one. An unsigned request
+never reaches the lookup, so it gets the same login page (or 401 on the
+other paths) for a duplicated ID as for any other. A duplicate is
+ordinary, not crafted: `signet import` loads a whole archive, IDs
+included, into a new signet, so serving an imported copy beside its
+original duplicates every puck ID. The 409 page says so, and a health line
+names both signets' slugs and why. MCP tools (`get`, `puck_render`,
+`memory_save`'s `puck`, `puck_save`) resolve puck IDs only in their own
+signet, as every MCP tool is per-signet. This keeps the note, so it's not
+a deviation; PR 4 writes it into 07's build decisions.
 
 ## Files that change
 
@@ -98,10 +106,17 @@ By area; the PR table says which PR touches each.
   scan, which #301 is reworking.
 - **To-do store, minimal** (`internal/memory`). Two calls only: the open
   to-dos of a bounty, in position order, from `todos` and `todo_versions`;
-  and tick one done, which writes a `todo_versions` row (state `done`,
-  parent the head it read, `via = 'page'`), refusing a stale head with
-  `item.stale`. Nothing else writes to-dos in build 3; tests insert them
-  with `signetdb` directly. Build 4's `todo_save` reuses both.
+  and tick one done, which writes a `todo_versions` row with state `done`,
+  copying `title`, `notes` and `position` from the head it read (only
+  `state` changes), parent that head, `via = 'page'`. A stale head is
+  `item.stale`. Ticking a to-do whose head is already `done` is a no-op
+  that returns the head (two pages ticking at once both succeed, with one
+  version written); ticking a `dropped` one is refused with
+  `input.invalid`. Nothing else writes to-dos in build 3; tests insert them
+  with `signetdb` directly. Build 4's `todo_save` reuses both; once build 4
+  indexes to-dos in the `todo` search class, the tick path must update the
+  to-do's index rows in its transaction (written into 07's build decisions
+  for build 4).
 - **Search** (`internal/searchindex`). Class `puck`: an `html` block's text
   (tags stripped), split like a long record, indexed in the save's
   transaction, ranked by the existing class weight (0.6) and packing rule.
@@ -119,8 +134,21 @@ By area; the PR table says which PR touches each.
   stylesheet defining exactly the sanitizer's class names, a small
   hand-written page script (no framework) for events, record and to-do
   blocks and edits, and the board module from PR 6. An events hub per
-  signet: `wrote()` carries the changed puck IDs and record IDs, and each
-  open stream reads what changed since its last sequence number.
+  signet: `wrote()` carries the changed puck IDs, record IDs and to-do
+  bounty scopes. Two kinds of event, so nothing a page shows can be
+  missed:
+  - **Sequenced events** (block and element changes) carry the puck's
+    sequence number as their event ID; a stream resumes from
+    `Last-Event-ID` with nothing missed or repeated.
+  - **Live-view state events** carry no sequence number: each is the full
+    current state of one `record` or `todos` block. On every connect and
+    reconnect the stream first sends one for every live block on the
+    puck, then resumes the sequenced events. While open, a stream sends
+    one whenever `wrote()` names a record one of its `record` blocks shows
+    (revision, withdrawal, move, conflict) or the bounty its `todos` block
+    shows (a tick from any page, or in build 4 a `todo_save`). Applying the
+    same state twice changes nothing, so a reconnect can repeat them
+    safely.
 - **Routing** (`internal/server/server.go`). Prefix routes beside the exact
   map, each matched by an exact pattern: `/p/<puck>`, `/p/<puck>/events`,
   `/p/<puck>/edits`, `/p/<puck>/render.svg`, `/p/<puck>/render.png`,
@@ -277,6 +305,9 @@ clobbering (row 38), and popover and invoker attributes (row 41).
 
 **Layer-failure runs** in the browser test (PR 4), so each independent
 layer is shown alone:
+Every run loads **each row as its own page load** (one puck per row), so
+a row that navigates away (28's meta refresh) or swallows the rest of the
+page (33's `<plaintext>`) can't hide the next row.
 - **Policy alone:** the server serves the raw hostile rows with the
   sanitizer bypassed (a hook only in `_test.go`). Every script canary must
   stay silent, and the page must report a policy violation for each
@@ -504,6 +535,13 @@ element, a missing or over-long `id`, a non-integer `version`.
   `Cache-Control: no-store, no-transform` (each page response has its own
   nonce). Assets under `/h/<digest>/` are content-addressed and
   `Cache-Control: private, max-age=31536000, immutable, no-transform`.
+  Each asset's `Content-Type` comes from a fixed table by extension
+  (`.js`, `.css`, `.woff2`, `.json`, `.png`, `.svg` served as a download);
+  an extension not in the table isn't embedded, and every asset response
+  carries `nosniff`. A nonce can't authorize a worker, so if the real
+  bundle starts one (Excalidraw uses one for font subsetting on export),
+  PR 6 either adds `worker-src 'self'` with its reason in the note or
+  keeps that path off.
   The deploy doc tells the owner to turn off Cloudflare features that
   rewrite HTML or inject script for the host (Rocket Loader, email
   address obfuscation, automatic analytics injection): they conflict with
@@ -604,12 +642,20 @@ element, a missing or over-long `id`, a non-integer `version`.
   headers on every page response; 401 on events, edits, renders, blobs and
   assets without a session; the same login page for a missing and an
   existing puck, 404 signed in; CSRF, Origin (missing and foreign),
-  method and content-type refusals; `Last-Event-ID` resumes with nothing
-  missed or repeated; a withdrawn record shows only that it was
-  withdrawn; a to-do tick writes a to-do version with `via = 'page'` and
-  a stale tick is `item.stale`; each blob type inline or as a download
-  with `nosniff`, `sandbox` and `Cross-Origin-Resource-Policy`; a puck ID
-  in two signets is 409.
+  method and content-type refusals; `Last-Event-ID` resumes the sequenced
+  events with nothing missed or repeated; every connect and reconnect
+  first sends each live block's current state; **a record revised while
+  the page is disconnected shows the revision after the reconnect**
+  (`TestReconnectSendsRecordRevisedWhileAway`); **a tick on one page
+  reaches a second open page** (`TestTickReachesOtherPage`); a withdrawn
+  record shows only that it was withdrawn; a to-do tick writes a to-do
+  version with `via = 'page'` copying title, notes and position, a stale
+  tick is `item.stale`, a second tick of a done to-do writes nothing, and
+  ticking a dropped one is `input.invalid`; each blob type inline or as a
+  download with `nosniff`, `sandbox` and `Cross-Origin-Resource-Policy`;
+  assets served with their table type and `nosniff`; a puck ID in two
+  signets is 409 signed in, and unsigned gets the same login page (401 on
+  other paths) as any ID; MCP tools don't resolve another signet's puck.
 - **PR 5:** acceptance 1 at the protocol level; each merge rule; the
   element rows and bounds; a conflict in the receipt; board images stored,
   deduplicated and kept live for the blob sweep.
