@@ -115,6 +115,7 @@ constraint; **check** means `CheckDB`, the scheduled check, import and
 | 9 | Promotion: the target record isn't withheld | record | n/a, per write |
 | 10 | Promotion: no withheld record anywhere cites a source with the same origin | the indexed lookup, then record for each candidate | n/a, per write |
 | 11 | Every other record's history is valid | no longer per write (below) | check |
+| 12 | Promotion: the registration is active and its head is the cited registration revision (`s.Foundling`), and the origin matches a registration (`validateOrigin`) | unchanged; reads every registration, so it grows with registrations, not records | check |
 
 Rows 7, 8 and 10 are the cross-record invariants these writes can break;
 each keeps a save-time refusal and a test (Proof). Row 8 is the database's:
@@ -134,8 +135,17 @@ made for saves, extended to these writes, and it is caught the same way:
 
 #301's row test (`TestRecordSaveRefusesARecordWithInvalidHistory`, its
 "Whole-graph writes still refuse" assertions) holds the old behaviour. It changes to
-require that a withdrawal and a move into the faulty record are refused with
-nothing written, and that both succeed on a valid record of the same signet.
+require, for each of the four writes, that it is refused with nothing written
+when a record it touches is faulty, and accepted when the fault is in an
+unrelated record:
+- withdraw and move into the faulty record, refused; into another record,
+  accepted;
+- restore of the faulty record (withdrawn through SQL first), refused;
+  restore of another withdrawn record, accepted;
+- promotion whose withheld candidate record (citing the promoted origin) has
+  invalid history, refused; this is new code, since only the candidate
+  lookup can reach that record now. Promotion with the fault in an unrelated
+  record, accepted.
 This is the intended change, not a test weakened to pass.
 
 ### Seed data for the guards
@@ -144,8 +154,22 @@ This is the intended change, not a test weakened to pass.
 moves. It gains the kinds the four writes read:
 - records left withdrawn, and one left in a visibility conflict;
 - foundling registrations, and sources with external origins cited by
-  visible and withheld records, some sharing one content hash;
+  visible and withheld records;
 - records with several revisions.
+
+The promotion guards need the same candidates at every size. So the
+external-origin sources are a fixed set, not a share of the seed: 5
+registrations, and 6 records citing origins, of which 2 cite the content
+hash the guards promote (one visible, one withdrawn and since restored, so
+the promotion passes). Every other seeded record cites no origin. The
+50-records-sharing-one-hash case belongs to `TestHistoryWriteTimes` only.
+
+The guards count and time `Service.RememberFromFoundling` with a no-op
+`verify`. The foundling packages' own callbacks read the external source,
+which isn't this change's cost. Each promotion in the guards uses a fresh
+relative locator and content hash, except the one that hits the 2 seeded
+candidates; so a round's promotion never becomes a candidate for a later
+round, and the work-count run promotes the same origins at both sizes.
 
 The number of foundling registrations is fixed (5) at every size: a
 promotion's registration lookup (`s.Foundling`, `validateOrigin`) loads all
@@ -155,22 +179,31 @@ stated bound, and it retires with the 2.x foundling tools in 3.0 build 5.
 ### Size of the foundling part
 
 Foundling promotion adds the schema step, the lookup and its tests: roughly
-a third of this change. It retires in 3.0 build 5. If the requester would
-rather not take a schema step for it, the alternative is to leave
-promotion's withheld-origin check whole-graph with a stated bound (about
-0.6 s at 10,000 records, measured on #315) and only the target-record check
-per record.
+a third of this change. The acceptance criteria name promotion, so this plan
+covers it; leaving its withheld-origin check whole-graph (about 0.6 s at
+10,000 records) would fail the first two criteria, and would need the
+requester's agreement to change them.
+
+Step 4 is permanent: a schema step never changes once merged. The two
+indexes stay after 3.0 build 5 retires the foundling tools, unless a later
+step drops them; this plan leaves that to build 5. They are small: the
+origin index is partial and covers only sources that cite a foundling, and
+`revision_sources_by_source` serves any lookup of a source's citing
+revisions.
 
 ## Order of work
 
-1. **Seed and guards.** Extend `seedRecords`, add the work-count and ratio
-   guards for the four writes, and add them to `bin/ci`'s plain step. They
-   fail on main. Record the before figures at 1,000, 5,000 and 10,000.
-2. **Withdraw and restore** per record, with the row-7 test and the
-   inverted row test. Their guards pass.
-3. **Move** per record, with the row-7 and row-8 tests. Its guards pass.
+1. **Seed and before figures.** Extend `seedRecords` and write the
+   work-count and ratio guards, one subtest per write. Run them on main
+   without adding them to `bin/ci`, and record main's counts, ratios and the
+   times at 1,000, 5,000 and 10,000 for the PR.
+2. **Withdraw and restore** per record, with the row-7 test and their part
+   of the inverted row test. Their guard subtests join `bin/ci`'s plain step.
+3. **Move** per record, with the row-7 and row-8 tests and its part of the
+   inverted row test. Its subtests join `bin/ci`.
 4. **Schema step 4 and promotion.** The indexes, the upgrade and query-plan
-   tests, the lookup, and the row-9 and row-10 tests. All guards pass.
+   tests, the lookup, the row-9 and row-10 tests and its part of the
+   inverted row test. Its subtests join `bin/ci`, which then runs all four.
 5. **Docs and checks.** Update the docs, run `bin/ci` and `bin/sdlc check`,
    and fill in the after table for the PR.
 
@@ -220,7 +253,8 @@ synthetic project scopes, seeded in bulk.
   This is wall clock and not in `bin/ci`.
 - **Work-count guard in `bin/ci`'s plain step**
   (`TestHistoryWriteWorkDoesNotGrowWithSignet`). For each of withdraw,
-  restore, move and promotion, at 500 and 5,000 records, it counts every row
+  restore, move and promotion (`RememberFromFoundling` with a no-op
+  `verify`), at 500 and 5,000 records, it counts every row
   kind the write reads: revisions, events, moves, sources, registrations,
   origin matches, `record_state` rows and derived records. Each count must
   be equal at both sizes. Each counter must be nonzero for at least one of
@@ -241,8 +275,9 @@ synthetic project scopes, seeded in bulk.
     record is refused with `ErrVisibilityWithheld`; after a restore it
     succeeds;
   - row 9: promoting into a withdrawn record is refused.
-- **Stored faults.** The row tests from #301 now require withdraw and move
-  into a faulty record to be refused, and into another record to succeed;
+- **Stored faults.** The row tests from #301 cover all four writes, as "What
+  is weakened" lists: refused when a touched record (for promotion, a
+  withheld candidate) is faulty, accepted when the fault is elsewhere;
   `CheckDB` still reports the fault.
 - **Equivalence.** After mixed saves, withdrawals, restores, moves and
   promotions, `CheckDB` reports no mismatch and the advanced read cache
@@ -256,8 +291,10 @@ synthetic project scopes, seeded in bulk.
 ## Rollback
 
 Revert the PR. A binary without step 4 refuses a schema 4 signet.db, so for
-any signet this build opened, drop the two indexes and set
-`PRAGMA user_version = 3`; step 4 adds nothing else, so every write since is
+any signet this build opened, stop the server (and any other process with
+the signet.db open) first, then drop the two indexes and set
+`PRAGMA user_version = 3`. A running build would not notice the change and
+would reapply step 4 at its next writable open; step 4 adds nothing else, so every write since is
 kept. Restoring the `signet.db.pre-v4-<time>` snapshot also works but loses
 those writes. No stored row changes shape, and every write made under the
 change passes the old whole-graph rules. Nothing is released by this change.
