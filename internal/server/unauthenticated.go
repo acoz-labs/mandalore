@@ -55,7 +55,18 @@ func boundUnauthenticated(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "cannot bound this request's read", http.StatusInternalServerError)
 		return false
 	}
-	r.Body = &deadlineBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxFormBytes), rc: rc}
+	// http.MaxBytesReader closes the connection after the reply only through
+	// net/http's own writer, under any wrapper (closeOnRefusal closes only
+	// a refusal whose body nobody read).
+	base := w
+	for {
+		u, ok := base.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		base = u.Unwrap()
+	}
+	r.Body = &deadlineBody{ReadCloser: http.MaxBytesReader(base, r.Body, maxFormBytes), rc: rc}
 	return true
 }
 
