@@ -32,13 +32,16 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
 import { join } from "node:path";
 import puppeteer from "puppeteer-core";
 
 const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const args = process.argv.slice(2).filter((a) => a !== "--record");
+const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const record = process.argv.includes("--record");
+// --board-only skips the hostile rows (while working on the board).
+const boardOnly = process.argv.includes("--board-only");
 const modes = (args[0] || "neither,both,policy,sanitizer").split(",");
 // Rows whose script ran with both layers off (filled by the calibration).
 let ranScript = null;
@@ -71,7 +74,7 @@ async function runMode(mode) {
   const failures = [];
   const perRow = [];
   try {
-    for (const { row, puck } of info.rows) {
+    for (const { row, puck } of boardOnly ? [] : info.rows) {
       const page = await browser.newPage();
       await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
       const offsite = [];
@@ -132,7 +135,7 @@ async function runMode(mode) {
       perRow.push({ row, violations: violations.length });
       await page.close();
     }
-    if (mode === "both") await boardRun(browser, info, failures);
+    if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
@@ -165,6 +168,24 @@ async function runMode(mode) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A synthetic 24 × 16 PNG the owner inserts from disk, built here.
+function ownerPNG() {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(24, 0);
+  header.writeUInt32BE(16, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.alloc(16 * (1 + 24 * 3), 0x40);
+  for (let y = 0; y < 16; y++) rows[y * (1 + 24 * 3)] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
 
 async function boardRun(browser, info, failures) {
   const origin = info.origin;
@@ -182,8 +203,10 @@ async function boardRun(browser, info, failures) {
       for (const op of JSON.parse(r.postData() || "{}").ops || []) for (const e of op.elements || []) sent.set(e.id, e);
     }
   });
-  page.on("requestfailed", (r) => { if (!r.url().startsWith(origin) && !r.url().startsWith("data:")) problems.push("request off the server: " + r.url()); });
-  page.on("requestfinished", (r) => { if (!r.url().startsWith(origin) && !r.url().startsWith("data:")) problems.push("request off the server: " + r.url()); });
+  // data: and blob: URLs are the page's own bytes, never a network load.
+  const offServer = (u) => !u.startsWith(origin + "/") && !u.startsWith("data:") && !u.startsWith("blob:" + origin + "/");
+  page.on("requestfailed", (r) => { if (offServer(r.url())) problems.push("request off the server: " + r.url()); });
+  page.on("requestfinished", (r) => { if (offServer(r.url())) problems.push("request off the server: " + r.url()); });
   page.on("workercreated", (w) => problems.push("a worker started: " + w.url().slice(0, 80)));
   page.on("pageerror", (e) => problems.push("page error: " + e.message));
   await page.evaluateOnNewDocument(() => {
@@ -229,32 +252,47 @@ async function boardRun(browser, info, failures) {
     await page.mouse.up();
     await sleep(150);
   };
+  // Everything is drawn right of x 280: a drawing tool opens Excalidraw's
+  // properties panel over the left of the canvas.
   // A freehand stroke: a wave left to right.
   await tool("freedraw");
-  await page.mouse.move(...at(120, 420));
+  await page.mouse.move(...at(300, 420));
   await page.mouse.down();
-  for (let i = 1; i <= 40; i++) await page.mouse.move(...at(120 + i * 8, 420 + Math.round(40 * Math.sin(i / 4))));
+  for (let i = 1; i <= 40; i++) await page.mouse.move(...at(300 + i * 8, 420 + Math.round(40 * Math.sin(i / 4))));
   await page.mouse.up();
   await sleep(200);
   // Each other kind of element Excalidraw draws from its toolbar.
-  await tool("rectangle"); await drag([520, 380], [640, 460]);
-  await tool("diamond"); await drag([680, 380], [780, 470]);
-  await tool("ellipse"); await drag([820, 380], [940, 460]);
-  await tool("arrow"); await drag([520, 520], [700, 600]);
-  await tool("line"); await drag([740, 520], [900, 560]);
+  await tool("rectangle"); await drag([300, 260], [380, 330]);
+  await tool("diamond"); await drag([420, 260], [500, 340]);
+  await tool("ellipse"); await drag([540, 260], [640, 330]);
+  await tool("arrow"); await drag([300, 500], [450, 570]);
+  await tool("line"); await drag([500, 520], [700, 560]);
   await tool("text");
-  await page.mouse.click(...at(120, 560));
+  await page.mouse.click(...at(450, 160));
   await sleep(150);
   await page.keyboard.type("drawn on the page");
   await page.keyboard.press("Escape");
   await sleep(200);
+  // An image from the owner's disk, dropped on the board (Excalidraw's
+  // image tool opens the File System Access picker, which a test can't
+  // drive; a drop takes the same insert path).
+  await page.evaluate(async (b64, x, y) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const data = new DataTransfer();
+    data.items.add(new File([bytes], "owner.png", { type: "image/png" }));
+    const target = document.querySelector(".excalidraw .excalidraw-container") || document.querySelector(".excalidraw");
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }));
+    }
+  }, ownerPNG().toString("base64"), ...at(720, 300));
+  await sleep(1000);
   await flush();
   // An agent saves while the page draws: five rounds, each a rectangle
   // on the page and an ellipse plus a move of the agent's rectangle over
   // MCP, without waiting for either to land.
   for (let i = 0; i < 5; i++) {
     await tool("rectangle");
-    const drawing = drag([120 + i * 150, 680], [220 + i * 150, 740]);
+    const drawing = drag([300 + i * 100, 600], [370 + i * 100, 660]);
     const agent = (async () => {
       const { seq, elements } = await stored();
       const mine = elements.find((e) => e.id === "agent-1");
@@ -288,11 +326,27 @@ async function boardRun(browser, info, failures) {
   if (!stroke || stroke.points.length < 20) fail(`the freehand stroke: ${stroke ? stroke.points.length + " points" : "missing"}`);
   if (!requests.some((u) => u.startsWith(origin + "/h/") && u.includes("/excalidraw/fonts/"))) fail("no font loaded from /h/");
   if (!requests.some((u) => /\/b\/[0-9a-f]{64}$/.test(u))) fail("the agent's image wasn't fetched");
+  const pageImage = server.find((e) => e.type === "image" && e.id !== "agent-image");
+  const files = (await mcp("get", { id: info.board.block })).result.block.files || {};
+  if (!pageImage || !/^\/b\/[0-9a-f]{64}$/.test(files[pageImage.fileId] || "")) fail(`the owner's image didn't reach the server: ${JSON.stringify(pageImage)} ${JSON.stringify(files)}`);
+  // Open Excalidraw's own UI (a colour popover, the main menu, the
+  // help dialog, the library sidebar), which injects styles and portals.
+  let opened = 0;
+  await tool("rectangle");
+  for (const selector of [".App-menu__left .color-picker__button.active-color", ".dropdown-menu-button", ".help-icon", ".sidebar-trigger"]) {
+    const handle = await page.$(selector);
+    if (!handle) { fail(`no ${selector} to open`); continue; }
+    await handle.click().catch((e) => fail(`${selector}: ${e.message}`));
+    await sleep(400);
+    opened++;
+    await page.keyboard.press("Escape");
+    await sleep(200);
+  }
   const violations = await page.evaluate(() => window.__violations);
   if (violations.length) fail("policy violations: " + [...new Set(violations)].join("; "));
   for (const p of [...new Set(problems)]) fail(p);
   console.log(`board: ${server.length} elements converged (${[...types].sort().join(", ")}); stroke of ${stroke ? stroke.points.length : 0} points; ` +
-    `${requests.filter((u) => u.includes("/excalidraw/fonts/")).length} font request(s) to /h/; ${violations.length} policy violations`);
+    `${requests.filter((u) => u.includes("/excalidraw/fonts/")).length} font request(s) to /h/; ${opened} panels opened; ${violations.length} policy violations`);
   if (record) {
     const out = {
       note: "Elements as Excalidraw 0.18.1 made them and the page sent them, recorded by bin/holotable-browser-test --record (#312 PR 6). Synthetic.",

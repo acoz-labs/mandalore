@@ -357,8 +357,9 @@ method alone would miss an `io.Copy`/promoted `ReadFrom` limit bypass.
 `bin/holotable-browser-test` loads the hostile-HTML table
 (`web/holotable/hostile.json`, the plan's rows that a page can show) in
 the locally installed Chrome, each row as its own page, signed in as the
-owner. It isn't part of `bin/ci`; run it when the sanitizer, the page
-policy or the page script changes, and post its output in the PR.
+owner, then a board with the real Excalidraw. It isn't part of `bin/ci`;
+run it when the sanitizer, the page policy, the page script or the
+vendored Excalidraw changes, and post its output in the PR.
 
 - It needs Node (pinned in `mise.toml`) and Chrome (`CHROME_PATH`, by
   default the macOS install). It installs `puppeteer-core` from
@@ -376,8 +377,62 @@ policy or the page script changes, and post its output in the PR.
   every row whose script ran in the calibration) and with the sanitizer
   alone (no policy header: no canary). No run but the calibration may load
   anything from another origin.
+- In the shipped run it then opens a board holding an agent's rectangle,
+  a text element with hostile rows 1 and 6, and an image. It draws a
+  freehand stroke and each other kind of element with Excalidraw's own
+  tools, drops an image on the board, and runs five rounds of a page
+  rectangle beside an agent save over MCP (the harness's
+  `POST /canary/mcp/<tool>`). The page and the server must end with the
+  same elements, versions and nonces. It fails on any request off the
+  server (`data:` and the page's own `blob:` URLs are local), any policy
+  violation, any worker, and no font loaded from `/h/`. It also opens
+  Excalidraw's colour popover, main menu, help and library sidebar, which
+  inject styles.
+- `--board-only` skips the hostile rows (quicker while working on the
+  board). `--record` writes what the page sent for each element, as
+  Excalidraw made it, to
+  `internal/holotable/board/testdata/excalidraw-elements.json`: the board
+  package checks the allowlist keeps each one unchanged, and the renderer
+  draws its freehand stroke. Record again after updating Excalidraw.
+- Draw right of x 280 on the canvas: a drawing tool opens Excalidraw's
+  properties panel over its left side, and a stroke started there never
+  reaches the canvas. Excalidraw's image tool opens the File System Access
+  picker, which puppeteer can't drive, so the test drops the image instead.
 - It prints one line per run and `holotable browser test passed` or
   `FAILED`.
+
+## The vendored Excalidraw
+
+The board on the puck page is Excalidraw 0.18.1 with React and React DOM
+18.3.1, bundled with the page's board module (`web/holotable/board.jsx`)
+into one script, `internal/holotable/assets/excalidraw/board.js`, beside
+Excalidraw's stylesheet and fonts. The assets are committed and embedded;
+`internal/holotable/assets/SHA256SUMS` lists every served file.
+
+- `bin/vendor-holotable` rebuilds them: it checks Node is `mise.toml`'s
+  version, installs `web/holotable`'s lockfile with `npm ci
+  --ignore-scripts` (every package pinned by its registry integrity hash;
+  no install script runs), bundles with the lockfile's `esbuild`
+  (`web/holotable/build.mjs`) and rewrites the sums. Two runs give the
+  same sums; a reviewer reruns it and compares. It prints the bundled
+  packages with their licences (`NOTICE`) and stops on a licence outside
+  its reviewed list.
+- `bin/vendor-holotable --sums` rewrites only the sums, after editing the
+  page's own `page.js` or `page.css`.
+- `bin/check-holotable-assets` runs in `bin/ci` with no network: every
+  file matches its sum, the folder holds exactly the listed files, and
+  every `http(s)` URL in the assets is in `web/holotable/allowed-urls.txt`
+  (each group with its reason). The server also refuses to start with a
+  missing, changed or unlisted asset.
+- The build changes Excalidraw in three places, each checked to apply
+  once (a new version that moves them fails the build): no public font
+  CDN after `EXCALIDRAW_ASSET_PATH`; no font-subsetting worker; no
+  WebAssembly in the image resizer. It leaves out Mermaid import and every
+  language but English.
+- Updating Excalidraw is its own PR: bump `web/holotable/package.json`,
+  rerun `bin/vendor-holotable`, review the patches, the bundled-package
+  list and every new URL, rerun the browser test with `--record`, and post
+  the binary size.
 
 ## Other development checks
 

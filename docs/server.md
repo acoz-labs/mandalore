@@ -460,7 +460,7 @@ without a session. The pages exist only with `auth: oauth`.
 Every page response carries a content security policy that runs only the
 page's own script, by nonce, and loads nothing from another origin:
 `default-src 'none'; script-src 'nonce-…'; style-src 'self' 'nonce-…';
-font-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'none';
+font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none';
 object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action
 'none'`. Stored files and assets carry `default-src 'none'; sandbox`,
 `nosniff` and `Cross-Origin-Resource-Policy: same-origin`. Nothing is

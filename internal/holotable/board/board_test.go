@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/gif"
 	"image/png"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,44 @@ func TestReviewChecks(t *testing.T) {
 		e, err := Check(el(raw), links{})
 		if err != nil || e.Normalized != want {
 			t.Errorf("%s: normalized %v, want %v (%v)", raw, e.Normalized, want, err)
+		}
+	}
+}
+
+// Elements as the real Excalidraw 0.18.1 made them, recorded by the
+// browser test (bin/holotable-browser-test --record): the checker keeps
+// each one exactly, so the page never sees its own elements come back
+// rewritten, and the freehand stroke PR 7's renderer draws is among them.
+func TestRecordedExcalidrawElements(t *testing.T) {
+	raw, err := os.ReadFile("testdata/excalidraw-elements.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct{ Elements []json.RawMessage }
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	types := map[string]int{}
+	for _, e := range f.Elements {
+		el, err := Check(e, links{})
+		if err != nil {
+			t.Fatalf("%s: %v", e, err)
+		}
+		if el.Normalized {
+			t.Errorf("%s %s: the checker rewrote it", el.Type, el.ID)
+		}
+		types[el.Type]++
+		if el.Type == "freedraw" {
+			var s struct{ Points [][2]float64 }
+			_ = json.Unmarshal(e, &s)
+			if len(s.Points) < 20 {
+				t.Errorf("the recorded stroke has %d points", len(s.Points))
+			}
+		}
+	}
+	for _, typ := range []string{"freedraw", "rectangle", "diamond", "ellipse", "arrow", "line", "text", "image"} {
+		if types[typ] == 0 {
+			t.Errorf("no recorded %s", typ)
 		}
 	}
 }

@@ -92,6 +92,7 @@ function mount(container, { send, say }) {
     timer = null;
     if (!ready) return;
     if (sending) { again = true; return; }
+    if (busy()) { schedule(); return; }
     const batch = pending();
     if (batch.elements.length === 0 && Object.keys(batch.files).length === 0) return;
     sending = true;
@@ -105,6 +106,13 @@ function mount(container, { send, say }) {
     }
     if (result === "retry" && !timer) timer = setTimeout(flush, RETRY_MS);
     if (again) { again = false; schedule(); }
+  }
+
+  // busy: the owner is mid-gesture (drawing, dragging, typing). Sends
+  // wait until it ends, so half-made elements aren't saved.
+  function busy() {
+    const s = api.getAppState();
+    return s.cursorButton === "down" || Boolean(s.newElement || s.editingTextElement || s.selectedLinearElement?.isEditing);
   }
 
   function schedule() {

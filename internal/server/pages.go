@@ -53,7 +53,7 @@ var heartbeat = 25 * time.Second
 // pagePolicy is a puck page's content security policy (the plan's
 // "Script in the owner's signed-in origin", layer 2).
 func pagePolicy(nonce string) string {
-	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self'; " +
+	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self' data: blob:; " +
 		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }
 

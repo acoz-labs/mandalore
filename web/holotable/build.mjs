@@ -10,6 +10,9 @@
 //   - the font-subsetting worker (used on export) is never started: its
 //     module reports no worker URL, and Excalidraw subsets on the page's
 //     own thread instead, so the page policy needs no worker-src.
+//   - the image resizer (pica, when the owner inserts an image) runs as
+//     plain script, not WebAssembly, so the policy needs no
+//     'wasm-unsafe-eval'.
 //   - Mermaid import (its own large dependency) and every language but
 //     English are left out; the board runs in English.
 import * as esbuild from "esbuild";
@@ -25,6 +28,7 @@ const prod = join(here, "node_modules/@excalidraw/excalidraw/dist/prod");
 const patches = [
   { file: /chunk-K2UTITRG\.js$/, from: "return r.push(new URL(n,jn.ASSETS_FALLBACK_URL)),r", to: "return r" },
   { file: /subset-worker\.chunk\.js$/, from: "var s=import.meta.url?new URL(import.meta.url):void 0;", to: "var s=void 0;" },
+  { file: /chunk-K2UTITRG\.js$/, from: 'n({features:["js","wasm"]})', to: 'n({features:["js"]})' },
 ];
 const applied = new Map();
 
@@ -56,7 +60,7 @@ const excalidraw = {
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-await esbuild.build({
+const result = await esbuild.build({
   entryPoints: [join(here, "board.jsx")],
   outfile: join(out, "board.js"),
   bundle: true,
@@ -71,7 +75,26 @@ await esbuild.build({
   charset: "utf8",
   logLevel: "warning",
   plugins: [excalidraw],
+  metafile: true,
 });
+// The packages bundled, with their licences, for NOTICE (bin/vendor-holotable
+// prints them; a licence outside this list stops the build for review).
+const licences = new Set(["MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "(MIT AND Zlib)", "0BSD", "CC0-1.0"]);
+const bundled = new Map();
+const review = [];
+for (const input of Object.keys(result.metafile.inputs)) {
+  const m = input.match(/node_modules\/((?:@[^/]+\/)?[^/]+)\//g);
+  if (!m) continue;
+  const name = m[m.length - 1].slice("node_modules/".length, -1);
+  const dir = join(process.cwd(), input.slice(0, input.lastIndexOf(m[m.length - 1]) + m[m.length - 1].length));
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  // An old package names its licence in a "licenses" list.
+  const licence = pkg.license || (pkg.licenses || []).map((l) => l.type).join(" AND ");
+  bundled.set(name, `${name} ${pkg.version} ${licence}`);
+  if (!licences.has(licence)) review.push(`${name}: ${licence}`);
+}
+if (review.length) throw new Error("licences to review: " + review.join(", "));
+console.log("bundled:\n" + [...bundled.values()].sort().join("\n"));
 for (const p of patches) if (!applied.get(p.from)) throw new Error(`patch not applied: ${p.from}`);
 cpSync(join(prod, "index.css"), join(out, "excalidraw.css"));
 cpSync(join(prod, "fonts"), join(out, "fonts"), { recursive: true });

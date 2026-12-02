@@ -715,3 +715,16 @@ func TestEditBatchIsCheckedFirst(t *testing.T) {
 		t.Fatalf("a refused batch ticked its to-do: %d open", len(still))
 	}
 }
+
+// The page policy, word for word (the plan's layer 2, with what PR 6's
+// browser test showed the real Excalidraw needs: data: images, for its
+// stylesheet and for board images, which it draws from data URLs, and
+// blob: images, for an image the owner inserts). No worker-src: the bundle
+// never starts a worker.
+func TestPagePolicyIsExact(t *testing.T) {
+	want := "default-src 'none'; script-src 'nonce-N'; style-src 'self' 'nonce-N'; font-src 'self'; img-src 'self' data: blob:; " +
+		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	if got := pagePolicy("N"); got != want {
+		t.Fatalf("page policy:\n got %s\nwant %s", got, want)
+	}
+}
