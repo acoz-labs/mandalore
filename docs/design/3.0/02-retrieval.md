@@ -364,13 +364,22 @@ about 1.4 s p95) are not part of 3.0.
   batch gradient descent (deterministic), its threshold keeps false
   injections on the tuning prompts within the rules gate's on the same
   prompts and ranking (5). On the tuning split it scores below the rules
-  gate (case prompts' hook top-1 685 against 737); it stays off by default.
+  gate (case prompts' hook top-1 685 against 737) and injects about twice
+  the bytes (`cases.tune` 834,788 against 1,626,648; `short` 26,159
+  against 70,690; the scripted `session` 11,198 against 22,228), since a
+  passing prompt gets every fused candidate up to 10 rather than the rules'
+  relative cut. Both weigh in the 3.0.0 gate decision; it stays off by
+  default.
 - **Without a second stage**, a score in the band is decided by the
   threshold alone, so configuring none doesn't make the gate stricter.
   With one, the top three candidates are asked at once within 150 ms and
   only those answered yes are kept; none, an error or a timeout gives
   nothing, conflicts included, and the prompt never waits past the
-  deadline. Each question is cut to 2 KiB of prompt and 4 KiB of record,
+  deadline. The second stage runs inside the per-prompt lookup, which
+  holds the signet's lock for its recall and session state, so an unsure
+  prompt can hold that signet's other tool calls up to 150 ms; only where
+  a second stage is configured. Moving it out would split the lookup in
+  two, which this build doesn't (#309 review). Each question is cut to 2 KiB of prompt and 4 KiB of record,
   within the model's 2,048-token slot. A report's `gate_version` names the
   second stage's model. The band is fixed at 0.05.
 - **The second stage runs under the embedder's supervision** in its own
