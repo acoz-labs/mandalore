@@ -7,10 +7,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/retrieval"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 const (
@@ -313,6 +316,14 @@ func relevance(p memory.Packet) (records, conflicts map[string]float64) {
 // apart. Each added record is a unit with the newer record choose placed
 // ahead of it, so the two are injected together or not at all.
 func relevant(m *memory.Service, prompt string) (records []memory.Revision, added [][]memory.Revision, conflicts, addedConflicts []memory.RevisionConflict, err error) {
+	return relevantRanked(m, prompt, nil)
+}
+
+// relevantRanked is relevant with meaning search's ranking of the prompt's
+// records (best first, record IDs; nil without an embedder). The rules
+// gate still decides which records are relevant, on 2.x's measures; the
+// vector ranking only reorders the records it keeps (rulesGate).
+func relevantRanked(m *memory.Service, prompt string, vector []string) (records []memory.Revision, added [][]memory.Revision, conflicts, addedConflicts []memory.RevisionConflict, err error) {
 	var packets, withLeads []memory.Packet
 	reached := false
 	for _, q := range append([]string{prompt}, questionClauses(prompt)...) {
@@ -337,7 +348,7 @@ func relevant(m *memory.Service, prompt string) (records []memory.Revision, adde
 		}
 		withLeads = append(withLeads, p)
 	}
-	records, conflicts = choose(packets)
+	records, conflicts = defaultGate.Choose(packets, vector)
 	if !reached {
 		return records, nil, conflicts, nil, nil
 	}
@@ -354,7 +365,7 @@ func relevant(m *memory.Service, prompt string) (records []memory.Revision, adde
 		has := func(r memory.Revision) bool { return r.ID == id }
 		return slices.ContainsFunc(records, has) || slices.ContainsFunc(added, func(unit []memory.Revision) bool { return slices.ContainsFunc(unit, has) })
 	}
-	more, moreConflicts := choose(withLeads)
+	more, moreConflicts := defaultGate.Choose(withLeads, vector)
 	for _, r := range more {
 		if !titled[r.ID] || kept(r.ID) {
 			continue
@@ -387,6 +398,38 @@ func relevant(m *memory.Service, prompt string) (records []memory.Revision, adde
 // with a newer one on the same subject (memory.OnOneSubject) brings the newer
 // just ahead of it.
 func choose(packets []memory.Packet) ([]memory.Revision, []memory.RevisionConflict) {
+	return chooseRanked(packets, nil)
+}
+
+// Gate decides which of a prompt's recalled records are relevant enough to
+// inject, and in what order (02-retrieval.md, the no-answer gate). packets
+// are 2.x's recalls of the whole prompt and its clauses; vector is meaning
+// search's ranking of record IDs, nil without an embedder. The rules gate
+// is the default; the fitted gate is built in #296 PR 4b, off by default.
+type Gate interface {
+	Version() string
+	Choose(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict)
+}
+
+// rulesGate is 2.x's rules (relevance and choose), unchanged in meaning:
+// 2.x's measures decide which records pass; meaning search only reorders
+// the records that do.
+type rulesGate struct{}
+
+func (rulesGate) Version() string { return EvaluationGateVersion }
+
+func (rulesGate) Choose(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict) {
+	return chooseRanked(packets, vector)
+}
+
+// defaultGate is the gate every per-prompt lookup uses.
+var defaultGate Gate = rulesGate{}
+
+// chooseRanked is choose with meaning search's ranking: when vector isn't
+// empty, the kept records are reordered by reciprocal rank fusion of
+// choose's own order and vector's (retrieval.Fuse) before the newer-first
+// rule. Which records are kept doesn't change.
+func chooseRanked(packets []memory.Packet, vector []string) ([]memory.Revision, []memory.RevisionConflict) {
 	revisions, conflicts := map[string]memory.Revision{}, map[string]memory.RevisionConflict{}
 	of, strongest := map[string]float64{}, map[string]float64{}
 	order := map[string]int{}
@@ -436,6 +479,9 @@ func choose(packets []memory.Packet) ([]memory.Revision, []memory.RevisionConfli
 		}
 		return a < b
 	})
+	if len(vector) > 0 {
+		records = fuseKept(records, vector)
+	}
 	// The newer of two records on one subject goes just ahead of a kept
 	// older one, so the old outcome never comes without the new or above it.
 	for i := 0; i < len(records); i++ {
@@ -470,6 +516,12 @@ func choose(packets []memory.Packet) ([]memory.Revision, []memory.RevisionConfli
 // left out, and the scopes are listed once. The result says what it delivers;
 // the caller records that in the session only once the call has succeeded.
 func memoryContext(m *memory.Service, in ContextInput, session *contextSession) (contextResult, error) {
+	return memoryContextRanked(m, in, session, nil)
+}
+
+// memoryContextRanked is memoryContext with meaning search: vectors ranks
+// a prompt's records by meaning (nil, or a nil result, means keyword-only).
+func memoryContextRanked(m *memory.Service, in ContextInput, session *contextSession, vectors func(prompt string) []string) (contextResult, error) {
 	budget := contextDefaultBytes
 	if in.BudgetBytes != nil {
 		budget = *in.BudgetBytes
@@ -485,7 +537,11 @@ func memoryContext(m *memory.Service, in ContextInput, session *contextSession) 
 	case "prompt":
 		var p memory.Packet
 		var err error
-		if p.Current, added, p.Conflicts, addedConflicts, err = relevant(m, in.Prompt); err != nil {
+		var vector []string
+		if vectors != nil {
+			vector = vectors(in.Prompt)
+		}
+		if p.Current, added, p.Conflicts, addedConflicts, err = relevantRanked(m, in.Prompt, vector); err != nil {
 			return contextResult{}, err
 		}
 		p.Current = session.fresh(p.Current)
@@ -600,3 +656,100 @@ func hookOutput(event, text string) string {
 	out, _ := json.Marshal(map[string]map[string]string{"hookSpecificOutput": {"hookEventName": hookEvents[event], "additionalContext": text}})
 	return string(out)
 }
+
+// contextDeadline is a prompt lookup's hard deadline: a lookup that takes
+// longer returns nothing (02-retrieval.md, the per-prompt context). It is
+// well above the 300 ms p95 bound and meaning search's own 150 ms, so it
+// cuts only a stalled lookup.
+var contextDeadline = time.Second
+
+// fuseKept reorders the records the rules gate kept (best first) by
+// reciprocal rank fusion with meaning search's ranking of record IDs. A kept
+// record meaning search didn't rank keeps its keyword contribution alone.
+func fuseKept(records []memory.Revision, vector []string) []memory.Revision {
+	byRecord := map[string]memory.Revision{}
+	keyword := make([]string, 0, len(records))
+	for _, r := range records {
+		if _, dup := byRecord[r.RecordID]; dup {
+			// Two kept revisions of one record (a conflicted record goes to
+			// the conflicts, so this can't happen today): keep the unfused
+			// order rather than lose one.
+			return records
+		}
+		byRecord[r.RecordID] = r
+		keyword = append(keyword, r.RecordID)
+	}
+	// Fusion takes each list's first ListLimit; any further kept records
+	// stay after them in their own order, and meaning search reorders only
+	// the records being fused.
+	rest := []string{}
+	if len(keyword) > retrieval.ListLimit {
+		keyword, rest = keyword[:retrieval.ListLimit], keyword[retrieval.ListLimit:]
+	}
+	fused := map[string]bool{}
+	for _, id := range keyword {
+		fused[id] = true
+	}
+	var kept []string
+	for _, id := range vector {
+		if fused[id] {
+			kept = append(kept, id)
+		}
+	}
+	out := make([]memory.Revision, 0, len(records))
+	for _, id := range append(retrieval.Fuse(keyword, kept), rest...) {
+		out = append(out, byRecord[id])
+	}
+	return out
+}
+
+// packItem is one candidate line of per-prompt context with its class
+// (searchindex's classes) and relevance.
+type packItem struct {
+	Class     string
+	Line      string
+	Relevance float64
+}
+
+// limitClasses applies the per-prompt limits for items that aren't the
+// signet's own records (02-retrieval.md, the per-prompt context), keeping
+// order: adopted items take at most a quarter of budget and three lines;
+// puck text at most one line, and only when no own record is as relevant;
+// journal entries, attachments and chain codes never appear. Until builds 3
+// to 5 index those classes, only records reach the per-prompt context, so
+// this is the interface they plug into, tested on synthetic items.
+func limitClasses(items []packItem, budget int) []packItem {
+	bestRecord := 0.0
+	for _, it := range items {
+		if it.Class == searchindex.ClassRecord {
+			bestRecord = max(bestRecord, it.Relevance)
+		}
+	}
+	var out []packItem
+	adoptedLines, adoptedBytes, puckLines := 0, 0, 0
+	for _, it := range items {
+		switch it.Class {
+		case searchindex.ClassRecord:
+		case classAdopted:
+			if adoptedLines == 3 || adoptedBytes+len(it.Line) > budget/4 {
+				continue
+			}
+			adoptedLines, adoptedBytes = adoptedLines+1, adoptedBytes+len(it.Line)
+		case classPuck:
+			if puckLines == 1 || it.Relevance <= bestRecord {
+				continue
+			}
+			puckLines++
+		default:
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// Classes the later builds index (01-data-model.md, search_items).
+const (
+	classAdopted = "adopted"
+	classPuck    = "puck"
+)

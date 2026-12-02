@@ -53,8 +53,10 @@ type signet struct {
 	// inflight is the server's count of requests being served; lookups its
 	// count of per-prompt lookups, which embedding yields to.
 	inflight, lookups *atomic.Int64
-	// matrix holds this signet's vectors for the configured model.
+	// matrix holds this signet's vectors for the configured model, which
+	// embed runs (a supervisor with nothing configured when there is none).
 	matrix *embedder.Matrix
+	embed  *embedder.Supervisor
 }
 
 // timing is the backup loop's poll interval, canon's refresh interval and

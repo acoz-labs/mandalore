@@ -18,7 +18,8 @@ The contract is the issue plus the design note on `main`
 written into the PR that makes it and folded back into the note, in the
 area's build decisions as #283 did.
 
-The issue is XL, so it ships as **eight PRs**, each `Refs #296`, each
+The issue is XL, so it ships as **eight PRs** (nine since PR 4 split into
+4a and 4b, the lead's decision during PR 4), each `Refs #296`, each
 reviewable alone. After every merge `main` builds, `bin/ci` passes, and the
 9 2.x foundling tools pass their tests unchanged. Until PR 6 the 13 2.x
 memory tools keep working too: PRs 1–4 change what sits under them, PR 5
@@ -30,7 +31,8 @@ carries the plan; later PRs update this file when course changes.
 | 1 | This plan; the search index: `search_items`, `search_fts` and `item_ids` kept in the write's own transaction for records and journal entries; a backfill for migrated and imported signets; FTS5 keyword search with 2.x's column weights and the exact-identifier check, as a library nothing serves yet | The index never lags a write (supersede, withdraw, restore, move); a backfill equals the incremental index; the index survives a `VACUUM INTO` snapshot; FTS5's keyword ranking measured against 2.x's per evaluation set through the existing evaluation test |
 | 2 | The evaluation report format: `mandalore eval` writing `summary.json` and `questions.jsonl`, refusing an output directory inside any Git worktree, `--corrections`; v2.5.1's per-set results committed as the baseline; dozens of either-or prompts added to the tuning split; `bin/ci` compares every tuning set with the baseline | The report-format and tuning-data scope; the yardstick for acceptance 2 |
 | 3 | The embedder: configuration, the supervised `llama-server` (hash check, a private Unix socket, the key in the environment, health check, restart with backoff) or a named compatible loopback endpoint; `embeddings` and `embed_queue`; one background worker that yields to prompt lookups; the in-memory vector matrix; model-version re-index; the embedder health check; a fake embedder for tests; an opt-in real-model run pinned by hash | The embedder scope; no other local process can take its address or use it; saves and the 2.x tools keep working with the embedder absent, slow or crashing |
-| 4 | Hybrid ranking and the gate: fusion and the soft weights; the gate interface with the rules gate as default; the fitted gate and its second stage behind configuration, off; the per-prompt deadline and keyword-only fallback; per-prompt packing for the new classes; the 2.x `memory_recall` and `memory_context` switched onto it | Acceptance 2: keyword-only in `bin/ci` on every tuning set, and hybrid in the real-model run, both per question; the held-out split computed once on this frozen ranking |
+| 4a | Hybrid ranking and the gate interface with the rules gate as default; meaning search's vector-hit filter; the per-prompt deadlines and keyword-only fallback; packing limits for the later classes; the per-prompt context and the evaluation's search on hybrid ranking; `mandalore eval --embedder` | Acceptance 2: keyword-only identical to v2.5.1 per question in `bin/ci`; hybrid in the real-model run meeting or beating it on every set, per question; the held-out split computed once on this frozen ranking |
+| 4b | The fitted gate and its second stage, behind configuration and off by default; the opt-in fitting run on the tuning split with the real model, never in `bin/ci` | The fitted gate's build and fitting run (its adoption is decided at 3.0.0 acceptance) |
 | 5 | The 3.0 tools beside the 2.x ones: `memory_context` (new events, `shape`, `creed_version`), `search`, `get`, `bounty_list`, `bounty_prime`, `memory_save`, `memory_withdraw`, `memory_restore`, `memory_move`, `journal_add`, `bounty_save`; new writes get typed IDs (`rec-`, `rev-`, …) and no transport session | Each new tool's contract, including grants, idempotent retries and stale heads; the replacement rows of acceptance 1 |
 | 6 | The Creed and client observations: the Creed text, `creed_version` and `revision`, server instructions under 600 bytes, `creed_get`, the `mandalore://creed` resource and the `/creed` owner page; `client_observations` and `installation_fit`; `signet_status`; session-start lines for failing checks, recovery and a changed Creed; the 13 2.x memory tools removed | Acceptance 1 (the mapping table, a test per row), 3 (a harness fitted only from the Creed) and 4 (every tool answers with the embedder stopped) |
 | 7 | The droid contract and proposals: marking an installation as the droid, `droid_claim`, `droid_report`, refusing every ordinary write tool and `proposal_decide` to the droid, leases, limits, the report checks, `writes.job_id`, `proposals`, `proposal_decide`, proposals in `bounty_prime` and session-start context, `mandalore upkeep revert`, and the `tidy` job with its trigger | Part of acceptance 5: `tidy` end to end; a withdrawal arrives as a proposal and is never applied, and the droid can't apply or accept one by any other tool |
@@ -41,11 +43,11 @@ Acceptance items, by the PR that proves them:
 | # | Acceptance item | Proved by |
 | --- | --- | --- |
 | 1 | Every 2.x memory tool's job reachable through the new surface, a test per row; the 9 foundling tools still pass | PR 5 writes a test per row against the new tool; PR 6 adds the table test that removes the 2.x tools. Every PR runs the foundling tool tests unchanged |
-| 2 | The public evaluation, rules gate, meets or beats 2.5.1 on every set, per question | PR 2 sets the baseline and the per-question report; PR 4 proves it (tuning sets in `bin/ci`, held-out once, hybrid in the real-model run); every later PR keeps the tuning check green, and one that touches retrieval or context code reruns the real-model run (see "Acceptance 2: sets, baseline and rules") |
+| 2 | The public evaluation, rules gate, meets or beats 2.5.1 on every set, per question | PR 2 sets the baseline and the per-question report; PR 4a proves it (tuning sets in `bin/ci`, held-out once, hybrid in the real-model run); every later PR keeps the tuning check green, and one that touches retrieval or context code reruns the real-model run (see "Acceptance 2: sets, baseline and rules") |
 | 3 | A harness configured only from the Creed passes a scripted session | PR 6, over the real Streamable HTTP transport with an OAuth installation |
-| 4 | With the embedder stopped every tool answers, keyword-only, and `signet_status` says so | PR 3 (the 2.x tools), PR 4 (ranking), PR 6 (every 3.0 tool and `signet_status`) |
+| 4 | With the embedder stopped every tool answers, keyword-only, and `signet_status` says so | PR 3 (the 2.x tools), PR 4a (ranking), PR 6 (every 3.0 tool and `signet_status`) |
 | 5 | The droid claims, performs and reports each of the four jobs on a synthetic signet; a withdrawal arrives as a proposal | PR 7 (`tidy`, withdrawal as proposal), PR 8 (the other three) |
-| 6 | The lead hands over the merged commit and local commands for the private run | Not a PR deliverable: PR 3 and PR 4 document the commands in `docs/development.md` that the lead hands over |
+| 6 | The lead hands over the merged commit and local commands for the private run | Not a PR deliverable: PR 3 and PR 4a document the commands in `docs/development.md` that the lead hands over |
 | 7 | Merged after review; no tag, release or deploy | Every PR |
 
 ### Deviations from the note, known now
@@ -99,8 +101,9 @@ Each is written into the note by the PR that makes it.
   are local admin reads through `internal/api`, not MCP tools; they and
   the memory half of the `internal/api` catalog stay until the 3.0.0
   release PR, which retires them with the local 2.x checkout commands.
-  From PR 4 they read the new ranking, keyword-only (the CLI starts no
-  embedder). PR 6 removes only the MCP serving of the 13 2.x tools.
+  They keep 2.x's ranking (the CLI starts no embedder, and keyword-only
+  ranking is 2.x's from PR 4a on). PR 6 removes only the MCP serving of the
+  13 2.x tools.
 - **The droid's `label` action is refused in build 2** (PR 7). Only
   `findability` uses it, and that job lands with builds 3 and 4.
 - **Observation counts are flushed to `server.db` once a minute and at
@@ -126,15 +129,17 @@ Each is written into the note by the PR that makes it.
   current head of a visible record, none for a withheld one, no scope
   under a move conflict; identifiers matched exactly, not weighted in
   BM25. Recorded in the retrieval note's build decisions.
-- **The keyword list is re-scored with 2.x's scorer** (PR 4), as Risks
-  provided for: PR 1's measurement found keyword search alone one query
-  short of 2.x's top-3 on the tuning split (92.0% against 93.2%; top-1
-  79.5% against 77.3%). FTS5 supplies the candidates and 2.x's lexical
-  scorer orders them. Recorded in the retrieval note.
-- **A held-out repair computes the split a second time** (PR 4, only if
+- **The keyword list is 2.x's own recall** (PR 4a), as Risks provided
+  for: PR 1's measurement found keyword search alone one query short of
+  2.x's top-3 on the tuning split (92.0% against 93.2%; top-1 79.5%
+  against 77.3%). PR 1 planned FTS5 candidates re-scored by 2.x's scorer;
+  4a uses 2.x's scorer over every visible current head (its recall, from
+  the read cache), a superset that makes keyword-only ranking identical to
+  v2.5.1's. Recorded in the retrieval note.
+- **A held-out repair computes the split a second time** (PR 4a, only if
   the first computation loses), where the note says once per release;
   see "Acceptance 2: sets, baseline and rules".
-- **The second stage has no chosen model** (PR 4). It is built against the
+- **The second stage has no chosen model** (PR 4b). It is built against the
   same supervision and an OpenAI-compatible local endpoint, tested with a
   fake, and stays off. Which model, and whether it meets 150 ms, is the
   note's open question for 3.0.0 acceptance.
@@ -408,40 +413,98 @@ As built:
   - `NOTICE`: the two runtime dependencies the operator supplies;
   - the retrieval and upkeep notes' build decisions.
 
-### PR 4: hybrid ranking and the gate
+### PR 4a: hybrid ranking and the gate (as built)
 
-- **Every vector hit is checked before it ranks** (#303 review round 1):
-  its piece must still be in `search_items`, a record in an allowed scope,
-  with a text hash equal to the hit's `ContentSHA256`. The matrix can
-  briefly hold a removed piece, so this filter is what keeps withdrawn
-  content out of meaning search.
-- **`internal/retrieval`**:
-  - `Search`: top 50 by keyword and top 50 by vector, hard filters first,
-    reciprocal rank fusion (`Σ 1/(60+rank)`), then the soft weights as
-    named constants (class, bounty, kind, recency for `project-state` and
-    journal, newer decision first);
-  - `Gate` interface. `RulesGate` is 2.x's rules moved out of
-    `internal/server/context.go` unchanged in meaning, scoring with 2.x's
-    lexical scorer over the hybrid candidates. `FittedGate` (logistic over
-    best cosine, its lead, keyword coverage, unmatched-term share,
-    parameters stored with the model version they were fitted for) and
-    `SecondStage` (top three asked of a local relevance model, 150 ms,
-    timeout counts as no) exist behind configuration, off by default;
-  - fallback: with no embedder, or past the vector half's sub-deadline,
-    ranking is keyword alone and the gate is the rules gate.
-- **`internal/server/context.go`**: packing extended per the note
-  (adopted items at most a quarter and three lines, puck text at most one
-  line, both as interfaces tested with synthetic search items until their
-  builds store rows; journal and others never per prompt), the hard deadline
-  for the whole lookup, the in-memory per-session repeat rule kept.
-- **The 2.x `memory_recall` and `memory_context`** call the new ranking,
-  so the evaluation measures it before the 3.0 tools exist.
-- **A fitting command** (`go test -run TestFitGate` with the real
-  embedder, opt-in) that fits the gate on the tuning split only and writes
-  its parameters; the committed parameters name their model version.
-- **Docs**: the retrieval note (gate as built, fallback, sub-deadline),
-  `docs/retrieval.md`, `docs/development.md` (the hybrid evaluation run
-  and gate configuration for the private run).
+PR 4 split in two at the lead's decision: 4a carries acceptance 2; 4b the
+fitted gate and its second stage, off by default.
+
+- **`internal/retrieval`**: `Fuse`, reciprocal rank fusion of a keyword
+  and a vector list (each at most 50), and `NewerFirst`. The constants are
+  fitted on the tuning split only: the vector list uses k = 60, the keyword
+  list k = 15. With k = 60 for both, a record second by keyword and first
+  by meaning overtook a clear keyword winner meaning search didn't rank,
+  and `short`'s search top-1 fell to 34 against v2.5.1's 35; every keyword
+  k from 10 to 15 lost no set. Weights stay 1. With no vector list, `Fuse`
+  returns the keyword order unchanged.
+- **The keyword list is 2.x's own recall** (deviation): its scorer over
+  every visible current head, from the read cache, rather than FTS5's
+  candidates re-scored by it, as PR 1 had planned. It is a superset of
+  those candidates and makes keyword-only ranking identical to v2.5.1's by
+  construction. FTS5 stays for the classes 2.x never ranked (the journal,
+  from PR 5) and for the exact-identifier check.
+- **The gate**: `Gate` (`Version`, `Choose`) with `rulesGate`, 2.x's rules
+  unchanged: 2.x's measures decide which records are relevant; when there
+  is a vector list, the kept records are reordered by fusion before the
+  newer-first rule. Meaning search never adds a record the rules didn't
+  keep.
+- **Meaning search** (`rankByMeaning`): the query embedded within 150 ms;
+  the matrix's best pieces, each checked against `search_items` (still
+  indexed, a record, in an allowed scope) and its text hash before it
+  ranks (#303 review); each record once, at most 50.
+- **Explicit search** (`hybridSearch`, the evaluation's search now and the
+  `search` tool's from PR 5): without a vector list, 2.x's recall exactly;
+  with one, 2.x's whole ranking in the scope fused with it, then the newer
+  of two records on one subject ahead of the older, when the newer also
+  matches the query by keyword, as in 2.x's recall.
+- **No soft weights after fusion** (deviation from the note's step 3):
+  the keyword list already carries 2.x's own weights (the 1.2 boost for
+  decisions and preferences inside its scorer, and its newer-decision
+  pairs, which are within one scope and kind, on one subject). Plain
+  fusion met or beat v2.5.1 on every set without more, so the class,
+  bounty and recency weights wait until a set needs them; the class
+  weights matter once adopted items and pucks are indexed (builds 3–5),
+  and the bounty weight once `search` and `memory_context` take a bounty
+  (PR 5).
+- **Deviation:** the 2.x `memory_recall` tool keeps 2.x ranking until PR 6
+  removes it; the evaluation measures `hybridSearch`, which `search`
+  serves.
+- **Deadlines**: meaning search's 150 ms, past which the lookup is
+  keyword-only; a hard deadline of 1 s on the whole per-prompt lookup, past
+  which the hook gets nothing and the session doesn't count the records as
+  delivered.
+- **Packing limits** for adopted items (a quarter of the budget, three
+  lines) and puck text (one line, only above the best own record), and no
+  journal, attachment or chain-code lines (`limitClasses`), tested on
+  synthetic items until builds 3 to 5 index those classes.
+- **`mandalore eval --embedder FILE`** runs the evaluation hybrid: it
+  starts the embedder from an `embedder` object, embeds the set's signet
+  and ranks with meaning search.
+- **Tests**:
+  - keyword-only search and context are identical to v2.5.1 per tuning
+    question (`TestEvaluationMeetsTheBaseline`);
+  - vector hits filtered for removal, a stale hash and scope;
+  - the 150 ms fallback and the hard deadline;
+  - the newer decision kept first through fusion when meaning search
+    prefers the older (also in the plain-build step);
+  - fusion and the packing limits.
+
+**Acceptance 2's results** (public set against `baseline-2.5.1.json`; the
+held-out split computed once, on this frozen ranking):
+
+| Set | Keyword-only (no embedder) | Hybrid, rules gate, real model |
+| --- | --- | --- |
+| `cases.tune` | identical | hook top-1 737 (723), search top-3 83 (82); rest equal |
+| `cases.held_out` | identical | hook top-1 999 (980), top-3 1086 (1070); search top-1 35 (33), top-3 40 (39) |
+| `short` | identical | hook top-1 35 (34), top-3 37 (36) |
+| `generic_guard` | identical | hook top-1 6 (4) |
+| `either_or_choice` | identical | hook top-3 27 (26) |
+| `newer_decisions`, `older_only` | identical | equal (newer first 6 of 6) |
+| every other set, incl. `no_memory` both splits | identical | equal, false injections and bytes included |
+
+v2.5.1's figures are in brackets. No set does worse in either run.
+
+How often the held-out split ran: keyword-only once (on e395711), and
+hybrid twice, on e395711 and again on the final head after the self-review
+fixes, which changed no ranking on the public set: both hybrid runs agree
+question for question, with 0 queries falling back to keyword-only
+(`meaning_fallbacks`). No constant or prompt was chosen after any held-out
+run; the constants were fixed on the tuning split (commit 77f8bdd) before
+the first. The per-question hybrid report (every question whose result
+differs from v2.5.1's) is posted on the PR. The held-out reading carries
+two #232 tuning prompts the overlap guard lists
+as known exceptions (`short`: "Phone number in my signature?", 0.60;
+`filler_short`: "Which VLAN is the thermostat on?", 0.50), which v2.5.1's
+calibration tuned on too.
 
 ### PR 5: the 3.0 tools beside the 2.x tools
 
@@ -560,11 +623,11 @@ this build.
    baseline script and file, the new either-or prompts.
 3. PR 3 after PR 1 merges (it queues from the index): the fake embedder
    first, then supervisor, client, worker and matrix, then health.
-4. PR 4 after PRs 2 and 3 merge: the gate interface with the rules gate
-   moved unchanged (the evaluation must not move), then fusion, then the
-   fitted gate and second stage behind configuration, then the real-model
-   run and the held-out computation.
-5. PR 5 after PR 4 merges (the tools serve PR 4's ranking).
+4. PR 4a after PRs 2 and 3 merge: the gate interface with the rules gate
+   unchanged (the evaluation must not move), then fusion, then the
+   real-model run and the held-out computation. PR 4b (the fitted gate and
+   second stage, off by default) after 4a, beside PR 5.
+5. PR 5 after PR 4a merges (the tools serve 4a's ranking).
 6. PR 6 after PR 5 merges.
 7. PR 7 after PR 6 merges (the Creed gains a duty); PR 8 after PR 7.
 
@@ -639,7 +702,7 @@ dependencies allow.
 - **Hosted downloads in tests.** None in `bin/ci`. The opt-in
   real-model script pins the file by SHA-256 and refuses any other.
 - **Size.** Eight PRs over weeks. Each is mergeable alone; if the build
-  stops after PR 4 the 2.x tools run on the new ranking, and if it stops
+  stops after PR 4a the per-prompt context runs on the new ranking, and if it stops
   after PR 6 the droid moves into build 3 as `13-build-plan.md` allows.
 
 ## Proof
@@ -683,7 +746,7 @@ dependencies allow.
   22 2.x tools work with the embedder absent; the health check goes `warn`
   after 5 minutes down (fake clock). Opt-in real-model smoke run, its
   output in the PR.
-- **PR 4 (acceptance 2)**: the rules gate gives identical decisions to
+- **PR 4a (acceptance 2) and 4b**: the rules gate gives identical decisions to
   2.x's on the whole public set with the embedder absent; every tuning set
   meets or beats the baseline in `bin/ci`; the held-out split computed
   once, in the PR; the real-model hybrid run, rules gate, per set and per

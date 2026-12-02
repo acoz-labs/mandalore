@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
@@ -204,10 +206,8 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	if len(raw) == 0 {
 		raw = []byte(`{}`)
 	}
-	if name == "memory_context" && s.lookups != nil {
-		// Embedding waits while a prompt lookup is waiting or running.
-		s.lookups.Add(1)
-		defer s.lookups.Add(-1)
+	if name == "memory_context" {
+		return s.contextCall(ctx, c, raw)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -216,19 +216,6 @@ func (s *signet) call(ctx context.Context, c Client, name string, raw []byte) *s
 	}
 	if isWrite(name) && !c.CanWrite() {
 		return result(api.Failure("access.denied", "This client is read-only.", false))
-	}
-	if name == "memory_context" {
-		var in ContextInput
-		if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
-			return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
-		}
-		session := s.contexts.session(c, in.Session)
-		r, err := memoryContext(s.memory, in, session)
-		if err != nil {
-			return result(api.Failure("input.invalid", err.Error(), false))
-		}
-		session.delivered(r)
-		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, r.text)}}}
 	}
 	if !isWrite(name) {
 		return result(api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw))
@@ -372,3 +359,75 @@ func result(v api.Envelope) *sdk.CallToolResult {
 	}
 	return &sdk.CallToolResult{IsError: !v.OK, StructuredContent: v, Content: []sdk.Content{&sdk.TextContent{Text: string(b)}}}
 }
+
+// contextCall serves memory_context. Meaning search ranks the prompt's
+// records before the signet's lock is taken, so its embedding never holds
+// up other tools; the rest runs under the lock. A prompt lookup has a hard
+// deadline from when the call arrives (contextDeadline): past it the hook
+// gets nothing at once, and the late result is dropped without counting its
+// records as delivered (02-retrieval.md, the per-prompt context).
+func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.CallToolResult {
+	start := time.Now()
+	if s.lookups != nil {
+		// Embedding waits while a prompt lookup is waiting or running.
+		s.lookups.Add(1)
+		defer s.lookups.Add(-1)
+	}
+	var in ContextInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
+		return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
+	}
+	var vector []string
+	if in.Event == "prompt" {
+		vector = s.vectorRanks(ctx, in.Prompt, func(string) bool { return true })
+	}
+	type answer struct {
+		text string
+		err  error
+	}
+	var settled atomic.Bool
+	done := make(chan answer, 1)
+	go func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if ctx.Err() != nil {
+			if settled.CompareAndSwap(false, true) {
+				done <- answer{err: errCancelled}
+			}
+			return
+		}
+		session := s.contexts.session(c, in.Session)
+		r, err := memoryContextRanked(s.memory, in, session, func(string) []string { return vector })
+		// Delivered only if the caller still takes the answer.
+		if settled.CompareAndSwap(false, true) {
+			if err == nil {
+				session.delivered(r)
+			}
+			done <- answer{r.text, err}
+		}
+	}()
+	var a answer
+	if in.Event == "prompt" {
+		timer := time.NewTimer(max(contextDeadline-time.Since(start), 0))
+		defer timer.Stop()
+		select {
+		case a = <-done:
+		case <-timer.C:
+			if settled.CompareAndSwap(false, true) {
+				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, "")}}}
+			}
+			a = <-done
+		}
+	} else {
+		a = <-done
+	}
+	switch {
+	case errors.Is(a.err, errCancelled):
+		return result(api.Failure("operation.cancelled", "Cancelled before execution.", false))
+	case a.err != nil:
+		return result(api.Failure("input.invalid", a.err.Error(), false))
+	}
+	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: hookOutput(in.Event, a.text)}}}
+}
+
+var errCancelled = errors.New("cancelled before execution")

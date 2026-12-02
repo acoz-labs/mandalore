@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/embedder"
+	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -448,4 +449,108 @@ func (s *Server) indexUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("the search index differed from history (%d pieces) and was rebuilt", len(diffs))}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: "search index checks clean and is optimized"}
+}
+
+// vectorDeadline bounds a query's embedding: past it the lookup goes on
+// keyword-only, so meaning search never costs a prompt more than this.
+const vectorDeadline = 150 * time.Millisecond
+
+// vectorRanks ranks record IDs by meaning for query in this signet (see
+// rankByMeaning). It returns nil when there is no embedder or it is down:
+// ranking is then keyword search alone (02-retrieval.md, when the embedder
+// is down).
+func (g *signet) vectorRanks(ctx context.Context, query string, allow func(scope string) bool) []string {
+	if g.embed == nil || g.matrix == nil {
+		return nil
+	}
+	client := g.embed.Client()
+	if client == nil {
+		return nil
+	}
+	store, err := g.memory.Store()
+	if err != nil {
+		return nil
+	}
+	ids, _ := rankByMeaning(ctx, client, g.matrix, store.DB().Reader(), query, allow, vectorDeadline)
+	return ids
+}
+
+// rankByMeaning embeds query (within deadline) and returns the records of
+// the matrix's best pieces whose text still matches their vector, whose
+// class is a record and whose scope allow accepts, best first, each record
+// once, at most retrieval.ListLimit. A failed embedding, a missed deadline
+// included, returns nil and the error: the caller ranks by keyword alone.
+func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB, query string, allow func(scope string) bool, deadline time.Duration) ([]string, error) {
+	if matrix.Len() == 0 {
+		return nil, nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, deadline)
+	q, err := client.Query(qctx, query)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	// More hits than a list needs, since scope and staleness filter some.
+	hits := matrix.Search(q, 4*retrieval.ListLimit)
+	var out []string
+	seen := map[string]bool{}
+	for _, h := range hits {
+		var owner, class string
+		var scope, label sql.NullString
+		var summary, body string
+		if err := db.QueryRowContext(ctx, "SELECT owner_id, class, scope, summary, body, label FROM search_items WHERE item_id = ?", h.ItemID).
+			Scan(&owner, &class, &scope, &summary, &body, &label); err != nil {
+			continue // removed since the vector was made
+		}
+		if class != searchindex.ClassRecord || seen[owner] || !scope.Valid || !allow(scope.String) {
+			continue
+		}
+		if searchindex.ContentSHA256(searchindex.EmbedText(summary, body, label)) != h.ContentSHA256 {
+			continue // changed since; its new vector is queued
+		}
+		seen[owner] = true
+		out = append(out, owner)
+		if len(out) == retrieval.ListLimit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// embedAll fills matrix with a vector for every piece in db, as the worker
+// would, in one pass: the evaluation's hybrid run uses it on a fresh signet.
+func embedAll(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "SELECT item_id, summary, body, label FROM search_items ORDER BY item_id")
+	if err != nil {
+		return err
+	}
+	type piece struct{ id, text string }
+	var pieces []piece
+	for rows.Next() {
+		var id, summary, body string
+		var label sql.NullString
+		if err := rows.Scan(&id, &summary, &body, &label); err != nil {
+			rows.Close()
+			return err
+		}
+		pieces = append(pieces, piece{id, searchindex.EmbedText(summary, body, label)})
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for i := 0; i < len(pieces); i += embedder.BatchSize {
+		batch := pieces[i:min(i+embedder.BatchSize, len(pieces))]
+		texts := make([]string, len(batch))
+		for j, p := range batch {
+			texts[j] = p.text
+		}
+		vs, err := client.Embed(ctx, texts)
+		if err != nil {
+			return err
+		}
+		for j, p := range batch {
+			matrix.Set(p.id, searchindex.ContentSHA256(p.text), vs[j])
+		}
+	}
+	return nil
 }

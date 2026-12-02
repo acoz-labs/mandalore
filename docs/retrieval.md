@@ -504,6 +504,14 @@ evaluation set, run the evaluation with `MANDALORE_EVAL_RANKER=fts5`; it
 then ranks `memory_recall`'s queries by keyword search on a SQLite copy of
 the set and logs the report without checking the floors.
 
+From #296 PR 4a the per-prompt context ranks hybrid when the server runs an
+embedder: 2.x's rules still decide which records are injected, and meaning
+search reorders them by reciprocal rank fusion. Without an embedder, or
+past meaning search's 150 ms, ranking is 2.x's exactly. `mandalore eval
+--embedder FILE` runs the public set hybrid (`docs/development.md`); the
+plan (`docs/changes/296-mcp-surface-creed/plan.md`, PR 4a) holds the
+per-set results against v2.5.1, tuning and held-out.
+
 ```sh
 GOFLAGS=-count=1 go test ./internal/server -run TestContextSelectionEvaluation -v
 GOFLAGS=-count=1 MANDALORE_EVAL_RANKER=fts5 go test ./internal/server -run TestContextSelectionEvaluation -v

@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
 )
 
 func runEvalCLI(t *testing.T, args ...string) map[string]any {
@@ -108,4 +113,66 @@ func TestEvalWritesTheReportOutsideRepositories(t *testing.T) {
 	if v := runEvalCLI(t, "--set", set); errorCode(v) != "input.invalid" {
 		t.Errorf("no --out: %v", v)
 	}
+}
+
+// --embedder runs the set hybrid through a supervised llama-server (the
+// fake), reports no fallbacks, and leaves no child; a bad file and a
+// model whose hash differs are refused, the latter before the binary runs.
+func TestEvalWithAnEmbedder(t *testing.T) {
+	dir := embedtest.ShortDir(t)
+	set := filepath.Join(dir, "set.json")
+	os.WriteFile(set, []byte(smallSet), 0600)
+	model := filepath.Join(dir, "Synthetic-Q8_0.gguf")
+	os.WriteFile(model, []byte("synthetic model"), 0600)
+	sum := sha256.Sum256([]byte("synthetic model"))
+	record := filepath.Join(dir, "record.json")
+	bin := embedtest.Binary(t, dir, map[string]any{"record": record})
+	write := func(name string, v any) string {
+		p := filepath.Join(dir, name)
+		data, _ := json.Marshal(v)
+		os.WriteFile(p, data, 0600)
+		return p
+	}
+	good := write("embedder.json", map[string]string{"binary": bin, "model": model, "model_sha256": hex.EncodeToString(sum[:])})
+	out := filepath.Join(dir, "report")
+	v := runEvalCLI(t, "--set", set, "--out", out, "--embedder", good)
+	if v["ok"] != true {
+		t.Fatalf("hybrid eval: %v", v)
+	}
+	var summary struct {
+		ModelVersion     string `json:"model_version"`
+		MeaningFallbacks int    `json:"meaning_fallbacks"`
+	}
+	data, _ := os.ReadFile(filepath.Join(out, "summary.json"))
+	if err := json.Unmarshal(data, &summary); err != nil || !strings.Contains(summary.ModelVersion, "@sha256:") || summary.MeaningFallbacks != 0 {
+		t.Errorf("summary: %+v %v", summary, err)
+	}
+	var rec struct {
+		PID int `json:"pid"`
+	}
+	raw, err := os.ReadFile(record)
+	if err != nil || json.Unmarshal(raw, &rec) != nil || rec.PID == 0 {
+		t.Fatalf("the fake didn't run: %v", err)
+	}
+	if syscall.Kill(rec.PID, 0) == nil {
+		t.Errorf("llama-server %d outlived the run", rec.PID)
+	}
+	os.Remove(record)
+	bad := write("bad.json", map[string]any{"binary": bin, "unknown": true})
+	if v := runEvalCLI(t, "--set", set, "--out", filepath.Join(dir, "r2"), "--embedder", bad); errorCode(v) != "eval.failed" || !strings.Contains(v["error"].(map[string]any)["message"].(string), "embedder object") {
+		t.Errorf("a malformed embedder file: %v", v)
+	}
+	wrong := write("wrong.json", map[string]string{"binary": bin, "model": model, "model_sha256": strings.Repeat("0", 64)})
+	if v := runEvalCLI(t, "--set", set, "--out", filepath.Join(dir, "r3"), "--embedder", wrong); errorCode(v) != "eval.failed" {
+		t.Errorf("a model whose hash differs: %v", v)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Error("the binary ran with a model whose hash differs")
+	}
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	embedtest.Cleanup()
+	os.Exit(code)
 }

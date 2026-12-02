@@ -1,19 +1,27 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
+	"syscall"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
+	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
 
-const evalUsage = "eval requires --set FILE and --out DIR, and takes [--corrections FILE] [--held-out]"
+const evalUsage = "eval requires --set FILE and --out DIR, and takes [--corrections FILE] [--held-out] [--embedder FILE]"
 
 // runEval is `mandalore eval`: load a set into a temporary signet, run it
 // through the server's retrieval, and write the report to a new directory
@@ -26,6 +34,7 @@ func runEval(args []string, out io.Writer) int {
 	dir := f.String("out", "", "New output directory, outside any Git repository")
 	corrections := f.String("corrections", "", "Corrections log, one JSON object per line")
 	heldOut := f.Bool("held-out", false, "Also run the held-out split (once per release, on frozen code)")
+	embedderFile := f.String("embedder", "", "JSON file holding a server configuration's \"embedder\" object; ranks hybrid instead of keyword-only")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 || *setPath == "" || *dir == "" {
 		return bad(out, evalUsage)
 	}
@@ -55,16 +64,44 @@ func runEval(args []string, out io.Writer) int {
 	}
 	defer m.Close()
 	m.CacheReads() // as the server does
+	engine, model := server.EvaluationEngine(m), server.EvaluationModelVersion
+	if *embedderFile != "" {
+		var stop func()
+		engine, model, stop, err = hybridEngine(m, *embedderFile, work)
+		if err != nil {
+			return emit(out, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
+		}
+		defer stop()
+		// Interrupted, the run still stops its llama-server (macOS has no
+		// parent-death signal) and removes its working directory.
+		interrupted, finished := make(chan os.Signal, 1), make(chan struct{})
+		signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
+		defer func() { signal.Stop(interrupted); close(finished) }()
+		go func() {
+			select {
+			case <-interrupted:
+				stop()
+				m.Close()
+				os.RemoveAll(work)
+				os.Exit(130)
+			case <-finished:
+			}
+		}()
+	}
 	questions, applied, err := evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), evaluation.Questions(&set, true), set.RecordIDs(), set.SHA256, log)
 	if err != nil {
 		return emit(out, api.Failure("input.invalid", err.Error(), false))
 	}
-	results, err := evaluation.Run(server.EvaluationEngine(m), questions)
+	results, err := evaluation.Run(engine, questions)
 	if err != nil {
 		return emit(out, api.Failure("eval.failed", err.Error(), false))
 	}
 	sets := evaluation.Summarize(results)
-	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: server.EvaluationModelVersion, GateVersion: server.EvaluationGateVersion,
+	fallbacks := 0
+	if f, ok := engine.(interface{ Fallbacks() int }); ok {
+		fallbacks = f.Fallbacks()
+	}
+	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: model, MeaningFallbacks: fallbacks, GateVersion: server.EvaluationGateVersion,
 		HeldOut: *heldOut, Sets: sets, Curve: evaluation.Curve(sets), Corrections: applied}
 	if err := evaluation.Write(*dir, summary, results); err != nil {
 		code := "eval.failed"
@@ -81,4 +118,42 @@ func runEval(args []string, out io.Writer) int {
 	}
 	sort.Strings(names)
 	return emit(out, api.Success(map[string]any{"out": *dir, "questions": len(results), "sets": names, "corrections": len(applied)}))
+}
+
+// hybridEngine starts the embedder file configures (a supervised
+// llama-server with its state in work, or a loopback endpoint), waits for
+// it, embeds the set's signet and returns the hybrid engine, the model
+// version and a stop function.
+func hybridEngine(m *memory.Service, file, work string) (evaluation.Engine, string, func(), error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	var cfg embedder.Config
+	if err := strictjson.Decode(raw, &cfg, 1<<16); err != nil {
+		return nil, "", nil, errors.New("the embedder file isn't an embedder object")
+	}
+	state := filepath.Join(work, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		return nil, "", nil, err
+	}
+	sup, err := embedder.NewSupervisor(&cfg, state)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	sup.Start()
+	deadline := time.Now().Add(3 * time.Minute)
+	for !sup.Status().Up {
+		if st := sup.Status(); st.Refused || time.Now().After(deadline) {
+			sup.Stop()
+			return nil, "", nil, fmt.Errorf("not up: %s", st.Message)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	engine, err := server.EvaluationEngineHybrid(context.Background(), m, sup.Client())
+	if err != nil {
+		sup.Stop()
+		return nil, "", nil, err
+	}
+	return engine, sup.Version(), sup.Stop, nil
 }
