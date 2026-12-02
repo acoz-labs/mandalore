@@ -709,12 +709,19 @@ func (g *signet) pageAuthor() (*memory.Service, error) {
 // bytes, are shown inline; anything else, SVG included, is a download.
 func (s *Server) blob(w http.ResponseWriter, r *http.Request, hash string) {
 	var data []byte
+	removed := false
 	for _, g := range s.signets {
 		b, err := g.memory.Blob(hash)
 		if err == nil {
 			data = b
 			break
 		}
+		removed = removed || errors.Is(err, signetdb.ErrSnapshotRemoved)
+	}
+	if data == nil && removed {
+		// A removed chain code's snapshot, until the sweep deletes it.
+		http.Error(w, "this snapshot was removed", http.StatusGone)
+		return
 	}
 	if data == nil {
 		http.Error(w, "not found", http.StatusNotFound)

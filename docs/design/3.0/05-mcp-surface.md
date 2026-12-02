@@ -302,6 +302,17 @@ that work across every kind of item.
   `/b/` download link while the snapshot stands.
 - **`search`** takes `in: ["chaincode"]`.
 
+### Build decisions (issue 4, #330 PR 6)
+
+- **`cites`** arrives (build 2 deferred it): `memory_save` takes it
+  beside `record`, as it takes `puck`, and `puck_save` on a block
+  change. Omitted, a new version keeps its parents' citations; `[]`
+  clears them. Receipts name citations a carry dropped
+  (`dropped_citations`). Note 12's build decisions give the rules.
+- **`get`** shows each version's citations, 20 at most and fewer when
+  they don't fit the page, with their count; `citation_offset` pages
+  the first revision on a record's page, or a block's current version.
+
 ### Build decisions (issue 4, #330 PR 3)
 
 - **Large uploads.** An MCP request body is read by the server, after

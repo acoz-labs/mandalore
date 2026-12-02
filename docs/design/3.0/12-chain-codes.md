@@ -465,10 +465,28 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   bookmarks with text take about 8.5 s of CPU, most of it SQLite's
   statement journal inside the one transaction; a loaded machine took
   about 23 s, and a re-import about 5 s
-  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire).
+  (`TestImportTwentyThousandBookmarks`, a 120 s tripwire). The import
+  holds the write lock for all of that, so agents' saves meanwhile return
+  `store.busy` and retry; a busy import wrote nothing and can be rerun
+  (#343 review).
 - **No fetching**: the command's test traps Go's resolver and HTTP dialer
   and fails on any use. A calibration run with a request and a lookup
   added to the import trips both.
+
+### Build decisions (issue 4, #330 PR 8)
+
+- **"Cited" means cited now**: by a record's unwithdrawn current head
+  (a record in visibility conflict counts), or by the current version of
+  a live block in an unarchived puck. The note's two removal rules and
+  its 7-day rule become one: a chain code no current version cites, at
+  least 7 days old, is proposed, whether it was never cited, cited only
+  by superseded versions, by withdrawn records, by removed blocks or by
+  archived pucks. Note 11's build decisions (#330 PR 8) give the audit's
+  inputs, the proposal's key and its lapse check.
+- **Accepting** removes the text (and its search pieces) and stops `/b/`
+  serving the snapshot at once; the metadata, captures and citations
+  stay, and the chain-code page says the content was removed. The bytes
+  go with the weekly blob sweep, 30 days after it marks them.
 
 ## Reasons
 
@@ -500,8 +518,9 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 
 - **Readable-text extraction quality.** Settled in the build (#330 PR 1;
   see build decisions).
-- **Screenshots' text.** Images have no text unless an agent supplies a
-  description. Should `chaincode_capture` accept one, indexed as the
-  image's text?
+- **Screenshots' text.** Settled by the requester (#330 PR 5): an image
+  captured with `chaincode_capture` may carry an agent-written
+  `description`, kept as its text (`text_source: agent`) and indexed;
+  without one an image has no text.
 - **Licences of captured content.** Snapshots are for the owner's private
   use; an export carries them. Nothing more is designed.

@@ -89,7 +89,8 @@ loopback peers only.
 ### Writes
 
 Each `signet.db` has one writer at a time. The server holds it between
-requests; an admin command takes it briefly. A tool's save waits up to 1 second
+requests; an admin command takes it briefly (a bookmark import, longer: see
+[Importing bookmarks](#importing-bookmarks)). A tool's save waits up to 1 second
 for another process's write lock, then returns `store.busy`: nothing was saved,
 and a retry with the same `request_id` is safe. The admin CLI waits up to
 5 seconds. Request keys are kept 30 days and pruned at each start.
@@ -506,7 +507,13 @@ fetched or resolved.
   statement journal inside the one transaction; a loaded test machine took
   about 23 s.
 
-It writes while the server runs, as `upkeep revert` does.
+It writes while the server runs, as `upkeep revert` does, but unlike other
+admin commands it holds the write lock for its whole transaction: about 9 s
+for 20,000 bookmarks on a quiet machine, up to about 45 s on a loaded one.
+Meanwhile agents' saves wait their second and return `store.busy`, with nothing
+saved; they can retry with the same `request_id` once the import ends. If the
+import itself can't get the lock (`store.busy`, after 5 s), nothing was
+written: run it again.
 
 ## Puck pages
 
@@ -525,7 +532,7 @@ without a session. The pages exist only with `auth: oauth`.
 | `/p/<puck-id>/edits` | POST | The page's edits: tick a to-do done, change an `html` block's text, which is sanitized as `puck_save`'s is, or send a board's changed elements with Excalidraw's own versions and new images as data URLs (a higher version wins; elements that lost come back as `stale` in a 200 response, and a refused element is named as `elements[j] (<id>)`). JSON only, with the session's CSRF token in `X-CSRF-Token` and `Origin` the server's own; up to 12 MiB (two 5 MiB images as base64) and 50 edits. The body must arrive within 30 s plus 1 s per 256 KiB of its `Content-Length` (78 s for 12 MiB, and for a chunked body), else 408; over 12 MiB is 413. A stale version is 409. Written as the owner, via `page` |
 | `/p/<puck-id>/render.png`, `/p/<puck-id>/render.svg` | GET | The puck's first board (or `?block=<blk-…>`) drawn as PNG or SVG, at most `?max=` pixels a side (64–4,096; 4,096 when omitted). A file: `Content-Security-Policy: default-src 'none'; sandbox`, so an SVG opened directly runs nothing. A board past the render's work budget is drawn in part, with a note on it and `X-Render-Partial: true`. One render runs at a time across the server (and `puck_render`'s too); one can take about 430 MiB of heap at its peak (the 4,096-pixel canvas and up to 64 Mpx of decoded board images), so size the host for that beside the embedder. 404 for a puck with no board |
 | `/c/<chaincode-id>` | GET | A chain code's page, linked from a puck's inline citations: its title, origin (a URL an agent named for a supplied file is marked "claimed, not verified"), captures, its extracted text as plain text with `?cit=<citation-id>`'s range marked, and the snapshot's download link (`/b/`). A removed chain code shows its metadata and "content removed". Like a puck page, it shows the sign-in page without a session. No script runs on it (`script-src 'none'`) |
-| `/b/<sha256>` | GET | A stored file by its hash. PNG, JPEG, WebP and GIF, judged by their own bytes, are shown inline; anything else, SVG included, is a download |
+| `/b/<sha256>` | GET | A stored file by its hash. PNG, JPEG, WebP and GIF, judged by their own bytes, are shown inline; anything else, SVG included, is a download. A removed chain code's snapshot answers 410 from the removal on, unless an attachment, a live board or another chain code names the same bytes |
 | `/h/<digest>/<file>` | GET | The page's own script and stylesheet; the digest changes with any byte, so they are cached as immutable |
 
 Every page response carries a content security policy that runs only the

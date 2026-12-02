@@ -45,6 +45,29 @@ func (s *Store) Blob(ctx context.Context, hash string) ([]byte, error) {
 	return data, err
 }
 
+// ErrSnapshotRemoved is a blob only removed chain codes name: its bytes
+// stay until the sweep deletes them, but it is no longer served.
+var ErrSnapshotRemoved = errors.New("the snapshot was removed")
+
+// ServedBlob reads a blob to serve it: ErrContentRemoved when it is gone,
+// ErrSnapshotRemoved when only removed chain codes name it (#330 PR 8: a
+// removed snapshot stops being served at once). A blob nothing names, or
+// one an attachment, a live board or an unremoved chain code names, is
+// served as before.
+func (s *Store) ServedBlob(ctx context.Context, hash string) ([]byte, error) {
+	var data []byte
+	var removed bool
+	err := s.db.Reader.QueryRowContext(ctx, `SELECT data, EXISTS (SELECT 1 FROM chaincodes c JOIN chaincode_removals r ON r.chaincode_id = c.chaincode_id
+		WHERE c.blob_sha256 = ?1) AND NOT `+liveBlob("?1")+` FROM blobs WHERE sha256 = ?1`, hash).Scan(&data, &removed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrContentRemoved
+	}
+	if err == nil && removed {
+		return nil, ErrSnapshotRemoved
+	}
+	return data, err
+}
+
 // SweepResult counts one sweep's effects.
 type SweepResult struct {
 	Marked, Cleared, Deleted int
