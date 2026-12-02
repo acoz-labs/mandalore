@@ -46,6 +46,9 @@ type Config struct {
 	// Embedder is meaning search's model (docs/server.md); without it the
 	// server runs keyword-only.
 	Embedder *embedder.Config `json:"embedder,omitempty"`
+	// Gate chooses the per-prompt gate (docs/server.md); without it, 2.x's
+	// rules.
+	Gate *GateConfig `json:"gate,omitempty"`
 }
 
 // ServerDB is the server's own state database, in state_dir, where
@@ -221,6 +224,9 @@ func (c Config) Validate() error {
 				return fmt.Errorf("embedder: %w", err)
 			}
 		}
+	}
+	if err := c.Gate.validate(c); err != nil {
+		return err
 	}
 	if c.CanonRefreshMinutes != 0 && (c.CanonRefreshMinutes < 1 || c.CanonRefreshMinutes > 1440) {
 		return errors.New("canon_refresh_minutes requires 1–1440")

@@ -17,11 +17,12 @@ import (
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
 
-const evalUsage = "eval requires --set FILE and --out DIR, and takes [--corrections FILE] [--held-out] [--embedder FILE]"
+const evalUsage = "eval requires --set FILE and --out DIR, and takes [--corrections FILE] [--held-out] [--embedder FILE] [--gate rules|fitted] [--second-stage FILE]"
 
 // runEval is `mandalore eval`: load a set into a temporary signet, run it
 // through the server's retrieval, and write the report to a new directory
@@ -35,7 +36,10 @@ func runEval(args []string, out io.Writer) int {
 	corrections := f.String("corrections", "", "Corrections log, one JSON object per line")
 	heldOut := f.Bool("held-out", false, "Also run the held-out split (once per release, on frozen code)")
 	embedderFile := f.String("embedder", "", "JSON file holding a server configuration's \"embedder\" object; ranks hybrid instead of keyword-only")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 || *setPath == "" || *dir == "" {
+	gate := f.String("gate", "rules", "The per-prompt gate: rules (2.x's) or fitted (needs --embedder)")
+	secondStage := f.String("second-stage", "", "JSON file holding the fitted gate's \"second_stage\" object")
+	if err := f.Parse(args); err != nil || f.NArg() != 0 || *setPath == "" || *dir == "" ||
+		(*gate != "rules" && *gate != "fitted") || (*gate == "fitted" && *embedderFile == "") || (*secondStage != "" && *gate != "fitted") {
 		return bad(out, evalUsage)
 	}
 	// Refuse the output directory before any work.
@@ -67,7 +71,7 @@ func runEval(args []string, out io.Writer) int {
 	engine, model := server.EvaluationEngine(m), server.EvaluationModelVersion
 	if *embedderFile != "" {
 		var stop func()
-		engine, model, stop, err = hybridEngine(m, *embedderFile, work)
+		engine, model, stop, err = hybridEngine(m, *embedderFile, *gate == "fitted", *secondStage, work)
 		if err != nil {
 			return emit(out, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
 		}
@@ -101,7 +105,11 @@ func runEval(args []string, out io.Writer) int {
 	if f, ok := engine.(interface{ Fallbacks() int }); ok {
 		fallbacks = f.Fallbacks()
 	}
-	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: model, MeaningFallbacks: fallbacks, GateVersion: server.EvaluationGateVersion,
+	gateVersion := server.EvaluationGateVersion
+	if g, ok := engine.(interface{ GateVersion() string }); ok {
+		gateVersion = g.GateVersion()
+	}
+	summary := evaluation.Summary{SetSHA256: set.SHA256, ModelVersion: model, MeaningFallbacks: fallbacks, GateVersion: gateVersion,
 		HeldOut: *heldOut, Sets: sets, Curve: evaluation.Curve(sets), Corrections: applied}
 	if err := evaluation.Write(*dir, summary, results); err != nil {
 		code := "eval.failed"
@@ -123,37 +131,84 @@ func runEval(args []string, out io.Writer) int {
 // hybridEngine starts the embedder file configures (a supervised
 // llama-server with its state in work, or a loopback endpoint), waits for
 // it, embeds the set's signet and returns the hybrid engine, the model
-// version and a stop function.
-func hybridEngine(m *memory.Service, file, work string) (evaluation.Engine, string, func(), error) {
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	var cfg embedder.Config
-	if err := strictjson.Decode(raw, &cfg, 1<<16); err != nil {
-		return nil, "", nil, errors.New("the embedder file isn't an embedder object")
-	}
+// version and a stop function. With fitted, the shipped fitted gate decides
+// the per-prompt context, asking the second stage judgeFile configures, if
+// any.
+func hybridEngine(m *memory.Service, file string, fitted bool, judgeFile, work string) (evaluation.Engine, string, func(), error) {
 	state := filepath.Join(work, "state")
 	if err := os.Mkdir(state, 0700); err != nil {
 		return nil, "", nil, err
 	}
-	sup, err := embedder.NewSupervisor(&cfg, state)
+	sup, err := startModel(file, "embedder", state, embedder.NewSupervisor)
 	if err != nil {
 		return nil, "", nil, err
+	}
+	if !fitted {
+		engine, err := server.EvaluationEngineHybrid(context.Background(), m, sup.Client())
+		if err != nil {
+			sup.Stop()
+			return nil, "", nil, err
+		}
+		return engine, sup.Version(), sup.Stop, nil
+	}
+	// The fit is for one model; any other makes its scores meaningless.
+	fit, err := retrieval.Fitted()
+	if err != nil {
+		sup.Stop()
+		return nil, "", nil, err
+	}
+	if sup.Version() != fit.ModelVersion {
+		sup.Stop()
+		return nil, "", nil, fmt.Errorf("the fitted gate was fitted for %s, not this embedder's %s", fit.ModelVersion, sup.Version())
+	}
+	stop := sup.Stop
+	var judge *embedder.Client
+	judgeVersion := ""
+	if judgeFile != "" {
+		j, err := startModel(judgeFile, "second_stage", state, embedder.NewJudgeSupervisor)
+		if err != nil {
+			sup.Stop()
+			return nil, "", nil, err
+		}
+		judge, judgeVersion, stop = j.Client(), j.Version(), func() { j.Stop(); sup.Stop() }
+	}
+	// The evaluation's second-stage deadline is generous, as its embedding
+	// deadline is, so a slow machine measures the same gate as a fast one.
+	engine, err := server.EvaluationEngineFitted(context.Background(), m, sup.Client(), judge, judgeVersion, 30*time.Second)
+	if err != nil {
+		stop()
+		return nil, "", nil, err
+	}
+	return engine, sup.Version(), stop, nil
+}
+
+// startModel starts the model a file's object configures and waits until
+// it is up.
+func startModel(file, object, state string, supervise func(*embedder.Config, string) (*embedder.Supervisor, error)) (*embedder.Supervisor, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var cfg embedder.Config
+	if err := strictjson.Decode(raw, &cfg, 1<<16); err != nil {
+		article := "a"
+		if object == "embedder" {
+			article = "an"
+		}
+		return nil, fmt.Errorf("the %s file isn't %s %s object", object, article, object)
+	}
+	sup, err := supervise(&cfg, state)
+	if err != nil {
+		return nil, err
 	}
 	sup.Start()
 	deadline := time.Now().Add(3 * time.Minute)
 	for !sup.Status().Up {
 		if st := sup.Status(); st.Refused || time.Now().After(deadline) {
 			sup.Stop()
-			return nil, "", nil, fmt.Errorf("not up: %s", st.Message)
+			return nil, fmt.Errorf("not up: %s", st.Message)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	engine, err := server.EvaluationEngineHybrid(context.Background(), m, sup.Client())
-	if err != nil {
-		sup.Stop()
-		return nil, "", nil, err
-	}
-	return engine, sup.Version(), sup.Stop, nil
+	return sup, nil
 }

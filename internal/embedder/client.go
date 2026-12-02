@@ -10,7 +10,9 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Limits on one embedding request.
@@ -207,4 +209,85 @@ func (c *Client) Query(ctx context.Context, query string) ([]float32, error) {
 		return nil, err
 	}
 	return v[0], nil
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatRequest struct {
+	Messages    []chatMessage `json:"messages"`
+	MaxTokens   int           `json:"max_tokens"`
+	Temperature float64       `json:"temperature"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message chatMessage `json:"message"`
+	} `json:"choices"`
+}
+
+// judgeInstruction is the second stage's whole instruction: one word back.
+const judgeInstruction = "You decide whether a stored note answers a user's message. Reply with exactly one word: yes or no."
+
+// Judge asks a chat-completions model (the fitted gate's second stage)
+// whether text answers prompt. Anything but a clear yes is no, and so is
+// any error: the caller treats an error as no as well, so the hook stays
+// quiet rather than guess.
+func (c *Client) Judge(ctx context.Context, prompt, text string) (bool, error) {
+	// Within one slot's context: a longer question is cut, not refused, so
+	// a long note isn't always a no.
+	prompt, text = clip(prompt, JudgePromptBytes), clip(text, JudgeNoteBytes)
+	body, err := json.Marshal(chatRequest{Messages: []chatMessage{
+		{Role: "system", Content: judgeInstruction},
+		{Role: "user", Content: "Message:\n" + prompt + "\n\nNote:\n" + text + "\n\nDoes the note answer the message?"},
+	}, MaxTokens: 2, Temperature: 0})
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if resp.StatusCode != http.StatusOK || len(raw) > maxResponse {
+		return false, fmt.Errorf("%w: HTTP %d", ErrUnavailable, resp.StatusCode)
+	}
+	var r chatResponse
+	if err := json.Unmarshal(raw, &r); err != nil || len(r.Choices) != 1 {
+		return false, errors.New("the second stage's response isn't one chat completion")
+	}
+	// "Yes", "yes." and the like; "yesterday" or "yes, but" are not a yes.
+	return strings.Trim(strings.ToLower(r.Choices[0].Message.Content), " \t\n.!") == "yes", nil
+}
+
+// The second stage's input budget, in bytes: together about 1,500 tokens
+// of English at worst, inside JudgeContext with the instruction.
+const (
+	JudgePromptBytes = 2048
+	JudgeNoteBytes   = 4096
+)
+
+// clip cuts s to at most n bytes at a rune boundary.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
