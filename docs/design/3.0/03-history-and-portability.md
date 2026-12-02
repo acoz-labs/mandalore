@@ -212,9 +212,8 @@ scene) say why they change in place, and the board keeps a change log.
   machine (`TestMeasureSnapshotLock`, `MANDALORE_MEASURE_SNAPSHOT=1`): a
   64 MiB signet held the lock for about 355 ms, roughly 5.5 ms per MiB. So
   a 1 GiB signet would hold saves for several seconds, once a day and at
-  every server start. Streaming the copy out of the lock (copy the file
-  under the lock, then sign and encrypt outside it) waits for blobs in
-  issue 3, which is when signets grow that large.
+  every server start. Issue 3 moved the copy out of the lock (#312 PR 1,
+  below).
 - **The spool is durable.** Each spool object is written and synced, and
   its directory is synced, before the checkpoint that may follow. Until
   upload, the spool holds the only copy of those frames.
@@ -294,8 +293,8 @@ scene) say why they change in place, and the board keeps a change log.
   DIR [--at TIME] [--destination NAME] [--max-object BYTES]` and `mandalore backup drill
   --config FILE --stream NAME [--destination NAME]` read the backup section
   of the server's configuration (#283 PR 5).
-- **How long a snapshot holds the lock** is measured below; streaming the
-  copy out of the lock is left to issue 3, with blobs.
+- **How long a snapshot holds the lock** is measured below; issue 3
+  moved the copy out of the lock (#312 PR 1, below).
 - **Keys.** The server's own age identity must be among the recipients,
   since the drill decrypts with it.
 - **Configuration.** Until the server serves `signet.db` (#283 PR 5), the
@@ -328,3 +327,40 @@ scene) say why they change in place, and the board keeps a change log.
   one transaction, with foreign keys checked at commit, derived tables
   rebuilt, and each table's count compared with the manifest, before the
   file is linked into place. A failed import leaves nothing behind.
+
+### Build decisions (#312 PR 1)
+
+- **A snapshot reads the file outside the write lock.** Under the lock it
+  runs the complete checkpoint, records the WAL point and the newest
+  write, and pins a read transaction there; then it releases the lock and
+  reads, seals, signs, encrypts and spools the file while saves go on. The
+  pin keeps every checkpoint, the server's or another process's, from
+  copying a later frame into the file until it moves: a checkpoint can't
+  write past an open reader's point, and a `TRUNCATE` checkpoint reports
+  busy. So the file read is the database at the recorded point, and
+  segments replay onto it as before. The generation and position change
+  only once the spool holds the snapshot; a failed snapshot leaves the
+  stream as it was. `TestSnapshotCopyIsSafeOutsideTheLock` commits writes
+  and runs `PASSIVE` and `TRUNCATE` checkpoints from another connection
+  while the file is read, then checks the snapshot against the file's hash
+  taken under the lock and restores it.
+- **Measured** (`TestMeasureSnapshotLock`, `MANDALORE_MEASURE_SNAPSHOT=1`,
+  random blobs, median of five runs on a developer machine, before and
+  after on the same machine). "Checkpointed" is the daily snapshot's case,
+  with the blobs already in the main file; "in WAL" leaves them in the WAL,
+  so the snapshot's own checkpoint copies them under the lock.
+
+  | Blobs | Blobs were | Lock held, before | Lock held, after | Longest writer wait, before | Longest writer wait, after |
+  | --- | --- | --- | --- | --- | --- |
+  | 64 MiB | checkpointed | 194 ms | 0.3 ms | 194 ms | 70 ms |
+  | 256 MiB | checkpointed | 726 ms | 0.3 ms | 727 ms | 103 ms |
+  | 64 MiB | in WAL | 346 ms | 151 ms | 346 ms | 151 ms |
+  | 256 MiB | in WAL | 1,220 ms | 502 ms | 1,220 ms | 503 ms |
+
+  What stays under the lock is the checkpoint and reading the WAL to find
+  its end, so it grows with the WAL, not the signet. The server
+  checkpoints past 4 MiB of WAL or every minute, so the "in WAL" rows are
+  an upper bound. A writer's remaining wait in the checkpointed rows comes
+  while the copy runs outside the lock: the copy reads the file and syncs
+  a spool object of the same size, and the writer's commit sync shares the
+  disk.

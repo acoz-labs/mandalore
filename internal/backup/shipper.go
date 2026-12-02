@@ -105,6 +105,9 @@ var (
 	// afterCheckpoint runs just after the checkpoint, still inside the
 	// write lock; the snapshot measurement times the checkpoint's share.
 	afterCheckpoint func()
+	// afterSnapshotLock runs when Start has released the write lock and
+	// before it reads the file; a test writes and checkpoints there.
+	afterSnapshotLock func()
 	// lockHeld sees how long each hold of the write lock lasted, from
 	// BEGIN IMMEDIATE to its rollback (the snapshot measurement).
 	lockHeld func(time.Duration)
@@ -250,17 +253,27 @@ func (s *Shipper) checkpoint(ctx context.Context) (bool, error) {
 	return busy == 0 && log == done, nil
 }
 
-// Start begins a new generation: under the write lock, a complete
-// checkpoint, then the database file itself as the snapshot. After a
-// complete checkpoint with no writer able to commit, the file is exactly
-// the database at the recorded WAL point, page for page, so segments
-// replay onto it. A server always starts a new generation, which covers
-// whatever happened while it was down.
+// Start begins a new generation. Under the write lock it runs a complete
+// checkpoint, records the WAL point and the newest write, and pins a read
+// transaction there; after a complete checkpoint with no writer able to
+// commit, the file is exactly the database at that point, page for page,
+// so segments replay onto it. The file is then read, sealed and spooled
+// after the lock is released, so saves go on meanwhile: the pin's read
+// transaction keeps every checkpoint, ours or another process's, from
+// copying a later frame into the file until the pin moves (a checkpoint
+// can't write past an open reader's point), so the file stays as it was
+// at the recorded point. Segment sealing waits on s.mu as before. The
+// generation and position change only once the spool holds the snapshot.
+// A server always starts a new generation, which covers whatever
+// happened while it was down.
 func (s *Shipper) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for attempt := 0; ; attempt++ {
-		var started bool
+		var h Header
+		var pos walPosition
+		var mark fileStamp
+		started := false
 		err := s.locked(ctx, func(tx *sql.Tx) error {
 			// The pin would hold back the checkpoint a snapshot needs; the
 			// write lock covers the WAL meanwhile.
@@ -269,35 +282,38 @@ func (s *Shipper) Start(ctx context.Context) error {
 			if err != nil || !complete {
 				return err
 			}
-			pos, err := walEnd(s.src.Path + "-wal")
-			if err != nil {
+			if pos, err = walEnd(s.src.Path + "-wal"); err != nil {
 				return err
 			}
-			data, err := os.ReadFile(s.src.Path)
-			if err != nil {
-				return err
-			}
-			h := Header{Stream: s.src.Stream, Generation: newGeneration(s.now()), Seq: 0, Kind: KindSnapshot, Prev: zeroHash,
+			h = Header{Stream: s.src.Stream, Generation: newGeneration(s.now()), Seq: 0, Kind: KindSnapshot, Prev: zeroHash,
 				PageSize: pos.PageSize, Salt1: pos.Salt1, Salt2: pos.Salt2, Frame: pos.Frame}
 			if err := s.newest(ctx, tx, &h); err != nil {
 				return err
 			}
-			if err := s.sealAndSpool(h, data); err != nil {
+			if mark, err = stamp(s.src.Path); err != nil {
 				return err
 			}
-			s.generation, s.pos, s.marked = h.Generation, pos, true
+			if err := s.renewPin(ctx); err != nil {
+				return err
+			}
 			started = true
-			if s.markedFile, err = stamp(s.src.Path); err != nil {
-				return err
-			}
-			return s.renewPin(ctx)
+			return nil
 		})
 		if err != nil {
 			return err
 		}
 		if started {
-			// Recorded after the lock is released: server.db's own stream
-			// holds its only writer connection while locked.
+			if afterSnapshotLock != nil {
+				afterSnapshotLock()
+			}
+			data, err := os.ReadFile(s.src.Path)
+			if err != nil {
+				return err
+			}
+			if err := s.sealAndSpool(h, data); err != nil {
+				return err
+			}
+			s.generation, s.pos, s.marked, s.markedFile = h.Generation, pos, true, mark
 			if err := s.saveState(ctx); err != nil {
 				return err
 			}
