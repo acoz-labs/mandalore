@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Regenerate internal/evaluation/testdata/baseline-2.5.1.json: v2.5.1's own
+# ranking and context code run over this tree's public evaluation set
+# (docs/changes/296-mcp-surface-creed/plan.md, acceptance 2).
+#
+# It checks v2.5.1 out in a temporary worktree, copies in the set file and
+# the evaluation harness (internal/evaluation/set.go and run.go, and from
+# internal/evaluation/testdata/v2.5.1-harness the server adapter frozen for
+# v2.5.1 and the driver test), edits no v2.5.1 file, runs
+# v2.5.1's own TestContextSelectionEvaluation unmodified as a check, runs the
+# driver, and writes the baseline from its per-question results.
+set -euo pipefail
+
+tag=v2.5.1
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+git worktree add --quiet --detach "$tree" "$tag"
+commit=$(git -C "$tree" rev-parse HEAD)
+set_file=internal/server/testdata/context-eval.json
+harness=(internal/evaluation/set.go internal/evaluation/run.go
+  internal/evaluation/testdata/v2.5.1-harness/evaluation.go
+  internal/evaluation/testdata/v2.5.1-harness/zz_eval_baseline_test.go)
+
+cp "$set_file" "$tree/$set_file"
+mkdir -p "$tree/internal/evaluation"
+cp internal/evaluation/set.go internal/evaluation/run.go "$tree/internal/evaluation/"
+cp internal/evaluation/testdata/v2.5.1-harness/evaluation.go \
+  internal/evaluation/testdata/v2.5.1-harness/zz_eval_baseline_test.go "$tree/internal/server/"
+
+# Only the copied set file differs from v2.5.1; the rest is new. Checked
+# before and after the runs, so nothing they change goes unnoticed.
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ "$changed" != " M $set_file" ]; then
+    echo "eval-baseline: v2.5.1 files changed beyond the set file:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
+(cd "$tree" && GOFLAGS=-count=1 go test ./internal/server -run '^TestContextSelectionEvaluation$' >/dev/null)
+(cd "$tree" && GOFLAGS=-count=1 MANDALORE_BASELINE_OUT="$work/questions.jsonl" \
+  go test ./internal/server -run '^TestEvaluationBaselineRun$' >/dev/null)
+unchanged
+
+harness_sha=$(cat "${harness[@]}" | shasum -a 256 | cut -d' ' -f1)
+set_sha=$(shasum -a 256 "$set_file" | cut -d' ' -f1)
+GOFLAGS=-count=1 MANDALORE_BASELINE_IN="$work/questions.jsonl" MANDALORE_BASELINE_TAG="$tag" \
+  MANDALORE_BASELINE_COMMIT="$commit" MANDALORE_BASELINE_SET_SHA256="$set_sha" \
+  MANDALORE_BASELINE_HARNESS_SHA256="$harness_sha" \
+  go test ./internal/evaluation -run '^TestWriteBaseline$' >/dev/null
+echo "wrote internal/evaluation/testdata/baseline-2.5.1.json from $tag ($commit)"

@@ -103,6 +103,17 @@ Each is written into the note by the PR that makes it.
   shutdown** (PR 6), not on every call: every `server.db` write is shipped
   by its backup stream, and a write per prompt would keep it busy. A crash
   loses at most a minute of counts, which only feed fitting hints.
+- **The baseline harness** (PR 2): `bin/eval-baseline` adds four harness
+  files to the v2.5.1 worktree and runs every question through v2.5.1's
+  unchanged code, instead of one added test for the new group beside
+  v2.5.1's own report; v2.5.1's own test still runs unmodified as a check.
+- **The public evaluation runs outside the race run** (PR 2). Both
+  evaluation tests (the existing floors test and the baseline check) skip
+  under `go test -race` and run in their own plain-build `bin/ci` step,
+  every run, beside the latency checks. The server package already took
+  500–590 s of Go's 600 s package timeout under the race detector; the
+  timeout is not raised, so further growth still shows (the lead's
+  ruling).
 - **The evaluation output guard refuses any Git worktree** (PR 2), not
   only clones of this repository, so private results can't sit in a
   private Git repository either. The lead tells the requester at
@@ -140,15 +151,19 @@ Each is written into the note by the PR that makes it.
   set's measures may not fall.
 - **The baseline runs v2.5.1's own code on the grown file.**
   `bin/eval-baseline` checks out v2.5.1 in a temporary worktree and copies
-  PR 2's set file over its `internal/server/testdata/context-eval.json`.
+  this tree's set file over its `internal/server/testdata/context-eval.json`;
   v2.5.1's loader (`json.Unmarshal`, unknown keys ignored) accepts it
-  unchanged, so v2.5.1's own `TestContextSelectionEvaluation` runs
-  unmodified on every group it knows and writes its per-trial report
-  through `MANDALORE_EVAL_REPORT`. For the one group it doesn't know
-  (`either_or_choice`), the script adds one new test file to the worktree
-  that calls v2.5.1's unchanged `memory_recall` and `memory_context` code
-  on those prompts; no v2.5.1 file is edited. The PR states this, and the
-  baseline file records the tag's commit and the added file's hash.
+  unchanged. It adds the evaluation harness (`set.go`, `run.go`, a copy of
+  the server adapter frozen for v2.5.1, and a driver test), which runs
+  every question through v2.5.1's unchanged `memory_recall` and
+  `memory_context`. v2.5.1's own `TestContextSelectionEvaluation` also
+  runs, unmodified, as a check. No v2.5.1 file is edited (checked before
+  and after the runs). The baseline records the tag's commit, the set
+  file's hash and the harness's hash, and `bin/ci` refuses a baseline
+  whose set or harness hash differs from the tree's.
+- **Search is scored on every set with answers**, each answered question
+  searched bare in its record's scope; v2.5.1's own report scored search
+  only for the case trials and the decision pairs.
 - **Tuning sets** are compared in `bin/ci` on every PR from PR 2.
 - **The held-out split** is computed once, in PR 4, on the frozen ranking,
   with `MANDALORE_EVAL_HELDOUT=1`. If any held-out set loses to v2.5.1, the
@@ -213,34 +228,64 @@ Each is written into the note by the PR that makes it.
 
 ### PR 2: evaluation report format and baseline
 
-- **New package `internal/evaluation`**: the evaluation now in
-  `internal/server/context_eval_test.go` and its calibration test moves
-  here as a library that loads a set file, runs it through the server's
-  retrieval and context code, and produces per-question results and a
-  per-set summary (top-1 and top-3 for the hook and for search, false
-  injections, injected bytes, p95 latency, the hit-against-false-injection
-  curve, model version, gate version). Corrections are applied before
-  scoring and listed in the summary.
+As built:
+
+- **New package `internal/evaluation`**: the set file's type (the test
+  fixture's `Evaluation` is now an alias of it) and loader; `Build`, which
+  writes a set into a SQLite signet through the engine's own writes, with
+  a fixed signet ID of 2.x's shape so injected bytes compare like for like;
+  `Questions`, which lists every question with an ID stable for a given
+  set file; `Run`, which asks an `Engine` (search and per-prompt context)
+  each question and times the context; `Summarize`, `Curve` and
+  `Compare`; the corrections log (`ReadCorrections`, `ApplyCorrections`);
+  the output guard (`CheckOutputDir`) and `Write`; the `Baseline` file.
+- **`internal/server/evaluation.go`**: `EvaluationEngine`, the server's
+  retrieval as the evaluation measures it (today `memory_recall` and
+  `memory_context`'s prompt event), and the model and gate versions a
+  report records.
 - **`cmd/mandalore`**: `mandalore eval --set FILE --out DIR
-  [--corrections FILE] [--held-out]`. It resolves symlinks in `DIR` and
-  refuses it when it or any parent is inside any Git worktree or bare
-  repository (whatever its remotes, so forks, renamed remotes and copies
-  with no remote are refused too), and refuses an existing non-empty
-  `DIR`. It writes only `summary.json` and
-  `questions.jsonl`.
-- **`internal/server/testdata/context-eval.json`**: a new tuning-only
-  group, `either_or_choice`: dozens of synthetic either-or prompts (which
-  of two options was chosen), each naming its answer.
-- **New `internal/evaluation/testdata/baseline-2.5.1.json`**: v2.5.1's
-  results per set and per question on the grown public set, produced by
-  `bin/eval-baseline` as "Acceptance 2: sets, baseline and rules"
-  describes. The file is synthetic-only output.
-- **`bin/ci`**: the evaluation test compares every tuning set with the
-  baseline by the rule in that section. The existing floors stay as they
-  are.
-- **Docs**: `docs/development.md` (how to run `mandalore eval`, the
-  corrections log format, the private-run rule that results stay outside
-  the repository), the retrieval note.
+  [--corrections FILE] [--held-out]`, as the plan gave it: it refuses an
+  output directory inside any Git worktree or bare repository (symlinks
+  resolved, dangling ones followed) or an existing non-empty one before
+  any work, and writes only `summary.json` and `questions.jsonl`, mode
+  0600, with no prompt text.
+- **`internal/server/testdata/context-eval.json`**: the tuning-only group
+  `either_or_choice`, 32 synthetic questions asking which of two options
+  was chosen, each naming its answer.
+- **`internal/evaluation/testdata/baseline-2.5.1.json`** and
+  **`bin/eval-baseline`**: v2.5.1's results per set and per question on
+  the grown file, held-out split included, without latency. The script
+  differs from the plan's description in one respect: rather than run
+  v2.5.1's own test plus one added test for the new group, it adds the
+  evaluation harness (`set.go`, `run.go`, a copy of the server adapter
+  frozen for v2.5.1, and a driver test) and runs every question through
+  v2.5.1's unchanged `memory_recall` and `memory_context`. v2.5.1's own
+  `TestContextSelectionEvaluation` still runs, unmodified, as a check.
+  The script refuses if any v2.5.1 file other than the copied set file
+  changed. The baseline records the tag's commit, the set file's hash and
+  the harness's hash.
+- **`bin/ci`**: `TestEvaluationMeetsTheBaseline` runs every tuning
+  question and fails on any set that does worse than v2.5.1 by the rule
+  in "Acceptance 2: sets, baseline and rules", or when the set file's or
+  harness's hash differs from the baseline's. It runs on a plain build,
+  in its own `bin/ci` step beside the latency checks, and skips under the
+  race detector, where it alone took minutes of the server package's ten.
+  The existing floors test (`TestContextSelectionEvaluation` with its
+  calibration checks) runs in that step too, because on PR 1 the server
+  package already took 500–590 s of its 600 s under the race detector.
+  Its code and assertions are unchanged: its runner was not moved into
+  the library.
+- **Tuning prompts stay away from held-out ones**:
+  `TestTuningPromptsStayAwayFromHeldOut` fails when an answered tuning
+  prompt's content words overlap a held-out variant of a case with the
+  same expected record by more than 0.40 (Jaccard index, function words
+  left out). The two #232 prompts above it are listed as known exceptions.
+  Seven of the first `either_or_choice` prompts were reworded to pass
+  (#302 review round 1).
+- **Docs**: `docs/development.md` (running `mandalore eval`, the
+  corrections log format, where results may go, regenerating the
+  baseline), `docs/repository.md` (`bin/eval-baseline`), the retrieval
+  note's build decisions.
 
 ### PR 3: the embedder
 
@@ -550,7 +595,7 @@ dependencies allow.
   applies and lists corrections; the
   baseline file regenerates byte-identically from `bin/eval-baseline`,
   which edits no v2.5.1 file (its worktree's `git status` shows only the
-  copied set file and the one added test file);
+  copied set file as changed; the harness files are new);
   `bin/ci` fails when a tuning set falls below the baseline (shown with a
   deliberately weakened ranking in a test).
 - **PR 3**: with the fake embedder: start, health, embed, crash and
