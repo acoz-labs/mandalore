@@ -537,6 +537,12 @@ calibration tuned on too.
   and limits; `get` including a shared ID; `search` for records and the
   journal and an unindexed class; `memory_context`'s inputs; acceptance
   1's table, one row per 2.x memory tool.
+- **#304 review's low, carried here**: a scoped meaning search took the
+  200 nearest pieces across the whole signet before its scope filter, so a
+  small bounty in a large signet could get no meaning hits. The matrix now
+  keeps each vector's scope and filters before ranking
+  (`Matrix.Search(q, k, allow)`); `TestMeaningSearchKeepsToASmallScope`
+  fails without the filter.
 - **Docs**: `docs/interface.md` (the 3.0 tools), the MCP-surface note.
 
 ### PR 6: the Creed, observations and removal of the 2.x memory tools

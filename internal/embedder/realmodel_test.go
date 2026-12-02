@@ -55,7 +55,7 @@ func TestRealModelSmoke(t *testing.T) {
 	t.Logf("embedded %d documents in %s", len(docs), time.Since(t0).Round(time.Millisecond))
 	m := NewMatrix()
 	for i, v := range vecs {
-		m.Set(docs[i][:4], "", v)
+		m.Set(docs[i][:4], "", "", v)
 	}
 	for q, want := range map[string]string{
 		"What do we build the vegetable beds out of?":     "Gard",
@@ -67,7 +67,7 @@ func TestRealModelSmoke(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hits := m.Search(qv, 2)
+		hits := m.Search(qv, 2, nil)
 		t.Logf("%q → %s (%.3f), then %s (%.3f); query embedded in %s", q, hits[0].ItemID, hits[0].Score, hits[1].ItemID, hits[1].Score, time.Since(t1).Round(time.Millisecond))
 		if hits[0].ItemID != want {
 			t.Errorf("%q ranked %s first, want %s", q, hits[0].ItemID, want)

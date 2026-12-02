@@ -86,6 +86,7 @@ type queued struct {
 	itemID, version string
 	enqueuedAt      int64
 	text, sha       string
+	scope           string
 	exists          bool
 }
 
@@ -104,7 +105,7 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		return 0, err
 	}
 	db := store.DB()
-	rows, err := db.Reader().QueryContext(ctx, `SELECT q.item_id, q.model_version, q.enqueued_at, i.summary, i.body, i.label, i.item_id IS NOT NULL
+	rows, err := db.Reader().QueryContext(ctx, `SELECT q.item_id, q.model_version, q.enqueued_at, i.summary, i.body, i.label, COALESCE(i.scope, ''), i.item_id IS NOT NULL
 		FROM embed_queue q LEFT JOIN search_items i ON i.item_id = q.item_id
 		WHERE q.model_version IN (?, ?) ORDER BY q.priority, q.enqueued_at, q.item_id LIMIT ?`, searchindex.AnyModel, version, embedder.BatchSize)
 	if err != nil {
@@ -115,7 +116,7 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		var q queued
 		var summary, body sql.NullString
 		var label sql.NullString
-		if err := rows.Scan(&q.itemID, &q.version, &q.enqueuedAt, &summary, &body, &label, &q.exists); err != nil {
+		if err := rows.Scan(&q.itemID, &q.version, &q.enqueuedAt, &summary, &body, &label, &q.scope, &q.exists); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -215,7 +216,7 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 			g.matrix.Remove(q.itemID)
 			s.unembeddable.Store(key, true)
 		default:
-			g.matrix.Set(q.itemID, q.sha, vectors[i])
+			g.matrix.Set(q.itemID, q.sha, q.scope, vectors[i])
 			s.unembeddable.Delete(key)
 		}
 	}
@@ -297,23 +298,23 @@ func (s *Server) loadVectors(ctx context.Context, g *signet) error {
 		return err
 	}
 	db := store.DB()
-	rows, err := db.Reader().QueryContext(ctx, `SELECT i.item_id, i.summary, i.body, i.label, e.content_sha256, e.vector
+	rows, err := db.Reader().QueryContext(ctx, `SELECT i.item_id, i.summary, i.body, i.label, COALESCE(i.scope, ''), e.content_sha256, e.vector
 		FROM search_items i LEFT JOIN embeddings e ON e.item_id = i.item_id AND e.model_version = ?`, version)
 	if err != nil {
 		return err
 	}
 	var missing []string
 	for rows.Next() {
-		var id, summary, body string
+		var id, summary, body, scope string
 		var label, sha sql.NullString
 		var raw []byte
-		if err := rows.Scan(&id, &summary, &body, &label, &sha, &raw); err != nil {
+		if err := rows.Scan(&id, &summary, &body, &label, &scope, &sha, &raw); err != nil {
 			rows.Close()
 			return err
 		}
 		if sha.Valid && sha.String == searchindex.ContentSHA256(searchindex.EmbedText(summary, body, label)) {
 			if v, err := decodeVector(raw); err == nil {
-				g.matrix.Set(id, sha.String, v)
+				g.matrix.Set(id, sha.String, scope, v)
 				continue
 			}
 		}
@@ -490,8 +491,10 @@ func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedde
 	if err != nil {
 		return nil, err
 	}
-	// More hits than a list needs, since scope and staleness filter some.
-	hits := matrix.Search(q, 4*retrieval.ListLimit)
+	// Scope first, then rank: a small bounty in a large signet still gets
+	// its own nearest pieces (#304 review). More hits than a list needs,
+	// since staleness filters some.
+	hits := matrix.Search(q, 4*retrieval.ListLimit, allow)
 	var out []string
 	seen := map[string]bool{}
 	for _, h := range hits {
@@ -520,20 +523,20 @@ func rankByMeaning(ctx context.Context, client *embedder.Client, matrix *embedde
 // embedAll fills matrix with a vector for every piece in db, as the worker
 // would, in one pass: the evaluation's hybrid run uses it on a fresh signet.
 func embedAll(ctx context.Context, client *embedder.Client, matrix *embedder.Matrix, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, "SELECT item_id, summary, body, label FROM search_items ORDER BY item_id")
+	rows, err := db.QueryContext(ctx, "SELECT item_id, summary, body, label, COALESCE(scope, '') FROM search_items ORDER BY item_id")
 	if err != nil {
 		return err
 	}
-	type piece struct{ id, text string }
+	type piece struct{ id, text, scope string }
 	var pieces []piece
 	for rows.Next() {
-		var id, summary, body string
+		var id, summary, body, scope string
 		var label sql.NullString
-		if err := rows.Scan(&id, &summary, &body, &label); err != nil {
+		if err := rows.Scan(&id, &summary, &body, &label, &scope); err != nil {
 			rows.Close()
 			return err
 		}
-		pieces = append(pieces, piece{id, searchindex.EmbedText(summary, body, label)})
+		pieces = append(pieces, piece{id, searchindex.EmbedText(summary, body, label), scope})
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
@@ -549,7 +552,7 @@ func embedAll(ctx context.Context, client *embedder.Client, matrix *embedder.Mat
 			return err
 		}
 		for j, p := range batch {
-			matrix.Set(p.id, searchindex.ContentSHA256(p.text), vs[j])
+			matrix.Set(p.id, searchindex.ContentSHA256(p.text), p.scope, vs[j])
 		}
 	}
 	return nil

@@ -445,17 +445,25 @@ func TestMatrixSearchesExactly(t *testing.T) {
 		v[i] = 1
 		return v
 	}
-	m.Set("a", "sha-a", vec(0))
-	m.Set("b", "sha-b", vec(1))
-	m.Set("c", "sha-c", vec(2))
+	m.Set("a", "sha-a", "project:p", vec(0))
+	m.Set("b", "sha-b", "project:p", vec(1))
+	m.Set("c", "sha-c", "project:p", vec(2))
 	q := make([]float32, Dimensions)
 	q[1], q[2] = 0.8, 0.6
-	if got := m.Search(q, 2); len(got) != 2 || got[0].ItemID != "b" || got[1].ItemID != "c" || got[0].ContentSHA256 != "sha-b" {
+	if got := m.Search(q, 2, nil); len(got) != 2 || got[0].ItemID != "b" || got[1].ItemID != "c" || got[0].ContentSHA256 != "sha-b" {
 		t.Errorf("search: %+v", got)
 	}
+	if got := m.Search(q, 3, func(s string) bool { return s == "project:other" }); len(got) != 0 {
+		t.Errorf("a scope with no rows: %+v", got)
+	}
+	m.Set("d", "sha-d", "project:small", vec(3))
+	if got := m.Search(q, 1, func(s string) bool { return s == "project:small" }); len(got) != 1 || got[0].ItemID != "d" {
+		t.Errorf("the small scope's own row, though others score higher: %+v", got)
+	}
+	m.Remove("d")
 	m.Remove("b")
-	m.Set("c", "sha-c2", vec(1))
-	if got := m.Search(q, 3); m.Len() != 2 || got[0].ItemID != "c" || got[0].ContentSHA256 != "sha-c2" || got[1].ItemID != "a" {
+	m.Set("c", "sha-c2", "project:p", vec(1))
+	if got := m.Search(q, 3, nil); m.Len() != 2 || got[0].ItemID != "c" || got[0].ContentSHA256 != "sha-c2" || got[1].ItemID != "a" {
 		t.Errorf("after remove and replace: %+v", got)
 	}
 }
