@@ -3,7 +3,9 @@ package droid
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,17 +430,17 @@ func TestFailedReportRollsBack(t *testing.T) {
 // revisions and signet-wide records don't count.
 func TestTidier(t *testing.T) {
 	f := newFixture(t)
-	var tidier Tidier
+	var triggers Triggers
 	queue := func() int {
 		t.Helper()
-		if err := tidier.Scan(f.m); err != nil {
+		if err := triggers.Scan(f.m); err != nil {
 			t.Fatal(err)
 		}
-		n, err := tidier.Queue(f.m, DefaultLimits, f.now)
+		n, err := triggers.Queue(f.m, DefaultLimits, f.now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		return n[TypeTidy]
 	}
 	if n := queue(); n != 1 {
 		t.Fatalf("first scan queued %d", n)
@@ -466,6 +468,224 @@ func TestTidier(t *testing.T) {
 	}
 	if n := queue(); n != 1 {
 		t.Errorf("a new record a day later queued %d", n)
+	}
+}
+
+// claimType queues and claims one job of a type for a scope ("" for a
+// signet-wide one).
+func (f *fixture) claimType(jobType, scope string, inputs any) *Job {
+	f.t.Helper()
+	if _, err := Enqueue(f.m, jobType, scope, inputs, f.now); err != nil {
+		f.t.Fatal(err)
+	}
+	job, err := Claim(f.m, "droid-a", []string{jobType}, DefaultLimits, f.now)
+	if err != nil || job == nil {
+		f.t.Fatalf("claim %s: %v %v", jobType, job, err)
+	}
+	return job
+}
+
+func (f *fixture) loose(summary string) memory.Revision {
+	f.t.Helper()
+	r, err := f.m.Remember(memory.Write{Kind: "fact", Summary: summary, Body: summary + ".", Basis: "observation", Reason: "Synthetic fixture"})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return r
+}
+
+// placement is where a record is now (a revision keeps the scope it was
+// saved in).
+func (f *fixture) placement(record string) memory.Scope {
+	f.t.Helper()
+	all, err := f.m.RecallableRecordsAll()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return all[record].Scope
+}
+
+func (f *fixture) head(record string) (memory.Revision, []string) {
+	f.t.Helper()
+	v, err := f.m.VisibilityHistory(record, 0, 1)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	h, _ := f.m.History(record)
+	for _, r := range h {
+		if r.ID == v.State.ContentHeads[0] {
+			return r, v.State.ContentHeads
+		}
+	}
+	f.t.Fatalf("no head for %s", record)
+	return memory.Revision{}, nil
+}
+
+// bounty-upkeep: writes the bounty's state record, corrects it later,
+// files a loose record into the bounty, names an unnamed bounty; a
+// user-directed state record's correction and a filing where several
+// bounties fit are proposals; a stale filing is dropped.
+func TestBountyUpkeep(t *testing.T) {
+	f := newFixture(t)
+	key := memory.ScopeKey(garden)
+	loose, other := f.loose("Cedar oil supplier"), f.loose("Hose fittings")
+	job := f.claimType(TypeBountyUpkeep, key, nil)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindState, Summary: "Garden: beds rebuilt", Body: "The beds were rebuilt in cedar; oiling is next.", Reason: "from five journal entries"},
+		{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Reason: "about the garden beds"},
+		{Kind: KindDescribe, Name: "Garden", Description: "The vegetable garden and its beds.", Reason: "it had no name"},
+		{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: other.RecordID, ContentHeads: []string{other.ID}, MoveHeads: []string{},
+			Scope: &memory.Scope{Kind: "project", ID: "allotment"}}, Rationale: "the garden or the allotment could hold it"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 3 || len(out.Proposals) != 1 {
+		t.Fatalf("report: %+v %v", out, err)
+	}
+	if p := f.placement(loose.RecordID); p != garden {
+		t.Errorf("filed record in %+v", p)
+	}
+	if ok, _ := hasLabel(f.m, garden); !ok {
+		t.Error("the bounty wasn't named")
+	}
+	// A second job corrects the state record; describing a named bounty
+	// and filing on stale move heads are dropped.
+	f.now = f.now.Add(UpkeepEvery)
+	job = f.claimType(TypeBountyUpkeep, key, nil)
+	var stateRecord string
+	store, _ := f.m.Store()
+	store.DB().Reader().QueryRow("SELECT record_id FROM revisions WHERE revision_id = ?", out.Applied[0]).Scan(&stateRecord)
+	state, heads := f.head(stateRecord)
+	another := f.loose("Bean poles")
+	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindState, RecordID: state.RecordID, ContentHeads: heads, Summary: "Garden: beds oiled", Body: "The cedar beds are oiled.", Reason: "newer entries"},
+		{Kind: KindDescribe, Name: "Garden", Description: "Again.", Reason: "r"},
+		{Kind: KindFile, RecordID: another.RecordID, ContentHeads: []string{another.ID}, MoveHeads: []string{"move-gone"}, Reason: "r"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 1 || out.Stale != 2 {
+		t.Fatalf("second report: %+v %v", out, err)
+	}
+	// The user directs the state; the droid's next correction is a proposal.
+	scope := garden
+	user, err := f.m.Remember(memory.Write{RecordID: state.RecordID, Supersedes: []string{out.Applied[0]}, Kind: "project-state", Scope: &scope,
+		Summary: "Garden: as the user says", Body: "Paused for winter.", Basis: "user-direction", Reason: "the user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(UpkeepEvery)
+	job = f.claimType(TypeBountyUpkeep, key, nil)
+	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindState, RecordID: state.RecordID, ContentHeads: []string{user.ID}, Summary: "Garden: active", Body: "Active.", Reason: "entries"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 0 || len(out.Proposals) != 1 || out.Converted != 1 {
+		t.Errorf("a user-directed state: %+v %v", out, err)
+	}
+}
+
+// organisation-audit applies nothing: only proposals, notes among them; a
+// note accepted closes it, and a filing accepted moves the record.
+func TestOrganisationAuditAppliesNothing(t *testing.T) {
+	f := newFixture(t)
+	loose := f.loose("Ladder rental")
+	job := f.claimType(TypeOrganisationAudit, "", nil)
+	fact := f.records["fact"]
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(fact, "x")}, DefaultLimits, f.now); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("a revision in an audit: %v", err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, Reason: "project:garden and project:allotment look like one bounty"}, Rationale: "near-duplicate names"},
+		{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &garden}, Rationale: "a record with no bounty"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 0 || len(out.Proposals) != 2 {
+		t.Fatalf("audit: %+v %v", out, err)
+	}
+	if f.placement(loose.RecordID) == garden {
+		t.Error("the audit filed a record")
+	}
+	ctx := context.Background()
+	if d, err := Decide(ctx, f.m, out.Proposals[0], true, f.now); err != nil || d.State != "accepted" || d.ID != "" {
+		t.Errorf("a note: %+v %v", d, err)
+	}
+	if d, err := Decide(ctx, f.m, out.Proposals[1], true, f.now); err != nil || d.State != "accepted" || d.ID == "" {
+		t.Fatalf("a filing: %+v %v", d, err)
+	}
+	if p := f.placement(loose.RecordID); p != garden {
+		t.Errorf("accepted filing left it in %+v", p)
+	}
+}
+
+// probe-questions: a record's questions, replaced by the next job's (the
+// earlier ones retired); no-answer probes; a withdrawn or unknown record is
+// stale; too many questions is refused.
+func TestProbeQuestions(t *testing.T) {
+	f := newFixture(t)
+	fact := f.records["fact"]
+	store, _ := f.m.Store()
+	db := store.DB().Reader()
+	active := func(record string) int {
+		var n int
+		db.QueryRow("SELECT count(*) FROM probe_questions WHERE record_id IS ? AND retired_write IS NULL", nullable(record)).Scan(&n)
+		return n
+	}
+	// An input whose record doesn't exist (or no longer shows) is stale.
+	job := f.claimType(TypeProbeQuestions, "", map[string]any{"items": []string{fact.RecordID, "record-unknown"}})
+	six := []string{"a?", "b?", "c?", "d?", "e?", "f?"}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindProbe, RecordID: fact.RecordID, Questions: six}}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("six questions: %v", err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindProbe, RecordID: fact.RecordID, Questions: []string{"What were the beds made of first?", "Which wood came before cedar?"}},
+		{Kind: KindProbe, Questions: []string{"What colour is the shed door?"}},
+		{Kind: KindProbe, RecordID: "record-unknown", Questions: []string{"x?"}},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Probes) != 3 || out.Stale != 1 || len(out.Applied) != 0 {
+		t.Fatalf("probes: %+v %v", out, err)
+	}
+	if active(fact.RecordID) != 2 || active("") != 1 {
+		t.Errorf("active probes %d and %d", active(fact.RecordID), active(""))
+	}
+	f.now = f.now.Add(ProbesEvery)
+	job = f.claimType(TypeProbeQuestions, "", map[string]any{"items": []string{fact.RecordID}})
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindProbe, RecordID: fact.RecordID, Questions: []string{"What did the beds start as?"}}}, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if active(fact.RecordID) != 1 {
+		t.Errorf("the earlier probes weren't retired: %d active", active(fact.RecordID))
+	}
+}
+
+// The triggers: bounty-upkeep after five journal entries in a bounty since
+// its state record changed; the audit weekly; probe-questions for new
+// records, in batches.
+func TestTriggers(t *testing.T) {
+	f := newFixture(t)
+	var tr Triggers
+	queue := func() Queued {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		q, err := tr.Queue(f.m, DefaultLimits, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	q := queue()
+	if q[TypeTidy] != 1 || q[TypeOrganisationAudit] != 1 || q[TypeProbeQuestions] != 1 || q[TypeBountyUpkeep] != 0 {
+		t.Fatalf("first queue: %v", q)
+	}
+	scope := garden
+	for i := 0; i < UpkeepEntries; i++ {
+		if _, err := f.m.AppendJournal("outcome", fmt.Sprintf("Synthetic outcome %d", i), &scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q := queue(); q[TypeBountyUpkeep] != 1 || q[TypeOrganisationAudit] != 0 {
+		t.Errorf("after five entries: %v", q)
+	}
+	f.now = f.now.Add(AuditEvery)
+	if q := queue(); q[TypeOrganisationAudit] != 0 {
+		// The first audit is still queued: one at a time.
+		t.Errorf("a second audit while one is queued: %v", q)
 	}
 }
 
@@ -533,5 +753,282 @@ func TestProposalsLapseOnWithdrawalAndMove(t *testing.T) {
 	}
 	if v, _ := f.m.VisibilityHistory(dec.RecordID, 0, 1); len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != dec.ID {
 		t.Error("the withdrawn record gained a head")
+	}
+}
+
+// Review fixes for bounty-upkeep and the audit: filing the user's own
+// record is a proposal; a new state record where one exists is stale, and
+// two in one report are refused; a note naming a record names its heads; a
+// probe's record must be one of the job's inputs.
+func TestJobGuards(t *testing.T) {
+	f := newFixture(t)
+	key := memory.ScopeKey(garden)
+	pref, err := f.m.Remember(memory.Write{Kind: "preference", Summary: "Prefers cedar", Body: "The user prefers cedar.", Basis: "user-direction", Reason: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := f.claimType(TypeBountyUpkeep, key, nil)
+	newState := Action{Kind: KindState, Summary: "Garden: new", Body: "New.", Reason: "entries"}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{newState, newState}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("two new state records: %v", err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		newState,
+		{Kind: KindFile, RecordID: pref.RecordID, ContentHeads: []string{pref.ID}, MoveHeads: []string{}, Reason: "belongs to the garden"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 1 || len(out.Proposals) != 1 || out.Converted != 1 {
+		t.Fatalf("report: %+v %v", out, err)
+	}
+	if f.placement(pref.RecordID) == garden {
+		t.Error("the user's preference was filed without a proposal")
+	}
+	f.now = f.now.Add(UpkeepEvery)
+	job = f.claimType(TypeBountyUpkeep, key, nil)
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{newState}, DefaultLimits, f.now); err != nil || out.Stale != 1 || len(out.Applied) != 0 {
+		t.Errorf("a second state record: %+v %v", out, err)
+	}
+	audit := f.claimType(TypeOrganisationAudit, "", nil)
+	fact := f.records["fact"]
+	noHeads := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, RecordID: fact.RecordID, Reason: "odd"}, Rationale: "r"}
+	if _, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{noHeads}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a note without heads: %v", err)
+	}
+	withHeads := noHeads
+	withHeads.Proposal = &Proposed{Kind: KindNote, RecordID: fact.RecordID, ContentHeads: []string{fact.ID}, Reason: "odd"}
+	if out, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{withHeads}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("a note with heads: %+v %v", out, err)
+	}
+	if open, _ := Open(f.m, "", true); !slices.ContainsFunc(open, func(p Proposal) bool { return p.Action.Kind == KindNote }) {
+		t.Error("a note on a record lapsed at once")
+	}
+	probes := f.claimType(TypeProbeQuestions, "", map[string]any{"items": []string{fact.RecordID}})
+	other := f.records["newer"]
+	if _, err := Report(f.as(probes.ID), "droid-a", probes.ID, []Action{{Kind: KindProbe, RecordID: other.RecordID, Questions: []string{"q?"}}}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a probe outside the inputs: %v", err)
+	}
+}
+
+// Revert covers what bounty-upkeep applies: a filed record moves back; a
+// new state record and a bounty's name are listed with a note.
+func TestRevertBountyUpkeep(t *testing.T) {
+	f := newFixture(t)
+	loose := f.loose("Ladder rental")
+	job := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindState, Summary: "Garden: state", Body: "State.", Reason: "entries"},
+		{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Reason: "garden"},
+		{Kind: KindDescribe, Name: "Garden", Description: "The garden.", Reason: "unnamed"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 3 {
+		t.Fatalf("report: %+v %v", out, err)
+	}
+	reverted, err := Revert(f.m, job.ID)
+	if err != nil || len(reverted) != 3 {
+		t.Fatalf("revert: %+v %v", reverted, err)
+	}
+	kinds := map[string]Reverted{}
+	for _, r := range reverted {
+		kinds[r.Kind] = r
+	}
+	if r := kinds["move"]; r.By == "" || f.placement(loose.RecordID) == garden {
+		t.Errorf("the filing wasn't reverted: %+v", r)
+	}
+	if r := kinds["revision"]; r.By != "" || !strings.Contains(r.Note, "new record") {
+		t.Errorf("the new state record: %+v", r)
+	}
+	if r := kinds["label"]; r.By != "" || r.Note == "" {
+		t.Errorf("the name: %+v", r)
+	}
+	again, _ := Revert(f.m, job.ID)
+	for _, r := range again {
+		if r.Kind == "move" && !r.Already {
+			t.Errorf("a second revert didn't see the first: %+v", r)
+		}
+	}
+}
+
+// The probe trigger: a restart's rescan doesn't queue records that have
+// probes; more than a batch waits, newest first; the open limit holds back
+// the proposing jobs but not probes.
+func TestTriggerReviewFixes(t *testing.T) {
+	f := newFixture(t)
+	var tr Triggers
+	queue := func(tr *Triggers, limits Limits) Queued {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		q, err := tr.Queue(f.m, limits, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	closed := DefaultLimits
+	closed.OpenProposals = 0 + 1
+	// One open proposal: at the limit.
+	job := f.claim("droid-a")
+	dup := f.records["dup"]
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "dup"}}, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(TidyEvery + AuditEvery)
+	if q := queue(&tr, closed); q[TypeTidy] != 0 || q[TypeOrganisationAudit] != 0 || q[TypeProbeQuestions] != 1 {
+		t.Errorf("at the open limit: %v", q)
+	}
+	// Probe the batch's records, then rescan as after a restart.
+	var items []string
+	pj, err := Claim(f.m, "droid-b", []string{TypeProbeQuestions}, DefaultLimits, f.now)
+	if err != nil || pj == nil {
+		t.Fatal(pj, err)
+	}
+	items = inputItems(pj)
+	var acts []Action
+	for _, id := range items {
+		acts = append(acts, Action{Kind: KindProbe, RecordID: id, Questions: []string{"q?"}})
+	}
+	if _, err := Report(f.as(pj.ID), "droid-b", pj.ID, acts, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	var restarted Triggers
+	f.now = f.now.Add(ProbesEvery)
+	if q := queue(&restarted, DefaultLimits); q[TypeProbeQuestions] != 0 {
+		t.Errorf("a restart re-queued probed records: %v", q)
+	}
+	// More than a batch: the newest first, the rest waiting.
+	for i := 0; i < ProbeBatch+3; i++ {
+		f.loose(fmt.Sprintf("Record %02d", i))
+	}
+	newest := f.loose("The newest record")
+	f.now = f.now.Add(ProbesEvery)
+	if q := queue(&restarted, DefaultLimits); q[TypeProbeQuestions] != 1 {
+		t.Fatalf("a batch: %v", q)
+	}
+	nj, _ := Claim(f.m, "droid-c", []string{TypeProbeQuestions}, DefaultLimits, f.now)
+	if got := inputItems(nj); len(got) != ProbeBatch || got[0] != newest.RecordID {
+		t.Errorf("batch %d, first %v", len(got), got[:1])
+	}
+	if len(restarted.probes) != 4 {
+		t.Errorf("%d records left waiting, want 4", len(restarted.probes))
+	}
+}
+
+// Round 1 of #311: a note states its finding, so two findings are two
+// proposals and declining one doesn't block the other; a proposed filing
+// names a real bounty.
+func TestNotesAndFilingScopes(t *testing.T) {
+	f := newFixture(t)
+	job := f.claimType(TypeOrganisationAudit, "", nil)
+	reasonless := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote}, Rationale: "a catch-all bounty"}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{reasonless}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a note without its finding: %v", err)
+	}
+	loose := f.loose("Hose fittings")
+	for name, scope := range map[string]memory.Scope{"signet-wide": {Kind: "signet", ID: f.m.ID()}, "a bogus bounty": {Kind: "project", ID: "X!"}} {
+		file := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &scope}, Rationale: "r"}
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{file}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a filing to %s: %v", name, err)
+		}
+	}
+	note := func(finding string) Action {
+		return Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, Reason: finding}, Rationale: "the audit"}
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("garden is a catch-all")}, DefaultLimits, f.now)
+	if err != nil || len(out.Proposals) != 1 {
+		t.Fatalf("first: %+v %v", out, err)
+	}
+	if _, err := Decide(context.Background(), f.m, out.Proposals[0], false, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(AuditEvery)
+	job = f.claimType(TypeOrganisationAudit, "", nil)
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("allotment and garden look like one bounty")}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 || out.Repeated != 0 {
+		t.Errorf("a second finding after one was declined: %+v %v", out, err)
+	}
+}
+
+// Round 1 of #311: revert leaves a filed record the user corrected since.
+func TestRevertLeavesACorrectedFiling(t *testing.T) {
+	f := newFixture(t)
+	loose := f.loose("Ladder rental")
+	job := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Reason: "garden"}}, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	scope := garden
+	if _, err := f.m.Remember(memory.Write{RecordID: loose.RecordID, Supersedes: []string{loose.ID}, Kind: "fact", Scope: &scope, Summary: "Ladder rental, by the user", Body: "x", Basis: "user-direction", Reason: "the user"}); err != nil {
+		t.Fatal(err)
+	}
+	reverted, err := Revert(f.m, job.ID)
+	if err != nil || len(reverted) != 1 || reverted[0].By != "" || !strings.Contains(reverted[0].Note, "changed since") {
+		t.Fatalf("revert: %+v %v", reverted, err)
+	}
+	if f.placement(loose.RecordID) != garden {
+		t.Error("a corrected record was moved back")
+	}
+}
+
+// Round 1 of #311: a bounty whose state record is in conflict has one, so
+// the droid doesn't add a competing record beside it.
+func TestConflictedStateRecordCounts(t *testing.T) {
+	f := newFixture(t)
+	scope := garden
+	state, err := f.m.Remember(memory.Write{Kind: "project-state", Scope: &scope, Summary: "Garden: state", Body: "State.", Basis: "observation", Reason: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.m.Remember(memory.Write{RecordID: state.RecordID, Supersedes: []string{state.ID}, Kind: "project-state", Scope: &scope, Summary: "Garden: newer", Body: "Newer.", Basis: "observation", Reason: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second child of the same parent, as a migrated 2.x fork arrives:
+	// signet.db's own writes refuse to make one.
+	store, _ := f.m.Store()
+	db := store.DB().Writer()
+	for _, q := range []string{
+		`INSERT INTO revisions SELECT 'revision-fork00000000000000000000000000', record_id, 'Garden: forked', 'Forked.', sensitivity, volatility, basis, confidence,
+			effective_from, last_verified_at, change_reason, extensions, origin_schema, write_id FROM revisions WHERE revision_id = ?`,
+		`INSERT INTO revision_parents SELECT 'revision-fork00000000000000000000000000', parent_id FROM revision_parents WHERE revision_id = ?`,
+		`INSERT INTO revision_sources SELECT 'revision-fork00000000000000000000000000', source_ref FROM revision_sources WHERE revision_id = ?`,
+	} {
+		if _, err := db.Exec(q, next.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if all, _ := f.m.RecallableRecords(&scope); func() bool { _, ok := all[state.RecordID]; return ok }() {
+		t.Fatal("the fork didn't make a conflict")
+	}
+	job := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindState, Summary: "Garden: competing", Body: "x", Reason: "entries"}}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 0 || out.Stale != 1 {
+		t.Errorf("a new state record beside a conflicted one: %+v %v", out, err)
+	}
+}
+
+// Round 1 of #311: no-answer probes are capped; the oldest retire.
+func TestNoAnswerProbesAreCapped(t *testing.T) {
+	f := newFixture(t)
+	store, _ := f.m.Store()
+	active := func() int {
+		var n int
+		store.DB().Reader().QueryRow("SELECT count(*) FROM probe_questions WHERE record_id IS NULL AND retired_write IS NULL").Scan(&n)
+		return n
+	}
+	for day := 0; active() < MaxNoAnswerProbes || day < 2; day++ {
+		job := f.claimType(TypeProbeQuestions, "", map[string]any{"items": []string{}})
+		var acts []Action
+		for i := 0; i < MaxProbeActions; i++ {
+			acts = append(acts, Action{Kind: KindProbe, Questions: []string{fmt.Sprintf("Day %d, question %d?", day, i)}})
+		}
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, acts, DefaultLimits, f.now); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(ProbesEvery)
+		if day > 10 {
+			t.Fatal("never reached the cap")
+		}
+	}
+	if n := active(); n != MaxNoAnswerProbes {
+		t.Errorf("%d active no-answer probes, want %d", n, MaxNoAnswerProbes)
 	}
 }

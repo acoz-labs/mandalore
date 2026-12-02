@@ -745,14 +745,27 @@ the read tools, and no other write: the server refuses it every ordinary
 write tool and `proposal_decide`, listed or not, so whatever it does goes
 through its report.
 
-- **Jobs.** The hourly `droid` upkeep task queues `tidy` for each bounty
-  with records written since its last tidy (not by a droid), at most once a
-  day, and returns a lease that lapsed to the queue. A job is leased for 20
+- **Jobs.** The hourly `droid` upkeep task queues, from the writes since
+  its last run (not a droid's own):
+  - `tidy` for each bounty with new records, at most once a day;
+  - `bounty-upkeep` for each bounty with five journal entries since its
+    `project-state` record last changed, at most once a day;
+  - `organisation-audit` weekly, signet-wide;
+  - `probe-questions` daily for up to 20 new or revised records.
+
+  It returns a lease that lapsed to the queue. A job is leased for 20
   minutes, one at a time per droid; one leased three times without a report
-  fails, and the `droid` check warns for a week.
+  fails, and the `droid` check warns for a week. Once an installation is
+  the droid, it also warns while a job has waited 3 days without ever being
+  claimed: the droid isn't running. While the signet's open
+  proposals are at their limit, only `probe-questions` is queued.
 - **Reports.** `droid_report` is checked as a whole: action kinds the job
-  type allows (`tidy`: `revise`, `withdraw`, `propose`), each record named
-  once with its current revision IDs, and the limits. A refused report
+  type allows (`tidy`: `revise`, `withdraw`, `propose`; `bounty-upkeep`:
+  `state`, `file`, `describe`, `propose`; `organisation-audit`: `propose`;
+  `probe-questions`: `probe`), each record named once (with its current
+  revision IDs where the action changes it or proposes a change, and for a
+  probe, one of the job's input records), at most one new state record or
+  name, and the limits. A refused report
   applies nothing. An action whose heads changed, or whose record isn't one
   of the bounty's current records, is dropped and counted.
 - **Applied and proposed.** `tidy` applies only revisions of an older
@@ -769,9 +782,25 @@ through its report.
   proposals, per bounty 20 fixes a day, per signet 50 open proposals (no
   tidy is queued while they are reached; further proposals are dropped).
   Each may be set from 1 to its maximum: 50, 50, 100 and 200.
+- **What each job applies.** `bounty-upkeep` writes or corrects the
+  bounty's `project-state` record (a user-directed one only by proposal),
+  files a signet-wide record into the bounty, and names a bounty that has
+  none; filing where several bounties fit is a proposal. `organisation-audit`
+  applies nothing: its findings are proposals, as a filing or a `note` that
+  accepting just closes; a note states its finding. `probe-questions`
+  writes up to five questions a record answers (retiring its earlier ones)
+  and no-answer questions, of which the newest 100 stay active.
+- **The signet's own gate test.** `mandalore eval --signet SIGNET.DB --out
+  DIR` runs the signet's current probes, read-only, through retrieval and
+  the gate (with `--embedder` and `--gate` as for the public run) and writes
+  the same report: sets `signet.probes` and `signet.unanswered`, with probe
+  IDs and figures only. It refuses an output directory inside a Git
+  worktree, as the public run does, and keeps the report off the signet.
 - **Undo.** `mandalore upkeep revert --config FILE [--signet SLUG] JOB`
-  corrects each revision a job applied back to the content it replaced, as
-  the owner; a record changed since is left as is and listed.
+  corrects each revision a job applied back to the content it replaced, and
+  moves each record it filed back where it was, as the owner. A record
+  changed or moved since, a new state record (withdraw it to undo it) and a
+  bounty's name (rename it) are left as they are and listed with a note.
 
 ## Embedder
 

@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -54,7 +56,10 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 	twin := save("tidy-request-0000003", "The beds were rebuilt in cedar, again")
 	// The droid upkeep queues tidy for the bounty with new records.
 	for _, g := range s.signets {
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.Contains(r.Message, "1 jobs queued (1 new)") {
+		// tidy for the bounty, and the signet-wide audit and probe questions.
+		// The total, not how many this run added: the scheduled run at
+		// start may have queued some already.
+		if r := s.droidUpkeep(g); r.State != "ok" || !strings.HasPrefix(r.Message, "3 jobs queued") {
 			t.Fatalf("droid upkeep: %+v", r)
 		}
 	}
@@ -282,6 +287,96 @@ func TestDroidLimitsConfig(t *testing.T) {
 	}
 }
 
+// Acceptance 5, the other three jobs: a droid installation claims each of
+// bounty-upkeep, organisation-audit and probe-questions over MCP, does it
+// with the read tools and reports it; the audit applies nothing.
+func TestDroidJobsEndToEnd(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "jobs")
+	s, h, _ := startServer(t, droidConfig(t, sig))
+	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
+	garden := map[string]any{"kind": "project", "id": "garden"}
+	saved := func(id, summary string, scope map[string]any) string {
+		a := saveArgs(id, summary)
+		a["record"].(map[string]any)["kind"], a["record"].(map[string]any)["basis"] = "fact", "observation"
+		if scope != nil {
+			a["record"].(map[string]any)["scope"] = scope
+		}
+		return okResult(t, agent, "memory_save", a)["record_id"].(string)
+	}
+	beds := saved("jobs-request-0000001", "The beds are cedar", garden)
+	loose := saved("jobs-request-0000002", "Cedar oil comes from the timber yard", nil)
+	for i := 0; i < 5; i++ {
+		okResult(t, agent, "journal_add", map[string]any{"request_id": fmt.Sprintf("jobs-journal-%07d", i), "entry": map[string]any{"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": garden}})
+	}
+	g := s.signets["/mcp"]
+	// The total: the scheduled run at start may have queued some already.
+	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "4 jobs queued") {
+		t.Fatalf("droid upkeep: %+v", r)
+	}
+	claim := func(jobType string) (string, map[string]any) {
+		t.Helper()
+		c := okResult(t, robot, "droid_claim", map[string]any{"types": []string{jobType}})
+		job, _ := c["job"].(map[string]any)
+		if job == nil || job["type"] != jobType || c["instructions"] == "" {
+			t.Fatalf("claim %s: %v", jobType, c)
+		}
+		return job["job_id"].(string), job
+	}
+	heads := func(rec string) []any {
+		r := okResult(t, robot, "get", map[string]any{"id": rec})
+		return r["visibility"].(map[string]any)["visibility"].(map[string]any)["content_heads"].([]any)
+	}
+
+	// bounty-upkeep: the state record from the journal, the loose record
+	// filed, the bounty named.
+	jobID, _ := claim("bounty-upkeep")
+	okResult(t, robot, "bounty_prime", map[string]any{"scope": garden})
+	out := okResult(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{
+		map[string]any{"kind": "state", "summary": "Garden: beds oiled", "body": "All five beds are oiled.", "reason": "five journal entries"},
+		map[string]any{"kind": "file", "record_id": loose, "expected_content_heads": heads(loose), "expected_move_heads": []string{}, "reason": "about the beds"},
+		map[string]any{"kind": "describe", "name": "Garden", "description": "The vegetable garden.", "reason": "unnamed"},
+	}})
+	if len(out["applied"].([]any)) != 3 {
+		t.Fatalf("bounty-upkeep: %v", out)
+	}
+	if r := okResult(t, agent, "search", map[string]any{"query": "timber yard", "scope": garden}); !strings.Contains(asJSON(r["records"]), loose) {
+		t.Errorf("the filed record isn't in the bounty: %v", r)
+	}
+	if r := okResult(t, agent, "bounty_prime", map[string]any{"scope": garden}); !strings.Contains(asJSON(r), "All five beds are oiled.") || !strings.Contains(asJSON(r), "The vegetable garden.") {
+		t.Errorf("prime after upkeep: %v", r)
+	}
+
+	// organisation-audit: proposals only.
+	jobID, _ = claim("organisation-audit")
+	okResult(t, robot, "bounty_list", map[string]any{})
+	out = okResult(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{
+		map[string]any{"kind": "propose", "proposal": map[string]any{"kind": "note", "reason": "project:garden holds unrelated shed notes"}, "rationale": "a catch-all bounty"},
+	}})
+	if len(out["applied"].([]any)) != 0 || len(out["proposals"].([]any)) != 1 {
+		t.Fatalf("audit: %v", out)
+	}
+	if code := failCode(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{}}); code != "droid.not_leased" {
+		t.Errorf("reporting a done job: %s", code)
+	}
+
+	// probe-questions: questions for the inputs' records.
+	jobID, job := claim("probe-questions")
+	items := job["inputs"].(map[string]any)["items"].([]any)
+	if !slices.Contains(items, any(beds)) {
+		t.Fatalf("probe inputs %v lack %s", items, beds)
+	}
+	out = okResult(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{
+		map[string]any{"kind": "probe", "record_id": beds, "questions": []string{"What wood are the beds?"}},
+		map[string]any{"kind": "probe", "questions": []string{"What colour is the shed door?"}},
+	}})
+	if len(out["probes"].([]any)) != 2 {
+		t.Fatalf("probes: %v", out)
+	}
+	if b := okResult(t, agent, "signet_status", map[string]any{})["upkeep"].(map[string]any)["droid"].(map[string]any); b["open_proposals"] != float64(1) {
+		t.Errorf("backlog %v", b)
+	}
+}
+
 // proposal_decide refuses a droid on its own, whatever the call path does.
 func TestProposalDecideRefusesADroidItself(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "decideself")
@@ -307,5 +402,31 @@ func TestRoleReadFailsClosed(t *testing.T) {
 	st.Close()
 	if r := a.role("installation-unknown"); r != RoleDroid {
 		t.Errorf("a failed read: %s", r)
+	}
+}
+
+// The droid check warns about a job unclaimed for 3 days only once an
+// installation is the droid: until then, queued jobs waiting is expected.
+func TestUnclaimedJobsWarnOnlyWithADroid(t *testing.T) {
+	for _, withDroid := range []bool{false, true} {
+		sig := testfixture.NewServerSignet(t, "unclaimed")
+		c := testConfig(t, sig)
+		if withDroid {
+			c = droidConfig(t, sig)
+		}
+		s, _, _ := startServer(t, c)
+		g := s.signets["/mcp"]
+		old := s.now().Add(-4 * 24 * time.Hour)
+		g.mu.Lock()
+		_, err := droid.Enqueue(g.memory, droid.TypeOrganisationAudit, "", nil, old)
+		g.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := s.droidUpkeep(g)
+		warned := r.State == "warn" && strings.Contains(r.Message, "unclaimed for 3 days")
+		if warned != withDroid {
+			t.Errorf("with a droid %v: %+v", withDroid, r)
+		}
 	}
 }

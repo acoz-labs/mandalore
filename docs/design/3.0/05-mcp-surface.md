@@ -205,4 +205,4 @@ that work across every kind of item.
   need appears.
 - **Hook output shapes.** `hook-json` covers the harness that needs JSON
   today. If another harness needs a different envelope, add a shape rather
-  than a harness-specific tool.
+  than a harness-specific tool. (Build 2: `hook-json` and `text`.)

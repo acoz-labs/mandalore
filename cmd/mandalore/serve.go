@@ -298,6 +298,6 @@ func runUpkeep(args []string, out io.Writer) int {
 			left++
 		}
 	}
-	return emit(out, api.Success(map[string]any{"job_id": f.label, "revisions": reverted,
-		"notice": fmt.Sprintf("Reverted %d of the job's %d revisions; %d records changed since and were left as they are.", len(reverted)-left, len(reverted), left)}))
+	return emit(out, api.Success(map[string]any{"job_id": f.label, "fixes": reverted,
+		"notice": fmt.Sprintf("Reverted %d of the job's %d fixes; %d were left as they are, each with a note saying why.", len(reverted)-left, len(reverted), left)}))
 }

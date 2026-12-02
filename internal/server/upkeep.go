@@ -468,10 +468,10 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 	now := s.now()
 	// The scan only reads, so it runs outside the signet's lock; the
 	// queue's writes take it, one writer at a time with the tool calls.
-	g.tidyMu.Lock()
-	defer g.tidyMu.Unlock()
-	if err := g.tidier.Scan(g.memory); err != nil {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new records could not be scanned for tidy"}
+	g.triggersMu.Lock()
+	defer g.triggersMu.Unlock()
+	if err := g.triggers.Scan(g.memory); err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new writes could not be scanned for droid jobs"}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -481,17 +481,39 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 	if _, err := droid.LapseStale(g.memory); err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
 	}
-	queued, err := g.tidier.Queue(g.memory, s.config.Droid.limits(), now)
+	queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), now)
 	if err != nil {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "tidy jobs could not be queued"}
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "droid jobs could not be queued"}
+	}
+	fresh := 0
+	for _, n := range queued {
+		fresh += n
 	}
 	b, err := droid.Queue(g.memory, now)
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be read"}
 	}
-	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open", b.Queued, queued, b.Leased, b.Open)
-	if b.Failed > 0 {
+	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open", b.Queued, fresh, b.Leased, b.Open)
+	switch {
+	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}
+	case b.Unclaimed > 0 && s.hasDroid():
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs unclaimed for 3 days: is a droid installation running?; %s", b.Unclaimed, msg)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: msg}
+}
+
+// hasDroid reports whether any installation is marked as the droid: until
+// one is, queued jobs waiting is expected, not a fault.
+func (s *Server) hasDroid() bool {
+	for _, c := range s.config.TestClients {
+		if c.Role == RoleDroid {
+			return true
+		}
+	}
+	var n int
+	if s.state.DB.Reader.QueryRowContext(bg, "SELECT count(*) FROM installations WHERE role = 'droid'").Scan(&n) != nil {
+		return true // can't tell: say so, as a fault would
+	}
+	return n > 0
 }

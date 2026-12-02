@@ -297,6 +297,19 @@ about 1.4 s p95) are not part of 3.0.
 - **Where results may go** (PR 2). `mandalore eval` refuses any Git
   worktree or repository, not only this repository's clones, so private
   results can't sit in a private Git repository either.
+- **The baseline harness** (PR 2). `bin/eval-baseline` adds four harness
+  files to a v2.5.1 worktree and runs every question through v2.5.1's
+  unchanged code, rather than one added test for the new group beside
+  v2.5.1's own report; v2.5.1's own test still runs unmodified as a check.
+- **The public evaluation runs outside the race run** (PR 2). The
+  evaluation tests skip under `go test -race` and run in `bin/ci`'s own
+  plain-build step, every run: the server package was near Go's 10-minute
+  package timeout under the race detector, which isn't raised.
+- **The held-out split** (PR 4a). The repair rule allowed a second
+  computation if the first lost a set; none lost. Keyword-only ran once and
+  hybrid twice, the second on the final head after self-review fixes that
+  changed no ranking, with identical results question for question. No
+  constant or prompt was chosen after a held-out run.
 - **Either-or tuning data** (PR 2). The public set gains `either_or_choice`,
   32 tuning questions asking which of two options was chosen. v2.5.1's
   rules inject the answer first for 26 of them. A test keeps answered
@@ -421,10 +434,14 @@ about 1.4 s p95) are not part of 3.0.
 
 - **The second-stage model.** Which small local relevance model, and can it
   answer within the deadline on the server's hardware? A prototype measures
-  the share of prompts that reach the band and its latency.
+  the share of prompts that reach the band and its latency. (Build 2 built
+  the second stage against a supervised or endpoint model, tested with a
+  fake; the model is still open.)
 - **Gate stability at scale.** Does the fitted threshold hold when the signet
   grows tenfold? The scale run answers it before the fitted gate can ship.
 - **Fusion weights.** Plain reciprocal rank fusion first; a weighted sum of
   normalised scores may do slightly better once the evaluation can tune it.
+  (Build 2: plain fusion, keyword k 15 and vector k 60, weights 1, met or
+  beat 2.5.1 on every set; a weighted sum wasn't needed.)
 - **Shortened vectors.** The model supports fewer dimensions; 1024 is kept
   until memory use says otherwise.

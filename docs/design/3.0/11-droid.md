@@ -130,7 +130,8 @@ evaluation.
 - **Limits**: a report over the job's limits or the bounty's daily fixes is
   refused whole; proposals over the signet's open limit are dropped and
   counted, and no tidy is queued while it is reached.
-- **Proposals hold a revise or withdraw action.** `proposal_decide`
+- **Proposals hold an action** (revise or withdraw in PR 7; file and note
+  from PR 8). `proposal_decide`
   refuses a droid itself, not only on the call path, and
   records the decision without a `request_id`: deciding again the same way
   returns the decision, the other way is `proposal.decided`. A proposal
@@ -154,6 +155,49 @@ evaluation.
   scanning revisions.
 - **`mandalore upkeep revert`** writes as the owner on the signet's server
   device.
+
+### Build decisions (issue 2, #296 PR 8)
+
+- **`bounty-upkeep`'s actions**: `state` writes a new `project-state`
+  record when the bounty has none, or corrects the one it names (a
+  user-directed one, or one of another kind, is proposed or dropped);
+  `file` moves only a signet-wide record into the job's own bounty;
+  `describe` only names a bounty that has no name. A filing where several
+  bounties fit is a proposed `file` naming the bounty.
+- **`organisation-audit` proposes `file` and `note`**: a `note` is a
+  finding with no action (a catch-all bounty, near-duplicate names); accepting
+  it records the user's answer and applies nothing. Merging or renaming
+  bounties stays a note.
+- **`probe-questions`** covers up to 20 records per job, signet-wide, daily;
+  each probe action holds 1–5 questions, replacing (retiring) the record's
+  earlier ones, and a probe without a record is a no-answer probe.
+- **The triggers** share one incremental scan of new revisions and
+  journal entries; a restart rescans once. Probes skip a record whose
+  current probes are newer than its last change, and take the newest
+  records first, so a new record never waits behind a rescan.
+- **Guards** (self-review): filing a decision, preference or user-directed
+  record is a proposal; a new state record where the bounty has one is
+  stale, and a report holds at most one; a note naming a record names its
+  heads, so it lapses only when the record changes; a probe's record is
+  one of the job's inputs.
+- **Revert** moves a filed record back while that move is its only move
+  head; a new state record and a bounty's name have nothing to go back to
+  and are listed with a note (a deviation from "revert undoes every fix":
+  undoing those is a withdrawal or a rename, the user's to make).
+- **The unclaimed warning** waits until an installation is the droid, and
+  counts only jobs never leased.
+- **Review round 1** (#311):
+  - a `note` states its finding in its reason, which is its identity for
+    repeats, so two findings are two proposals;
+  - a proposed `file` names a project, account or task bounty;
+  - a state record in conflict counts as the bounty's state record;
+  - revert leaves a filed record the user corrected since, or that is
+    now theirs (a decision, preference or direction), as for revisions;
+  - no-answer probes are capped at 100 active: the oldest retire as new
+    ones arrive.
+- **`eval --signet`** reads the signet read-only, never writes it, and
+  reports by probe ID; its sets are `signet.probes` and
+  `signet.unanswered`, and its digest names the probes as a set file's does.
 
 ## Reasons
 
@@ -179,9 +223,13 @@ evaluation.
 
 - **Duplicate detection.** Should the server pre-compute candidate pairs by
   embedding similarity and hand them to `tidy`, rather than leaving the
-  droid to search? Probably yes; measure the droid's cost first.
-- **Several droids.** One droid at a time is assumed. Two (for example a
-  local model for labels, a stronger harness for tidying) would need claim
-  by job type, which the contract already allows.
-- **Proposal fatigue.** If proposals pile up undecided, should the droid
-  slow down per bounty?
+  droid to search? Probably yes; measure the droid's cost first. (Build 2:
+  the droid searches; no pairs are handed over.)
+- **Several droids.** Settled in build 2 as far as the contract goes: claim
+  takes job types, and each droid holds one job at a time, so a local model
+  for probes and a stronger harness for tidying can share the queue. What
+  remains is whether an owner wants it.
+- **Proposal fatigue.** Partly settled in build 2: while the signet's open
+  proposals are at their limit, no proposing job (tidy, bounty-upkeep, the
+  audit) is queued, and a declined or still-open action isn't proposed
+  again. Slowing per bounty is still open.

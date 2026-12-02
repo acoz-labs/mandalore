@@ -112,6 +112,10 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   can't add arbitrary rows (the SDK refuses unknown tools first anyway).
 - `signet_status`'s `backup` is the receipt's single state (`pending`,
   `failing` or `off`); each destination's detail is in its health rows.
+- Observation counts are written to `server.db` once a minute and at
+  shutdown, not on every call: every `server.db` write is shipped by its
+  backup stream, and a write per prompt would keep it busy. A crash loses
+  at most a minute of counts, which only feed fitting hints.
 
 ### Build decisions (issue 2, #296 PR 7)
 

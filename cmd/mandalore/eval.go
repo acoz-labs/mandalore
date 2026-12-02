@@ -22,7 +22,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
 
-const evalUsage = "eval requires --set FILE and --out DIR, and takes [--corrections FILE] [--held-out] [--embedder FILE] [--gate rules|fitted] [--second-stage FILE]"
+const evalUsage = "eval requires --set FILE or --signet DATABASE, and --out DIR; it takes [--embedder FILE] [--gate rules|fitted] [--second-stage FILE], and with --set [--corrections FILE] [--held-out]"
 
 // runEval is `mandalore eval`: load a set into a temporary signet, run it
 // through the server's retrieval, and write the report to a new directory
@@ -38,7 +38,9 @@ func runEval(args []string, out io.Writer) int {
 	embedderFile := f.String("embedder", "", "JSON file holding a server configuration's \"embedder\" object; ranks hybrid instead of keyword-only")
 	gate := f.String("gate", "rules", "The per-prompt gate: rules (2.x's) or fitted (needs --embedder)")
 	secondStage := f.String("second-stage", "", "JSON file holding the fitted gate's \"second_stage\" object")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 || *setPath == "" || *dir == "" ||
+	signetPath := f.String("signet", "", "A signet.db whose own probe questions to run, read-only, instead of the public set")
+	if err := f.Parse(args); err != nil || f.NArg() != 0 || (*setPath == "") == (*signetPath == "") || *dir == "" ||
+		*signetPath != "" && (*heldOut || *corrections != "") ||
 		(*gate != "rules" && *gate != "fitted") || (*gate == "fitted" && *embedderFile == "") || (*secondStage != "" && *gate != "fitted") {
 		return bad(out, evalUsage)
 	}
@@ -53,18 +55,35 @@ func runEval(args []string, out io.Writer) int {
 			return emit(out, api.Failure("input.invalid", err.Error(), false))
 		}
 	}
-	set, err := evaluation.Load(*setPath)
-	if err != nil {
-		return emit(out, api.Failure("input.invalid", "Cannot read the set: "+err.Error(), false))
-	}
 	work, err := os.MkdirTemp("", "mandalore-eval-")
 	if err != nil {
 		return emit(out, api.Failure("eval.failed", "Cannot create a working directory: "+err.Error(), false))
 	}
 	defer os.RemoveAll(work)
-	m, err := evaluation.Build(&set, filepath.Join(work, "signet.db"))
-	if err != nil {
-		return emit(out, api.Failure("eval.failed", "Cannot load the set: "+err.Error(), false))
+	var set evaluation.Set
+	var m *memory.Service
+	var probes []evaluation.Question
+	if *signetPath != "" {
+		// The signet's own gate test: its probes, read-only; nothing in it
+		// changes, and only IDs and figures reach the report.
+		if m, err = memory.OpenReadOnlyServiceDB(*signetPath, memory.DBOptions{LocalDir: filepath.Join(work, "local")}); err != nil {
+			return emit(out, api.Failure("input.invalid", "Cannot open the signet read-only: "+err.Error(), false))
+		}
+		if probes, set.SHA256, err = server.SignetProbes(m); err != nil {
+			m.Close()
+			return emit(out, api.Failure("eval.failed", "Cannot read the signet's probes: "+err.Error(), false))
+		}
+		if len(probes) == 0 {
+			m.Close()
+			return emit(out, api.Failure("input.invalid", "The signet has no probe questions yet: the droid's probe-questions job writes them.", false))
+		}
+	} else {
+		if set, err = evaluation.Load(*setPath); err != nil {
+			return emit(out, api.Failure("input.invalid", "Cannot read the set: "+err.Error(), false))
+		}
+		if m, err = evaluation.Build(&set, filepath.Join(work, "signet.db")); err != nil {
+			return emit(out, api.Failure("eval.failed", "Cannot load the set: "+err.Error(), false))
+		}
 	}
 	defer m.Close()
 	m.CacheReads() // as the server does
@@ -92,9 +111,11 @@ func runEval(args []string, out io.Writer) int {
 			}
 		}()
 	}
-	questions, applied, err := evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), evaluation.Questions(&set, true), set.RecordIDs(), set.SHA256, log)
-	if err != nil {
-		return emit(out, api.Failure("input.invalid", err.Error(), false))
+	questions, applied := probes, []evaluation.Correction(nil)
+	if *signetPath == "" {
+		if questions, applied, err = evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), evaluation.Questions(&set, true), set.RecordIDs(), set.SHA256, log); err != nil {
+			return emit(out, api.Failure("input.invalid", err.Error(), false))
+		}
 	}
 	results, err := evaluation.Run(engine, questions)
 	if err != nil {
