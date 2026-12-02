@@ -243,13 +243,21 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 	} else {
 		resp, err := s.server.fetcher.Fetch(ctx, *in.URL)
 		var fe *fetch.Error
+		// The agent gets the fetcher's public reason; what it resolved or
+		// dialled goes only to the log (#339 review M1).
+		if errors.As(err, &fe) && fe.Detail != "" {
+			s.server.log.Printf("chaincode_capture %s: %s", s.config.Slug, fe.Logged())
+		}
 		switch {
 		case errors.As(err, &fe) && fe.Limit:
 			return api.Failure("limit.exceeded", fe.Error()+"; nothing was saved.", false)
 		case errors.As(err, &fe) && fe.Refused:
 			return api.Failure("input.invalid", fe.Error()+"; nothing was saved.", false)
+		case errors.As(err, &fe):
+			return captureFailed(fe.Error())
 		case err != nil:
-			return captureFailed(err.Error())
+			s.server.log.Printf("chaincode_capture %s: %v", s.config.Slug, err)
+			return captureFailed("fetch failed")
 		}
 		w.Origin, w.Content, w.MediaType = "fetched", resp.Body, resp.MediaType
 		w.FinalURL, w.Status = &resp.URL, &resp.Status

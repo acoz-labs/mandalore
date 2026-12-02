@@ -490,7 +490,7 @@ Test pages, bookmark exports and fixtures are synthetic: invented titles,
   for the reviewer to rerun.
 - **Failure paths**: every refusal returns its documented code
   (`input.invalid` naming the reason for a refused URL, address, type or
-  quote, `item.stale`, `limit.exceeded`, `capture.failed`) and writes
+  quote, though never what a host resolved to (note 12, Errors), `item.stale`, `limit.exceeded`, `capture.failed`) and writes
   nothing; a retried `request_id` returns the first receipt; a read client
   can't call a write tool.
 - **Bounds** by construction, each tested at its edge: fetch size,

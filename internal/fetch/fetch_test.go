@@ -138,8 +138,14 @@ func TestNonPublicAddressesAreRefused(t *testing.T) {
 			}
 			for _, u := range []string{"http://inside.example/", "http://mixed.example/", "http://" + host + "/", "http://outside.example/"} {
 				_, err := f.Fetch(context.Background(), u)
-				if e := refusedErr(t, err); !strings.Contains(e.Reason, "public") {
+				e := refusedErr(t, err)
+				if !strings.Contains(e.Reason, "public") {
 					t.Errorf("%s: refused for %q, not for its address", u, e.Reason)
+				}
+				// A name's answer stays out of the caller's reason (#339
+				// review M1); the log's detail has it.
+				if !strings.HasPrefix(u, "http://"+host) && (strings.Contains(e.Error(), addr.String()) || strings.Contains(e.Error(), addr.Unmap().String()) || !strings.Contains(e.Logged(), addr.Unmap().String())) {
+					t.Errorf("%s: reason %q, logged %q", u, e.Error(), e.Logged())
 				}
 			}
 			for _, ap := range w.dialed {
@@ -482,8 +488,8 @@ func TestTheServersOwnNetworksAreRefused(t *testing.T) {
 	f.cfg.localPrefixes = func() ([]netip.Prefix, error) { return []netip.Prefix{lan}, nil }
 	for _, u := range []string{"http://router.example/", "http://[2a02:db8:1234:5678::1]/", "http://bounce.example/"} {
 		e := refusedErr(t, mustFail(f.Fetch(context.Background(), u)))
-		if !strings.Contains(e.Reason, "networks") && !strings.Contains(e.Reason, "public") {
-			t.Errorf("%s: %q", u, e.Reason)
+		if e.Reason != notPublic || !strings.Contains(e.Detail, "networks") {
+			t.Errorf("%s: %q (%q)", u, e.Reason, e.Detail)
 		}
 	}
 	for _, ap := range w.dialed {
@@ -622,8 +628,8 @@ func TestUnreadableNetworksRefuseEverything(t *testing.T) {
 	f := w.fetcher()
 	f.cfg.localPrefixes = func() ([]netip.Prefix, error) { return nil, errors.New("test: no interfaces") }
 	e := refusedErr(t, mustFail(f.Fetch(context.Background(), "http://ok.example/")))
-	if !strings.Contains(e.Reason, "can't be read") {
-		t.Fatalf("reason %q", e.Reason)
+	if e.Reason != notPublic || !strings.Contains(e.Detail, "can't be read") {
+		t.Fatalf("reason %q (%q)", e.Reason, e.Detail)
 	}
 	if len(w.dialed) != 0 {
 		t.Fatalf("dialled %v", w.dialed)
