@@ -359,7 +359,9 @@ owner, with `via = 'page'`.
   before the block itself; a resume point past the puck's sequence number
   resumes from now.
 - **Citations** render as the validated `chc-` ID without a link until
-  build 4 adds chain codes and their pages.
+  build 4 adds chain codes and their pages. Since #330 PR 6, a cite of a
+  chain code the block's version cites links to its page (`/c/`); see
+  note 12's build decisions.
 - **Live updates** put an `html` block's sanitized HTML into a
   `<template>` and import its content; every other piece of signet text
   goes in with `textContent`.

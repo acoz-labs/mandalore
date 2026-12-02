@@ -138,6 +138,36 @@ type Page struct {
 	Blocks                 []Block
 }
 
+// ChaincodePage is the owner's page for one chain code: its metadata and
+// captures, its text as text with a cited range marked, and its snapshot's
+// download link. It carries no script.
+type ChaincodePage struct {
+	AssetBase          string
+	ChaincodeID, Title string
+	Kind, Origin       string
+	OriginURL          string
+	Claimed            bool
+	Removed            bool
+	Download           string
+	Captures           []ChaincodeCapture
+	CaptureCount       int
+	HasText            bool
+	TextSource         string
+	// The text, split at the marked range (Marked empty when none is).
+	Before, Marked, After string
+	Quote                 string
+}
+
+// ChaincodeCapture is one capture line on the page.
+type ChaincodeCapture struct {
+	At, URL string
+	Claimed bool
+	Status  int
+}
+
+// RenderChaincode writes a chain-code page.
+func RenderChaincode(w io.Writer, p ChaincodePage) error { return chaincodePage.Execute(w, p) }
+
 // Render writes a puck page.
 func Render(w io.Writer, p Page) error { return page.Execute(w, p) }
 
@@ -184,6 +214,82 @@ func LabelLinks(sanitized string) string {
 	}
 	return b.String()
 }
+
+// CiteLinks turns each <cite data-chaincode> whose chain code the block's
+// version cites (cited: chain code ID to a citation ID) into a link to the
+// owner's chain-code page, by wrapping its content in an <a> of class
+// cite-link. A cite of a chain code the version doesn't cite, an empty
+// cite, and a cite inside a link (a browser would split the nested links
+// and the editor would save the split) stay as they are. The sanitizer keeps no class on a link, so agent HTML can't forge
+// one, and the page's editor unwraps these links before it reads a block
+// back. Its input is LabelLinks' output.
+func CiteLinks(sanitized string, cited map[string]string) string {
+	if len(cited) == 0 || !strings.Contains(sanitized, "data-chaincode") {
+		return sanitized
+	}
+	nodes, err := html.ParseFragment(strings.NewReader(sanitized), &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div})
+	if err != nil {
+		return sanitized
+	}
+	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	for _, n := range nodes {
+		root.AppendChild(n)
+	}
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+		if n.Type != html.ElementNode || n.DataAtom != atom.Cite || n.FirstChild == nil {
+			return
+		}
+		for a := n.Parent; a != nil; a = a.Parent {
+			if a.Type == html.ElementNode && a.DataAtom == atom.A {
+				return
+			}
+		}
+		for _, a := range n.Attr {
+			cit, ok := cited[a.Val]
+			if a.Key != "data-chaincode" || !ok {
+				continue
+			}
+			link := &html.Node{Type: html.ElementNode, Data: "a", DataAtom: atom.A, Attr: []html.Attribute{
+				{Key: "class", Val: "cite-link"}, {Key: "href", Val: "/c/" + url.PathEscape(a.Val) + "?cit=" + url.QueryEscape(cit)}}}
+			for c := n.FirstChild; c != nil; {
+				next := c.NextSibling
+				n.RemoveChild(c)
+				link.AppendChild(c)
+				c = next
+			}
+			n.AppendChild(link)
+		}
+	}
+	walk(root)
+	var b bytes.Buffer
+	for c := root.FirstChild; c != nil; c = c.NextSibling {
+		if err := html.Render(&b, c); err != nil {
+			return sanitized
+		}
+	}
+	return b.String()
+}
+
+var chaincodePage = template.Must(template.New("chaincode").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="{{.AssetBase}}page.css">
+</head><body class="chaincode-page"><main>
+<h1>{{.Title}}</h1>
+<p class="meta"><code>{{.ChaincodeID}}</code> · {{.Kind}} · {{.Origin}}{{if .OriginURL}} from <span class="origin-url">{{.OriginURL}}</span>{{if .Claimed}} (claimed, not verified){{end}}{{end}}</p>
+{{if .Removed}}<p class="removed">Content removed. The citations stay; the text and snapshot are gone.</p>
+{{else if .Download}}<p><a href="{{.Download}}" download>Download the snapshot</a></p>{{end}}
+<h2>Captures ({{.CaptureCount}})</h2>
+<ul class="captures">{{range .Captures}}<li>{{.At}}{{if .URL}} · <span class="origin-url">{{.URL}}</span>{{if .Claimed}} (claimed, not verified){{end}}{{end}}{{if .Status}} · HTTP {{.Status}}{{end}}</li>{{end}}</ul>
+{{if .HasText}}<h2>{{if eq .TextSource "agent"}}Description (written by an agent){{else}}Extracted text{{end}}</h2>
+{{if .Marked}}<p><a href="#cited">Go to the cited passage</a>{{if .Quote}}: “{{.Quote}}”{{end}}</p>{{end}}
+<pre class="chaincode-text">{{.Before}}{{if .Marked}}<mark id="cited">{{.Marked}}</mark>{{end}}{{.After}}</pre>{{end}}
+</main></body></html>
+`))
 
 var page = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

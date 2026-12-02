@@ -100,7 +100,7 @@ The server's paths fall into these groups:
 | Paths | Who calls them | Protection |
 | --- | --- | --- |
 | `/authorize`, `/consent`, `/owner/*`, `/.well-known/*` | The owner's browser, and clients reading metadata | Owner passkey and session |
-| `/creed`, `/p/*`, `/b/*`, `/h/*` (3.0) | The owner's browser: the Creed page, puck pages, stored files and the pages' assets | Owner passkey and session |
+| `/creed`, `/p/*`, `/b/*`, `/h/*`, `/c/*` (3.0) | The owner's browser: the Creed page, puck pages, stored files, the pages' assets and chain-code pages | Owner passkey and session |
 | `/mcp`, `/s/<slug>/mcp`, `/token`, `/revoke` | Claude's servers and Claude Code | OAuth bearer tokens and codes |
 | `/register` | Clients using dynamic registration, such as claude.ai | Nothing grants access before the owner approves, but anyone can use up the server's shared registration budget: allow it only from the clients that need it (rule 2) |
 | Anything else, including `/healthz` | Nobody from outside | None needed: block it |
@@ -120,6 +120,7 @@ Set up these rules:
      or starts_with(http.request.uri.path, "/p/")
      or starts_with(http.request.uri.path, "/b/")
      or starts_with(http.request.uri.path, "/h/")
+     or starts_with(http.request.uri.path, "/c/")
      or starts_with(http.request.uri.path, "/.well-known/")
      or (starts_with(http.request.uri.path, "/s/") and ends_with(http.request.uri.path, "/mcp"))
    )
@@ -179,7 +180,7 @@ Set up these rules:
 
 3. **Leave the rest open.** Allow everyone on `/authorize`, `/consent`,
    `/owner/*` and `/.well-known/*`, and with 3.0 on `/creed`, `/p/*`,
-   `/b/*` and `/h/*`; the passkey protects them. Put no IP rule on `/mcp`,
+   `/b/*`, `/h/*` and `/c/*`; the passkey protects them. Put no IP rule on `/mcp`,
    `/token` and `/revoke`; OAuth protects them.
 4. **Leave HTML alone (3.0).** Turn off Rocket Loader, email address
    obfuscation and automatic analytics injection for the host. Puck pages

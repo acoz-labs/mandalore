@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -199,7 +200,7 @@ func TestSignetStatus(t *testing.T) {
 	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
 		t.Errorf("observed %s", got)
 	}
-	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals","show"]` {
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals","show","cite"]` {
 		t.Errorf("missing %s", got)
 	}
 	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
@@ -431,6 +432,15 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 		"blocks": []any{map[string]any{"type": "html", "html": "<h2>Plums</h2><p>Prune in summer.</p>"}}}})
 	if r := okResult(t, session, name, args); !strings.HasPrefix(r["link"].(string), "https://memory.example.com/p/puck-") {
 		t.Fatalf("show: %v", r)
+	}
+	name, args = duty("cite", map[string]any{"request_id": "acc3-request-0000005", "content": base64.StdEncoding.EncodeToString([]byte("Plums are pruned in summer to avoid silver leaf.")),
+		"media_type": "text/plain", "url": "https://example.com/plums"})
+	source := okResult(t, session, name, args)
+	cited := okResult(t, session, "memory_save", map[string]any{"request_id": "acc3-request-0000006", "record": map[string]any{"kind": "decision", "summary": "Prune the plum trees in summer",
+		"body": "Prune the plum trees in summer, not winter, against silver leaf.", "basis": "user-direction", "reason": "Cited", "scope": bounty,
+		"record_id": saved["record_id"], "supersedes": []any{saved["id"]}}, "cites": []any{map[string]any{"chaincode_id": source["chaincode_id"], "quote": "to avoid silver leaf"}}})
+	if r := okResult(t, session, "get", map[string]any{"id": saved["record_id"]}); !strings.Contains(asJSON(r["citations"]), "to avoid silver leaf") || !strings.Contains(asJSON(r["citations"]), cited["id"].(string)) {
+		t.Fatalf("cite: %v", r["citations"])
 	}
 
 	// Upkeep proposes withdrawing the decision; the next session start on

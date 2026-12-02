@@ -61,9 +61,10 @@ var descriptions = map[string]string{
 }
 
 type RememberInput struct {
-	RequestID string           `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
-	Record    memory.Write     `json:"record"`
-	Puck      *memory.PuckLink `json:"puck,omitempty" jsonschema:"The puck (and optionally its block) this record's takeaway came from; get on the puck lists it."`
+	RequestID string              `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
+	Record    memory.Write        `json:"record"`
+	Puck      *memory.PuckLink    `json:"puck,omitempty" jsonschema:"The puck (and optionally its block) this record's takeaway came from; get on the puck lists it."`
+	Cites     *[]memory.CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes (chaincode_capture) this revision relies on, at most 20. Omitted: a correction keeps its parents' citations; [] clears them."`
 }
 
 type NameScopeInput struct {
@@ -102,6 +103,9 @@ type Receipt struct {
 	RecordID string `json:"record_id,omitempty"`
 	Durable  bool   `json:"durable"`
 	Backup   string `json:"backup"`
+	// DroppedCitations names chain codes whose citations a correction
+	// didn't carry forward because they were removed since.
+	DroppedCitations []string `json:"dropped_citations,omitempty"`
 }
 
 // requestKey namespaces a request_id by client and installation, so no two
@@ -313,12 +317,12 @@ func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) 
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
-	in.Record.Puck = in.Puck
+	in.Record.Puck, in.Record.Cites = in.Puck, in.Cites
 	r, err := m.RememberIdempotent(key, in.Record)
 	if err != nil {
 		return saveFailure(err)
 	}
-	return api.Success(Receipt{SignetID: m.ID(), ID: r.ID, RecordID: r.RecordID, Durable: true, Backup: s.wrote()})
+	return api.Success(Receipt{SignetID: m.ID(), ID: r.ID, RecordID: r.RecordID, Durable: true, Backup: s.wrote(), DroppedCitations: r.DroppedCitations()})
 }
 
 func (s *signet) journal(tool string, c Client, m *memory.Service, raw []byte) api.Envelope {

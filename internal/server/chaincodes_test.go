@@ -337,8 +337,10 @@ func TestCaptureRefusalsRevealNoAddresses(t *testing.T) {
 		"printer.example": "10.20.30.40",
 		"router.example":  "fd12:3456::1",
 		"mixed.example":   "192.168.7.9",
-		"refused.example": "203.0.113.7",
-		"closed.example":  "198.51.100.9",
+		// Public addresses, so these reach the operator's refused
+		// networks and the dial, not the non-public check (#339 review).
+		"refused.example": "93.184.216.50",
+		"closed.example":  "93.184.216.60",
 	}
 	for name, a := range secrets {
 		w.names[name] = []netip.Addr{netip.MustParseAddr(a)}
@@ -346,14 +348,14 @@ func TestCaptureRefusalsRevealNoAddresses(t *testing.T) {
 	w.names["mixed.example"] = append([]netip.Addr{netip.MustParseAddr("93.184.216.34")}, w.names["mixed.example"]...)
 	// A public address whose connection fails: the dial error names it,
 	// and the local port it was routed to.
-	w.routes[netip.MustParseAddr("198.51.100.9")] = "127.0.0.1:1"
-	s.fetcher = fetch.New(fetch.Config{Resolver: w, Dial: w.dial, Refused: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}})
+	w.routes[netip.MustParseAddr("93.184.216.60")] = "127.0.0.1:1"
+	s.fetcher = fetch.New(fetch.Config{Resolver: w, Dial: w.dial, Refused: []netip.Prefix{netip.MustParsePrefix("93.184.216.50/32")}})
 	session := connect(t, h, "/mcp", writeToken)
 	i := 0
 	for name, a := range secrets {
 		i++
 		_, text := call(t, session, "chaincode_capture", map[string]any{"request_id": fmt.Sprintf("capture-quiet-%04d", i), "url": "http://" + name + "/"})
-		for _, leak := range []string{a, "203.0.113", "127.0.0.1", "networks", "resolves"} {
+		for _, leak := range []string{a, "/32", "127.0.0.1", "networks", "resolves"} {
 			if strings.Contains(text, leak) {
 				t.Errorf("%s: the agent saw %q: %s", name, leak, text)
 			}
@@ -362,7 +364,12 @@ func TestCaptureRefusalsRevealNoAddresses(t *testing.T) {
 			t.Errorf("%s: nothing logged", name)
 		}
 	}
-	if !strings.Contains(logged.String(), "10.20.30.40") || !strings.Contains(logged.String(), "203.0.113.7") {
-		t.Fatalf("the log lacks the detail: %s", logged.String())
+	// Each row reached its own path: the log names it.
+	for _, want := range []string{"printer.example resolves to 10.20.30.40, which isn't a public address",
+		"refused.example resolves to 93.184.216.50, which is on this machine's networks or one the operator refuses",
+		"couldn't connect to closed.example", "127.0.0.1:1"} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("the log lacks %q: %s", want, logged.String())
+		}
 	}
 }

@@ -15,6 +15,7 @@
 package extract
 
 import (
+	"github.com/acoz-labs/mandalore/internal/textformat"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -140,49 +141,9 @@ func clean(s string) string {
 	return b.String()
 }
 
-// Heading is a heading found in extracted text.
-type Heading struct {
-	Level int    `json:"level"`
-	Title string `json:"title"`
-	// Offset is where the heading's line starts, in Unicode code points
-	// from the start of the text; Page is its page (1-based), or 0 for
-	// text without pages.
-	Offset int `json:"offset"`
-	Page   int `json:"page,omitempty"`
-}
+// Heading is a heading found in extracted text (internal/textformat,
+// which storage reads without this package's process code).
+type Heading = textformat.Heading
 
 // Headings reads the headings of text in the format above.
-func Headings(text string) []Heading {
-	var out []Heading
-	offset, page := 0, 0
-	if strings.Contains(text, "\f") {
-		page = 1
-	}
-	start := 0
-	for i := 0; i <= len(text); i++ {
-		if i < len(text) && text[i] != '\n' && text[i] != '\f' {
-			continue
-		}
-		line := text[start:i]
-		if level, title, ok := headingLine(line); ok {
-			out = append(out, Heading{Level: level, Title: title, Offset: offset, Page: page})
-		}
-		offset += utf8.RuneCountInString(line) + 1
-		if i < len(text) && text[i] == '\f' {
-			page++
-		}
-		start = i + 1
-	}
-	return out
-}
-
-func headingLine(line string) (int, string, bool) {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 || level >= len(line) || line[level] != ' ' {
-		return 0, "", false
-	}
-	return level, line[level+1:], true
-}
+func Headings(text string) []Heading { return textformat.Headings(text) }

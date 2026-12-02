@@ -32,12 +32,13 @@ import (
 var (
 	puckRoute  = regexp.MustCompile(`^/p/(puck-[0-9a-hjkmnp-tv-z]{26})(/events|/edits|/render\.svg|/render\.png)?$`)
 	blobRoute  = regexp.MustCompile(`^/b/([0-9a-f]{64})$`)
+	chainRoute = regexp.MustCompile(`^/c/(chc-[0-9a-hjkmnp-tv-z]{26})$`)
 	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)$`)
 )
 
 // pagePath reports whether a path belongs to the pages.
 func pagePath(p string) bool {
-	return strings.HasPrefix(p, "/p/") || strings.HasPrefix(p, "/b/") || strings.HasPrefix(p, "/h/")
+	return strings.HasPrefix(p, "/p/") || strings.HasPrefix(p, "/b/") || strings.HasPrefix(p, "/h/") || strings.HasPrefix(p, "/c/")
 }
 
 // Limits on the edit endpoint and the event stream.
@@ -102,6 +103,10 @@ func (s *Server) servePages(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if m := chainRoute.FindStringSubmatch(r.URL.Path); m != nil {
+		s.chaincodePage(w, r, session, m[1])
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -134,7 +139,10 @@ var errDuplicatePuck = errors.New("duplicate puck")
 // the page link has one form whatever the number of signets; an ID found
 // in two (an imported copy served beside its original) is refused, never
 // guessed, and a health line names both.
-func (s *Server) findPuck(id string) (*signet, error) {
+func (s *Server) findPuck(id string) (*signet, error) { return s.findItem(id, "puck") }
+
+// findItem finds the one signet that holds an item of a type, as findPuck.
+func (s *Server) findItem(id, kind string) (*signet, error) {
 	var found []*signet
 	for _, g := range s.signets {
 		types, err := g.memory.ItemTypes(id)
@@ -142,7 +150,7 @@ func (s *Server) findPuck(id string) (*signet, error) {
 			return nil, err
 		}
 		for _, t := range types {
-			if t == "puck" {
+			if t == kind {
 				found = append(found, g)
 			}
 		}
@@ -154,8 +162,8 @@ func (s *Server) findPuck(id string) (*signet, error) {
 		return found[0], nil
 	}
 	if s.upkeep != nil {
-		_ = s.upkeep.SetHealth(context.Background(), "server", "puck links", serverdb.HealthWarn,
-			fmt.Sprintf("a puck ID is in signets %s and %s, as when an imported copy is served beside its original; its page link is refused", found[0].config.Slug, found[1].config.Slug),
+		_ = s.upkeep.SetHealth(context.Background(), "server", kind+" links", serverdb.HealthWarn,
+			fmt.Sprintf("a %s ID is in signets %s and %s, as when an imported copy is served beside its original; its page link is refused", kind, found[0].config.Slug, found[1].config.Slug),
 			time.Now().UnixNano())
 	}
 	return nil, errDuplicatePuck
@@ -216,7 +224,7 @@ func (g *signet) pageBlock(scope memory.Scope, b memory.Block) holotable.Block {
 	switch b.Type {
 	case "html":
 		if b.HTML != nil {
-			out.HTML = template.HTML(pageHTML(g, *b.HTML))
+			out.HTML = template.HTML(holotable.CiteLinks(pageHTML(g, *b.HTML), g.cited(b.VersionID)))
 		}
 	case "record":
 		if b.RecordID != nil {
@@ -715,4 +723,110 @@ func elementID(raw json.RawMessage) string {
 		return ""
 	}
 	return e.ID
+}
+
+// cited maps each chain code a block version cites to its first citation
+// of it, for the page's cite links; nil if none or unreadable (the cites
+// then show unlinked, as before chain codes).
+func (g *signet) cited(versionID string) map[string]string {
+	cs, err := g.memory.BlockCitations(versionID)
+	if err != nil || len(cs) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, c := range cs {
+		if _, ok := out[c.ChaincodeID]; !ok {
+			out[c.ChaincodeID] = c.CitationID
+		}
+	}
+	return out
+}
+
+// chaincodePage serves /c/<chaincode-id>: the chain code's metadata,
+// captures and text as escaped text, with the range of ?cit=<citation-id>
+// marked when that citation is of this chain code, and its snapshot's
+// download link. Owner session required; no script runs on it.
+func (s *Server) chaincodePage(w http.ResponseWriter, r *http.Request, session *ownerSession, id string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if session == nil {
+		s.oauth.page(w, http.StatusOK, loginPage{})
+		return
+	}
+	g, err := s.findItem(id, "chaincode")
+	switch {
+	case errors.Is(err, errDuplicatePuck):
+		http.Error(w, "this chain code ID is in more than one signet this server serves; its page can't be chosen", http.StatusConflict)
+		return
+	case err != nil:
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	case g == nil:
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	v, err := g.memory.GetChaincode(id, 50, 0, memory.MaxChaincodeTextBytes)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	p := holotable.ChaincodePage{AssetBase: s.assets.Base(), ChaincodeID: id, Title: v.Title, Kind: v.Kind, Origin: v.Origin,
+		Removed: v.Removed, CaptureCount: v.CaptureCount, TextSource: v.TextSource}
+	if v.OriginURL != nil {
+		p.OriginURL = *v.OriginURL
+	}
+	if v.SHA256 != nil && !v.Removed {
+		p.Download = "/b/" + *v.SHA256
+	}
+	for _, c := range v.Captures {
+		line := holotable.ChaincodeCapture{At: c.At, Claimed: c.Claimed}
+		if c.URL != nil {
+			line.URL = *c.URL
+		}
+		if c.Status != nil {
+			line.Status = *c.Status
+		}
+		p.Claimed = p.Claimed || (c.Claimed && line.URL == p.OriginURL)
+		p.Captures = append(p.Captures, line)
+	}
+	if v.Text != nil {
+		p.HasText, p.After = true, *v.Text
+		if cit := r.URL.Query().Get("cit"); cit != "" && len(cit) <= 64 {
+			if c, err := g.memory.CitationByID(cit); err == nil && c.ChaincodeID == id && c.Locator.Start != nil {
+				runes := []rune(*v.Text)
+				if start, end := *c.Locator.Start, *c.Locator.End; start >= 0 && start < end && end <= len(runes) {
+					p.Before, p.Marked, p.After = string(runes[:start]), string(runes[start:end]), string(runes[end:])
+					if c.Quote != nil {
+						p.Quote = *c.Quote
+					}
+				}
+			}
+		}
+	}
+	var body bytes.Buffer
+	if err := renderChaincode(&body, p); err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	if policy := chaincodePolicyFor(); policy != "" {
+		h.Set("Content-Security-Policy", policy)
+	}
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "same-origin")
+	_, _ = w.Write(body.Bytes())
+}
+
+// renderChaincode writes the page; a hook the browser test replaces with
+// one that doesn't escape the text, to show the policy holds alone.
+var renderChaincode = holotable.RenderChaincode
+
+// chaincodePolicyFor is the chain-code page's policy: the puck page's, with
+// no script at all. A hook the browser test replaces to show escaping holds
+// alone.
+var chaincodePolicyFor = func() string {
+	return "default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }

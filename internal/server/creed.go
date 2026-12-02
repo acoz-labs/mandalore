@@ -259,6 +259,7 @@ var dutyEvidence = map[string][]string{
 	"work-outcome":  {"journal_add"},
 	"proposals":     {"proposal_decide"},
 	"show":          {"puck_save"},
+	"cite":          {"chaincode_capture"},
 }
 
 // observeWindow is how far back signet_status looks for a harness's calls.

@@ -72,6 +72,14 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		{"a chain code's captures", sqlChaincodeCaptures, []any{"chc-x", 20}, []string{"chaincode_captures_by_chaincode"}},
 		{"a chain code's capture count", sqlChaincodeCaptureCount, []any{"chc-x"}, []string{"chaincode_captures_by_chaincode"}},
 		{"chain codes by URL", sqlChaincodesByURL, []any{"https://example.com/", "chc-x"}, []string{"chaincode_captures_by_url"}},
+		{"a revision's citations", sqlCitationsOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
+		{"a block version's citations", sqlCitationsOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
+		{"a revision's carried citations", sqlCarriedOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
+		{"a block version's carried citations", sqlCarriedOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
+		{"citations dropped since a parent", sqlDroppedSince, []any{"rev-p", "rev-x"}, []string{"citations_by_revision"}},
+		{"a revision's citation count", sqlCitationCountOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
+		{"a block version's citation count", sqlCitationCountOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
+		{"a page of a revision's citations", sqlCitationsOfRevision + " LIMIT ? OFFSET ?", []any{"rev-x", 20, 40}, []string{"citations_by_revision"}},
 	}
 	for _, c := range cases {
 		if problem := indexed(queryPlan(t, db, c.query, c.args...), c.indexes); problem != "" {
@@ -85,7 +93,7 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 	}
 	defer w.Close()
 	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope",
-		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url"} {
+		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version"} {
 		def := ""
 		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {
 			t.Fatalf("%s: %v", ix, err)

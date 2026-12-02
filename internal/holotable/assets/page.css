@@ -32,6 +32,8 @@ h1{font-size:1.6rem;margin:0 0 1rem}
 button{font:inherit;padding:.2rem .7rem;border-radius:.3rem;border:1px solid #888;background:transparent;color:inherit;cursor:pointer}
 .edit-html{margin-top:.5rem}
 textarea.html-editor{width:100%;min-height:10rem;font:13px/1.4 ui-monospace,monospace}
+cite[data-chaincode]{font-style:normal}
+a.cite-link{text-decoration:underline dotted}
 .host-label{display:inline-block;margin-left:.3em;padding:0 .35em;border:1px solid rgba(128,128,128,.5);border-radius:.25em;font:600 .75em/1.4 system-ui,sans-serif;color:#888;vertical-align:baseline}
 #status{position:fixed;bottom:.5rem;right:1rem;color:#888;font-size:.85rem}
 .block-board .board{height:70vh;min-height:26rem;border:1px solid rgba(128,128,128,.35);border-radius:.3rem;overflow:hidden}

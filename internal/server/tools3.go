@@ -63,7 +63,8 @@ type SearchResult struct {
 // GetInput is get's input.
 type GetInput struct {
 	ID               string `json:"id"`
-	Type             string `json:"type,omitempty" jsonschema:"record, journal, puck, block, todo or attachment; needed only when an ID names two items."`
+	Type             string `json:"type,omitempty" jsonschema:"record, journal, puck, block, todo, attachment or chaincode; needed only when an ID names two items."`
+	CitationOffset   int    `json:"citation_offset,omitempty" jsonschema:"Where the page of citations starts: the first revision on a record's page, or a block's current version (citations.next_offset)."`
 	TextOffset       int    `json:"text_offset,omitempty" jsonschema:"Where the page of an attachment's text starts (attachment.next_text_offset)."`
 	Offset           int    `json:"offset,omitempty" jsonschema:"Where the page of revisions, or of a puck's blocks, starts (record.next_offset, puck.next_offset)."`
 	VisibilityOffset int    `json:"visibility_offset,omitempty" jsonschema:"Where the page of visibility decisions starts (visibility.events.next_offset)."`
@@ -85,7 +86,15 @@ type GetResult struct {
 	Todo       *memory.TodoView          `json:"todo,omitempty"`
 	Attachment *AttachmentView           `json:"attachment,omitempty"`
 	Chaincode  *ChaincodeView            `json:"chaincode,omitempty"`
+	// Citations are a record page's revisions' citations, by revision ID.
+	Citations map[string]memory.CitationPage `json:"citations,omitempty"`
 }
+
+// citationPageSizes are how many of a version's citations a get page
+// shows, largest first: 20 at most, fewer when they don't fit the page.
+// One citation always fits: a quote is at most 500 bytes and a heading
+// path 1 KiB, each at most six times that escaped.
+var citationPageSizes = []int{20, 10, 5, 2, 1}
 
 func intOr(p *int, def int) int {
 	if p == nil {
@@ -277,7 +286,7 @@ func (s *signet) get(raw []byte) api.Envelope {
 		return api.Failure("input.invalid", "Invalid get input: id is required.", false)
 	}
 	limit := intOr(in.Limit, 5)
-	if len(in.ID) > 128 || limit < 1 || limit > 50 || in.Offset < 0 || in.VisibilityOffset < 0 || in.TextOffset < 0 {
+	if len(in.ID) > 128 || limit < 1 || limit > 50 || in.Offset < 0 || in.VisibilityOffset < 0 || in.TextOffset < 0 || in.CitationOffset < 0 {
 		return api.Failure("input.invalid", "get requires an id of at most 128 bytes, offsets ≥0 and limit 1–50.", false)
 	}
 	m := s.memory
@@ -290,13 +299,13 @@ func (s *signet) get(raw []byte) api.Envelope {
 	kind := in.Type
 	switch {
 	case kind != "" && !slices.Contains(known, kind):
-		return api.Failure("input.invalid", "get reads records, journal entries, pucks, puck blocks, to-dos and attachments in this build; type is record, journal, puck, block, todo or attachment.", false)
+		return api.Failure("input.invalid", "get reads records, journal entries, pucks, puck blocks, to-dos, attachments and chain codes; type is record, journal, puck, block, todo, attachment or chaincode.", false)
 	case kind == "" && len(readable) > 1:
 		return api.Failure("input.invalid", "The ID names more than one item ("+strings.Join(readable, ", ")+"); add type.", false)
 	case kind == "" && len(readable) == 1:
 		kind = readable[0]
 	case kind == "" || !slices.Contains(readable, kind):
-		return api.Failure("input.invalid", "No record, journal entry, puck, to-do or attachment has that ID.", false)
+		return api.Failure("input.invalid", "No record, journal entry, puck, to-do, attachment or chain code has that ID.", false)
 	}
 	switch kind {
 	case "todo":
@@ -310,7 +319,7 @@ func (s *signet) get(raw []byte) api.Envelope {
 		return s.getPuck(in.ID, in.Offset, limit)
 	}
 	if kind == "block" {
-		return s.getBlock(in.ID, in.Offset)
+		return s.getBlock(in.ID, in.Offset, in.CitationOffset)
 	}
 	out := GetResult{Type: kind}
 	if kind == "journal" {
@@ -333,8 +342,32 @@ func (s *signet) get(raw []byte) api.Envelope {
 			return api.Failure("input.invalid", err.Error(), false)
 		}
 		out.Record, out.Visibility = &h, &v
-		if fitsJSON(api.Success(out), getPageBytes) {
-			return api.Success(out)
+		// Each revision's citations shrink with the page: fewer per
+		// revision first, then fewer revisions (#330 PR 6 attacker M1).
+		for _, k := range citationPageSizes {
+			out.Citations = nil
+			for i, r := range h.Items {
+				from := 0
+				if i == 0 {
+					from = in.CitationOffset
+				}
+				page, err := m.CitationsPage(r.ID, false, from, k)
+				if err != nil {
+					return api.Failure("store.unavailable", "Cannot read the record's citations.", true)
+				}
+				if page.Count > 0 {
+					if out.Citations == nil {
+						out.Citations = map[string]memory.CitationPage{}
+					}
+					out.Citations[r.ID] = page
+				}
+			}
+			if fitsJSON(api.Success(out), getPageBytes) {
+				return api.Success(out)
+			}
+			if out.Citations == nil {
+				break
+			}
 		}
 	}
 	return api.Failure("output.invalid", "One revision of this record is too large for a page; read it with search.", false)
