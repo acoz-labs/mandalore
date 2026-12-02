@@ -36,6 +36,9 @@ const help = `Mandalore — durable memory across tools
   mandalore server clients set-scope --config FILE --client ID|--installation ID --scope read|read-write [--signet SLUG]
   mandalore server clients role --config FILE --installation ID --role agent|droid
   mandalore upkeep revert --config FILE [--signet SLUG] JOB
+  mandalore chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID FILE
+                                                 Import a bookmark export (Netscape HTML) as bookmark chain codes
+                                                 and one record citing them; nothing is fetched
   mandalore server canon refresh --config FILE [--signet SLUG]
                                                  Refresh configured canon references now
   mandalore server migrate preflight --clone PATH [--format json|text]
@@ -157,6 +160,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	}
 	if len(args) > 0 && args[0] == "upkeep" {
 		return runUpkeep(args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "chaincode" {
+		return runChaincode(args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrate3(ctx, args[1:], out)

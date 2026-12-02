@@ -471,6 +471,28 @@ record once, and its notice says to settle the moves with `memory_move`. A corre
 settles it. If the record's revisions conflict too, that settling move must
 name every content head as well, and a correction then settles the revisions.
 
+## Importing bookmarks
+
+`mandalore chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID EXPORT`
+imports a bookmark manager's export in the Netscape bookmark HTML format
+into a signet, as the owner on its server device, in one write. Nothing is
+fetched or resolved.
+
+- Each `http` or `https` bookmark becomes a `bookmark` chain code: its title,
+  URL, and, as its searchable text, its folder path, tags and note. It has
+  no snapshot; capture the page when an answer relies on it.
+- URLs compare after lowercasing scheme and host and dropping a default port
+  and a trailing slash, so duplicates import once. Other schemes and URLs with
+  a user name or password are skipped. The receipt counts both.
+- A bookmark already imported, and not removed, is reused.
+- One record in the bounty, "Bookmarks imported from EXPORT on DATE", cites
+  every bookmark. It names the export's file name, never its path.
+- An export over 64 MiB, with folders nested deeper than 64, or with more
+  than 20,000 bookmarks is refused whole (`chaincode.import_failed`).
+  20,000 bookmarks took about 3.5 s in a test.
+
+It writes while the server runs, as `upkeep revert` does.
+
 ## Puck pages
 
 A puck (`puck_save`) has a page at `public_url/p/<puck-id>`, the link the

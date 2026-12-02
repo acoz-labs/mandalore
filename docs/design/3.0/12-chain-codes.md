@@ -433,6 +433,32 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 - **The `cite` duty** (06) joins the Creed: capture, then cite. It is
   seen when an installation calls `chaincode_capture`.
 
+### Build decisions (issue 4, #330 PR 7)
+
+- **The command** is `mandalore chaincode import-bookmarks --config FILE
+  [--signet SLUG] --bounty KIND:ID EXPORT`, like the other admin
+  commands: it opens the configured signet's `signet.db` and writes as
+  the owner on the signet's server device, `via = 'cli'`, in one
+  transaction. The bounty is a project, account or task.
+- **The parser** (`internal/bookmarks`) is one pass of
+  `golang.org/x/net/html`'s tokenizer. A `<DL>` opens a folder named by
+  the `<H3>` before it, an `<A>` is a bookmark with its `TAGS`, and a
+  `<DD>` after it is its note. It reads at most 64 MiB + 1 byte, refuses
+  folders nested deeper than 64, more than 20,000 bookmarks and any token
+  over 1 MiB, and cuts titles and notes to the store's limits, dropping
+  control and format characters. It imports `net/url` to parse and no
+  network package, which a test checks.
+- **The import** (`memory.ImportBookmarks`) reuses an unremoved bookmark
+  chain code captured from the same normalized URL (an indexed read),
+  writes new ones with their text, a claimed capture, an item ID and a
+  search entry, then saves the record (`fact`, basis `import`) and cites
+  every bookmark whole, beyond `memory_save`'s 20. 20,000 bookmarks
+  import in about 3.5 s and re-import in about 0.9 s
+  (`TestImportTwentyThousandBookmarks`, bound 60 s).
+- **No fetching**: the command's test traps Go's resolver and HTTP dialer
+  and fails on any use. A calibration run with a request and a lookup
+  added to the import trips both.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep
