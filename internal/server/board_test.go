@@ -95,7 +95,8 @@ func (p *pageScene) follow(events <-chan sseEvent) {
 }
 
 // reach waits until the page has applied every change through seq, and
-// reports false if the stream closed first.
+// reports false if the stream closed first. A connect sends no puck
+// event, so seq must come from a write after the stream connected.
 func (p *pageScene) reach(seq int64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -108,7 +109,9 @@ func (p *pageScene) reach(seq int64) bool {
 // excalidrawRestored is a server copy as the page holds it: Excalidraw's
 // restoreElements fills the fields a copy leaves out with its defaults,
 // so a tombstone (id, type and versions only) has coordinates again.
-// Only the fields these rectangles use are filled.
+// Only the fields these rectangles use are filled, with Excalidraw
+// 0.18.1's defaults (restoreElementWithProperties); check them when the
+// page's Excalidraw changes.
 func excalidrawRestored(e map[string]any) map[string]any {
 	out := copyEl(e)
 	for k, v := range map[string]any{"x": float64(0), "y": float64(0), "width": float64(0), "height": float64(0), "strokeColor": "#1e1e1e"} {
