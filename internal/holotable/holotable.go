@@ -11,12 +11,12 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
 	"net/url"
 	"path"
-	"sort"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -45,41 +45,71 @@ type Asset struct {
 }
 
 // Assets are the page's files, by name, and their digest: the first 16 hex
-// digits of the SHA-256 of every name and content hash, which names the
-// path (/h/<digest>/<name>) so a changed asset gets a new URL.
+// digits of the SHA-256 of SHA256SUMS, which names the path
+// (/h/<digest>/<name>) so a changed asset gets a new URL.
 type Assets struct {
 	Files  map[string]Asset
 	Digest string
 }
 
-// LoadAssets reads the embedded assets. It refuses a file whose extension
-// isn't in the content-type table.
-func LoadAssets() (*Assets, error) {
+// sumsFile lists every served asset with its SHA-256 (bin/vendor-holotable
+// writes it; bin/check-holotable-assets checks it in bin/ci).
+const sumsFile = "SHA256SUMS"
+
+// LoadAssets reads the embedded assets: exactly the files SHA256SUMS
+// lists, each matching its sum. It refuses a missing, changed or unlisted
+// file, and an extension not in the content-type table.
+func LoadAssets() (*Assets, error) { return loadAssets(assetFS, "assets") }
+
+func loadAssets(fsys fs.FS, dir string) (*Assets, error) {
+	sums, err := fs.ReadFile(fsys, dir+"/"+sumsFile)
+	if err != nil {
+		return nil, fmt.Errorf("assets: %w", err)
+	}
+	listed := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(sums), "\n"), "\n") {
+		sum, name, ok := strings.Cut(line, "  ")
+		if !ok || len(sum) != 64 || name == "" || listed[name] != "" {
+			return nil, fmt.Errorf("assets: bad %s line %q", sumsFile, line)
+		}
+		listed[name] = sum
+	}
 	a := &Assets{Files: map[string]Asset{}}
-	var lines []string
-	err := fs.WalkDir(assetFS, "assets", func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		name := strings.TrimPrefix(p, "assets/")
+		name := strings.TrimPrefix(p, dir+"/")
+		if name == sumsFile {
+			return nil
+		}
+		want, ok := listed[name]
+		if !ok {
+			return fmt.Errorf("assets: %s isn't in %s", name, sumsFile)
+		}
 		ct, ok := contentTypes[path.Ext(name)]
 		if !ok {
-			return fs.ErrInvalid
+			return fmt.Errorf("assets: %s: no content type for its extension", name)
 		}
-		data, err := assetFS.ReadFile(p)
+		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(data)
-		lines = append(lines, hex.EncodeToString(sum[:])+"  "+name)
+		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != want {
+			return fmt.Errorf("assets: %s doesn't match %s", name, sumsFile)
+		}
 		a.Files[name] = Asset{Data: data, ContentType: ct}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(lines)
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	for name := range listed {
+		if _, ok := a.Files[name]; !ok {
+			return nil, fmt.Errorf("assets: %s is listed but missing", name)
+		}
+	}
+	sum := sha256.Sum256(sums)
 	a.Digest = hex.EncodeToString(sum[:])[:16]
 	return a, nil
 }
@@ -171,6 +201,6 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 {{define "block"}}<section class="block block-{{.Type}}" data-block="{{.ID}}" data-type="{{.Type}}" data-version="{{.Version}}" data-position="{{.Position}}">
 {{if eq .Type "html"}}<div class="content">{{.HTML}}</div>
 {{else if eq .Type "record"}}<div class="record">{{with .Record}}{{if eq .State "withdrawn"}}<p class="withdrawn">This record was withdrawn.</p>{{else if eq .State "missing"}}<p class="withdrawn">This record isn't in this signet.</p>{{else}}{{if eq .State "conflict"}}<p class="conflict">This record is in conflict: its current versions differ.</p>{{end}}{{range .Heads}}<article class="head"><h2>{{.Summary}}</h2><p class="body">{{.Body}}</p><p class="provenance">{{.Actor}}{{if .Harness}} via {{.Harness}}{{end}}, {{.At}}</p></article>{{end}}{{end}}{{end}}</div>
-{{else if eq .Type "board"}}<div class="board"><p class="board-note">Board: <span class="board-count">{{.Elements}}</span> elements.</p></div>
+{{else if eq .Type "board"}}<div class="board"><p class="board-note">Loading the board ({{.Elements}} elements)…</p></div>
 {{else if eq .Type "todos"}}<ul class="todos">{{range .Todos}}<li data-todo="{{.TodoID}}" data-version="{{.VersionID}}"><button type="button" class="tick">Done</button> <span class="todo-title">{{.Title}}</span>{{with .Notes}}<span class="todo-notes">{{.}}</span>{{end}}</li>{{else}}<li class="empty">No open to-dos.</li>{{end}}</ul>
 {{end}}</section>{{end}}`))

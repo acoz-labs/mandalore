@@ -55,6 +55,8 @@ done
   exit 1
 }
 [[ -z "$(gofmt -l internal cmd)" ]] || { echo "Run gofmt on internal/ and cmd/." >&2; exit 1; }
+# The puck page's vendored assets: sums, exact list, reviewed URLs.
+bin/check-holotable-assets
 # The skills describe the 2.0 server; 1.x sync, session, binding and
 # connection guidance must not come back (#163 acceptance 4).
 if grep -r -n -i -E 'memory_sync|session_sync|binding|connection\.json' plugins/claude/skills; then

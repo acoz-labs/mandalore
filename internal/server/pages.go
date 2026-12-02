@@ -32,7 +32,7 @@ import (
 var (
 	puckRoute  = regexp.MustCompile(`^/p/(puck-[0-9a-hjkmnp-tv-z]{26})(/events|/edits)?$`)
 	blobRoute  = regexp.MustCompile(`^/b/([0-9a-f]{64})$`)
-	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9._-]+)$`)
+	assetRoute = regexp.MustCompile(`^/h/([0-9a-f]{16})/([A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)$`)
 )
 
 // pagePath reports whether a path belongs to the pages.

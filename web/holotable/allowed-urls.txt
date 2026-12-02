@@ -1,0 +1,61 @@
+# Every http(s) URL in the vendored assets (internal/holotable/assets),
+# reviewed. bin/check-holotable-assets fails on any URL not listed here. A
+# static scan can't tell a load from a string; the gate for loads is the
+# browser test, which fails on any request off the server. Updating
+# Excalidraw means reviewing every new line here.
+#
+# XML, SVG and MathML namespace names: strings, never fetched.
+http://www.w3.org/2000/svg
+http://www.w3.org/1999/xhtml
+http://www.w3.org/1999/xlink
+http://www.w3.org/XML/1998/namespace
+http://www.w3.org/1998/Math/MathML
+# Links in Excalidraw's help, menus and messages: opened only if the owner
+# clicks them, as a new top-level page.
+https://discord.gg/UexuTaE
+https://youtube.com/@excalidraw
+https://x.com/excalidraw
+https://plus.excalidraw.com/blog
+https://mermaid.js.org/syntax/sequenceDiagram.html
+https://mermaid.js.org/syntax/flowchart.html
+https://mermaid.js.org/syntax/classDiagram.html
+https://github.com/excalidraw/excalidraw/issues/new
+https://github.com/excalidraw/excalidraw/issues
+https://github.com/excalidraw/excalidraw-libraries#guidelines
+https://github.com/excalidraw/excalidraw-libraries/blob/main/LICENSE
+https://github.com/excalidraw/excalidraw
+https://docs.excalidraw.com
+http://docs.excalidraw.com/docs/@excalidraw/excalidraw/faq#turning-off-aggresive-block-fingerprinting-in-brave-browser
+https://libraries.excalidraw.com
+https://reactjs.org/docs/error-decoder.html?invariant=
+https://github.com/pmndrs/zustand/discussions/1937
+https://github.com/pmndrs/jotai/discussions/2044
+# Embeddable sites Excalidraw recognises: the board turns embeds off
+# (validateEmbeddable), the server refuses embeddable elements, and the
+# page policy has frame-src 'none'.
+https://www.youtube.com
+https://www.youtube.com/embed/
+https://www.youtube.com/embed/videoseries?list=
+https://player.vimeo.com
+https://player.vimeo.com/video/
+https://www.figma.com/embed?embed_host=share&url=
+https://twitter.com/x/status/
+https://platform.twitter.com/widgets.js
+https://reddit.com/r/
+https://embed.reddit.com/widgets.js
+https://gist.github.com/
+https://giphy.com/embed/
+# Excalidraw's hosted services (sharing, collaboration, AI, library
+# publishing): reached only from features this board leaves off, and
+# connect-src 'self' blocks them.
+https://plus.excalidraw.com
+https://app.excalidraw.com
+https://oss-collab.excalidraw.com
+https://oss-ai.excalidraw.com
+https://json.excalidraw.com/api/v2/
+https://json.excalidraw.com/api/v2/post/
+https://excalidraw-room-persistence.firebaseio.com
+https://us-central1-excalidraw-room-persistence.cloudfunctions.net/libraries
+# The font CDN Excalidraw would fall back to: build.mjs removes the code
+# that uses it, so this is a dead string.
+https://esm.sh/

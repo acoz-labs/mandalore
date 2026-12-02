@@ -19,14 +19,27 @@
 //   sanitizer  sanitized rows, no policy header: no canary of either kind.
 // No mode but the calibration may load anything from another origin; a
 // request the policy blocks before it leaves counts as not loaded.
+//
+// In "both" it then opens a board (#312 PR 6) with the real Excalidraw:
+// every request must go to the server, with no policy violation and no
+// worker; fonts load from /h/; the agent's elements (hostile text among
+// them) and image show; the test draws a freehand stroke and each other
+// kind of element with Excalidraw's own tools while an agent saves over
+// MCP, and the page and the server must end with the same scene.
+// --record writes what the page sent for each element, as Excalidraw
+// made it, to internal/holotable/board/testdata/excalidraw-elements.json
+// (the board package's tests and PR 7's renderer read it).
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import puppeteer from "puppeteer-core";
 
 const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const modes = (process.argv[2] || "neither,both,policy,sanitizer").split(",");
+const args = process.argv.slice(2).filter((a) => a !== "--record");
+const record = process.argv.includes("--record");
+const modes = (args[0] || "neither,both,policy,sanitizer").split(",");
 // Rows whose script ran with both layers off (filled by the calibration).
 let ranScript = null;
 
@@ -119,6 +132,7 @@ async function runMode(mode) {
       perRow.push({ row, violations: violations.length });
       await page.close();
     }
+    if (mode === "both") await boardRun(browser, info, failures);
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
@@ -148,6 +162,147 @@ async function runMode(mode) {
     }
   }
   return failures;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function boardRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const fail = (m) => failures.push("board: " + m);
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 1000 });
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const requests = [];
+  const sent = new Map(); // element id -> the last form the page sent
+  const problems = [];
+  page.on("request", (r) => {
+    requests.push(r.url());
+    if (r.method() === "POST" && r.url().endsWith("/edits")) {
+      for (const op of JSON.parse(r.postData() || "{}").ops || []) for (const e of op.elements || []) sent.set(e.id, e);
+    }
+  });
+  page.on("requestfailed", (r) => { if (!r.url().startsWith(origin) && !r.url().startsWith("data:")) problems.push("request off the server: " + r.url()); });
+  page.on("requestfinished", (r) => { if (!r.url().startsWith(origin) && !r.url().startsWith("data:")) problems.push("request off the server: " + r.url()); });
+  page.on("workercreated", (w) => problems.push("a worker started: " + w.url().slice(0, 80)));
+  page.on("pageerror", (e) => problems.push("page error: " + e.message));
+  await page.evaluateOnNewDocument(() => {
+    window.__violations = [];
+    document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
+  });
+  await page.goto(origin + "/p/" + info.board.puck, { waitUntil: "load", timeout: 15000 });
+  const mcp = (tool, args) => page.evaluate(async (tool, args) => {
+    const r = await fetch("/canary/mcp/" + tool, { method: "POST", body: JSON.stringify(args) });
+    return r.json();
+  }, tool, args);
+  const live = () => page.evaluate(() => {
+    const b = [...window.__mandaloreBoards.values()][0];
+    return b && b.handle ? b.handle.elements().map((e) => ({ id: e.id, type: e.type, version: e.version, versionNonce: e.versionNonce, x: e.x })) : null;
+  });
+  const flush = () => page.evaluate(() => [...window.__mandaloreBoards.values()][0].handle.flush());
+  const stored = async () => {
+    const r = await mcp("get", { id: info.board.block });
+    if (!r.ok) throw new Error("get: " + JSON.stringify(r.error));
+    return { seq: r.result.block.seq, elements: r.result.block.elements };
+  };
+  try {
+    await page.waitForFunction(() => {
+      const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0];
+      return b && b.handle && b.handle.elements().length >= 3;
+    }, { timeout: 20000 });
+  } catch {
+    fail("the board never showed the agent's three elements: " + JSON.stringify(await live().catch(() => null)));
+    await page.close();
+    return;
+  }
+  const canvas = await page.$("canvas.interactive");
+  const box = await canvas.boundingBox();
+  const at = (x, y) => [box.x + x, box.y + y];
+  const tool = async (name) => {
+    await page.click(`[data-testid="toolbar-${name}"]`);
+    await sleep(100);
+  };
+  const drag = async (from, to, steps = 8) => {
+    await page.mouse.move(...at(...from));
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i++) await page.mouse.move(...at(from[0] + ((to[0] - from[0]) * i) / steps, from[1] + ((to[1] - from[1]) * i) / steps));
+    await page.mouse.up();
+    await sleep(150);
+  };
+  // A freehand stroke: a wave left to right.
+  await tool("freedraw");
+  await page.mouse.move(...at(120, 420));
+  await page.mouse.down();
+  for (let i = 1; i <= 40; i++) await page.mouse.move(...at(120 + i * 8, 420 + Math.round(40 * Math.sin(i / 4))));
+  await page.mouse.up();
+  await sleep(200);
+  // Each other kind of element Excalidraw draws from its toolbar.
+  await tool("rectangle"); await drag([520, 380], [640, 460]);
+  await tool("diamond"); await drag([680, 380], [780, 470]);
+  await tool("ellipse"); await drag([820, 380], [940, 460]);
+  await tool("arrow"); await drag([520, 520], [700, 600]);
+  await tool("line"); await drag([740, 520], [900, 560]);
+  await tool("text");
+  await page.mouse.click(...at(120, 560));
+  await sleep(150);
+  await page.keyboard.type("drawn on the page");
+  await page.keyboard.press("Escape");
+  await sleep(200);
+  await flush();
+  // An agent saves while the page draws: five rounds, each a rectangle
+  // on the page and an ellipse plus a move of the agent's rectangle over
+  // MCP, without waiting for either to land.
+  for (let i = 0; i < 5; i++) {
+    await tool("rectangle");
+    const drawing = drag([120 + i * 150, 680], [220 + i * 150, 740]);
+    const agent = (async () => {
+      const { seq, elements } = await stored();
+      const mine = elements.find((e) => e.id === "agent-1");
+      const r = await mcp("puck_save", { request_id: `browser-agent-${String(i).padStart(8, "0")}`, puck: { puck_id: info.board.puck, blocks: [{ block_id: info.board.block, base_seq: seq, partial: true,
+        elements: [{ ...mine, x: mine.x + 10 }, { id: `agent-e${i}`, type: "ellipse", x: 120 + i * 150, y: 780, width: 80, height: 50 }] }] } });
+      if (!r.ok) fail(`agent save ${i}: ${JSON.stringify(r.error)}`);
+    })();
+    await Promise.all([drawing, agent]);
+  }
+  await sleep(500);
+  await flush();
+  // Converged: the same live elements, versions and nonces on both sides.
+  let same = false;
+  let pageEls = [];
+  let server = [];
+  for (let tries = 0; tries < 20 && !same; tries++) {
+    await sleep(500);
+    pageEls = await live();
+    server = (await stored()).elements;
+    const key = (e) => `${e.id}@${e.version}/${e.versionNonce}`;
+    same = JSON.stringify(pageEls.map(key).sort()) === JSON.stringify(server.map(key).sort());
+  }
+  if (!same) fail(`the page and the server differ: page ${JSON.stringify(pageEls.map((e) => e.id + "@" + e.version).sort())}, server ${JSON.stringify(server.map((e) => e.id + "@" + e.version).sort())}`);
+  const types = new Set(server.map((e) => e.type));
+  for (const t of ["freedraw", "rectangle", "diamond", "ellipse", "arrow", "line", "text", "image"]) if (!types.has(t)) fail(`no ${t} element on the server`);
+  for (let i = 0; i < 5; i++) if (!pageEls.some((e) => e.id === `agent-e${i}`)) fail(`the agent's ellipse ${i} isn't on the page`);
+  const agentRect = server.find((e) => e.id === "agent-1");
+  if (!agentRect || agentRect.x !== 90) fail(`the agent's five moves: x is ${agentRect && agentRect.x}, want 90`);
+  if (server.filter((e) => e.type === "rectangle").length < 7) fail("the page's rectangles didn't all reach the server");
+  const stroke = server.find((e) => e.type === "freedraw");
+  if (!stroke || stroke.points.length < 20) fail(`the freehand stroke: ${stroke ? stroke.points.length + " points" : "missing"}`);
+  if (!requests.some((u) => u.startsWith(origin + "/h/") && u.includes("/excalidraw/fonts/"))) fail("no font loaded from /h/");
+  if (!requests.some((u) => /\/b\/[0-9a-f]{64}$/.test(u))) fail("the agent's image wasn't fetched");
+  const violations = await page.evaluate(() => window.__violations);
+  if (violations.length) fail("policy violations: " + [...new Set(violations)].join("; "));
+  for (const p of [...new Set(problems)]) fail(p);
+  console.log(`board: ${server.length} elements converged (${[...types].sort().join(", ")}); stroke of ${stroke ? stroke.points.length : 0} points; ` +
+    `${requests.filter((u) => u.includes("/excalidraw/fonts/")).length} font request(s) to /h/; ${violations.length} policy violations`);
+  if (record) {
+    const out = {
+      note: "Elements as Excalidraw 0.18.1 made them and the page sent them, recorded by bin/holotable-browser-test --record (#312 PR 6). Synthetic.",
+      elements: [...sent.values()].filter((e) => !e.isDeleted && !e.id.startsWith("agent") && e.id !== "hostile-text").sort((a, b) => (a.type + a.id).localeCompare(b.type + b.id)),
+    };
+    mkdirSync(join(repo, "internal/holotable/board/testdata"), { recursive: true });
+    writeFileSync(join(repo, "internal/holotable/board/testdata/excalidraw-elements.json"), JSON.stringify(out, null, 1) + "\n");
+    console.log(`board: recorded ${out.elements.length} elements`);
+  }
+  await page.close();
 }
 
 let failed = false;
