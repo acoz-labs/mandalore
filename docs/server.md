@@ -736,7 +736,12 @@ SHA-256, and prints this section:
   `http://[::1]:PORT`, `http://localhost:PORT` or
   `unix:///ABSOLUTE/PATH.sock`. A host name must resolve to loopback at
   every connection, and redirects aren't followed. Mandalore calls no
-  hosted service.
+  hosted service. An endpoint isn't authenticated: whatever answers there
+  receives every record's text. A `unix://` socket must belong to the
+  server's user, checked at every connection; put it in a directory only
+  that user can write. A loopback port can be taken by any local user
+  while the endpoint's own server is down, so use a port endpoint only on
+  a machine without other users, or prefer a socket.
 
 A new or changed item is searchable by keyword at once and queued for a
 vector; one background worker embeds the queue two items at a time and

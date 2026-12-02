@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -8,21 +9,41 @@ import (
 	"testing"
 )
 
-// Every test that skips under the race detector (plainBuildOnly, directly
-// or through evalSignet) is run by bin/ci's plain-build step, so moving a
-// test out of the race run never drops it from bin/ci.
-func TestPlainBuildStepRunsEverySkippedTest(t *testing.T) {
+// plainStepPatterns are the -run patterns of bin/ci's plain-build steps for
+// internal/server.
+func plainStepPatterns() ([]*regexp.Regexp, error) {
 	ci, err := os.ReadFile(filepath.Join("..", "..", "bin", "ci"))
 	if err != nil {
+		return nil, err
+	}
+	var out []*regexp.Regexp
+	for _, x := range regexp.MustCompile(`go test -count=1 -run '([^']+)' \./internal/server/`).FindAllSubmatch(ci, -1) {
+		out = append(out, regexp.MustCompile(string(x[1])))
+	}
+	if len(out) == 0 {
+		return nil, errors.New("bin/ci has no plain-build step for internal/server")
+	}
+	return out, nil
+}
+
+func matchesAny(patterns []*regexp.Regexp, name string) bool {
+	for _, re := range patterns {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Every test that skips under the race detector (plainBuildOnly, directly
+// or through evalSignet) is run by bin/ci's plain-build step, so moving a
+// test out of the race run never drops it from bin/ci. This reads the
+// source on a plain build; TestMain checks the same at run time under
+// -race, which also catches a skip through any other helper.
+func TestPlainBuildStepRunsEverySkippedTest(t *testing.T) {
+	plain, err := plainStepPatterns()
+	if err != nil {
 		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`go test -count=1 -run '([^']+)' \./internal/server/`).FindAllSubmatch(ci, -1)
-	var plain []*regexp.Regexp
-	for _, x := range m {
-		plain = append(plain, regexp.MustCompile(string(x[1])))
-	}
-	if len(plain) == 0 {
-		t.Fatal("bin/ci has no plain-build step for internal/server")
 	}
 	files, _ := filepath.Glob("*_test.go")
 	fn := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\) \{\n((?:.*\n)*?)^\}`)
@@ -38,11 +59,7 @@ func TestPlainBuildStepRunsEverySkippedTest(t *testing.T) {
 				continue
 			}
 			found++
-			covered := false
-			for _, re := range plain {
-				covered = covered || re.MatchString(name)
-			}
-			if !covered {
+			if !matchesAny(plain, name) {
 				t.Errorf("%s skips under -race but bin/ci's plain step doesn't run it", name)
 			}
 		}

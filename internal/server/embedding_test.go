@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,9 @@ type fakeEndpoint struct {
 	down     atomic.Bool
 	mu       sync.Mutex
 	texts    []string
+	// hold, when set, makes the next embed request signal held and wait
+	// for hold to close.
+	hold, held chan struct{}
 }
 
 func newFakeEndpoint(t *testing.T) *fakeEndpoint {
@@ -50,6 +54,14 @@ func newFakeEndpoint(t *testing.T) *fakeEndpoint {
 			return
 		}
 		f.requests.Add(1)
+		f.mu.Lock()
+		hold, held := f.hold, f.held
+		f.hold = nil
+		f.mu.Unlock()
+		if hold != nil {
+			close(held)
+			<-hold
+		}
 		var in struct {
 			Input []string `json:"input"`
 		}
@@ -316,6 +328,84 @@ func TestWithdrawnRecordLeavesMeaningSearch(t *testing.T) {
 	eventually(t, 5*time.Second, "the matrix without it", func() bool { return g.matrix.Len() == 1 })
 }
 
+// A record withdrawn while its embed request is in flight gets no vector:
+// the worker checks, inside its write transaction, that each piece is still
+// indexed with the text it embedded (#303 review round 1's reproduction).
+func TestWithdrawalDuringAnEmbedStoresNoVector(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "inflight")
+	m := openSignetService(t, sig)
+	ids := rememberAll(t, m, synthWrite("Withdrawn mid-embed", "Withheld while its vector is made."), synthWrite("Stays", "This stays."))
+	m.Close()
+	f := newFakeEndpoint(t)
+	hold, held := make(chan struct{}), make(chan struct{})
+	f.hold, f.held = hold, held
+	s, _, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no embed request")
+	}
+	var g *signet
+	for _, x := range s.signets {
+		g = x
+	}
+	author, err := g.memory.As(memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic server", Harness: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	h, err := author.VisibilityHistory(ids[0], 0, 10)
+	if err == nil {
+		_, err = author.ChangeVisibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: ids[0], ContentHeads: h.State.ContentHeads, VisibilityHeads: h.State.VisibilityHeads, Reason: "synthetic"})
+	}
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(hold)
+	eventually(t, 5*time.Second, "the queue drained", func() bool { _, q := vectorCount(t, s, "synthetic-v1"); return q == 0 })
+	store, _ := g.memory.Store()
+	var withdrawn int
+	store.DB().Reader().QueryRow("SELECT count(*) FROM embeddings WHERE item_id LIKE ? || '#%'", ids[0]).Scan(&withdrawn)
+	if v, _ := vectorCount(t, s, "synthetic-v1"); v != 1 || withdrawn != 0 || g.matrix.Len() != 1 {
+		t.Fatalf("stored vectors %d (withdrawn record's %d), matrix %d; want 1, 0, 1", v, withdrawn, g.matrix.Len())
+	}
+}
+
+// With the embedder down, a withdrawn piece still leaves the matrix.
+func TestRemovalsSettleWithTheEmbedderDown(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "removal-down")
+	m := openSignetService(t, sig)
+	ids := rememberAll(t, m, synthWrite("Withdrawn while down", "Gone."), synthWrite("Stays", "Here."))
+	m.Close()
+	f := newFakeEndpoint(t)
+	s, err := newServer(embedConfig(t, f, "synthetic-v1", sig), &syncBuffer{}, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.embed.SetHealthEvery(20 * time.Millisecond)
+	startUntilCleanup(t, context.Background(), s)
+	eventually(t, 5*time.Second, "vectors", func() bool { v, q := vectorCount(t, s, "synthetic-v1"); return v == 2 && q == 0 })
+	f.down.Store(true)
+	eventually(t, 5*time.Second, "the embedder down", func() bool { return !s.embed.Status().Up })
+	var g *signet
+	for _, x := range s.signets {
+		g = x
+	}
+	author, _ := g.memory.As(memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic server", Harness: "test"})
+	g.mu.Lock()
+	var h memory.VisibilityHistory
+	h, err = author.VisibilityHistory(ids[0], 0, 10)
+	if err == nil {
+		_, err = author.ChangeVisibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: ids[0], ContentHeads: h.State.ContentHeads, VisibilityHeads: h.State.VisibilityHeads, Reason: "synthetic"})
+	}
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "the matrix without it", func() bool { return g.matrix.Len() == 1 })
+}
+
 // A memory_context call counts as a lookup from before it waits for the
 // signet's lock, so the worker yields to a lookup that is queued too.
 func TestPromptLookupsAreCounted(t *testing.T) {
@@ -438,5 +528,20 @@ func TestSupervisedEmbedderStopsWithTheServer(t *testing.T) {
 func TestMain(m *testing.M) {
 	code := m.Run()
 	embedtest.Cleanup()
+	// Under the race detector, every test plainBuildOnly skipped, through
+	// whatever helper, must be one bin/ci's plain step runs.
+	if names := plainSkippedNames(); len(names) > 0 {
+		patterns, err := plainStepPatterns()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "plain-build check:", err)
+			code = 1
+		}
+		for _, name := range names {
+			if !matchesAny(patterns, name) {
+				fmt.Fprintf(os.Stderr, "FAIL: %s skips under -race but bin/ci's plain step doesn't run it\n", name)
+				code = 1
+			}
+		}
+	}
 	os.Exit(code)
 }

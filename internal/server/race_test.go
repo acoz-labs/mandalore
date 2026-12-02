@@ -2,7 +2,21 @@
 
 package server
 
-import "testing"
+import (
+	"strings"
+	"sync"
+	"testing"
+)
+
+// plainSkipped holds the top-level tests plainBuildOnly skipped.
+var plainSkipped sync.Map
+
+// plainSkippedNames lists them.
+func plainSkippedNames() []string {
+	var out []string
+	plainSkipped.Range(func(k, _ any) bool { out = append(out, k.(string)); return true })
+	return out
+}
 
 const raceEnabled = true
 
@@ -14,5 +28,8 @@ const raceEnabled = true
 // (docs/repository.md).
 func plainBuildOnly(t *testing.T) {
 	t.Helper()
+	// Recorded for TestMain's check that bin/ci's plain step runs it, however
+	// the test reached this helper.
+	plainSkipped.Store(strings.SplitN(t.Name(), "/", 2)[0], true)
 	t.Skip("run on a plain build by bin/ci's plain step; single-goroutine, and slow under the race detector")
 }

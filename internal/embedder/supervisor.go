@@ -463,3 +463,7 @@ func IsOurChild(pid int, binary, socket string) bool {
 	}
 	return strings.HasPrefix(cmd, binary+" ") && strings.Contains(cmd, " --host "+socket+" ")
 }
+
+// SetHealthEvery changes how often a running embedder's health is checked;
+// call it before Start. Tests use it to see a down endpoint quickly.
+func (s *Supervisor) SetHealthEvery(d time.Duration) { s.healthEvery, s.minBackoff = d, d }
