@@ -34,9 +34,11 @@ type Source struct {
 
 // Shipper backs up one stream. Its rules (docs/changes/283-sqlite-storage
 // /plan.md, PR 4):
-//   - Every seal and every checkpoint runs under the database's write lock,
-//     so the WAL it reads is stable and the newest write it records is
-//     exactly what the sealed frames hold.
+//   - Every segment seal and every checkpoint runs under the database's
+//     write lock, so the WAL it reads is stable and the newest write it
+//     records is exactly what the sealed frames hold. A snapshot records
+//     its point and pins it under the lock, then reads and seals the file
+//     outside it (#312 PR 1; see Start).
 //   - Checkpoints are PASSIVE, on a dedicated connection with no
 //     transaction, while the writer connection holds BEGIN IMMEDIATE. One
 //     counts as complete only with busy 0 and every WAL frame
@@ -59,8 +61,10 @@ type Shipper struct {
 	// pin holds a read transaction on the WAL at the last sealed frame, as
 	// Litestream does. While it holds, no other process's checkpoint can
 	// copy past it or restart or truncate the WAL, so unsealed frames stay
-	// in the WAL. It is renewed after every seal, and after our own complete
-	// checkpoint (when it no longer holds the WAL, so a restart can go on).
+	// in the WAL. It is renewed after every seal, after our own complete
+	// checkpoint (when it no longer holds the WAL, so a restart can go on),
+	// and by Start at its snapshot's point, where it holds through the copy
+	// so no checkpoint writes into the file being read.
 	pinDB *sql.DB
 	pin   *sql.Tx
 

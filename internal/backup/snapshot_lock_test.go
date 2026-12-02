@@ -264,12 +264,20 @@ func TestFailedSnapshotKeepsTheGeneration(t *testing.T) {
 	write(t, r.signet, "before")
 	before := r.ship.Generation()
 	spoolWrite = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	t.Cleanup(func() { spoolWrite = writeSynced })
 	err := r.ship.Start(ctx)
 	spoolWrite = writeSynced
 	if err == nil || r.ship.Generation() != before {
 		t.Fatalf("a failed snapshot moved the generation: %v, %s -> %s", err, before, r.ship.Generation())
 	}
+	// The stream goes on in its old generation (the pin Start renewed is
+	// only stricter), and restores.
 	write(t, r.signet, "during")
+	r.poll()
+	r.upload()
+	if out, _, err := restoreLatest(t, r); err != nil || dump(t, out) != dump(t, r.path) {
+		t.Fatalf("restore after a failed snapshot, before the next: %v", err)
+	}
 	if err := r.ship.Start(ctx); err != nil || r.ship.Generation() == before {
 		t.Fatalf("the next snapshot didn't start a generation: %v", err)
 	}

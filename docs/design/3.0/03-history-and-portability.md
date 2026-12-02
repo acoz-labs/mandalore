@@ -202,18 +202,20 @@ scene) say why they change in place, and the board keeps a change log.
   - **Restore** refuses a bad signature, an unknown key, a truncated
     object, a gap, a reordering, and an object from another stream or
     generation. It names the last verified point.
-- **Snapshots are the database file itself.** Each is taken under the
+- **Snapshots are the database file itself.** Each starts under the
   write lock right after a complete checkpoint, so the file is page for
   page the database at the recorded WAL point, and segments replay onto
-  it. A `VACUUM INTO` or logical copy would renumber pages.
-- **How long a snapshot holds the lock.** A snapshot reads, signs,
-  encrypts and spools the file while holding the write lock, with about
-  three copies of it in memory at once. Measured in a test on a developer
-  machine (`TestMeasureSnapshotLock`, `MANDALORE_MEASURE_SNAPSHOT=1`): a
-  64 MiB signet held the lock for about 355 ms, roughly 5.5 ms per MiB. So
-  a 1 GiB signet would hold saves for several seconds, once a day and at
-  every server start. Issue 3 moved the copy out of the lock (#312 PR 1,
-  below).
+  it. A `VACUUM INTO` or logical copy would renumber pages. Since #312 PR
+  1 the file is read after the lock is released, under a pin (below).
+- **How long a snapshot held the lock** (as built in this PR). A snapshot
+  read, signed, encrypted and spooled the file while holding the write
+  lock, with about three copies of it in memory at once. Measured in a
+  test on a developer machine (`TestMeasureSnapshotLock`,
+  `MANDALORE_MEASURE_SNAPSHOT=1`, with compressible blobs): a 64 MiB signet
+  held the lock for about 355 ms, roughly 5.5 ms per MiB, so a 1 GiB
+  signet would have held saves for several seconds, once a day and at
+  every server start. #312 PR 1 remeasured it with random blobs (194 ms
+  at 64 MiB) and moved the copy out of the lock (below).
 - **The spool is durable.** Each spool object is written and synced, and
   its directory is synced, before the checkpoint that may follow. Until
   upload, the spool holds the only copy of those frames.
@@ -360,7 +362,10 @@ scene) say why they change in place, and the board keeps a change log.
   What stays under the lock is the checkpoint and reading the WAL to find
   its end, so it grows with the WAL, not the signet. The server
   checkpoints past 4 MiB of WAL or every minute, so the "in WAL" rows are
-  an upper bound. A writer's remaining wait in the checkpointed rows comes
-  while the copy runs outside the lock: the copy reads the file and syncs
-  a spool object of the same size, and the writer's commit sync shares the
-  disk.
+  an upper bound; at server start, or after a burst of writes, the hold
+  is the checkpoint of whatever the WAL holds, at most about 4 MiB between
+  the server's checkpoints. A writer's remaining wait in the checkpointed
+  rows comes while the copy runs outside the lock, not from the lock; it
+  is likely the copy's disk and CPU use (reading the file, sealing it, and
+  syncing a spool object of the same size), which this test doesn't
+  separate.
