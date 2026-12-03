@@ -290,6 +290,7 @@ func TestEveryGitCallIsHardened(t *testing.T) {
 		mu.Unlock()
 	}
 	t.Cleanup(func() { gitRecorder = nil })
+	resetGitVersionCheck() // so the version check runs, and is recorded
 	f := newFixture(t, "unused")
 	dir, commit := repo(t, map[string]string{"a.md": "apple"})
 	remote := bare(t, dir)
@@ -368,4 +369,11 @@ func containsPair(args []string, a, b string) bool {
 		}
 	}
 	return false
+}
+
+// resetGitVersionCheck forgets a passed Git version check.
+func resetGitVersionCheck() {
+	gitVersionChecked.Lock()
+	gitVersionChecked.ok = false
+	gitVersionChecked.Unlock()
 }

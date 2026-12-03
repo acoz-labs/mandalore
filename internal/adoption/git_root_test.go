@@ -170,25 +170,19 @@ func TestGitVersionMinimum(t *testing.T) {
 	} {
 		saved := gitVersionText
 		gitVersionText = func(context.Context) (string, error) { return text, nil }
-		gitVersionChecked.Lock()
-		gitVersionChecked.ok = false
-		gitVersionChecked.Unlock()
+		resetGitVersionCheck()
 		err := checkGitVersion(bg)
 		gitVersionText = saved
 		if (err == nil) != want || err != nil && !errors.Is(err, ErrUnavailable) {
 			t.Errorf("%q: %v", text, err)
 		}
 	}
-	gitVersionChecked.Lock()
-	gitVersionChecked.ok = false
-	gitVersionChecked.Unlock()
+	resetGitVersionCheck()
 	saved := gitVersionText
 	gitVersionText = func(context.Context) (string, error) { return "git version 2.39.5 (Apple Git-154)", nil }
 	t.Cleanup(func() {
 		gitVersionText = saved
-		gitVersionChecked.Lock()
-		gitVersionChecked.ok = false
-		gitVersionChecked.Unlock()
+		resetGitVersionCheck()
 	})
 	allowFileRemotes(t)
 	f := newFixture(t, "unused")
