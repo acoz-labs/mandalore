@@ -134,7 +134,7 @@ func (s *Server) tasks() []upkeep.Task {
 		db := store.DB()
 		slug := g.config.Slug
 		add("request keys", slug, daily, false, func(ctx context.Context) *upkeep.Result {
-			n, err := db.PruneRequests(ctx, s.now().AddDate(0, 0, -signetdb.RequestKeyDays))
+			n, err := db.PruneRequests(ctx, s.now().UTC().AddDate(0, 0, -signetdb.RequestKeyDays))
 			if err != nil {
 				return &upkeep.Result{State: serverdb.HealthWarn, Message: "old request keys could not be pruned"}
 			}
@@ -183,7 +183,7 @@ func (s *Server) tasks() []upkeep.Task {
 		return &upkeep.Result{State: serverdb.HealthOK, Message: "server.db integrity and foreign keys check clean"}
 	})
 	add("observations", server, daily, false, func(ctx context.Context) *upkeep.Result {
-		cutoff := s.now().AddDate(0, 0, -observationDays).UTC().Format(time.DateOnly)
+		cutoff := s.now().UTC().AddDate(0, 0, -observationDays).Format(time.DateOnly)
 		if _, err := s.state.DB.Writer.ExecContext(ctx, "DELETE FROM client_observations WHERE day < ?", cutoff); err != nil {
 			return &upkeep.Result{State: serverdb.HealthWarn, Message: "old client observations could not be pruned"}
 		}
