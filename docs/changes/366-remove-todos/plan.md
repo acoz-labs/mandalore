@@ -23,8 +23,12 @@ other items and history don't change.
   transaction, in this order:
   1. Retire any `todos` puck block that isn't removed: append a removal
      version (`removed = 1`, same position, the puck's next `seq`) under
-     one `system` write, exactly as an owner's removal through
-     `puck_save` would, and advance `puck_sequences`. History stays
+     one write, exactly as an owner's removal through `puck_save` would,
+     and advance `puck_sequences` once per puck. A block already removed
+     gets nothing. The write is recorded only when there is a block to
+     retire, with the provenance `systemRecord` uses
+     (`internal/memory/sqlite.go`): device `server_device_id` from
+     `signet_meta`, actor `SystemActor`, `via = 'system'`. History stays
      append-only; nothing in it is deleted or rewritten.
   2. Delete the derived to-do rows: `search_items` of class `todo` (with
      their `search_fts` entries, by FTS5's `delete` command, as
@@ -113,10 +117,12 @@ back below step 7, so the earlier steps' upgrade tests keep running.
 
 **Docs.**
 
-- Design notes: README (words table and areas), 01 data model, 05 MCP
-  surface (tool count and tables), 07 pucks and holotable, 11, 12, 13 build
-  plan, and 02 and 06 where they mention to-dos. Each removes to-dos and
-  records the removal and why in one line.
+- Design notes: README (words table and areas), 01 data model, 02
+  retrieval, 03 history and portability (its list of version chains), 05
+  MCP surface (tool count and tables), 06 Creed, 07 pucks and holotable,
+  and 13 build plan. Each removes to-dos and records the removal and why
+  in one line. Notes 11 and 12 don't mention to-dos (`git grep -P`), so
+  they don't change; the sweep reruns before review.
 - `docs/server.md`, `docs/interface.md`, the 3.0.0 release-notes draft,
   and every tool count anywhere (swept with `git grep -P`).
 - `docs/repository.md`: lessons from this job, if any.
@@ -124,8 +130,9 @@ back below step 7, so the earlier steps' upgrade tests keep running.
 
 ## Order of work
 
-1. Step 7 and the frozen step-1 list; the upgrade test (Proof 2) against
-   it; the rollback helper so existing upgrade tests pass.
+1. Step 7 and the frozen step-1 list; the upgrade test (Proof 2) and the
+   backup drill test (Proof 6) against it; the rollback helper so existing
+   upgrade tests pass.
 2. Remove the memory, search-index, server and page code, and the Creed
    entries; fix or remove tests; add the database-check rule.
 3. The acceptance tests (Proof 1 and 3) and their mutation runs.
@@ -147,17 +154,31 @@ back below step 7, so the earlier steps' upgrade tests keep running.
   blocks. `get` on the puck still lists the removed block with type
   `todos`, as it lists any removed block.
 - **A pre-release step-6 export can't be imported.** It is refused whole,
-  as an archive from any schema with different tables is. The owner
-  upgrades the signet first, then exports again. Recorded in the 3.0.0
-  draft for pre-release users.
+  as an archive from any schema with different tables is, with the
+  generic "the archive's tables aren't this schema's exported tables".
+  The 3.0.0 draft gives pre-release users the remedy in these words: "An
+  export made by a 3.0 pre-release build before schema step 7 can't be
+  imported. Upgrade the signet with this release (its first start does
+  it), then export it again."
 - **A binary from before this PR** refuses a step-7 signet (newer
   schema), as for any step. The upgrade writes `signet.db.pre-v7-<time>`
   first.
 - **Step numbering.** Another job may also take a step; the number is
   checked against main before review and again at merge.
-- **Backup drill across the upgrade.** A restored point from before the
-  upgrade still has the to-do tables; the drill compares only the tables in
-  its map, so they're ignored. Checked by the backup tests.
+- **Backup drill across the upgrade.** Probed on `main` with step 6 as
+  the stand-in (the mechanism is the same for any step): a backup point
+  shipped at schema 5, then the live signet upgraded to 6 by a writable
+  open. Until the server ships again, the drill restores the old point
+  and fails: `memory.CheckDB` opens the restored copy read-only, which
+  refuses an older schema ("signet schema 5; this binary reads 6 only
+  after upgrading it…"), so the drill's health goes to `fail`. The
+  server's shipper starts after the upgrade, sees the file changed outside
+  it and starts a new generation from a snapshot at the new schema. Its
+  first poll and upload, with no write needed, clear it: the next drill
+  restores that snapshot and passes, and stays passing after later
+  writes. So the failure lasts only from the upgrade to the first upload
+  after start, and only pre-release signets take it. A backup test
+  (Proof 6) pins this for step 7.
 - **Race-run time.** Removing tests only shortens `internal/server`'s run;
   new tests are single-goroutine and add no server where one isn't
   needed.
@@ -174,16 +195,22 @@ back below step 7, so the earlier steps' upgrade tests keep running.
    `blockTypes`' `todos` entry restored (`go test -overlay`), the test
    fails; output in the PR.
 2. **Upgrade from step 6.** A signet at step 6 seeded with every row kind
-   `seedRecords` covers, plus to-dos with several versions, a live `todos`
-   block, `todo` search rows with embeddings and queue entries, and
-   `item_ids` rows. Before the upgrade the test counts and hashes every
-   table's rows. After reopening (step 7 runs): the to-do tables, indexes
-   and triggers are gone from `sqlite_schema`; the `todos` block's current
-   version is removed and that is the only new history (one write, one
-   block version, its `puck_sequences` advance); no `todo` search, embedding,
-   queue or `item_ids` row remains; every other table is unchanged, row
-   for row; `CheckDB` passes. Mutation: step 7 without the block
-   retirement, or without the derived-row cleanup, fails it.
+   `seedRecords` covers, plus to-dos with several versions, `todo` search
+   rows with embeddings and queue entries, `item_ids` rows, `requests`
+   rows holding stored `todo_save` receipts, and these `todos` blocks:
+   two pucks with a live one each, and one block already removed. Before
+   the upgrade the test counts and hashes every table's rows. After
+   reopening (step 7 runs): the to-do tables, indexes and triggers are
+   gone from `sqlite_schema`; each live `todos` block's current version is
+   removed, and that is the only new history: one write, one removal
+   version per live block, none for the removed block, and one
+   `puck_sequences` advance per puck. No `todo` search, embedding, queue
+   or `item_ids` row remains; every other table, `requests` included, is
+   unchanged row for row; `CheckDB` passes. A second case upgrades a step-6
+   signet with no live `todos` block and finds no new write at all.
+   Mutations, each shown failing: step 7 without the block retirement;
+   without the derived-row cleanup; retiring every `todos` block, removed
+   or not.
 3. **No write path produces a to-do row** (requester's item). One test
    drives every write path on a fresh signet: every write tool including
    `puck_save` (a `todos` block attempt refused), page edits (`html`,
@@ -191,10 +218,16 @@ back below step 7, so the earlier steps' upgrade tests keep running.
    `migrate from-2x` on the 2.x fixture, import of an export, and a full
    search rebuild. It then asserts no `puck_blocks` row of type `todos`
    and no `search_items` row of class `todo` exists. A second case imports
-   a step-7 archive with a live `todos` block and is refused. Mutation:
-   `todos` restored in `blockTypes` (the block save succeeds and the
-   assertion fails), and the database-check rule removed (the import
-   succeeds), each shown failing.
+   a step-7 archive with a live `todos` block and is refused. The write
+   tools come from the server, not a list in the test: the test reads
+   `tools/list` on a write connection and on a droid connection, keeps
+   each tool the server's own write lists (`internal/server/tools.go`,
+   `tools3.go`, `droid.go`) mark as writing, and fails unless it drove
+   every one, so a new write tool fails the test until it is covered.
+   Mutations, each shown failing: `todos` restored in `blockTypes` (the
+   block save succeeds and the assertion fails); the database-check rule
+   removed (the import succeeds); one tool dropped from the driven set
+   (the coverage assertion fails).
 4. **Migration still passes.** `migrate from-2x` and `migrate verify` on
    the existing 2.x fixtures (their tests in `bin/ci`, and one manual run
    with output in the PR).
@@ -204,6 +237,11 @@ back below step 7, so the earlier steps' upgrade tests keep running.
    attacker pass looks for a leftover query on a dropped table, an old
    signet with to-do rows, and an export or import carrying them; its
    findings and fixes go in the PR.
+6. **Backup drill across step 7** (`internal/backup`). A backup point
+   shipped at step 6 with to-do rows; the live signet upgraded to 7. The
+   test asserts what the probe found: the drill fails with the
+   older-schema error until the shipper restarts, then the first poll and
+   upload start a new generation and the drill passes.
 
 ## Rollback
 
