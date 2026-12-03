@@ -466,9 +466,18 @@ func TestDatabaseCheckFails(t *testing.T) {
 	}
 }
 
-// /healthz answers 200 with the worst state.
+// /healthz answers 200 with the worst state. The server isn't started, so
+// the only rows are the test's own: a started server's first upkeep runs
+// can finish after a planted row and overwrite it with their own result
+// (#341: the start-time database check turned a planted fail into ok).
 func TestHealthzReportsTheWorstState(t *testing.T) {
-	_, s, h, _ := backedUp(t)
+	s, err := newServer(testConfig(t, testfixture.NewServerSignet(t, "alpha")), io.Discard, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := httptest.NewServer(s.Handler())
+	t.Cleanup(h.Close)
 	get := func() string {
 		resp, err := http.Get(h.URL + "/healthz")
 		if err != nil {
@@ -481,15 +490,24 @@ func TestHealthzReportsTheWorstState(t *testing.T) {
 		}
 		return string(body)
 	}
-	if err := s.upkeep.SetHealth(context.Background(), "server", "disk space", serverdb.HealthWarn, "low", time.Now().UnixNano()); err != nil {
-		t.Fatal(err)
+	set := func(scope, check, state string) {
+		t.Helper()
+		if err := s.upkeep.SetHealth(context.Background(), scope, check, state, "synthetic", time.Now().UnixNano()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	if got := get(); got != "ok\n" {
+		t.Fatalf("with no checks: %q", got)
+	}
+	// Ok rows sort before and after the warning, so neither the first
+	// nor the last row read is the worst one.
+	set("a", "blob sweep", serverdb.HealthOK)
+	set("server", "disk space", serverdb.HealthWarn)
+	set("server", "embedder", serverdb.HealthOK)
 	if got := get(); got != "warn\n" {
 		t.Fatalf("with a warning: %q", got)
 	}
-	if err := s.upkeep.SetHealth(context.Background(), "a", "database check", serverdb.HealthFail, "broken", time.Now().UnixNano()); err != nil {
-		t.Fatal(err)
-	}
+	set("a", "database check", serverdb.HealthFail)
 	if got := get(); got != "fail\n" {
 		t.Fatalf("with a failure: %q", got)
 	}

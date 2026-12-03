@@ -187,7 +187,11 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		return nil
 	}
 	keptRead := false
-	var later []BoardElement
+	// later are elements someone else changed after base_seq that the
+	// agent sent changed; since, ones it sent as they stand now. Either
+	// counts as kept and read if it stood at base_seq and the agent
+	// doesn't send it deleted.
+	var later, since []BoardElement
 	for _, e := range want {
 		if mentioned[e.ID] {
 			return out, invalidInput("element %s is listed twice", e.ID)
@@ -205,6 +209,9 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 				return out, err
 			}
 		case st.deleted == e.IsDeleted && sameContent(st.json, e.JSON):
+			if st.seq > baseSeq {
+				since = append(since, e)
+			}
 			continue
 		case st.seq > baseSeq:
 			// Someone else changed it since base_seq: their change stands.
@@ -219,10 +226,29 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			}
 		}
 	}
-	if len(later) > 0 {
-		base, err := elementsAt(tx, blockID, baseSeq, later)
+	var gone []string
+	if !partial {
+		for id, st := range stored {
+			if !mentioned[id] && !st.deleted && st.seq <= baseSeq {
+				gone = append(gone, id)
+			}
+		}
+		sort.Strings(gone)
+	}
+	if keptRead || len(gone) == 0 {
+		since = nil // only a save that deletes and keeps nothing yet needs them
+	}
+	if check := append(later[:len(later):len(later)], since...); len(check) > 0 {
+		base, err := elementsAt(tx, blockID, baseSeq, check)
 		if err != nil {
 			return out, err
+		}
+		for _, e := range check {
+			if b, ok := base[e.ID]; ok && !b.deleted && !e.IsDeleted {
+				// It stood at base_seq and the agent keeps it, so it kept
+				// one it read, even though someone else changed it since.
+				keptRead = true
+			}
 		}
 		for _, e := range later {
 			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameContent(b.json, e.JSON) {
@@ -234,13 +260,6 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 	if partial {
 		return out, nil
 	}
-	var gone []string
-	for id, st := range stored {
-		if !mentioned[id] && !st.deleted && st.seq <= baseSeq {
-			gone = append(gone, id)
-		}
-	}
-	sort.Strings(gone)
 	if len(gone) > 0 && !keptRead {
 		return out, invalidInput("this save would delete all %d elements of the board it could have read and keeps none of them: read the board with get on the block, or send partial: true", len(gone))
 	}

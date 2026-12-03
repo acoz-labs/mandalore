@@ -132,7 +132,7 @@ memory without bound: 8 connections reading only the status line held
   with `Retry-After: 10`, the connection closed unread when the body isn't
   read yet.
 - **The store** (`internal/memory/board.go`): a read-only
-  `BoardStaleBytes(blockID, elements)` that returns how many bytes of
+  `BoardLosers(blockID, elements)` that returns how many bytes of
   stored JSON the losers among `elements` would come back as. It reads
   only the listed IDs by the table's primary key (`block_id,
   element_id`), not the whole board, with a query-plan test as
@@ -180,7 +180,7 @@ memory without bound: 8 connections reading only the status line held
    convergence flake below is diagnosed with a test that forces the order,
    and fixed where it lives (the test's page model, or the page if the
    page has it too).
-2. The small places, the repeated-board refusal, the store's `BoardStaleBytes`, the reply's
+2. The small places, the repeated-board refusal, the store's `BoardLosers`, the reply's
    size check and slot before any write, and the capped stale list with
    `omitted`. Go tests for each.
 3. The page: `omitted`, backoff and `Retry-After` in the board module, the

@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,8 +68,14 @@ type pageScene struct {
 	// from.
 	known map[string][2]float64
 	base  map[string]map[string]any
-	last  time.Time
 	rng   *rand.Rand
+	// seq is the puck sequence number the page's stream has caught up
+	// to; scenes, how many connect scenes it has applied; ended, that the
+	// stream closed. changed wakes waiters.
+	seq     int64
+	scenes  int
+	ended   bool
+	changed *sync.Cond
 	// While a batch is in flight, pushes wait for its answer, as the
 	// board module's do: a push can carry the batch's own write before
 	// the answer says it was saved (#346). copies counts each element's
@@ -79,8 +86,105 @@ type pageScene struct {
 }
 
 func newPageScene(block string, seed uint64) *pageScene {
-	return &pageScene{block: block, els: map[string]map[string]any{}, known: map[string][2]float64{}, base: map[string]map[string]any{},
+	p := &pageScene{block: block, els: map[string]map[string]any{}, known: map[string][2]float64{}, base: map[string]map[string]any{},
 		rng: rand.New(rand.NewPCG(seed, 3)), copies: map[string]int{}}
+	p.changed = sync.NewCond(&p.mu)
+	return p
+}
+
+// follow applies the page's stream until it closes.
+func (p *pageScene) follow(events <-chan sseEvent) {
+	for ev := range events {
+		p.apply(ev)
+	}
+	p.mu.Lock()
+	p.ended = true
+	p.changed.Broadcast()
+	p.mu.Unlock()
+}
+
+// reach waits until the page has applied every change through seq. It
+// fails the test if the stream closes first, or if the test binary's
+// deadline nears with no puck event for seq. A connect sends no puck
+// event, so seq must come from a write after the stream connected, or
+// be one connected recorded.
+func (p *pageScene) reach(t *testing.T, seq int64) {
+	t.Helper()
+	p.await(t, fmt.Sprintf("a puck event for seq %d", seq), func() bool { return p.seq >= seq })
+}
+
+// connected waits until the page has applied its stream's connect scene,
+// which the server read at or after before, a seq read before the stream
+// opened: the page then has every change through before.
+func (p *pageScene) connected(t *testing.T, before int64) {
+	t.Helper()
+	p.await(t, "the stream's connect scene", func() bool { return p.scenes > 0 })
+	p.mu.Lock()
+	p.seq = max(p.seq, before)
+	p.mu.Unlock()
+}
+
+// await waits until ok (called with mu held) holds, failing the test if
+// the stream closes first or the test binary's deadline nears.
+func (p *pageScene) await(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	trip, done := deadlineNear(t), make(chan struct{})
+	defer close(done)
+	tripped := false
+	go func() {
+		select {
+		case <-trip:
+			p.mu.Lock()
+			tripped = true
+			p.changed.Broadcast()
+			p.mu.Unlock()
+		case <-done:
+		}
+	}()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for !ok() && !p.ended && !tripped {
+		p.changed.Wait()
+	}
+	switch {
+	case ok():
+	case p.ended:
+		t.Fatalf("the page's stream closed at seq %d while waiting for %s", p.seq, what)
+	default:
+		t.Fatalf("still waiting for %s when the test binary's deadline neared (the page's stream reached seq %d)", what, p.seq)
+	}
+}
+
+// deadlineNear closes deadlineMargin before the test binary's -timeout,
+// so a wait that would hang the whole package fails this test with a
+// message, and its cleanups run, instead. It bounds only a hang: it fires
+// just before the package would be killed anyway, so it decides no
+// result. Without a deadline (-timeout 0) it never closes.
+func deadlineNear(t *testing.T) <-chan struct{} {
+	c := make(chan struct{})
+	if d, ok := t.Deadline(); ok {
+		timer := time.AfterFunc(time.Until(d)-deadlineMargin, func() { close(c) })
+		t.Cleanup(func() { timer.Stop() })
+	}
+	return c
+}
+
+const deadlineMargin = 10 * time.Second
+
+// excalidrawRestored is a server copy as the page holds it: Excalidraw's
+// restoreElements fills the fields a copy leaves out with its defaults,
+// so a tombstone (id, type and versions only) has coordinates again.
+// Only the fields these rectangles use are filled, with Excalidraw
+// 0.18.1's defaults (restoreElementWithProperties); check them when the
+// page's Excalidraw changes.
+func excalidrawRestored(e map[string]any) map[string]any {
+	out := copyEl(e)
+	for k, v := range map[string]any{"x": float64(0), "y": float64(0), "width": float64(0), "height": float64(0), "strokeColor": "#1e1e1e"} {
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func vn(e map[string]any) [2]float64 {
@@ -106,6 +210,7 @@ func (p *pageScene) synced(id string) bool {
 
 // receive takes a server copy of an element (the caller holds mu).
 func (p *pageScene) receive(e map[string]any) {
+	e = excalidrawRestored(e)
 	id := e["id"].(string)
 	mine, ok := p.els[id]
 	saved := p.synced(id) // before learning e, as the board module does
@@ -135,6 +240,19 @@ func (p *pageScene) receive(e map[string]any) {
 }
 
 func (p *pageScene) apply(ev sseEvent) {
+	if ev.Event == "puck" {
+		// The puck's state comes last in an update and carries its
+		// sequence number: the elements before it are applied, or held
+		// until the batch in flight is answered (reach is called with
+		// none in flight).
+		if seq, err := strconv.ParseInt(ev.ID, 10, 64); err == nil {
+			p.mu.Lock()
+			p.seq = max(p.seq, seq)
+			p.changed.Broadcast()
+			p.mu.Unlock()
+		}
+		return
+	}
 	if ev.Event != "scene" && ev.Event != "elements" {
 		return
 	}
@@ -147,7 +265,6 @@ func (p *pageScene) apply(ev sseEvent) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.last = time.Now()
 	for _, e := range d.Elements {
 		p.copies[e["id"].(string)]++
 	}
@@ -155,8 +272,17 @@ func (p *pageScene) apply(ev sseEvent) {
 		p.held = append(p.held, ev)
 		return
 	}
-	for _, e := range d.Elements {
+	p.take(ev.Event, d.Elements)
+}
+
+// take applies a pushed event's elements (the caller holds mu).
+func (p *pageScene) take(event string, elements []map[string]any) {
+	for _, e := range elements {
 		p.receive(e)
+	}
+	if event == "scene" {
+		p.scenes++
+		p.changed.Broadcast()
 	}
 }
 
@@ -234,9 +360,7 @@ func (p *pageScene) answered(batch []any, resp *http.Response) {
 			Elements []map[string]any `json:"elements"`
 		}
 		if json.Unmarshal([]byte(ev.Data), &d) == nil && d.BlockID == p.block {
-			for _, e := range d.Elements {
-				p.receive(e)
-			}
+			p.take(ev.Event, d.Elements)
 		}
 	}
 }
@@ -264,6 +388,14 @@ func (p *pageScene) live() map[string]map[string]any {
 		}
 	}
 	return out
+}
+
+// yield lets the other side and the server run for a seeded random
+// while, so rounds interleave differently by seed without a sleep.
+func yield(rng *rand.Rand) {
+	for range rng.IntN(200) {
+		runtime.Gosched()
+	}
 }
 
 // Acceptance 1: an agent over MCP and a browser's page edit one board at
@@ -294,11 +426,7 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 	e.enrollOwner(t)
 	stream := openEvents(t, e, puck)
 	scene := newPageScene(block, seed)
-	go func() {
-		for ev := range stream.events {
-			scene.apply(ev)
-		}
-	}()
+	go scene.follow(stream.events)
 	csrf := e.csrf(t, puck)
 	const rounds = 25
 	agentAdded, agentDeleted, pageAdded, pageDeleted := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -339,7 +467,7 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 				t.Errorf("agent round %d: %s", i, textOf(res))
 				return
 			}
-			time.Sleep(time.Duration(rng.IntN(15)) * time.Millisecond)
+			yield(rng)
 		}
 	}()
 	// send posts one page batch and takes its answer.
@@ -401,23 +529,15 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 			if !send(i, batch) {
 				return
 			}
-			time.Sleep(time.Duration(rng.IntN(15)) * time.Millisecond)
+			yield(rng)
 		}
 	}()
 	wg.Wait()
-	// The page saves what is still unsaved until nothing is, then the
-	// stream goes quiet.
+	// The page saves what is still unsaved until nothing is, each time
+	// after its stream has caught up with the board.
 	for round := 0; ; round++ {
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			scene.mu.Lock()
-			quiet := time.Since(scene.last) > 300*time.Millisecond
-			scene.mu.Unlock()
-			if quiet || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+		_, seq := boardScene(t, e, block)
+		scene.reach(t, seq)
 		pending := scene.unsaved()
 		if len(pending) == 0 {
 			break
@@ -432,6 +552,8 @@ func TestAgentAndPageConvergeOnOneBoard(t *testing.T) {
 		t.Fatalf("the page sees %d elements, the board holds %d", len(seen), len(stored))
 	}
 	for id, el := range stored {
+		// The page holds each copy as Excalidraw restored it.
+		el := excalidrawRestored(el)
 		p, ok := seen[id]
 		if !ok || p["version"] != el["version"] || p["versionNonce"] != el["versionNonce"] || p["x"] != el["x"] || p["y"] != el["y"] || p["strokeColor"] != el["strokeColor"] {
 			t.Fatalf("element %s: page %v, board %v", id, p, el)
@@ -721,6 +843,65 @@ func TestOwnerChangeBeatsTheServersRewrite(t *testing.T) {
 	}
 }
 
+// A sequenced update sends a board's elements before the puck event that
+// carries the update's sequence number, so a page that has the puck
+// event has the elements too: a page resuming from the last event ID
+// misses none, and the convergence test's wait (reach) relies on it.
+func TestStreamSendsThePuckEventAfterItsElements(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "puckorder")
+	e := startOAuth(t, sig)
+	r := tool(t, e, "puck_save", map[string]any{"request_id": "puckorder-puck-0001", "puck": map[string]any{"scope": orchardScope, "title": "Order", "blocks": []any{
+		map[string]any{"type": "board", "elements": []any{rect("first", 0)}}}}})
+	puck, block := r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+	e.enrollOwner(t)
+	stream := openEvents(t, e, puck)
+	trip := deadlineNear(t)
+	recv := func() sseEvent {
+		t.Helper()
+		select {
+		case ev, open := <-stream.events:
+			if !open {
+				t.Fatal("the stream ended")
+			}
+			return ev
+		case <-trip:
+			t.Fatal("no event before the test binary's deadline neared")
+		}
+		return sseEvent{}
+	}
+	for recv().Event != "scene" {
+	}
+	_, seq := boardScene(t, e, block)
+	tool(t, e, "puck_save", map[string]any{"request_id": "puckorder-save-0001", "puck": map[string]any{"puck_id": puck, "blocks": []any{
+		map[string]any{"block_id": block, "base_seq": seq, "elements": []any{rect("first", 0), rect("second", 20)}}}}})
+	_, after := boardScene(t, e, block)
+	if after <= seq {
+		t.Fatalf("the save didn't move the seq: %d then %d", seq, after)
+	}
+	sawElements := false
+	for {
+		ev := recv()
+		switch ev.Event {
+		case "elements":
+			if strings.Contains(ev.Data, `"second"`) {
+				sawElements = true
+			}
+		case "puck":
+			n, err := strconv.ParseInt(ev.ID, 10, 64)
+			if err != nil {
+				t.Fatalf("puck event without a sequence number: %+v", ev)
+			}
+			if n < after {
+				continue
+			}
+			if !sawElements {
+				t.Fatalf("the puck event for seq %d came before the elements it covers", n)
+			}
+			return
+		}
+	}
+}
+
 // #346: an edit's reply is written after the signet's lock is released, so
 // the edit's own write can reach the page's stream first. Forced here: the
 // reply is held until the page has every pushed copy of the batch's
@@ -804,6 +985,12 @@ func TestOwnEventBeforeTheReply(t *testing.T) {
 	scene.mu.Unlock()
 	send(held)
 	held = nil
+	// The pushes held during the batch are its own writes as stored, so
+	// nothing is left to send again. (A page that took them as newer
+	// copies would reapply its changes on them and send them all again.)
+	if pending := scene.unsaved(); len(pending) > 0 {
+		t.Fatalf("the batch's own pushed copies were taken as newer: %d elements to send again: %v", len(pending), pending)
+	}
 	// Whatever is still unsaved goes until nothing is.
 	for round := 0; ; round++ {
 		pending := scene.unsaved()
@@ -821,6 +1008,8 @@ func TestOwnEventBeforeTheReply(t *testing.T) {
 		t.Fatalf("the page sees %d elements, the board holds %d", len(seen), len(stored))
 	}
 	for id, el := range stored {
+		// The page holds each copy as Excalidraw restored it.
+		el := excalidrawRestored(el)
 		p := seen[id]
 		if p == nil || p["version"] != el["version"] || p["x"] != el["x"] || p["strokeColor"] != el["strokeColor"] {
 			t.Fatalf("element %s: page %v, board %v", id, p, el)
