@@ -234,6 +234,9 @@ func (c Config) Validate() error {
 		}
 		slugs[s.Slug], dbs[db] = true, true
 	}
+	if err := c.checkAdoptionRoots(); err != nil {
+		return err
+	}
 	if c.Backup != nil {
 		if err := c.Backup.Validate(); err != nil {
 			return fmt.Errorf("backup: %w", err)

@@ -40,3 +40,13 @@ func (s *Store) IngestToken(ctx context.Context, hash string) (slug, sourceID st
 	}
 	return slug, sourceID, err
 }
+
+// DeleteIngestToken deletes one token by its hash.
+func (s *Store) DeleteIngestToken(ctx context.Context, hash string) (int, error) {
+	res, err := s.DB.Writer.ExecContext(ctx, "DELETE FROM ingest_tokens WHERE token_hash = ?", hash)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}

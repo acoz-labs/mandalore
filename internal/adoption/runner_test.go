@@ -317,13 +317,16 @@ func TestSlicedCommitFinishesFromStaging(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if how == "retry" && (c.Upserted != 2200 || c.Deleted != 500) {
+			if how != "reopen" && (c.Upserted != 2200 || c.Deleted != 500 || c.Unchanged != 0) {
 				t.Fatalf("counts: %+v", c)
+			}
+			if _, last, err := f.store.AdoptionSummary("docs"); err != nil || last.Counts == nil || last.Counts.Upserted != 2200 || last.Counts.Deleted != 500 || last.Counts.Unchanged != 0 {
+				t.Fatalf("the run's recorded counts: %+v %v", last, err)
 			}
 			if state, _ := f.runState(t, run.RunID); state != "done" {
 				t.Fatalf("run is %s", state)
 			}
-			have, err := f.store.AdoptedHashes("docs")
+			have, err := hashes(f.store, "docs")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -363,7 +366,7 @@ func TestRemoveSourceInOneStep(t *testing.T) {
 	if err != nil || n != 2 {
 		t.Fatalf("removed %d: %v", n, err)
 	}
-	if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, memory.ErrSourceInactive) {
+	if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, memory.ErrRunEnded) {
 		t.Fatalf("a run committed into a removed source: %v", err)
 	}
 	d := f.dump(t)
@@ -468,6 +471,23 @@ func TestValidate(t *testing.T) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
+	for _, id := range []string{"../x", "a/../b", "/etc/passwd", "a//b", "./a", "a\\b", "line\u2028sep", "bidi\u202eoverride", "soft\u00adhyphen", "zero\u200bwidth"} {
+		var inv *InvalidError
+		if _, err := Validate("docs", Item{ExternalID: id, Kind: "document", Title: "t"}, 10); !errors.As(err, &inv) || inv.Field != "external_id" {
+			t.Errorf("external_id %q: got %v", id, err)
+		}
+	}
+	for _, at := range []string{"3000-01-01T00:00:00Z", "1600-01-01T00:00:00Z"} {
+		if _, err := Validate("docs", Item{ExternalID: "a", Kind: "document", Title: "t", At: at}, 10); err == nil {
+			t.Errorf("at %s was accepted", at)
+		}
+	}
+	for name, it := range map[string]Item{} {
+		var inv *InvalidError
+		if _, err := Validate("docs", it, 10); !errors.As(err, &inv) || inv.Field != name {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
 	if _, err := Validate("docs", doc("a", "12345678901"), 10); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("got %v", err)
 	}
@@ -482,4 +502,102 @@ func TestValidate(t *testing.T) {
 	if a.SHA256 == b.SHA256 {
 		t.Fatal("content hashes collide across the field boundary")
 	}
+}
+
+// A source with a commit to finish, or a run in progress, takes no new run
+// or batch: a newer generation can't be overwritten by the older one when
+// the pending commit finishes (#349 PR 1 review).
+func TestNoNewRunWhileOneIsPendingOrRunning(t *testing.T) {
+	f := newFixture(t)
+	f.fullReplace(t, "docs", manyDocs("old", 1500, "zephyr")...)
+	run, err := f.run.Begin(bg, "docs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.run.Begin(bg, "docs", false); !errors.Is(err, memory.ErrRunActive) {
+		t.Fatalf("a second run began beside a running one: %v", err)
+	}
+	if _, err := f.run.Batch(bg, "docs", []Item{doc("x.md", "x")}, nil); !errors.Is(err, memory.ErrRunActive) {
+		t.Fatalf("a batch ran beside a running full replace: %v", err)
+	}
+	if err := f.run.Stage(bg, run.RunID, manyDocs("new", 2500, "quasar"), 0); err != nil {
+		t.Fatal(err)
+	}
+	f.run.SliceFault = func(n int) error {
+		if n == 1 {
+			return errors.New("injected slice failure")
+		}
+		return nil
+	}
+	if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, ErrCommitPending) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := f.run.Begin(bg, "docs", false); !errors.Is(err, ErrCommitPending) {
+		t.Fatalf("a run began while a commit is pending: %v", err)
+	}
+	if _, err := f.run.Batch(bg, "docs", []Item{doc("x.md", "x")}, nil); !errors.Is(err, ErrCommitPending) {
+		t.Fatalf("a batch ran while a commit is pending: %v", err)
+	}
+	f.run.SliceFault = nil
+	if err := f.runner(t).Recover(bg); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := f.store.AdoptionSummary("docs"); err != nil || n != 2500 {
+		t.Fatalf("%d items: %v", n, err)
+	}
+	f.fullReplace(t, "docs", doc("only.md", "the newest generation"))
+	if n, _, _ := f.store.AdoptionSummary("docs"); n != 1 {
+		t.Fatalf("%d items after the newest full replace", n)
+	}
+}
+
+// A run whose source is removed has its next step refused: staging takes
+// nothing more, and the staged rows go.
+func TestStagingStopsAfterRemoval(t *testing.T) {
+	f := newFixture(t)
+	run, err := f.run.Begin(bg, "docs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RemoveAdoptionSource("docs", owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run.Stage(bg, run.RunID, []Item{doc("a.md", "apple")}, 0); !errors.Is(err, memory.ErrRunEnded) {
+		t.Fatalf("staging after removal: %v", err)
+	}
+	if runs, _ := f.run.stage.runs(bg); len(runs) != 0 {
+		t.Fatalf("staging kept %d runs", len(runs))
+	}
+}
+
+// Records saved from a source's items keep their evidence when the source
+// is removed.
+func TestRemovalKeepsEvidence(t *testing.T) {
+	f := newFixture(t)
+	f.fullReplace(t, "docs", doc("a.md", "apple"))
+	db, err := sql.Open("sqlite", "file:"+f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var write string
+	if err := db.QueryRow("SELECT write_id FROM writes ORDER BY rowid DESC LIMIT 1").Scan(&write); err != nil {
+		t.Fatal(err)
+	}
+	origin := fmt.Sprintf(`{"adoption_source_id":"docs","item_id":%q,"external_id":"a.md","content_sha256":"%s"}`, ItemID("docs", "a.md"), strings.Repeat("a", 64))
+	if _, err := db.Exec("INSERT INTO evidence_sources (source_ref, kind, summary, external_origin, write_id) VALUES ('source-derived', 'document', 'Derived', ?, ?)", origin, write); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RemoveAdoptionSource("docs", owner); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := db.QueryRow("SELECT external_origin FROM evidence_sources WHERE source_ref = 'source-derived'").Scan(&got); err != nil || got != origin {
+		t.Fatalf("evidence after removal: %q %v", got, err)
+	}
+}
+
+func hashes(store *memory.Store, source string) (map[string]string, error) {
+	out := map[string]string{}
+	return out, store.EachAdoptedHash(source, func(id, sha string) error { out[id] = sha; return nil })
 }

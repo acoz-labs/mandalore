@@ -174,31 +174,40 @@ func AdoptAdd(c Config, slug string, in AdoptAddInput, now time.Time) (AdoptAddR
 	if err != nil {
 		return out, err
 	}
-	store, author, err := adoptStore(c, sc, "adopt add")
-	if err != nil {
-		return out, err
-	}
-	defer store.Close()
 	src := memory.AdoptionSource{ID: in.ID, Name: in.Name, Description: in.Description, Adapter: in.Adapter, Mode: in.Mode,
 		Locator: in.Locator, Branch: in.Branch, ExpectedSignetID: in.ExpectedSignetID, PinAlgorithm: alg, Pin: in.Pin,
 		InContext: in.InContext == nil || *in.InContext, State: "active"}
-	if err := store.AddAdoptionSource(src, author); err != nil {
+	// A push source's token hash is stored first, so a source is never
+	// left without one; if adding the source then fails, the hash goes.
+	var token string
+	var state *serverdb.Store
+	if in.Adapter == "push" {
+		if state, err = serverdb.Open(bg, c.ServerDB()); err != nil {
+			return out, fmt.Errorf("server.db unavailable; nothing was added: %w", err)
+		}
+		defer state.Close()
+		token = IngestTokenPrefix + secret()
+		if err := state.PutIngestToken(bg, hashSecret(token), sc.Slug, in.ID, now.UnixNano()); err != nil {
+			return out, fmt.Errorf("the ingest token can't be stored; nothing was added: %w", err)
+		}
+	}
+	store, author, err := adoptStore(c, sc, "adopt add")
+	if err == nil {
+		defer store.Close()
+		err = store.AddAdoptionSource(src, author)
+	}
+	if err != nil {
+		if state != nil {
+			if _, rerr := state.DeleteIngestToken(bg, hashSecret(token)); rerr != nil {
+				return out, fmt.Errorf("%w; and the new token's hash couldn't be removed from server.db: %v", err, rerr)
+			}
+		}
 		return out, err
 	}
 	out.Source = src
-	if in.Adapter != "push" {
-		return out, nil
+	if token != "" {
+		out.IngestToken, out.IngestPath = token, "/ingest/"+in.ID
 	}
-	state, err := serverdb.Open(bg, c.ServerDB())
-	if err != nil {
-		return out, fmt.Errorf("the source is added, but its ingest token can't be stored (server.db unavailable); remove it and add it again: %w", err)
-	}
-	defer state.Close()
-	token := IngestTokenPrefix + secret()
-	if err := state.PutIngestToken(bg, hashSecret(token), sc.Slug, in.ID, now.UnixNano()); err != nil {
-		return out, fmt.Errorf("the source is added, but its ingest token can't be stored; remove it and add it again: %w", err)
-	}
-	out.IngestToken, out.IngestPath = token, "/ingest/"+in.ID
 	return out, nil
 }
 
@@ -234,10 +243,14 @@ func AdoptRemove(c Config, slug, id string) (AdoptRemoveResult, error) {
 	}
 	defer state.Close()
 	if out.TokensRevoked, err = state.RevokeIngestTokens(bg, sc.Slug, id); err != nil {
-		return out, err
+		return out, fmt.Errorf("its ingest tokens couldn't be revoked; nothing was removed: %w", err)
 	}
-	if out.ItemsDeleted, err = store.RemoveAdoptionSource(id, author); errors.Is(err, memory.ErrSourceInactive) {
+	out.ItemsDeleted, err = store.RemoveAdoptionSource(id, author)
+	switch {
+	case errors.Is(err, memory.ErrSourceInactive):
 		return out, fmt.Errorf("adoption source %s is already removed", id)
+	case err != nil && out.TokensRevoked > 0:
+		return out, fmt.Errorf("its %d ingest tokens were revoked, but its items weren't removed (run the command again): %w", out.TokensRevoked, err)
 	}
 	return out, err
 }

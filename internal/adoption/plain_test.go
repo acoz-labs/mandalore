@@ -17,7 +17,7 @@ import (
 
 // plainOnly are the tests that assert wall-clock time, so they skip under
 // the race detector and run in bin/ci's plain-build step.
-var plainOnly = []string{"TestSliceHoldsTheWriterUnderASecond", "TestToolWritesDuringALargeCommit", "TestSliceCostDoesNotGrowWithSignet"}
+var plainOnly = []string{"TestSliceHoldsTheWriterUnderASecond", "TestToolWritesDuringALargeCommit", "TestSliceCostDoesNotGrowWithSignet", "TestRemovalOfALargeSource"}
 
 func plainBuildOnly(t *testing.T) {
 	t.Helper()
@@ -197,6 +197,9 @@ func TestSliceCostDoesNotGrowWithSignet(t *testing.T) {
 				t.Fatal(err)
 			}
 			times = append(times, time.Since(start))
+			if err := f.store.EndAdoptionRun(run.RunID, "done", nil, "", time.Now().UnixNano()); err != nil {
+				t.Fatal(err)
+			}
 		}
 		sort.Slice(times, func(a, b int) bool { return times[a] < times[b] })
 		return times[len(times)/2]
@@ -206,5 +209,24 @@ func TestSliceCostDoesNotGrowWithSignet(t *testing.T) {
 	t.Logf("a slice on the larger signet costs %.2f× the smaller's (%s vs %s)", ratio, large, small)
 	if ratio > 2 {
 		t.Fatalf("a slice on the larger signet costs %.1f× (%s vs %s)", ratio, large, small)
+	}
+}
+
+// Removal is one transaction (08-adopting-foundlings.md), so its time
+// grows with the source; this measures it at 20,000 items of 2 KiB for
+// docs/server.md, with a loose tripwire.
+func TestRemovalOfALargeSource(t *testing.T) {
+	plainBuildOnly(t)
+	f := newFixture(t)
+	f.fullReplace(t, "docs", sized("large", 20_000, 2048)...)
+	start := time.Now()
+	n, err := f.store.RemoveAdoptionSource("docs", owner)
+	took := time.Since(start)
+	if err != nil || n != 20_000 {
+		t.Fatalf("%d: %v", n, err)
+	}
+	t.Logf("removing 20,000 items (40 MiB) held the writer %s", took)
+	if took > 20*time.Second {
+		t.Fatalf("removal took %s", took)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -15,6 +16,8 @@ var Modes = map[string][]string{
 	"folder":  {"legacy", "canon"},
 	"push":    {"canon"},
 }
+
+var sshUser = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]{0,63}$`)
 
 var scpLike = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[A-Za-z0-9._~/-]+$`)
 
@@ -43,14 +46,28 @@ func CheckLocator(locator string) error {
 			return bad
 		}
 	case "ssh":
-		if _, hasPassword := u.User.Password(); u.User != nil && hasPassword {
-			return bad
+		// At most a plain user name: no password, no escapes, nothing an
+		// ssh configuration's %u could carry into a command.
+		if u.User != nil {
+			_, hasPassword := u.User.Password()
+			raw, _, _ := strings.Cut(strings.TrimPrefix(locator, "ssh://"), "@")
+			if hasPassword || !sshUser.MatchString(u.User.Username()) || raw != u.User.Username() {
+				return bad
+			}
 		}
 	default:
 		return bad
 	}
-	if strings.HasPrefix(u.Hostname(), "-") || strings.Contains(u.Path, "/../") || strings.HasSuffix(u.Path, "/..") {
+	host := u.Hostname()
+	if strings.HasPrefix(host, "-") || strings.Contains(host, "%") || strings.ContainsAny(u.Host, "%") ||
+		strings.Contains(u.Path, "/../") || strings.HasSuffix(u.Path, "/..") || strings.Contains(u.Path, "/./") ||
+		strings.IndexFunc(u.Path, unprintable) >= 0 {
 		return bad
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return bad
+		}
 	}
 	return nil
 }

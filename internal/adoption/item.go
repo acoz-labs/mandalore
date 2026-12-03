@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode"
@@ -53,8 +54,16 @@ func (e *InvalidError) Error() string { return e.Field + ": " + e.Reason }
 // and counted, never clipped, while the rest of the run goes on.
 var ErrTooLarge = errors.New("item text is over the per-item limit")
 
-// line checks a one-line field: valid UTF-8, no control characters, at
-// most max bytes, and not empty when required.
+// unprintable are the characters a one-line field refuses: controls,
+// line and paragraph separators, and format characters (bidirectional
+// overrides, soft hyphens, zero-width joiners), which can hide or reorder
+// what a reader sees.
+func unprintable(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Cf)
+}
+
+// line checks a one-line field: valid UTF-8, nothing unprintable, at most
+// max bytes, and not empty when required.
 func line(field, v string, max int, required bool) error {
 	switch {
 	case required && strings.TrimSpace(v) == "":
@@ -63,22 +72,48 @@ func line(field, v string, max int, required bool) error {
 		return &InvalidError{field, fmt.Sprintf("over %d bytes", max)}
 	case !utf8.ValidString(v):
 		return &InvalidError{field, "not valid UTF-8"}
-	case strings.IndexFunc(v, unicode.IsControl) >= 0:
-		return &InvalidError{field, "has control characters"}
+	case strings.IndexFunc(v, unprintable) >= 0:
+		return &InvalidError{field, "has control, separator or format characters"}
 	}
 	return nil
 }
+
+// checkExternalID checks an external ID: a one-line field that, read as a
+// path, stays relative and inside the source (no leading slash or
+// backslash, no "." or ".." segment, no empty segment).
+func checkExternalID(id string) error {
+	if err := line("external_id", id, MaxExternalID, true); err != nil {
+		return err
+	}
+	if strings.HasPrefix(id, "/") || strings.Contains(id, "\\") {
+		return &InvalidError{"external_id", "must be relative, with forward slashes"}
+	}
+	for _, seg := range strings.Split(id, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return &InvalidError{"external_id", "has an empty, . or .. segment"}
+		}
+	}
+	return nil
+}
+
+// Times an item may carry: the range Unix nanoseconds hold.
+var (
+	minAt = time.Unix(0, math.MinInt64)
+	maxAt = time.Unix(0, math.MaxInt64)
+)
 
 // Validate checks an item against the contract and the per-item text
 // limit, and returns it ready to store, with its ID and content hash.
 func Validate(sourceID string, it Item, maxText int) (memory.AdoptedItem, error) {
 	var out memory.AdoptedItem
+	if err := checkExternalID(it.ExternalID); err != nil {
+		return out, err
+	}
 	for _, f := range []struct {
 		name, v  string
 		max      int
 		required bool
 	}{
-		{"external_id", it.ExternalID, MaxExternalID, true},
 		{"title", it.Title, MaxTitle, true},
 		{"topic", it.Topic, MaxTopic, false},
 		{"author", it.Author, MaxAuthor, false},
@@ -100,7 +135,7 @@ func Validate(sourceID string, it Item, maxText int) (memory.AdoptedItem, error)
 	var at *int64
 	if it.At != "" {
 		t, err := time.Parse(time.RFC3339Nano, it.At)
-		if err != nil {
+		if err != nil || t.Before(minAt) || t.After(maxAt) {
 			return out, &InvalidError{"at", "must be an RFC 3339 time"}
 		}
 		ns := t.UnixNano()

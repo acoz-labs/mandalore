@@ -30,8 +30,28 @@ CREATE TABLE IF NOT EXISTS runs (
   items      INTEGER NOT NULL DEFAULT 0,
   bytes      INTEGER NOT NULL DEFAULT 0,
   refused    INTEGER NOT NULL DEFAULT 0,
-  skipped    INTEGER NOT NULL DEFAULT 0
+  skipped    INTEGER NOT NULL DEFAULT 0,
+  planned    INTEGER NOT NULL DEFAULT 0,  -- 1 once commit's first plan set the counts below
+  upserts    INTEGER NOT NULL DEFAULT 0,
+  deletes    INTEGER NOT NULL DEFAULT 0,
+  unchanged  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+-- current is a committing run's copy of the source's item hashes, and plan
+-- what commit applies: both rebuilt each time commit starts or resumes, so
+-- neither is ever held in memory whole.
+CREATE TABLE IF NOT EXISTS current (
+  run_id      TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  sha256      TEXT NOT NULL,
+  PRIMARY KEY (run_id, external_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS plan (
+  run_id      TEXT NOT NULL,
+  op          TEXT NOT NULL,  -- 'upsert' or 'delete'
+  external_id TEXT NOT NULL,
+  bytes       INTEGER NOT NULL,
+  PRIMARY KEY (run_id, op, external_id)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS items (
   run_id      TEXT NOT NULL,
   external_id TEXT NOT NULL,
@@ -178,20 +198,103 @@ func (s *staging) markCommitting(ctx context.Context, runID string) error {
 	return err
 }
 
-// hashes maps a run's staged external IDs to their content hashes.
-func (s *staging) hashes(ctx context.Context, runID string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT external_id, sha256 FROM items WHERE run_id = ?", runID)
+// loadCurrent copies the source's item hashes into current, in batches,
+// from the stream read gives (the store's snapshot).
+func (s *staging) loadCurrent(ctx context.Context, runID string, read func(each func(id, sha string) error) error) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM current WHERE run_id = ?", runID); err != nil {
+		return err
+	}
+	var tx *sql.Tx
+	n := 0
+	flush := func() error {
+		if tx == nil {
+			return nil
+		}
+		err := tx.Commit()
+		tx = nil
+		return err
+	}
+	err := read(func(id, sha string) error {
+		if tx == nil {
+			var err error
+			if tx, err = s.db.BeginTx(ctx, nil); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO current (run_id, external_id, sha256) VALUES (?, ?, ?)", runID, id, sha); err != nil {
+			return err
+		}
+		if n++; n%5000 == 0 {
+			return flush()
+		}
+		return nil
+	})
+	if err != nil {
+		if tx != nil {
+			tx.Rollback()
+		}
+		return err
+	}
+	return flush()
+}
+
+// plan writes what commit applies: staged items whose hash differs from
+// the source's, and the source's items the run didn't stage. The first
+// plan of a run records its counts, which a resumed commit reports.
+func (s *staging) plan(ctx context.Context, runID string) (memory.AdoptionCounts, error) {
+	var c memory.AdoptionCounts
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return c, err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DELETE FROM plan WHERE run_id = ?1",
+		`INSERT INTO plan (run_id, op, external_id, bytes) SELECT i.run_id, 'upsert', i.external_id, length(CAST(i.body AS BLOB))
+			FROM items i LEFT JOIN current c ON c.run_id = i.run_id AND c.external_id = i.external_id
+			WHERE i.run_id = ?1 AND (c.sha256 IS NULL OR c.sha256 != i.sha256)`,
+		`INSERT INTO plan (run_id, op, external_id, bytes) SELECT c.run_id, 'delete', c.external_id, 0 FROM current c
+			WHERE c.run_id = ?1 AND NOT EXISTS (SELECT 1 FROM items i WHERE i.run_id = c.run_id AND i.external_id = c.external_id)`,
+		"DELETE FROM current WHERE run_id = ?1",
+		`UPDATE runs SET planned = 1,
+			upserts = (SELECT count(*) FROM plan WHERE run_id = ?1 AND op = 'upsert'),
+			deletes = (SELECT count(*) FROM plan WHERE run_id = ?1 AND op = 'delete'),
+			unchanged = items - (SELECT count(*) FROM plan WHERE run_id = ?1 AND op = 'upsert')
+			WHERE run_id = ?1 AND planned = 0`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, runID); err != nil {
+			return c, err
+		}
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT upserts, deletes, unchanged, refused, skipped FROM runs WHERE run_id = ?", runID).Scan(
+		&c.Upserted, &c.Deleted, &c.Unchanged, &c.Refused, &c.Skipped); err != nil {
+		return c, err
+	}
+	return c, tx.Commit()
+}
+
+// slice is the next slice of the plan after an external ID: at most
+// SliceItems IDs, and for upserts at most SliceBytes of text (always at
+// least one item).
+func (s *staging) slice(ctx context.Context, runID, op, after string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT external_id, bytes FROM plan WHERE run_id = ? AND op = ? AND external_id > ? ORDER BY external_id LIMIT ?",
+		runID, op, after, SliceItems)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]string{}
+	var out []string
+	total := 0
 	for rows.Next() {
-		var id, sha string
-		if err := rows.Scan(&id, &sha); err != nil {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out[id] = sha
+		if len(out) > 0 && total+n > SliceBytes {
+			break
+		}
+		out, total = append(out, id), total+n
 	}
 	return out, rows.Err()
 }
@@ -223,23 +326,13 @@ func (s *staging) drop(ctx context.Context, runID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM items WHERE run_id = ?", runID); err != nil {
-		return err
+	for _, table := range []string{"items", "current", "plan"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE run_id = ?", runID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM runs WHERE run_id = ?", runID); err != nil {
 		return err
 	}
 	return tx.Commit()
-}
-
-// sizes are the text bytes of the staged items with these external IDs,
-// in order.
-func (s *staging) sizes(ctx context.Context, runID string, ids []string) ([]int, error) {
-	out := make([]int, len(ids))
-	for i, id := range ids {
-		if err := s.db.QueryRowContext(ctx, "SELECT length(CAST(body AS BLOB)) FROM items WHERE run_id = ? AND external_id = ?", runID, id).Scan(&out[i]); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
 }

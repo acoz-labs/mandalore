@@ -642,7 +642,10 @@ SLUG`, and prints a JSON envelope. Failures are `adopt.failed`, or
 - `mandalore adopt remove ID` revokes the source's ingest tokens, then
   deletes all its items, with their search entries, in one transaction and
   marks it removed. Records saved from its items keep their own copies.
-  A run in progress is aborted; its next step is refused.
+  A run in progress is aborted; its next step is refused. The transaction
+  grows with the source: about 1.2 s for 20,000 items, so about 6 s for
+  100,000, during which the server's tool writes on that signet answer
+  `store.busy`.
 - `mandalore adopt list` lists each source with its settings, item count
   and latest run.
 

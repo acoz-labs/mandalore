@@ -85,3 +85,28 @@ func (s SignetConfig) adoptionSource(id string) AdoptionSourceConfig {
 	}
 	return out
 }
+
+// checkAdoptionRoots refuses an adoption root that overlaps any signet's
+// folder or the state directory, not only its own signet's.
+func (c Config) checkAdoptionRoots() error {
+	dirs := []string{filepath.Clean(c.StateDir)}
+	for _, s := range c.Signets {
+		dirs = append(dirs, filepath.Dir(filepath.Clean(s.Database)))
+	}
+	for _, s := range c.Signets {
+		if s.Adoption == nil {
+			continue
+		}
+		for id, src := range s.Adoption.Sources {
+			if src.Root == "" {
+				continue
+			}
+			for _, dir := range dirs {
+				if within(src.Root, dir) || within(dir, src.Root) {
+					return fmt.Errorf("signet %s: adoption source %s: root may not overlap a signet's folder or the state directory", s.Slug, id)
+				}
+			}
+		}
+	}
+	return nil
+}

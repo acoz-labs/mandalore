@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sort"
 	"sync"
 	"time"
 
@@ -145,8 +144,14 @@ func (r *Runner) TryLock(sourceID string) (unlock func(), ok bool) {
 
 // Begin starts a full replace for an active source: a running run with
 // the next generation, and its staging, with the deadline for a pull or a
-// push.
+// push. A source with a commit to finish, or a run in progress, is refused.
 func (r *Runner) Begin(ctx context.Context, sourceID string, push bool) (memory.AdoptionRun, error) {
+	if _, pending, err := r.Pending(ctx, sourceID); err != nil || pending {
+		if err == nil {
+			err = ErrCommitPending
+		}
+		return memory.AdoptionRun{}, err
+	}
 	now := r.Now()
 	run, err := r.store.BeginAdoptionRun(sourceID, "full-replace", now.UnixNano())
 	if err != nil {
@@ -157,27 +162,39 @@ func (r *Runner) Begin(ctx context.Context, sourceID string, push bool) (memory.
 		deadline = r.limits.PushDeadline
 	}
 	if err := r.stage.begin(ctx, stagedRun{RunID: run.RunID, SourceID: sourceID, Generation: run.Generation, Deadline: now.Add(deadline).UnixNano()}); err != nil {
-		r.end(run.RunID, "failed", CodeInternal, err)
+		_ = r.end(run.RunID, "failed", CodeInternal, err)
 		return run, err
 	}
 	return run, nil
 }
 
-// end ends a run in signet.db and drops its staging; errors are logged.
-func (r *Runner) end(runID, state, code string, cause error) {
+// end ends a run in signet.db, retrying a busy writer, then drops its
+// staging. If the end can't be written, the staging stays, so the run is
+// still found and ended at the next open.
+func (r *Runner) end(runID, state, code string, cause error) error {
 	if cause != nil {
 		r.log.Printf("adoption run %s %s: %v", runID, state, cause)
 	}
-	if err := r.store.EndAdoptionRun(runID, state, nil, code, r.Now().UnixNano()); err != nil {
+	var err error
+	for attempt := 0; ; attempt++ {
+		if err = r.store.EndAdoptionRun(runID, state, nil, code, r.Now().UnixNano()); !errors.Is(err, memory.ErrWriterBusy) || attempt == len(r.Retries) {
+			break
+		}
+		r.Sleep(r.Retries[attempt])
+	}
+	if err != nil {
 		r.log.Printf("adoption run %s: ending it: %v", runID, err)
+		return err
 	}
 	if err := r.stage.drop(context.Background(), runID); err != nil {
 		r.log.Printf("adoption run %s: dropping its staging: %v", runID, err)
 	}
+	return nil
 }
 
-// live reads a staged run that may still take items: not committing, and
-// within its deadline (else the run is failed).
+// live reads a staged run that may still take items: still running in
+// signet.db (not aborted by a removal), not committing, and within its
+// deadline (else the run is failed).
 func (r *Runner) live(ctx context.Context, runID string) (stagedRun, error) {
 	run, err := r.stage.run(ctx, runID)
 	if errors.Is(err, errNoStagedRun) {
@@ -189,8 +206,18 @@ func (r *Runner) live(ctx context.Context, runID string) (stagedRun, error) {
 	if run.Committing {
 		return run, ErrCommitPending
 	}
+	state, err := r.store.AdoptionRunState(runID)
+	if err != nil {
+		return run, err
+	}
+	if state != "running" {
+		if err := r.stage.drop(ctx, runID); err != nil {
+			r.log.Printf("adoption run %s: dropping its staging: %v", runID, err)
+		}
+		return run, memory.ErrRunEnded
+	}
 	if r.Now().UnixNano() > run.Deadline {
-		r.end(runID, "failed", CodeDeadline, nil)
+		_ = r.end(runID, "failed", CodeDeadline, nil)
 		return run, ErrDeadline
 	}
 	return run, nil
@@ -214,7 +241,7 @@ func (r *Runner) Stage(ctx context.Context, runID string, items []Item, skipped 
 			continue
 		}
 		if err != nil {
-			r.end(runID, "failed", CodeInternal, err)
+			_ = r.end(runID, "failed", CodeInternal, err)
 			return err
 		}
 		ok = append(ok, v)
@@ -225,7 +252,7 @@ func (r *Runner) Stage(ctx context.Context, runID string, items []Item, skipped 
 		if errors.As(err, &le) {
 			code = CodeLimit
 		}
-		r.end(runID, "failed", code, err)
+		_ = r.end(runID, "failed", code, err)
 		return err
 	}
 	return nil
@@ -245,8 +272,7 @@ func (r *Runner) Abort(ctx context.Context, runID, state, code string, cause err
 	if run.Committing {
 		return ErrCommitPending
 	}
-	r.end(runID, state, code, cause)
-	return nil
+	return r.end(runID, state, code, cause)
 }
 
 // Commit applies a staged full replace: the items whose hash differs, then
@@ -254,7 +280,7 @@ func (r *Runner) Abort(ctx context.Context, runID, state, code string, cause err
 // slice is one transaction; a larger one is applied in slices (upserts,
 // then deletions), each retried on failure, with the writer left free
 // between slices for as long as the slice held it. The staged items are
-// kept until the last slice commits, so a commit that fails part way is
+// kept until the run is marked done, so a commit that fails part way is
 // finished from staging (ErrCommitPending), never left half applied at
 // rest. Once begun, a commit isn't cancelled by the deadline or an abort.
 func (r *Runner) Commit(ctx context.Context, runID string) (memory.AdoptionCounts, error) {
@@ -267,92 +293,69 @@ func (r *Runner) Commit(ctx context.Context, runID string) (memory.AdoptionCount
 	return r.finish(ctx, runID)
 }
 
-// finish runs, or resumes, a committing run's slices.
+// finish runs, or resumes, a committing run: it plans the change against
+// the source's items as they are now (so a resumed commit skips what an
+// earlier attempt applied), applies the plan slice by slice, and marks the
+// run done with the counts of the first plan.
 func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCounts, error) {
 	var total memory.AdoptionCounts
 	run, err := r.stage.run(ctx, runID)
 	if err != nil {
 		return total, err
 	}
-	staged, err := r.stage.hashes(ctx, runID)
-	if err != nil {
+	if err := r.stage.loadCurrent(ctx, runID, func(each func(id, sha string) error) error {
+		return r.store.EachAdoptedHash(run.SourceID, each)
+	}); err != nil {
 		return total, err
 	}
-	have, err := r.store.AdoptedHashes(run.SourceID)
-	if err != nil {
+	if total, err = r.stage.plan(ctx, runID); err != nil {
 		return total, err
 	}
-	var changed, unseen []string
-	for id, sha := range staged {
-		if have[id] != sha {
-			changed = append(changed, id)
-		}
-	}
-	for id := range have {
-		if _, ok := staged[id]; !ok {
-			unseen = append(unseen, id)
-		}
-	}
-	sort.Strings(changed)
-	sort.Strings(unseen)
-	total.Unchanged = len(staged) - len(changed)
-	total.Refused, total.Skipped = int(run.Refused), int(run.Skipped)
-
-	// Upsert slices by item count and text bytes, then deletion slices.
-	type slice struct {
-		upserts, deletes []string
-	}
-	var slices []slice
-	var cur slice
-	bytes := 0
-	sizes, err := r.stage.sizes(ctx, runID, changed)
-	if err != nil {
-		return total, err
-	}
-	for i, id := range changed {
-		if len(cur.upserts) > 0 && (len(cur.upserts) == SliceItems || bytes+sizes[i] > SliceBytes) {
-			slices = append(slices, cur)
-			cur, bytes = slice{}, 0
-		}
-		cur.upserts = append(cur.upserts, id)
-		bytes += sizes[i]
-	}
-	if len(cur.upserts) > 0 {
-		slices = append(slices, cur)
-	}
-	for i := 0; i < len(unseen); i += SliceItems {
-		slices = append(slices, slice{deletes: unseen[i:min(i+SliceItems, len(unseen))]})
-	}
-	if len(slices) == 0 {
-		slices = append(slices, slice{}) // a commit with no change still marks the run done
-	}
-	for n, sl := range slices {
-		items, err := r.stage.items(ctx, runID, sl.upserts)
-		if err != nil {
-			return total, err
-		}
-		s := memory.AdoptionSlice{SourceID: run.SourceID, RunID: runID, Generation: run.Generation, Upserts: items, Deletes: sl.deletes}
-		last := n == len(slices)-1
-		if last {
-			done := total
-			s.Done = &done
-		}
+	n := 0
+	apply := func(s memory.AdoptionSlice) error {
 		started := r.Now()
-		counts, err := r.applySlice(n, s)
+		_, err := r.applySlice(n, s)
+		n++
 		if errors.Is(err, memory.ErrSourceInactive) || errors.Is(err, memory.ErrRunEnded) {
 			// The source was removed or paused, or the run ended: nothing
 			// more is stored for it.
-			r.end(runID, "aborted", CodeAborted, err)
-			return total, err
+			_ = r.end(runID, "aborted", CodeAborted, err)
+			return err
 		}
 		if err != nil {
-			r.log.Printf("adoption run %s: commit slice %d of %d: %v", runID, n+1, len(slices), err)
-			return total, ErrCommitPending
+			r.log.Printf("adoption run %s: commit slice %d: %v", runID, n, err)
+			return ErrCommitPending
 		}
-		total = total.Add(counts)
-		if !last {
-			r.Sleep(r.Now().Sub(started)) // leave the writer free as long as the slice held it
+		r.Sleep(r.Now().Sub(started)) // leave the writer free as long as the slice held it
+		return nil
+	}
+	for _, op := range []string{"upsert", "delete"} {
+		after := ""
+		for {
+			ids, err := r.stage.slice(ctx, runID, op, after)
+			if err != nil {
+				return total, err
+			}
+			if len(ids) == 0 {
+				break
+			}
+			after = ids[len(ids)-1]
+			s := memory.AdoptionSlice{SourceID: run.SourceID, RunID: runID, Generation: run.Generation}
+			if op == "upsert" {
+				if s.Upserts, err = r.stage.items(ctx, runID, ids); err != nil {
+					return total, err
+				}
+			} else {
+				s.Deletes = ids
+			}
+			if err := apply(s); err != nil {
+				return total, err
+			}
 		}
+	}
+	done := total
+	if err := apply(memory.AdoptionSlice{SourceID: run.SourceID, RunID: runID, Generation: run.Generation, Done: &done}); err != nil {
+		return total, err
 	}
 	if err := r.stage.drop(ctx, runID); err != nil {
 		r.log.Printf("adoption run %s: dropping its staging: %v", runID, err)
@@ -365,6 +368,7 @@ func (r *Runner) applySlice(n int, s memory.AdoptionSlice) (memory.AdoptionCount
 	var err error
 	for attempt := 0; ; attempt++ {
 		s.At = r.Now().UnixNano()
+		err = nil
 		if r.SliceFault != nil {
 			err = r.SliceFault(n)
 		}
@@ -436,7 +440,9 @@ func (r *Runner) Recover(ctx context.Context) error {
 			}
 			continue
 		}
-		r.end(run.RunID, "failed", CodeInterrupted, nil)
+		if err := r.end(run.RunID, "failed", CodeInterrupted, nil); err != nil {
+			return err
+		}
 	}
 	for _, s := range staged {
 		if !live[s.RunID] {
@@ -452,7 +458,8 @@ func (r *Runner) Recover(ctx context.Context) error {
 // batch run: at most MaxBatchOps operations, applied in slices. Each
 // operation is idempotent. Items over the per-item limit are refused and
 // counted; a malformed item refuses the whole batch before anything is
-// applied.
+// applied. A source with a commit to finish, or a run in progress, is
+// refused.
 func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, deletes []string) (memory.AdoptionCounts, error) {
 	var total memory.AdoptionCounts
 	if len(upserts)+len(deletes) > MaxBatchOps {
@@ -471,17 +478,31 @@ func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, del
 		ok = append(ok, v)
 	}
 	for _, id := range deletes {
-		if err := line("external_id", id, MaxExternalID, true); err != nil {
+		if err := checkExternalID(id); err != nil {
 			return total, err
 		}
 	}
-	have, err := r.store.AdoptedHashes(sourceID)
+	if _, pending, err := r.Pending(ctx, sourceID); err != nil || pending {
+		if err == nil {
+			err = ErrCommitPending
+		}
+		return total, err
+	}
+	n, err := r.store.AdoptedCount(sourceID)
 	if err != nil {
 		return total, err
 	}
-	n := len(have)
+	seen := map[string]bool{}
 	for _, it := range ok {
-		if _, ok := have[it.ExternalID]; !ok {
+		if seen[it.ExternalID] {
+			continue
+		}
+		seen[it.ExternalID] = true
+		sha, err := r.store.AdoptedHash(sourceID, it.ExternalID)
+		if err != nil {
+			return total, err
+		}
+		if sha == "" {
 			n++
 		}
 	}
@@ -506,20 +527,23 @@ func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, del
 	cur.Deletes = deletes
 	slices = append(slices, cur)
 	for n, s := range slices {
-		if n == len(slices)-1 {
-			done := total
-			s.Done = &done
-		}
 		counts, err := r.applySlice(n, s)
 		if err != nil {
 			code := CodeInternal
 			if errors.Is(err, memory.ErrSourceInactive) || errors.Is(err, memory.ErrRunEnded) {
 				code = CodeAborted
 			}
-			r.end(run.RunID, "failed", code, err)
+			_ = r.end(run.RunID, "failed", code, err)
 			return total, err
 		}
 		total = total.Add(counts)
 	}
-	return total, nil
+	var err2 error
+	for attempt := 0; ; attempt++ {
+		if err2 = r.store.EndAdoptionRun(run.RunID, "done", &total, "", r.Now().UnixNano()); !errors.Is(err2, memory.ErrWriterBusy) || attempt == len(r.Retries) {
+			break
+		}
+		r.Sleep(r.Retries[attempt])
+	}
+	return total, err2
 }

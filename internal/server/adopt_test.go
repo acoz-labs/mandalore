@@ -73,6 +73,11 @@ func TestAdoptAddChecksEachAdapter(t *testing.T) {
 		"name on two lines":       {ID: "other-o", Adapter: "push", Name: "two\nlines"},
 		"leading-dash ssh host":   {ID: "other-p", Adapter: "git", Locator: "ssh://-oProxyCommand=x/a.git", Pin: commit},
 		"traversal in https path": {ID: "other-q", Adapter: "git", Locator: "https://git.example.com/a/../b.git", Pin: commit},
+		"dash ssh user":           {ID: "other-r", Adapter: "git", Locator: "ssh://-oProxyCommand=touch@git.example.com/a.git", Pin: commit},
+		"escaped ssh user":        {ID: "other-s", Adapter: "git", Locator: "ssh://user%0a@git.example.com/a.git", Pin: commit},
+		"port out of range":       {ID: "other-t", Adapter: "git", Locator: "https://git.example.com:99999/a.git", Pin: commit},
+		"NUL in path":             {ID: "other-u", Adapter: "git", Locator: "https://git.example.com/a%00.git", Pin: commit},
+		"ssh password":            {ID: "other-v", Adapter: "git", Locator: "ssh://git:pw@git.example.com/a.git", Pin: commit},
 	} {
 		if err := add(in); err == nil {
 			t.Errorf("%s: added", name)
@@ -236,5 +241,36 @@ func TestAdoptionConfigRoots(t *testing.T) {
 	c.Signets[0].Legacy = map[string]string{"legacy-notes": "/srv/legacy"}
 	if got := c.Signets[0].adoptionSource("legacy-notes").Root; got != "/srv/legacy" {
 		t.Fatalf("a 2.x legacy root isn't the source's root: %q", got)
+	}
+}
+
+// A push source whose token can't be stored isn't added, so no source is
+// left without a token (#349 PR 1 review).
+func TestPushSourceNotAddedWithoutItsToken(t *testing.T) {
+	c := adoptConfig(t)
+	if err := os.Remove(c.ServerDB()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(c.ServerDB(), 0o700); err != nil { // server.db unusable
+		t.Fatal(err)
+	}
+	if _, err := AdoptAdd(c, "", AdoptAddInput{ID: "pushed", Name: "Pushed", Description: "Synthetic", Adapter: "push"}, time.Now()); err == nil {
+		t.Fatal("added without a token store")
+	}
+	list, err := AdoptList(c, "")
+	if err != nil || len(list) != 0 {
+		t.Fatalf("a source was left: %v %v", list, err)
+	}
+}
+
+func TestAdoptionRootsAvoidEverySignetAndTheStateDirectory(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "one"), testfixture.NewServerSignet(t, "two"))
+	c.Signets[0].Adoption = &AdoptionConfig{Sources: map[string]AdoptionSourceConfig{"notes": {Root: filepath.Join(filepath.Dir(c.Signets[1].Database), "docs")}}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("a root inside another signet's folder was accepted")
+	}
+	c.Signets[0].Adoption = &AdoptionConfig{Sources: map[string]AdoptionSourceConfig{"notes": {Root: c.StateDir}}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("the state directory was accepted as a root")
 	}
 }

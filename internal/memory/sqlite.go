@@ -35,9 +35,9 @@ type sqliteStore struct {
 
 	mu sync.Mutex // one write at a time in this process
 	tx *signetdb.Tx
-	// adopting counts adoption writes taking or holding mu. A write that
-	// finds mu held by one waits it out (adoptionWait) instead of failing
-	// at once: an adoption slice holds the writer at most about a second
+	// adopting is 1 while an adoption write holds mu. A write that finds
+	// mu held by one waits it out (adoptionWait) instead of failing at
+	// once: an adoption slice holds the writer at most about a second
 	// (08-adopting-foundlings.md), and a client retrying in step with the
 	// slices could otherwise be refused every time.
 	adopting atomic.Int32
@@ -146,11 +146,26 @@ type committed struct {
 // lock runs fn as one write transaction. A second write in this process
 // gets ErrWriterBusy, as a second 2.x writer does.
 func (b *sqliteStore) lock(fn func() error) (committed, error) {
+	return b.lockAs(fn, false)
+}
+
+// lockAs is lock; an adoption write counts itself in adopting while it
+// holds mu, so other writes wait it out. An adoption write itself never
+// waits: behind anything it fails at once, and its caller retries.
+func (b *sqliteStore) lockAs(fn func() error, adoption bool) (committed, error) {
 	var c committed
-	if !b.mu.TryLock() && !b.waitOutAdoption() {
-		return c, ErrWriterBusy
+	if adoption {
+		if !b.mu.TryLock() {
+			return c, ErrWriterBusy
+		}
+		b.adopting.Add(1)
+		defer func() { b.mu.Unlock(); b.adopting.Add(-1) }()
+	} else {
+		if !b.mu.TryLock() && !b.waitOutAdoption() {
+			return c, ErrWriterBusy
+		}
+		defer b.mu.Unlock()
 	}
-	defer b.mu.Unlock()
 	err := b.db.Transact(bg, func(tx *signetdb.Tx) error {
 		b.tx = tx
 		defer func() { b.tx = nil }()
@@ -1107,6 +1122,15 @@ func (b *sqliteStore) putRegistration(r FoundlingRegistration, existing []Foundl
 	tx, err := b.writing()
 	if err != nil {
 		return err
+	}
+	// A source `mandalore adopt` has changed or removed is the 3.0
+	// commands' now: a 2.x registration must not set it back.
+	var adopted int
+	if err := tx.QueryRowContext(bg, `SELECT count(*) FROM adoption_source_revisions WHERE source_id = ? AND schema_version >= 3`, r.FoundlingID).Scan(&adopted); err != nil {
+		return err
+	}
+	if adopted > 0 {
+		return ErrAdoptManaged
 	}
 	if err := b.record(tx, r.Authorship, r.RecordedAt); err != nil {
 		return err

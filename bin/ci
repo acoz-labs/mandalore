@@ -113,7 +113,7 @@ go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCo
 # slice's cost doesn't grow with the signet: wall-clock,
 # so on a plain build only (#349 PR 1). TestPlainStepRunsThePlainOnlyTests
 # fails if this pattern misses one.
-go test -count=1 -run '^(TestSliceHoldsTheWriterUnderASecond|TestToolWritesDuringALargeCommit|TestSliceCostDoesNotGrowWithSignet)$' ./internal/adoption/
+go test -count=1 -run '^(TestSliceHoldsTheWriterUnderASecond|TestToolWritesDuringALargeCommit|TestSliceCostDoesNotGrowWithSignet|TestRemovalOfALargeSource)$' ./internal/adoption/
 # The extractor's page-set scores, its hostile-input table and its
 # end-to-end runs parse PDFs through PDFium, whose compiler takes minutes
 # when the race detector instruments it; single-goroutine, so they skip

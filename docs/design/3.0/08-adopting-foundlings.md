@@ -150,10 +150,27 @@ provenance.
   next step is then refused. The admin command is another process, so it
   doesn't take the server's per-source run lock; the run notices at its
   next step.
+- **One run at a time.** A source with a run in progress, or a commit to
+  finish, takes no new full replace or batch, so a pending commit can
+  never overwrite a newer generation when it finishes.
+- **Bounded memory.** Commit plans its change inside the staging
+  database (the source's hashes copied in batches, then joined with the
+  staged items), and reads the plan one slice at a time, so it never holds
+  a source's items or hashes in memory. The counts a run records are those
+  of its first plan, so a resumed commit reports the whole change.
+- **Removal's time.** Removal stays one transaction, as the issue asks,
+  deleting set by set. It measured about 1.2 s for 20,000 items of 2 KiB
+  (a plain-step test), so about 6 s for 100,000; meanwhile the server's
+  tool writes on that signet answer `store.busy` after their 1 s wait.
+- **External IDs** are one-line, relative paths: no leading slash, no
+  backslash, no empty, `.` or `..` segment. One-line fields also refuse
+  Unicode line and paragraph separators and format characters
+  (bidirectional overrides, soft hyphens, zero-width characters).
 - **`adopt repin`** also resumes a paused source and takes `--in-context
   on|off`; there is no fifth command. Each change is a settings revision
   (schema version 3) superseding every head of the source; the 2.x
-  foundling tools, until they go, read only 2.x registrations.
+  foundling tools, until they go, read only 2.x registrations, and a 2.x
+  registration is refused for a source `mandalore adopt` has changed.
 - **Run errors** are generic codes only (`source.unavailable`,
   `source.changed`, `limit.exceeded`, `deadline`, `aborted`,
   `interrupted`, `internal`), since `signet_status` shows them; the detail
