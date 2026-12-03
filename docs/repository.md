@@ -328,12 +328,15 @@ Document any required deviation in `docs/development.md`.
   older Git fails those tests as `source.unavailable` rather than
   skipping them. Debian bookworm's Git is 2.39: the development
   container and the server image use trixie (Git 2.47) for that (#349
-  PR 4). Git caches its version per process; a test that fakes `git`
-  calls `resetGitVersionCheck()`.
-- Git on macOS precomposes decomposed (NFD) file names and quotes
-  non-ASCII paths by default: a Git read that must see a tree's names as
-  stored passes `-c core.precomposeUnicode=false` and `-c
-  core.quotePath=false` (#349 PR 4).
+  PR 4). The adapters keep a passing Git version check for the process
+  (`gitVersionChecked`); a test that replaces `gitVersionText` calls
+  `resetGitVersionCheck()` before it and in its cleanup.
+- Git on macOS precomposes decomposed (NFD) names it takes from
+  arguments or the filesystem, and quotes non-ASCII paths in plain
+  output: a test that builds a tree with NFD names passes `-c
+  core.precomposeUnicode=false`, and a check that reads names without
+  `-z` passes `-c core.quotePath=false`. Production reads use `ls-tree
+  -z` (#349 PR 4).
 - `TestSaveCostDoesNotGrowWithSignet` (`internal/memory`) failed once at
   load average 6.8 (a 2.03 ratio against its 2.0 bound) and passed on
   rerun (#349). Check the load average before treating a ratio guard's

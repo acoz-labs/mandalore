@@ -194,7 +194,7 @@ Set up these rules:
    no-transform`.
 
 Don't put a managed challenge, JavaScript challenge or Bot Fight Mode in front
-of `/mcp`, `/token`, `/revoke` or `/register`: those callers are programs and can't solve
+of `/mcp`, `/token`, `/revoke`, `/register` or `/ingest/*`: those callers are programs and can't solve
 one. Caching doesn't apply, since every response is `Cache-Control: no-store`.
 
 ### Restricting by IP, and roaming devices
