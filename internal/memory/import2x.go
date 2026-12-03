@@ -687,6 +687,17 @@ func (r *MigrationReceipt) compareAll(src, dst *Store) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// A source with a 3.0 settings revision (the migration pausing one the
+	// 2.x server didn't serve, or a later mandalore adopt) has 3.0 settings
+	// now; its 2.x registrations were compared above, revision by revision.
+	managed, err := stringColumn(dst.db.db.Reader(), "SELECT DISTINCT source_id FROM adoption_source_revisions WHERE schema_version >= 3")
+	if err != nil {
+		return err
+	}
+	for _, id := range managed {
+		delete(want, id)
+		delete(got, id)
+	}
 	compare("adoption source", want, got)
 	sort.Strings(r.ContentMismatches)
 	return nil

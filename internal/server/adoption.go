@@ -2,7 +2,11 @@ package server
 
 import (
 	"context"
+	"log"
+	"path/filepath"
 	"time"
+
+	"github.com/acoz-labs/mandalore/internal/adoption"
 )
 
 // adoptLoop runs adoption: at start, each signet's interrupted runs are
@@ -31,5 +35,17 @@ func (s *Server) adoptLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// adapters are the pull adapters a signet's manager runs: folders, pinned
+// Git repositories of documents, and 2.x signets. Git work happens in a
+// stage under the signet's local directory, removed after each run.
+func adapters(c Config, sc SignetConfig, localDir string, logger *log.Logger) map[string]adoption.Adapter {
+	g := adoption.Git{Stage: filepath.Join(localDir, "adoption-git"), Log: logger.Printf}
+	return map[string]adoption.Adapter{
+		"folder":  adoption.Folder{Avoid: c.ownDirectories()},
+		"git":     adoption.GitDocuments{Git: g, MaxText: sc.adoptionLimits().TextPerItem},
+		"signet2": adoption.Signet2{Git: g},
 	}
 }

@@ -54,7 +54,12 @@ type Receipt struct {
 	Files        int                     `json:"files_archived"`
 	Verification memory.MigrationReceipt `json:"verification"`
 	ServerState  *ServerStateReceipt     `json:"server_state,omitempty"`
-	Result       string                  `json:"result"` // verified or failed
+	// PausedSources are adoption sources the 2.x server didn't serve (a
+	// canon foundling not in its canon list, a legacy one not in its legacy
+	// map), paused so 3.0 fetches nothing 2.x didn't; adopt repin --resume
+	// resumes one.
+	PausedSources []string `json:"paused_sources,omitempty"`
+	Result        string   `json:"result"` // verified or failed
 	Error        string                  `json:"error,omitempty"`
 }
 
@@ -199,6 +204,11 @@ func FromTwoX(ctx context.Context, o Options) (Receipt, error) {
 	}
 	if !r.Verification.OK {
 		return fail(errors.New("verification found differences; see the receipt"))
+	}
+
+	// After verification: keep the 2.x server's choice of what it served.
+	if r.PausedSources, err = pauseUnserved(dst, *sc, ownerName(cfg)); err != nil {
+		return fail(fmt.Errorf("adoption sources: %w", err))
 	}
 
 	// 7. Server state, once signet.db verifies.
@@ -611,4 +621,43 @@ func importServerState(ctx context.Context, to, stateDir, slug string) (*ServerS
 		return nil, err
 	}
 	return out, nil
+}
+
+// pauseUnserved pauses every active adoption source the 2.x server didn't
+// serve: a signet2 (canon) source not in the signet's canon list, or a git
+// or folder (legacy) source not in its legacy map. Each pause is a 3.0
+// settings revision, written by the owner through the CLI on the server's
+// device, after the migration has verified the 2.x registrations.
+func pauseUnserved(dst *memory.Store, sc twoXSignet, owner string) ([]string, error) {
+	sources, err := dst.AdoptionSources()
+	if err != nil {
+		return nil, err
+	}
+	served := map[string]bool{}
+	for _, id := range sc.Canon {
+		served["signet2\x00"+id] = true
+	}
+	for id := range sc.Legacy {
+		served["git\x00"+id], served["folder\x00"+id] = true, true
+	}
+	author := memory.Authorship{DeviceID: sc.DeviceID, Actor: owner, Harness: "mandalore migrate from-2x", Via: signetdb.ViaCLI}
+	paused := []string{}
+	for _, src := range sources {
+		if src.State != "active" || served[src.Adapter+"\x00"+src.ID] {
+			continue
+		}
+		if _, err := dst.ChangeAdoptionSource(src.ID, memory.SourceChange{Pause: true, Reason: "not served by the 2.x server"}, author); err != nil {
+			return nil, err
+		}
+		paused = append(paused, src.ID)
+	}
+	return paused, nil
+}
+
+// ownerName is the 2.x configuration's owner name, or "Owner".
+func ownerName(c twoXConfig) string {
+	if name, ok := c.Owner["name"].(string); ok && name != "" {
+		return name
+	}
+	return "Owner"
 }
