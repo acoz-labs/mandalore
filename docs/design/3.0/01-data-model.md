@@ -702,7 +702,7 @@ Schema 7 (#366) removes to-dos, which 3.0 doesn't ship ([why](README.md)).
 Any `todos` puck block still current in a pre-release signet gets a removal
 version under one system write, as an owner's removal would, so history
 stays append-only; the derived to-do rows (search pieces, embeddings, the
-embed queue, `item_ids`) go; then the to-do tables' triggers, indexes and
+embed queue, `item_ids`) and `todo_save`'s stored receipts go; then the to-do tables' triggers, indexes and
 tables are dropped. The `puck_blocks.type` and `search_items.class` CHECK
 constraints keep `'todos'` and `'todo'`: changing a CHECK means rebuilding
 the table, which for `puck_blocks` (history, key-guarded, referenced by

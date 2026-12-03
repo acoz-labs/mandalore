@@ -232,7 +232,6 @@ const primeAttachments = 20
 
 // withProposals adds a bounty's open proposals, pucks and attachments to
 // bounty_prime's result.
-
 func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 	if !v.OK {
 		return v

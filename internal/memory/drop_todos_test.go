@@ -43,8 +43,9 @@ func countWhere(t *testing.T, path, query string, args ...any) int {
 // plantTodos writes, into a signet rolled back to step 6, what a build 4
 // signet could hold: to-dos with several versions, their search, embedding,
 // queue and item_ids rows, stored todo_save receipts, and todos blocks
-// (one live block on each puck in live, and one already removed on the
-// first). It returns the live blocks' current version IDs.
+// (a live block for each entry of live, so a puck named twice has two,
+// and one already removed on the first). It returns the live blocks'
+// current version IDs.
 func plantTodos(t *testing.T, path string, live []string) []string {
 	t.Helper()
 	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
@@ -80,7 +81,7 @@ func plantTodos(t *testing.T, path string, live []string) []string {
 		exec(`INSERT INTO embeddings (item_id, model_version, content_sha256, vector) VALUES (?, 'model-x', 'ff', x'00')`, item)
 		exec(`INSERT INTO embed_queue (item_id, model_version, priority, enqueued_at) VALUES (?, 'model-y', 1, 1)`, item)
 		exec(`INSERT INTO item_ids (id, type) VALUES (?, 'todo')`, id)
-		exec(`INSERT INTO requests (request_key, tool, digest, result, at) VALUES (?, 'todo_save', 'dd', ?, 1)`,
+		exec(`INSERT INTO requests (request_key, tool, digest, result, at) VALUES (?, 'todo', 'dd', ?, 1)`,
 			"request-todo-"+id, fmt.Sprintf(`{"todo":{"todo_id":%q,"version_id":"tv-planted-%d-2"}}`, id, i))
 	}
 	var versions []string
@@ -141,7 +142,9 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			rollBack(t, path, dropTodosStep-1)
 			var live []string
 			if withBlocks {
-				live = pucks
+				// Two live blocks on the first puck: still one advance
+				// of its sequence.
+				live = []string{pucks[0], pucks[0], pucks[1]}
 			}
 			retired := plantTodos(t, path, live)
 			before := tableDump(t, path)
@@ -192,15 +195,19 @@ func TestStepSevenDropsTodos(t *testing.T) {
 					t.Errorf("block version %s wasn't retired at its puck's new sequence number", v)
 				}
 			}
-			if got := countWhere(t, path, "SELECT coalesce(sum(seq), 0) FROM puck_sequences") - seqBefore; got != len(retired) {
-				t.Fatalf("puck sequences advanced by %d, want one per puck with a live block (%d)", got, len(retired))
+			pucksRetired := map[string]bool{}
+			for _, p := range live {
+				pucksRetired[p] = true
+			}
+			if got := countWhere(t, path, "SELECT coalesce(sum(seq), 0) FROM puck_sequences") - seqBefore; got != len(pucksRetired) {
+				t.Fatalf("puck sequences advanced by %d, want one per puck with a live block (%d)", got, len(pucksRetired))
 			}
 			if n := countWhere(t, path, `SELECT count(*) FROM block_versions WHERE block_id = 'blk-todos-removed'`); withBlocks && n != 2 {
 				t.Fatalf("the removed todos block has %d versions, want its 2", n)
 			}
 			// Every other row is unchanged; the changed tables lose only
 			// to-do rows and gain only the retirement.
-			changed := map[string]bool{"todos": true, "todo_versions": true, "search_items": true, "embeddings": true, "embed_queue": true, "item_ids": true}
+			changed := map[string]bool{"todos": true, "todo_versions": true, "search_items": true, "embeddings": true, "embed_queue": true, "item_ids": true, "requests": true}
 			if withBlocks {
 				changed["writes"], changed["block_versions"], changed["puck_sequences"] = true, true, true
 			}
@@ -219,7 +226,7 @@ func TestStepSevenDropsTodos(t *testing.T) {
 					}
 				}
 			}
-			for _, table := range []string{"search_items", "embeddings", "embed_queue", "item_ids"} {
+			for _, table := range []string{"search_items", "embeddings", "embed_queue", "item_ids", "requests"} {
 				var kept []string
 				for _, row := range before[table] {
 					if !strings.Contains(row, "todo-planted-") {
@@ -230,8 +237,8 @@ func TestStepSevenDropsTodos(t *testing.T) {
 					t.Errorf("table %s lost or changed more than its to-do rows", table)
 				}
 			}
-			if len(before["requests"]) < 2 {
-				t.Fatal("no stored todo_save receipts were seeded")
+			if n := countWhere(t, path, "SELECT count(*) FROM requests WHERE tool = 'todo'"); len(before["requests"]) < 3 || n != 0 {
+				t.Fatalf("todo_save's receipts: %d left of the seeded ones (%d requests before)", n, len(before["requests"]))
 			}
 			if check, err := CheckDB(path); err != nil || !check.OK() {
 				t.Fatalf("the upgraded signet doesn't check clean: %+v %v", check, err)

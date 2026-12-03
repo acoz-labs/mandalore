@@ -750,8 +750,9 @@ var droppedTodoTables = []string{"todo_versions", "todos"}
 // puck block still current is retired as an owner's removal would be: a
 // removal version under one system write, the puck's sequence advanced
 // once, so history stays append-only. The derived to-do rows (search,
-// embeddings, the embed queue, item_ids) go, then the to-do tables'
-// triggers, indexes and tables. The CHECK constraints that admit 'todos'
+// embeddings, the embed queue, item_ids) and todo_save's stored receipts
+// go (a receipt no longer decodes, so a reused request_id would fail
+// rather than save), then the to-do tables' triggers, indexes and tables. The CHECK constraints that admit 'todos'
 // blocks and 'todo' search rows stay: rebuilding puck_blocks or
 // search_items would risk history for no change in behaviour, and a
 // retired block's row still needs its type (plan.md).
@@ -766,6 +767,7 @@ DELETE FROM embeddings WHERE item_id IN (SELECT item_id FROM search_items WHERE 
 DELETE FROM embed_queue WHERE item_id IN (SELECT item_id FROM search_items WHERE class = 'todo');
 DELETE FROM search_items WHERE class = 'todo';
 DELETE FROM item_ids WHERE type = 'todo';
+DELETE FROM requests WHERE tool = 'todo';
 DROP INDEX todos_by_scope;
 DROP INDEX todo_versions_by_todo;
 `); err != nil {

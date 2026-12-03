@@ -34,7 +34,11 @@ other items and history don't change.
      their `search_fts` entries, by FTS5's `delete` command, as
      `unindex` does), their `embeddings` and `embed_queue` rows, and
      `item_ids` rows of type `todo`. Search is rebuilt from history, so
-     nothing is lost.
+     nothing is lost. Also `todo_save`'s stored receipts (`requests` rows
+     of tool `todo`), found by the attacker pass: without the `Todo`
+     receipt field they no longer decode, so a client reusing such a
+     request_id within the 30-day retention would get a decode error
+     instead of a save. `requests` is operational and pruned by delete.
   3. Drop the to-do tables' triggers explicitly (`todos_no_update`,
      `todos_no_delete`, `todos_no_replace` and the same three on
      `todo_versions`), then their indexes (`todos_by_scope`,
@@ -150,9 +154,8 @@ back below step 7, so the earlier steps' upgrade tests keep running.
   step 7, the CHECK text and the rollback helper; the attacker pass looks
   for the rest.
 - **A pre-release signet with a `todos` block.** Covered by step 7's
-  appended removal; the page and `puck_render` already skip removed
-  blocks. `get` on the puck still lists the removed block with type
-  `todos`, as it lists any removed block.
+  appended removal; the page, `puck_render` and `get` on the puck show
+  live blocks only, so the retired block doesn't appear.
 - **A pre-release step-6 export can't be imported.** It is refused whole,
   as an archive from any schema with different tables is, with the
   generic "the archive's tables aren't this schema's exported tables".
@@ -198,19 +201,20 @@ back below step 7, so the earlier steps' upgrade tests keep running.
    `seedRecords` covers, plus to-dos with several versions, `todo` search
    rows with embeddings and queue entries, `item_ids` rows, `requests`
    rows holding stored `todo_save` receipts, and these `todos` blocks:
-   two pucks with a live one each, and one block already removed. Before
+   two live on one puck and one on another, and one block already
+   removed. Before
    the upgrade the test counts and hashes every table's rows. After
    reopening (step 7 runs): the to-do tables, indexes and triggers are
    gone from `sqlite_schema`; each live `todos` block's current version is
    removed, and that is the only new history: one write, one removal
    version per live block, none for the removed block, and one
    `puck_sequences` advance per puck. No `todo` search, embedding, queue
-   or `item_ids` row remains; every other table, `requests` included, is
-   unchanged row for row; `CheckDB` passes. A second case upgrades a step-6
+   `item_ids` or `todo_save` receipt row remains; every other row is
+   unchanged; `CheckDB` passes. A second case upgrades a step-6
    signet with no live `todos` block and finds no new write at all.
    Mutations, each shown failing: step 7 without the block retirement;
    without the derived-row cleanup; retiring every `todos` block, removed
-   or not.
+   or not; advancing the sequence once per block rather than per puck.
 3. **No write path produces a to-do row** (requester's item). Three
    tests, by where each write path can run, each asserting at the end no
    `puck_blocks` row of type `todos` that isn't removed and no
