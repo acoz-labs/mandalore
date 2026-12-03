@@ -399,20 +399,24 @@ func TestBoardLosersMatchTheWrite(t *testing.T) {
 func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 	s := sqliteService(t)
 	n := 0
-	// board makes a board of a, b, c, d and f that the agent reads; then
-	// the owner's page changes a, b and f and adds g and h. It returns the
-	// agent's save at that read's seq.
+	// board makes a board of a, b, c, d and f, and z, deleted, that the
+	// agent reads; then the owner's page changes a, b and f, adds g and h,
+	// and re-creates z. It returns the agent's save at that read's seq.
 	board := func() (string, func(els ...BoardElement) (PuckReceipt, error)) {
 		n++
 		raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false), bel("d", 4, 0, 0, false),
-			bel("f", 6, 0, 0, false))
+			bel("f", 6, 0, 0, false), bel("z", 9, 0, 0, false))
 		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("board-readkept-%04d", n), PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		puck, block := r.PuckID, r.Blocks[0].BlockID
+		if out, err := s.ApplyBoardEdits(puck, block, []BoardElement{bel("z", 9, 2, 1, true)}, nil); err != nil || len(out.Applied) != 1 {
+			t.Fatalf("page delete: %+v %v", out, err)
+		}
 		seq := boardSeq(t, s, puck)
-		page := []BoardElement{bel("a", 50, 2, 1, false), bel("b", 60, 2, 1, false), bel("f", 66, 2, 1, false), bel("g", 7, 1, 1, false), bel("h", 8, 1, 1, false)}
+		page := []BoardElement{bel("a", 50, 2, 1, false), bel("b", 60, 2, 1, false), bel("f", 66, 2, 1, false), bel("g", 7, 1, 1, false), bel("h", 8, 1, 1, false),
+			bel("z", 90, 3, 1, false)}
 		if out, err := s.ApplyBoardEdits(puck, block, page, nil); err != nil || len(out.Applied) != len(page) {
 			t.Fatalf("page edit: %+v %v", out, err)
 		}
@@ -425,13 +429,16 @@ func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 	block, save := board()
 	// (a) Whole scenes that keep nothing that stood at base_seq are
 	// refused: a blind write of one new element; one that sends back g,
-	// added since, as it stands; one that sends g changed; and one that
-	// sends a, changed since, deleted, which keeps nothing.
+	// added since, as it stands; one that sends g changed; one that sends
+	// a, changed since, deleted, which keeps nothing; and ones that send
+	// z, deleted at base_seq and re-created since, as it stands or changed.
 	for name, els := range map[string][]BoardElement{
 		"a new element":  {bel("e", 5, 0, 0, false)},
 		"g as it stands": {bel("g", 7, 0, 0, false)},
 		"g changed":      {bel("g", 70, 0, 0, false)},
 		"a sent deleted": {bel("a", 1, 0, 0, true)},
+		"z as it stands": {bel("z", 90, 0, 0, false)},
+		"z changed":      {bel("z", 91, 0, 0, false)},
 	} {
 		if _, err := save(els...); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "read the board") {
 			t.Fatalf("%s, keeping nothing it read: %v", name, err)
@@ -453,7 +460,7 @@ func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 	}
 	// (b, c) What was changed or added after base_seq stands: left out or
 	// sent deleted, an older read deletes none of it.
-	for id, x := range map[string]string{"a": `"x":50`, "b": `"x":60`, "f": `"x":66`, "g": `"x":7`, "h": `"x":8`} {
+	for id, x := range map[string]string{"a": `"x":50`, "b": `"x":60`, "f": `"x":66`, "g": `"x":7`, "h": `"x":8`, "z": `"x":90`} {
 		if st[id].IsDeleted || !strings.Contains(st[id].JSON, x) {
 			t.Errorf("%s, changed or added since base_seq: %s", id, st[id].JSON)
 		}
