@@ -929,3 +929,69 @@ func (s *Store) RunningAdoptionRun(sourceID string) (string, bool, error) {
 		return id, err == nil, err
 	}()
 }
+
+// FailingSource is a canon source whose last runs all failed, with their
+// generic codes, newest first.
+type FailingSource struct {
+	SourceID string
+	Codes    []string
+}
+
+// FailingCanonSources lists the active canon sources the server pulls
+// (not push sources) whose last n counted runs all failed (10-upkeep.md,
+// health). A run that is still running, was aborted, or failed as
+// interrupted (a server stop) or aborted (the source paused or removed
+// under its commit) counts neither way: it says nothing about the source. Each source's runs are read newest first by the
+// (source_id, started_at) index.
+func (s *Store) FailingCanonSources(n int) ([]FailingSource, error) {
+	if s.db == nil {
+		return nil, errors.New("adoption needs a signet.db signet")
+	}
+	return readTx(s.db, func(q querier) ([]FailingSource, error) {
+		ids, err := stringColumn(q, "SELECT source_id FROM adoption_sources WHERE state = 'active' AND mode = 'canon' AND adapter != 'push' ORDER BY source_id")
+		if err != nil {
+			return nil, err
+		}
+		var out []FailingSource
+		for _, id := range ids {
+			rows, err := q.QueryContext(bg, sqlCountedRuns, id, adoptionInterrupted, adoptionAborted, n)
+			if err != nil {
+				return nil, err
+			}
+			f := FailingSource{SourceID: id}
+			failed := 0
+			for rows.Next() {
+				var state, code string
+				if err := rows.Scan(&state, &code); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if state == "failed" {
+					failed++
+					f.Codes = append(f.Codes, code)
+				}
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return nil, err
+			}
+			if failed == n {
+				out = append(out, f)
+			}
+		}
+		return out, nil
+	})
+}
+
+// adoptionInterrupted and adoptionAborted are the codes of a run a server
+// stop ended, and of a commit whose source was paused or removed under it
+// (adoption.CodeInterrupted, adoption.CodeAborted).
+const (
+	adoptionInterrupted = "interrupted"
+	adoptionAborted     = "aborted"
+)
+
+// sqlCountedRuns reads a source's last counted runs, newest first, by the
+// (source_id, started_at) index; rowid breaks a tie in start time.
+const sqlCountedRuns = `SELECT state, coalesce(error, '') FROM adoption_runs
+	WHERE source_id = ? AND state IN ('done', 'failed') AND NOT (state = 'failed' AND coalesce(error, '') IN (?, ?))
+	ORDER BY started_at DESC, rowid DESC LIMIT ?`
