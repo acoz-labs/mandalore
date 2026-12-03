@@ -127,6 +127,16 @@ provenance.
   next start. Only a lost staging database (it isn't backed up) leaves a
   mix at rest; that run is failed as `interrupted` and the next full
   replace converges.
+- **Staging is as durable as the signet.** The staging database syncs as
+  `signet.db` does (`synchronous` FULL), so a power loss can't roll back a
+  run's committing mark or its staged items while slices already applied
+  survive (#354 review).
+- **Batches apply in slices too.** A batch of up to 1,000 operations
+  whose text is over 4 MiB applies in 4 MiB slices, so it isn't one
+  transaction: if a later slice fails, the run is `failed` with the
+  earlier slices applied. Every operation is idempotent, so the client's
+  retry of the same batch converges. One transaction of up to 16 MiB
+  would hold the writer past the slice bound.
 - **Tool writes wait out a slice.** Within the server, a write that finds
   the signet's writer held by an adoption write waits for it, up to 2 s,
   instead of answering `store.busy` at once; behind anything else it still

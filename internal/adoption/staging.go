@@ -76,7 +76,10 @@ func openStaging(dir string) (*staging, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(NORMAL)")
+	// FULL, as signet.db: under NORMAL a power loss can roll back the
+	// committing mark while slices already in signet.db survive, and the
+	// run would then be failed with a mix at rest.
+	q.Add("_pragma", "synchronous(FULL)")
 	q.Add("_txlock", "immediate")
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "adoption-staging.db")+"?"+q.Encode())
 	if err != nil {

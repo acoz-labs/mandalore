@@ -606,3 +606,18 @@ func hashes(store *memory.Store, source string) (map[string]string, error) {
 	out := map[string]string{}
 	return out, store.EachAdoptedHash(source, func(id, sha string) error { out[id] = sha; return nil })
 }
+
+// The staging database is as durable as signet.db (synchronous FULL), so a
+// power loss can't roll back the committing mark or staged items behind
+// slices already applied (#354 review round 1). Power loss can't be
+// simulated here; the setting is the proof.
+func TestStagingIsDurable(t *testing.T) {
+	f := newFixture(t)
+	var mode int
+	if err := f.run.stage.db.QueryRow("PRAGMA synchronous").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode < 2 { // 0 OFF, 1 NORMAL, 2 FULL, 3 EXTRA
+		t.Fatalf("staging synchronous = %d, want FULL (2) or more", mode)
+	}
+}
