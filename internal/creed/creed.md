@@ -106,6 +106,8 @@ Verify a fit in a fresh session, never by calling a tool by hand: start a
 new session in the fitted harness, send a prompt, then read
 `signet_status`. Its `duties_last_seen` gives, per duty, when the server
 last saw this harness carry it out, and for `session-start` whether the
-first prompt covered it (`via_first_prompt`). A duty whose time is before
-the fresh session isn't wired. `duties_observed` lists the duties seen in
-the last 14 days.
+first prompt covered it (`via_first_prompt`). A duty whose trigger
+happened in that session (a session start, a prompt, a decision the user
+confirmed) but whose time is before the session isn't wired; duties whose
+trigger didn't happen there, such as `cite`, `show` or `proposals`, show
+nothing new. `duties_observed` lists the duties seen in the last 14 days.

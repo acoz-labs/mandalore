@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -400,5 +402,78 @@ func TestFirstPromptUnreadablePromptPart(t *testing.T) {
 		if !strings.Contains(text, unreadableLine) || !strings.Contains(text, failingLine) || strings.Contains(text, "adoption_sources") || strings.Contains(text, "zebrafinch") {
 			t.Fatalf("prompt %d:\n%s", i+1, text)
 		}
+	}
+}
+
+// A first prompt whose health checks couldn't be read delivers the block
+// without them and doesn't count as the session's start: the next prompt
+// gets the block again, with the failing check.
+func TestFirstPromptWithoutHealthTriesAgain(t *testing.T) {
+	s, g := firstPromptServer(t, "no-health")
+	if _, err := s.upkeep.DB.Writer.Exec("ALTER TABLE health RENAME TO health_gone"); err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]any{"event": "prompt", "prompt": "ok thanks", "session": "no-health-0001", "shape": "text"}
+	if text := contextText(t, g, writer, in); strings.Contains(text, failingLine) {
+		t.Fatalf("health lines without health: %s", text)
+	}
+	if _, err := s.upkeep.DB.Writer.Exec("ALTER TABLE health_gone RENAME TO health"); err != nil {
+		t.Fatal(err)
+	}
+	if text := contextText(t, g, writer, in); !strings.Contains(text, failingLine) {
+		t.Fatalf("the next prompt: %q", text)
+	}
+}
+
+// onceLive is a context whose first Err is nil and every later one
+// Canceled: a call cancelled after its lookup began.
+type onceLive struct {
+	context.Context
+	calls atomic.Int32
+}
+
+func (c *onceLive) Err() error {
+	if c.calls.Add(1) == 1 {
+		return nil
+	}
+	return context.Canceled
+}
+
+// A call cancelled while its answer is worked out delivers nothing: the
+// session isn't started and no session-start is recorded.
+func TestCancelledFirstPromptDeliversNothing(t *testing.T) {
+	s, g := firstPromptServer(t, "cancelled")
+	c := Client{ID: "cancel-1", Kind: "claude.ai", Scope: ScopeReadWrite}
+	raw := mustJSON(t, map[string]any{"event": "prompt", "prompt": "ok thanks", "session": "cancelled-0001", "shape": "text"})
+	if r := g.call(&onceLive{Context: context.Background()}, c, "memory_context", raw); !strings.Contains(textOf(r), "operation.cancelled") {
+		t.Fatalf("a cancelled call answered %s", textOf(r))
+	}
+	s.observations.mu.Lock()
+	_, recorded := s.observations.duties[dutyKey{installationKey(c), g.config.Slug, "session-start"}]
+	s.observations.mu.Unlock()
+	if recorded {
+		t.Fatal("a cancelled call recorded session-start")
+	}
+	if text := contextText(t, g, c, map[string]any{"event": "prompt", "prompt": "ok thanks", "session": "cancelled-0001", "shape": "text"}); !strings.Contains(text, failingLine) {
+		t.Fatalf("the next prompt: %q", text)
+	}
+}
+
+// duties_observed counts a last-seen time only within the 14-day window;
+// duties_last_seen still shows an older one.
+func TestDutiesObservedWindow(t *testing.T) {
+	s, g := firstPromptServer(t, "window")
+	c := Client{ID: "window-1", Kind: "claude.ai", Scope: ScopeReadWrite}
+	s.observations.sawDuty(installationKey(c), g.config.Slug, "pre-compact", false, s.now().Add(-observeWindow-24*time.Hour))
+	s.observations.sawDuty(installationKey(c), g.config.Slug, "show", false, s.now())
+	var env struct {
+		Result SignetStatusResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(textOf(g.call(context.Background(), c, "signet_status", []byte(`{}`)))), &env); err != nil {
+		t.Fatal(err)
+	}
+	fit := env.Result.Installation
+	if _, ok := fit.DutiesLastSeen["pre-compact"]; !ok || slices.Contains(fit.DutiesObserved, "pre-compact") || !slices.Contains(fit.DutiesObserved, "show") {
+		t.Fatalf("observed %v, last seen %v", fit.DutiesObserved, fit.DutiesLastSeen)
 	}
 }
