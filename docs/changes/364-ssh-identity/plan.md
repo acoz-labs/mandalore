@@ -140,7 +140,9 @@ control list isn't detected without cgo; `docs/server.md` says so.
   and Git refuses one too. *As built:* `CheckLocator` also requires a lowercase
   `https://` or `ssh://`, as Git matches it (`url.Parse` lowercases the
   scheme, so `SSH://…` passed and showed no credential).
-- An SSH locator with no SSH settings is refused before the stage is made:
+- An SSH locator with no SSH settings is refused before Git runs (*as
+  built:* after the stage is made, which the refusal removes; an earlier
+  check duplicated it and no row could tell them apart):
   log `adoption source <id>: an ssh locator needs ssh_key_file and
   ssh_known_hosts`, run error `source.unavailable`.
 - Git's stderr (which carries SSH's) has the two configured paths, and

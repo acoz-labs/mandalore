@@ -98,10 +98,6 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 			return call, "", done, err
 		}
 		call.header = h
-	case SSHLocator(p.Source.Locator):
-		if err := sshMissing(p.Local); err != nil {
-			return call, "", done, err
-		}
 	}
 	if err := os.MkdirAll(g.Stage, 0o700); err != nil {
 		return call, "", done, err

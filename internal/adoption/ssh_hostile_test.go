@@ -160,7 +160,10 @@ func TestStoredOptionLocatorIsRefused(t *testing.T) {
 // refusal names the setting and the rule, never the path.
 func TestSSHFileChecks(t *testing.T) {
 	e := newSSHEnv(t, map[string]string{"a.md": "text"})
-	protected := t.TempDir()
+	protected := filepath.Join(t.TempDir(), "protected") // letters, so it has another case
+	if err := os.Mkdir(protected, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	keyCopy := func(name string, mode os.FileMode) string {
 		p := filepath.Join(dir, name)
@@ -233,7 +236,7 @@ func TestSSHFileChecks(t *testing.T) {
 	// Another spelling of a protected directory: on a case-insensitive
 	// volume (macOS's default), its name in capitals.
 	upper := filepath.Join(filepath.Dir(protected), strings.ToUpper(filepath.Base(protected)), "deploy")
-	if st, err := os.Stat(upper); err == nil && st.Mode().IsRegular() {
+	if st, err := os.Stat(upper); err == nil && st.Mode().IsRegular() && !strings.Contains(upper, protected) {
 		rows = append(rows, row{"protected directory spelled otherwise", upper, e.knownHosts, SettingSSHKeyFile, "may not be inside"})
 	} else {
 		t.Log("a case-sensitive volume: no other spelling of a directory to check")
