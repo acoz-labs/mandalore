@@ -85,7 +85,7 @@ type sshFiles struct {
 }
 
 // sshMissing refuses an SSH locator's fetch when a setting is unset,
-// before any stage is made or connection tried.
+// before any file is read or connection tried.
 func sshMissing(local Local) error {
 	var missing []string
 	if local.SSHKeyFile == "" {
@@ -290,8 +290,8 @@ var sshOptions = []string{
 // as IdentityFile (an -i file missing at start is dropped and SSH falls
 // back to the default identities; IdentityFile keeps it the only one),
 // the known-hosts file as the only one, and sshOptions. Git runs it
-// through sh, so each argument is single-quoted; checkSSHFile has already
-// limited the paths to characters that need no quoting.
+// through sh, so each argument is single-quoted; checkSSHFiles has already
+// limited the copies' paths to characters that need no quoting.
 func sshCommand(files sshFiles) string {
 	args := append([]string{"ssh", "-F", "/dev/null", "-o", "IdentityFile=" + files.key, "-o", "UserKnownHostsFile=" + files.knownHosts}, sshOptions...)
 	for i, a := range args {

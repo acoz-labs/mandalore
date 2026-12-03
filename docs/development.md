@@ -25,6 +25,7 @@ docker build -f Dockerfile.dev -t mandalore-dev . &&
 
 `bin/ci` on the host runs every other SSH row, including the trace row that
 checks the same guards through `ssh -vvv`.
+
 Go is pinned to 1.26.11 in mise, the module toolchain, CI and the development
 container. The module language baseline is Go 1.26.0. CI rejects a different
 active toolchain; do not install or use an unrecorded latest runtime.

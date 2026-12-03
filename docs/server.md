@@ -568,7 +568,7 @@ job is on the 3.0 surface:
 
 | 2.x tool | 3.0 |
 | --- | --- |
-| `foundling_status`, `foundling_list` | `signet_status`'s `adoption_sources`: adapter, mode, state, pin, item count, last sync and last run |
+| `foundling_status`, `foundling_list` | `signet_status`'s `adoption_sources`: adapter, mode, state, pin, item count, last sync and last run, credential and missing settings |
 | `foundling_canon_scopes` | `search` hits carry the source's `topic` |
 | `foundling_canon_recall`, `foundling_search` | `search`, which finds adopted items by default; `in: ["adopted"]` and `source` narrow it |
 | `foundling_canon_heads`, `foundling_read` | `get` on an adopted item: its text, external ID, author, time and `content_sha256` |
@@ -665,8 +665,10 @@ through the tools ([Reading adopted items](#reading-adopted-items)).
   user with mode `0600` or `0400` (a key anyone else can read is refused,
   even one SSH would accept), the known-hosts file owned by the server's
   user or root and writable by its owner only, each with one link. The
-  server checks the open file, then gives SSH a private copy of each, so
-  nothing can swap them in between. A macOS access control list isn't
+  server checks the open file, then gives SSH a private copy of each, in
+  the signet's machine-local directory, so nothing can swap them in
+  between; that directory's path must itself be letters, digits and
+  `. _ + @ - /`, or every SSH fetch of the signet is refused. A macOS access control list isn't
   checked (it sits beside the mode): don't put one on either file. Write
   the known-hosts file
   with `ssh-keyscan -t ed25519 HOST` and check the key against the host's

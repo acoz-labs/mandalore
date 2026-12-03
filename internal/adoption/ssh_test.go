@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -109,21 +110,37 @@ func TestSSHSourcesSyncWithTheConfiguredKey(t *testing.T) {
 	f.addSource(t, memory.AdoptionSource{ID: "canon", Adapter: "signet2", Mode: "canon", Locator: e.server.locator("/canon.git"), Branch: "main", ExpectedSignetID: canonID})
 	// The scp-like form can't name a port: its stored locator decides the
 	// credential, and the test transport then sends it to the test port.
-	scp := "git@git.example.invalid:docs.git"
-	f.addSource(t, memory.AdoptionSource{ID: "scp", Adapter: "git", Mode: "legacy", Locator: scp, PinAlgorithm: "git-sha1", Pin: e.commit})
+	// 2.x's forms, which migration keeps as they were: no user, and a
+	// user with capitals.
+	scp := map[string]string{"scp": "git@git.example.invalid:docs.git", "scp-no-user": "git.example.invalid:docs.git", "scp-upper": "Deploy@git.example.invalid:docs.git"}
+	for id, l := range scp {
+		f.addSource(t, memory.AdoptionSource{ID: id, Adapter: "git", Mode: "legacy", Locator: l, PinAlgorithm: "git-sha1", Pin: e.commit})
+	}
 	testTransport = func(l string) string {
-		if l == scp {
-			return e.server.locator("/docs.git")
+		for _, s := range scp {
+			if l == s {
+				return e.server.locator("/docs.git")
+			}
 		}
 		return l
 	}
+	// Only an SSH fetch carries the command and allows SSH.
+	var calls [][2][]string
+	var mu sync.Mutex
+	gitRecorder = func(args, env []string) {
+		mu.Lock()
+		calls = append(calls, [2][]string{args, env})
+		mu.Unlock()
+	}
+	t.Cleanup(func() { gitRecorder = nil })
 	t.Cleanup(func() { testTransport = nil })
 	before := fileBytes(t, e.knownHosts)
 
 	m := f.manager(t, gitAdapters(t), nil)
 	m.Local = func(string) Local { return Local{} }
 	conns, _, _ := e.server.stats()
-	for _, id := range []string{"docs", "canon", "scp"} {
+	ids := []string{"docs", "canon", "scp", "scp-no-user", "scp-upper"}
+	for _, id := range ids {
 		_, err := m.Sync(bg, id)
 		if err == nil || !strings.Contains(err.Error(), "an ssh locator needs ssh_key_file and ssh_known_hosts") {
 			t.Fatalf("%s without SSH settings: %v", id, err)
@@ -140,7 +157,10 @@ func TestSSHSourcesSyncWithTheConfiguredKey(t *testing.T) {
 	}
 
 	m.Local = func(string) Local { return e.local }
-	for _, id := range []string{"docs", "canon", "scp"} {
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	for _, id := range ids {
 		if c, err := m.Sync(bg, id); err != nil || c.Upserted == 0 {
 			t.Fatalf("%s with the configured key: %+v %v", id, c, err)
 		}
@@ -151,8 +171,27 @@ func TestSSHSourcesSyncWithTheConfiguredKey(t *testing.T) {
 	if got := f.items(t, "docs")["guide.md"]; !strings.Contains(got, "Over SSH.") {
 		t.Fatalf("item: %q", got)
 	}
+	mu.Lock()
+	fetches := 0
+	for _, call := range calls {
+		fetch := slices.Contains(call[0], "fetch")
+		hasCommand := slices.ContainsFunc(call[1], func(e string) bool { return strings.HasPrefix(e, "GIT_SSH_COMMAND=") })
+		allows := containsPair(call[0], "-c", "protocol.ssh.allow=always") || slices.ContainsFunc(call[1], func(e string) bool {
+			return strings.HasPrefix(e, "GIT_ALLOW_PROTOCOL=") && strings.Contains(e, "ssh")
+		})
+		if fetch {
+			fetches++
+		}
+		if hasCommand != fetch || allows != fetch {
+			t.Fatalf("SSH on a call that isn't the fetch, or none on the fetch: %q", call[0])
+		}
+	}
+	mu.Unlock()
+	if fetches != len(ids) {
+		t.Fatalf("%d fetches recorded", fetches)
+	}
 	_, authed, offered := e.server.stats()
-	if len(authed) != 3 || authedWith(e.server, e.key) != 3 {
+	if len(authed) != len(ids) || authedWith(e.server, e.key) != len(ids) {
 		t.Fatalf("authenticated with %v", authed)
 	}
 	for _, fp := range offered {
@@ -374,7 +413,7 @@ var (
 	// A file ssh opened, or tried to, for host keys: load_hostkeys'
 	// fopen (logged even for a missing file) and the lines naming a file
 	// a key was found in.
-	traceHostFile = regexp.MustCompile(`(?:fopen|in file|Found key in|known hosts file)\s+(/[^\s:]+)`)
+	traceHostFile = regexp.MustCompile(`(?:fopen|in file|Found key in|known hosts file)\s+(/[^\s:]+)|KnownHostsFile '[^']*' -> '([^']+)'`)
 )
 
 // checkTrace says what in a -vvv trace the built command shouldn't have
@@ -409,9 +448,10 @@ func checkTrace(trace, key, knownHosts string) []string {
 			continue // the command line itself
 		}
 		for _, m := range traceHostFile.FindAllStringSubmatch(line, -1) {
+			p := m[1] + m[2] // a file opened, or a KnownHostsFile option expanded
 			hostFiles++
-			if m[1] != knownHosts && m[1] != "/dev/null" {
-				bad = append(bad, "read host keys from "+m[1]+": "+strings.TrimSpace(line))
+			if p != knownHosts && p != "/dev/null" {
+				bad = append(bad, "read host keys from "+p+": "+strings.TrimSpace(line))
 			}
 		}
 	}

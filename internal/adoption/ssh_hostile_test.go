@@ -257,6 +257,14 @@ func TestSSHFileChecks(t *testing.T) {
 	} else {
 		t.Log("not root: the other-owner rows run in the development container")
 	}
+	// The copies' directory reaches SSH, so its path is checked too.
+	spacedStage := filepath.Join(t.TempDir(), "a stage")
+	if err := os.Mkdir(spacedStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkSSHFiles(e.local, spacedStage); err == nil || !strings.Contains(err.Error(), "the fetch stage's path") {
+		t.Fatalf("a stage path with a space: %v", err)
+	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			copies := filepath.Join(t.TempDir(), "copies")
@@ -335,9 +343,26 @@ func TestSSHPathsStayOutOfTheLog(t *testing.T) {
 	local := Local{SSHKeyFile: key, SSHKnownHosts: hosts}
 	m.Local = func(string) Local { return local }
 	var errs []string
+	// Every run removes its stages, the key copies among them.
+	stageEmpty := func(when string) {
+		t.Helper()
+		if entries, _ := os.ReadDir(g.Stage); len(entries) != 0 {
+			t.Fatalf("%s: %d stage directories left (key copies with them)", when, len(entries))
+		}
+	}
 	if _, err := m.Sync(bg, "docs"); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
+	stageEmpty("after a sync")
+	// The key copied, then the known-hosts file refused.
+	os.Chmod(e.knownHosts, 0o664)
+	if _, err := m.Sync(bg, "docs"); err == nil {
+		t.Fatal("synced with a group-writable known-hosts file")
+	} else {
+		errs = append(errs, err.Error())
+	}
+	stageEmpty("after a refused known-hosts file")
+	os.Chmod(e.knownHosts, 0o600)
 	// A wrong host key: SSH's warning names the known-hosts file.
 	if err := os.WriteFile(e.knownHosts, []byte(e.server.otherHostKeyLine(t)), 0o600); err != nil {
 		t.Fatal(err)
@@ -347,6 +372,7 @@ func TestSSHPathsStayOutOfTheLog(t *testing.T) {
 	} else {
 		errs = append(errs, err.Error())
 	}
+	stageEmpty("after a refused host key")
 	// The log line is cut to 512 bytes before SSH names the file, so the
 	// runner's own stderr is checked too: the warning there names the
 	// setting instead.
@@ -369,6 +395,7 @@ func TestSSHPathsStayOutOfTheLog(t *testing.T) {
 	} else {
 		errs = append(errs, err.Error())
 	}
+	stageEmpty("after a refused key")
 	text := log.String() + strings.Join(errs, "\n")
 	for _, p := range []string{key, hosts, e.key.path, e.knownHosts, filepath.Dir(e.key.path), links} {
 		resolved, _ := filepath.EvalSymlinks(p)
@@ -388,13 +415,15 @@ func TestSSHPathsStayOutOfTheLog(t *testing.T) {
 // would pass url.Parse (which lowercases it), be shown with no credential,
 // and never fetch.
 func TestCheckLocatorSchemeCase(t *testing.T) {
-	for _, l := range []string{"ssh://git@git.example.invalid/a.git", "https://git.example.invalid/a.git", "git@git.example.invalid:a.git"} {
+	for _, l := range []string{"ssh://git@git.example.invalid/a.git", "https://git.example.invalid/a.git", "git@git.example.invalid:a.git",
+		"git.example.invalid:a.git", "Deploy@git.example.invalid:a.git", "ssh://Deploy@git.example.invalid/a.git"} { // 2.x's forms too
 		if err := CheckLocator(l); err != nil {
 			t.Errorf("%s refused: %v", l, err)
 		}
 	}
 	for _, l := range []string{"SSH://git@git.example.invalid/a.git", "Ssh://git.example.invalid/a.git", "HTTPS://git.example.invalid/a.git",
-		"git+ssh://git.example.invalid/a.git", "ssh+git://git.example.invalid/a.git", "ext::sh -c touch% /tmp/x", "git://git.example.invalid/a.git"} {
+		"git+ssh://git.example.invalid/a.git", "-oProxyCommand=x@git.example.invalid:a.git", ".user@git.example.invalid:a.git",
+		"git.example.invalid:-oProxyCommand=x", "-git.example.invalid:a.git", "ssh+git://git.example.invalid/a.git", "ext::sh -c touch% /tmp/x", "git://git.example.invalid/a.git"} {
 		if CheckLocator(l) == nil {
 			t.Errorf("%s accepted", l)
 		}

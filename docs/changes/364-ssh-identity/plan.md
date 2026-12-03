@@ -115,6 +115,12 @@ path by device and inode, so another spelling of a directory (case on a
 case-insensitive volume, a firmlink) doesn't hide it. A macOS access
 control list isn't detected without cgo; `docs/server.md` says so.
 
+*As built, after the self-review:* `CheckLocator` takes 2.x's
+locator forms that migration keeps verbatim: `host:path` with no user,
+and user names with capitals. Without that, such a migrated SSH source
+was refused before Git ran and showed no credential, even with both
+settings set.
+
 **The Git runner** (`gitrun.go`, `git.go`).
 
 - `protocol.ssh.allow` becomes `never` on every call except an SSH
@@ -277,7 +283,7 @@ controls for `insteadOf` and submodules all follow this.
 | User SSH config | `~/.ssh/config` with `IdentityFile` of the authorized key, `ProxyCommand`, `LocalCommand` with `PermitLocalCommand`, `Include` and `Match exec`, each writing a marker | Configured key unauthorized: refused, no marker. Disposable home only |
 | User and system known hosts | The right host key in `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`, a wrong one in the configured file | Refused. Disposable home only |
 | No default identity | The file check mutated off, the configured key removed after the check, and a default-named authorized key (`id_ed25519`) in the home `ssh` would fall back to (container), or `-v` trace (host) | Refused; no identity file but the configured one is tried |
-| SSH trace (host, every `bin/ci`) | The exact built command plus `-v`, against the test server | The only `Reading configuration data` line is `/dev/null`; the only `load_hostkeys: fopen` lines are the configured known-hosts file and `/dev/null`; the only `identity file` line is the configured key |
+| SSH trace (host, every `bin/ci`) | The exact built command plus `-vvv` (as built: the plan check asked for `-vvv` and an allowlist of every known-hosts path it logs), against the test server | The only `Reading configuration data` line is `/dev/null`; the only `load_hostkeys: fopen` lines are the configured known-hosts file and `/dev/null`; the only `identity file` line is the configured key |
 
 The disposable-home rows skip, saying why, unless
 `MANDALORE_DISPOSABLE_HOME=1` is set and the process is UID 0 with home
