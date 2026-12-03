@@ -52,8 +52,9 @@ func installationKey(c Client) string {
 
 // observations counts calls and errors per installation, signet, UTC day,
 // tool and memory_context event, and keeps each installation's reported
-// Creed version and last Creed read. Nothing else: no prompts, arguments,
-// results, session IDs or addresses. Counts are kept in memory and flushed
+// Creed version and last Creed read, and when each duty was last seen and
+// whether by the first-prompt fallback. Nothing else: no prompts,
+// arguments, results, session IDs or addresses. Counts are kept in memory and flushed
 // to server.db once a minute and at close: every server.db write is shipped
 // by its backup stream, so a write per call would keep it busy.
 type observations struct {
@@ -64,6 +65,7 @@ type observations struct {
 	// their write commits.
 	flushMu sync.RWMutex
 	fit     map[fitKey]*fitState
+	duties  map[dutyKey]*dutyState
 	// unhealthy and nudged hold session-start bookkeeping in memory only,
 	// per installation and signet: the non-ok checks a session start has
 	// reported, and the UTC day of the last Creed pointer.
@@ -77,6 +79,21 @@ type obsCount struct{ calls, errors int }
 
 type fitKey struct{ installation, slug string }
 
+type dutyKey struct{ installation, slug, duty string }
+
+type dutyState struct {
+	seenAt         int64
+	viaFirstPrompt bool
+	dirty          bool
+}
+
+// DutySeen is when a duty was last seen carried out, and whether that was
+// a session's first prompt carrying the session-start block (#368).
+type DutySeen struct {
+	SeenAt         int64 `json:"seen_at"`
+	ViaFirstPrompt bool  `json:"via_first_prompt"`
+}
+
 type fitState struct {
 	version *int
 	readAt  *int64
@@ -84,7 +101,7 @@ type fitState struct {
 }
 
 func newObservations() *observations {
-	return &observations{pending: map[obsKey]*obsCount{}, fit: map[fitKey]*fitState{}, unhealthy: map[string]bool{}, nudged: map[string]string{}}
+	return &observations{pending: map[obsKey]*obsCount{}, fit: map[fitKey]*fitState{}, duties: map[dutyKey]*dutyState{}, unhealthy: map[string]bool{}, nudged: map[string]string{}}
 }
 
 func (o *observations) record(installation, slug, tool, event string, failed bool, now time.Time) {
@@ -126,8 +143,64 @@ func (o *observations) readCreed(installation, slug string, now time.Time) {
 	f.readAt, f.dirty = &at, true
 }
 
+// sawDuty records a duty seen now for an installation on a signet.
+func (o *observations) sawDuty(installation, slug, duty string, viaFirstPrompt bool, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.duties[dutyKey{installation, slug, duty}] = &dutyState{seenAt: now.UnixNano(), viaFirstPrompt: viaFirstPrompt, dirty: true}
+}
+
+// dutiesSeen is when each duty was last seen for an installation on a
+// signet, pending or flushed.
+func (o *observations) dutiesSeen(ctx context.Context, db *serverdb.Store, installation, slug string) (map[string]DutySeen, error) {
+	o.flushMu.RLock()
+	defer o.flushMu.RUnlock()
+	out := map[string]DutySeen{}
+	rows, err := db.DB.Reader.QueryContext(ctx, "SELECT duty, seen_at, via_first_prompt FROM installation_duties WHERE installation_id = ? AND signet_slug = ?", installation, slug)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var duty string
+		var d DutySeen
+		if err := rows.Scan(&duty, &d.SeenAt, &d.ViaFirstPrompt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[duty] = d
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for k, d := range o.duties {
+		if k.installation == installation && k.slug == slug {
+			out[k.duty] = DutySeen{SeenAt: d.seenAt, ViaFirstPrompt: d.viaFirstPrompt}
+		}
+	}
+	return out, nil
+}
+
+// pruneDuties forgets duty sightings before cutoff (Unix nanoseconds), in
+// memory and in server.db, as the observations task prunes old counts.
+func (o *observations) pruneDuties(ctx context.Context, db *serverdb.Store, cutoff int64) error {
+	o.flushMu.Lock()
+	defer o.flushMu.Unlock()
+	o.mu.Lock()
+	for k, d := range o.duties {
+		if d.seenAt < cutoff {
+			delete(o.duties, k)
+		}
+	}
+	o.mu.Unlock()
+	_, err := db.DB.Writer.ExecContext(ctx, "DELETE FROM installation_duties WHERE seen_at < ?", cutoff)
+	return err
+}
+
 // flush adds the pending counts to client_observations and writes changed
-// fits to installation_fit, in one transaction.
+// fits to installation_fit and duty sightings to installation_duties, in
+// one transaction.
 func (o *observations) flush(ctx context.Context, db *serverdb.Store) error {
 	o.flushMu.Lock()
 	defer o.flushMu.Unlock()
@@ -141,8 +214,15 @@ func (o *observations) flush(ctx context.Context, db *serverdb.Store) error {
 			f.dirty = false
 		}
 	}
+	duties := map[dutyKey]dutyState{}
+	for k, d := range o.duties {
+		if d.dirty {
+			duties[k] = *d
+			d.dirty = false
+		}
+	}
 	o.mu.Unlock()
-	if len(pending) == 0 && len(fits) == 0 {
+	if len(pending) == 0 && len(fits) == 0 && len(duties) == 0 {
 		return nil
 	}
 	err := db.DB.Transact(ctx, func(tx *sql.Tx) error {
@@ -157,6 +237,13 @@ func (o *observations) flush(ctx context.Context, db *serverdb.Store) error {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO installation_fit (installation_id, signet_slug, creed_version, creed_read_at) VALUES (?, ?, ?, ?)
 				ON CONFLICT (installation_id, signet_slug) DO UPDATE SET creed_version = coalesce(excluded.creed_version, creed_version), creed_read_at = coalesce(excluded.creed_read_at, creed_read_at)`,
 				k.installation, k.slug, f.version, f.readAt); err != nil {
+				return err
+			}
+		}
+		for k, d := range duties {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO installation_duties (installation_id, signet_slug, duty, seen_at, via_first_prompt) VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT (installation_id, signet_slug, duty) DO UPDATE SET seen_at = excluded.seen_at, via_first_prompt = excluded.via_first_prompt`,
+				k.installation, k.slug, k.duty, d.seenAt, d.viaFirstPrompt); err != nil {
 				return err
 			}
 		}
@@ -175,6 +262,12 @@ func (o *observations) flush(ctx context.Context, db *serverdb.Store) error {
 		}
 		for k := range fits {
 			o.fitOf(k).dirty = true
+		}
+		for k := range duties {
+			// A sighting since keeps its own, newer state.
+			if d := o.duties[k]; d != nil {
+				d.dirty = true
+			}
 		}
 		o.mu.Unlock()
 	}
@@ -315,17 +408,20 @@ type UpkeepBacklog struct {
 
 // InstallationFit is what the server has seen of the calling installation
 // over the last 14 days: duties it has seen carried out and not, the Creed
-// version it reported, and calls and errors by tool.
+// version it reported, and calls and errors by tool; and when it last saw
+// each duty, however long ago (up to the 90 days kept).
 type InstallationFit struct {
-	CreedVersion   *int           `json:"creed_version,omitempty"`
-	CurrentCreed   int            `json:"current_creed_version"`
-	Fitted         bool           `json:"fitted_to_current"`
-	CreedReadAt    *int64         `json:"creed_read_at,omitempty"`
-	DutiesObserved []string       `json:"duties_observed"`
-	DutiesMissing  []string       `json:"duties_missing"`
-	Calls          map[string]int `json:"calls"`
-	Errors         map[string]int `json:"errors"`
-	Notice         string         `json:"notice"`
+	CreedVersion   *int     `json:"creed_version,omitempty"`
+	CurrentCreed   int      `json:"current_creed_version"`
+	Fitted         bool     `json:"fitted_to_current"`
+	CreedReadAt    *int64   `json:"creed_read_at,omitempty"`
+	DutiesObserved []string `json:"duties_observed"`
+	DutiesMissing  []string `json:"duties_missing"`
+	// DutiesLastSeen has one entry per duty seen, keyed by duty ID.
+	DutiesLastSeen map[string]DutySeen `json:"duties_last_seen"`
+	Calls          map[string]int      `json:"calls"`
+	Errors         map[string]int      `json:"errors"`
+	Notice         string              `json:"notice"`
 }
 
 func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
@@ -382,11 +478,16 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 		return api.Failure("store.unavailable", "Cannot read observations.", true)
 	}
 	fit := InstallationFit{CurrentCreed: creed.Version, Calls: calls, Errors: errs, DutiesObserved: []string{}, DutiesMissing: []string{},
-		Notice: "Counts of calls by tool and memory_context event over the last 14 days; nothing of what was sent."}
+		Notice: "Counts of calls by tool and memory_context event over the last 14 days, and when each duty was last seen; nothing of what was sent."}
 	fit.CreedVersion, fit.CreedReadAt = srv.observations.fitted(ctx, srv.state, key, s.config.Slug)
 	fit.Fitted = fit.CreedVersion != nil && *fit.CreedVersion == creed.Version
+	if fit.DutiesLastSeen, err = srv.observations.dutiesSeen(ctx, srv.state, key, s.config.Slug); err != nil {
+		return api.Failure("store.unavailable", "Cannot read observations.", true)
+	}
+	since := srv.now().Add(-observeWindow).UnixNano()
 	for _, d := range creed.Duties {
-		seen := slices.ContainsFunc(dutyEvidence[d.ID], func(name string) bool { return calls[name] > 0 })
+		last, ok := fit.DutiesLastSeen[d.ID]
+		seen := ok && last.SeenAt >= since || slices.ContainsFunc(dutyEvidence[d.ID], func(name string) bool { return calls[name] > 0 })
 		if seen {
 			fit.DutiesObserved = append(fit.DutiesObserved, d.ID)
 		} else {
@@ -397,22 +498,46 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 	return api.Success(out)
 }
 
-// startNotices are the lines a session start gets (10-upkeep.md, surfacing
-// to agents; 06-creed-and-armorer.md, versioning): one per failing check,
-// one for all warnings, a one-time line for a check that recovered since a
-// session start reported it, the Creed-change line while the harness
-// reports an older version, and, once a day per installation, a pointer to
-// the Creed for a harness that reports none. No signet content.
-func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []string {
+// notice is one line of a session start's notices, with the one-time
+// state delivering it spends. Reading the notices changes nothing; only a
+// delivered line's spend runs (spendNotices), so a dropped answer, or a
+// line the size cap left out, spends nothing.
+type notice struct {
+	text string
+	// health lines are the only ones the size cap may leave out, lowest
+	// rank first; signet_status details every one of them.
+	health bool
+	rank   int
+	// spend runs under the observations' lock when the line is delivered;
+	// nil spends nothing.
+	spend func(o *observations)
+}
+
+// Health notices' ranks: the size cap leaves out the warnings line first,
+// then recovered lines, then failing checks, each from the last.
+const (
+	rankWarnings = iota
+	rankRecovered
+	rankFailing
+)
+
+// startNotices reads the lines a session start gets (10-upkeep.md,
+// surfacing to agents; 06-creed-and-armorer.md, versioning): one per
+// failing check, one for all warnings, a one-time line for a check that
+// recovered since a session start reported it, the Creed-change line while
+// the harness reports an older version, and, once a day per installation,
+// a pointer to the Creed for a harness that reports none. No signet
+// content. It changes nothing: spendNotices does, for the lines delivered.
+func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []notice {
 	srv := s.server
 	if srv == nil {
 		return nil
 	}
-	var out []string
+	var out []notice
 	key := installationKey(c)
+	o := srv.observations
 	if rows, err := srv.upkeep.Health(ctx); err == nil {
-		var warn []string
-		o := srv.observations
+		var warn, warnChecks []string
 		o.mu.Lock()
 		for _, r := range rows {
 			if r.Scope != s.config.Slug && r.Scope != serverdb.HealthScopeServer {
@@ -421,55 +546,154 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []
 			check := key + "\x00" + s.config.Slug + "\x00" + r.Scope + "\x00" + r.Check
 			switch r.State {
 			case serverdb.HealthFail:
-				out = append(out, fmt.Sprintf("Mandalore: %s failing since %s (%s). Tell the user.", r.Check, time.Unix(0, r.Since).UTC().Format(time.DateOnly), r.Message))
-				o.unhealthy[check] = true
+				out = append(out, notice{text: fmt.Sprintf("Mandalore: %s failing since %s (%s). Tell the user.", r.Check, time.Unix(0, r.Since).UTC().Format(time.DateOnly), r.Message),
+					health: true, rank: rankFailing, spend: func(o *observations) { o.unhealthy[check] = true }})
 			case serverdb.HealthWarn:
 				warn = append(warn, r.Check)
-				o.unhealthy[check] = true
+				warnChecks = append(warnChecks, check)
 			default:
 				if o.unhealthy[check] {
-					out = append(out, fmt.Sprintf("Mandalore: %s has recovered.", r.Check))
-					delete(o.unhealthy, check)
+					out = append(out, notice{text: fmt.Sprintf("Mandalore: %s has recovered.", r.Check),
+						health: true, rank: rankRecovered, spend: func(o *observations) { delete(o.unhealthy, check) }})
 				}
 			}
 		}
 		o.mu.Unlock()
 		if len(warn) > 0 {
 			sort.Strings(warn)
-			out = append(out, fmt.Sprintf("Mandalore: %d checks warn (%s); signet_status has details.", len(warn), strings.Join(warn, ", ")))
+			out = append(out, notice{text: fmt.Sprintf("Mandalore: %d checks warn (%s); signet_status has details.", len(warn), strings.Join(warn, ", ")),
+				health: true, rank: rankWarnings, spend: func(o *observations) {
+					for _, check := range warnChecks {
+						o.unhealthy[check] = true
+					}
+				}})
 		}
 	}
 	switch {
 	case in.CreedVersion != nil && *in.CreedVersion < creed.Version:
-		out = append(out, fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", *in.CreedVersion, creed.Version))
+		out = append(out, notice{text: fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", *in.CreedVersion, creed.Version)})
 	case in.CreedVersion == nil:
 		who, day := key+"\x00"+s.config.Slug, srv.now().UTC().Format(time.DateOnly)
-		srv.observations.mu.Lock()
-		first := srv.observations.nudged[who] != day
-		srv.observations.nudged[who] = day
-		srv.observations.mu.Unlock()
+		o.mu.Lock()
+		first := o.nudged[who] != day
+		o.mu.Unlock()
 		if first {
-			out = append(out, fmt.Sprintf("Mandalore has a Creed (v%d) saying when to call which tool: call creed_get to fit this harness, then pass creed_version here.", creed.Version))
+			out = append(out, notice{text: fmt.Sprintf("Mandalore has a Creed (v%d) saying when to call which tool: call creed_get to fit this harness, then pass creed_version here.", creed.Version),
+				spend: func(o *observations) { o.nudged[who] = day }})
 		}
 	}
 	// Open upkeep proposals: the session's bounty's, and the signet-wide
 	// ones (11-droid.md). A droid gets none: it doesn't decide.
 	if !c.Droid() {
-		out = append(out, s.proposalLines(in.Bounty)...)
+		for _, line := range s.proposalLines(in.Bounty) {
+			out = append(out, notice{text: line})
+		}
 	}
 	return out
 }
 
+// spendNotices spends the one-time state of delivered notices.
+func (s *signet) spendNotices(notices []notice) {
+	if s.server == nil {
+		return
+	}
+	o := s.server.observations
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, n := range notices {
+		if n.spend != nil {
+			n.spend(o)
+		}
+	}
+}
+
+// contextStartMaxBytes caps a session start's whole text: header, notices
+// and scopes. Notices come first; the scopes list fills the room left.
+const contextStartMaxBytes = contextMaxBytes
+
+// noticeBytes is what notices add to a text: each line and its newline.
+func noticeBytes(notices []notice) int {
+	n := 0
+	for _, x := range notices {
+		n += 1 + len(x.text)
+	}
+	return n
+}
+
+// moreNotices is the line that stands for the health notices the size cap
+// left out.
+func moreNotices(n int) string {
+	return fmt.Sprintf("Mandalore: %d more health notices didn't fit; signet_status has details.", n)
+}
+
+// fitNotices keeps the notices that fit in room bytes. Lines other than
+// health lines (the Creed line, proposal counts: a few short lines of fixed
+// form) always stay. When the health lines don't all fit, room for the
+// moreNotices line is reserved and health lines are left out, the
+// warnings line first, then recovered lines, then failing checks, each
+// from the last, until the rest fit; the moreNotices line follows the
+// health lines kept. The order of the lines kept doesn't change.
+func fitNotices(notices []notice, room int) []notice {
+	if noticeBytes(notices) <= room {
+		return notices
+	}
+	var health []int
+	for i, n := range notices {
+		if n.health {
+			health = append(health, i)
+		}
+	}
+	if len(health) == 0 {
+		return notices
+	}
+	// Left-out order: lowest rank first, the last of a rank first.
+	sort.SliceStable(health, func(a, b int) bool {
+		x, y := notices[health[a]], notices[health[b]]
+		if x.rank != y.rank {
+			return x.rank < y.rank
+		}
+		return health[a] > health[b]
+	})
+	size := noticeBytes(notices) + 1 + len(moreNotices(len(health)))
+	out := map[int]bool{}
+	for _, i := range health {
+		if size <= room {
+			break
+		}
+		out[i] = true
+		size -= 1 + len(notices[i].text)
+	}
+	kept := []notice{}
+	placed := false
+	for i, n := range notices {
+		if !n.health && !placed {
+			kept = append(kept, notice{text: moreNotices(len(out))})
+			placed = true
+		}
+		if !out[i] {
+			kept = append(kept, n)
+		}
+	}
+	if !placed {
+		kept = append(kept, notice{text: moreNotices(len(out))})
+	}
+	return kept
+}
+
 // withNotices puts notice lines right after the context's header line.
-func withNotices(text string, notices []string) string {
+func withNotices(text string, notices []notice) string {
 	if len(notices) == 0 {
 		return text
 	}
+	lines := make([]string, len(notices))
+	for i, n := range notices {
+		lines[i] = n.text
+	}
 	if text == "" {
-		return contextHeader + "\n" + strings.Join(notices, "\n")
+		return contextHeader + "\n" + strings.Join(lines, "\n")
 	}
 	head, rest, _ := strings.Cut(text, "\n")
-	out := head + "\n" + strings.Join(notices, "\n")
+	out := head + "\n" + strings.Join(lines, "\n")
 	if rest != "" {
 		out += "\n" + rest
 	}
@@ -507,6 +731,17 @@ func (s *signet) observe(c Client, name string, raw []byte, res *sdk.CallToolRes
 		}
 		if json.Unmarshal(raw, &in) == nil && in.DerivedFrom != nil {
 			event = "derived"
+		}
+	}
+	if res != nil && !res.IsError {
+		call := name
+		if event != "" {
+			call += ":" + event
+		}
+		for duty, evidence := range dutyEvidence {
+			if slices.Contains(evidence, call) {
+				s.server.observations.sawDuty(installationKey(c), s.config.Slug, duty, false, s.server.now())
+			}
 		}
 	}
 	if !countedTool(name) {

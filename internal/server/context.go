@@ -42,6 +42,9 @@ type ContextInput struct {
 	Shape        string        `json:"shape,omitempty" jsonschema:"hook-json (the default): Claude Code hook output JSON wrapping the text; text: the text alone."`
 	Bounty       *memory.Scope `json:"bounty,omitempty" jsonschema:"The session's bounty, a project, account or task scope, as a hint."`
 	CreedVersion *int          `json:"creed_version,omitempty" jsonschema:"The Creed version this harness was fitted to (creed_get)."`
+	// startRoom, when above 0, also bounds a start's text before its
+	// notices go in: the room the notices leave under contextStartMaxBytes.
+	startRoom int
 }
 
 // Function words (memory.IsFunctionWord) and a few common verbs match nearly
@@ -652,9 +655,13 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 		scopes = nil
 	}
 	list := "Scopes:"
+	room := budget
+	if in.startRoom > 0 {
+		room = min(room, in.startRoom)
+	}
 	for _, s := range scopes {
 		entry := fmt.Sprintf(" %s %s (%d);", s.Scope.Kind, s.Scope.ID, s.RecordCount)
-		if len(out)+1+len(list)+len(entry) > budget {
+		if len(out)+1+len(list)+len(entry) > room {
 			break
 		}
 		list += entry

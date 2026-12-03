@@ -299,7 +299,7 @@ func TestSessionStartCreedChange(t *testing.T) {
 	old := creed.Version - 1
 	lines := s.signets["/mcp"].startNotices(context.Background(), Client{ID: "c1"}, ContextInput{CreedVersion: &old})
 	want := fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", old, creed.Version)
-	if !slices.Contains(lines, want) {
+	if !slices.ContainsFunc(lines, func(n notice) bool { return n.text == want }) {
 		t.Fatalf("lines %v", lines)
 	}
 }
@@ -484,6 +484,24 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	}
 	if fit["creed_read_at"] == nil {
 		t.Error("the Creed read wasn't recorded")
+	}
+
+	// A harness that can't call tools at session start wires only the
+	// prompt duty (#368): its first prompt carries the session-start block,
+	// its second doesn't, and signet_status says the first prompt covered
+	// session-start.
+	e.server.upkeep.SetHealth(context.Background(), serverdb.HealthScopeServer, "synthetic check", serverdb.HealthFail, "synthetic failure", e.server.now().UnixNano())
+	prompt := map[string]any{"prompt": "When should the plum trees be pruned?", "shape": "text", "session": "prompt-only-session-0001"}
+	name, args = duty("prompt", prompt)
+	if _, text := call(t, session, name, args); !strings.Contains(text, "synthetic check failing") || !strings.Contains(text, "Prune the plum trees in summer") {
+		t.Fatalf("a prompt-only session's first prompt: %s", text)
+	}
+	if _, text := call(t, session, name, args); strings.Contains(text, "Mandalore:") {
+		t.Fatalf("a prompt-only session's second prompt: %s", text)
+	}
+	fit = okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any)
+	if start := fit["duties_last_seen"].(map[string]any)["session-start"].(map[string]any); start["via_first_prompt"] != true {
+		t.Fatalf("session-start last seen: %v", start)
 	}
 }
 

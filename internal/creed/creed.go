@@ -15,7 +15,7 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 8
+	Version  = 9
 	Revision = 0
 )
 
@@ -34,12 +34,13 @@ type Duty struct {
 // (version 4), to-dos and attachments (version 5), and chain codes with
 // cite (version 6: #330 PRs 5 and 6, released together), adopted items
 // with derive (version 7: #349 PR 5), and to-dos left out of 3.0 (version
-// 8: #366, todo_save gone).
+// 8: #366, todo_save gone), and the first prompt covering session-start,
+// with creed_version on the prompt duty (version 9: #368).
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
-	{ID: "prompt", Trigger: "Each user prompt", Call: "memory_context", Args: map[string]any{"event": "prompt"},
-		Why: "Relevant memory without the model having to ask."},
+	{ID: "prompt", Trigger: "Each user prompt", Call: "memory_context", Args: map[string]any{"event": "prompt", "creed_version": Version},
+		Why: "Relevant memory without the model having to ask. Pass the session's ID as session: a session's first prompt then also carries the session-start block when the session hasn't had it."},
 	{ID: "decision", Trigger: "The user confirms a decision, preference or fact", Call: "memory_save",
 		Why: "So the next session knows it. Search first and correct the existing record rather than add a duplicate."},
 	{ID: "pre-compact", Trigger: "Before the harness compacts or ends a session", Call: "memory_context", Args: map[string]any{"event": "pre-compact"},

@@ -52,7 +52,7 @@ state before acting on it, and treat conflicting records as unsettled.
 | Duty | When | Call | Why |
 | --- | --- | --- | --- |
 | `session-start` | A session starts | `memory_context` with `event: session-start` and your `creed_version`; with a bounty, also `bounty_prime` | Start from what is known, and see notices |
-| `prompt` | Each user prompt | `memory_context` with `event: prompt` | Relevant memory without the model having to ask |
+| `prompt` | Each user prompt | `memory_context` with `event: prompt`, the session's ID as `session`, and your `creed_version` | Relevant memory without the model having to ask |
 | `decision` | The user confirms a decision, preference or fact | `memory_save`, correcting rather than duplicating | So the next session knows it |
 | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `event: pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
 | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps the bounty's state current |
@@ -93,6 +93,19 @@ consent: read this Creed, read the harness's configuration (hooks,
 settings, instructions), wire each duty to the harness's own mechanism (a
 hook, a rule in its instructions, or a scheduled job), and apply the
 changes where the harness allows. Pass `creed_version` on `memory_context`
-so Mandalore can tell when this Creed changes. After a few sessions,
-`signet_status` shows which duties the server has seen this harness carry
-out and which it hasn't.
+so Mandalore can tell when this Creed changes.
+
+Where a harness can't call tools when a session starts (some refuse hooks
+that call tools before their MCP servers connect), the first prompt covers
+`session-start`: a session's first `memory_context` with `event: prompt`
+and a `session` ID also carries the session-start block (notices and
+scopes) when the session hasn't had it. Then wire only the prompt duty for
+it; a session that does call `session-start` doesn't get the block again.
+
+Verify a fit in a fresh session, never by calling a tool by hand: start a
+new session in the fitted harness, send a prompt, then read
+`signet_status`. Its `duties_last_seen` gives, per duty, when the server
+last saw this harness carry it out, and for `session-start` whether the
+first prompt covered it (`via_first_prompt`). A duty whose time is before
+the fresh session isn't wired. `duties_observed` lists the duties seen in
+the last 14 days.

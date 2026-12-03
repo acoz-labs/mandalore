@@ -200,11 +200,25 @@ CREATE TABLE oauth_meta (
 ) STRICT;
 `
 
+// tablesV5 (#368) keeps when each installation last carried out each
+// Creed duty on a signet, and whether a session's first prompt carried the
+// session-start block for it.
+const tablesV5 = `
+CREATE TABLE installation_duties (
+  installation_id  TEXT NOT NULL,
+  signet_slug      TEXT NOT NULL,
+  duty             TEXT NOT NULL,
+  seen_at          INTEGER NOT NULL,
+  via_first_prompt INTEGER NOT NULL CHECK (via_first_prompt IN (0, 1)),
+  PRIMARY KEY (installation_id, signet_slug, duty)
+) STRICT;
+`
+
 // Kind is server.db's schema history.
 var Kind = sqlstore.Kind{
 	Name:          "server",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2), sqlstore.Exec(tablesV3), sqlstore.Exec(tablesV4)},
+	Steps:         []sqlstore.Step{sqlstore.Exec(tablesV1), sqlstore.Exec(tablesV2), sqlstore.Exec(tablesV3), sqlstore.Exec(tablesV4), sqlstore.Exec(tablesV5)},
 }
 
 // Store is one open server.db.

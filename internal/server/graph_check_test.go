@@ -81,6 +81,14 @@ func TestGraphFaultReachesTheNextSessionStart(t *testing.T) {
 	if strings.Contains(start, "Synthetic") || strings.Contains(start, "rev-crossparent") {
 		t.Errorf("the session start shows signet content:\n%s", start)
 	}
+	// A prompt-only session hears the same on its first prompt, and again
+	// on the next: nothing counts as its session start (#368).
+	for i := range 2 {
+		_, prompt := call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "Synthetic first decision?", "session": "unreadable-session-0001", "shape": "text"})
+		if !strings.Contains(prompt, unreadableLine) || !strings.Contains(prompt, "Mandalore: database check failing since") || strings.Contains(prompt, "Synthetic") {
+			t.Errorf("prompt %d on an unreadable signet:\n%s", i+1, prompt)
+		}
+	}
 	// Invalid input is still an error, not the fallback.
 	if _, text := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "budget_bytes": 1}); !strings.Contains(text, "input.invalid") {
 		t.Errorf("a bad budget at start: %s", text)

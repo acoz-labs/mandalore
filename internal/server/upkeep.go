@@ -206,6 +206,9 @@ func (s *Server) tasks() []upkeep.Task {
 		if _, err := s.state.DB.Writer.ExecContext(ctx, "DELETE FROM client_observations WHERE day < ?", cutoff); err != nil {
 			return &upkeep.Result{State: serverdb.HealthWarn, Message: "old client observations could not be pruned"}
 		}
+		if err := s.observations.pruneDuties(ctx, s.state, s.now().AddDate(0, 0, -observationDays).UnixNano()); err != nil {
+			return &upkeep.Result{State: serverdb.HealthWarn, Message: "old client observations could not be pruned"}
+		}
 		return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("client observations older than %d days pruned", observationDays)}
 	})
 	if s.oauth != nil {

@@ -21,7 +21,8 @@ const (
 
 // contextSessions remembers, per installation, client scope and session, the
 // revisions memory_context has injected, so one session gets each revision
-// once; a record revised since gets its new revision. It holds only revision
+// once; a record revised since gets its new revision; and whether it has
+// had its session-start block, so only its first prompt carries one. It holds only revision
 // IDs, in memory: nothing is persisted and a restart forgets every session.
 // Without a session, every call is independent. The signet's mu guards it.
 type contextSessions struct {
@@ -32,7 +33,10 @@ type contextSessions struct {
 type contextSession struct {
 	injected map[string]bool
 	scopes   bool // listed already
-	used     time.Time
+	// started: the session has had a session-start answer, or the block
+	// on its first prompt (#368).
+	started bool
+	used    time.Time
 }
 
 // session returns the session's memory, or nil when the call names none.
@@ -92,4 +96,12 @@ func (s *contextSession) delivered(r contextResult) {
 		}
 	}
 	s.scopes = s.scopes || r.listed
+}
+
+// markStarted records that the session has had its session-start block.
+// A nil session records nothing.
+func (s *contextSession) markStarted() {
+	if s != nil {
+		s.started = true
+	}
 }
