@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/adoption"
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/embedder"
@@ -51,6 +52,10 @@ type signet struct {
 	// refreshes them through its own read-only view, outside mu.
 	foundlings foundlings.Config
 	canon      *foundlings.Manager
+	// adoption applies this signet's adoption runs; pulls schedules its
+	// pulled sources (08-adopting-foundlings.md).
+	adoption *adoption.Runner
+	pulls    *adoption.Manager
 
 	mu       sync.Mutex
 	devices  map[string]string // Client.device() → enrolled device ID
@@ -84,6 +89,8 @@ type signet struct {
 // how often upkeep looks for due tasks.
 type timing struct {
 	debounce, canon, upkeep, embedIdle, observe time.Duration
+	// adopt is how often the pull manager looks for due sources.
+	adopt time.Duration
 }
 
 // canonTransport rewrites canon source locators to local test remotes. Only
@@ -167,6 +174,19 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 		}
 		s.canon = foundlings.NewConfigured(view, s.foundlings)
 	}
+	store, err := m.Store()
+	if err == nil {
+		s.adoption, err = adoption.Open(store, m.LocalDir(), sc.adoptionLimits(), logger)
+	}
+	if err != nil {
+		if s.canon != nil {
+			s.canon.Close()
+		}
+		m.Close()
+		return nil, fmt.Errorf("signet %s: cannot open its adoption staging", sc.Slug)
+	}
+	s.pulls = &adoption.Manager{Runner: s.adoption, Store: store, Local: sc.local, CanonEvery: c.canonInterval(), Log: logger,
+		Adapters: map[string]adoption.Adapter{"folder": adoption.Folder{Avoid: []string{filepath.Dir(sc.Database), m.LocalDir()}}}}
 	for id, root := range sc.Legacy {
 		if _, err := os.ReadDir(root); err != nil {
 			logger.Printf("signet %s: legacy %s root unreadable; its reads report unavailable", sc.Slug, id)

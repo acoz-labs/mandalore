@@ -76,6 +76,9 @@ type AdoptionSlice struct {
 	Deletes    []string
 	Done       *AdoptionCounts
 	At         int64
+	// Pin, with Done, records the pin a legacy source was first read at
+	// (a folder's digest), when the source has none yet.
+	PinAlgorithm, Pin string
 }
 
 var (
@@ -108,6 +111,8 @@ const (
 	sqlDoneGeneration  = "SELECT coalesce(max(generation), 0) FROM adoption_runs WHERE source_id = ? AND kind = 'full-replace' AND state = 'done'"
 	sqlRunningRuns     = "SELECT count(*) FROM adoption_runs WHERE source_id = ? AND state = 'running'"
 	sqlRunState        = "SELECT state FROM adoption_runs WHERE run_id = ?"
+	sqlLastFullStart   = "SELECT coalesce(max(started_at), 0) FROM adoption_runs WHERE source_id = ? AND kind = 'full-replace'"
+	sqlLastFullDone    = "SELECT coalesce(max(finished_at), 0) FROM adoption_runs WHERE source_id = ? AND kind = 'full-replace' AND state = 'done'"
 	sqlLastRun         = `SELECT run_id, kind, state, coalesce(generation, 0), started_at, finished_at, counts, error
 		FROM adoption_runs WHERE source_id = ? ORDER BY started_at DESC, run_id DESC LIMIT 1`
 )
@@ -644,6 +649,25 @@ func (s *Store) ApplyAdoptionSlice(sl AdoptionSlice) (AdoptionCounts, error) {
 			}
 			counts.Deleted++
 		}
+		if sl.Done != nil && sl.Pin != "" {
+			src, err := scanAdoptionSource(tx.QueryRowContext(bg, sqlAdoptionSource+" WHERE source_id = ?", sl.SourceID))
+			if err != nil {
+				return err
+			}
+			if src.Pin == "" {
+				if err := record(); err != nil {
+					return err
+				}
+				src.Pin, src.PinAlgorithm = sl.Pin, sl.PinAlgorithm
+				if _, err := tx.ExecContext(bg, "UPDATE adoption_sources SET pin_algorithm = ?, pin = ?, updated_write = ? WHERE source_id = ?",
+					src.PinAlgorithm, src.Pin, tx.WriteID, sl.SourceID); err != nil {
+					return err
+				}
+				if err := putSourceRevision(tx, src, "first sync's pin"); err != nil {
+					return err
+				}
+			}
+		}
 		if sl.Done != nil {
 			b, err := json.Marshal(sl.Done)
 			if err != nil {
@@ -711,4 +735,77 @@ func (s *Store) AdoptionSummary(sourceID string) (int, *AdoptionRunSummary, erro
 		return out, nil
 	})
 	return r.n, r.run, err
+}
+
+// AdoptionScheduleRow is what the pull manager decides by: an active
+// source, when it last began a full replace, when one last finished done,
+// and when its settings last changed.
+type AdoptionScheduleRow struct {
+	Source      AdoptionSource
+	LastStarted int64 // 0: never
+	LastDone    int64 // finished_at of the last done full replace; 0: never
+	ChangedAt   int64 // the time of the source's updated_write
+}
+
+// AdoptionSchedule lists every active source with its schedule.
+func (s *Store) AdoptionSchedule() ([]AdoptionScheduleRow, error) {
+	if s.db == nil {
+		return nil, errors.New("adoption needs a signet.db signet")
+	}
+	return readTx(s.db, func(q querier) ([]AdoptionScheduleRow, error) {
+		rows, err := q.QueryContext(bg, sqlAdoptionSource+" WHERE state = 'active' ORDER BY source_id")
+		if err != nil {
+			return nil, err
+		}
+		var out []AdoptionScheduleRow
+		for rows.Next() {
+			src, err := scanAdoptionSource(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, AdoptionScheduleRow{Source: src})
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+		for i := range out {
+			id := out[i].Source.ID
+			if err := q.QueryRowContext(bg, sqlLastFullStart, id).Scan(&out[i].LastStarted); err != nil {
+				return nil, err
+			}
+			if err := q.QueryRowContext(bg, sqlLastFullDone, id).Scan(&out[i].LastDone); err != nil {
+				return nil, err
+			}
+			if err := q.QueryRowContext(bg, "SELECT w.at FROM adoption_sources s JOIN writes w ON w.write_id = s.updated_write WHERE s.source_id = ?", id).Scan(&out[i].ChangedAt); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	})
+}
+
+// PruneAdoptionRuns deletes runs that ended before cutoff, keeping each
+// source's latest ended run, and says how many it deleted.
+func (s *Store) PruneAdoptionRuns(cutoff int64) (int, error) {
+	if s.db == nil {
+		return 0, errors.New("adoption needs a signet.db signet")
+	}
+	n := 0
+	err := s.withAdoptionLock(func() error {
+		tx, err := s.db.writing()
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(bg, `DELETE FROM adoption_runs WHERE state != 'running' AND finished_at < ?
+			AND run_id NOT IN (SELECT (SELECT r.run_id FROM adoption_runs r WHERE r.source_id = s.source_id AND r.state != 'running'
+				ORDER BY r.started_at DESC, r.run_id DESC LIMIT 1) FROM adoption_sources s)`, cutoff)
+		if err != nil {
+			return err
+		}
+		m, err := res.RowsAffected()
+		n = int(m)
+		return err
+	})
+	return n, err
 }

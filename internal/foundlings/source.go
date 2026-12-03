@@ -31,6 +31,22 @@ const maxEntries = 30000
 var ErrChanged = errors.New("reference content or identity changed; inspect and explicitly repin or reconnect before using it")
 var ErrUnavailable = errors.New("reference is unavailable or unsupported; inspect the selected local source")
 
+// ErrRefused and ErrBounds classify the other refusals of a folder read
+// (a symlink or special file, a path or text 2.x refuses; a bound
+// exceeded) without changing the messages 2.x shows.
+var (
+	ErrRefused = errors.New("reference content refused")
+	ErrBounds  = errors.New("reference exceeds its bounds")
+)
+
+type classified struct {
+	msg  string
+	kind error
+}
+
+func (e classified) Error() string        { return e.msg }
+func (e classified) Is(target error) bool { return target == e.kind }
+
 type Observation struct {
 	Root          string                 `json:"local_root"`
 	Source        memory.FoundlingSource `json:"source"`
@@ -161,17 +177,17 @@ func observeOnce(ctx context.Context, source memory.FoundlingSource, root string
 		}
 		entries++
 		if entries > maxEntries || depth > 64 {
-			return errors.New("reference directory enumeration exceeds its bounds")
+			return classified{"reference directory enumeration exceeds its bounds", ErrBounds}
 		}
 		if name != "." && !relative(name) {
-			return errors.New("unsupported reference-relative path")
+			return classified{"unsupported reference-relative path", ErrRefused}
 		}
 		st, err := confined.Lstat(name)
 		if err != nil {
 			return err
 		}
 		if st.Mode()&os.ModeSymlink != 0 || (!st.IsDir() && !st.Mode().IsRegular()) {
-			return errors.New("reference contains a symlink or special file")
+			return classified{"reference contains a symlink or special file", ErrRefused}
 		}
 		if excluded(name) {
 			s.View.Excluded++
@@ -220,9 +236,13 @@ func observeOnce(ctx context.Context, source memory.FoundlingSource, root string
 	return s, nil
 }
 
+// beforeOpen runs between a file's Lstat and its open; a test swaps the
+// file there.
+var beforeOpen func(name string)
+
 func readRegular(root *os.Root, name string) ([]byte, error) {
 	if !relative(name) {
-		return nil, errors.New("invalid reference locator")
+		return nil, classified{"invalid reference locator", ErrRefused}
 	}
 	// Check every component, including Git-selected paths not visited by a walk.
 	parts := strings.Split(name, "/")
@@ -237,7 +257,10 @@ func readRegular(root *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() || st.Size() > MaxFileBytes {
-		return nil, errors.New("reference file must be regular and at most 4 MiB")
+		return nil, classified{"reference file must be regular and at most 4 MiB", ErrBounds}
+	}
+	if beforeOpen != nil {
+		beforeOpen(name)
 	}
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -253,20 +276,60 @@ func readRegular(root *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	if len(b) > MaxFileBytes {
-		return nil, errors.New("reference file exceeds 4 MiB")
+		return nil, classified{"reference file exceeds 4 MiB", ErrBounds}
 	}
 	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-		return nil, errors.New("reference text must be UTF-8 without binary NUL bytes")
+		return nil, classified{"reference text must be UTF-8 without binary NUL bytes", ErrRefused}
 	}
 	return b, nil
 }
 
 func (s *snapshot) add(name string, data []byte) error {
 	if len(s.Documents) >= MaxFiles || len(data) > MaxSourceBytes-s.View.Bytes {
-		return errors.New("reference selection exceeds 10000 files or 64 MiB")
+		return classified{"reference selection exceeds 10000 files or 64 MiB", ErrBounds}
 	}
 	s.Documents[name] = data
 	s.View.Files++
 	s.View.Bytes += len(data)
 	return nil
+}
+
+// FolderSnapshot is a folder as 2.x reads it: its eligible documents (2.x's
+// set: Markdown, plain text and JSON, no dotfiles or excluded names), their
+// digest (a legacy folder's pin, the same as 2.x's), and how many entries
+// were excluded.
+type FolderSnapshot struct {
+	Documents map[string][]byte
+	Digest    string
+	Excluded  int
+}
+
+// ReadFolder reads a folder for 3.0 adoption with 2.x's reader and rules,
+// unchanged, so a 2.x pin verifies: two walks that must match, every
+// component Lstat'ed, files opened O_NOFOLLOW|O_NONBLOCK under os.Root and
+// checked with SameFile, and 2.x's bounds. A root that overlaps any of
+// avoid (the signet's folder and local directory) is refused.
+func ReadFolder(ctx context.Context, root string, avoid []string) (FolderSnapshot, error) {
+	resolved, err := canonicalDirectory(root)
+	if err != nil {
+		return FolderSnapshot{}, err
+	}
+	for _, dir := range avoid {
+		if overlapping(resolved, dir) {
+			return FolderSnapshot{}, classified{"the folder overlaps the signet's own directories", ErrRefused}
+		}
+	}
+	source := memory.FoundlingSource{Kind: "local"}
+	first, err := observeOnce(ctx, source, resolved)
+	if err != nil {
+		return FolderSnapshot{}, err
+	}
+	second, err := observeOnce(ctx, source, resolved)
+	if err != nil {
+		return FolderSnapshot{}, err
+	}
+	if first.View != second.View {
+		return FolderSnapshot{}, ErrChanged
+	}
+	return FolderSnapshot{Documents: second.Documents, Digest: second.View.ContentSHA256, Excluded: second.View.Excluded}, nil
 }

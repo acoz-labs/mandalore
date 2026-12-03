@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS runs (
   planned    INTEGER NOT NULL DEFAULT 0,  -- 1 once commit's first plan set the counts below
   upserts    INTEGER NOT NULL DEFAULT 0,
   deletes    INTEGER NOT NULL DEFAULT 0,
-  unchanged  INTEGER NOT NULL DEFAULT 0
+  unchanged  INTEGER NOT NULL DEFAULT 0,
+  pin_algorithm TEXT NOT NULL DEFAULT '',  -- a legacy source's first pin, recorded at commit
+  pin        TEXT NOT NULL DEFAULT ''
 ) STRICT;
 -- current is a committing run's copy of the source's item hashes, and plan
 -- what commit applies: both rebuilt each time commit starts or resumes, so
@@ -97,6 +99,7 @@ type stagedRun struct {
 	Generation, Deadline           int64
 	Committing                     bool
 	Items, Bytes, Refused, Skipped int64
+	PinAlgorithm, Pin              string
 }
 
 func (s *staging) begin(ctx context.Context, r stagedRun) error {
@@ -109,8 +112,9 @@ var errNoStagedRun = errors.New("no staged run")
 
 func (s *staging) run(ctx context.Context, runID string) (stagedRun, error) {
 	var r stagedRun
-	err := s.db.QueryRowContext(ctx, `SELECT run_id, source_id, generation, deadline, committing, items, bytes, refused, skipped
-		FROM runs WHERE run_id = ?`, runID).Scan(&r.RunID, &r.SourceID, &r.Generation, &r.Deadline, &r.Committing, &r.Items, &r.Bytes, &r.Refused, &r.Skipped)
+	err := s.db.QueryRowContext(ctx, `SELECT run_id, source_id, generation, deadline, committing, items, bytes, refused, skipped, pin_algorithm, pin
+		FROM runs WHERE run_id = ?`, runID).Scan(&r.RunID, &r.SourceID, &r.Generation, &r.Deadline, &r.Committing, &r.Items, &r.Bytes, &r.Refused, &r.Skipped,
+		&r.PinAlgorithm, &r.Pin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, errNoStagedRun
 	}
@@ -191,6 +195,11 @@ func (s *staging) stage(ctx context.Context, runID string, items []memory.Adopte
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *staging) setPin(ctx context.Context, runID, alg, pin string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE runs SET pin_algorithm = ?, pin = ? WHERE run_id = ?", alg, pin, runID)
+	return err
 }
 
 func (s *staging) markCommitting(ctx context.Context, runID string) error {

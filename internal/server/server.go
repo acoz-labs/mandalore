@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/adoption"
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
@@ -55,6 +56,10 @@ type Server struct {
 	// its backup loops.
 	refreshing, delivering sync.WaitGroup
 	closed                 atomic.Bool
+	// pullSlots bounds adoption pulls server-wide; adopting tracks the
+	// pull loop Start runs.
+	pullSlots chan struct{}
+	adopting  sync.WaitGroup
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. yielded is a test hook, called while it waits.
@@ -83,7 +88,7 @@ type Server struct {
 	unembeddable sync.Map
 }
 
-var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle, observe: time.Minute}
+var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle, observe: time.Minute, adopt: time.Minute}
 
 // openServerDB opens the server's state, creating it for a server that was
 // never migrated.
@@ -123,7 +128,10 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if t.canon == 0 {
 		t.canon = c.canonInterval()
 	}
-	s := &Server{config: c, timing: t, started: time.Now(), log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
+	if t.adopt == 0 {
+		t.adopt = time.Minute
+	}
+	s := &Server{config: c, timing: t, started: time.Now(), pullSlots: make(chan struct{}, adoption.MaxConcurrentPulls), log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
 	public, _ := url.Parse(c.PublicURL)
 	_, port, _ := net.SplitHostPort(c.Listen)
 	s.hosts[strings.ToLower(public.Host)] = true
@@ -202,6 +210,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			return fail(err)
 		}
 		g.inflight, g.lookups, g.matrix, g.embed, g.server = &s.inflight, &s.lookups, embedder.NewMatrix(), s.embed, s
+		g.pulls.Slots = s.pullSlots
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
 	if c.Backup != nil {
@@ -259,6 +268,9 @@ func (s *Server) Close() error {
 		}
 		if g.canon != nil {
 			errs = append(errs, g.canon.Close())
+		}
+		if g.adoption != nil {
+			errs = append(errs, g.adoption.Close())
 		}
 		errs = append(errs, g.memory.Close())
 	}
@@ -349,6 +361,11 @@ func (s *Server) Start(ctx context.Context) {
 		defer s.upkeeping.Done()
 		sched.Run(ctx, s.timing.upkeep)
 	}()
+	s.adopting.Add(1)
+	go func() {
+		defer s.adopting.Done()
+		s.adoptLoop(ctx)
+	}()
 	s.observing.Add(1)
 	go func() {
 		defer s.observing.Done()
@@ -389,6 +406,7 @@ func (s *Server) now() time.Time {
 func (s *Server) wait() {
 	s.delivering.Wait()
 	s.refreshing.Wait()
+	s.adopting.Wait()
 	s.upkeeping.Wait()
 	s.embedding.Wait()
 	s.observing.Wait()

@@ -180,6 +180,42 @@ provenance.
   allow-list with the search changes that fuse them with records (PR 5),
   not before, so no vectors are computed for items nothing ranks yet.
 
+### Build decisions (#349 PR 3)
+
+- **Scheduling.** One loop per server looks for due sources every
+  minute. A canon source is due every `canon_refresh_minutes` (default
+  10) since its last full replace began. A legacy source is due once at
+  its pin, and again after its settings change; it counts as synced once a
+  full replace finished done after its settings last changed, and until
+  then a failed run is retried every `canon_refresh_minutes` (the plan
+  review's low: without it, a legacy source whose first run failed would
+  never converge). Sources added by the admin CLI are seen on the next
+  minute, with no restart.
+- **Concurrency.** At most four pulls at once across the server, each
+  holding its source's run lock (a push to the source is refused while it
+  runs), each reading under the pull deadline without the writer. The
+  commit isn't bound by the deadline; once begun it finishes. Adoption
+  writes from several pulls wait for the writer up to 2 s behind any write,
+  rather than failing at once; tool writes still wait out only adoption
+  writes.
+- **The folder adapter** is 2.x's folder reader, exported from the 2.x
+  foundling package rather than copied, with its rules and open discipline
+  unchanged: two walks that must match, every component `Lstat`ed, files
+  opened `O_NOFOLLOW|O_NONBLOCK` under `os.Root` and checked with
+  `SameFile`, depth 64, 30,000 entries, 4 MiB a file, 10,000 files and
+  64 MiB a source. A symlink or special file anywhere refuses the whole
+  folder, as in 2.x. Only Markdown and plain text become items; JSON files
+  are read for the digest only, so a 2.x pin verifies. These bounds are
+  below the defaults above, so a folder source holds at most 10,000 files
+  and 64 MiB. A root that overlaps the signet's folder or local directory
+  is refused at read time, on the resolved path, as well as in the
+  configuration.
+- **A legacy folder's first pin** is recorded by the commit that
+  adopts its items, with a settings revision ("first sync's pin"), so the
+  pin and the items it describes arrive together.
+- **Run log.** Ended runs older than 90 days are pruned daily, keeping
+  each source's latest ended run.
+
 ## Reasons
 
 - One contract for every source keeps the server's job small: adapters and
