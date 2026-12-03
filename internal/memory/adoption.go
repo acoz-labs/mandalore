@@ -228,6 +228,10 @@ func (s *Store) AddAdoptionSource(src AdoptionSource, a Authorship) error {
 	})
 }
 
+// MigrationPauseReason is the change reason of the settings revision with
+// which migrate from-2x pauses a source the 2.x server didn't serve.
+const MigrationPauseReason = "not served by the 2.x server"
+
 // SourceChange is what `mandalore adopt repin` changes: a new pin, resuming
 // a paused source, or whether its items may join per-prompt context.
 type SourceChange struct {

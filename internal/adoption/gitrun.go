@@ -68,10 +68,11 @@ var (
 	testFlags []string
 )
 
-const (
-	maxGitOutput = 64 << 20 // ls-tree of the largest tree, or one cat-file batch
-	maxGitStderr = 64 << 10
-)
+// maxGitOutput bounds one call's output: ls-tree of the largest tree, or
+// one cat-file batch. A variable only so a test can lower it.
+var maxGitOutput = 64 << 20
+
+const maxGitStderr = 64 << 10
 
 // gitCall is one repository's runner: dir is where Git runs, gitDir the
 // repository, and header an Authorization header for an HTTPS fetch (never

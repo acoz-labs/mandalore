@@ -138,7 +138,7 @@ func TestHostileGitRepositoryHooksFiltersAndConfig(t *testing.T) {
 		{"filter.trap.smudge", filter},
 		{"filter.trap.clean", filter},
 		{"include.path", included},
-		{"url." + trapRemote + ".insteadOf", "https://git.example.com/a"},
+		{"url." + trapRemote + ".insteadOf", "https://git.example.com/a"}, // fires only under plain Git in this repository
 		{"core.sshCommand", script},
 	} {
 		testfixture.Git(t, dir, "config", kv[0], kv[1])
@@ -173,6 +173,11 @@ func TestHostileGitRepositoryHooksFiltersAndConfig(t *testing.T) {
 	testfixture.Git(t, dir, "checkout", "--quiet", "main")
 	os.Remove(marker)
 
+	// The adapter reads this configured root with object reads only, and
+	// fetches into a repository it creates, so none of these settings can
+	// apply; the call recorder (TestEveryGitCallIsHardened) proves each
+	// override is on every call. This row shows the traps are real and stay
+	// unfired, and that the committed bytes, not a filter's, are adopted.
 	fetched, local, f := syncBoth(t, dir, bare(t, dir), commit)
 	if fired(marker) {
 		t.Fatal("a hook, filter or configured command ran")

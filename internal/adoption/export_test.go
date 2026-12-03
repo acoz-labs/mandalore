@@ -10,3 +10,10 @@ func UseTestRemotes(t *testing.T, rewrite func(string) string) {
 	testAllowFile, testTransport = true, rewrite
 	t.Cleanup(func() { testAllowFile, testTransport = false, nil })
 }
+
+// RecordGit has every Git call's arguments seen by record, for the test.
+func RecordGit(t *testing.T, record func(args []string)) {
+	t.Helper()
+	gitRecorder = func(args, _ []string) { record(args) }
+	t.Cleanup(func() { gitRecorder = nil })
+}

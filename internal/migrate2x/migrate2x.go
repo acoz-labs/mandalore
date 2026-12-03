@@ -646,7 +646,7 @@ func pauseUnserved(dst *memory.Store, sc twoXSignet, owner string) ([]string, er
 		if src.State != "active" || served[src.Adapter+"\x00"+src.ID] {
 			continue
 		}
-		if _, err := dst.ChangeAdoptionSource(src.ID, memory.SourceChange{Pause: true, Reason: "not served by the 2.x server"}, author); err != nil {
+		if _, err := dst.ChangeAdoptionSource(src.ID, memory.SourceChange{Pause: true, Reason: memory.MigrationPauseReason}, author); err != nil {
 			return nil, err
 		}
 		paused = append(paused, src.ID)

@@ -22,13 +22,15 @@ import (
 // configuration names; a redirect is never followed, so the header never
 // reaches another host (plan, deviation on Git credentials).
 func TestHTTPSTokenHeaderAndNoRedirects(t *testing.T) {
+	// Git's own HTTP backend, installed with Git: without it this proof
+	// would be missing, so the test fails rather than skips.
 	execPath, err := exec.Command("git", "--exec-path").Output()
 	if err != nil {
-		t.Skip("no git exec path")
+		t.Fatalf("git --exec-path: %v", err)
 	}
 	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
 	if _, err := os.Stat(backend); err != nil {
-		t.Skip("git-http-backend isn't installed")
+		t.Fatalf("git-http-backend isn't installed: %v", err)
 	}
 	dir, commit := repo(t, map[string]string{"a.md": "served over HTTPS"})
 	project := t.TempDir()

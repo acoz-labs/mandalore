@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -40,18 +41,21 @@ const lfsPointer = "version https://git-lfs.github.com/spec/"
 // (or branch head) is fetched into. done removes the stage.
 func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (call gitCall, commit string, done func(), err error) {
 	done = func() {}
-	header, err := basicHeader(p.Local)
-	if err != nil {
-		return call, "", done, err
-	}
 	algorithm := "sha1"
-	if bySHA && len(ref) == 64 {
+	if bySHA && len(ref) == 64 || !bySHA && p.Source.PinAlgorithm == "git-sha256" {
 		algorithm = "sha256"
 	}
 	if root := p.Local.Root; root != "" {
+		// A work tree's .git directory, or a bare repository. A .git that is
+		// a symlink or a file (a gitdir pointer) is refused, as 2.x refused
+		// it: the root's owner could point it at another repository.
 		gitDir := root
-		if st, err := os.Stat(filepath.Join(root, ".git")); err == nil && st.IsDir() {
+		st, err := os.Lstat(filepath.Join(root, ".git"))
+		switch {
+		case err == nil && st.IsDir():
 			gitDir = filepath.Join(root, ".git")
+		case err == nil:
+			return call, "", done, fmt.Errorf("%w: the configured root's .git isn't a directory", ErrChanged)
 		}
 		call = gitCall{gitDir: gitDir}
 		target := ref + "^{commit}"
@@ -60,13 +64,23 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 		}
 		out, stderr, err := call.run(ctx, "", "rev-parse", "--verify", "--end-of-options", target)
 		if err != nil {
-			g.logf("git rev-parse in the configured root: %v: %s", err, stderr)
+			g.logf("git rev-parse in the configured root: %v: %s", err, logText(stderr))
 			return call, "", done, fmt.Errorf("%w: the pinned commit isn't in the configured repository", ErrUnavailable)
 		}
 		return call, strings.TrimSpace(out), done, nil
 	}
 	if p.Source.Locator == "" {
 		return call, "", done, fmt.Errorf("%w: no locator or root", ErrUnavailable)
+	}
+	// The token goes only to an https locator's fetch: never to a local
+	// read, and never into an ssh command's environment.
+	header := ""
+	if strings.HasPrefix(p.Source.Locator, "https://") {
+		h, err := basicHeader(p.Local)
+		if err != nil {
+			return call, "", done, err
+		}
+		header = h
 	}
 	if err := os.MkdirAll(g.Stage, 0o700); err != nil {
 		return call, "", done, err
@@ -82,7 +96,7 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 	}
 	call = gitCall{gitDir: stage, header: header}
 	if _, stderr, err := call.run(ctx, "", "init", "--quiet", "--bare", "--object-format="+algorithm); err != nil {
-		g.logf("git init: %v: %s", err, stderr)
+		g.logf("git init: %v: %s", err, logText(stderr))
 		return call, "", done, err
 	}
 	locator := p.Source.Locator
@@ -94,7 +108,7 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 		want = "refs/heads/" + ref
 	}
 	if _, stderr, err := call.run(ctx, "", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", locator, want); err != nil {
-		g.logf("git fetch for %s: %v: %s", p.Source.ID, err, stderr)
+		g.logf("git fetch for %s: %v: %s", p.Source.ID, err, logText(stderr))
 		if ctx.Err() != nil {
 			return call, "", done, ctx.Err()
 		}
@@ -102,10 +116,47 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 	}
 	out, stderr, err := call.run(ctx, "", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}")
 	if err != nil {
-		g.logf("git rev-parse FETCH_HEAD: %v: %s", err, stderr)
+		g.logf("git rev-parse FETCH_HEAD: %v: %s", err, logText(stderr))
 		return call, "", done, fmt.Errorf("%w: the fetch brought no commit", ErrUnavailable)
 	}
 	return call, strings.TrimSpace(out), done, nil
+}
+
+// logText is Git's stderr made safe for one log line: at most 512 bytes,
+// with control and format characters (a remote's text can carry them)
+// replaced.
+func logText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unprintable(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	for len(s) > 512 {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return strings.TrimSpace(s)
+}
+
+// Sweep removes every stage directory left by a run that didn't clean up
+// (a crash, or a kill mid-fetch). The server runs it at start, before any
+// pull, when no run owns a stage.
+func (g Git) Sweep() error {
+	entries, err := os.ReadDir(g.Stage)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "fetch-") || strings.HasPrefix(e.Name(), "snapshot-") {
+			errs = append(errs, os.RemoveAll(filepath.Join(g.Stage, e.Name())))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (g Git) logf(format string, args ...any) {

@@ -2,6 +2,7 @@ package adoption_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log"
@@ -16,6 +17,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/migrate2x"
+	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
@@ -68,10 +70,10 @@ func TestMigratedFoundlingsSync(t *testing.T) {
 	canonServed := reg(memory.FoundlingWrite{Name: "Canon", Mode: "canon", Branch: "main", SourceSignetID: canon.SignetID,
 		Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/canon.git"}, Pin: canonPin})
 	canonUnserved := reg(memory.FoundlingWrite{Name: "Other canon", Mode: "canon", Branch: "main", SourceSignetID: canon.SignetID,
-		Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/canon.git"}, Pin: canonPin})
+		Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/canon-unserved.git"}, Pin: canonPin})
 	gitServed := reg(memory.FoundlingWrite{Name: "Docs", Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/docs.git"},
 		Pin: memory.SourcePin{Algorithm: "git-sha1", Value: docsCommit}})
-	gitUnserved := reg(memory.FoundlingWrite{Name: "Other docs", Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/docs.git"},
+	gitUnserved := reg(memory.FoundlingWrite{Name: "Other docs", Source: memory.FoundlingSource{Kind: "git", Locator: "https://git.example.com/docs-unserved.git"},
 		Pin: memory.SourcePin{Algorithm: "git-sha1", Value: docsCommit}})
 	folderServed := reg(memory.FoundlingWrite{Name: "Notes", Source: memory.FoundlingSource{Kind: "local", Locator: "synthetic-folder"},
 		Pin: memory.SourcePin{Algorithm: "sha256", Value: obs.ContentSHA256}})
@@ -129,12 +131,41 @@ func TestMigratedFoundlingsSync(t *testing.T) {
 	}
 	t.Cleanup(func() { runner.Close() })
 	runner.Sleep = func(time.Duration) {}
+	// Every locator resolves to a local remote, so a regression fails
+	// here instead of reaching the network; the unserved ones get their
+	// own remotes, so the recorder can tell whether they were fetched.
+	publish := func(dir string) string {
+		remote := filepath.Join(t.TempDir(), "remote.git")
+		testfixture.Git(t, dir, "init", "--quiet", "--bare", "--initial-branch=main", remote)
+		testfixture.Git(t, dir, "push", "--quiet", "file://"+remote, "main")
+		return "file://" + remote
+	}
+	remotes := map[string]string{
+		"https://git.example.com/canon.git": "file://" + canon.RemoteDir, "https://git.example.com/canon-unserved.git": publish(canon.Root),
+		"https://git.example.com/docs.git": publish(docs), "https://git.example.com/docs-unserved.git": publish(docs),
+	}
 	adoption.UseTestRemotes(t, func(loc string) string {
-		if strings.HasSuffix(loc, "/canon.git") {
-			return "file://" + canon.RemoteDir
+		if r, ok := remotes[loc]; ok {
+			return r
 		}
-		return loc
+		t.Errorf("a fetch of an unknown locator: %s", loc)
+		return "file:///nonexistent"
 	})
+	var fetched []string
+	adoption.RecordGit(t, func(args []string) {
+		if slices.Contains(args, "fetch") {
+			fetched = append(fetched, strings.Join(args, " "))
+		}
+	})
+	unservedFetched := func() bool {
+		for _, f := range fetched {
+			if strings.Contains(f, strings.TrimPrefix(remotes["https://git.example.com/canon-unserved.git"], "file://")) ||
+				strings.Contains(f, strings.TrimPrefix(remotes["https://git.example.com/docs-unserved.git"], "file://")) {
+				return true
+			}
+		}
+		return false
+	}
 	g := adoption.Git{Stage: t.TempDir()}
 	m := &adoption.Manager{Runner: runner, Store: store, Slots: make(chan struct{}, adoption.MaxConcurrentPulls), CanonEvery: adoption.DefaultLimits.PullDeadline,
 		Log: log.New(io.Discard, "", 0), Local: func(id string) adoption.Local { return adoption.Local{Root: legacy[id]} },
@@ -152,12 +183,43 @@ func TestMigratedFoundlingsSync(t *testing.T) {
 			t.Fatalf("%s: %+v %v", id, src, err)
 		}
 	}
-	// Resuming an unserved source syncs it.
-	if _, err := store.ChangeAdoptionSource(canonUnserved, memory.SourceChange{Resume: true}, memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic owner", Via: signetdb.ViaCLI}); err != nil {
+	if unservedFetched() {
+		t.Fatal("a paused source was fetched")
+	}
+	// migrate verify still compares a source the migration paused, in
+	// every field but its state.
+	if _, ok, err := migrate2x.Verify(ctx, to); err != nil || !ok {
+		t.Fatalf("migrate verify after the pauses: %v", err)
+	}
+	raw30, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := m.Sync(ctx, canonUnserved); err != nil || c.Upserted == 0 {
-		t.Fatalf("resumed source: %+v %v", c, err)
+	defer raw30.Close()
+	if _, err := raw30.Exec("UPDATE adoption_sources SET locator = 'https://elsewhere.example.com/x.git' WHERE source_id = ?", gitUnserved); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := migrate2x.Verify(ctx, to); ok {
+		t.Fatal("migrate verify missed a changed locator on a paused source")
+	}
+	if _, err := raw30.Exec("UPDATE adoption_sources SET locator = 'https://git.example.com/docs-unserved.git' WHERE source_id = ?", gitUnserved); err != nil {
+		t.Fatal(err)
+	}
+	// Resuming each unserved source with `adopt repin --resume` (the
+	// command's server function, on a 3.0 configuration naming the
+	// migrated signet) syncs it.
+	c30 := server.Config{Listen: "127.0.0.1:8730", PublicURL: "https://memory.example.com", StateDir: to, Owner: server.Owner{Name: "Synthetic owner"},
+		Signets: []server.SignetConfig{{Slug: "primary", Database: path, SignetID: sig.SignetID, Legacy: legacy}}}
+	for _, id := range []string{canonUnserved, gitUnserved} {
+		if src, err := server.AdoptRepin(c30, "primary", id, server.AdoptRepinInput{Resume: true}); err != nil || src.State != "active" {
+			t.Fatalf("resume %s: %+v %v", id, src, err)
+		}
+		if c, err := m.Sync(ctx, id); err != nil || c.Upserted == 0 {
+			t.Fatalf("resumed %s: %+v %v", id, c, err)
+		}
+	}
+	if !unservedFetched() {
+		t.Fatal("the recorder saw no fetch of the resumed sources")
 	}
 	// The migration still verifies, its 2.x registrations compared.
 	v, ok, err := migrate2x.Verify(ctx, to)
