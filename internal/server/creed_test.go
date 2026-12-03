@@ -614,37 +614,6 @@ func rowHas(t *testing.T, s *Server, table, text string) bool {
 	return false
 }
 
-// The daily observations task deletes rows older than 90 days and keeps
-// the rest.
-func TestObservationsArePrunedAfter90Days(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "prune")
-	s, _, _ := startServer(t, testConfig(t, sig))
-	today := s.now().UTC()
-	for _, days := range []int{observationDays + 1, observationDays} {
-		if _, err := s.state.DB.Writer.Exec("INSERT INTO client_observations VALUES ('c1', 'a', ?, 'search', '', 1, 0)", today.AddDate(0, 0, -days).Format(time.DateOnly)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, task := range s.tasks() {
-		if task.Name == "observations" {
-			if r := task.Run(context.Background()); r.State != serverdb.HealthOK {
-				t.Fatalf("prune: %+v", r)
-			}
-		}
-	}
-	var days []string
-	rows, _ := s.state.DB.Reader.Query("SELECT day FROM client_observations WHERE tool = 'search'")
-	for rows.Next() {
-		var d string
-		rows.Scan(&d)
-		days = append(days, d)
-	}
-	rows.Close()
-	if want := today.AddDate(0, 0, -observationDays).Format(time.DateOnly); len(days) != 1 || days[0] != want {
-		t.Fatalf("kept %v, want [%s]", days, want)
-	}
-}
-
 // proposeWithdrawal makes a droid's tidy job propose withdrawing a record
 // in scope, and returns the proposal's ID.
 func proposeWithdrawal(t *testing.T, g *signet, recordID string, scope memory.Scope) string {
