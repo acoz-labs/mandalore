@@ -495,39 +495,62 @@ func (r *Runner) Finish(ctx context.Context, runID string) (memory.AdoptionCount
 // running is failed as interrupted, and staging with no running run behind
 // it is dropped.
 func (r *Runner) Recover(ctx context.Context) error {
-	running, err := r.store.RunningAdoptionRuns()
+	committing, err := r.RecoverRuns(ctx)
 	if err != nil {
 		return err
 	}
+	r.FinishCommits(ctx, committing)
+	return nil
+}
+
+// RecoverRuns is Recover's quick part, which must end before any new run
+// starts: it fails every running run staging doesn't say was committing,
+// drops staging no running run owns, and returns the committing runs. A
+// committing run stays running, so its source takes no new run until
+// FinishCommits (or the pull manager) finishes it.
+func (r *Runner) RecoverRuns(ctx context.Context) ([]string, error) {
+	running, err := r.store.RunningAdoptionRuns()
+	if err != nil {
+		return nil, err
+	}
 	staged, err := r.stage.runs(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byID := map[string]stagedRun{}
 	for _, s := range staged {
 		byID[s.RunID] = s
 	}
 	live := map[string]bool{}
+	var committing []string
 	for _, run := range running {
 		live[run.RunID] = true
 		if s, ok := byID[run.RunID]; ok && s.Committing {
-			if _, err := r.finish(ctx, run.RunID); err != nil && !errors.Is(err, memory.ErrSourceInactive) && !errors.Is(err, memory.ErrRunEnded) {
-				r.log.Printf("adoption run %s: finishing its commit at open: %v", run.RunID, err)
-			}
+			committing = append(committing, run.RunID)
 			continue
 		}
 		if err := r.end(run.RunID, "failed", CodeInterrupted, nil); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, s := range staged {
 		if !live[s.RunID] {
 			if err := r.stage.drop(ctx, s.RunID); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return committing, nil
+}
+
+// FinishCommits finishes committing runs from staging, as Recover does; a
+// run that can't finish is logged and stays pending.
+func (r *Runner) FinishCommits(ctx context.Context, runIDs []string) {
+	for _, id := range runIDs {
+		if _, err := r.finish(ctx, id); err != nil && !errors.Is(err, memory.ErrSourceInactive) && !errors.Is(err, memory.ErrRunEnded) {
+			r.log.Printf("adoption run %s: finishing its commit at open: %v", id, err)
+		}
+	}
 }
 
 // Batch applies upserts and deletions outside a full replace, logged as a

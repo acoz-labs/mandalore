@@ -3,7 +3,6 @@ package memory
 import (
 	"database/sql"
 	"errors"
-	"slices"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
@@ -31,41 +30,28 @@ type AdoptedHit struct {
 	ContentSHA256 string `json:"content_sha256"`
 }
 
-const sqlAdoptedHit = `SELECT i.source_id, s.name, s.in_context, i.external_id, i.kind, i.title, coalesce(i.source_scope, ''), i.content_sha256
+const sqlAdoptedHit = `SELECT i.source_id, s.name, i.external_id, i.kind, i.title, coalesce(i.source_scope, ''), i.content_sha256
 	FROM adopted_items i JOIN adoption_sources s ON s.source_id = i.source_id WHERE i.item_id = ?`
 
 // SearchAdopted ranks adopted items by keyword, one hit per item, from the
 // given sources (all when empty); inContextOnly keeps the sources whose
-// items may join per-prompt context.
+// items may join per-prompt context. Both filters apply before the limit.
 func (s *Service) SearchAdopted(query string, sources []string, inContextOnly bool, limit int) ([]AdoptedHit, error) {
 	out := []AdoptedHit{}
 	if s.store.db == nil {
 		return out, nil
 	}
 	return readTx(s.store.db, func(q querier) ([]AdoptedHit, error) {
-		f := searchindex.Filter{Classes: []string{searchindex.ClassAdopted}, AllScopes: true, Limit: min(limit*20, 1000)}
-		hits, err := searchindex.Keyword(bg, q, query, f)
+		hits, err := searchindex.AdoptedKeyword(bg, q, query, sources, inContextOnly, limit)
 		if err != nil {
 			return out, err
 		}
-		seen := map[string]bool{}
 		for _, h := range hits {
-			if seen[h.OwnerID] || len(out) == limit {
-				continue
-			}
-			seen[h.OwnerID] = true
 			var hit AdoptedHit
-			var inContext bool
-			err := q.QueryRowContext(bg, sqlAdoptedHit, h.OwnerID).Scan(&hit.SourceID, &hit.SourceName, &inContext, &hit.ExternalID, &hit.Kind,
+			err := q.QueryRowContext(bg, sqlAdoptedHit, h.OwnerID).Scan(&hit.SourceID, &hit.SourceName, &hit.ExternalID, &hit.Kind,
 				&hit.Title, &hit.Topic, &hit.ContentSHA256)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
 			if err != nil {
 				return out, err
-			}
-			if len(sources) > 0 && !slices.Contains(sources, hit.SourceID) || inContextOnly && !inContext {
-				continue
 			}
 			if err := q.QueryRowContext(bg, "SELECT summary, body FROM search_items WHERE item_id = ?", h.ItemID).Scan(&hit.Where, &hit.Text); err != nil {
 				return out, err

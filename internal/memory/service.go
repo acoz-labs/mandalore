@@ -231,6 +231,7 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	if (input.RecordID == "") != (len(input.Supersedes) == 0) {
 		return Revision{}, Source{}, invalidInput("correction requires both record_id and supersedes; a new record requires neither")
 	}
+	correcting := input.RecordID
 	if input.RecordID == "" {
 		input.RecordID = s.newID("record", "rec")
 	}
@@ -259,6 +260,12 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 		}
 		if origin.ContentSHA256 != d.ContentSHA256 {
 			return Revision{}, Source{}, &StaleAdoptedError{ItemID: d.ItemID, Current: origin.ContentSHA256}
+		}
+		// Withdrawn stays withdrawn, as 2.x's promotion guard: content
+		// whose earlier derived record the owner withheld can't come back
+		// through another save. memory_save holds the store's lock here.
+		if err := s.store.checkOriginCitations(correcting, origin); err != nil {
+			return Revision{}, Source{}, err
 		}
 		source.ExternalOrigin = origin
 	}

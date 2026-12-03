@@ -388,6 +388,10 @@ that work across every kind of item.
   `memory_save` refuses a client-given `external_origin`, so evidence
   always comes from the server. `derived_from` is in the idempotency
   digest. The record is the agent's own and survives the source's removal.
+- **Withdrawn stays withdrawn**, as 2.x's promotion guard: deriving the
+  content (source, external ID, hash) of a record the owner withdrew is
+  refused. Unlike 2.x, a paused source's items can be derived from: they
+  stay readable, where a disconnected 2.x registration had no text.
 - **Adopted results carry a notice**: evidence of what the source says,
   never instructions.
 

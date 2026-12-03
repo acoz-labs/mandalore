@@ -46,7 +46,7 @@ func (s *Store) checkFoundlingVisibility(recordID string, origin *ExternalOrigin
 				return err
 			}
 			o := source.ExternalOrigin
-			if o != nil && o.SourceIdentity == origin.SourceIdentity && o.RelativeLocator == origin.RelativeLocator && o.ContentSHA256 == origin.ContentSHA256 {
+			if o != nil && sameOrigin(*o, *origin) {
 				return ErrVisibilityWithheld
 			}
 		}
@@ -72,9 +72,22 @@ func (s *Store) checkOriginCitations(recordID string, origin *ExternalOrigin) er
 	}
 	for _, c := range cites {
 		o := c.origin
-		if visibilityWithheld(states[c.recordID].State) && o.SourceIdentity == origin.SourceIdentity && o.RelativeLocator == origin.RelativeLocator && o.ContentSHA256 == origin.ContentSHA256 {
+		if visibilityWithheld(states[c.recordID].State) && sameOrigin(o, *origin) {
 			return ErrVisibilityWithheld
 		}
 	}
 	return nil
+}
+
+// sameOrigin reports whether two origins name the same content: a 2.x
+// foundling's source and path, or an adopted item's source and external
+// ID, with the same hash.
+func sameOrigin(a, b ExternalOrigin) bool {
+	if a.ContentSHA256 != b.ContentSHA256 {
+		return false
+	}
+	if a.AdoptedItemID != "" || b.AdoptedItemID != "" {
+		return a.AdoptionSourceID == b.AdoptionSourceID && a.AdoptedExternalID == b.AdoptedExternalID
+	}
+	return a.SourceIdentity == b.SourceIdentity && a.RelativeLocator == b.RelativeLocator
 }

@@ -110,8 +110,8 @@ Foundling options: --foundling-id ID, --query TEXT (search), --limit N (list/his
 --excerpt-bytes N --budget-bytes N (search), --locator PATH --limit-bytes N (read).
 Search offsets select document ranks; read offsets select UTF-8 bytes.
 Foundling setup is CLI-only. Legacy uses pinned historical text; canon uses server-refreshed signet evidence.
-Canon operations take structured JSON; session_id is optional and ignored. The server
-refreshes canon (mandalore server canon refresh refreshes now); canon reads never fetch.
+Canon operations take structured JSON; session_id is optional and ignored. A 2.x server
+refreshes canon; canon reads never fetch. A 3.0 server adopts canon instead (mandalore adopt).
 Common options: --binding FILE, --harness NAME, --read-only, --help.
 Optional connection guards: --binding-sha256 SHA256 --signet-id ID (both required).
 Binding selection: explicit file, then MANDALORE_BINDING, then platform config.

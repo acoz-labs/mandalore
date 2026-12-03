@@ -106,9 +106,9 @@ it.
 | A push full replace has its own deadline, 30 minutes by default (hard maximum 120). At the defaults, 100,000 items in batches of 1,000 at 10 batches a minute is 100 stage batches plus begin and commit, 102 requests, at least 10.2 minutes, which the pull deadline of 10 minutes can't hold | 08, Limits | 2 |
 | Push requests are refused at once while the source's run lock is held (`source.busy`, retryable), never queued | 08, Push and pull | 2 |
 | Adopted hits in `search` are fused with records at class weight 0.8 (note 02), each labelled with its source and topic; `search`'s default `in` becomes records and adopted items (note 05). `memory_context` adds adopted items only from sources with `in_context` on, within note 02's quarter of the budget and three lines | 02; 05, build decisions | 5 |
-| `derived_from` takes an adopted item ID and its `content_sha256`; a hash that isn't the item's current one is `item.stale` with the current hash. The stored `external_origin` is `{adoption_source_id, item_id, external_id, content_sha256, locator, original_author?, original_at?}`; migrated 2.x origins keep their shape and their checks | 05, Inputs; 01, `evidence_sources` | 5 |
+| `derived_from` takes an adopted item ID and its `content_sha256`; a hash that isn't the item's current one is `item.stale` with the current hash. The stored `external_origin` is `{adoption_source_id, item_id, external_id, content_sha256, locator, original_author?, original_recorded_at?}`; migrated 2.x origins keep their shape and their checks | 05, Inputs; 01, `evidence_sources` | 5 |
 | `server canon refresh` is retired and answers `input.invalid`; the local 2.x checkout's `foundling` CLI commands stay until the 3.0.0 release PR, as build 1 left them | 09, build decisions | 5 |
-| *As built (PR 5), replacing the fusion row above:* adopted hits are a separate `adopted` list in `search`, ranked by keyword alone, not fused with records at 0.8; adopted items get no embeddings (a 100,000-item source would hold the embedder for hours, and no tuning set exists to fit the weight). `memory_context` adds its adopted lines only when the gate let a record in, since no meaning search gates adopted items alone. An empty query lists no adopted items. `memory_save` refuses a client-given `external_origin`. `derive` is a new Creed duty, counted on `memory_save` with `derived_from` | 02, 05, 06, 08, build decisions | 5 |
+| *As built (PR 5), replacing the fusion row above:* adopted hits are a separate `adopted` list in `search`, ranked by keyword alone, not fused with records at 0.8; adopted items get no embeddings (a 100,000-item source would hold the embedder for hours, and no tuning set exists to fit the weight). `memory_context` adds its adopted lines only when the gate let a record in, since no meaning search gates adopted items alone. An empty query lists no adopted items. `memory_save` refuses a client-given `external_origin`. `derive` is a new Creed duty, counted on `memory_save` with `derived_from`. *From PR 5's pre-review attacker pass:* 2.x's promotion guard is kept: deriving content (source, external ID and hash) whose earlier derived record the owner withdrew is refused; a paused source's items can still be derived from, since they stay readable (2.x required an active registration because a disconnected one had no text). Search's source and in-context filters apply inside the ranking query, one hit per item. Adopted lines in per-prompt context come after every other line. Start ends interrupted adoption runs before anything serves, so a push or sync right after start isn't ended as interrupted; commits left part way still finish in the background | 02, 05, 06, 08, build decisions | 5 |
 
 Anything else found while building joins this table in the PR that finds
 it.
@@ -506,4 +506,9 @@ a signet back means restoring the snapshot the upgrade leaves beside it
 (`signet.db.pre-v6-…`), losing writes made since. Adopted items are a
 mirror, so losing them costs only a resync. The foundling tools' removal
 is undone by reverting PR 5; their registrations stay in the signet
-throughout.
+throughout. A record saved with `derived_from` stores an adopted origin
+whose fields an older binary's strict reader refuses, so once one exists,
+a binary without PR 5 can't read that record's sources (`get`, the
+database check, import). Rolling PR 5 back after such a save means
+restoring the signet's snapshot from before it (backup), losing writes
+since; nothing is released, so no live signet holds one before 3.0.0.

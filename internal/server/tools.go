@@ -369,6 +369,9 @@ func saveFailure(err error) api.Envelope {
 	if errors.Is(err, memory.ErrStaleLabels) {
 		return api.Failure("memory.stale_heads", memory.ErrStaleLabels.Error()+"; nothing was saved.", false)
 	}
+	if errors.Is(err, memory.ErrVisibilityWithheld) {
+		return api.Failure("input.invalid", "A record holding this adopted item's content was withdrawn, and withdrawn stays withdrawn; nothing was saved. Ask the user, who can restore that record with memory_restore.", false)
+	}
 	if stale := (*memory.StaleAdoptedError)(nil); errors.As(err, &stale) {
 		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
 		return out

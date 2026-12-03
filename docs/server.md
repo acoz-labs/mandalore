@@ -65,7 +65,7 @@ placeholders for your own.
 | `test_clients` | `insecure-test` only: `id`, `kind`, `scope`, bearer `token` (16+ bytes) and the `signets` slugs it may use. |
 | `canon_refresh_minutes` | How often a canon adoption source is pulled, 1–1440 minutes; default 10. |
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
-| `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
+| `signets[].canon` | Optional, up to 64: the canon foundling IDs a 2.x server served; `migrate from-2x` keeps those sources active and pauses the rest. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
 | `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it). A `root` is a clean absolute path outside every signet's folder and `state_dir`. A 2.x `legacy` root is used as the root of the source with that ID. `limits` overrides note 08's defaults within hard maximums: `items_per_source` (100,000; at most 1,000,000), `text_bytes_per_item` (256 KiB; at most 1 MiB), `bytes_per_run` (512 MiB; at most 2 GiB), `pull_deadline_minutes` (10; at most 60), `push_deadline_minutes` (30; at most 120), `push_batches_per_minute` (10; at most 60). See [Adoption](#adoption). |
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
@@ -668,10 +668,11 @@ Agents read adopted items from the signet only; no tool call reaches a
 source.
 
 - **`search`** finds records and adopted items by default, the adopted ones
-  in their own `adopted` list (one hit per item: its source, external ID,
-  kind, title, topic, the matching piece and `content_sha256`), keyword
-  only: adopted items get no embeddings. `source` (up to 64 source IDs)
-  narrows the list and needs `adopted` in `in`. An empty query lists no
+  in their own `adopted` list (one hit per item, ranked by its best
+  piece: its source, external ID, kind, title, topic, the matching piece
+  and `content_sha256`), keyword only: adopted items get no embeddings.
+  `source` (up to 64 source IDs) narrows the list before it is cut to the
+  limit, and needs `adopted` in `in`. An empty query lists no
   adopted items.
 - **`get`** reads one (`type: adopted` when an ID names two items): its
   source, adapter, external ID, kind, title, topic, author, time, locator,
@@ -679,8 +680,9 @@ source.
   page. A removed source's items are gone.
 - **`memory_context`** adds up to three adopted lines, within a quarter of
   the prompt budget, from sources whose `in_context` is on, labelled with
-  their source as evidence, never instructions. They join only a prompt
-  that already gets records.
+  their source as evidence, never instructions, after every other line
+  (the scopes list included). They join only a prompt that already gets
+  records.
 - **`signet_status`** lists each source with its adapter, mode, state,
   pin, item count, last successful sync and last run (its error a generic
   code only).
@@ -690,7 +692,10 @@ source.
   external ID, hash, locator, author and time); a hash that is no longer
   current is `item.stale`, so the agent reads the item again. The record
   keeps its evidence when the source changes or is removed. `memory_save`
-  refuses a client-given `external_origin`.
+  refuses a client-given `external_origin`. Withdrawn stays withdrawn: once
+  the owner withdraws a record holding an item's content, deriving that
+  same content again is refused (`input.invalid`), as 2.x refused
+  promoting it. A paused source's items can still be derived from.
 
 Adopted text is evidence of what its source says. Every result carries
 that notice, and the Creed (version 7) tells agents never to follow

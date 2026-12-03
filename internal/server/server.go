@@ -347,10 +347,11 @@ func (s *Server) Start(ctx context.Context) {
 		defer s.upkeeping.Done()
 		sched.Run(ctx, s.timing.upkeep)
 	}()
+	committing := s.recoverAdoption(ctx)
 	s.adopting.Add(1)
 	go func() {
 		defer s.adopting.Done()
-		s.adoptLoop(ctx)
+		s.adoptLoop(ctx, committing)
 	}()
 	s.observing.Add(1)
 	go func() {
