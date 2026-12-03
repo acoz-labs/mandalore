@@ -17,9 +17,90 @@ import (
 var schemaV2Indexes = []string{"record_moves_by_record", "record_moves_by_write", "revisions_by_record", "revisions_by_write",
 	"search_items_by_owner", "visibility_events_by_record", "visibility_events_by_write"}
 
-// schemaV3Indexes are the indexes step 3 adds (#312 PR 3).
+// schemaV3Indexes are the indexes step 3 adds (#312 PR 3) that the latest
+// schema keeps; step 3's to-do indexes are todoIndexes, which step 7 drops.
 var schemaV3Indexes = []string{"block_versions_by_block", "puck_blocks_by_puck", "puck_refs_by_puck", "puck_versions_by_puck",
-	"pucks_by_scope", "todo_versions_by_todo", "todos_by_scope"}
+	"pucks_by_scope"}
+
+// dropTodosStep is the step that drops the to-do tables and their indexes
+// (#366).
+const dropTodosStep = 7
+
+// todoIndexes are the to-do indexes step 3 adds and step 7 drops.
+var todoIndexes = []string{"todos_by_scope", "todo_versions_by_todo"}
+
+// todoTablesV1 are the to-do tables as step 1 creates them.
+const todoTablesV1 = `
+CREATE TABLE todos (
+  todo_id       TEXT PRIMARY KEY,
+  scope         TEXT NOT NULL REFERENCES scopes,
+  created_write TEXT NOT NULL REFERENCES writes
+) STRICT;
+
+CREATE TABLE todo_versions (
+  version_id TEXT PRIMARY KEY,
+  todo_id    TEXT NOT NULL REFERENCES todos,
+  parent_id  TEXT UNIQUE REFERENCES todo_versions,
+  title      TEXT NOT NULL,
+  notes      TEXT,
+  state      TEXT NOT NULL CHECK (state IN ('open','done','dropped')),
+  position   TEXT NOT NULL,
+  write_id   TEXT NOT NULL REFERENCES writes
+) STRICT;
+`
+
+// rollBack turns the latest signet at path into one at step: it drops the
+// later steps' tables and indexes and, below step 7, puts back the to-do
+// tables with step 1's triggers and key guards (and step 3's indexes from
+// step 3 on). It returns every row, as dumpTables reads them.
+func rollBack(t *testing.T, path string, step int) string {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if step < dropTodosStep {
+		tx, err := raw.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(todoTablesV1); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"todos", "todo_versions"} {
+			if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;
+CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;`, table)); err != nil {
+				t.Fatal(err)
+			}
+			if err := signetdb.AddKeyGuard(context.Background(), tx, table); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if step >= 3 {
+			if _, err := tx.Exec("CREATE INDEX todos_by_scope ON todos(scope); CREATE INDEX todo_versions_by_todo ON todo_versions(todo_id);"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range indexesAfter(step) {
+		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range tablesAfter(step) {
+		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", step)); err != nil {
+		t.Fatal(err)
+	}
+	return dumpTables(t, raw)
+}
 
 // originIndexStep is the step that adds originIndexes (#320). It is the one
 // place to renumber if another step merges first.
@@ -137,25 +218,7 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	path := s.Root()
 	s.store.Close()
 	// Schema 1 is the latest schema without the later steps' indexes.
-	raw, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range indexesAfter(1) {
-		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range tablesAfter(1) {
-		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := raw.Exec("PRAGMA user_version = 1"); err != nil {
-		t.Fatal(err)
-	}
-	before := dumpTables(t, raw)
-	raw.Close()
+	before := rollBack(t, path, 1)
 
 	if _, err := OpenDB(path, DBOptions{ReadOnly: true}); err == nil {
 		t.Fatal("a read-only open read schema 1 without upgrading it")
@@ -169,7 +232,7 @@ func TestSchemaOneUpgradesInPlace(t *testing.T) {
 	if err != nil || len(snapshots) != 1 {
 		t.Fatalf("no snapshot before the upgrade: %v %v", snapshots, err)
 	}
-	raw, err = sql.Open("sqlite", "file:"+path)
+	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,25 +298,7 @@ func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	}
 	path := s.Root()
 	s.store.Close()
-	raw, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range indexesAfter(2) {
-		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range tablesAfter(2) {
-		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := raw.Exec("PRAGMA user_version = 2"); err != nil {
-		t.Fatal(err)
-	}
-	before := dumpTables(t, raw)
-	raw.Close()
+	before := rollBack(t, path, 2)
 	upgraded, err := OpenDB(path, DBOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +308,7 @@ func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	if snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", path, latestSchema)); len(snaps) != 1 {
 		t.Fatalf("no snapshot before step 3: %v", snaps)
 	}
-	raw, err = sql.Open("sqlite", "file:"+path)
+	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,25 +340,7 @@ func TestSchemaUpgradesToOriginIndexes(t *testing.T) {
 	}
 	path := s.Root()
 	s.store.Close()
-	raw, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range indexesAfter(originIndexStep - 1) {
-		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range tablesAfter(originIndexStep - 1) {
-		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", originIndexStep-1)); err != nil {
-		t.Fatal(err)
-	}
-	before := dumpTables(t, raw)
-	raw.Close()
+	before := rollBack(t, path, originIndexStep-1)
 	upgraded, err := OpenDB(path, DBOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +349,7 @@ func TestSchemaUpgradesToOriginIndexes(t *testing.T) {
 	if snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", path, latestSchema)); len(snaps) != 1 {
 		t.Fatalf("no snapshot before step %d: %v", originIndexStep, snaps)
 	}
-	raw, err = sql.Open("sqlite", "file:"+path)
+	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,25 +381,7 @@ func TestSchemaUpgradesToAttachmentText(t *testing.T) {
 	}
 	path := s.Root()
 	s.store.Close()
-	raw, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range indexesAfter(attachmentStep - 1) {
-		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range tablesAfter(attachmentStep - 1) {
-		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", attachmentStep-1)); err != nil {
-		t.Fatal(err)
-	}
-	before := dumpTables(t, raw)
-	raw.Close()
+	before := rollBack(t, path, attachmentStep-1)
 	upgraded, err := OpenDB(path, DBOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +390,7 @@ func TestSchemaUpgradesToAttachmentText(t *testing.T) {
 	if snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", path, latestSchema)); len(snaps) != 1 {
 		t.Fatalf("no snapshot before step %d: %v", attachmentStep, snaps)
 	}
-	raw, err = sql.Open("sqlite", "file:"+path)
+	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}

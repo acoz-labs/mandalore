@@ -11,7 +11,8 @@ into an empty one. Where backups go is operator config, never code.
 
 Every change is a new row in a history table ([data model](01-data-model.md)):
 revisions, visibility events, moves, labels, journal entries, and version
-chains for attachments, to-dos, pucks and blocks. Triggers refuse `UPDATE`
+chains for attachments, pucks and blocks (to-dos had one until #366 removed
+them from 3.0, [why](README.md)). Triggers refuse `UPDATE`
 and `DELETE` on them. The few mirror tables (adopted items, the current board
 scene) say why they change in place, and the board keeps a change log.
 `get` returns an item's whole history with each step's provenance.
@@ -78,7 +79,11 @@ scene) say why they change in place, and the board keeps a change log.
   never becomes a live signet.
 - The archive format is documented and versioned apart from the database
   schema, so an archive from 3.0 imports into later versions, and it is
-  readable without Mandalore.
+  readable without Mandalore. As built, import takes only an archive with
+  its schema's tables: one exported by a 3.0 pre-release build before
+  schema step 7 carries the to-do tables (#366) and is refused whole, so
+  to-dos can't come back that way. Upgrade that signet with a current build,
+  then export it again.
 
 ## Reasons
 

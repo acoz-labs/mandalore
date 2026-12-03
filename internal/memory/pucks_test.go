@@ -44,7 +44,7 @@ func TestPuckCreateChangeAndRead(t *testing.T) {
 	r := savePuck(t, s, "puck-create-0001", PuckWrite{Scope: &orchard, Title: str("Pruning plan"), Blocks: []BlockWrite{
 		{Type: "html", HTML: str("<h2>Plan</h2><p>Prune the quince first.</p>")},
 		{Type: "record", RecordID: &rec.RecordID},
-		{Type: "todos"},
+		{Type: "html", HTML: str("<p>Last</p>")},
 	}})
 	if !strings.HasPrefix(r.PuckID, "puck-") || r.Seq != 1 || len(r.Blocks) != 3 {
 		t.Fatalf("receipt: %+v", r)
@@ -54,7 +54,7 @@ func TestPuckCreateChangeAndRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.Title != "Pruning plan" || p.Scope != orchard || p.Seq != 1 || len(p.Blocks) != 3 ||
-		p.Blocks[0].Type != "html" || p.Blocks[1].Type != "record" || p.Blocks[2].Type != "todos" {
+		p.Blocks[0].Type != "html" || p.Blocks[1].Type != "record" || p.Blocks[2].Type != "html" {
 		t.Fatalf("puck: %+v", p)
 	}
 	for _, b := range p.Blocks {
@@ -62,12 +62,12 @@ func TestPuckCreateChangeAndRead(t *testing.T) {
 			t.Fatalf("block: %+v", b)
 		}
 	}
-	html, todos := p.Blocks[0], p.Blocks[2]
-	// Change the html block, move the to-dos first, add a block after the
-	// html: one save, one sequence number.
+	html, last := p.Blocks[0], p.Blocks[2]
+	// Change the html block, move the last block first, add a block after
+	// the html: one save, one sequence number.
 	r2 := savePuck(t, s, "puck-change-0001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{
 		{BlockID: html.BlockID, BaseVersion: html.VersionID, HTML: str("<p>Prune the pear first.</p>")},
-		{BlockID: todos.BlockID, BaseVersion: todos.VersionID, After: str("")},
+		{BlockID: last.BlockID, BaseVersion: last.VersionID, After: str("")},
 		{Type: "html", HTML: str("<p>Then the apples.</p>"), After: &html.BlockID},
 	}})
 	if r2.Seq != 2 {
@@ -78,7 +78,7 @@ func TestPuckCreateChangeAndRead(t *testing.T) {
 	for _, b := range p.Blocks {
 		order = append(order, b.Type)
 	}
-	if strings.Join(order, ",") != "todos,html,html,record" || *p.Blocks[1].HTML != "<p>Prune the pear first.</p>" || p.Seq != 2 {
+	if strings.Join(order, ",") != "html,html,html,record" || *p.Blocks[0].HTML != "<p>Last</p>" || *p.Blocks[1].HTML != "<p>Prune the pear first.</p>" || p.Seq != 2 {
 		t.Fatalf("after the change: %v %+v", order, p)
 	}
 	// A stale base version is item.stale with the current block.
@@ -139,7 +139,7 @@ func TestPuckSaveRules(t *testing.T) {
 		"empty html":         {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html", HTML: str(" ")}}},
 		"record without id":  {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "record"}}},
 		"unknown record":     {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "record", RecordID: str("rec-none")}}},
-		"todos with html":    {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "todos", HTML: str("<p>x</p>")}}},
+		"todos block":        {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "todos"}}},
 		"html over limit":    {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html", HTML: str(strings.Repeat("a", MaxBlockHTMLBytes+1))}}},
 		"scope on change":    {PuckID: first.PuckID, Scope: &orchard},
 		"unknown puck":       {PuckID: "puck-01jdq5x8k2m4n6p8r0s2t4v6w8", Title: str("x")},
@@ -148,8 +148,8 @@ func TestPuckSaveRules(t *testing.T) {
 		"type change":        {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, Type: "record"}}},
 		"same content":       {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, HTML: str("<p>a</p>")}}},
 		"block twice":        {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, HTML: str("<p>b</p>")}, {BlockID: blk.BlockID, BaseVersion: blk.VersionID, Remove: true}}},
-		"after unknown":      {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "todos", After: str("blk-none")}}},
-		"remove a new block": {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "todos", Remove: true}}},
+		"after unknown":      {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), After: str("blk-none")}}},
+		"remove a new block": {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), Remove: true}}},
 		"too many changes":   {PuckID: first.PuckID, Blocks: make([]BlockWrite, MaxBlocksPerSave+1)},
 	}
 	names := make([]string, 0, len(refused))
@@ -180,11 +180,11 @@ func TestPuckBlockLimit(t *testing.T) {
 	for i := 0; i < MaxPuckBlocks/MaxBlocksPerSave; i++ {
 		blocks := make([]BlockWrite, MaxBlocksPerSave)
 		for j := range blocks {
-			blocks[j] = BlockWrite{Type: "todos"}
+			blocks[j] = BlockWrite{Type: "html", HTML: str("<p>x</p>")}
 		}
 		savePuck(t, s, fmt.Sprintf("puck-limit-%05d", i+1), PuckWrite{PuckID: r.PuckID, Blocks: blocks})
 	}
-	if _, err := s.Typed().SavePuckIdempotent("puck-limit-over1", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{Type: "todos"}}}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := s.Typed().SavePuckIdempotent("puck-limit-over1", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("block %d: %v", MaxPuckBlocks+1, err)
 	}
 }
@@ -287,7 +287,7 @@ func TestPuckTextInSearch(t *testing.T) {
 // from; get on the puck lists it. A bad link saves nothing.
 func TestTakeawaysLinkBack(t *testing.T) {
 	s := sqliteService(t)
-	r := savePuck(t, s, "puck-takeaway-01", PuckWrite{Scope: &orchard, Title: str("Session"), Blocks: []BlockWrite{{Type: "todos"}}})
+	r := savePuck(t, s, "puck-takeaway-01", PuckWrite{Scope: &orchard, Title: str("Session"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>Notes</p>")}}})
 	block := r.Blocks[0].BlockID
 	w := Write{Kind: "decision", Summary: "Net the cherries", Body: "Before they colour.", Basis: "user-direction", Reason: "test", Scope: &orchard,
 		Puck: &PuckLink{PuckID: r.PuckID, BlockID: block}}
@@ -335,7 +335,7 @@ func TestBountyPucks(t *testing.T) {
 	// Most recently changed first: a block change counts, not only a
 	// retitle.
 	c := savePuck(t, s, "puck-bounty-0005", PuckWrite{Scope: &orchard, Title: str("C2")})
-	savePuck(t, s, "puck-bounty-0006", PuckWrite{PuckID: a.PuckID, Blocks: []BlockWrite{{Type: "todos"}}})
+	savePuck(t, s, "puck-bounty-0006", PuckWrite{PuckID: a.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>More</p>")}}})
 	if list, _ = s.BountyPucks(orchard, 10); len(list) != 2 || list[0].PuckID != a.PuckID || list[1].PuckID != c.PuckID {
 		t.Fatalf("order after a block change: %+v", list)
 	}
@@ -364,7 +364,7 @@ func TestPuckSaveCostDoesNotGrowWithSignet(t *testing.T) {
 		services[i] = s
 		for k := range n {
 			r, err := s.SavePuckIdempotent(fmt.Sprintf("seed-puck-%06d", k), PuckWrite{Scope: &orchard, Title: str(fmt.Sprintf("Puck %d", k)), Blocks: []BlockWrite{
-				{Type: "html", HTML: str(fmt.Sprintf("<p>Puck %d, block one</p>", k))}, {Type: "html", HTML: str("<p>two</p>")}, {Type: "todos"}}})
+				{Type: "html", HTML: str(fmt.Sprintf("<p>Puck %d, block one</p>", k))}, {Type: "html", HTML: str("<p>two</p>")}, {Type: "html", HTML: str("<p>three</p>")}}})
 			if err != nil {
 				t.Fatal(err)
 			}

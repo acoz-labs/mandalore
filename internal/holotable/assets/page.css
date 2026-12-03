@@ -25,10 +25,6 @@ h1{font-size:1.6rem;margin:0 0 1rem}
 .record .body{white-space:pre-wrap;margin:.3rem 0}
 .record .provenance{color:#888;font-size:.85rem;margin:0}
 .withdrawn,.conflict{color:#c62}
-.todos{list-style:none;padding:0}
-.todos li{margin:.3rem 0}
-.todos .todo-notes{display:block;color:#888;font-size:.9rem;margin-left:4.5rem}
-.todos .empty{color:#888}
 button{font:inherit;padding:.2rem .7rem;border-radius:.3rem;border:1px solid #888;background:transparent;color:inherit;cursor:pointer}
 .edit-html{margin-top:.5rem}
 textarea.html-editor{width:100%;min-height:10rem;font:13px/1.4 ui-monospace,monospace}

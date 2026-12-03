@@ -2,7 +2,6 @@ package memory
 
 import (
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -30,7 +29,7 @@ func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 }
 
 // indexed reports what's wrong with a plan: an index it doesn't use, or a
-// scan of a to-do or attachment table.
+// scan of an item table.
 func indexed(plan string, indexes []string) string {
 	for _, ix := range indexes {
 		if !strings.Contains(plan, "INDEX "+ix+" ") {
@@ -47,7 +46,7 @@ func indexed(plan string, indexes []string) string {
 	return ""
 }
 
-// Every to-do and attachment query a save or read runs uses its index, so
+// Every item query a save or read runs uses its index, so
 // its cost doesn't grow with the signet (#335 review M1; docs/repository.md:
 // a ratio guard misses a scan small beside the write). Each check is shown
 // to fail without its index, so a lost index is noticed.
@@ -61,11 +60,6 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		args    []any
 		indexes []string
 	}{
-		{"currentTodo", sqlCurrentTodo, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
-		{"IndexTodo", searchindex.SQLTodoItem, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
-		{"a to-do's last position", fmt.Sprintf(sqlTodoNeighbour, "max(v.position)", ""), []any{"project:orchard", "todo-x"}, []string{"todos_by_scope", "todo_versions_by_todo"}},
-		{"a to-do's next position", fmt.Sprintf(sqlTodoNeighbour, "min(v.position)", " AND v.position > ?"), []any{"project:orchard", "todo-x", "i"}, []string{"todos_by_scope", "todo_versions_by_todo"}},
-		{"a to-do's versions", sqlTodoVersionCount, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
 		{"currentAttachment", sqlCurrentAttachment, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
 		{"IndexAttachment", searchindex.SQLAttachmentItem, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
 		{"an attachment's versions", sqlAttachmentVersionCount, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
@@ -97,7 +91,7 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope",
+	for _, ix := range []string{"attachment_versions_by_attachment", "attachments_by_scope",
 		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version", "citations_by_chaincode", "puck_versions_by_puck"} {
 		def := ""
 		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {

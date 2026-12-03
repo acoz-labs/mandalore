@@ -7,34 +7,13 @@ import (
 	"strings"
 )
 
-// The queries the index runs in a to-do or attachment save, exported for
-// the memory package's query-plan test (todo_versions_by_todo,
-// attachment_versions_by_attachment).
+// The query the index runs in an attachment save, exported for the
+// memory package's query-plan test (attachment_versions_by_attachment).
 const (
-	SQLTodoItem = `SELECT t.scope, v.title, v.notes, v.state FROM todos t
-		JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-		WHERE t.todo_id = ?`
 	SQLAttachmentItem = `SELECT a.scope, v.version_id, v.name, v.blob_sha256 FROM attachments a
 		JOIN attachment_versions v ON v.attachment_id = a.attachment_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)
 		WHERE a.attachment_id = ?`
 )
-
-// todoItems is a to-do's one piece: its current version's title and notes,
-// in any state; the state is the piece's kind, so search can filter by it.
-func todoItems(ctx context.Context, q Reader, todoID string) ([]item, error) {
-	var scope sql.NullString
-	var title, state string
-	var notes sql.NullString
-	err := q.QueryRowContext(ctx, SQLTodoItem, todoID).Scan(&scope, &title, &notes, &state)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return []item{{ItemID: todoID + "#0", OwnerID: todoID, Class: ClassTodo, Scope: scope, Kind: sql.NullString{String: state, Valid: true},
-		Summary: title, Body: notes.String, Identifiers: strings.TrimSpace(todoID + " " + scopeID(scope))}}, nil
-}
 
 // attachmentItems are an attachment's pieces: its current, unarchived
 // version's stored text, split into sections at headings and page breaks
@@ -157,15 +136,6 @@ func Sections(text string) []Section {
 		out[i].Path = strings.Trim(strings.ReplaceAll(out[i].Path, " ›  › ", " › "), " ›")
 	}
 	return out
-}
-
-// IndexTodo replaces a to-do's piece, in the write's transaction.
-func IndexTodo(ctx context.Context, tx Querier, todoID string) error {
-	items, err := todoItems(ctx, tx, todoID)
-	if err != nil {
-		return err
-	}
-	return replace(ctx, tx, ClassTodo, todoID, items)
 }
 
 // IndexAttachment replaces an attachment's pieces, in the write's

@@ -1495,7 +1495,7 @@ type DBCheck struct {
 	Validation  string   `json:"validation,omitempty"`
 	RecordState []string `json:"record_state_mismatches"`
 	ItemIDs     []string `json:"item_id_mismatches"`
-	// Items are broken to-do and attachment rules (item_checks.go).
+	// Items are broken item rules (item_checks.go).
 	Items []string `json:"item_rule_violations"`
 }
 
@@ -1509,7 +1509,7 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 	UNION SELECT label_id, 'label' FROM bounty_labels UNION SELECT event_id, 'visibility' FROM visibility_events
 	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
 	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks
-	UNION SELECT todo_id, 'todo' FROM todos UNION SELECT attachment_id, 'attachment' FROM attachments
+	UNION SELECT attachment_id, 'attachment' FROM attachments
 	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes UNION SELECT item_id, 'adopted' FROM adopted_items`
 
 // CheckDB checks a SQLite signet without changing it.

@@ -381,6 +381,15 @@ Document any required deviation in `docs/development.md`.
 - Every Creed duty change raises `creed.Version` and records the new
   duty list in `dutiesByVersion` (`internal/creed`), which fails
   otherwise (#361 review).
+- A schema step that drops a table leaves the earlier steps as they ran:
+  step 1 reads `historyTablesV1`, which stays as merged, while
+  `HistoryTables()` lists the current schema's. Upgrade tests roll a
+  signet back with `rollBack` (`schema_upgrade_test.go`), which puts
+  dropped tables back below their drop step, and `stepIndexes` lists only
+  indexes the latest schema keeps (#366). The first backup drill after
+  any schema upgrade fails ("signet schema N; this binary reads N+1 only
+  after upgrading it") until the server's first upload after start, which
+  begins a generation at the new schema (`TestDrillAcrossTheTodoDrop`).
 
 ## Current delivery
 

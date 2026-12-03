@@ -487,14 +487,18 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	}
 }
 
-// Acceptance 4: with the embedder stopped, every served tool answers and
-// signet_status says search is keyword-only.
-func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "acceptance4")
-	f := newFakeEndpoint(t)
-	f.down.Store(true)
-	srv, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
-	session := connect(t, h, "/mcp", writeToken)
+// toolCall is one served tool called with arguments that succeed.
+type toolCall struct {
+	name string
+	args func() map[string]any
+	text bool // memory_context answers hook output, not an envelope
+}
+
+// everyToolCall is a call of every tool a write client is served, in an
+// order where each succeeds, on the garden bounty; callers check that it
+// covers what the server lists.
+func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []toolCall {
+	t.Helper()
 	garden := map[string]any{"kind": "project", "id": "garden"}
 	save := saveArgs("acc4-request-0000001", "Garden beds are cedar")
 	save["record"].(map[string]any)["scope"] = garden
@@ -507,11 +511,7 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 	label := func(id, project string) map[string]any {
 		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Garden", "description": "The garden.", "reason": "Named in a test"}}
 	}
-	calls := []struct {
-		name string
-		args func() map[string]any
-		text bool // memory_context answers hook output, not an envelope
-	}{
+	return []toolCall{
 		{"creed_get", func() map[string]any { return map[string]any{} }, false},
 		{"signet_status", func() map[string]any { return map[string]any{} }, false},
 		{"memory_context", func() map[string]any {
@@ -544,9 +544,6 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 		{"puck_save", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000011", "puck": map[string]any{"scope": garden, "title": "Beds", "blocks": []any{map[string]any{"type": "html", "html": "<p>Cedar beds.</p>"}}}}
 		}, false},
-		{"todo_save", func() map[string]any {
-			return map[string]any{"request_id": "acc4-request-0000013", "todo": map[string]any{"scope": garden, "title": "Oil the beds"}}
-		}, false},
 		{"attachment_save", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000014", "attachment": map[string]any{"scope": garden, "name": "beds.md", "media_type": "text/markdown", "content": "IyBCZWRz"}}
 		}, false},
@@ -559,6 +556,17 @@ func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 			return map[string]any{"puck_id": r["puck_id"]}
 		}, false},
 	}
+}
+
+// Acceptance 4: with the embedder stopped, every served tool answers and
+// signet_status says search is keyword-only.
+func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "acceptance4")
+	f := newFakeEndpoint(t)
+	f.down.Store(true)
+	srv, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))
+	session := connect(t, h, "/mcp", writeToken)
+	calls := everyToolCall(t, srv, session)
 	served := toolNamesOf(t, session)
 	covered := map[string]bool{}
 	for _, c := range calls {

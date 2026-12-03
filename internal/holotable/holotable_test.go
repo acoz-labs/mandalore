@@ -130,11 +130,9 @@ func TestLabelLinks(t *testing.T) {
 // sanitized HTML goes in as markup.
 func TestPageEscapesSignetText(t *testing.T) {
 	x := `<script>alert(1)</script>`
-	notes := x
 	var b bytes.Buffer
 	err := Render(&b, Page{Nonce: "n", CSRF: `"><script>`, AssetBase: "/h/0123456789abcdef/", PuckID: "puck-x", Title: x, Blocks: []Block{
 		{ID: x, Type: "record", Record: &memory.RecordView{State: "visible", Heads: []memory.RecordHead{{Summary: x, Body: x, Actor: x, Harness: x, At: x}}}},
-		{ID: "b", Type: "todos", Todos: []memory.Todo{{TodoID: x, VersionID: x, Title: x, Notes: &notes}}},
 		{ID: "c", Type: "html", HTML: template.HTML("<p>kept</p>")},
 	}})
 	if err != nil {

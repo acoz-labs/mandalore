@@ -35,7 +35,7 @@ type Removal struct {
 }
 
 // Block types this build stores; board blocks arrive with board merge.
-var blockTypes = map[string]bool{"html": true, "record": true, "todos": true, "board": true}
+var blockTypes = map[string]bool{"html": true, "record": true, "board": true}
 
 // PuckWrite creates a puck (no puck_id; scope and title required) or
 // changes one: its title, its archive state, and its blocks.
@@ -51,7 +51,7 @@ type PuckWrite struct {
 // (block_id and the base_version read from get).
 type BlockWrite struct {
 	BlockID     string       `json:"block_id,omitempty" jsonschema:"The block to change (blk-…); omit to add one."`
-	Type        string       `json:"type,omitempty" jsonschema:"New blocks: html, record, todos or board. A block keeps its type."`
+	Type        string       `json:"type,omitempty" jsonschema:"New blocks: html, record or board. A block keeps its type."`
 	BaseVersion string       `json:"base_version,omitempty" jsonschema:"Changes: the block's version from get; a stale one is item.stale with the current block."`
 	After       *string      `json:"after,omitempty" jsonschema:"Place the block after this block ID, or first when empty. Omitted: new blocks go last, changed ones stay."`
 	HTML        *string      `json:"html,omitempty" jsonschema:"html blocks: the HTML, at most 256 KiB, sanitized on save; the receipt lists what was removed."`
@@ -245,7 +245,7 @@ func checkPuckWrite(in PuckWrite) error {
 				return invalidInput("blocks[%d]: a new block has no base_version and can't be removed", i)
 			}
 			if !blockTypes[b.Type] {
-				return invalidInput("blocks[%d]: type is html, record, todos or board", i)
+				return invalidInput("blocks[%d]: type is html, record or board", i)
 			}
 		} else if b.BaseVersion == "" && !boardOnly(b) {
 			return invalidInput("blocks[%d]: changing a block needs its base_version from get (a board's elements need base_seq instead)", i)
@@ -443,10 +443,6 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	case "board":
 		if w.HTML != nil || w.RecordID != nil {
 			return BlockReceipt{}, invalidInput("blocks[%d]: a board block takes elements and files, not html or record_id", i)
-		}
-	case "todos":
-		if w.HTML != nil || w.RecordID != nil {
-			return BlockReceipt{}, invalidInput("blocks[%d]: a todos block shows the puck's bounty's to-dos and takes no html or record_id", i)
 		}
 	}
 	// Position: after the named block, first, last for a new block, or

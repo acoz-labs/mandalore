@@ -22,7 +22,6 @@ Search works on *search items* (`search_items`, derived). One item is:
 | A puck's `html` block | The block's text, split if long | `puck` |
 | An attachment's current version with text | Its text, split | `attachment` |
 | A chain code with text | Its text, split | `chaincode` |
-| A to-do's current version | Title and notes | `todo` |
 
 Long text is split on headings (or PDF pages) into pieces of about 300–500
 tokens, with no overlap. Each piece is indexed with its title, bounty and
@@ -88,8 +87,8 @@ be found by keyword.
      (#349 PR 5's build decisions).*
    - **Bounty:** items in the session's bounty, and signet-wide preferences,
      get a boost; other bounties stay eligible, lower.
-     Journal, attachment, chain-code and to-do items appear only when a
-     search asks for them.
+     Journal, attachment and chain-code items appear only when a search
+     asks for them.
    - **Kind:** decisions and preferences 1.2, as in 2.x.
    - **Recency:** a mild decay for `project-state` records and journal
      entries only. Decisions don't age; they get superseded.
@@ -407,10 +406,10 @@ about 1.4 s p95) are not part of 3.0.
 
 ### Build decisions (issue 4, #330 PR 2)
 
-- **To-dos and attachments are searched by keyword only.** Like puck
-  text, they're listed apart from records, not fused with them by class
-  weight. A to-do is one piece (title and notes, its state the piece's
-  kind). An attachment's text is split at headings and page breaks into
+- **Attachments are searched by keyword only.** Like puck text, they're
+  listed apart from records, not fused with them by class weight. (Build 4
+  also indexed to-dos; #366 removed them, since to-dos aren't part of 3.0,
+  and schema step 7 drops their search pieces.) An attachment's text is split at headings and page breaks into
   sections, and each section into pieces of at most 4 KiB, under the
   file's name and the heading path.
 - **Embedding is an allow-list:** records and journal entries. The

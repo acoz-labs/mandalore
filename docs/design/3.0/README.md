@@ -9,7 +9,7 @@ source: 'acoz-labs/mandalore at 4978055 (2.5.1)'
 
 Mandalore 3.0 replaces the Git-backed signet with one SQLite database per
 signet and widens it from memory into everything agents share with their
-user: memory, bounties and their working files, to-dos, pages for the human
+user: memory, bounties and their working files, pages for the human
 (pucks) and snapshots of outside sources (chain codes). This note settles
 the thirteen areas of #281, one file each, every one with its decision,
 reasons, rejected alternatives and open questions. Issue 1 (#283: storage,
@@ -37,7 +37,7 @@ File and type names refer to the repository at commit `4978055` (version
 The requester decided these on 2026-11-30, beyond the issue text:
 
 - Themed names only for new concepts; plain words for familiar ones
-  (memory, journal, attachment, to-do) in tool, schema and doc names.
+  (memory, journal, attachment) in tool, schema and doc names.
 - Clients fail open when the server is unreachable; no local replicas.
 - No valid-from/valid-until dates on records; supersession only.
 - The evaluation reports per-question results and keeps a corrections log,
@@ -48,6 +48,11 @@ The requester decided these on 2026-11-30, beyond the issue text:
   now.
 - Running agent sessions is out of scope.
 - #277 is closed and folded into this design.
+- To-dos are not part of 3.0 (the owner, 2026-12-03, #366): a bounty is a
+  long-lived topic with no lifecycle, a to-do exists to reach a finished
+  state, and a task list without dates or reminders blurs what the product
+  is. Where a bounty stands stays in its project-state record and journal.
+  Builds 3 and 4 had them; schema step 7 drops their tables.
 
 ## Words
 
@@ -58,8 +63,7 @@ The requester decided these on 2026-11-30, beyond the issue text:
 | Journal | Short entries on what happened, in a bounty or signet-wide |
 | Bounty | A named topic (a named scope), which an agent primes on in one call |
 | Attachment | A bounty's working file |
-| To-do | A task in a bounty: open, done or dropped |
-| Puck | A page in a bounty: HTML, boards and live views of records and to-dos |
+| Puck | A page in a bounty: HTML, boards and live views of records |
 | Holotable | The mechanism that shows pucks to the human live and carries edits both ways |
 | Chain code | A read-only snapshot of an outside source that a record or puck cites |
 | Foundling | An outside knowledge source; *adopting* one brings its items into the signet, read-only |
@@ -75,7 +79,7 @@ The requester decided these on 2026-11-30, beyond the issue text:
 | 2 | [Retrieval](02-retrieval.md) | FTS5 plus Qwen3-Embedding-0.6B (Q8_0) in a supervised `llama-server`, fused by reciprocal rank fusion; 2.x's rules gate unless a fitted gate matches it on every private set; own records above puck text, with adopted items in their own keyword list (#349) |
 | 3 | [History and portability](03-history-and-portability.md) | Append-only tables replace Git history; encrypted WAL-segment backup with daily snapshots and a weekly restore drill to operator-configured destinations; a versioned JSON Lines export |
 | 4 | [Server state](04-server-state.md) | A separate `server.db` for OAuth, installations, passkeys, sessions and observations, backed up as its own encrypted stream, never exported; health, the upkeep schedule and backup bookkeeping in `upkeep.db` beside it, not backed up |
-| 5 | [MCP surface](05-mcp-surface.md) | 21 tools named `<noun>_<verb>`, with generic `search` and `get`; every 2.x tool kept, renamed, merged or removed |
+| 5 | [MCP surface](05-mcp-surface.md) | 20 tools named `<noun>_<verb>`, with generic `search` and `get`; every 2.x tool kept, renamed, merged or removed |
 | 6 | [The Creed and the Armorer](06-creed-and-armorer.md) | A versioned Creed in the binary, served by a short instructions pointer, a tool, a resource and a page; per-day call counts by tool and event, plus the Creed version each installation reports, tell a harness how well it is fitted; no prompts or arguments |
 | 7 | [Pucks and the holotable](07-pucks-and-holotable.md) | Pucks as blocks; sanitized HTML with no agent script under a strict policy; Excalidraw boards merged by element version; server-sent events and an edit endpoint; a Go renderer; owner passkey sign-in for links |
 | 8 | [Adopting foundlings](08-adopting-foundlings.md) | One sync contract (upsert, delete, full replace) for pushed and pulled sources; registration by admin only; content is data; adapters for 2.x signets, pinned Git document repositories and folders |

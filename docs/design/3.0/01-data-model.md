@@ -21,7 +21,7 @@ to its table, which is what [the migration](09-migration.md) implements.
   `busy_timeout`, so it never needs a separate lock.
 - **IDs** are text matching 2.x's pattern `^[a-z][a-z0-9-]{2,127}$`, so every
   2.x ID survives unchanged. New IDs are `<prefix>-<ULID in lowercase>`, for
-  example `rev-01jx…`. The prefix names the type (`rec`, `rev`, `att`, `todo`,
+  example `rev-01jx…`. The prefix names the type (`rec`, `rev`, `att`,
   `puck`, `blk`, `chc`, `cit`, `job`, `prp`, `wr`; issue 1 added `signet`
   and `mig`, and keeps 2.x ID shapes for new 2.x-tool writes until issue 2:
   see build decisions). Migrated 2.x IDs don't
@@ -314,26 +314,10 @@ names it. The weekly blob sweep ([upkeep](10-upkeep.md)) deletes blobs that
 have not been live for 30 days; it is the only `DELETE` on `blobs`. A row
 whose blob is gone reads as "content removed", never as an error.
 
-#### To-dos
+#### To-dos (removed)
 
-```sql
-CREATE TABLE todos (                  -- history
-  todo_id       TEXT PRIMARY KEY,     -- 'todo-…'
-  scope         TEXT NOT NULL REFERENCES scopes,
-  created_write TEXT NOT NULL REFERENCES writes
-) STRICT;
-
-CREATE TABLE todo_versions (          -- history: a linear chain per to-do
-  version_id TEXT PRIMARY KEY,
-  todo_id    TEXT NOT NULL REFERENCES todos,
-  parent_id  TEXT UNIQUE REFERENCES todo_versions,
-  title      TEXT NOT NULL,           -- 1–256 bytes
-  notes      TEXT,                    -- ≤4096 bytes
-  state      TEXT NOT NULL CHECK (state IN ('open','done','dropped')),
-  position   TEXT NOT NULL,           -- fractional index for ordering
-  write_id   TEXT NOT NULL REFERENCES writes
-) STRICT;
-```
+To-dos are not part of 3.0 ([why](README.md), #366): step 1's `todos` and
+`todo_versions` tables are dropped by schema step 7, below.
 
 #### Pucks and boards
 
@@ -357,7 +341,7 @@ CREATE TABLE puck_blocks (            -- history
   block_id      TEXT PRIMARY KEY,     -- 'blk-…'
   puck_id       TEXT NOT NULL REFERENCES pucks,
   type          TEXT NOT NULL CHECK (type IN ('html','board','record','todos')),
-  created_write TEXT NOT NULL REFERENCES writes
+  created_write TEXT NOT NULL REFERENCES writes   -- 'todos': only a retired block (schema step 7)
 ) STRICT;
 
 CREATE TABLE block_versions (         -- history: a linear chain per block
@@ -619,7 +603,7 @@ CREATE TABLE requests (               -- idempotency, pruned after 30 days
 CREATE TABLE search_items (           -- derived
   item_id      TEXT PRIMARY KEY,      -- '<owner id>#<chunk>'
   owner_id     TEXT NOT NULL,         -- record, entry, adopted item, block, attachment or chain code
-  class        TEXT NOT NULL CHECK (class IN ('record','journal','adopted','puck','attachment','chaincode','todo')),
+  class        TEXT NOT NULL CHECK (class IN ('record','journal','adopted','puck','attachment','chaincode','todo')), -- 'todo': none since step 7
   scope        TEXT,
   kind         TEXT,
   chunk        INTEGER NOT NULL,
@@ -686,7 +670,7 @@ doesn't grow with the signet.
 Schema 3 (#312 PR 3) adds only indexes too, on the columns a puck save
 and a puck page read by: `puck_versions`, `puck_blocks` and `puck_refs` by
 `puck_id`, `block_versions` by `block_id`, `pucks` and `todos` by `scope`,
-and `todo_versions` by `todo_id`.
+and `todo_versions` by `todo_id` (the to-do ones until step 7).
 
 Schema 4 (#320) adds two indexes for foundling promotion's check that no
 withheld record cites the promoted origin: `evidence_sources` by the stored
@@ -713,6 +697,19 @@ started_at)`: a run's generation, a source's last sync and the run log
 read one source's runs. Adopted items need none: their UNIQUE `(source_id,
 external_id)` serves every lookup a sync makes, and commit finds unseen
 items by comparing with its staged items rather than by generation.
+
+Schema 7 (#366) removes to-dos, which 3.0 doesn't ship ([why](README.md)).
+Any `todos` puck block still current in a pre-release signet gets a removal
+version under one system write, as an owner's removal would, so history
+stays append-only; the derived to-do rows (search pieces, embeddings, the
+embed queue, `item_ids`) and `todo_save`'s stored receipts go; then the to-do tables' triggers, indexes and
+tables are dropped. The `puck_blocks.type` and `search_items.class` CHECK
+constraints keep `'todos'` and `'todo'`: changing a CHECK means rebuilding
+the table, which for `puck_blocks` (history, key-guarded, referenced by
+`block_versions` and `board_files`) risks history for no change in
+behaviour, and a retired block's row still needs its type. No write makes
+either value, and the database check refuses a `todos` block that isn't
+removed, so import and `migrate verify` refuse one too.
 
 ### Mapping from every 2.x signet object
 
@@ -915,7 +912,7 @@ under the tables above.
   Under a single writer they rarely branch again.
 - **One `writes` table** makes "every item carries provenance" a foreign key,
   not a convention each table must remember.
-- **Linear version chains** for new item types (attachments, to-dos, pucks,
+- **Linear version chains** for new item types (attachments, pucks,
   blocks): one server is the only writer, so branches can't arise and a
   `UNIQUE` parent proves it.
 - **Typed tables, not one generic item table:** each type has its own
@@ -970,6 +967,3 @@ under the tables above.
 - **Scope kinds.** 3.0 keeps `project`, `account` and `task` because 2.x has
   them. If nothing uses the distinction, a later schema version can fold
   them into one bounty kind.
-- **To-do due dates.** Left out: nothing in the issue needs them, and dates
-  invite the time-based logic records avoid. Add them if a real workflow
-  asks.

@@ -109,21 +109,21 @@ func TestOpenRefusesServerDatabaseAndNewerSchema(t *testing.T) {
 
 func TestEveryHistoryTableHasBothTriggers(t *testing.T) {
 	s := newStore(t, Options{})
-	for _, table := range append(historyTables, "blobs", "chaincode_text", "probe_questions") {
+	for _, table := range HistoryTables() {
 		n := count(t, s, "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? AND (sql LIKE '%BEFORE UPDATE%' OR sql LIKE '%BEFORE DELETE%')", table)
 		if n != 2 {
 			t.Errorf("%s has %d update/delete triggers, want 2", table, n)
 		}
 	}
 	// Every table the note calls history is covered.
-	listed := map[string]bool{"blobs": true, "chaincode_text": true, "probe_questions": true}
-	for _, table := range historyTables {
+	listed := map[string]bool{}
+	for _, table := range HistoryTables() {
 		listed[table] = true
 	}
 	for _, table := range strings.Fields(`signet_meta devices writes scopes bounty_labels bounty_label_parents records revisions
 		revision_parents evidence_sources revision_sources visibility_events visibility_event_parents visibility_event_observed
 		revision_visibility_refs record_moves record_move_parents record_move_observed journal_entries blobs attachments
-		attachment_versions todos todo_versions pucks puck_versions puck_blocks block_versions puck_refs board_changes board_files
+		attachment_versions attachment_text pucks puck_versions puck_blocks block_versions puck_refs board_changes board_files
 		chaincodes chaincode_text chaincode_captures chaincode_removals citations adoption_source_revisions
 		adoption_source_revision_parents context_labels probe_questions import_files`) {
 		if !listed[table] {
@@ -340,7 +340,7 @@ func TestEveryGuardedTableRefusesReplace(t *testing.T) {
 		protected = append(protected, table)
 	}
 	rows.Close()
-	if len(protected) < len(historyTables)+3 {
+	if len(protected) < len(HistoryTables()) {
 		t.Fatalf("found only %d protected tables: %v", len(protected), protected)
 	}
 	for _, table := range protected {

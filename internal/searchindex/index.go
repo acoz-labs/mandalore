@@ -42,14 +42,13 @@ const (
 	ClassRecord     = "record"
 	ClassJournal    = "journal"
 	ClassPuck       = "puck"
-	ClassTodo       = "todo"
 	ClassAttachment = "attachment"
 	ClassChaincode  = "chaincode"
 	ClassAdopted    = "adopted"
 )
 
 // embedded are the classes the embedder reads: an allow-list, so a class
-// searched by keyword only (puck, to-do and attachment text, listed apart
+// searched by keyword only (puck and attachment text, listed apart
 // from records) is never queued for embedding, before or after a restart.
 var embedded = map[string]bool{ClassRecord: true, ClassJournal: true}
 
@@ -423,7 +422,6 @@ var sources = []source{
 	{ClassPuck, "SELECT block_id FROM puck_blocks WHERE type = 'html' ORDER BY block_id", puckBlockItems},
 	{ClassRecord, "SELECT record_id FROM record_state ORDER BY record_id", recordItems},
 	{ClassJournal, "SELECT entry_id FROM journal_entries ORDER BY entry_id", journalItem},
-	{ClassTodo, "SELECT todo_id FROM todos ORDER BY todo_id", todoItems},
 	{ClassAttachment, "SELECT attachment_id FROM attachments ORDER BY attachment_id", attachmentItems},
 	{ClassChaincode, "SELECT chaincode_id FROM chaincodes ORDER BY chaincode_id", chaincodeItems},
 	{ClassAdopted, "SELECT item_id FROM adopted_items ORDER BY item_id", adoptedItems},

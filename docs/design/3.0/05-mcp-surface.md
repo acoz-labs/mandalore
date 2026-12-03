@@ -1,7 +1,8 @@
 # 5. MCP surface
 
-3.0 serves 21 tools, against 2.x's 13 memory tools plus up to 9 foundling
-tools. Every 2.x tool is kept, renamed, merged or removed as listed below;
+3.0 serves 20 tools, against 2.x's 13 memory tools plus up to 9 foundling
+tools. (Build 4's `todo_save` made 21 until #366 removed to-dos: they are
+not part of 3.0, [why](README.md).) Every 2.x tool is kept, renamed, merged or removed as listed below;
 the foundling tools go because adopted content is in the signet. Names follow
 one pattern, `<noun>_<verb>`, with two generic readers, `search` and `get`,
 that work across every kind of item.
@@ -20,7 +21,7 @@ that work across every kind of item.
   `backup` ([history and portability](03-history-and-portability.md)).
 - **Errors** keep 2.x's codes (`input.invalid`, `memory.stale_heads`,
   `request.conflict`, `store.busy`, `save.incomplete`) and add `item.stale`
-  for a versioned item (to-do, attachment, puck block) saved against an old
+  for a versioned item (attachment, puck block) saved against an old
   version, and `limit.exceeded` for size and rate limits.
 - **`get` finds any item by ID.** New IDs carry their type (`rec-`, `att-`,
   `puck-`, `chc-`, …). Migrated 2.x IDs keep their own form, which says
@@ -41,10 +42,10 @@ that work across every kind of item.
 | --- | --- | --- | --- |
 | `creed_get` | read | Return the Creed: what Mandalore offers and what a harness should do when, with its version | New |
 | `memory_context` | read | Relevant memory and notices for a lifecycle event (session start, prompt, before compaction), as plain text or hook output JSON | Kept: `memory_context`; 2.x's inputs still work, and a `text` output shape is added |
-| `search` | read | Ranked search over records and adopted items (by default), and on request journal entries, pucks, attachments, chain codes and to-dos, with scope, class and state filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
+| `search` | read | Ranked search over records and adopted items (by default), and on request journal entries, pucks, attachments and chain codes, with scope, class and source filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
 | `get` | read | One item by ID with its current content, history, visibility, moves, citations and provenance | Merged: `memory_history`, `memory_visibility_history`, `foundling_read`, `foundling_canon_heads` |
 | `bounty_list` | read | List bounties and scopes, optionally matching a query, with names, descriptions and counts | Renamed: `memory_scopes` |
-| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open to-dos, open proposals, pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
+| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open proposals, pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
 | `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
 | `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
 | `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
@@ -53,7 +54,6 @@ that work across every kind of item.
 | `memory_move` | read-write | Move a record to another bounty, keeping its ID and history | Kept |
 | `journal_add` | read-write | Add a journal entry, optionally in a bounty | Renamed: `memory_journal_append` |
 | `bounty_save` | read-write | Name or describe a bounty, or revise its name or description | Renamed: `memory_name_scope` |
-| `todo_save` | read-write | Create a to-do in a bounty, or change its title, notes, state or order | New |
 | `attachment_save` | read-write | Add or replace a bounty's working file, or archive it | New |
 | `puck_save` | read-write | Create a puck or change its title, blocks or board scene, or archive it; returns the page link | New |
 | `chaincode_capture` | read-write | Fetch and snapshot a URL, or store a supplied file, as a chain code to cite | New |
@@ -66,7 +66,7 @@ that work across every kind of item.
 | 2.x tool | In 3.0 | Why |
 | --- | --- | --- |
 | `memory_scopes` | Renamed `bounty_list` | Bounties are the user-facing name; plain `scope` stays in schemas |
-| `memory_prime` | Renamed `bounty_prime` | Same; now also returns to-dos, proposals, pucks and attachments |
+| `memory_prime` | Renamed `bounty_prime` | Same; now also returns proposals, pucks and attachments |
 | `memory_recall` | Merged into `search` | One ranked search for every class of item |
 | `memory_history` | Merged into `get` | One reader for any item's history |
 | `memory_visibility_history` | Merged into `get` | Visibility heads are part of a record's history |
@@ -103,7 +103,7 @@ that work across every kind of item.
   it.
 - `search`: `query` (≤2048 bytes), `in` (classes; default records and
   adopted items), `scope`, `source` (adoption source IDs, as 2.x's
-  foundling tools filtered by foundling), `state` (for to-dos), `limit`
+  foundling tools filtered by foundling), `limit`
   (1–50), `budget_bytes`.
 - `get`: `id`, optional `type`, and `offset` and `limit` for long
   histories, paged within a 32 KiB budget as 2.x's history tools were.
@@ -171,7 +171,7 @@ that work across every kind of item.
 - **`puck_save`** takes `request_id` and a `puck`: `scope` and `title` to
   create one, else `puck_id`; optional `title` and `archived`; and up to
   50 `blocks` changes, applied in order. A new block names its `type`
-  (`html`, `record` or `todos`; `board` is refused until board merge,
+  (`html`, `record` or, until #366, `todos`; `board` is refused until board merge,
   #312 PR 5); a change names `block_id` and the `base_version` read from
   `get`, and a stale one is `item.stale` with the current block in
   `error.current_block`. `after` places a block (after a block ID, or
@@ -234,17 +234,10 @@ that work across every kind of item.
 
 ### Build decisions (issue 4, #330 PR 2)
 
-- **`todo_save`** takes `request_id` and a `todo`: `scope` and `title` to
-  create one, else `todo_id` and the `base_version` read from `get`, with
-  any of `title` (1–256 bytes), `notes` (at most 4096; `""` clears them),
-  `state` (`open`, `done` or `dropped`) and `after` (another to-do of the
-  bounty, or `""` for first; a new to-do goes last). A stale
-  `base_version` is `item.stale`; a change that changes nothing is
-  `input.invalid`, and a move to where a to-do already is changes
-  nothing. Appending takes the shortest position after the last, about
-  one character per 18 to-dos, so a bounty holds thousands (positions are
-  at most 256 characters). The puck page's tick is a to-do version like
-  any other.
+- **`todo_save`**, its `get` and `search` class, `bounty_prime`'s open
+  to-dos and the puck page's tick were built here and removed by #366:
+  to-dos aren't part of 3.0 ([why](README.md)). A new `todos` block, the
+  `todo` class and type, and `search`'s `state` are `input.invalid`.
 - **`attachment_save`** takes `request_id` and an `attachment`:
   - to create one: `scope`, `name`, `media_type` and `content`;
   - to change one: `attachment_id` and its `base_version`, with any of
@@ -278,19 +271,15 @@ that work across every kind of item.
     a new version.
 
   The receipt's `link` is the owner's `/b/<sha256>` download.
-- **`get`** reads to-dos (current version and history) and attachments
-  (current version, history, a page of text from `text_offset` with
+- **`get`** reads attachments (current version, history, a page of text from `text_offset` with
   `next_text_offset`, the download link, and the file as base64 when it
   is at most 16 KiB and fits the page).
-- **`search`** takes `in: ["todo"]`, with `state` to filter, and
-  `in: ["attachment"]`. Each is listed apart from records (`todos`,
-  `attachments`), searched by keyword only, as puck text is. With no
-  query, `todo` lists to-dos in order. `state` without `todo` is
-  `input.invalid`. Attachment hits are one per file, its best piece.
-  `memory_context` never injects either.
-- **`bounty_prime`** adds the bounty's open to-dos (ID, version and title,
-  at most 50, in order) and its attachments (at most 20, newest change
-  first); `get` reads the rest.
+- **`search`** takes `in: ["attachment"]`, listed apart from records
+  (`attachments`) and searched by keyword only, as puck text is.
+  Attachment hits are one per file, its best piece. `memory_context`
+  never injects them.
+- **`bounty_prime`** adds the bounty's attachments (at most 20, newest
+  change first); `get` reads the rest.
 
 ### Build decisions (issue 4, #330 PR 5)
 
@@ -410,7 +399,7 @@ that work across every kind of item.
   on purpose: `memory_context` keeps its 2.x name because hooks call it on
   every prompt and its job didn't change, and `signet_status` reads as a
   noun phrase, which fits a report better than an invented verb.
-- Familiar things keep plain names (memory, journal, attachment, to-do);
+- Familiar things keep plain names (memory, journal, attachment);
   themed names appear only for new concepts (puck, chain code, droid,
   Creed), as the requester settled. Bounty is kept because 2.2 introduced
   it and users already say it.
@@ -421,7 +410,7 @@ that work across every kind of item.
 
 - **Keeping 2.x names and adding new tools beside them.** About 30 tools,
   with `recall` and `search` meaning nearly the same thing.
-- **One tool per item type for reads** (`todo_list`, `puck_get`,
+- **One tool per item type for reads** (`puck_list`, `puck_get`,
   `attachment_get`, `chaincode_search`). More tools for no extra power.
 - **A single `save` tool for every type.** Each type's input differs enough
   that one schema would be a union nobody can read.

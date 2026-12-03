@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 )
 
 // The DDL follows docs/design/3.0/01-data-model.md: its types, keys and
@@ -513,10 +515,12 @@ CREATE TABLE import_files (
 ) STRICT;
 `
 
-// historyTables accept INSERT only: a trigger raises on UPDATE and DELETE.
-// blobs, chaincode_text and probe_questions are history tables with one
-// narrow, database-enforced exception each (see their triggers below).
-var historyTables = []string{
+// historyTablesV1 are step 1's history tables, which accept INSERT only: a
+// trigger raises on UPDATE and DELETE. blobs, chaincode_text and
+// probe_questions are history tables with one narrow, database-enforced
+// exception each (see their triggers below). Step 1 reads this list, so it
+// never changes; step 7 drops todos and todo_versions (#366).
+var historyTablesV1 = []string{
 	"signet_meta", "devices", "writes", "scopes", "bounty_labels", "bounty_label_parents",
 	"records", "revisions", "revision_parents", "evidence_sources", "revision_sources",
 	"visibility_events", "visibility_event_parents", "visibility_event_observed", "revision_visibility_refs",
@@ -556,7 +560,7 @@ func elementFileID(e string) string {
 
 func triggersV1() string {
 	var b strings.Builder
-	for _, t := range historyTables {
+	for _, t := range historyTablesV1 {
 		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n", t)
 		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n", t)
 	}
@@ -612,20 +616,27 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 	return b.String()
 }
 
-// HistoryTables lists every history table: the append-only ones, the
-// three with one database-enforced exception each, and attachment_text,
-// which schema step 5 adds with its own triggers.
+// HistoryTables lists every history table of the current schema: step
+// 1's append-only ones less the to-do tables step 7 drops, the three with
+// one database-enforced exception each, and attachment_text, which step 5
+// adds with its own triggers.
 func HistoryTables() []string {
-	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "attachment_text")
+	var out []string
+	for _, t := range historyTablesV1 {
+		if !slices.Contains(droppedTodoTables, t) {
+			out = append(out, t)
+		}
+	}
+	return append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text")
 }
 
-// guardedTables refuse an INSERT whose key already exists, whatever the
+// guardedTablesV1 refuse an INSERT whose key already exists, whatever the
 // connection's settings: a REPLACE would otherwise delete the old row
 // without firing DELETE triggers unless recursive triggers are on, and
 // requests allows deletes for pruning. These are the tables schema step 1
-// creates; a later step guards its own (attachment_text in step 5).
-func guardedTables() []string {
-	return append(append([]string{}, historyTables...), "blobs", "chaincode_text", "probe_questions", "requests")
+// guards; a later step guards its own (attachment_text in step 5).
+func guardedTablesV1() []string {
+	return append(append([]string{}, historyTablesV1...), "blobs", "chaincode_text", "probe_questions", "requests")
 }
 
 // schemaV1 creates the tables, then the key guards, then the other
@@ -634,7 +645,7 @@ func schemaV1(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, tablesV1); err != nil {
 		return err
 	}
-	for _, table := range guardedTables() {
+	for _, table := range guardedTablesV1() {
 		if err := AddKeyGuard(ctx, tx, table); err != nil {
 			return err
 		}
@@ -730,6 +741,100 @@ CREATE INDEX citations_by_block_version ON citations(block_version_id);
 func schemaAdoption(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "CREATE INDEX adoption_runs_by_source ON adoption_runs(source_id, started_at)")
 	return err
+}
+
+// droppedTodoTables are the to-do tables step 7 drops, child first.
+var droppedTodoTables = []string{"todo_versions", "todos"}
+
+// schemaDropTodos (#366) removes to-dos, which 3.0 doesn't ship. A todos
+// puck block still current is retired as an owner's removal would be: a
+// removal version under one system write, the puck's sequence advanced
+// once, so history stays append-only. The derived to-do rows (search,
+// embeddings, the embed queue, item_ids) and todo_save's stored receipts
+// go (a receipt no longer decodes, so a reused request_id would fail
+// rather than save), then the to-do tables' triggers, indexes and tables. The CHECK constraints that admit 'todos'
+// blocks and 'todo' search rows stay: rebuilding puck_blocks or
+// search_items would risk history for no change in behaviour, and a
+// retired block's row still needs its type (plan.md).
+func schemaDropTodos(ctx context.Context, tx *sql.Tx) error {
+	if err := retireTodoBlocks(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO search_fts (search_fts, rowid, summary, body, identifiers, label)
+  SELECT 'delete', rowid, summary, body, identifiers, label FROM search_items WHERE class = 'todo';
+DELETE FROM embeddings WHERE item_id IN (SELECT item_id FROM search_items WHERE class = 'todo');
+DELETE FROM embed_queue WHERE item_id IN (SELECT item_id FROM search_items WHERE class = 'todo');
+DELETE FROM search_items WHERE class = 'todo';
+DELETE FROM item_ids WHERE type = 'todo';
+DELETE FROM requests WHERE tool = 'todo';
+DROP INDEX todos_by_scope;
+DROP INDEX todo_versions_by_todo;
+`); err != nil {
+		return err
+	}
+	for _, table := range droppedTodoTables {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DROP TRIGGER %[1]s_no_update;
+DROP TRIGGER %[1]s_no_delete;
+DROP TRIGGER %[1]s_no_replace;
+DROP TABLE %[1]s;`, table)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// retireTodoBlocks appends a removal version to every todos block whose
+// current version isn't removed, recording one system write only when
+// there is one.
+func retireTodoBlocks(ctx context.Context, tx *sql.Tx) error {
+	type live struct{ puckID, blockID, versionID, position string }
+	rows, err := tx.QueryContext(ctx, `SELECT b.puck_id, b.block_id, v.version_id, v.position FROM puck_blocks b
+		JOIN block_versions v ON v.block_id = b.block_id
+		  AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
+		WHERE b.type = 'todos' AND v.removed = 0 ORDER BY b.puck_id, b.block_id`)
+	if err != nil {
+		return err
+	}
+	var blocks []live
+	for rows.Next() {
+		var l live
+		if err := rows.Scan(&l.puckID, &l.blockID, &l.versionID, &l.position); err != nil {
+			rows.Close()
+			return err
+		}
+		blocks = append(blocks, l)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(blocks) == 0 {
+		return err
+	}
+	var device string
+	if err := tx.QueryRowContext(ctx, "SELECT value FROM signet_meta WHERE key = 'server_device_id'").Scan(&device); err != nil {
+		return fmt.Errorf("server_device_id: %w", err)
+	}
+	writeID := NewID("wr")
+	if _, err := tx.ExecContext(ctx, "INSERT INTO writes (write_id, at, device_id, actor, via) VALUES (?, ?, ?, ?, ?)",
+		writeID, time.Now().UnixNano(), device, SystemActor, string(ViaSystem)); err != nil {
+		return err
+	}
+	seq := map[string]int64{}
+	for _, b := range blocks {
+		if _, ok := seq[b.puckID]; !ok {
+			if _, err := tx.ExecContext(ctx, "UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = ?", b.puckID); err != nil {
+				return err
+			}
+			var n int64
+			if err := tx.QueryRowContext(ctx, "SELECT seq FROM puck_sequences WHERE puck_id = ?", b.puckID).Scan(&n); err != nil {
+				return err
+			}
+			seq[b.puckID] = n
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
+			VALUES (?, ?, ?, ?, NULL, NULL, 1, ?, ?)`, NewID("bv"), b.blockID, b.versionID, b.position, seq[b.puckID], writeID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AddKeyGuard gives a table the BEFORE INSERT trigger that refuses a row

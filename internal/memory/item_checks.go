@@ -6,15 +6,14 @@ import (
 	"strings"
 )
 
-// itemRules are cross-row rules over to-dos and attachments a single save
+// itemRules are cross-row rules over items a single save
 // can't break but an import or a damaged file could (docs/repository.md:
 // rules spanning rows go in CheckDB, import and migrate verify). Each
 // query lists the IDs that break its rule.
 var itemRules = []struct{ name, query string }{
-	{"to-do without exactly one first version", `SELECT t.todo_id FROM todos t
-		WHERE (SELECT count(*) FROM todo_versions v WHERE v.todo_id = t.todo_id AND v.parent_id IS NULL) <> 1`},
-	{"to-do version whose parent is another to-do's", `SELECT v.version_id FROM todo_versions v
-		JOIN todo_versions p ON p.version_id = v.parent_id WHERE p.todo_id <> v.todo_id`},
+	{"todos block that isn't removed (to-dos aren't part of 3.0)", `SELECT b.block_id FROM puck_blocks b
+		WHERE b.type = 'todos' AND EXISTS (SELECT 1 FROM block_versions v WHERE v.block_id = b.block_id AND v.removed = 0
+		  AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id))`},
 	{"attachment without exactly one first version", `SELECT a.attachment_id FROM attachments a
 		WHERE (SELECT count(*) FROM attachment_versions v WHERE v.attachment_id = a.attachment_id AND v.parent_id IS NULL) <> 1`},
 	{"attachment version whose parent is another attachment's", `SELECT v.version_id FROM attachment_versions v

@@ -17,18 +17,11 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// To-dos and attachments (#330 PR 2; docs/design/3.0/05-mcp-surface.md).
+// Attachments (#330 PR 2; docs/design/3.0/05-mcp-surface.md).
 
 const (
-	todoSaveDescription       = "Keep a bounty's to-dos: create one (todo.scope and todo.title), or change its title, notes, state (open, done or dropped) or place with its base_version from get. after places it after another to-do of the bounty (\"\" for first); a new one goes last. A stale base_version is item.stale. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id."
 	attachmentSaveDescription = "Keep a bounty's working file: create one (attachment.scope, name, media_type and content as base64), or change its name, note or content, or archive it, with its base_version from get. Text is extracted from HTML, PDF, Markdown, plain text, JSON and XML for search; the receipt says whether it was. A stale base_version is item.stale. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id."
 )
-
-// TodoSaveInput is todo_save's input.
-type TodoSaveInput struct {
-	RequestID string           `json:"request_id"`
-	Todo      memory.TodoWrite `json:"todo"`
-}
 
 // AttachmentInput is attachment_save's attachment: memory.AttachmentWrite
 // with the content as standard, padded base64.
@@ -49,14 +42,7 @@ type AttachmentSaveInput struct {
 	Attachment AttachmentInput `json:"attachment"`
 }
 
-// TodoSaveReceipt and AttachmentSaveReceipt are the tools' receipts.
-type TodoSaveReceipt struct {
-	SignetID string `json:"signet_id"`
-	memory.TodoReceipt
-	Durable bool `json:"durable"`
-	Backup  any  `json:"backup"`
-}
-
+// AttachmentSaveReceipt is attachment_save's receipt.
 type AttachmentSaveReceipt struct {
 	SignetID string `json:"signet_id"`
 	memory.AttachmentReceipt
@@ -79,22 +65,6 @@ func itemFailure(err error) api.Envelope {
 		return api.Failure("item.stale", err.Error()+"; nothing was saved.", false)
 	}
 	return saveFailure(err)
-}
-
-func (s *signet) todoSave(c Client, m *memory.Service, raw []byte) api.Envelope {
-	var in TodoSaveInput
-	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
-		return api.Failure("input.invalid", "Invalid todo_save input.", false)
-	}
-	key, err := requestKey(c, in.RequestID)
-	if err != nil {
-		return api.Failure("input.invalid", err.Error(), false)
-	}
-	r, err := m.SaveTodoIdempotent(key, in.Todo)
-	if err != nil {
-		return itemFailure(err)
-	}
-	return api.Success(TodoSaveReceipt{SignetID: m.ID(), TodoReceipt: r, Durable: true, Backup: s.wrote()})
 }
 
 // attachmentSave runs outside the signet lock while it extracts text (up
@@ -293,20 +263,6 @@ type AttachmentView struct {
 // maxInlineContent is the largest file get returns as base64: what fits a
 // page beside its metadata.
 const maxInlineContent = 16 << 10
-
-func (s *signet) getTodo(id string, offset, limit int) api.Envelope {
-	for n := limit; n >= 1; n-- {
-		v, err := s.memory.GetTodo(id, offset, n)
-		if err != nil {
-			return api.Failure("input.invalid", err.Error(), false)
-		}
-		out := GetResult{Type: "todo", Todo: &v}
-		if fitsJSON(api.Success(out), getPageBytes) {
-			return api.Success(out)
-		}
-	}
-	return api.Failure("output.invalid", "One version of this to-do is too large for a page.", false)
-}
 
 func (s *signet) getAttachment(id string, offset, limit, textOffset int) api.Envelope {
 	for budget := getPageBytes / 2; budget >= 1024; budget /= 2 {
