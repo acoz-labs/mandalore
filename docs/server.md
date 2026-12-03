@@ -624,7 +624,8 @@ their items, the admin commands below manage sources, and the server pulls
   folder reader and rules, so a pin 2.x recorded still matches: Markdown,
   plain text and JSON files outside dotfiles and 2.x's excluded names; at
   most 30,000 entries, depth 64, 4 MiB a file, 10,000 files and 64 MiB;
-  a symlink, a special file, text that isn't UTF-8 or holds a NUL byte, or
+  a symlink, a special file, a hard link with a name outside the folder
+  (unlike 2.x), text that isn't UTF-8 or holds a NUL byte, or
   a root overlapping the signet's own directories fails the run
   (`source.changed`), and a folder over the bounds fails it as
   `limit.exceeded`. Markdown and text files become documents (titled by

@@ -215,7 +215,10 @@ provenance.
   runs), each reading under the pull deadline without the writer. The
   commit isn't bound by the deadline; once begun it finishes, stopping
   only between slices when the server stops (it resumes from staging at
-  the next start). One commit or batch per signet applies at a time, and
+  the next start). One commit or batch per signet applies at a time (a pull
+  waits for that turn at most a minute, holding its slot; past it the
+  commit stays pending and resumes on the source's next pull, and a batch
+  is refused as busy), and
   its writes wait for the writer up to 2 s behind any write rather than
   failing at once; tool writes wait out only adoption writes, so they
   compete with one adoption writer, not four.
@@ -231,9 +234,15 @@ provenance.
   and 64 MiB. A root that overlaps the signet's folder or local directory
   is refused at read time, on the resolved path, as well as in the
   configuration: every signet's folder (holding its local directory) and
-  the state directory. A file hard-linked to one outside the root is read,
-  as 2.x read it; refusing it would change a 2.x pin's verdict, and its
-  owner put the link there. Only one walk's documents are held at a
+  the state directory. A deviation from 2.x (#356 review): a regular
+  file with several names (a hard link) must have every name inside the
+  walk, or the folder is refused as `source.changed`, since a link could
+  otherwise read any file on the same volume the server can read,
+  including the server's own state. Links whose names all stay inside
+  read as in 2.x, so their 2.x pins still verify; a pin that covered a
+  link to an outside file, or one whose other name sits under an excluded
+  directory such as `.git`, is refused, which is the safe direction.
+  The 2.x foundling tools' own reads are unchanged until they go. Only one walk's documents are held at a
   time, and each is released as it becomes an item, so a pull holds about
   64 MiB at most. A file that goes or changes mid-walk fails the run as
   `source.changed`; a missing root as `source.unavailable`.

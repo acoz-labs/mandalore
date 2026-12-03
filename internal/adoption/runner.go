@@ -54,6 +54,10 @@ const (
 	MaxBatchOps = 1000
 )
 
+// DefaultCommitWait bounds how long a commit or batch waits for another
+// of its signet's to finish.
+const DefaultCommitWait = time.Minute
+
 // LimitError is a run or batch over a limit.
 type LimitError struct{ Limit string }
 
@@ -101,8 +105,12 @@ type Runner struct {
 	mu    sync.Mutex
 	locks map[string]bool
 	// committing lets one commit or batch of this signet apply at a time,
-	// so tool writes wait out one adoption writer, not several.
-	committing sync.Mutex
+	// so tool writes wait out one adoption writer, not several. A pull
+	// waits for it at most CommitWait, holding its slot meanwhile; past
+	// that, its commit stays pending and resumes on the source's next
+	// pull, freeing the slot.
+	committing chan struct{}
+	CommitWait time.Duration
 }
 
 // Open opens a signet's runner with its staging database in localDir (the
@@ -120,6 +128,7 @@ func Open(store *memory.Store, localDir string, limits Limits, logger *log.Logge
 	}
 	return &Runner{store: store, stage: st, limits: limits, log: logger, Now: time.Now, Sleep: time.Sleep,
 		Retries: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}, SliceItems: SliceItems, SliceBytes: SliceBytes,
+		committing: make(chan struct{}, 1), CommitWait: DefaultCommitWait,
 		locks: map[string]bool{}}, nil
 }
 
@@ -316,8 +325,10 @@ func (r *Runner) Commit(ctx context.Context, runID string) (memory.AdoptionCount
 // run done with the counts of the first plan.
 func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCounts, error) {
 	var total memory.AdoptionCounts
-	r.committing.Lock()
-	defer r.committing.Unlock()
+	if !r.takeCommit(ctx) {
+		return total, ErrCommitPending // another commit holds the turn; this one resumes later
+	}
+	defer r.releaseCommit()
 	run, err := r.stage.run(ctx, runID)
 	if err != nil {
 		return total, err
@@ -407,6 +418,22 @@ func (r *Runner) applySlice(n int, s memory.AdoptionSlice) (memory.AdoptionCount
 		r.Sleep(r.Retries[attempt])
 	}
 }
+
+// takeCommit waits for the signet's commit turn, at most CommitWait.
+func (r *Runner) takeCommit(ctx context.Context) bool {
+	t := time.NewTimer(r.CommitWait)
+	defer t.Stop()
+	select {
+	case r.committing <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (r *Runner) releaseCommit() { <-r.committing }
 
 // Sweep fails every run still staging past its deadline (a push client
 // that went away, a pull that never committed), unless its source's run
@@ -562,8 +589,11 @@ func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, del
 	if err != nil {
 		return total, err
 	}
-	r.committing.Lock()
-	defer r.committing.Unlock()
+	if !r.takeCommit(ctx) {
+		_ = r.end(run.RunID, "failed", CodeInternal, errors.New("another commit held the signet past the wait"))
+		return total, ErrBusy
+	}
+	defer r.releaseCommit()
 	var slices []memory.AdoptionSlice
 	cur := memory.AdoptionSlice{SourceID: sourceID, RunID: run.RunID, Generation: run.Generation}
 	bytes := 0

@@ -243,3 +243,34 @@ func TestLimitsCheck(t *testing.T) {
 		}
 	}
 }
+
+// A commit waits for its signet's commit turn at most CommitWait: past it
+// the commit stays pending (resumed later from staging) and a batch is
+// refused, so no pull holds a slot without a bound (#356 review).
+func TestCommitTurnWaitIsBounded(t *testing.T) {
+	f := newFixture(t)
+	f.run.CommitWait = 50 * time.Millisecond
+	run, err := f.run.Begin(bg, "docs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run.Stage(bg, run.RunID, []Item{doc("a.md", "apple")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.run.committing <- struct{}{} // another commit holds the turn
+	if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, ErrCommitPending) {
+		t.Fatalf("got %v", err)
+	}
+	<-f.run.committing
+	if c, err := f.run.Finish(bg, run.RunID); err != nil || c.Upserted != 1 {
+		t.Fatalf("finish: %+v %v", c, err)
+	}
+	f.run.committing <- struct{}{}
+	if _, err := f.run.Batch(bg, "docs", []Item{doc("b.md", "birch")}, nil); !errors.Is(err, ErrBusy) {
+		t.Fatalf("batch: %v", err)
+	}
+	<-f.run.committing
+	if _, last, _ := f.store.AdoptionSummary("docs"); last.State != "failed" {
+		t.Fatalf("the refused batch's run: %+v", last)
+	}
+}

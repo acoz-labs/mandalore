@@ -156,6 +156,17 @@ func observe(ctx context.Context, source memory.FoundlingSource, root string) (*
 }
 
 func observeOnce(ctx context.Context, source memory.FoundlingSource, root string) (*snapshot, error) {
+	return observeLinked(ctx, source, root, false)
+}
+
+// fileID names a file by device and inode.
+type fileID struct{ dev, ino uint64 }
+
+// observeLinked is observeOnce; with checkLinks it also refuses a folder
+// holding a hard link whose other names aren't all inside the walk (3.0
+// adoption only: a link to a file outside would read outside bytes).
+func observeLinked(ctx context.Context, source memory.FoundlingSource, root string, checkLinks bool) (*snapshot, error) {
+	links := map[fileID][2]uint64{} // seen, Nlink
 	s := &snapshot{View: Observation{Root: root, Source: source, Notice: "Selected reference text only, not current guidance. No source execution, fetch or writes. Excluded metadata/code/transcript formats are not evidence; remote freshness is not tested."}, Documents: map[string][]byte{}}
 	if source.Kind == "git" {
 		return observeGit(ctx, s)
@@ -188,6 +199,11 @@ func observeOnce(ctx context.Context, source memory.FoundlingSource, root string
 		}
 		if st.Mode()&os.ModeSymlink != 0 || (!st.IsDir() && !st.Mode().IsRegular()) {
 			return classified{"reference contains a symlink or special file", ErrRefused}
+		}
+		if sys, ok := st.Sys().(*syscall.Stat_t); checkLinks && ok && st.Mode().IsRegular() && sys.Nlink > 1 {
+			id := fileID{uint64(sys.Dev), uint64(sys.Ino)}
+			l := links[id]
+			links[id] = [2]uint64{l[0] + 1, max(l[1], uint64(sys.Nlink))}
 		}
 		if excluded(name) {
 			s.View.Excluded++
@@ -226,6 +242,11 @@ func observeOnce(ctx context.Context, source memory.FoundlingSource, root string
 	}
 	if err := walk(".", 0); err != nil {
 		return nil, err
+	}
+	for _, l := range links {
+		if l[0] < l[1] {
+			return nil, classified{"reference holds a hard link to a file with names outside it", ErrRefused}
+		}
 	}
 	after, err := os.Lstat(root)
 	if err != nil || !os.SameFile(before, after) {
@@ -305,7 +326,11 @@ type FolderSnapshot struct {
 }
 
 // ReadFolder reads a folder for 3.0 adoption with 2.x's reader and rules,
-// unchanged, so a 2.x pin verifies: two walks that must match, every
+// so a 2.x pin verifies, plus one rule 2.x lacked: a regular file with
+// several names must have all of them inside the walk, or the folder is
+// refused, since a hard link would otherwise read a file from outside
+// (a name under an excluded directory such as .git isn't walked, so a link
+// there is refused too). Otherwise unchanged: two walks that must match, every
 // component Lstat'ed, files opened O_NOFOLLOW|O_NONBLOCK under os.Root and
 // checked with SameFile, and 2.x's bounds. A root that overlaps any of
 // avoid (the signet's folder and local directory) is refused.
@@ -326,13 +351,13 @@ func ReadFolder(ctx context.Context, root string, avoid []string) (FolderSnapsho
 		}
 	}
 	source := memory.FoundlingSource{Kind: "local"}
-	first, err := observeOnce(ctx, source, resolved)
+	first, err := observeLinked(ctx, source, resolved, true)
 	if err != nil {
 		return FolderSnapshot{}, err
 	}
 	view := first.View
 	first = nil // only its view is compared: one walk's documents in memory at a time
-	second, err := observeOnce(ctx, source, resolved)
+	second, err := observeLinked(ctx, source, resolved, true)
 	if err != nil {
 		return FolderSnapshot{}, err
 	}

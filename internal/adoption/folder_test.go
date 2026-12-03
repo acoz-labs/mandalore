@@ -183,6 +183,33 @@ func TestTwoXFolderPinVerifies(t *testing.T) {
 	}
 }
 
+// twoXLinksDigest is v2.5.1's pin for linkedFolder: a.md and sub/b.md are
+// two names for one file, and c.txt is plain.
+const twoXLinksDigest = "0767d0f07f5266fa786513f2f756621c355ae15608d45d0e0fd9205715e9f74e"
+
+// Hard links whose names all stay inside the folder are read as 2.x read
+// them, so a 2.x pin over them still verifies (#356 review).
+func TestInsideHardLinksKeepTheTwoXPin(t *testing.T) {
+	f := newFixture(t, "unused")
+	root := t.TempDir()
+	write(t, root, "a.md", "shared text")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(root, "a.md"), filepath.Join(root, "sub", "b.md")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "c.txt", "plain")
+	f.addSource(t, memory.AdoptionSource{ID: "notes", Adapter: "folder", Mode: "legacy", PinAlgorithm: "sha256", Pin: twoXLinksDigest})
+	m := f.manager(t, folderAdapters(f), map[string]string{"notes": root})
+	if _, err := m.Sync(bg, "notes"); err != nil {
+		t.Fatalf("v2.5.1's pin over inside links didn't verify: %v", err)
+	}
+	if got := f.items(t, "notes"); len(got) != 3 {
+		t.Fatalf("items: %v", got)
+	}
+}
+
 // Acceptance 5, the folder rows: each hostile entry is skipped, refused or
 // stored as plain data, and nothing outside the root is read.
 func TestHostileFolders(t *testing.T) {
@@ -196,6 +223,17 @@ func TestHostileFolders(t *testing.T) {
 		{"symlink to a file outside", func(t *testing.T, root string) {
 			if err := os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(root, "link.md")); err != nil {
 				t.Fatal(err)
+			}
+		}, refusedWhole},
+		{"hard link to a file outside", func(t *testing.T, root string) {
+			link := filepath.Join(root, "leak.md")
+			if err := os.Link(filepath.Join(outside, "secret.md"), link); err != nil {
+				t.Fatal(err)
+			}
+			// Control: a plain read of the link inside the root returns
+			// the outside text.
+			if b, err := os.ReadFile(link); err != nil || !strings.Contains(string(b), "outside text") {
+				t.Fatalf("control: %q %v", b, err)
 			}
 		}, refusedWhole},
 		{"symlinked directory", func(t *testing.T, root string) {
@@ -299,8 +337,18 @@ func (b *blocking) Read(ctx context.Context, p Pull, emit func([]Item, int) erro
 		return Pin{}, emit([]Item{doc("a.md", "after release")}, 0)
 	case <-ctx.Done():
 		return Pin{}, ctx.Err()
+	case <-time.After(testBound):
+		// Neither released nor cancelled: a lost deadline or a stuck
+		// test fails here instead of hanging to Go's 10-minute timeout.
+		return Pin{}, errTestBound
 	}
 }
+
+// testBound is how long a blocking test adapter waits before failing its
+// read; no wall-clock assertion rests on it.
+const testBound = 30 * time.Second
+
+var errTestBound = errors.New("test adapter: neither released nor cancelled within the test bound")
 
 type failing struct{}
 
