@@ -684,7 +684,8 @@ their items, the admin commands below manage sources, and the server pulls
   and an ingest token never works at MCP), `limit.exceeded` (429: over
   `push_batches_per_minute`, default 10, counting only requests with a
   valid token; 413: over 16 MiB or 1,000 items), `source.busy` (409,
-  retryable: a run of the source is in progress), `source.unavailable`
+  retryable: a run of the source is in progress, or the server is already
+  taking four pushes, its limit at once), `source.unavailable`
   (409: paused or not a push source), `run.ended` (409: that full replace
   ended or passed its deadline), `input.invalid` (400, naming the field).
   The body must arrive within 60 s. Past 600 refused requests a minute

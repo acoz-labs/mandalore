@@ -579,3 +579,56 @@ func TestIngestFailureWindow(t *testing.T) {
 		t.Fatalf("logText: %q", got)
 	}
 }
+
+// Push bodies are bounded server-wide (#360 review): with every slot held,
+// the next push is refused as busy before its body is read; and a slot is
+// given back after a success, a refusal and a cut-off body.
+func TestPushSlots(t *testing.T) {
+	e, _ := startPush(t)
+	addr := serveHTTP(t, e.s)
+	for i := 0; i < maxConcurrentPushes; i++ {
+		e.s.pushSlots <- struct{}{}
+	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, fmt.Sprintf("POST %spushed HTTP/1.1\r\nHost: memory.example.com\r\nAuthorization: Bearer %s\r\nContent-Length: 4000\r\n\r\n", ingestPrefix, e.token))
+	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	reply, _ := io.ReadAll(conn)
+	if !strings.HasPrefix(string(reply), "HTTP/1.1 409") || !strings.Contains(string(reply), "source.busy") {
+		t.Fatalf("with every slot held, before any body byte: %q", reply)
+	}
+	for i := 0; i < maxConcurrentPushes; i++ {
+		<-e.s.pushSlots
+	}
+	free := func(what string) {
+		t.Helper()
+		if n := len(e.s.pushSlots); n != 0 {
+			t.Fatalf("after %s, %d slots are still held", what, n)
+		}
+	}
+	if status, out := e.push(t, "pushed", e.token, map[string]any{"upserts": []any{item("a", "apple")}}); status != 200 {
+		t.Fatalf("%d %v", status, out)
+	}
+	free("a success")
+	if status, _ := e.push(t, "pushed", e.token, []byte(`{"unknown":1}`)); status != 400 {
+		t.Fatalf("a bad body: %d", status)
+	}
+	free("a refused body")
+	shorten(t, &ingestReadDeadline, 200*time.Millisecond)
+	cut, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(cut, fmt.Sprintf("POST %spushed HTTP/1.1\r\nHost: memory.example.com\r\nAuthorization: Bearer %s\r\nContent-Length: 4000\r\n\r\n{", ingestPrefix, e.token))
+	cut.SetReadDeadline(time.Now().Add(30 * time.Second))
+	io.ReadAll(cut) // the server answers and closes once the deadline passes
+	cut.Close()
+	deadline := time.Now().Add(30 * time.Second)
+	for len(e.s.pushSlots) != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	free("a cut-off body")
+}

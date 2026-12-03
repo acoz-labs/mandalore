@@ -29,14 +29,19 @@ import (
 //
 // Order: the token (looked up whatever else is happening, so a valid one
 // always passes), then the source's rate (authenticated requests only),
-// then its run lock (refused at once if held), and only then the body,
-// under a size limit and a read deadline.
+// then its run lock (refused at once if held), then one of the server's
+// push slots (likewise), and only then the body, under a size limit and a
+// read deadline.
 
 const (
 	ingestPrefix = "/ingest/"
 	// maxIngestBody bounds one request's body: 1,000 items of the default
 	// text limit would be 256 MiB, so a request carries at most 16 MiB.
 	maxIngestBody = 16 << 20
+	// maxConcurrentPushes bounds push bodies read or applied at once,
+	// server-wide: a 16 MiB push takes about 80 MiB of heap, so pushes
+	// hold at most about 320 MiB together.
+	maxConcurrentPushes = 4
 	// ingestFailuresPerMinute bounds refused requests server-wide; past
 	// it, a refusal is a bare 429 with no body, and its log is sampled.
 	ingestFailuresPerMinute = 600
@@ -179,6 +184,15 @@ func (s *Server) serveIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
+	// A server-wide slot, held until the request ends, before any body
+	// byte is read; none free is source.busy, the body unread.
+	select {
+	case s.pushSlots <- struct{}{}:
+		defer func() { <-s.pushSlots }()
+	default:
+		ingestFailure(w, http.StatusConflict, "source.busy", "The server is taking as many pushes as it can at once; retry shortly.")
+		return
+	}
 	raw, ok := s.readIngestBody(w, r)
 	if !ok {
 		return

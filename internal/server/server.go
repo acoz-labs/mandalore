@@ -60,8 +60,10 @@ type Server struct {
 	// pull loop Start runs.
 	pullSlots chan struct{}
 	adopting  sync.WaitGroup
-	// ingest counts push ingest's refusals and each source's batches.
-	ingest ingestGate
+	// ingest counts push ingest's refusals and each source's batches;
+	// pushSlots bounds push bodies read or applied at once, server-wide.
+	ingest    ingestGate
+	pushSlots chan struct{}
 	// life is Start's context: work that must outlive a request (a push's
 	// commit) stops with the server, not with its client.
 	life context.Context
@@ -136,7 +138,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if t.adopt == 0 {
 		t.adopt = time.Minute
 	}
-	s := &Server{config: c, timing: t, started: time.Now(), pullSlots: make(chan struct{}, adoption.MaxConcurrentPulls), log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
+	s := &Server{config: c, timing: t, started: time.Now(), pullSlots: make(chan struct{}, adoption.MaxConcurrentPulls), pushSlots: make(chan struct{}, maxConcurrentPushes), log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
 	public, _ := url.Parse(c.PublicURL)
 	_, port, _ := net.SplitHostPort(c.Listen)
 	s.hosts[strings.ToLower(public.Host)] = true

@@ -360,8 +360,12 @@ provenance.
   `source.unavailable`, `run.ended` and `input.invalid` (naming the
   field); anything else is `internal`, with the detail in the log.
 - **Memory.** A 16 MiB push (1,000 items of 16 KiB) raised the heap by
-  about 80 MiB, measured in `bin/ci`'s plain step; one push body per
-  source is read at a time.
+  about 80 MiB, measured in `bin/ci`'s plain step. At most four push
+  bodies are read or applied at once, server-wide (#360 review): a slot is
+  taken after the source's run lock and before any body byte is read,
+  held until the request ends and given back on every path; with none
+  free the push is `source.busy`, its body unread. So pushes hold about
+  320 MiB of heap at most, whatever the number of push sources.
 
 ## Reasons
 
