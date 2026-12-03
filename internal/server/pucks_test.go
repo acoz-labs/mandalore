@@ -23,7 +23,6 @@ func TestPuckSaveOverMCP(t *testing.T) {
 	args := map[string]any{"request_id": "puck-save-000000001", "puck": map[string]any{"scope": orchardScope, "title": "Autumn work", "blocks": []any{
 		map[string]any{"type": "html", "html": `<p onclick="fetch('/x')">Mulch <a href="javascript:alert(1)">now</a>.</p><script>fetch('/x')</script>`},
 		map[string]any{"type": "record", "record_id": rec["record_id"]},
-		map[string]any{"type": "todos"},
 	}}}
 	r := okResult(t, session, "puck_save", args)
 	puck := r["puck_id"].(string)
@@ -46,7 +45,7 @@ func TestPuckSaveOverMCP(t *testing.T) {
 	p := got["puck"].(map[string]any)
 	blocks := p["blocks"].([]any)
 	html := blocks[0].(map[string]any)
-	if got["type"] != "puck" || p["link"] != r["link"] || len(blocks) != 3 || html["html"] != `<p>Mulch <a>now</a>.</p>` {
+	if got["type"] != "puck" || p["link"] != r["link"] || len(blocks) != 2 || html["html"] != `<p>Mulch <a>now</a>.</p>` {
 		t.Fatalf("get: %v", got)
 	}
 	// A takeaway saved with the puck shows on get.

@@ -29,7 +29,7 @@ func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 }
 
 // indexed reports what's wrong with a plan: an index it doesn't use, or a
-// scan of a to-do or attachment table.
+// scan of an item table.
 func indexed(plan string, indexes []string) string {
 	for _, ix := range indexes {
 		if !strings.Contains(plan, "INDEX "+ix+" ") {
@@ -46,7 +46,7 @@ func indexed(plan string, indexes []string) string {
 	return ""
 }
 
-// Every to-do and attachment query a save or read runs uses its index, so
+// Every item query a save or read runs uses its index, so
 // its cost doesn't grow with the signet (#335 review M1; docs/repository.md:
 // a ratio guard misses a scan small beside the write). Each check is shown
 // to fail without its index, so a lost index is noticed.

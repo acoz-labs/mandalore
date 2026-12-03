@@ -3,56 +3,11 @@ package server
 import (
 	"encoding/base64"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
-
-// todo_save, get on a to-do, the todo search class and bounty_prime's
-// to-dos, over MCP; read clients aren't offered the writes;
-// memory_context never injects a to-do.
-func TestTodoToolsOverMCP(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "todos")
-	_, h, _ := startServer(t, testConfig(t, sig))
-	session := connect(t, h, "/mcp", writeToken)
-	scope := map[string]any{"kind": "project", "id": "orchard"}
-	r := okResult(t, session, "todo_save", map[string]any{"request_id": "todo-save-000001", "todo": map[string]any{"scope": scope, "title": "Net the quince tree", "notes": "Before the blackbirds find it"}})
-	id, version := r["todo_id"].(string), r["version_id"].(string)
-	if !strings.HasPrefix(id, "todo-") || r["state"] != "open" {
-		t.Fatalf("receipt %v", r)
-	}
-	got := okResult(t, session, "get", map[string]any{"id": id})
-	if got["type"] != "todo" || got["todo"].(map[string]any)["current"].(map[string]any)["title"] != "Net the quince tree" {
-		t.Fatalf("get %v", got)
-	}
-	listed := okResult(t, session, "search", map[string]any{"in": []string{"todo"}, "state": []string{"open"}, "scope": scope})
-	if todos := listed["todos"].([]any); len(todos) != 1 {
-		t.Fatalf("list %v", listed)
-	}
-	found := okResult(t, session, "search", map[string]any{"query": "quince", "in": []string{"todo"}, "state": []string{"open"}})
-	if todos := found["todos"].([]any); len(todos) != 1 || todos[0].(map[string]any)["todo_id"] != id {
-		t.Fatalf("search %v", found)
-	}
-	prime := okResult(t, session, "bounty_prime", map[string]any{"scope": scope})
-	if todos := prime["todos"].([]any); len(todos) != 1 {
-		t.Fatalf("bounty_prime to-dos %v", prime["todos"])
-	}
-	okResult(t, session, "todo_save", map[string]any{"request_id": "todo-save-000002", "todo": map[string]any{"todo_id": id, "base_version": version, "state": "done"}})
-	if code := failCode(t, session, "todo_save", map[string]any{"request_id": "todo-save-000003", "todo": map[string]any{"todo_id": id, "base_version": version, "title": "late"}}); code != "item.stale" {
-		t.Fatalf("stale: %s", code)
-	}
-	if _, text := call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": "what about the quince tree netting?", "shape": "text"}); strings.Contains(strings.ToLower(text), "quince") {
-		t.Fatalf("memory_context injected a to-do: %s", text)
-	}
-	read := connect(t, h, "/mcp", readToken)
-	if names := toolNamesOf(t, read); slices.Contains(names, "todo_save") || slices.Contains(names, "attachment_save") {
-		t.Fatalf("a read client lists writes: %v", names)
-	}
-	// The call path's refusal by grant is TestReadScopeHasNoWriteTools's,
-	// which covers every write tool.
-}
 
 // attachment_save, get on an attachment, the attachment search class and
 // bounty_prime's attachments, over MCP, with text extracted in the child.
@@ -101,7 +56,6 @@ func TestAttachmentToolsOverMCP(t *testing.T) {
 			t.Fatalf("content %q: %s", content, code)
 		}
 	}
-	// With no query, the to-do class lists by state; state needs the class.
 	// Changing only the media type to an extractable one extracts the
 	// current bytes.
 	plain := okResult(t, session, "attachment_save", map[string]any{"request_id": "att-save-0000005", "attachment": map[string]any{
@@ -113,9 +67,6 @@ func TestAttachmentToolsOverMCP(t *testing.T) {
 		"attachment_id": plain["attachment_id"], "base_version": plain["version_id"], "media_type": "text/plain"}})
 	if retyped["text"] != "extracted" {
 		t.Fatalf("retyped %v", retyped)
-	}
-	if code := failCode(t, session, "search", map[string]any{"query": "x", "state": []string{"open"}}); code != "input.invalid" {
-		t.Fatalf("state without todo: %s", code)
 	}
 	// A type with no extraction saves without text.
 	png := okResult(t, session, "attachment_save", map[string]any{"request_id": "att-save-0000004", "attachment": map[string]any{
