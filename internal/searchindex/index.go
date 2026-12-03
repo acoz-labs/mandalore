@@ -37,8 +37,7 @@ type Querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// Item classes in this build. Later builds add adopted items and chain
-// codes.
+// Item classes.
 const (
 	ClassRecord     = "record"
 	ClassJournal    = "journal"
@@ -46,6 +45,7 @@ const (
 	ClassTodo       = "todo"
 	ClassAttachment = "attachment"
 	ClassChaincode  = "chaincode"
+	ClassAdopted    = "adopted"
 )
 
 // embedded are the classes the embedder reads: an allow-list, so a class
@@ -426,6 +426,7 @@ var sources = []source{
 	{ClassTodo, "SELECT todo_id FROM todos ORDER BY todo_id", todoItems},
 	{ClassAttachment, "SELECT attachment_id FROM attachments ORDER BY attachment_id", attachmentItems},
 	{ClassChaincode, "SELECT chaincode_id FROM chaincodes ORDER BY chaincode_id", chaincodeItems},
+	{ClassAdopted, "SELECT item_id FROM adopted_items ORDER BY item_id", adoptedItems},
 }
 
 func listOwners(ctx context.Context, q Reader, query string) ([]string, error) {

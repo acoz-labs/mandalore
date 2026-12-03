@@ -597,6 +597,7 @@ signet does **not** initialize Git in this slice; its receipt says so explicitly
 | `droid.not_leased` | 1 | Server only: `droid_report` on a job this droid doesn't hold, or whose lease ended; nothing was applied |
 | `proposal.decided` | 1 | Server only: `proposal_decide` the other way on a proposal already decided; nothing was written |
 | `upkeep.revert_failed` | 1 | `mandalore upkeep revert` couldn't revert the job, or no such job exists |
+| `adopt.failed` | 1 | A `mandalore adopt` command failed: the input, the source's state or the configuration is wrong. It changed nothing, except where the message says what it did (`adopt remove` revokes a source's tokens before removing its items; run it again) |
 | `chaincode.import_failed` | 1 | `mandalore chaincode import-bookmarks` wrote nothing: the file is over its limits, has no http or https bookmarks, or the bounty or signet is wrong |
 | `save.incomplete` | 1 | Server only: a save may have been written; retry only identical input with the same `request_id` |
 | `store.busy` | 3 | Another writer owns the lock; retry after it finishes. A server tool waits 1 s for it, the admin CLI 5 s; retry a tool with the same `request_id` |

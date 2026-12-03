@@ -29,7 +29,7 @@ const originIndexStep = 4
 var originIndexes = []string{"evidence_sources_by_origin_content", "revision_sources_by_source"}
 
 // stepIndexes are the indexes each schema step after the first adds.
-var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes}
+var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}}
 
 // attachmentStep is the step that adds attachment_text and the attachment,
 // chain-code and citation indexes (#330 PR 2).
@@ -37,6 +37,9 @@ const attachmentStep = 5
 
 var attachmentIndexes = []string{"attachments_by_scope", "attachment_versions_by_attachment", "chaincodes_by_origin_url",
 	"chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_chaincode", "citations_by_revision", "citations_by_block_version"}
+
+// adoptionStep is the step that indexes adoption runs by source (#349 PR 1).
+const adoptionStep = 6
 
 // stepTables are the tables each schema step after the first adds;
 // dropping one drops its triggers with it.

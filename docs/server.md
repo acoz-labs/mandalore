@@ -67,6 +67,7 @@ placeholders for your own.
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
 | `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
+| `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it). A `root` is a clean absolute path outside the folder holding the signet's `database`. A 2.x `legacy` root is used as the root of the source with that ID. See [Adoption](#adoption). |
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
 | `upkeep` | Optional: health thresholds. See [Upkeep and health](#upkeep-and-health). |
 | `embedder` | Optional: meaning search's model. See [Embedder](#embedder). Without it, search is keyword-only. |
@@ -583,6 +584,70 @@ they are configured and refreshed.
   Read-write clients also get `foundling_canon_promote` or `foundling_promote`,
   which record the client like every other write. `session_id` is optional and
   ignored; every client reads the same snapshot and agents cannot refresh.
+
+## Adoption
+
+Adoption brings outside sources into the signet as read-only items
+(docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
+section grows with it. So far the signet stores sources, their runs and
+their items, and the admin commands below manage sources. The server doesn't
+yet pull or accept pushes.
+
+- **Sources.** A source has an ID, a name, a description, an adapter
+  (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
+  `legacy` is adopted once at a pin. Its portable identity (the
+  credential-free locator, branch, expected signet ID and pin) is in the
+  signet; local paths and token variables are in the configuration's
+  `adoption` section, never in a signet or an export.
+- **Items** are a mirror: each sync replaces them, edits and deletions
+  included. A full replace is staged in `adoption-staging.db`, in the signet's machine-local directory ([Writes](#writes)),
+  and applied when it commits, so an abort, an error or a timeout before
+  then leaves the previous items as they were. A large change commits in
+  slices of at most 1,000 items and 4 MiB, each holding the signet's writer
+  under a second; a tool write that arrives during a slice waits it out
+  rather than failing. Readers can see old and new items side by side while
+  a large commit runs. A commit that fails part way is finished from
+  staging, at the latest when the server next starts.
+- **Runs** are logged in the signet with their counts and, on failure, a
+  generic code only (`source.unavailable`, `source.changed`,
+  `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`); the
+  detail goes to the server log.
+
+### Adoption commands
+
+Each command takes `--config FILE` and, with several signets, `--signet
+SLUG`, and prints a JSON envelope. Failures are `adopt.failed`, or
+`store.busy` while another writer holds the signet.
+
+- `mandalore adopt add --id ID --name TEXT --description TEXT --adapter
+  signet2|git|folder|push [--mode canon|legacy] [--locator URL] [--branch
+  NAME] [--expected-signet-id ID] [--pin VALUE] [--in-context on|off]`
+  registers a source. A `signet2` source is canon, needs `--locator` (or a
+  configured `root`) and `--expected-signet-id`, and tracks `--branch`
+  (default `main`). A `git` source is legacy and needs `--pin`, a full
+  commit hash. A `folder` source needs its `root` configured first; a
+  legacy folder takes its pin from its first sync unless `--pin` gives the
+  digest. A `push` source prints its ingest token once: it is stored only as
+  a SHA-256 hash in `server.db`, never in the signet. Locators are `https`
+  URLs with no user, query or fragment, `ssh` URLs with at most a user name,
+  or `user@host:path`; local paths and `file` URLs are refused. A removed
+  source's ID can't be used again. `--in-context` (default `on`) lets the
+  source's items join per-prompt context.
+- `mandalore adopt repin [--pin VALUE | --clear-pin] [--resume]
+  [--in-context on|off] ID` changes a source's pin (a `git` source's
+  commit, or a legacy folder's digest; `--clear-pin` makes a legacy folder
+  take its next digest), resumes a paused source (a migrated one with
+  several registration heads, for example), or turns its items' per-prompt
+  context on or off. Each change is one settings revision in the signet.
+- `mandalore adopt remove ID` revokes the source's ingest tokens, then
+  deletes all its items, with their search entries, in one transaction and
+  marks it removed. Records saved from its items keep their own copies.
+  A run in progress is aborted; its next step is refused. The transaction
+  grows with the source: about 1.2 s for 20,000 items, so about 6 s for
+  100,000, during which the server's tool writes on that signet answer
+  `store.busy`.
+- `mandalore adopt list` lists each source with its settings, item count
+  and latest run.
 
 ## Who wrote it
 

@@ -20,7 +20,9 @@ var prefixes = map[string]bool{"rec": true, "rev": true, "att": true, "todo": tr
 	// Attachment versions (#330 PR 2).
 	"av": true,
 	// Chain-code captures (#330 PR 5).
-	"cap": true}
+	"cap": true,
+	// Adoption runs and source settings revisions (#349 PR 1).
+	"run": true, "asr": true}
 
 // NewID returns "<prefix>-<ULID in lowercase>": 48 bits of milliseconds and
 // 80 random bits. It panics on an unknown prefix, a programming error.
