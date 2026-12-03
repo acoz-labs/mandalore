@@ -2,7 +2,8 @@
 
 3.0 searches every item two ways, keyword search with SQLite FTS5 and
 meaning search with a local embedding model, and fuses the two lists by
-reciprocal rank fusion. Whether the per-prompt hook says anything is decided
+reciprocal rank fusion (*as built, adopted items are keyword-only and
+listed apart; see #349 PR 5's build decisions*). Whether the per-prompt hook says anything is decided
 by a gate: 2.x's word rules carry over unless a fitted gate matches them on
 every set of the private evaluation. The requester settled the stack after
 research and follow-up checks; this area designs it in detail.
@@ -82,7 +83,9 @@ be found by keyword.
 2. Fuse by reciprocal rank fusion, `score = Σ 1 / (60 + rank)`.
 3. Multiply by soft weights, each a named, tunable constant fitted on the
    public tuning split:
-   - **Class:** own records 1.0, adopted items 0.8, puck text 0.6.
+   - **Class:** own records 1.0, adopted items 0.8, puck text 0.6. *As
+     built, adopted items aren't fused: they are a separate keyword list
+     (#349 PR 5's build decisions).*
    - **Bounty:** items in the session's bounty, and signet-wide preferences,
      get a boost; other bounties stay eligible, lower.
      Journal, attachment, chain-code and to-do items appear only when a
@@ -435,7 +438,10 @@ about 1.4 s p95) are not part of 3.0.
   `in_context` is on, and only when the gate let at least one record in.
   Without a meaning search over adopted items there is no gate for them
   alone, and the gate's no-answer rule is what keeps unrelated prompts
-  quiet.
+  quiet. Adopted lines come after every other line, the scopes list
+  included, in the room left. 2.5.1 injected no foundling lines at all,
+  so a prompt matching only adopted items still gets nothing, as before
+  (#361 review).
 - **No adopted items on an empty query.** Records and journal entries list
   newest first on an empty query; adopted items don't, so a bare `search`
   can't page through a whole source.

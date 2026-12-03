@@ -33,7 +33,7 @@ the server in transactions:
 | --- | --- |
 | `upsert` (item) | Insert or replace the item with this `external_id`. Same content hash: no change. |
 | `delete` (`external_id`) | Remove the item. |
-| `begin_full_replace` → items → `commit_full_replace` | Start a new generation, upsert every item the source has, then, in one transaction, delete every item of the source the generation didn't see. `abort_full_replace`, an error or a timeout leaves the previous generation in place. |
+| `begin_full_replace` → items → `commit_full_replace` | Start a new generation, upsert every item the source has, then, in one transaction, delete every item of the source the generation didn't see (*as built, staged and committed in slices; see the build decisions*). `abort_full_replace`, an error or a timeout leaves the previous generation in place. |
 
 An item carries `external_id` (the source's own ID or relative path), kind (a
 record kind or `document`), title, text, the source's topic as plain data,
@@ -78,6 +78,7 @@ Everything a source delivers is data:
 | Bytes per run | 512 MiB |
 | Run deadline | 10 minutes per pull |
 | Push rate | 10 batches a minute per source |
+| Push full-replace deadline | 30 minutes from `begin` (hard maximum 120) |
 
 All are operator config, within hard maximums in code.
 
@@ -176,8 +177,11 @@ provenance.
   backslash, no empty, `.` or `..` segment. One-line fields also refuse
   Unicode line and paragraph separators and format characters
   (bidirectional overrides, soft hyphens, zero-width characters).
-- **`adopt repin`** also resumes a paused source and takes `--in-context
-  on|off`; there is no fifth command. Each change is a settings revision
+- **`adopt repin`** also resumes a paused source (`--resume`), takes
+  `--in-context on|off`, and with `--clear-pin` lets a legacy folder take
+  its next digest as its pin; there is no fifth command, and no locator
+  flag: a moved repository needs a configured `root`, or removal and a
+  new source (a removed ID can't be reused). Each change is a settings revision
   (schema version 3) superseding every head of the source; the 2.x
   foundling tools, until they go, read only 2.x registrations, and a 2.x
   registration is refused for a source `mandalore adopt` has changed.
@@ -186,9 +190,9 @@ provenance.
   `interrupted`, `internal`), since `signet_status` shows them; the detail
   goes to the server log.
 - **Search.** Adopted items are indexed as class `adopted`, split into
-  sections and chunks as chain codes are. They join the embedding
-  allow-list with the search changes that fuse them with records (PR 5),
-  not before, so no vectors are computed for items nothing ranks yet.
+  sections and chunks as chain codes are. *As built (PR 5):* they stay
+  keyword-only, off the embedding allow-list, and aren't fused with
+  records (note 02, #349 PR 5).
 
 ### Build decisions (#349 PR 3)
 
@@ -229,7 +233,13 @@ provenance.
   `SameFile`, depth 64, 30,000 entries, 4 MiB a file, 10,000 files and
   64 MiB a source. A symlink or special file anywhere refuses the whole
   folder, as in 2.x. Only Markdown and plain text become items; JSON files
-  are read for the digest only, so a 2.x pin verifies. These bounds are
+  are read for the digest only, so a 2.x pin verifies. A file that isn't
+  UTF-8 or holds a NUL byte refuses the folder too. The digest is SHA-256
+  over `<len>:<name>:<len>:` and the bytes of each eligible file (`.md`,
+  `.markdown`, `.txt`, `.json`; no dotfiles or 2.x's excluded names) in
+  name order. A file over the per-item text limit stays in the digest but
+  is refused as an item and counted. A legacy folder whose digest differs
+  from its pin fails as `source.changed` until `adopt repin`. These bounds are
   below the defaults above, so a folder source holds at most 10,000 files
   and 64 MiB. A root that overlaps the signet's folder or local directory
   is refused at read time, on the resolved path, as well as in the
@@ -266,7 +276,21 @@ provenance.
   `init`, `fetch`, `rev-parse`, `ls-tree` and `cat-file` run, each in its
   own process group, killed at the pull's deadline, with output capped.
   Tests record every call and fail if any of it is missing; each hostile
-  row first fires its trap under plain Git (the positive control).
+  row first fires its trap under plain Git (the positive control). The
+  global- and system-config rows trap with a `url.<trap>.insteadOf`
+  rewrite plus a hook path; the recorder checks each layer of their
+  defence (stripped `GIT_*`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM`,
+  `GIT_CONFIG_GLOBAL`), and the row fails once every layer is gone. The
+  repository-config row's traps are shown real and stay unfired, since
+  object reads and a fresh stage give them nothing to act on. Production's
+  refusal of `file://` and local-path remotes, the Git bounds at their
+  edges, and the no-fetch claim of a pinned source each have a test; the
+  HTTPS test trusts its test server through a test-only `http.sslCAInfo`.
+- **Local settings** are in the signet's `adoption.sources.<id>`
+  configuration: `root` (a folder, or a local Git repository read in place
+  of the locator), `https_token_env` and `https_token_user`. A migrated
+  configuration's `legacy` map still gives each legacy source its
+  `root`.
 - **Where Git runs.** A source with a configured `root` is read in place,
   objects only; otherwise its locator is fetched, `--depth=1`, into a bare
   repository the server creates under `signet.db.local/adoption-git` and
@@ -372,6 +396,10 @@ provenance.
 
 ### Build decisions (#349 PR 5)
 
+- **Start recovers runs before serving.** Interrupted adoption runs are
+  ended and leftover Git stages removed in `Start`, before any push or
+  pull is accepted, so a push right after start isn't ended as
+  interrupted; commits left part way finish in the background.
 - **Reading never reaches a source.** `search`, `get`, `memory_context`
   and `signet_status` read adopted items from the signet only. A test
   replaces every adapter with one that fails the test when called, deletes
