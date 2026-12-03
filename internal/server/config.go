@@ -96,6 +96,10 @@ type SignetConfig struct {
 	// the server can read.
 	Canon  []string          `json:"canon,omitempty"`
 	Legacy map[string]string `json:"legacy,omitempty"`
+	// Adoption holds adoption sources' local settings, keyed by source ID
+	// (docs/design/3.0/08-adopting-foundlings.md): what never enters the
+	// signet, such as a folder's path or the name of a token's variable.
+	Adoption *AdoptionConfig `json:"adoption,omitempty"`
 }
 
 // TestClient is a static bearer token for the insecure-test authenticator.
@@ -225,7 +229,13 @@ func (c Config) Validate() error {
 		if err := s.validateFoundlings(); err != nil {
 			return err
 		}
+		if err := s.Adoption.validate(s); err != nil {
+			return err
+		}
 		slugs[s.Slug], dbs[db] = true, true
+	}
+	if err := c.checkAdoptionRoots(); err != nil {
+		return err
 	}
 	if c.Backup != nil {
 		if err := c.Backup.Validate(); err != nil {

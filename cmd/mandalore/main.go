@@ -39,6 +39,13 @@ const help = `Mandalore — durable memory across tools
   mandalore chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID FILE
                                                  Import a bookmark export (Netscape HTML) as bookmark chain codes
                                                  and one record citing them; nothing is fetched
+  mandalore adopt add --config FILE [--signet SLUG] --id ID --name TEXT --description TEXT --adapter signet2|git|folder|push
+                      [--mode canon|legacy] [--locator URL] [--branch NAME] [--expected-signet-id ID] [--pin VALUE] [--in-context on|off]
+                                                 Register an adoption source; a push source's ingest token is printed once
+  mandalore adopt repin --config FILE [--signet SLUG] [--pin VALUE | --clear-pin] [--resume] [--in-context on|off] ID
+  mandalore adopt remove --config FILE [--signet SLUG] ID
+                                                 Revoke a source's ingest tokens and delete all its items in one step
+  mandalore adopt list --config FILE [--signet SLUG]
   mandalore server canon refresh --config FILE [--signet SLUG]
                                                  Refresh configured canon references now
   mandalore server migrate preflight --clone PATH [--format json|text]
@@ -163,6 +170,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 	}
 	if len(args) > 0 && args[0] == "chaincode" {
 		return runChaincode(args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "adopt" {
+		return runAdopt(args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrate3(ctx, args[1:], out)

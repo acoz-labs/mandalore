@@ -249,20 +249,31 @@ func (s *Store) WithFormatUpgradeLock(fn func() error) error {
 
 func (s *Store) withExclusiveLock(allowPending bool, fn func() error) error {
 	if s.db != nil {
-		advanced := false
-		defer func() {
-			if !advanced { // a panic in fn
-				s.reads.drop()
-			}
-		}()
-		c, err := s.db.lock(fn)
-		if afterCommit != nil {
-			afterCommit()
-		}
-		s.advanceReads(c, err)
-		advanced = true
-		return err
+		return s.withDBLock(fn, false)
 	}
+	return s.withFileLock(allowPending, fn)
+}
+
+// withDBLock runs fn under a SQLite signet's writer lock; adoption marks
+// the server's adoption writes, which other writes wait out.
+func (s *Store) withDBLock(fn func() error, adoption bool) error {
+	advanced := false
+	defer func() {
+		if !advanced { // a panic in fn
+			s.reads.drop()
+		}
+	}()
+	c, err := s.db.lockAs(fn, adoption)
+	if afterCommit != nil {
+		afterCommit()
+	}
+	s.advanceReads(c, err)
+	advanced = true
+	return err
+}
+
+// withFileLock runs fn under a file signet's write lock.
+func (s *Store) withFileLock(allowPending bool, fn func() error) error {
 	if err := s.checkDirectories(); err != nil {
 		return err
 	}
