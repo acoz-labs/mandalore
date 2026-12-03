@@ -5,7 +5,7 @@
 # will wire up, would replace the build stage with the accepted candidate's own
 # Linux binaries (--build-context build=DIR), so the image carries the released
 # bytes rather than a fresh build.
-FROM golang:1.26.11-bookworm AS build
+FROM golang:1.26.11-trixie AS build
 ARG TARGETARCH
 ARG VERSION=0.0.0-dev
 WORKDIR /src
@@ -16,9 +16,11 @@ COPY internal internal
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -buildvcs=false \
       -ldflags "-buildid= -X main.version=$VERSION" -o /out/mandalore-linux-$TARGETARCH ./cmd/mandalore
 
-FROM debian:bookworm-slim
+# Trixie, for a Git (2.47) new enough for adoption's Git sources (2.44 or
+# later); bookworm's is 2.39 (#349 PR 4).
+FROM debian:trixie-slim
 ARG TARGETARCH
-# git fetches canon sources (over SSH or HTTPS); curl serves the
+# git fetches adoption's Git sources (over SSH or HTTPS); curl serves the
 # health check, since /healthz answers loopback peers only.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
     && rm -rf /var/lib/apt/lists/* \

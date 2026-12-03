@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -686,6 +687,33 @@ func (r *MigrationReceipt) compareAll(src, dst *Store) error {
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	// A source with a 3.0 settings revision has 3.0 settings now; its 2.x
+	// registrations were compared above, revision by revision. A source
+	// whose only 3.0 change is the migration's own pause (one the 2.x server
+	// didn't serve) is still compared in every field but its state; one a
+	// later mandalore adopt changed isn't compared.
+	managed, err := stringColumn(dst.db.db.Reader(), "SELECT DISTINCT source_id FROM adoption_source_revisions WHERE schema_version >= 3")
+	if err != nil {
+		return err
+	}
+	pausedOnly, err := stringColumn(dst.db.db.Reader(), `SELECT source_id FROM adoption_source_revisions WHERE schema_version >= 3
+		GROUP BY source_id HAVING min(change_reason) = ? AND max(change_reason) = ?`, MigrationPauseReason, MigrationPauseReason)
+	if err != nil {
+		return err
+	}
+	for _, id := range managed {
+		if slices.Contains(pausedOnly, id) {
+			if w, ok := want[id].([]string); ok && len(w) > 2 {
+				w[2] = "paused by the migration"
+			}
+			if g, ok := got[id].([]string); ok && len(g) > 2 && g[2] == "paused" {
+				g[2] = "paused by the migration"
+			}
+			continue
+		}
+		delete(want, id)
+		delete(got, id)
 	}
 	compare("adoption source", want, got)
 	sort.Strings(r.ContentMismatches)

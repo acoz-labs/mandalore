@@ -252,6 +252,73 @@ provenance.
 - **Run log.** Ended runs older than 90 days are pruned daily, keeping
   each source's latest ended run.
 
+### Build decisions (#349 PR 4)
+
+- **One Git runner.** Every Git call of the `git` and `signet2` adapters
+  goes through one runner with a fixed hardening set: inherited `GIT_*`
+  variables and `SSH_ASKPASS` removed; global and system configuration off
+  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+  `GIT_CONFIG_SYSTEM=/dev/null`); no attributes, prompts, optional locks,
+  lazy fetches or replace objects; on the command line, above any
+  repository configuration, no hooks, fsmonitor or attributes file, no
+  askpass or credential helper, protocols limited to `https` and `ssh`, no
+  submodule recursion, no HTTP redirects, and SSH in BatchMode. Only
+  `init`, `fetch`, `rev-parse`, `ls-tree` and `cat-file` run, each in its
+  own process group, killed at the pull's deadline, with output capped.
+  Tests record every call and fail if any of it is missing; each hostile
+  row first fires its trap under plain Git (the positive control).
+- **Where Git runs.** A source with a configured `root` is read in place,
+  objects only; otherwise its locator is fetched, `--depth=1`, into a bare
+  repository the server creates under `signet.db.local/adoption-git` and
+  removes after the run. A `git` source fetches its pinned commit by SHA
+  (a remote that refuses that fails the run as `source.unavailable`; the
+  owner then configures a local `root`); a `signet2` source fetches its
+  branch, in the object format its pin names. When both a root and a
+  locator exist, the root wins. A root's `.git` must be a directory: a
+  symlink or a `gitdir:` file is refused, as 2.x refused it. The server
+  removes stage repositories a crash or a kill left behind when it starts,
+  before any pull. Git's error text goes to the log only, cut to 512 bytes
+  with control and format characters replaced.
+- **Git 2.44 or later** (#359 review). The adapters check `git version`
+  once and refuse an older Git as `source.unavailable`, the version in the
+  log: before 2.44 Git ignores `GIT_NO_LAZY_FETCH`, so a partial-clone
+  root would fetch from the promisor remote its own configuration names.
+  Real-Git rows show a partial-clone root fetches nothing and fails the
+  run, and a root's replace refs don't change what is adopted at the pin.
+  A configured root that borrows objects through `objects/info/alternates`
+  is refused, unlike 2.x, so it can't name objects from another local
+  repository. The server image and the development container move to
+  Debian trixie (Git 2.47); bookworm's Git is 2.39.
+- **What a `git` source adopts.** One document per Markdown or text file
+  of the pinned commit, outside dotfiles and 2.x's excluded names.
+  Symlinks and submodules (gitlinks) are skipped and counted, never
+  followed; an LFS pointer, or a file that isn't UTF-8 text, is skipped and
+  counted; a blob over the text limit is refused and counted, and one far
+  over it isn't read.
+- **What a `signet2` source adopts.** The signet's own paths only, within
+  2.x's canon bounds (10,000 files, 4 MiB a file, 64 MiB), written to a
+  snapshot and validated whole by the 2.x reader, then every current,
+  visible head: title its summary, text its body, topic its bounty's one
+  current name (else the bounty's ID), author the head's actor, time its
+  recorded time, locator its revision's path. A record in content conflict
+  gives one item per head (`<record>#<revision>`). A tree with two paths
+  differing only in case, or only in Unicode normalization (NFC against
+  NFD), is refused, since they would overwrite each other in a snapshot on
+  a filesystem that folds them (macOS's default).
+- **HTTPS credentials** come only from `https_token_env`, sent as
+  `Authorization: Basic` with `https_token_user` (default
+  `x-access-token`) and the token, through `GIT_CONFIG_COUNT` environment
+  entries on fetches of `https` locators only (never a local read, never
+  an ssh command's environment), never in arguments, logs or the signet. A test
+  checks the header against a local `git http-backend` and that a redirect
+  is never followed.
+- **Migrated foundlings.** `migrate from-2x` pauses, after its
+  verification, every active source the 2.x server didn't serve (note 09),
+  and `migrate verify` compares a source's 2.x registrations, and the
+  current settings of a source the migration paused in every field but
+  its state; it doesn't compare the settings of a source a later
+  `mandalore adopt` changed.
+
 ## Reasons
 
 - One contract for every source keeps the server's job small: adapters and

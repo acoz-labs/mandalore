@@ -228,12 +228,22 @@ func (s *Store) AddAdoptionSource(src AdoptionSource, a Authorship) error {
 	})
 }
 
+// MigrationPauseReason is the change reason of the settings revision with
+// which migrate from-2x pauses a source the 2.x server didn't serve.
+const MigrationPauseReason = "not served by the 2.x server"
+
 // SourceChange is what `mandalore adopt repin` changes: a new pin, resuming
 // a paused source, or whether its items may join per-prompt context.
 type SourceChange struct {
 	PinAlgorithm, Pin *string
 	Resume            bool
-	InContext         *bool
+	// Pause pauses an active source (the migration, for a source the 2.x
+	// server didn't serve).
+	Pause     bool
+	InContext *bool
+	// Reason is the settings revision's change reason; empty takes
+	// "adopt repin".
+	Reason string
 }
 
 // ChangeAdoptionSource applies a change to a source that isn't removed, as
@@ -261,6 +271,9 @@ func (s *Store) ChangeAdoptionSource(id string, change SourceChange, a Authorshi
 		if change.Resume {
 			src.State = "active"
 		}
+		if change.Pause {
+			src.State = "paused"
+		}
 		if change.InContext != nil {
 			src.InContext = *change.InContext
 		}
@@ -272,7 +285,11 @@ func (s *Store) ChangeAdoptionSource(id string, change SourceChange, a Authorshi
 			return err
 		}
 		out = src
-		return putSourceRevision(tx, src, "adopt repin")
+		reason := change.Reason
+		if reason == "" {
+			reason = "adopt repin"
+		}
+		return putSourceRevision(tx, src, reason)
 	})
 	return out, err
 }
@@ -817,4 +834,44 @@ func (s *Store) PruneAdoptionRuns(cutoff int64) (int, error) {
 		return err
 	})
 	return n, err
+}
+
+// AdoptableHead is one current, visible head of a 2.x signet's record, as
+// the signet2 adapter adopts it: Topic is its bounty's name when the bounty
+// has exactly one current name, else the bounty's ID.
+type AdoptableHead struct {
+	Revision
+	Topic    string
+	Conflict bool // the record has several content heads
+}
+
+// AdoptableHeads lists a 2.x signet's current, visible record heads: one
+// per head, so a record in content conflict gives one per head. Withdrawn
+// records, history and journals aren't included.
+func (s *Service) AdoptableHeads() ([]AdoptableHead, error) {
+	records, states, err := s.store.graph()
+	if err != nil {
+		return nil, err
+	}
+	labels, err := s.store.ScopeLabels()
+	if err != nil {
+		return nil, err
+	}
+	names := map[Scope]string{}
+	for scope, heads := range labelHeads(labels) {
+		if len(heads) == 1 {
+			names[scope] = heads[0].Name
+		}
+	}
+	var out []AdoptableHead
+	for _, heads := range RecallableHeads(records, states, time.Now()) {
+		for _, h := range heads {
+			topic := names[h.Scope]
+			if topic == "" {
+				topic = h.Scope.ID
+			}
+			out = append(out, AdoptableHead{Revision: h, Topic: topic, Conflict: len(heads) > 1})
+		}
+	}
+	return out, nil
 }

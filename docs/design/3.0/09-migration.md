@@ -171,6 +171,30 @@ twice. A harness refitted to 3.0 starts with new keys.
   `input.invalid` on `main`. The local 2.x checkout commands stay until the
   3.0.0 release PR removes them.
 
+### Build decisions (#349 PR 4)
+
+- **What the 2.x server served is kept.** `migrate from-2x` reads the 2.x
+  configuration's `canon` list and `legacy` map and, after the signet
+  verifies, pauses every active source the 2.x server didn't serve: a
+  `signet2` source not in `canon`, a `git` or `folder` source not in
+  `legacy`. Each pause is a 3.0 settings revision by the owner through the
+  CLI; the receipt lists the paused sources, and `adopt repin --resume`
+  resumes one. So 3.0 fetches nothing the 2.x server didn't.
+- **Re-verification after 3.0 changes.** `migrate verify` still compares
+  every 2.x registration revision, field by field, and a paused source's
+  current settings in every field but its state. It doesn't compare the
+  current settings of a source a later `mandalore adopt` changed (a
+  repin, a resume, a removal), which are 3.0's now.
+- **Local paths and credentials.** A migrated configuration's `legacy`
+  map still gives each legacy source its root in 3.0, so a migrated
+  `git` or `folder` source syncs with no new setting. A canon source over
+  SSH uses the server user's SSH keys, as 2.x did. A private canon source
+  over HTTPS needs `adoption.sources.<id>.https_token_env` (and
+  `https_token_user` if its host wants another user) and the variable
+  set: 2.x read the server user's Git credential helpers, which 3.0 never
+  loads. Until then it shows `source.unavailable`; the 3.0.0 release notes
+  carry this step for the owner.
+
 ## Open questions
 
 - **Writes after cutover on rollback.** If a rollback ever happens after real
