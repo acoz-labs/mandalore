@@ -599,7 +599,7 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 			vec = vectors(in.Prompt)
 		}
 		if p.Current, added, p.Conflicts, addedConflicts, err = relevantGated(m, in.Prompt, vec, gate); err != nil {
-			return contextResult{}, err
+			return contextResult{}, unreadableError{err}
 		}
 		p.Current = session.fresh(p.Current)
 		for i := range added {
@@ -731,11 +731,17 @@ var hookEvents = map[string]string{"prompt": "UserPromptSubmit", "start": "Sessi
 
 // unreadableError is a context answer that failed reading the signet, as
 // when the whole-graph check refuses an invalid graph. A session start still
-// delivers its notices then (#301); other failures stay errors.
+// delivers its notices then (#301); any other answer refuses with
+// contextStoreReason and logs the error (#371). Other failures are input
+// errors.
 type unreadableError struct{ err error }
 
 func (e unreadableError) Error() string { return e.err.Error() }
 func (e unreadableError) Unwrap() error { return e.err }
+
+// contextStoreReason is the refusal's reason when an answer couldn't read
+// the signet. The store's error can quote signet content, so it isn't shown.
+const contextStoreReason = "Cannot read this signet's memory; retry."
 
 // unreadableLine replaces a start context the signet couldn't be read for.
 // The error itself can quote signet content, so it isn't shown.

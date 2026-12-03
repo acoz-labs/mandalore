@@ -490,6 +490,13 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 	switch {
 	case errors.Is(a.err, errCancelled):
 		return result(api.Failure("operation.cancelled", "Cancelled before execution.", false))
+	case errors.As(a.err, new(unreadableError)):
+		if s.server != nil {
+			s.server.log.Printf("memory_context %s: %v", s.config.Slug, a.err)
+		}
+		out := api.Failure("store.unavailable", contextStoreReason, false)
+		out.Error.Retryable = true
+		return result(out)
 	case a.err != nil:
 		return result(api.Failure("input.invalid", a.err.Error(), false))
 	}
