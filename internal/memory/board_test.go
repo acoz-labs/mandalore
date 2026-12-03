@@ -425,11 +425,13 @@ func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 	block, save := board()
 	// (a) Whole scenes that keep nothing that stood at base_seq are
 	// refused: a blind write of one new element; one that sends back g,
-	// added since, as it stands; and one that sends g changed.
+	// added since, as it stands; one that sends g changed; and one that
+	// sends a, changed since, deleted, which keeps nothing.
 	for name, els := range map[string][]BoardElement{
 		"a new element":  {bel("e", 5, 0, 0, false)},
 		"g as it stands": {bel("g", 7, 0, 0, false)},
 		"g changed":      {bel("g", 70, 0, 0, false)},
+		"a sent deleted": {bel("a", 1, 0, 0, true)},
 	} {
 		if _, err := save(els...); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "read the board") {
 			t.Fatalf("%s, keeping nothing it read: %v", name, err)

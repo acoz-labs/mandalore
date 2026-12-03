@@ -191,6 +191,11 @@ Document any required deviation in `docs/development.md`.
   reapplied over a tombstone loses its coordinates and the server refuses
   it, which the real page never sends (#341). Wait for the page's stream
   by its `puck` event's sequence number, not a quiet period.
+- A guard on what an agent "read" asks what stood at its `base_seq`, not
+  what is unchanged since: the blind-write refusal counted only unchanged
+  kept elements, so an agent whose kept elements the owner had all edited
+  meanwhile was refused (#341). Removing the convergence test's sleeps
+  exposed it.
 - Tests kill the servers they start by exact PID before reporting. Detached
   `mandalore serve` processes from #161 outlived their run.
 - Point `HOME` and `CLAUDE_CONFIG_DIR` at a fresh temporary directory, with
