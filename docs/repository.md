@@ -357,6 +357,27 @@ Document any required deviation in `docs/development.md`.
   step, then group (#349 PR 5's per-item adopted ranking). Filters that
   decide which rows count (a source, `in_context`) belong inside that
   query, before the limit, or a filter after it drops real hits.
+- OpenSSH reads `~/.ssh/config`, `~/.ssh/known_hosts` and the default
+  identities from the password database's home, not `$HOME`, so a test
+  can't plant them in a temporary home. Adoption's SSH rows that need them
+  run only in the development container (`MANDALORE_DISPOSABLE_HOME=1`,
+  root, home `/root`, `/.dockerenv`; the non-TTY `docker run` is in
+  `docs/development.md`); on any host, `ssh -vvv`'s trace of the built
+  command checks the same guards against an allowlist. Every host-side
+  control runs ssh with `-F /dev/null`, a temporary `UserKnownHostsFile`
+  and `GlobalKnownHostsFile=/dev/null`, so it can't change the
+  developer's files (#364).
+- Give ssh a key as `-o IdentityFile=`, never `-i`: an `-i` file missing
+  when ssh starts is dropped with a warning and ssh then tries the default
+  identities, which `IdentitiesOnly` doesn't stop (#364 plan review).
+  Debian's ssh also looks for `KEY-cert` beside the key; a trace
+  allowlist expects it.
+- A `GIT_SSH_VARIANT=simple` trap never runs: Git refuses a port with
+  that variant before starting it. Use `tortoiseplink` for a positive
+  control (#364).
+- `git add -A` drops a gitlink staged with `update-index --cacheinfo` when
+  the path is missing from the work tree; commit a submodule fixture
+  without it (#364).
 - Every Creed duty change raises `creed.Version` and records the new
   duty list in `dutiesByVersion` (`internal/creed`), which fails
   otherwise (#361 review).

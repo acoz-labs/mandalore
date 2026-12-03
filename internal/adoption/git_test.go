@@ -319,11 +319,11 @@ func TestEveryGitCallIsHardened(t *testing.T) {
 	// The expected hardening, written out here rather than read from the
 	// runner, so dropping anything from the runner fails this test.
 	wantFlags := []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null", "core.askPass=",
-		"core.sshCommand=ssh -oBatchMode=yes", "credential.interactive=false", "credential.helper=", "protocol.allow=never",
-		"protocol.https.allow=always", "protocol.ssh.allow=always", "protocol.ext.allow=never", "fetch.recurseSubmodules=false",
+		"core.sshCommand=false", "ssh.variant=ssh", "credential.interactive=false", "credential.helper=", "protocol.allow=never",
+		"protocol.https.allow=always", "protocol.ssh.allow=never", "protocol.ext.allow=never", "fetch.recurseSubmodules=false",
 		"submodule.recurse=false", "http.followRedirects=false"}
 	wantEnv := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL=https:ssh:file"}
+		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL=https:file"}
 	subs := map[string]bool{}
 	for _, call := range calls {
 		args, env := call[0], call[1]
@@ -339,7 +339,7 @@ func TestEveryGitCallIsHardened(t *testing.T) {
 		}
 		for _, e := range env {
 			key, _, _ := strings.Cut(e, "=")
-			if strings.HasPrefix(key, "GIT_") && !slices.Contains(wantEnv, e) {
+			if strings.HasPrefix(key, "SSH_") || strings.HasPrefix(key, "GIT_") && !slices.Contains(wantEnv, e) {
 				t.Fatalf("a call's environment carries %s", e)
 			}
 		}

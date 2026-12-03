@@ -2,6 +2,10 @@
 # need 2.44 or later; bookworm's is 2.39 (#349 PR 4).
 FROM golang:1.26.11-trixie
 
-RUN apt-get update && apt-get install -y --no-install-recommends python3 git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 git openssh-client && rm -rf /var/lib/apt/lists/*
+
+# The container is disposable: adoption's SSH tests that write the real
+# ~/.ssh and /etc/ssh files run only here (#364, docs/development.md).
+ENV MANDALORE_DISPOSABLE_HOME=1
 
 WORKDIR /workspace

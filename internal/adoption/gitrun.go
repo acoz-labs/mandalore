@@ -74,7 +74,8 @@ func parseGitVersion(text string) (major, minor int, ok bool) {
 // fetches and submodules never run, and no global or system Git
 // configuration loads. Only five subcommands exist here, none of which
 // checks out content: init and fetch in a repository the server creates,
-// and rev-parse, ls-tree and cat-file to read objects by hash.
+// and rev-parse, ls-tree and cat-file to read objects by hash. SSH runs
+// only on an SSH locator's fetch, with the command sshCommand builds.
 
 // gitSubcommands are the only subcommands the runner runs.
 var gitSubcommands = []string{"init", "fetch", "rev-parse", "ls-tree", "cat-file", "version"}
@@ -86,12 +87,14 @@ var gitFlags = []string{
 	"-c", "core.fsmonitor=false",
 	"-c", "core.attributesFile=/dev/null",
 	"-c", "core.askPass=",
-	"-c", "core.sshCommand=ssh -oBatchMode=yes",
+	// A command that refuses: an SSH fetch gets its command from
+	// GIT_SSH_COMMAND, which Git prefers; nothing else runs SSH.
+	"-c", "core.sshCommand=false",
+	"-c", "ssh.variant=ssh",
 	"-c", "credential.interactive=false",
 	"-c", "credential.helper=",
 	"-c", "protocol.allow=never",
 	"-c", "protocol.https.allow=always",
-	"-c", "protocol.ssh.allow=always",
 	"-c", "protocol.ext.allow=never",
 	"-c", "fetch.recurseSubmodules=false",
 	"-c", "submodule.recurse=false",
@@ -99,7 +102,8 @@ var gitFlags = []string{
 }
 
 // gitEnvFixed are the environment entries every call sets; inherited GIT_*
-// variables and SSH_ASKPASS are removed first.
+// and SSH_* variables (GIT_SSH, GIT_SSH_COMMAND, GIT_SSH_VARIANT,
+// SSH_AUTH_SOCK, SSH_ASKPASS) are removed first.
 var gitEnvFixed = []string{
 	"GIT_CONFIG_NOSYSTEM=1",
 	"GIT_CONFIG_SYSTEM=/dev/null",
@@ -128,12 +132,15 @@ var maxGitOutput = 64 << 20
 
 const maxGitStderr = 64 << 10
 
-// gitCall is one repository's runner: dir is where Git runs, gitDir the
-// repository, and header an Authorization header for an HTTPS fetch (never
+// gitCall is one repository's runner: gitDir the repository, header an
+// Authorization header for an HTTPS fetch, and ssh the command for an SSH
+// fetch, with redact the strings its log text must not show (neither ever
 // in arguments or logs).
 type gitCall struct {
 	gitDir string
 	header string
+	ssh    string
+	redact []string
 }
 
 // basicHeader is the HTTPS credential header Git hosts accept for an
@@ -153,16 +160,26 @@ func basicHeader(local Local) (string, error) {
 	return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token)), nil
 }
 
-func gitEnvironment(header string) []string {
+// gitEnvironment is a call's environment: the server's, less GIT_*,
+// SSH_* and the shell's start-up variables, with the fixed entries; an HTTPS fetch's header, or an SSH
+// fetch's command (and SSH allowed), on a fetch only.
+func gitEnvironment(header, ssh string) []string {
 	var env []string
 	for _, e := range os.Environ() {
 		key, _, _ := strings.Cut(e, "=")
-		if !strings.HasPrefix(key, "GIT_") && key != "SSH_ASKPASS" {
+		// BASH_FUNC_*, ENV and BASH_ENV: a bash /bin/sh (macOS's) would
+		// otherwise define a function or run a file named there, which
+		// could replace ssh in the command Git runs through sh.
+		if !strings.HasPrefix(key, "GIT_") && !strings.HasPrefix(key, "SSH_") && !strings.HasPrefix(key, "BASH_FUNC_") && key != "ENV" && key != "BASH_ENV" {
 			env = append(env, e)
 		}
 	}
 	env = append(env, gitEnvFixed...)
-	protocols := "https:ssh"
+	protocols := "https"
+	if ssh != "" {
+		protocols += ":ssh"
+		env = append(env, "GIT_SSH_COMMAND="+ssh)
+	}
 	if testAllowFile {
 		protocols += ":file"
 	}
@@ -199,6 +216,15 @@ func (g gitCall) run(ctx context.Context, input string, sub string, args ...stri
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	full := append([]string{"--git-dir=" + g.gitDir}, gitFlags...)
+	header, ssh := "", ""
+	if sub == "fetch" {
+		header, ssh = g.header, g.ssh
+	}
+	if ssh != "" {
+		full = append(full, "-c", "protocol.ssh.allow=always")
+	} else {
+		full = append(full, "-c", "protocol.ssh.allow=never")
+	}
 	if testAllowFile {
 		full = append(full, "-c", "protocol.file.allow=always")
 	} else {
@@ -208,11 +234,7 @@ func (g gitCall) run(ctx context.Context, input string, sub string, args ...stri
 	full = append(append(full, sub), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = os.TempDir() // never a source's directory
-	header := ""
-	if sub == "fetch" {
-		header = g.header
-	}
-	cmd.Env = gitEnvironment(header)
+	cmd.Env = gitEnvironment(header, ssh)
 	if gitRecorder != nil {
 		gitRecorder(slices.Clone(full), slices.Clone(cmd.Env))
 	}
@@ -232,13 +254,17 @@ func (g gitCall) run(ctx context.Context, input string, sub string, args ...stri
 	errOut := &capped{limit: maxGitStderr, cancel: cancel}
 	cmd.Stdout, cmd.Stderr = out, errOut
 	err := cmd.Run()
+	stderr := errOut.buf.String()
+	if len(g.redact) > 0 {
+		stderr = strings.NewReplacer(g.redact...).Replace(stderr)
+	}
 	switch {
 	case out.overflow || errOut.overflow:
-		return "", errOut.buf.String(), &LimitError{"Git output"}
+		return "", stderr, &LimitError{"Git output"}
 	case ctx.Err() != nil:
-		return "", errOut.buf.String(), ctx.Err()
+		return "", stderr, ctx.Err()
 	case err != nil:
-		return "", errOut.buf.String(), fmt.Errorf("git %s failed", sub)
+		return "", stderr, fmt.Errorf("git %s failed", sub)
 	}
-	return out.buf.String(), errOut.buf.String(), nil
+	return out.buf.String(), stderr, nil
 }

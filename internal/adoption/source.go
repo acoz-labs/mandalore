@@ -17,9 +17,13 @@ var Modes = map[string][]string{
 	"push":    {"canon"},
 }
 
-var sshUser = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]{0,63}$`)
+// sshUser is a plain user name; 2.x also took capitals, and migration
+// keeps 2.x locators as they were (#364 review).
+var sshUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 
-var scpLike = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[A-Za-z0-9._~/-]+$`)
+// scpLike is [user@]host:path; 2.x took it without a user (SSH then sends
+// the server user's name).
+var scpLike = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[A-Za-z0-9._~/-]+$`)
 
 // CheckLocator accepts only a portable, credential-free Git locator: an
 // https URL with no user, query or fragment, an ssh URL with at most a
@@ -35,6 +39,10 @@ func CheckLocator(locator string) error {
 			return bad
 		}
 		return nil
+	}
+	// The scheme as Git matches it: lowercase (url.Parse lowercases it).
+	if !strings.HasPrefix(locator, "https://") && !strings.HasPrefix(locator, "ssh://") {
+		return bad
 	}
 	u, err := url.Parse(locator)
 	if err != nil || u.Host == "" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path == "" || u.Path == "/" {

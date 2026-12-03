@@ -13,7 +13,10 @@ import (
 
 // Production allows only https and ssh: a file:// or local-path remote is
 // refused by Git, with protocol.file.allow=never and GIT_ALLOW_PROTOCOL
-// without file on the call (#349 PR 4 attacker pass).
+// without file on the call (#349 PR 4 attacker pass). The stored locators
+// here are valid https ones that the test transport rewrites, so Git's own
+// refusal is what's tested; a file:// locator stored in the signet is
+// refused before Git runs (#364), shown last.
 func TestProductionRefusesFileRemotes(t *testing.T) {
 	var fetches [][2][]string
 	gitRecorder = func(args, env []string) {
@@ -25,10 +28,17 @@ func TestProductionRefusesFileRemotes(t *testing.T) {
 	f := newFixture(t, "unused")
 	dir, commit := repo(t, map[string]string{"a.md": "apple"})
 	remote := bare(t, dir)
-	f.addSource(t, memory.AdoptionSource{ID: "docs", Adapter: "git", Mode: "legacy", Locator: remote, PinAlgorithm: "git-sha1", Pin: commit})
-	f.addSource(t, memory.AdoptionSource{ID: "path", Adapter: "git", Mode: "legacy", Locator: strings.TrimPrefix(remote, "file://"), PinAlgorithm: "git-sha1", Pin: commit})
+	rewrite := map[string]string{
+		"https://git.example.invalid/docs.git": remote,
+		"https://git.example.invalid/path.git": strings.TrimPrefix(remote, "file://"),
+	}
+	testTransport = func(l string) string { return rewrite[l] }
+	t.Cleanup(func() { testTransport = nil })
+	f.addSource(t, memory.AdoptionSource{ID: "docs", Adapter: "git", Mode: "legacy", Locator: "https://git.example.invalid/docs.git", PinAlgorithm: "git-sha1", Pin: commit})
+	f.addSource(t, memory.AdoptionSource{ID: "path", Adapter: "git", Mode: "legacy", Locator: "https://git.example.invalid/path.git", PinAlgorithm: "git-sha1", Pin: commit})
+	f.addSource(t, memory.AdoptionSource{ID: "stored", Adapter: "git", Mode: "legacy", Locator: remote, PinAlgorithm: "git-sha1", Pin: commit})
 	m := f.manager(t, gitAdapters(t), nil)
-	for _, id := range []string{"docs", "path"} {
+	for _, id := range []string{"docs", "path", "stored"} {
 		if _, err := m.Sync(bg, id); err == nil {
 			t.Fatalf("%s: a local remote was fetched", id)
 		}
@@ -37,10 +47,10 @@ func TestProductionRefusesFileRemotes(t *testing.T) {
 		}
 	}
 	if len(fetches) != 2 {
-		t.Fatalf("%d fetches recorded", len(fetches))
+		t.Fatalf("%d fetches recorded, want 2 (none for the stored file locator)", len(fetches))
 	}
 	for _, call := range fetches {
-		if !containsPair(call[0], "-c", "protocol.file.allow=never") || !slices.Contains(call[1], "GIT_ALLOW_PROTOCOL=https:ssh") {
+		if !containsPair(call[0], "-c", "protocol.file.allow=never") || !slices.Contains(call[1], "GIT_ALLOW_PROTOCOL=https") {
 			t.Fatalf("a production fetch allows file: %q", call[0])
 		}
 	}

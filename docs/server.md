@@ -67,7 +67,7 @@ placeholders for your own.
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
 | `signets[].canon` | Optional, up to 64: the canon foundling IDs a 2.x server served; `migrate from-2x` keeps those sources active and pauses the rest. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
-| `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it). A `root` is a clean absolute path outside every signet's folder and `state_dir`. A 2.x `legacy` root is used as the root of the source with that ID. `limits` overrides note 08's defaults within hard maximums: `items_per_source` (100,000; at most 1,000,000), `text_bytes_per_item` (256 KiB; at most 1 MiB), `bytes_per_run` (512 MiB; at most 2 GiB), `pull_deadline_minutes` (10; at most 60), `push_deadline_minutes` (30; at most 120), `push_batches_per_minute` (10; at most 60). See [Adoption](#adoption). |
+| `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it), or `ssh_key_file` and `ssh_known_hosts` (an SSH locator's deploy key and the only known-hosts file it trusts, set together, never beside `https_token_env`). A `root` is a clean absolute path outside every signet's folder and `state_dir`; so is each SSH file, also outside every adoption root, in letters, digits and `. _ + @ - /` only. A 2.x `legacy` root is used as the root of the source with that ID. `limits` overrides note 08's defaults within hard maximums: `items_per_source` (100,000; at most 1,000,000), `text_bytes_per_item` (256 KiB; at most 1 MiB), `bytes_per_run` (512 MiB; at most 2 GiB), `pull_deadline_minutes` (10; at most 60), `push_deadline_minutes` (30; at most 120), `push_batches_per_minute` (10; at most 60). See [Adoption](#adoption). |
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
 | `upkeep` | Optional: health thresholds. See [Upkeep and health](#upkeep-and-health). |
 | `embedder` | Optional: meaning search's model. See [Embedder](#embedder). Without it, search is keyword-only. |
@@ -568,7 +568,7 @@ job is on the 3.0 surface:
 
 | 2.x tool | 3.0 |
 | --- | --- |
-| `foundling_status`, `foundling_list` | `signet_status`'s `adoption_sources`: adapter, mode, state, pin, item count, last sync and last run |
+| `foundling_status`, `foundling_list` | `signet_status`'s `adoption_sources`: adapter, mode, state, pin, item count, last sync and last run, credential and missing settings |
 | `foundling_canon_scopes` | `search` hits carry the source's `topic` |
 | `foundling_canon_recall`, `foundling_search` | `search`, which finds adopted items by default; `in: ["adopted"]` and `source` narrow it |
 | `foundling_canon_heads`, `foundling_read` | `get` on an adopted item: its text, external ID, author, time and `content_sha256` |
@@ -651,8 +651,32 @@ through the tools ([Reading adopted items](#reading-adopted-items)).
   prompts, and only `https` and `ssh`. Symlinks, submodules, LFS pointers
   and non-text files are skipped and counted. HTTPS credentials come only
   from the source's `https_token_env`, sent as Basic with
-  `https_token_user` (default `x-access-token`); SSH uses the server
-  user's keys in BatchMode.
+  `https_token_user` (default `x-access-token`).
+- **SSH sources.** A locator `ssh://…` or `user@host:path` is fetched with
+  the source's `ssh_key_file` and `ssh_known_hosts` only. The server runs
+  `ssh -F /dev/null` (no user or system SSH configuration) with that key
+  as the only identity, no agent, batch mode, strict host-key checking
+  against that file alone (never written to), and a 30-second connect
+  timeout; no setting from the source, the server's environment
+  (`GIT_SSH`, `GIT_SSH_COMMAND`, `SSH_AUTH_SOCK`) or Git configuration
+  changes it, and no other Git call may run SSH. Before each fetch both
+  files must resolve (symlinks are followed) to regular files outside the
+  server's directories and adoption roots: the key owned by the server's
+  user with mode `0600` or `0400` (a key anyone else can read is refused,
+  even one SSH would accept), the known-hosts file owned by the server's
+  user or root and writable by its owner only, each with one link. The
+  server checks the open file, then gives SSH a private copy of each, in
+  the signet's machine-local directory, so nothing can swap them in
+  between; that directory's path must itself be letters, digits and
+  `. _ + @ - /`, or every SSH fetch of the signet is refused. A macOS access control list isn't
+  checked (it sits beside the mode): don't put one on either file. Write
+  the known-hosts file
+  with `ssh-keyscan -t ed25519 HOST` and check the key against the host's
+  published fingerprint first. A source with an SSH locator and no
+  settings is refused before Git runs, as `source.unavailable`; the log
+  says which setting is missing or which rule a file broke, never a path.
+  `adopt list` and `signet_status` show each source's `credential`
+  (`none`, `https_token` or `ssh_key`) and any `missing_settings`.
 - **Migrated foundlings.** `migrate from-2x` pauses every source the 2.x
   server didn't serve (not in its `canon` list or `legacy` map); `adopt
   repin --resume ID` resumes one. A migrated configuration's `legacy` map
@@ -716,7 +740,8 @@ source.
   records.
 - **`signet_status`** lists each source with its adapter, mode, state,
   pin, item count, last successful sync and last run (its error a generic
-  code only).
+  code only), and its `credential` and `missing_settings` (never a path
+  or secret).
 - **`memory_save`** with `derived_from` (`item_id` and the
   `content_sha256` the agent read) saves the agent's own record from an
   item. The server writes the record's evidence from the item (source,
@@ -765,8 +790,8 @@ SLUG`, and prints a JSON envelope. Failures are `adopt.failed`, or
   grows with the source: about 1.2 s for 20,000 items, so about 6 s for
   100,000, during which the server's tool writes on that signet answer
   `store.busy`.
-- `mandalore adopt list` lists each source with its settings, item count
-  and latest run.
+- `mandalore adopt list` lists each source with its settings, item count,
+  latest run, `credential` and any `missing_settings`.
 
 ## Who wrote it
 
@@ -1301,8 +1326,13 @@ docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp
 - `/state` must be writable by UID 10001. A named volume is, from the image; a
   bind mount needs `chown 10001:10001`. SQLite needs a local filesystem behind
   `/state`, not a network share.
-- For a canon source fetched over SSH, mount a read-only key and `known_hosts` at
-  `/var/lib/mandalore/.ssh`, owned by UID 10001 with the key at mode 0600.
+- For a source fetched over SSH, on the host make the deploy key owned by UID
+  10001 with mode `0600` or `0400`, and its known-hosts file owned by UID 10001
+  (or root) and not group- or world-writable; bind-mount both read-only (for
+  example `-v /example/mandalore/ssh:/ssh:ro`) and point the source's
+  `ssh_key_file` and `ssh_known_hosts` at them. The root filesystem is
+  read-only and `/state` is refused for them, so there is nowhere in the
+  container to fix a mount's owner or mode.
 - Run admin commands in the container:
   `docker exec mandalore mandalore server status --config /config/server.json`.
 

@@ -167,7 +167,7 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 		m.Close()
 		return nil, fmt.Errorf("signet %s: cannot open its adoption staging", sc.Slug)
 	}
-	s.pulls = &adoption.Manager{Runner: s.adoption, Store: store, Local: sc.local, CanonEvery: c.canonInterval(), Log: logger,
+	s.pulls = &adoption.Manager{Runner: s.adoption, Store: store, Local: c.adoptionLocal(sc), CanonEvery: c.canonInterval(), Log: logger,
 		Adapters: adapters(c, sc, m.LocalDir(), logger)}
 	for id, root := range sc.Legacy {
 		if _, err := os.ReadDir(root); err != nil {

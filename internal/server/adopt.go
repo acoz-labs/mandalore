@@ -313,6 +313,11 @@ type AdoptListItem struct {
 	memory.AdoptionSource
 	Items   int                        `json:"items"`
 	LastRun *memory.AdoptionRunSummary `json:"last_run,omitempty"`
+	// Credential is the credential kind the source's fetch uses (none,
+	// https_token, ssh_key); MissingSettings the settings its locator needs
+	// that the configuration lacks. Never a path or a secret.
+	Credential      string   `json:"credential"`
+	MissingSettings []string `json:"missing_settings,omitempty"`
 }
 
 // AdoptList lists a signet's sources with their item counts and last runs.
@@ -333,6 +338,7 @@ func AdoptList(c Config, slug string) ([]AdoptListItem, error) {
 	out := make([]AdoptListItem, 0, len(sources))
 	for _, s := range sources {
 		item := AdoptListItem{AdoptionSource: s}
+		item.Credential, item.MissingSettings = sc.credential(s)
 		if item.Items, item.LastRun, err = store.AdoptionSummary(s.ID); err != nil {
 			return nil, err
 		}

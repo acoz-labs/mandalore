@@ -10,6 +10,22 @@ established on the host running tests; a cross-build is not runtime acceptance.
 one it stops with "cannot attach stdin to a TTY-enabled container". If Docker or
 a terminal is unavailable, use the supported host fallback `bin/ci` and report
 the route actually verified.
+
+Adoption's SSH tests that need the real home directory's and the system's SSH
+files (OpenSSH reads `~/.ssh` from the password database's home, not `$HOME`)
+run only in the development container, which sets `MANDALORE_DISPOSABLE_HOME=1`;
+they also check for root, home `/root` and `/.dockerenv`, and skip elsewhere.
+Without a terminal, run them with:
+
+```sh
+docker build -f Dockerfile.dev -t mandalore-dev . &&
+  docker run --rm -v "$PWD:/workspace" -w /workspace mandalore-dev \
+  go test -count=1 -run 'SSH|StoredOptionLocator' -v ./internal/adoption/
+```
+
+`bin/ci` on the host runs every other SSH row, including the trace row that
+checks the same guards through `ssh -vvv`.
+
 Go is pinned to 1.26.11 in mise, the module toolchain, CI and the development
 container. The module language baseline is Go 1.26.0. CI rejects a different
 active toolchain; do not install or use an unrecorded latest runtime.

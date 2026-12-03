@@ -272,7 +272,8 @@ provenance.
   lazy fetches or replace objects; on the command line, above any
   repository configuration, no hooks, fsmonitor or attributes file, no
   askpass or credential helper, protocols limited to `https` and `ssh`, no
-  submodule recursion, no HTTP redirects, and SSH in BatchMode. Only
+  submodule recursion, no HTTP redirects, and SSH only on an SSH
+  locator's fetch, with the command below (SSH credentials). Only
   `init`, `fetch`, `rev-parse`, `ls-tree` and `cat-file` run, each in its
   own process group, killed at the pull's deadline, with output capped.
   Tests record every call and fail if any of it is missing; each hostile
@@ -288,7 +289,8 @@ provenance.
   HTTPS test trusts its test server through a test-only `http.sslCAInfo`.
 - **Local settings** are in the signet's `adoption.sources.<id>`
   configuration: `root` (a folder, or a local Git repository read in place
-  of the locator), `https_token_env` and `https_token_user`. A migrated
+  of the locator), `https_token_env` and `https_token_user`, and
+  `ssh_key_file` and `ssh_known_hosts` (#364). A migrated
   configuration's `legacy` map still gives each legacy source its
   `root`.
 - **Where Git runs.** A source with a configured `root` is read in place,
@@ -336,6 +338,34 @@ provenance.
   an ssh command's environment), never in arguments, logs or the signet. A test
   checks the header against a local `git http-backend` and that a redirect
   is never followed.
+- **SSH credentials** (#364) come only from the source's `ssh_key_file`
+  (a deploy key) and `ssh_known_hosts`, in server configuration, never
+  the signet. The server builds `GIT_SSH_COMMAND` from those two paths
+  alone: `ssh -F /dev/null -o IdentityFile=KEY` (an `-i` key missing at
+  start falls back to the default identities; this doesn't) with
+  `IdentitiesOnly`, no agent, `BatchMode`, `StrictHostKeyChecking=yes`
+  against `UserKnownHostsFile=FILE` and `GlobalKnownHostsFile=/dev/null`,
+  no host-key updates, no proxy, local command or forwarding, and a
+  30-second connect timeout. Git's own `core.sshCommand` is `false`,
+  `protocol.ssh.allow` is `never` and `ssh` is left out of
+  `GIT_ALLOW_PROTOCOL` on every other call, and every inherited `SSH_*`
+  variable is dropped, as are `BASH_FUNC_*`, `ENV` and `BASH_ENV` (a
+  bash `/bin/sh` would run a function named `ssh`). Before each fetch
+  the stored locator is checked again (a lowercase `https://` or
+  `ssh://` only), and each file is resolved, opened once and checked: a
+  regular file with one link, outside the server's directories and
+  adoption roots (by path and by device and inode), the key owned by the
+  server's user at `0600` or `0400`, the known-hosts file the server's
+  user's or root's and writable by its owner only. SSH reads private
+  copies made from the checked open files. A missing setting or a broken
+  rule is `source.unavailable`, the setting and the rule in the log, never
+  a path (SSH's stderr has the paths replaced by the setting names).
+  `adopt list` and `signet_status` show `credential` (`none`,
+  `https_token`, `ssh_key`) and `missing_settings`. Tests run real `git`
+  and `ssh` against a test SSH server; rows that need the real
+  `~/.ssh` and `/etc/ssh` (OpenSSH reads them from the password
+  database's home, not `$HOME`) run in the development container, and
+  `ssh -vvv`'s trace checks the same guards on any host.
 - **Migrated foundlings.** `migrate from-2x` pauses, after its
   verification, every active source the 2.x server didn't serve (note 09),
   and `migrate verify` compares a source's 2.x registrations, and the

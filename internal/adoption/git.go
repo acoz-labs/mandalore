@@ -81,15 +81,23 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 	if p.Source.Locator == "" {
 		return call, "", done, fmt.Errorf("%w: no locator or root", ErrUnavailable)
 	}
+	// The stored locator is checked again (a signet can arrive by import
+	// or migration, past adopt add's check), and decides the credential,
+	// before any test rewrite.
+	if err := CheckLocator(p.Source.Locator); err != nil && !(testAllowFile && strings.HasPrefix(p.Source.Locator, "file://")) {
+		return call, "", done, fmt.Errorf("%w: the stored locator is refused: %v", ErrUnavailable, err)
+	}
 	// The token goes only to an https locator's fetch: never to a local
-	// read, and never into an ssh command's environment.
-	header := ""
-	if strings.HasPrefix(p.Source.Locator, "https://") {
+	// read, and never into an ssh command's environment. The SSH command
+	// goes only to an SSH locator's fetch.
+	call = gitCall{}
+	switch {
+	case strings.HasPrefix(p.Source.Locator, "https://"):
 		h, err := basicHeader(p.Local)
 		if err != nil {
 			return call, "", done, err
 		}
-		header = h
+		call.header = h
 	}
 	if err := os.MkdirAll(g.Stage, 0o700); err != nil {
 		return call, "", done, err
@@ -98,12 +106,28 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 	if err != nil {
 		return call, "", done, err
 	}
+	var keys string // the SSH files' copies, in a stage of their own
 	done = func() {
-		if err := os.RemoveAll(stage); err != nil {
-			g.logf("removing a Git stage: %v", err)
+		for _, dir := range []string{stage, keys} {
+			if dir == "" {
+				continue
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				g.logf("removing a Git stage: %v", err)
+			}
 		}
 	}
-	call = gitCall{gitDir: stage, header: header}
+	if SSHLocator(p.Source.Locator) {
+		if keys, err = os.MkdirTemp(g.Stage, "fetch-"); err != nil {
+			return call, "", done, err
+		}
+		files, err := checkSSHFiles(p.Local, keys)
+		if err != nil {
+			return call, "", done, err
+		}
+		call.ssh, call.redact = sshCommand(files), files.redact
+	}
+	call.gitDir = stage
 	if _, stderr, err := call.run(ctx, "", "init", "--quiet", "--bare", "--object-format="+algorithm); err != nil {
 		g.logf("git init: %v: %s", err, logText(stderr))
 		return call, "", done, err

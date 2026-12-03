@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -325,4 +328,153 @@ func TestServerPullsAFolderSource(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	waitItems("late winter")
+}
+
+// The SSH settings (#364): set together, never beside a token variable,
+// clean absolute paths SSH reads literally, outside every signet's folder,
+// the state directory and every adoption root.
+func TestAdoptionConfigSSHSettings(t *testing.T) {
+	keys := t.TempDir()
+	good := AdoptionSourceConfig{SSHKeyFile: filepath.Join(keys, "deploy"), SSHKnownHosts: filepath.Join(keys, "known_hosts")}
+	c := adoptConfig(t)
+	c.Signets[0].Adoption.Sources["docs"] = good
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string]func(c Config) AdoptionSourceConfig{
+		"key alone":         func(Config) AdoptionSourceConfig { return AdoptionSourceConfig{SSHKeyFile: good.SSHKeyFile} },
+		"known hosts alone": func(Config) AdoptionSourceConfig { return AdoptionSourceConfig{SSHKnownHosts: good.SSHKnownHosts} },
+		"with a token variable": func(Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: good.SSHKeyFile, SSHKnownHosts: good.SSHKnownHosts, HTTPSTokenEnv: "DOCS_TOKEN"}
+		},
+		"relative": func(Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: "deploy", SSHKnownHosts: good.SSHKnownHosts}
+		},
+		"a space": func(Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: good.SSHKeyFile + " x", SSHKnownHosts: good.SSHKnownHosts}
+		},
+		"a percent token": func(Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: good.SSHKeyFile, SSHKnownHosts: good.SSHKnownHosts + "%h"}
+		},
+		"a tilde": func(Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: "~/deploy", SSHKnownHosts: good.SSHKnownHosts}
+		},
+		"not clean": func(Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: keys + "/../deploy", SSHKnownHosts: good.SSHKnownHosts}
+		},
+		"inside the signet's folder": func(c Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: filepath.Join(filepath.Dir(c.Signets[0].Database), "deploy"), SSHKnownHosts: good.SSHKnownHosts}
+		},
+		"inside the state directory": func(c Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: good.SSHKeyFile, SSHKnownHosts: filepath.Join(c.StateDir, "known_hosts")}
+		},
+		"inside an adoption root": func(c Config) AdoptionSourceConfig {
+			return AdoptionSourceConfig{SSHKeyFile: filepath.Join(c.Signets[0].Adoption.Sources["notes"].Root, "deploy"), SSHKnownHosts: good.SSHKnownHosts}
+		},
+	} {
+		c := adoptConfig(t)
+		c.Signets[0].Adoption.Sources["docs"] = src(c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A 2.x legacy root protects too.
+	c = adoptConfig(t)
+	legacy := t.TempDir()
+	c.Signets[0].Legacy = map[string]string{"old": legacy}
+	c.Signets[0].Adoption.Sources["docs"] = AdoptionSourceConfig{SSHKeyFile: filepath.Join(legacy, "deploy"), SSHKnownHosts: good.SSHKnownHosts}
+	if err := c.Validate(); err == nil {
+		t.Error("a key inside a legacy root was accepted")
+	}
+	// The adapters get the settings and the protected directories.
+	c = adoptConfig(t)
+	c.Signets[0].Adoption.Sources["docs"] = good
+	local := c.adoptionLocal(c.Signets[0])("docs")
+	if local.SSHKeyFile != good.SSHKeyFile || local.SSHKnownHosts != good.SSHKnownHosts || len(local.Protected) < 3 {
+		t.Fatalf("%+v", local)
+	}
+}
+
+// adopt list and signet_status show each source's credential kind and any
+// missing setting, never a path (#364).
+func TestCredentialShownWithoutPaths(t *testing.T) {
+	c := adoptConfig(t)
+	keys := t.TempDir()
+	c.Signets[0].Adoption.Sources["ssh-set"] = AdoptionSourceConfig{SSHKeyFile: filepath.Join(keys, "deploy"), SSHKnownHosts: filepath.Join(keys, "known_hosts")}
+	c.Signets[0].Adoption.Sources["https-docs"] = AdoptionSourceConfig{HTTPSTokenEnv: "SYNTHETIC_DOCS_TOKEN"}
+	pin := strings.Repeat("a", 40)
+	for _, in := range []AdoptAddInput{
+		{ID: "notes", Name: "Notes", Description: "Synthetic folder", Adapter: "folder", Mode: "canon"},
+		{ID: "ssh-unset", Name: "SSH unset", Description: "Synthetic", Adapter: "git", Locator: "git@git.example.invalid:docs.git", Pin: pin},
+		{ID: "ssh-set", Name: "SSH set", Description: "Synthetic", Adapter: "git", Locator: "ssh://git@git.example.invalid/docs.git", Pin: pin},
+		{ID: "https-docs", Name: "HTTPS", Description: "Synthetic", Adapter: "git", Locator: "https://git.example.invalid/docs.git", Pin: pin},
+	} {
+		if _, err := AdoptAdd(c, "", in, time.Now()); err != nil {
+			t.Fatalf("%s: %v", in.ID, err)
+		}
+	}
+	list, err := AdoptList(c, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"notes": "none", "ssh-unset": "ssh_key ssh_key_file,ssh_known_hosts", "ssh-set": "ssh_key", "https-docs": "https_token"}
+	for _, item := range list {
+		got := strings.TrimSpace(item.Credential + " " + strings.Join(item.MissingSettings, ","))
+		if got != want[item.ID] {
+			t.Errorf("%s: %q, want %q", item.ID, got, want[item.ID])
+		}
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), keys) {
+		t.Fatalf("adopt list names an SSH path: %s", raw)
+	}
+
+	// signet_status, on a started server (the SSH source without settings
+	// is refused before Git runs; the others never reach the network
+	// before the test ends, and their runs don't matter here).
+	s, err := newServer(c, &syncBuffer{}, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := s.signets["/mcp"]
+	for name := range g.pulls.Adapters {
+		g.pulls.Adapters[name] = idleAdapter{}
+	}
+	startUntilCleanup(t, context.Background(), s)
+	h := httptest.NewServer(s.Handler())
+	t.Cleanup(h.Close)
+	st := okResult(t, connect(t, h, "/mcp", readToken), "signet_status", map[string]any{})
+	raw, _ = json.Marshal(st)
+	if strings.Contains(string(raw), keys) {
+		t.Fatalf("signet_status names an SSH path: %s", raw)
+	}
+	seen := 0
+	for _, src := range st["adoption_sources"].([]any) {
+		src := src.(map[string]any)
+		got := src["credential"].(string)
+		if m, ok := src["missing_settings"].([]any); ok {
+			parts := []string{}
+			for _, p := range m {
+				parts = append(parts, p.(string))
+			}
+			got += " " + strings.Join(parts, ",")
+		}
+		if got != want[src["source_id"].(string)] {
+			t.Errorf("signet_status %s: %q", src["source_id"], got)
+		}
+		seen++
+	}
+	if seen != len(want) {
+		t.Fatalf("signet_status lists %d sources", seen)
+	}
+}
+
+// idleAdapter reads nothing, so a test's server never fetches.
+type idleAdapter struct{}
+
+func (idleAdapter) Read(context.Context, adoption.Pull, func([]adoption.Item, int) error) (adoption.Pin, error) {
+	return adoption.Pin{}, adoption.ErrUnavailable
 }
