@@ -93,6 +93,8 @@ type Runner struct {
 	SliceFault func(n int) error
 	// Retries are the waits before each retry of a failed slice.
 	Retries []time.Duration
+	// SliceItems and SliceBytes bound a slice; tests lower them.
+	SliceItems, SliceBytes int
 
 	mu    sync.Mutex
 	locks map[string]bool
@@ -112,7 +114,8 @@ func Open(store *memory.Store, localDir string, limits Limits, logger *log.Logge
 		logger = log.New(nopWriter{}, "", 0)
 	}
 	return &Runner{store: store, stage: st, limits: limits, log: logger, Now: time.Now, Sleep: time.Sleep,
-		Retries: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}, locks: map[string]bool{}}, nil
+		Retries: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}, SliceItems: SliceItems, SliceBytes: SliceBytes,
+		locks: map[string]bool{}}, nil
 }
 
 type nopWriter struct{}
@@ -332,7 +335,7 @@ func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCount
 	for _, op := range []string{"upsert", "delete"} {
 		after := ""
 		for {
-			ids, err := r.stage.slice(ctx, runID, op, after)
+			ids, err := r.stage.slice(ctx, runID, op, after, r.SliceItems, r.SliceBytes)
 			if err != nil {
 				return total, err
 			}
@@ -517,7 +520,7 @@ func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, del
 	cur := memory.AdoptionSlice{SourceID: sourceID, RunID: run.RunID, Generation: run.Generation}
 	bytes := 0
 	for _, it := range ok {
-		if len(cur.Upserts) > 0 && (len(cur.Upserts) == SliceItems || bytes+len(it.Body) > SliceBytes) {
+		if len(cur.Upserts) > 0 && (len(cur.Upserts) == r.SliceItems || bytes+len(it.Body) > r.SliceBytes) {
 			slices = append(slices, cur)
 			cur, bytes = memory.AdoptionSlice{SourceID: sourceID, RunID: run.RunID, Generation: run.Generation}, 0
 		}

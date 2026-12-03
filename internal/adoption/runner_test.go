@@ -269,9 +269,10 @@ func TestSlicedCommitFinishesFromStaging(t *testing.T) {
 	for _, how := range []string{"retry", "finish", "reopen"} {
 		t.Run(how, func(t *testing.T) {
 			f := newFixture(t)
-			f.fullReplace(t, "docs", manyDocs("old", 1500, "zephyr")...)
-			next := append(manyDocs("old", 1000, "quasar"), manyDocs("new", 1200, "quasar")...)
-			// 2,200 changed items (3 upsert slices) and 500 unseen (1 deletion slice).
+			f.run.SliceItems = 10 // small slices keep the race run short
+			f.fullReplace(t, "docs", manyDocs("old", 15, "zephyr")...)
+			next := append(manyDocs("old", 10, "quasar"), manyDocs("new", 12, "quasar")...)
+			// 22 changed items (3 upsert slices) and 5 unseen (1 deletion slice).
 			run, err := f.run.Begin(bg, "docs", false)
 			if err != nil {
 				t.Fatal(err)
@@ -311,16 +312,17 @@ func TestSlicedCommitFinishesFromStaging(t *testing.T) {
 					c, err = f.run.Finish(bg, run.RunID)
 				} else {
 					r := f.runner(t)
+					r.SliceItems = 10
 					err = r.Recover(bg)
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if how != "reopen" && (c.Upserted != 2200 || c.Deleted != 500 || c.Unchanged != 0) {
+			if how != "reopen" && (c.Upserted != 22 || c.Deleted != 5 || c.Unchanged != 0) {
 				t.Fatalf("counts: %+v", c)
 			}
-			if _, last, err := f.store.AdoptionSummary("docs"); err != nil || last.Counts == nil || last.Counts.Upserted != 2200 || last.Counts.Deleted != 500 || last.Counts.Unchanged != 0 {
+			if _, last, err := f.store.AdoptionSummary("docs"); err != nil || last.Counts == nil || last.Counts.Upserted != 22 || last.Counts.Deleted != 5 || last.Counts.Unchanged != 0 {
 				t.Fatalf("the run's recorded counts: %+v %v", last, err)
 			}
 			if state, _ := f.runState(t, run.RunID); state != "done" {
@@ -509,7 +511,8 @@ func TestValidate(t *testing.T) {
 // the pending commit finishes (#349 PR 1 review).
 func TestNoNewRunWhileOneIsPendingOrRunning(t *testing.T) {
 	f := newFixture(t)
-	f.fullReplace(t, "docs", manyDocs("old", 1500, "zephyr")...)
+	f.run.SliceItems = 10
+	f.fullReplace(t, "docs", manyDocs("old", 15, "zephyr")...)
 	run, err := f.run.Begin(bg, "docs", false)
 	if err != nil {
 		t.Fatal(err)
@@ -520,7 +523,7 @@ func TestNoNewRunWhileOneIsPendingOrRunning(t *testing.T) {
 	if _, err := f.run.Batch(bg, "docs", []Item{doc("x.md", "x")}, nil); !errors.Is(err, memory.ErrRunActive) {
 		t.Fatalf("a batch ran beside a running full replace: %v", err)
 	}
-	if err := f.run.Stage(bg, run.RunID, manyDocs("new", 2500, "quasar"), 0); err != nil {
+	if err := f.run.Stage(bg, run.RunID, manyDocs("new", 25, "quasar"), 0); err != nil {
 		t.Fatal(err)
 	}
 	f.run.SliceFault = func(n int) error {
@@ -539,10 +542,12 @@ func TestNoNewRunWhileOneIsPendingOrRunning(t *testing.T) {
 		t.Fatalf("a batch ran while a commit is pending: %v", err)
 	}
 	f.run.SliceFault = nil
-	if err := f.runner(t).Recover(bg); err != nil {
+	r := f.runner(t)
+	r.SliceItems = 10
+	if err := r.Recover(bg); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := f.store.AdoptionSummary("docs"); err != nil || n != 2500 {
+	if n, _, err := f.store.AdoptionSummary("docs"); err != nil || n != 25 {
 		t.Fatalf("%d items: %v", n, err)
 	}
 	f.fullReplace(t, "docs", doc("only.md", "the newest generation"))

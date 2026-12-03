@@ -274,11 +274,10 @@ func (s *staging) plan(ctx context.Context, runID string) (memory.AdoptionCounts
 }
 
 // slice is the next slice of the plan after an external ID: at most
-// SliceItems IDs, and for upserts at most SliceBytes of text (always at
-// least one item).
-func (s *staging) slice(ctx context.Context, runID, op, after string) ([]string, error) {
+// maxItems IDs and maxBytes of text (always at least one item).
+func (s *staging) slice(ctx context.Context, runID, op, after string, maxItems, maxBytes int) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT external_id, bytes FROM plan WHERE run_id = ? AND op = ? AND external_id > ? ORDER BY external_id LIMIT ?",
-		runID, op, after, SliceItems)
+		runID, op, after, maxItems)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +290,7 @@ func (s *staging) slice(ctx context.Context, runID, op, after string) ([]string,
 		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		if len(out) > 0 && total+n > SliceBytes {
+		if len(out) > 0 && total+n > maxBytes {
 			break
 		}
 		out, total = append(out, id), total+n
