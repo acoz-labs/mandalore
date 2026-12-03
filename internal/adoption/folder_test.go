@@ -236,6 +236,24 @@ func TestHostileFolders(t *testing.T) {
 				t.Fatalf("control: %q %v", b, err)
 			}
 		}, refusedWhole},
+		{"hard link with a name under .git", func(t *testing.T, root string) {
+			// The walk doesn't enter excluded directories, so it can't tell
+			// whether this link's other name is inside the folder: refused.
+			write(t, root, "linked.md", "a note with a second name under .git")
+			if err := os.MkdirAll(filepath.Join(root, ".git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			hidden := filepath.Join(root, ".git", "linked")
+			if err := os.Link(filepath.Join(root, "linked.md"), hidden); err != nil {
+				t.Fatal(err)
+			}
+			// Control: both names are one file, so its link count is 2.
+			a, errA := os.Stat(filepath.Join(root, "linked.md"))
+			b, errB := os.Stat(hidden)
+			if errA != nil || errB != nil || !os.SameFile(a, b) {
+				t.Fatalf("control: %v %v", errA, errB)
+			}
+		}, refusedWhole},
 		{"symlinked directory", func(t *testing.T, root string) {
 			if err := os.Symlink(outside, filepath.Join(root, "dir")); err != nil {
 				t.Fatal(err)
