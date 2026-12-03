@@ -511,34 +511,28 @@ func TestPageConvergesThroughOmitted(t *testing.T) {
 	}
 	// The page's stream opens only now, as if its events came late: until
 	// then the page didn't know the stored copies, so only the answers
-	// told it which of its changes were saved.
+	// told it which of its changes were saved. Then the stream's copies
+	// (the server rewrites some of what the page sends, a version on):
+	// its connect scene first, and after each save the page waits for
+	// the stream to reach the board's seq before sending what is unsaved.
+	_, before := boardScene(t, e, block)
 	stream := openEvents(t, e, puck)
-	go func() {
-		for ev := range stream.events {
-			scene.apply(ev)
-		}
-	}()
-	// Then the stream's copies (the server rewrites some of what the page
-	// sends, a version on): its connect scene first, then until it goes
-	// quiet.
-	waitFor(t, "the stream's connect scene", func() bool {
-		scene.mu.Lock()
-		defer scene.mu.Unlock()
-		return !scene.last.IsZero()
-	})
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		scene.mu.Lock()
-		quiet := time.Since(scene.last) > 300*time.Millisecond
-		scene.mu.Unlock()
-		if quiet && len(scene.unsaved()) == 0 || time.Now().After(end) {
+	go scene.follow(stream.events)
+	scene.connected(t, before)
+	for late := 0; ; late++ {
+		_, seq := boardScene(t, e, block)
+		scene.reach(t, seq)
+		pending := scene.unsaved()
+		if len(pending) == 0 {
 			break
 		}
-		if pending := scene.unsaved(); quiet && len(pending) > 0 {
-			scene.local(pending)
-			resp := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("omitted-page-late-%06d", time.Now().UnixNano()%1e6), "ops": []any{
-				map[string]any{"op": "elements", "block_id": block, "elements": pending}}}, "X-CSRF-Token", csrf)
-			scene.answered(pending, resp)
+		if late == 10 {
+			t.Fatalf("still unsaved after %d late rounds: %d elements", late, len(pending))
 		}
+		scene.local(pending)
+		resp := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("omitted-page-late-%06d", late), "ops": []any{
+			map[string]any{"op": "elements", "block_id": block, "elements": pending}}}, "X-CSRF-Token", csrf)
+		scene.answered(pending, resp)
 	}
 	board, _ := boardScene(t, e, block)
 	seen := scene.live()
