@@ -591,7 +591,7 @@ Adoption brings outside sources into the signet as read-only items
 (docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
 section grows with it. So far the signet stores sources, their runs and
 their items, the admin commands below manage sources, and the server pulls
-`folder`, `git` and `signet2` sources. Pushes come next.
+`folder`, `git` and `signet2` sources, and accepts pushes.
 
 - **Sources.** A source has an ID, a name, a description, an adapter
   (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
@@ -661,6 +661,33 @@ their items, the admin commands below manage sources, and the server pulls
   server didn't serve (not in its `canon` list or `legacy` map); `adopt
   repin --resume ID` resumes one. A migrated configuration's `legacy` map
   still gives legacy sources their roots.
+- **Pushes.** A `push` source's client sends `POST /ingest/<source-id>`
+  with `Authorization: Bearer <ingest token>` (the token `adopt add`
+  printed) and one JSON object, at most 16 MiB and 1,000 items:
+  - a batch, `{"upserts": [ITEM…], "deletes": ["external-id"…]}`, applied
+    at once (in 4 MiB slices; every operation is idempotent, so a retry
+    converges);
+  - or one step of a full replace: `{"full_replace": "begin"}` (answers
+    `run_id`), `{"full_replace": "stage", "run_id": …, "items": [ITEM…]}`,
+    then `{"full_replace": "commit", "run_id": …}`, or `"abort"`. The
+    previous items stay until commit. A pushed full replace has 30 minutes
+    (`push_deadline_minutes`).
+
+  An ITEM is `{"external_id", "kind" (a record kind or "document"),
+  "title", "text", "topic"?, "author"?, "at"? (RFC 3339), "locator"?}`;
+  unknown fields are refused. The answer is the usual envelope with the
+  run's counts or its `run_id`. Refusals: `unauthorized` (401: no token,
+  another source's, a removed source's; an OAuth token never works here,
+  and an ingest token never works at MCP), `limit.exceeded` (429: over
+  `push_batches_per_minute`, default 10, counting only requests with a
+  valid token; 413: over 16 MiB or 1,000 items), `source.busy` (409,
+  retryable: a run of the source is in progress), `source.unavailable`
+  (409: paused or not a push source), `run.ended` (409: that full replace
+  ended or passed its deadline), `input.invalid` (400, naming the field).
+  The body must arrive within 60 s. Past 600 refused requests a minute
+  server-wide, refusals are a bare 429 with no body; a valid token always
+  gets through. `/ingest/` is a public path: add it to the firewall
+  allowlist (the 3.0.0 release notes).
 - **Runs** are logged in the signet with their counts and, on failure, a
   generic code only (`source.unavailable`, `source.changed`,
   `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`); the

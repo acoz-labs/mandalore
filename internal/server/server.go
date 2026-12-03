@@ -60,6 +60,8 @@ type Server struct {
 	// pull loop Start runs.
 	pullSlots chan struct{}
 	adopting  sync.WaitGroup
+	// ingest counts push ingest's refusals and each source's batches.
+	ingest ingestGate
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. yielded is a test hook, called while it waits.
@@ -450,6 +452,10 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 			s.servePages(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, ingestPrefix) {
+			s.serveIngest(w, r)
 			return
 		}
 		var endpoint http.Handler
