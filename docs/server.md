@@ -591,7 +591,7 @@ Adoption brings outside sources into the signet as read-only items
 (docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
 section grows with it. So far the signet stores sources, their runs and
 their items, the admin commands below manage sources, and the server pulls
-`folder` sources. Git sources and pushes come next.
+`folder`, `git` and `signet2` sources. Pushes come next.
 
 - **Sources.** A source has an ID, a name, a description, an adapter
   (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
@@ -634,6 +634,24 @@ their items, the admin commands below manage sources, and the server pulls
   counted. A legacy folder records its digest as its pin on its first
   sync, and a later sync whose digest differs fails as `source.changed`
   until `adopt repin --clear-pin`.
+- **Git sources.** A `git` source adopts its pinned commit, one document
+  per Markdown or text file; a `signet2` source adopts every current,
+  visible record head of a 2.x signet's tracked branch, after the 2.x
+  reader validates the whole snapshot (one item per head of a record in
+  conflict, the bounty's name as topic). A source with a configured
+  `root` is read in place; otherwise its locator is fetched into a
+  repository the server creates in the signet's machine-local directory,
+  removed after the run. Git runs with no global or system configuration,
+  no hooks, filters, attributes, fsmonitor, submodules, LFS, redirects or
+  prompts, and only `https` and `ssh`. Symlinks, submodules, LFS pointers
+  and non-text files are skipped and counted. HTTPS credentials come only
+  from the source's `https_token_env`, sent as Basic with
+  `https_token_user` (default `x-access-token`); SSH uses the server
+  user's keys in BatchMode.
+- **Migrated foundlings.** `migrate from-2x` pauses every source the 2.x
+  server didn't serve (not in its `canon` list or `legacy` map); `adopt
+  repin --resume ID` resumes one. A migrated configuration's `legacy` map
+  still gives legacy sources their roots.
 - **Runs** are logged in the signet with their counts and, on failure, a
   generic code only (`source.unavailable`, `source.changed`,
   `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`); the
