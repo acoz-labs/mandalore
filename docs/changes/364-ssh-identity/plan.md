@@ -59,7 +59,7 @@ records the generic `source.unavailable`, and the log has the detail.
 each argument single-quoted for the `sh` Git runs it through:
 
 ```
-ssh -F /dev/null -i KEY
+ssh -F /dev/null -o IdentityFile=KEY
     -o IdentitiesOnly=yes -o IdentityAgent=none -o PubkeyAuthentication=yes
     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
     -o BatchMode=yes -o StrictHostKeyChecking=yes
@@ -71,6 +71,13 @@ ssh -F /dev/null -i KEY
     -o LogLevel=ERROR
 ```
 
+The key is given as `-o IdentityFile=KEY`, not `-i KEY`: OpenSSH drops
+an `-i` file that is missing when it starts and then tries the default
+identities (`~/.ssh/id_ed25519` and the rest) from the password
+database's home, which `IdentitiesOnly` doesn't stop. Given as an option,
+a missing key stays the only identity and authentication fails (plan
+review M1).
+
 `-F /dev/null` means SSH reads neither the user's nor the system's
 configuration, so no `Include`, `Match exec`, `ProxyCommand` or
 `LocalCommand` from either applies. The explicit options repeat the safe
@@ -79,16 +86,21 @@ option it doesn't know, so an OpenSSH too old for one fails closed, as
 `source.unavailable`.
 
 Before every SSH fetch the adapter checks, and refuses with the setting's
-name in the log:
+name and the rule in the log (for example "ssh_key_file must be owned by
+the server's user, mode 0600 or 0400"), never the path:
 
 - the key and known-hosts paths resolve (following symlinks, so a mounted
   secret's link works) to regular files outside the server's directories
   and adoption roots, checked again on the resolved path;
-- the key is readable by its owner only (`mode & 077 == 0`): SSH itself
-  ignores such a key and fails with an authentication error, which is what
-  the issue wants replaced by a clear refusal;
-- the known-hosts file isn't group- or world-writable (`mode & 022 == 0`),
-  since anyone who can write it can add a host key;
+- the key is owned by the server's effective UID with mode `0600` or
+  `0400` (`mode & 077 == 0`). A group- or world-readable key is refused
+  because every account on the host can read it; SSH itself accepts a
+  root-owned `0444` key, so this rule is stricter on purpose. A key owned
+  by another user is refused too: the server couldn't read it, and the
+  owner would get an authentication failure instead of this refusal;
+- the known-hosts file is owned by the server's UID or root and isn't
+  group- or world-writable (`mode & 022 == 0`), since anyone who can write
+  it can add a host key;
 - both are at most 1 MiB.
 
 **The Git runner** (`gitrun.go`, `git.go`).
@@ -105,15 +117,19 @@ name in the log:
   (`SSH_AUTH_SOCK`, `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`), not just
   `SSH_ASKPASS`. Inherited `GIT_*` variables (`GIT_SSH`,
   `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`) are already dropped.
-- The adapter checks the locator with `CheckLocator` again before any
-  fetch. Only `adopt add` checks it today, and a signet can also arrive by
+- The adapter checks the stored locator with `CheckLocator` again before
+  any fetch, and decides from the stored locator whether it is SSH, before
+  the `testTransport` seam rewrites it, so the seam can't hide a refusal
+  production makes; `credential` and `missing_settings` also come from the
+  stored locator. Only `adopt add` checks it today, and a signet can also arrive by
   import or migration. A host or user beginning with `-` is refused there,
   and Git refuses one too.
 - An SSH locator with no SSH settings is refused before the stage is made:
   log `adoption source <id>: an ssh locator needs ssh_key_file and
   ssh_known_hosts`, run error `source.unavailable`.
-- Git's stderr (which carries SSH's) has the two configured paths replaced
-  by the setting names before it reaches the log.
+- Git's stderr (which carries SSH's) has the two configured paths, and
+  their symlink-resolved forms, replaced by the setting names before it
+  reaches the log.
 
 **The Git version** this relies on: `GIT_SSH_COMMAND` overrides
 `core.sshCommand` even when the latter is given with `-c`;
@@ -127,20 +143,32 @@ on whatever Git `bin/ci` runs.
 
 **Development container** (`Dockerfile.dev`). Installs `openssh-client`
 explicitly (the base image has it today, unasked) and sets
-`MANDALORE_DISPOSABLE_HOME=1`, which the rows that write into the real
-home directory require (see Proof).
+`MANDALORE_DISPOSABLE_HOME=1`. The rows that write into the real home
+directory and `/etc/ssh` need that variable and proof that they run in
+the container: UID 0, the password database's home is `/root`, and
+`/.dockerenv` exists. Otherwise they skip and say why (see Proof).
+`docs/development.md` gives the exact non-TTY `docker run` that runs
+them, since `bin/container` passes `-it` and fails without a terminal.
 
 **Docs.**
 
 - `docs/server.md`: the two settings in the configuration table and the
   Adoption section; `credential` and `missing_settings` in the
-  `signet_status` table.
+  `signet_status` table; in the Docker section, the key and known-hosts
+  files bind-mounted read-only, owned on the host by UID 10001, the key
+  mode `0600` or `0400`.
 - Note 08: a build-decision bullet, "SSH credentials", replacing "SSH in
-  BatchMode" in "One Git runner".
+  BatchMode" in "One Git runner", and the two settings added to the
+  "Local settings" bullet.
 - Note 09: "Local paths and credentials" says a canon source over SSH
   needs `ssh_key_file` and `ssh_known_hosts`.
 - `docs/releases/3.0.0.md`: the image bullet mounts the key and
-  known-hosts files instead of `~/.ssh`; a new owner step, "SSH sources",
+  known-hosts files read-only instead of `~/.ssh`, owned on the host by
+  UID 10001 with the key at mode `0600` or `0400` (the image's root
+  filesystem is read-only and `/state` is refused for keys, so there is
+  nowhere inside it to copy a key to); the HTTPS paragraph's closing
+  sentence ("SSH sources need nothing new if plain `ssh` with the server
+  user's `~/.ssh` reaches them …") is removed; a new owner step, "SSH sources",
   says a migrated SSH source needs both settings before it syncs (the key
   owner-readable only, the host's key in the known-hosts file, written
   with `ssh-keyscan` and checked against the host's published
@@ -148,8 +176,10 @@ home directory require (see Proof).
   `~/.ssh/config`, the agent, `GIT_SSH_COMMAND` or `core.sshCommand`.
 - `docs/repository.md`: OpenSSH reads `~/.ssh/config` and `known_hosts`
   from the password database's home, not `$HOME`, so tests can't plant
-  them in a temporary home; the rows that need them run only where
-  `MANDALORE_DISPOSABLE_HOME=1`.
+  them in a temporary home; the rows that need them run only in the
+  development container, and the host checks the same guards through
+  `ssh -v`'s trace. An `-i` key missing at start falls back to the
+  default identities; use `-o IdentityFile`.
 
 No `VERSION` or plugin change: this is part of the unreleased 3.0.0.
 
@@ -176,9 +206,10 @@ No `VERSION` or plugin change: this is part of the unreleased 3.0.0.
   notes carry the step, and `missing_settings` names it in
   `signet_status`.
 - **Mounted secrets are often symlinks or root-owned `0444` files.** A
-  symlink is followed and its target checked; a `0444` key is refused (SSH
-  accepts one it doesn't own, so ours is stricter). The release notes say
-  to copy it to an owner-only file.
+  symlink is followed and its target checked; a `0444` or root-owned key
+  is refused. The release notes and the Docker docs give the step that
+  works with the read-only image: on the host, own the file as UID 10001,
+  mode `0600` or `0400`, and bind-mount it read-only.
 - **The path character set refuses some real paths** (spaces). The
   refusal says which characters are allowed; a symlink with a plain name
   is the workaround.
@@ -209,6 +240,13 @@ key, and the server records that key. With no SSH settings, each fails as
 `missing_settings` rows; its successful fetch goes through the existing
 `testTransport` seam to the test port.
 
+**Positive controls never touch the developer's SSH setup.** Every
+control that runs `ssh` or `git` over SSH on the host passes `-F
+/dev/null`, `UserKnownHostsFile` set to a temporary file and
+`GlobalKnownHostsFile=/dev/null`; only the deliberate trap differs. The
+agent control, the `-oProxyCommand` locator control and the plain `git`
+controls for `insteadOf` and submodules all follow this.
+
 **Acceptance 2.** Each row fails unless its guard holds:
 
 | Row | Trap | Expected |
@@ -220,12 +258,19 @@ key, and the server records that key. With no SSH settings, each fails as
 | Server environment | `GIT_SSH`, `GIT_SSH_COMMAND` (marker), `GIT_SSH_VARIANT=simple` | Syncs, marker unwritten |
 | User SSH config | `~/.ssh/config` with `IdentityFile` of the authorized key, `ProxyCommand`, `LocalCommand` with `PermitLocalCommand`, `Include` and `Match exec`, each writing a marker | Configured key unauthorized: refused, no marker. Disposable home only |
 | User and system known hosts | The right host key in `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`, a wrong one in the configured file | Refused. Disposable home only |
+| No default identity | The file check mutated off, the configured key removed after the check, and a default-named authorized key (`id_ed25519`) in the home `ssh` would fall back to (container), or `-v` trace (host) | Refused; no identity file but the configured one is tried |
+| SSH trace (host, every `bin/ci`) | The exact built command plus `-v`, against the test server | The only `Reading configuration data` line is `/dev/null`; the only `load_hostkeys: fopen` lines are the configured known-hosts file and `/dev/null`; the only `identity file` line is the configured key |
 
 The disposable-home rows skip, saying why, unless
-`MANDALORE_DISPOSABLE_HOME=1`; the development container sets it. I run
-them in that container (`docker run` without a TTY) and post the output on
-the PR. Elsewhere they can't run without editing the developer's real
-`~/.ssh`.
+`MANDALORE_DISPOSABLE_HOME=1` is set and the process is UID 0 with home
+`/root` and `/.dockerenv` present; the development container meets all
+four. I run them with the `docker run` line `docs/development.md` gives
+and post the output on the PR. Elsewhere they can't run without editing
+the developer's real `~/.ssh`. The host trace row checks the same guards
+everywhere: removing `-F /dev/null` adds `/etc/ssh/ssh_config`, removing
+either known-hosts option adds `~/.ssh/known_hosts{,2}` or
+`/etc/ssh/ssh_known_hosts{,2}` attempts, and `-i` adds the default
+identities.
 
 **Acceptance 3.** The hostile-source table, each row on the fetched and
 the configured-root paths:
@@ -238,28 +283,32 @@ the configured-root paths:
 | `url.<trap>.pushInsteadOf` | `git push` reaches the trap server | Unvisited; the runner has no push |
 | A locator planted in the store past `adopt add`, with a host or user of `-oProxyCommand=…` | `ssh` with that argument writes the marker | Refused before Git runs, marker unwritten |
 
-**Key and known-hosts files.** Group-readable key; group-writable known
-hosts; a directory; missing; a symlink to an owner-only key elsewhere
+**Key and known-hosts files.** Group-readable key; a key owned by another
+user (container: a file `chown`ed to another UID); a known-hosts file
+owned by another non-root user (container); group-writable known hosts; a
+directory; missing; a symlink to an owner-only key elsewhere
 (syncs); a symlink into a signet's folder or an adoption root (refused);
 paths with a space, `%`, `~`, `$`, a quote, `..` or a relative path
 (refused at load). Each refusal's log line names the setting and the
 reason, never the path.
 
-**No secret leaks.** Across every row above, the log, `adopt list`,
+**No secret leaks.** With the key given through a symlink, so both the
+configured and the resolved paths are checked, across every row above, the log, `adopt list`,
 `signet_status` and an export of the signet hold no key path, known-hosts
 path or key bytes. The HTTPS token never reaches an SSH fetch's
 environment, and the SSH command never reaches an HTTPS fetch's.
 
 **Guard mutations.** Each guard is removed in place, its rows rerun, and
-the result recorded in the PR: `-F /dev/null`; `IdentitiesOnly` with
+the result recorded in the PR, host and container results apart: `-F
+/dev/null`; `-o IdentityFile` turned back into `-i`; `IdentitiesOnly` with
 `IdentityAgent=none` and the `SSH_*` strip (layered: recorded one by one,
 and the agent row must fail once all three are gone); `StrictHostKeyChecking`
 set to `no` or `accept-new`; `UserKnownHostsFile`; `GlobalKnownHostsFile`;
 the locator re-check; `protocol.ssh.allow=never` off the SSH fetch; each
-file check. A guard whose removal no row notices gets a row or is dropped.
+file check, including the owner checks; the resolved-path redaction. A guard whose removal no row notices gets a row or is dropped.
 
-**Checks.** `bin/ci` and `bin/container bin/ci`'s equivalent (the
-container rows), `bin/sdlc check`, `govulncheck`, all with
+**Checks.** `bin/ci`, the container rows through `docs/development.md`'s
+`docker run`, `bin/sdlc check`, `govulncheck`, all with
 `GOFLAGS=-count=1`.
 
 **What the verifier exercises.** The built binary against the test SSH
