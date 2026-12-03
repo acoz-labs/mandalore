@@ -41,7 +41,7 @@ that work across every kind of item.
 | --- | --- | --- | --- |
 | `creed_get` | read | Return the Creed: what Mandalore offers and what a harness should do when, with its version | New |
 | `memory_context` | read | Relevant memory and notices for a lifecycle event (session start, prompt, before compaction), as plain text or hook output JSON | Kept: `memory_context`; 2.x's inputs still work, and a `text` output shape is added |
-| `search` | read | Ranked search over records, and on request journal entries, adopted items, pucks, attachments, chain codes and to-dos, with scope, class and state filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
+| `search` | read | Ranked search over records and adopted items (by default), and on request journal entries, pucks, attachments, chain codes and to-dos, with scope, class and state filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
 | `get` | read | One item by ID with its current content, history, visibility, moves, citations and provenance | Merged: `memory_history`, `memory_visibility_history`, `foundling_read`, `foundling_canon_heads` |
 | `bounty_list` | read | List bounties and scopes, optionally matching a query, with names, descriptions and counts | Renamed: `memory_scopes` |
 | `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open to-dos, open proposals, pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
@@ -81,7 +81,7 @@ that work across every kind of item.
 | `foundling_status` | Merged into `signet_status` | Sources are part of the signet's health |
 | `foundling_list` | Merged into `signet_status` | |
 | `foundling_canon_scopes` | Removed | Adopted items carry their source's topic as data and are searched with everything else |
-| `foundling_canon_recall` | Merged into `search` | `in: ["adopted"]`, or by default at lower weight |
+| `foundling_canon_recall` | Merged into `search` | Adopted items are in `search` by default, listed apart and ranked by keyword; `in: ["adopted"]` and `source` narrow it |
 | `foundling_canon_heads` | Merged into `get` | An adopted item's content hash is what a derived record cites |
 | `foundling_search` | Merged into `search` | |
 | `foundling_read` | Merged into `get` | |
@@ -377,14 +377,18 @@ that work across every kind of item.
   read, and `memory_save` with `derived_from` for both promotions. A local
   2.x checkout's `foundling` commands are unchanged.
 - **`search`'s default `in` is records and adopted items.** `source`
-  needs `adopted` in `in` and takes at most 64 source IDs.
+  needs `adopted` in `in` and takes at most 64 source IDs. The `source`
+  and in-context filters apply inside the ranking query, before the
+  limit, so a filter never empties a page that holds real hits, and the
+  list holds one hit per item.
 - **`get` reads an adopted item** with `type: adopted`, its text paged by
   `text_offset` within the 32 KiB page, and every field a derived record
   names.
 - **`derived_from` takes the item and the hash the agent read.** The
   server builds the record's `external_origin` from the item (source,
   item and external IDs, hash, locator, author and time). A hash that
-  isn't current is `item.stale`; an unknown item is `input.invalid`.
+  isn't current is `item.stale`, naming the current hash; an unknown item
+  is `input.invalid`.
   `memory_save` refuses a client-given `external_origin`, so evidence
   always comes from the server. `derived_from` is in the idempotency
   digest. The record is the agent's own and survives the source's removal.

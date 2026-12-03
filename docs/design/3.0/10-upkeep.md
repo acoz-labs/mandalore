@@ -78,7 +78,10 @@ prompts are waiting (as built, they wait before starting).
   a destination behind, in memory; a restart starts a new generation, so
   the timing starts over with it.
 - **Not in this build:** the canon-source check (three failures in a row)
-  waits for adoption syncs (issue 5); the embedder and droid checks come
+  waits for adoption syncs (issue 5). *Issue 5 (#349) didn't build it
+  either:* a failed run shows only in `signet_status`'s and `adopt
+  list`'s last run, and no health row flags repeated failures; it is
+  open for a follow-up; the embedder and droid checks come
   with them (issues 2 and 5); surfacing in `signet_status` and
   `memory_context` comes with those tools' 3.0 versions (issue 2), so
   `memory_context` output stays 2.x's here.

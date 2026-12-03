@@ -72,7 +72,7 @@ The requester decided these on 2026-11-30, beyond the issue text:
 | # | Area | Decision in one line |
 | --- | --- | --- |
 | 1 | [Data model](01-data-model.md) | One `signet.db` per signet: typed, strict tables; history as append-only rows; one provenance row per write; 2.x's supersession, visibility and move graphs kept; blobs in the database; a mapping for every 2.x object |
-| 2 | [Retrieval](02-retrieval.md) | FTS5 plus Qwen3-Embedding-0.6B (Q8_0) in a supervised `llama-server`, fused by reciprocal rank fusion; 2.x's rules gate unless a fitted gate matches it on every private set; own records above adopted items above puck text |
+| 2 | [Retrieval](02-retrieval.md) | FTS5 plus Qwen3-Embedding-0.6B (Q8_0) in a supervised `llama-server`, fused by reciprocal rank fusion; 2.x's rules gate unless a fitted gate matches it on every private set; own records above puck text, with adopted items in their own keyword list (#349) |
 | 3 | [History and portability](03-history-and-portability.md) | Append-only tables replace Git history; encrypted WAL-segment backup with daily snapshots and a weekly restore drill to operator-configured destinations; a versioned JSON Lines export |
 | 4 | [Server state](04-server-state.md) | A separate `server.db` for OAuth, installations, passkeys, sessions and observations, backed up as its own encrypted stream, never exported; health, the upkeep schedule and backup bookkeeping in `upkeep.db` beside it, not backed up |
 | 5 | [MCP surface](05-mcp-surface.md) | 21 tools named `<noun>_<verb>`, with generic `search` and `get`; every 2.x tool kept, renamed, merged or removed |

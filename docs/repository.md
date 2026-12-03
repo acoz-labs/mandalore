@@ -323,6 +323,40 @@ Document any required deviation in `docs/development.md`.
   ink: draw each shape in its own box, and give every render a work
   budget (#327 attacker review: full-canvas shapes in a board within the
   store's caps took minutes).
+- Adoption's Git tests (`internal/adoption`, and the server's adoption
+  tests) run the first `git` on `PATH`, which must be 2.44 or later; an
+  older Git fails those tests as `source.unavailable` rather than
+  skipping them. Debian bookworm's Git is 2.39: the development
+  container and the server image use trixie (Git 2.47) for that (#349
+  PR 4). Git caches its version per process; a test that fakes `git`
+  calls `resetGitVersionCheck()`.
+- Git on macOS precomposes decomposed (NFD) file names and quotes
+  non-ASCII paths by default: a Git read that must see a tree's names as
+  stored passes `-c core.precomposeUnicode=false` and `-c
+  core.quotePath=false` (#349 PR 4).
+- `TestSaveCostDoesNotGrowWithSignet` (`internal/memory`) failed once at
+  load average 6.8 (a 2.03 ratio against its 2.0 bound) and passed on
+  rerun (#349). Check the load average before treating a ratio guard's
+  failure as a finding, rerun it on a quieter machine, and note the load
+  in the receipt; don't loosen the bound.
+- A background loop that `Start` launches races any test that changes
+  its inputs after start. Set test hooks (adapters, clocks, slice sizes)
+  on the server `newServer` returns, before `startUntilCleanup`, and
+  wrap rather than replace when the test must switch behaviour later
+  (an `atomic.Bool`). Recovery that ends interrupted work runs in
+  `Start` itself, before anything serves: run inside a goroutine, it
+  ended a push or sync that arrived first as interrupted (#349 PR 5).
+- The Go MCP SDK's client closes its session after calling an unknown
+  tool, so a test that calls removed tools gives each its own
+  connection, after the rest of the test (#349 PR 5).
+- SQLite refuses `bm25()` inside an aggregate, even through a plain
+  subquery the planner flattens; score in a `WITH … AS MATERIALIZED`
+  step, then group (#349 PR 5's per-item adopted ranking). Filters that
+  decide which rows count (a source, `in_context`) belong inside that
+  query, before the limit, or a filter after it drops real hits.
+- Every Creed duty change raises `creed.Version` and records the new
+  duty list in `dutiesByVersion` (`internal/creed`), which fails
+  otherwise (#361 review).
 
 ## Current delivery
 

@@ -90,7 +90,7 @@ lists them per signet (`canon` IDs and a `legacy` map from ID to local
 root) and has no recall setting: 2.x reaches foundlings only through its
 foundling tools. Migrated sources start with `in_context` on, the 3.0
 default, so adopted items can join per-prompt context within their quarter
-of the budget; the owner can turn it off per source. Credentials and local paths move into 3.0 server config,
+of the budget; the owner can turn it off per source (`adopt repin --in-context off`). Credentials and local paths move into 3.0 server config,
 not the signet. (Build 1 migrates the registrations and adoption sources;
 carrying each source's local path and credentials into 3.0 config belongs
 with the adapters in issue 5, which also starts syncing them.) Adopted items arrive with each source's first sync after
@@ -164,7 +164,8 @@ twice. A harness refitted to 3.0 starts with new keys.
   refused.
 - **Foundling local paths and credentials** don't move at migration: issue
   5's adoption work gives them their 3.0 configuration. The 2.x foundling
-  tools keep reading the references the server configuration names.
+  tools keep reading the references the server configuration names, until
+  #349 PR 5 removes them.
 - **Commands retired on `main`** (#283 PR 5): `server migrate init`,
   `server migrate verify` and `server reconcile`, which set up or repaired
   a Git-backed 2.x server, stay on the `2.x` branch and return
@@ -179,7 +180,12 @@ twice. A harness refitted to 3.0 starts with new keys.
   `signet2` source not in `canon`, a `git` or `folder` source not in
   `legacy`. Each pause is a 3.0 settings revision by the owner through the
   CLI; the receipt lists the paused sources, and `adopt repin --resume`
-  resumes one. So 3.0 fetches nothing the 2.x server didn't.
+  resumes one. So 3.0 fetches nothing the 2.x server didn't. After
+  migration the 3.0 server doesn't read `canon`; it accepts the key so a
+  migrated configuration loads, and each source's state decides.
+- **`mandalore server canon refresh` is retired** with the foundling tools
+  (#349 PR 5) and answers `input.invalid`; the local 2.x checkout's
+  `foundling` commands stay until the 3.0.0 release PR.
 - **Re-verification after 3.0 changes.** `migrate verify` still compares
   every 2.x registration revision, field by field, and a paused source's
   current settings in every field but its state. It doesn't compare the

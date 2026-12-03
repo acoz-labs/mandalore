@@ -127,6 +127,22 @@ owner, with `via = 'page'`.
 - Every open page and every agent sees the same sequence of changes, because
   every change goes through the server's single writer.
 
+### Resource figures (#346, #352)
+
+- **Owner edits waiting and answering** hold at most about 148 MiB
+  server-wide, whatever the number of connections or sessions: 4 large
+  slots, each a body of at most 12 MiB, its decoded copy and a reply
+  capped at 12 MiB (about 4 × 36 MiB), and 16 small places for edits of
+  at most 64 KiB (about 4 MiB), from before a body is read until its
+  reply is written (#346).
+- **An edit under validation** holds up to about 80 MiB more per signet,
+  one edit per signet at a time (owner-only, serialised by the signet's
+  lock): the checker's JSON encoding escapes `<`, `>` and `&` as six
+  bytes, so 12 MiB of such text checks to about 70 MiB before the
+  board's bounds refuse it, plus its decoded images (about 9 MiB). The
+  requester accepted it with no fix before 3.0.0 (#352, closed as
+  decided). Both figures are in the 3.0.0 release notes.
+
 ## Reasons
 
 - Blocks keep pucks agent-first: structured data agents can query and

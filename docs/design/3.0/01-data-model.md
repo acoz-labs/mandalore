@@ -510,7 +510,7 @@ CREATE TABLE adopted_items (          -- mirror: replaced by each sync
   original_at    INTEGER,
   locator        TEXT,                -- where in the source, for citation
   content_sha256 TEXT NOT NULL,
-  generation     INTEGER NOT NULL,    -- the full-replace generation that last saw it
+  generation     INTEGER NOT NULL,    -- the generation that last changed it (build decisions)
   write_id       TEXT NOT NULL REFERENCES writes,
   UNIQUE (source_id, external_id)
 ) STRICT;
@@ -733,7 +733,7 @@ nothing is lost even where a field has no column.
 | Scope label (`memory/scopes/<kind>/<id>/labels/<label>.json`) | `bounty_labels`, `bounty_label_parents` |
 | Record move (`memory/moves/<record>/<move>.json`) | `record_moves`, `record_move_parents`, `record_move_observed` |
 | Scope (implicit: any scope a revision, entry, label or move names) | `scopes`; its `created_write` is the write of the earliest object (by time, then ID) that names it |
-| Foundling registration (`foundlings/registrations/<foundling>/<revision>.json`), canon or legacy | Every revision, every field → `adoption_source_revisions` and its parents table (so a citation's `registration_revision_id` resolves); one `adoption_sources` row per foundling from its single head: adapter `signet2` for canon, `git` for a legacy `git` source, `folder` for a legacy `local` source; `branch`, `source_signet_id` (as `expected_signet_id`), `pin.algorithm` and `pin.value` copied. An `active` head maps to `active`, a `disconnected` head to `paused`, and several heads to `paused` until the owner picks one with `adopt` |
+| Foundling registration (`foundlings/registrations/<foundling>/<revision>.json`), canon or legacy | Every revision, every field → `adoption_source_revisions` and its parents table (so a citation's `registration_revision_id` resolves); one `adoption_sources` row per foundling from its single head: adapter `signet2` for canon, `git` for a legacy `git` source, `folder` for a legacy `local` source; `branch`, `source_signet_id` (as `expected_signet_id`), `pin.algorithm` and `pin.value` copied. An `active` head maps to `active`, a `disconnected` head to `paused`, and several heads to `paused` until the owner picks one with `adopt`; an active registration the 2.x configuration didn't serve (its `canon` list or `legacy` map) is paused after verification ([migration](09-migration.md)) |
 | Write intents (`.mandalore/` request intents) | Pending: the migration refuses. Completed: not migrated (see [migration](09-migration.md#request-keys)) |
 | Canon snapshots and clone-local connections (`.mandalore/canon`, `.mandalore/foundlings/`) | Not migrated: machine-local caches; the first sync after cutover rebuilds adopted items |
 | Server OAuth state (`state_dir/oauth.json`): clients, installations, grants, token hashes, owner passkeys | `server.db` ([server state](04-server-state.md)) |
@@ -805,7 +805,20 @@ under the tables above.
 - **`adoption_runs`** is a state table, not history as the comment above
   says: a run moves from `running` to an end state in place. Issue 5 fills
   it (#349 PR 1): `error` holds a generic code only, and `generation` is
-  the full replace's, or for a batch the source's last committed one.
+  the full replace's, or for a batch the source's last committed one. A
+  full replace's generation is its source's last run's plus one, so
+  `adoption_sources` has no generation column; a run's deadline is its
+  `started_at` plus the deadline configured when it began. Ended runs
+  older than 90 days are pruned daily, keeping each source's latest
+  (#349 PR 3).
+- **`adopted_items.item_id`** is `adp-` and 26 lowercase hex digits of
+  SHA-256 over `<len>:<source_id>:<len>:<external_id>`, as 2.x frames
+  document names (#349 PR 1).
+- **An adopted item's origin** in `evidence_sources.external_origin` is
+  `{adoption_source_id, item_id, external_id, content_sha256, locator,
+  original_author?, original_recorded_at?}`, written by the server from
+  the item for `memory_save`'s `derived_from`; migrated 2.x foundling
+  origins keep their shape and checks (#349 PR 5).
 - **`adopted_items.generation`** is the generation that last changed an
   item, not the last that saw it: recording every sighting would rewrite
   every unchanged item on every sync (#349 PR 1).

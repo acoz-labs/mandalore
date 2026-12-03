@@ -82,7 +82,9 @@ be found by keyword.
 2. Fuse by reciprocal rank fusion, `score = Σ 1 / (60 + rank)`.
 3. Multiply by soft weights, each a named, tunable constant fitted on the
    public tuning split:
-   - **Class:** own records 1.0, adopted items 0.8, puck text 0.6.
+   - **Class:** own records 1.0, adopted items 0.8, puck text 0.6. *As
+     built, adopted items aren't fused: they are a separate keyword list
+     (#349 PR 5's build decisions).*
    - **Bounty:** items in the session's bounty, and signet-wide preferences,
      get a boost; other bounties stay eligible, lower.
      Journal, attachment, chain-code and to-do items appear only when a
@@ -435,7 +437,10 @@ about 1.4 s p95) are not part of 3.0.
   `in_context` is on, and only when the gate let at least one record in.
   Without a meaning search over adopted items there is no gate for them
   alone, and the gate's no-answer rule is what keeps unrelated prompts
-  quiet.
+  quiet. Adopted lines come after every other line, the scopes list
+  included, in the room left. 2.5.1 injected no foundling lines at all,
+  so a prompt matching only adopted items still gets nothing, as before
+  (#361 review).
 - **No adopted items on an empty query.** Records and journal entries list
   newest first on an empty query; adopted items don't, so a bare `search`
   can't page through a whole source.
