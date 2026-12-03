@@ -875,3 +875,57 @@ func (s *Service) AdoptableHeads() ([]AdoptableHead, error) {
 	}
 	return out, nil
 }
+
+// AdoptionRunByID reads one run: its source, state and summary;
+// sql.ErrNoRows when there is none.
+func (s *Store) AdoptionRunByID(runID string) (string, AdoptionRunSummary, error) {
+	if s.db == nil {
+		return "", AdoptionRunSummary{}, errors.New("adoption needs a signet.db signet")
+	}
+	type result struct {
+		source string
+		run    AdoptionRunSummary
+	}
+	r, err := readTx(s.db, func(q querier) (result, error) {
+		var out result
+		var started int64
+		var finished sql.NullInt64
+		var counts, code sql.NullString
+		err := q.QueryRowContext(bg, `SELECT source_id, run_id, kind, state, coalesce(generation, 0), started_at, finished_at, counts, error
+			FROM adoption_runs WHERE run_id = ?`, runID).Scan(&out.source, &out.run.RunID, &out.run.Kind, &out.run.State, &out.run.Generation,
+			&started, &finished, &counts, &code)
+		if err != nil {
+			return out, err
+		}
+		out.run.StartedAt, out.run.Error = formatNanos(started), code.String
+		if finished.Valid {
+			out.run.FinishedAt = formatNanos(finished.Int64)
+		}
+		if counts.Valid {
+			out.run.Counts = &AdoptionCounts{}
+			if err := json.Unmarshal([]byte(counts.String), out.run.Counts); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	})
+	return r.source, r.run, err
+}
+
+// RunningAdoptionRun is a source's run still running, if any.
+func (s *Store) RunningAdoptionRun(sourceID string) (string, bool, error) {
+	if s.db == nil {
+		return "", false, errors.New("adoption needs a signet.db signet")
+	}
+	return func() (string, bool, error) {
+		id, err := readTx(s.db, func(q querier) (string, error) {
+			var id string
+			err := q.QueryRowContext(bg, "SELECT run_id FROM adoption_runs WHERE source_id = ? AND state = 'running' ORDER BY started_at DESC LIMIT 1", sourceID).Scan(&id)
+			return id, err
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		return id, err == nil, err
+	}()
+}

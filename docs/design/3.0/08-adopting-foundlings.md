@@ -319,6 +319,54 @@ provenance.
   its state; it doesn't compare the settings of a source a later
   `mandalore adopt` changed.
 
+### Build decisions (#349 PR 2)
+
+- **The body.** One JSON object per request, decoded strictly: a batch
+  (`upserts`, `deletes`) or one step of a full replace (`full_replace`:
+  `begin`, `stage` with `run_id` and `items`, `commit` or `abort` with
+  `run_id`). At most 16 MiB and 1,000 items or deletions. A run belongs
+  to its source: another source's `run_id` is refused as if it didn't
+  exist. A push request finishes any commit of its source left part way
+  before doing its own.
+- **Order.** The token is hashed and looked up in `ingest_tokens` alone,
+  whatever else is happening, so a valid token always passes. Refused
+  requests share one server-wide counter, 600 a minute, past which a
+  refusal is a bare 429 with no body and its log line is sampled; it never
+  refuses a valid token or touches a source's budget. Then the source's
+  budget (only authenticated requests count), then its run lock, tried
+  not waited for (`source.busy`, retryable), and only then the body,
+  within 60 s. A body that misses the deadline keeps it, so the sender's
+  connection is cut off rather than drained without end. No body is read
+  for a refused request, and its connection is closed.
+- **Separation.** The route reads no OAuth token and never trusts a
+  loopback peer; the MCP verifier never reads `ingest_tokens`; a request
+  with an `Origin` header is refused. Tests try an ingest token at MCP and
+  an OAuth access token at `/ingest/` on a real OAuth server.
+- **A commit outlives its client.** A push request's apply runs on the
+  server's lifetime, not the request's: a client that goes away
+  mid-commit (a client timeout, the tunnel's origin timeout) doesn't stop
+  it part way. A retried `commit` of a run already done answers 200 with
+  that run's counts. The pull manager's minute also finishes a push
+  source's commit left part way. A `begin` or batch while the source's
+  full replace runs is `source.busy`, naming that run, so a client that
+  lost its `run_id` can abort it.
+- **The failure bound** counts refusals over a sliding 60 seconds, so no
+  burst fits through at a minute's edge.
+- **An inactive source.** A valid token for a paused or removed-then-
+  unrevoked source gets `409 source.unavailable` after authentication,
+  not `unauthorized` (removal revokes the source's tokens, so a removed
+  source's token is `unauthorized`).
+- **Codes.** `unauthorized`, `limit.exceeded`, `source.busy`,
+  `source.unavailable`, `run.ended` and `input.invalid` (naming the
+  field); anything else is `internal`, with the detail in the log.
+- **Memory.** A 16 MiB push (1,000 items of 16 KiB) raised the heap by
+  about 80 MiB, measured in `bin/ci`'s plain step. At most four push
+  bodies are read or applied at once, server-wide (#360 review): a slot is
+  taken after the source's run lock and before any body byte is read,
+  held until the request ends and given back on every path; with none
+  free the push is `source.busy`, its body unread. So pushes hold about
+  320 MiB of heap at most, whatever the number of push sources.
+
 ## Reasons
 
 - One contract for every source keeps the server's job small: adapters and

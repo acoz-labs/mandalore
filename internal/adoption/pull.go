@@ -109,6 +109,12 @@ func (m *Manager) Tick(ctx context.Context) {
 	now := m.Runner.Now()
 	for _, row := range rows {
 		id := row.Source.ID
+		if _, pulled := m.Adapters[row.Source.Adapter]; !pulled {
+			// A push source has no pull, but a commit of its left part way
+			// (a client gone mid-request) is finished here.
+			m.finishPending(ctx, id)
+			continue
+		}
 		if !m.due(row, now) || !m.queue(id) {
 			continue
 		}
@@ -132,6 +138,28 @@ func (m *Manager) Tick(ctx context.Context) {
 			}
 		}()
 	}
+}
+
+// finishPending finishes a source's pending commit, in the background,
+// unless the source is busy or already queued.
+func (m *Manager) finishPending(ctx context.Context, id string) {
+	runID, pending, err := m.Runner.Pending(ctx, id)
+	if err != nil || !pending || !m.queue(id) {
+		return
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer m.dequeue(id)
+		unlock, ok := m.Runner.TryLock(id)
+		if !ok {
+			return
+		}
+		defer unlock()
+		if _, err := m.Runner.Finish(ctx, runID); err != nil && !errors.Is(err, context.Canceled) {
+			m.Log.Printf("adoption: source %s: finishing a pending commit: %v", id, err)
+		}
+	}()
 }
 
 func (m *Manager) queue(id string) bool {
