@@ -96,34 +96,43 @@ func TestSliceHoldsTheWriterUnderASecond(t *testing.T) {
 	}
 }
 
-// While a 64 MiB first sync commits in slices, saves keep working: a save
+// While two 32 MiB first syncs commit in slices at once, saves keep working: a save
 // that finds a slice holding the writer waits it out, so each succeeds
 // within the wait's bound; a busy refusal would be retried, within three
 // retries spaced by the slice bound.
 func TestToolWritesDuringALargeCommit(t *testing.T) {
 	plainBuildOnly(t)
-	f := newFixture(t)
+	f := newFixture(t, "docs", "more")
 	f.run.Sleep = time.Sleep // the real pause between slices
-	run, err := f.run.Begin(bg, "docs", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := sized("large", 16_384, 4096) // 64 MiB
-	for i := 0; i < len(items); i += 2000 {
-		if err := f.run.Stage(bg, run.RunID, items[i:min(i+2000, len(items))], 0); err != nil {
+	// Two sources commit 32 MiB each at once: one commit per signet holds
+	// or waits for the writer at a time, so tool writes compete with one
+	// adoption writer, not several (#349 PR 3 review).
+	var runs []string
+	for _, source := range []string{"docs", "more"} {
+		run, err := f.run.Begin(bg, source, false)
+		if err != nil {
 			t.Fatal(err)
 		}
+		items := sized(source, 8_192, 4096)
+		for i := 0; i < len(items); i += 2000 {
+			if err := f.run.Stage(bg, run.RunID, items[i:min(i+2000, len(items))], 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runs = append(runs, run.RunID)
 	}
-	var done atomic.Bool
-	errc := make(chan error, 1)
-	go func() {
-		_, err := f.run.Commit(bg, run.RunID)
-		done.Store(true)
-		errc <- err
-	}()
+	var done atomic.Int32
+	errc := make(chan error, len(runs))
+	for _, id := range runs {
+		go func() {
+			_, err := f.run.Commit(bg, id)
+			done.Add(1)
+			errc <- err
+		}()
+	}
 	saves, busy := 0, 0
 	var slowest time.Duration
-	for n := 0; !done.Load(); n++ {
+	for n := 0; done.Load() < int32(len(runs)); n++ {
 		in := memory.Write{Kind: "fact", Summary: fmt.Sprintf("Synthetic note %d", n), Body: "Saved during a large adoption commit.", Basis: "user-direction", Reason: "Synthetic test"}
 		key := fmt.Sprintf("client-c1\x00save-during-commit-%04d", n)
 		var err error
@@ -142,18 +151,22 @@ func TestToolWritesDuringALargeCommit(t *testing.T) {
 		slowest = max(slowest, time.Since(started))
 		time.Sleep(50 * time.Millisecond)
 	}
-	if err := <-errc; err != nil {
-		t.Fatal(err)
+	for range runs {
+		if err := <-errc; err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Logf("%d saves during the commit, %d busy refusals retried, the slowest took %s", saves, busy, slowest)
+	t.Logf("%d saves during the commits, %d busy refusals retried, the slowest took %s", saves, busy, slowest)
 	if slowest > 2*time.Second {
 		t.Errorf("a save waited %s behind the commit", slowest)
 	}
 	if saves == 0 {
 		t.Fatal("no save ran during the commit")
 	}
-	if n, _, err := f.store.AdoptionSummary("docs"); err != nil || n != len(items) {
-		t.Fatalf("%d items: %v", n, err)
+	for _, source := range []string{"docs", "more"} {
+		if n, _, err := f.store.AdoptionSummary(source); err != nil || n != 8_192 {
+			t.Fatalf("%s: %d items: %v", source, n, err)
+		}
 	}
 }
 

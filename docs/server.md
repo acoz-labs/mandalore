@@ -614,8 +614,11 @@ their items, the admin commands below manage sources, and the server pulls
   full replace failed again every `canon_refresh_minutes` until one is
   done. At most four sources pull at once across the server, one run per
   source, each within its pull deadline; a pull reads without the signet's
-  writer and takes it only to commit. At start, interrupted runs are
-  failed and a commit left part way is finished. Ended runs older than 90
+  writer and takes it only to commit. A source waiting for a slot isn't
+  locked, so a manual sync or a push still reaches it. Each minute also
+  fails runs left past their deadline. At start, interrupted runs are
+  failed and a commit left part way is finished; a commit stops between
+  slices when the server stops. Ended runs older than 90
   days are pruned daily, keeping each source's latest.
 - **Folders.** A `folder` source reads its configured `root` with 2.x's
   folder reader and rules, so a pin 2.x recorded still matches: Markdown,

@@ -350,7 +350,15 @@ func TestPullsAreBounded(t *testing.T) {
 	for b.running.Load() < MaxConcurrentPulls && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := m.Sync(bg, "s-one"); !errors.Is(err, ErrBusy) {
+	running := ""
+	for _, id := range ids {
+		if unlock, ok := f.run.TryLock(id); ok {
+			unlock() // queued for a slot, not running
+		} else {
+			running = id
+		}
+	}
+	if _, err := m.Sync(bg, running); !errors.Is(err, ErrBusy) {
 		t.Fatalf("a second pull of a running source: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)

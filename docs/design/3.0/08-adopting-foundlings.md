@@ -196,18 +196,29 @@ provenance.
   minute. A canon source is due every `canon_refresh_minutes` (default
   10) since its last full replace began. A legacy source is due once at
   its pin, and again after its settings change; it counts as synced once a
-  full replace finished done after its settings last changed, and until
-  then a failed run is retried every `canon_refresh_minutes` (the plan
-  review's low: without it, a legacy source whose first run failed would
-  never converge). Sources added by the admin CLI are seen on the next
-  minute, with no restart.
+  done full replace *began* after its settings last changed (so a repin
+  during a pull runs again at the new pin), or when the change was that
+  run's own first pin. Until then a failed run is retried every
+  `canon_refresh_minutes` (the plan review's low: without it, a legacy
+  source whose first run failed would never converge). Sources added by
+  the admin CLI are seen on the next minute, with no restart. The rule
+  compares run times with write times, both wall clock; a clock stepped
+  back delays canon pulls until it catches up.
+- **Queued pulls.** A due source waits for a slot before it takes its
+  run lock, so a source queued behind four pulls doesn't refuse a push or
+  a manual sync. Each minute also fails any run left staging past its
+  deadline (a push client that went away), so its source isn't blocked
+  until a restart. Every failure of a pull ends its run, a shutdown
+  included.
 - **Concurrency.** At most four pulls at once across the server, each
   holding its source's run lock (a push to the source is refused while it
   runs), each reading under the pull deadline without the writer. The
-  commit isn't bound by the deadline; once begun it finishes. Adoption
-  writes from several pulls wait for the writer up to 2 s behind any write,
-  rather than failing at once; tool writes still wait out only adoption
-  writes.
+  commit isn't bound by the deadline; once begun it finishes, stopping
+  only between slices when the server stops (it resumes from staging at
+  the next start). One commit or batch per signet applies at a time, and
+  its writes wait for the writer up to 2 s behind any write rather than
+  failing at once; tool writes wait out only adoption writes, so they
+  compete with one adoption writer, not four.
 - **The folder adapter** is 2.x's folder reader, exported from the 2.x
   foundling package rather than copied, with its rules and open discipline
   unchanged: two walks that must match, every component `Lstat`ed, files
@@ -219,7 +230,13 @@ provenance.
   below the defaults above, so a folder source holds at most 10,000 files
   and 64 MiB. A root that overlaps the signet's folder or local directory
   is refused at read time, on the resolved path, as well as in the
-  configuration.
+  configuration: every signet's folder (holding its local directory) and
+  the state directory. A file hard-linked to one outside the root is read,
+  as 2.x read it; refusing it would change a 2.x pin's verdict, and its
+  owner put the link there. Only one walk's documents are held at a
+  time, and each is released as it becomes an item, so a pull holds about
+  64 MiB at most. A file that goes or changes mid-walk fails the run as
+  `source.changed`; a missing root as `source.unavailable`.
 - **A legacy folder's first pin** is recorded by the commit that
   adopts its items, with a settings revision ("first sync's pin"), so the
   pin and the items it describes arrive together.

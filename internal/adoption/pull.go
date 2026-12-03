@@ -156,20 +156,20 @@ func (m *Manager) dequeue(id string) {
 // Wait waits for every pull Tick started.
 func (m *Manager) Wait() { m.wg.Wait() }
 
-// Sync pulls one source now, refusing at once (ErrBusy) if it has a run in
-// progress; it waits for a slot.
+// Sync pulls one source now: it refuses at once (ErrBusy) if the source
+// has a run in progress, then waits for a slot.
 func (m *Manager) Sync(ctx context.Context, sourceID string) (memory.AdoptionCounts, error) {
+	unlock, ok := m.Runner.TryLock(sourceID)
+	if !ok {
+		return memory.AdoptionCounts{}, ErrBusy
+	}
+	defer unlock()
 	select {
 	case m.Slots <- struct{}{}:
 		defer func() { <-m.Slots }()
 	case <-ctx.Done():
 		return memory.AdoptionCounts{}, ctx.Err()
 	}
-	unlock, ok := m.Runner.TryLock(sourceID)
-	if !ok {
-		return memory.AdoptionCounts{}, ErrBusy
-	}
-	defer unlock()
 	return m.pull(ctx, sourceID)
 }
 
