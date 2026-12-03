@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -273,4 +274,55 @@ func TestAdoptionRootsAvoidEverySignetAndTheStateDirectory(t *testing.T) {
 	if err := c.Validate(); err == nil {
 		t.Fatal("the state directory was accepted as a root")
 	}
+}
+
+// The running server pulls a configured folder source on its schedule,
+// and picks up a change on a later pull.
+func TestServerPullsAFolderSource(t *testing.T) {
+	c := adoptConfig(t)
+	root := c.Signets[0].Adoption.Sources["notes"].Root
+	if err := os.WriteFile(filepath.Join(root, "plan.md"), []byte("# Orchard plan\n\nPrune in winter.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AdoptAdd(c, "", AdoptAddInput{ID: "notes", Name: "Notes", Description: "Synthetic notes", Adapter: "folder", Mode: "canon"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.CanonRefreshMinutes = 1
+	tm := fastTiming
+	tm.adopt = 20 * time.Millisecond
+	s, err := newServer(c, &syncBuffer{}, tm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUntilCleanup(t, bg, s)
+	waitItems := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			var body string
+			err := s.signets["/mcp"].pulls.Store.DB().Reader().QueryRow("SELECT body FROM adopted_items WHERE source_id = 'notes' AND external_id = 'plan.md'").Scan(&body)
+			if err == nil && strings.Contains(body, want) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("the server never adopted %q", want)
+	}
+	waitItems("Prune in winter")
+	if err := os.WriteFile(filepath.Join(root, "plan.md"), []byte("# Orchard plan\n\nPrune in late winter.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A canon folder pulls again once its interval passes; Sync stands in
+	// for the next scheduled pull rather than waiting a minute.
+	for {
+		_, err := s.signets["/mcp"].pulls.Sync(bg, "notes")
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, adoption.ErrBusy) { // the first pull may still be finishing
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitItems("late winter")
 }

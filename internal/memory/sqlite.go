@@ -150,12 +150,13 @@ func (b *sqliteStore) lock(fn func() error) (committed, error) {
 }
 
 // lockAs is lock; an adoption write counts itself in adopting while it
-// holds mu, so other writes wait it out. An adoption write itself never
-// waits: behind anything it fails at once, and its caller retries.
+// holds mu, so other writes wait it out. An adoption write waits for mu up
+// to adoptionWait behind any write (several sources sync at once), but
+// counts only once it holds mu.
 func (b *sqliteStore) lockAs(fn func() error, adoption bool) (committed, error) {
 	var c committed
 	if adoption {
-		if !b.mu.TryLock() {
+		if !b.mu.TryLock() && !b.waitFor(adoptionWait) {
 			return c, ErrWriterBusy
 		}
 		b.adopting.Add(1)
@@ -218,6 +219,18 @@ func (b *sqliteStore) waitOutAdoption() bool {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// waitFor takes mu within d.
+func (b *sqliteStore) waitFor(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for !b.mu.TryLock() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return true
 }
 
 // readTx runs a loader's queries in one read transaction, so they all see

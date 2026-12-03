@@ -20,23 +20,25 @@ type Limits struct {
 	// PullDeadline bounds a pull from begin to commit; PushDeadline a
 	// pushed full replace, which needs many requests.
 	PullDeadline, PushDeadline time.Duration
+	// PushPerMinute bounds a push source's batches a minute.
+	PushPerMinute int
 }
 
 // DefaultLimits are note 08's defaults, with push's own deadline: at the
 // defaults, 100,000 items in batches of 1,000 at 10 batches a minute take
 // 102 requests, at least 10.2 minutes.
 var DefaultLimits = Limits{ItemsPerSource: 100_000, TextPerItem: 256 << 10, BytesPerRun: 512 << 20,
-	PullDeadline: 10 * time.Minute, PushDeadline: 30 * time.Minute}
+	PullDeadline: 10 * time.Minute, PushDeadline: 30 * time.Minute, PushPerMinute: 10}
 
 // MaxLimits are the hard maximums configuration can't exceed.
 var MaxLimits = Limits{ItemsPerSource: 1_000_000, TextPerItem: 1 << 20, BytesPerRun: 2 << 30,
-	PullDeadline: 60 * time.Minute, PushDeadline: 120 * time.Minute}
+	PullDeadline: 60 * time.Minute, PushDeadline: 120 * time.Minute, PushPerMinute: 60}
 
 // Check refuses limits outside (0, max].
 func (l Limits) Check() error {
 	if l.ItemsPerSource < 1 || l.ItemsPerSource > MaxLimits.ItemsPerSource || l.TextPerItem < 1 || l.TextPerItem > MaxLimits.TextPerItem ||
 		l.BytesPerRun < 1 || l.BytesPerRun > MaxLimits.BytesPerRun || l.PullDeadline <= 0 || l.PullDeadline > MaxLimits.PullDeadline ||
-		l.PushDeadline <= 0 || l.PushDeadline > MaxLimits.PushDeadline {
+		l.PushDeadline <= 0 || l.PushDeadline > MaxLimits.PushDeadline || l.PushPerMinute < 1 || l.PushPerMinute > MaxLimits.PushPerMinute {
 		return errors.New("adoption limits must be positive and within the hard maximums")
 	}
 	return nil
@@ -51,6 +53,10 @@ const (
 	// MaxBatchOps bounds one batch of operations.
 	MaxBatchOps = 1000
 )
+
+// DefaultCommitWait bounds how long a commit or batch waits for another
+// of its signet's to finish.
+const DefaultCommitWait = time.Minute
 
 // LimitError is a run or batch over a limit.
 type LimitError struct{ Limit string }
@@ -98,6 +104,13 @@ type Runner struct {
 
 	mu    sync.Mutex
 	locks map[string]bool
+	// committing lets one commit or batch of this signet apply at a time,
+	// so tool writes wait out one adoption writer, not several. A pull
+	// waits for it at most CommitWait, holding its slot meanwhile; past
+	// that, its commit stays pending and resumes on the source's next
+	// pull, freeing the slot.
+	committing chan struct{}
+	CommitWait time.Duration
 }
 
 // Open opens a signet's runner with its staging database in localDir (the
@@ -115,6 +128,7 @@ func Open(store *memory.Store, localDir string, limits Limits, logger *log.Logge
 	}
 	return &Runner{store: store, stage: st, limits: limits, log: logger, Now: time.Now, Sleep: time.Sleep,
 		Retries: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}, SliceItems: SliceItems, SliceBytes: SliceBytes,
+		committing: make(chan struct{}, 1), CommitWait: DefaultCommitWait,
 		locks: map[string]bool{}}, nil
 }
 
@@ -261,6 +275,15 @@ func (r *Runner) Stage(ctx context.Context, runID string, items []Item, skipped 
 	return nil
 }
 
+// SetPin names the pin a running full replace read its source at, for a
+// legacy source with none yet: the commit records it on the source.
+func (r *Runner) SetPin(ctx context.Context, runID, alg, pin string) error {
+	if _, err := r.live(ctx, runID); err != nil {
+		return err
+	}
+	return r.stage.setPin(ctx, runID, alg, pin)
+}
+
 // Abort ends a full replace before commit: "aborted" for an explicit
 // abort, "failed" with a code for an error or timeout. The previous
 // generation stays as it was. A run already committing can't be aborted.
@@ -302,6 +325,10 @@ func (r *Runner) Commit(ctx context.Context, runID string) (memory.AdoptionCount
 // run done with the counts of the first plan.
 func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCounts, error) {
 	var total memory.AdoptionCounts
+	if !r.takeCommit(ctx) {
+		return total, ErrCommitPending // another commit holds the turn; this one resumes later
+	}
+	defer r.releaseCommit()
 	run, err := r.stage.run(ctx, runID)
 	if err != nil {
 		return total, err
@@ -330,6 +357,9 @@ func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCount
 			return ErrCommitPending
 		}
 		r.Sleep(r.Now().Sub(started)) // leave the writer free as long as the slice held it
+		if ctx.Err() != nil {
+			return ErrCommitPending // the server is stopping; the commit resumes from staging
+		}
 		return nil
 	}
 	for _, op := range []string{"upsert", "delete"} {
@@ -357,7 +387,8 @@ func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCount
 		}
 	}
 	done := total
-	if err := apply(memory.AdoptionSlice{SourceID: run.SourceID, RunID: runID, Generation: run.Generation, Done: &done}); err != nil {
+	if err := apply(memory.AdoptionSlice{SourceID: run.SourceID, RunID: runID, Generation: run.Generation, Done: &done,
+		PinAlgorithm: run.PinAlgorithm, Pin: run.Pin}); err != nil {
 		return total, err
 	}
 	if err := r.stage.drop(ctx, runID); err != nil {
@@ -386,6 +417,48 @@ func (r *Runner) applySlice(n int, s memory.AdoptionSlice) (memory.AdoptionCount
 		}
 		r.Sleep(r.Retries[attempt])
 	}
+}
+
+// takeCommit waits for the signet's commit turn, at most CommitWait.
+func (r *Runner) takeCommit(ctx context.Context) bool {
+	t := time.NewTimer(r.CommitWait)
+	defer t.Stop()
+	select {
+	case r.committing <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (r *Runner) releaseCommit() { <-r.committing }
+
+// Sweep fails every run still staging past its deadline (a push client
+// that went away, a pull that never committed), unless its source's run
+// lock is held: that run ends itself.
+func (r *Runner) Sweep(ctx context.Context) error {
+	runs, err := r.stage.runs(ctx)
+	if err != nil {
+		return err
+	}
+	now := r.Now().UnixNano()
+	for _, run := range runs {
+		if run.Committing || now <= run.Deadline {
+			continue
+		}
+		unlock, ok := r.TryLock(run.SourceID)
+		if !ok {
+			continue
+		}
+		err := r.end(run.RunID, "failed", CodeDeadline, nil)
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Pending reports whether a source has a commit to finish.
@@ -516,6 +589,11 @@ func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, del
 	if err != nil {
 		return total, err
 	}
+	if !r.takeCommit(ctx) {
+		_ = r.end(run.RunID, "failed", CodeInternal, errors.New("another commit held the signet past the wait"))
+		return total, ErrBusy
+	}
+	defer r.releaseCommit()
 	var slices []memory.AdoptionSlice
 	cur := memory.AdoptionSlice{SourceID: sourceID, RunID: run.RunID, Generation: run.Generation}
 	bytes := 0

@@ -67,7 +67,7 @@ placeholders for your own.
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
 | `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
-| `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it). A `root` is a clean absolute path outside the folder holding the signet's `database`. A 2.x `legacy` root is used as the root of the source with that ID. See [Adoption](#adoption). |
+| `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it). A `root` is a clean absolute path outside every signet's folder and `state_dir`. A 2.x `legacy` root is used as the root of the source with that ID. `limits` overrides note 08's defaults within hard maximums: `items_per_source` (100,000; at most 1,000,000), `text_bytes_per_item` (256 KiB; at most 1 MiB), `bytes_per_run` (512 MiB; at most 2 GiB), `pull_deadline_minutes` (10; at most 60), `push_deadline_minutes` (30; at most 120), `push_batches_per_minute` (10; at most 60). See [Adoption](#adoption). |
 | `backup` | Optional: where and how to back up every database. See [Backup](#backup). Without it, save receipts say `backup: "off"`. |
 | `upkeep` | Optional: health thresholds. See [Upkeep and health](#upkeep-and-health). |
 | `embedder` | Optional: meaning search's model. See [Embedder](#embedder). Without it, search is keyword-only. |
@@ -590,8 +590,8 @@ they are configured and refreshed.
 Adoption brings outside sources into the signet as read-only items
 (docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
 section grows with it. So far the signet stores sources, their runs and
-their items, and the admin commands below manage sources. The server doesn't
-yet pull or accept pushes.
+their items, the admin commands below manage sources, and the server pulls
+`folder` sources. Git sources and pushes come next.
 
 - **Sources.** A source has an ID, a name, a description, an adapter
   (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
@@ -608,6 +608,32 @@ yet pull or accept pushes.
   rather than failing. Readers can see old and new items side by side while
   a large commit runs. A commit that fails part way is finished from
   staging, at the latest when the server next starts.
+- **Pulls.** Every minute the server looks for due sources: a canon
+  source every `canon_refresh_minutes` (default 10), a legacy source once
+  at its pin and again after `adopt repin`, and a legacy source whose last
+  full replace failed again every `canon_refresh_minutes` until one is
+  done. At most four sources pull at once across the server, one run per
+  source, each within its pull deadline; a pull reads without the signet's
+  writer and takes it only to commit. A source waiting for a slot isn't
+  locked, so a manual sync or a push still reaches it. Each minute also
+  fails runs left past their deadline. At start, interrupted runs are
+  failed and a commit left part way is finished; a commit stops between
+  slices when the server stops. Ended runs older than 90
+  days are pruned daily, keeping each source's latest.
+- **Folders.** A `folder` source reads its configured `root` with 2.x's
+  folder reader and rules, so a pin 2.x recorded still matches: Markdown,
+  plain text and JSON files outside dotfiles and 2.x's excluded names; at
+  most 30,000 entries, depth 64, 4 MiB a file, 10,000 files and 64 MiB;
+  a symlink, a special file, a hard link with a name outside the folder
+  (unlike 2.x), text that isn't UTF-8 or holds a NUL byte, or
+  a root overlapping the signet's own directories fails the run
+  (`source.changed`), and a folder over the bounds fails it as
+  `limit.exceeded`. Markdown and text files become documents (titled by
+  their first heading, else their name); JSON files count in the digest
+  but aren't adopted; a file over the per-item text limit is refused and
+  counted. A legacy folder records its digest as its pin on its first
+  sync, and a later sync whose digest differs fails as `source.changed`
+  until `adopt repin --clear-pin`.
 - **Runs** are logged in the signet with their counts and, on failure, a
   generic code only (`source.unavailable`, `source.changed`,
   `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`); the
