@@ -14,6 +14,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/creed"
 	"github.com/acoz-labs/mandalore/internal/droid"
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -254,7 +255,8 @@ func (o *observations) fitted(ctx context.Context, db *serverdb.Store, installat
 var dutyEvidence = map[string][]string{
 	"session-start": {"memory_context:start", "memory_context:session-start"},
 	"prompt":        {"memory_context:prompt"},
-	"decision":      {"memory_save"},
+	"decision":      {"memory_save", "memory_save:derived"},
+	"derive":        {"memory_save:derived"},
 	"pre-compact":   {"memory_context:pre-compact"},
 	"work-outcome":  {"journal_add"},
 	"proposals":     {"proposal_decide"},
@@ -284,12 +286,21 @@ type EmbedderStatus struct {
 	Message      string `json:"message"`
 }
 
-// AdoptionSource is one adoption source and its last sync.
+// AdoptionSource is one adoption source as signet_status shows it (what
+// 2.x's foundling_status and foundling_list showed): its settings, item
+// count, last successful sync and last run, whose error is a generic code.
 type AdoptionSource struct {
-	SourceID string `json:"source_id"`
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	LastSync *int64 `json:"last_sync_at,omitempty"`
+	SourceID    string                     `json:"source_id"`
+	Name        string                     `json:"name"`
+	Description string                     `json:"description"`
+	Adapter     string                     `json:"adapter"`
+	Mode        string                     `json:"mode"`
+	State       string                     `json:"state"`
+	InContext   bool                       `json:"in_context"`
+	Pin         string                     `json:"pin,omitempty"`
+	Items       int                        `json:"items"`
+	LastSync    *int64                     `json:"last_sync_at,omitempty"`
+	LastRun     *memory.AdoptionRunSummary `json:"last_run,omitempty"`
 }
 
 // UpkeepBacklog is work waiting: pieces without a vector, and the droid's
@@ -348,19 +359,17 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 		db := store.DB().Reader()
 		db.QueryRowContext(ctx, "SELECT count(*) FROM embed_queue").Scan(&out.Upkeep.EmbedQueue)
 		out.Upkeep.Droid, _ = droid.Queue(s.memory, srv.now())
-		if rows, err := db.QueryContext(ctx, `SELECT s.source_id, s.name, s.state, (SELECT max(finished_at) FROM adoption_runs r WHERE r.source_id = s.source_id AND r.state = 'done')
-			FROM adoption_sources s ORDER BY s.source_id`); err == nil {
-			for rows.Next() {
-				var a AdoptionSource
+		if sources, err := store.AdoptionSources(); err == nil {
+			for _, src := range sources {
+				a := AdoptionSource{SourceID: src.ID, Name: src.Name, Description: src.Description, Adapter: src.Adapter, Mode: src.Mode,
+					State: src.State, InContext: src.InContext, Pin: src.Pin}
 				var last sql.NullInt64
-				if rows.Scan(&a.SourceID, &a.Name, &a.State, &last) == nil {
-					if last.Valid {
-						a.LastSync = &last.Int64
-					}
-					out.AdoptionSources = append(out.AdoptionSources, a)
+				if db.QueryRowContext(ctx, "SELECT max(finished_at) FROM adoption_runs WHERE source_id = ? AND state = 'done'", src.ID).Scan(&last) == nil && last.Valid {
+					a.LastSync = &last.Int64
 				}
+				a.Items, a.LastRun, _ = store.AdoptionSummary(src.ID)
+				out.AdoptionSources = append(out.AdoptionSources, a)
 			}
-			rows.Close()
 		}
 	}
 	key := installationKey(c)
@@ -486,6 +495,16 @@ func (s *signet) observe(c Client, name string, raw []byte, res *sdk.CallToolRes
 			}
 		}
 	}
+	if name == "memory_save" {
+		// A save that names an adopted item counts for derive, keeping no
+		// client text.
+		var in struct {
+			DerivedFrom *json.RawMessage `json:"derived_from"`
+		}
+		if json.Unmarshal(raw, &in) == nil && in.DerivedFrom != nil {
+			event = "derived"
+		}
+	}
 	if !countedTool(name) {
 		name = "other"
 	}
@@ -493,12 +512,12 @@ func (s *signet) observe(c Client, name string, raw []byte, res *sdk.CallToolRes
 }
 
 // countedTool reports whether a tool is counted by name: one this server
-// describes, or a foundling tool. Anything else counts as "other", so a
-// name a client makes up never becomes a row.
+// describes. Anything else counts as "other", so a name a client makes up
+// never becomes a row.
 func countedTool(name string) bool {
 	_, ok := descriptions[name]
 	_, ok3 := descriptions3[name]
-	return ok || ok3 || strings.HasPrefix(name, "foundling_")
+	return ok || ok3
 }
 
 // creedGet serves creed_get and records the read.

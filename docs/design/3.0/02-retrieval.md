@@ -419,6 +419,27 @@ about 1.4 s p95) are not part of 3.0.
   These classes never enter the fused ranking `memory_context` uses, so
   there is nothing for the set to score.
 
+### Build decisions (#349 PR 5)
+
+- **Adopted items are a separate list, not fused.** `search` returns them
+  in their own `adopted` list, ranked by keyword alone, beside the fused
+  record ranking, rather than at class weight 0.8 inside it. Adopted
+  items get no embeddings: a source can bring up to 100,000 items, and
+  embedding them all would hold the embedder for hours after every large
+  sync. Fusing them would need that, and a calibration of the weight on
+  the public tuning split that no adopted set exists for yet. Records keep
+  their ranking and their no-answer gate unchanged.
+- **Per-prompt context adds adopted lines only beside records.** A prompt
+  gets up to three adopted lines, within a quarter of the budget
+  (`limitClasses`), keyword-matched to the prompt from sources whose
+  `in_context` is on, and only when the gate let at least one record in.
+  Without a meaning search over adopted items there is no gate for them
+  alone, and the gate's no-answer rule is what keeps unrelated prompts
+  quiet.
+- **No adopted items on an empty query.** Records and journal entries list
+  newest first on an empty query; adopted items don't, so a bare `search`
+  can't page through a whole source.
+
 ## Reasons
 
 - Keyword search alone misses answers phrased differently from the question;

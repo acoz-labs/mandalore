@@ -366,6 +366,27 @@ provenance.
   held until the request ends and given back on every path; with none
   free the push is `source.busy`, its body unread. So pushes hold about
   320 MiB of heap at most, whatever the number of push sources.
+  A begin, commit or abort carries no items, so it gives its slot back
+  once decoded (#360 review, fixed in #349 PR 5): a large first sync's
+  commit, slicing for minutes, doesn't keep other sources' pushes out.
+
+### Build decisions (#349 PR 5)
+
+- **Reading never reaches a source.** `search`, `get`, `memory_context`
+  and `signet_status` read adopted items from the signet only. A test
+  replaces every adapter with one that fails the test when called, deletes
+  the folder, and still finds the items through all three read paths.
+- **Adopted items are keyword-only.** They get no embeddings (note 02,
+  #349 PR 5), so a sync adds no embedder work and a source's removal has
+  no vectors to drop.
+- **A derived record's evidence** is the adopted item's source ID, item
+  ID, external ID, hash, locator, author and time, in `external_origin`
+  with the foundling fields empty. It stays valid after the source is
+  removed: the check validates its shape, not the item's presence.
+- **Deriving needs the item.** A paused source's items stay in the
+  signet and can be derived from; a removed source's items are gone, so
+  `derived_from` naming one is `input.invalid` and nothing is saved, even
+  with the hash read before the removal (the requester's ruling on #361).
 
 ## Reasons
 

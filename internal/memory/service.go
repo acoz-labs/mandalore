@@ -3,6 +3,7 @@ package memory
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -117,7 +118,27 @@ type Write struct {
 	// Cites is memory_save's cites, given beside the record: nil keeps the
 	// parents' citations, an empty list clears them.
 	Cites *[]CiteWrite `json:"-"`
+	// DerivedFrom is memory_save's derived_from: the adopted item the
+	// record's evidence comes from, at the hash the agent read.
+	DerivedFrom *DerivedFrom `json:"-"`
 }
+
+// DerivedFrom names an adopted item and the content hash the agent read
+// (get or search shows it).
+type DerivedFrom struct {
+	ItemID        string `json:"item_id"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+
+// StaleAdoptedError is a derived_from whose hash isn't the item's current
+// one: the item changed at its source's last sync (item.stale).
+type StaleAdoptedError struct{ ItemID, Current string }
+
+func (e *StaleAdoptedError) Error() string {
+	return fmt.Sprintf("adopted item %s changed since it was read; its current content_sha256 is %s; read it again with get", e.ItemID, e.Current)
+}
+
+func (e *StaleAdoptedError) Is(target error) bool { return target == ErrItemStale }
 
 func (s *Service) scope(selected *Scope) Scope {
 	if selected != nil {
@@ -210,6 +231,7 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	if (input.RecordID == "") != (len(input.Supersedes) == 0) {
 		return Revision{}, Source{}, invalidInput("correction requires both record_id and supersedes; a new record requires neither")
 	}
+	correcting := input.RecordID
 	if input.RecordID == "" {
 		input.RecordID = s.newID("record", "rec")
 	}
@@ -228,6 +250,25 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	at := s.writeTime()
 	source := Source{Version: 1, ID: NewID("source"), Kind: input.Basis, Summary: input.Reason, DeviceID: s.author.DeviceID, RecordedAt: at}
 	source.ExternalOrigin = input.ExternalOrigin
+	if d := input.DerivedFrom; d != nil {
+		if input.ExternalOrigin != nil {
+			return Revision{}, Source{}, invalidInput("give derived_from or external_origin, not both")
+		}
+		origin, err := s.adoptedOrigin(d.ItemID)
+		if err != nil {
+			return Revision{}, Source{}, err
+		}
+		if origin.ContentSHA256 != d.ContentSHA256 {
+			return Revision{}, Source{}, &StaleAdoptedError{ItemID: d.ItemID, Current: origin.ContentSHA256}
+		}
+		// Withdrawn stays withdrawn, as 2.x's promotion guard: content
+		// whose earlier derived record the owner withheld can't come back
+		// through another save. memory_save holds the store's lock here.
+		if err := s.store.checkOriginCitations(correcting, origin); err != nil {
+			return Revision{}, Source{}, err
+		}
+		source.ExternalOrigin = origin
+	}
 	r := Revision{
 		Version: 1, ID: s.newID("revision", "rev"), RecordID: input.RecordID,
 		Kind: input.Kind, Scope: s.scope(input.Scope), Summary: input.Summary, Body: input.Body,

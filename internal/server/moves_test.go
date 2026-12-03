@@ -124,56 +124,6 @@ func TestMoveToolSchemaStatesLimits(t *testing.T) {
 	}
 }
 
-// A canon source with a moved record serves it in its current scope, and
-// promotion's head lookup finds it there (#250).
-func TestCanonServesAMovedRecordWhereItIsNow(t *testing.T) {
-	p := testfixture.NewServerSignet(t, "primary")
-	c := newCanonSource(t)
-	x, y := memory.Scope{Kind: "project", ID: "example-x"}, memory.Scope{Kind: "project", ID: "example-y"}
-	r, err := c.memory.Remember(memory.Write{Kind: "fact", Scope: &x, Summary: "Moved canon convention", Body: "Moved: synthetic fixtures only.", Basis: "user-direction", Reason: "Synthetic canon fixture"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.memory.Move(memory.MoveWrite{RecordID: r.RecordID, Scope: y, ContentHeads: []string{r.ID}, MoveHeads: []string{}, Reason: "Misfiled"}); err != nil {
-		t.Fatal(err)
-	}
-	testfixture.Git(t, c.Root, "add", "-A")
-	testfixture.Git(t, c.Root, "commit", "-m", "Move canon record")
-	testfixture.Git(t, c.Root, "push", c.Remote, "main")
-	c.refs = refsOf(t, c.RemoteDir)
-	id := registerCanon(t, p, c)
-	config := testConfig(t, p)
-	config.Signets[0].Canon = []string{id}
-	_, url := startCanonServer(t, config, time.Hour)
-	reader := connect(t, url, "/mcp", readToken)
-	recallIn := func(scope map[string]any) canonRecall {
-		_, text := call(t, reader, "foundling_canon_recall", map[string]any{"foundling_id": id, "query": "moved canon convention", "scope": scope})
-		var v canonRecall
-		if err := json.Unmarshal([]byte(text), &v); err != nil {
-			t.Fatal(text, err)
-		}
-		return v
-	}
-	var got canonRecall
-	eventually(t, 10*time.Second, "startup refresh serves canon", func() bool { got = recallIn(projectY); return got.OK })
-	if !recalls(got, "Moved: synthetic fixtures only.") || got.Result.Memory.Current[0].Scope != y {
-		t.Fatalf("canon recall in the new scope: %+v", got.Result.Memory)
-	}
-	if old := recallIn(projectX); !old.OK || len(old.Result.Memory.Current) != 0 {
-		t.Fatalf("canon recall in the old scope: %+v", old.Result.Memory)
-	}
-	_, text := call(t, reader, "foundling_canon_heads", map[string]any{"foundling_id": id, "record_id": r.RecordID})
-	var heads struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			Heads []json.RawMessage `json:"heads"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(text), &heads); err != nil || !heads.OK || len(heads.Result.Heads) != 1 {
-		t.Fatalf("canon heads of the moved record: %s %v", text, err)
-	}
-}
-
 // writeConcurrentMove writes a move as another clone would, with the given
 // parents, so the record's moves conflict.
 func writeConcurrentMove(t *testing.T, root string, author memory.Authorship, recordID string, to memory.Scope, observed, parents []string) {

@@ -632,3 +632,39 @@ func TestPushSlots(t *testing.T) {
 	}
 	free("a cut-off body")
 }
+
+// A body-less commit gives its slot back once decoded, so a long commit
+// doesn't hold one while its slices run (#360 review).
+func TestPushCommitHoldsNoSlot(t *testing.T) {
+	e, _ := startPush(t)
+	_, out := e.push(t, "pushed", e.token, map[string]any{"full_replace": "begin"})
+	run := out["result"].(map[string]any)["run_id"].(string)
+	e.push(t, "pushed", e.token, map[string]any{"full_replace": "stage", "run_id": run, "items": []any{item("a", "apple"), item("b", "birch"), item("c", "cedar")}})
+	runner := e.s.signets["/mcp"].adoption
+	runner.SliceItems = 1
+	inCommit, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	runner.Sleep = func(time.Duration) {
+		once.Do(func() {
+			close(inCommit)
+			<-resume
+		})
+	}
+	t.Cleanup(func() { runner.Sleep = func(time.Duration) {} })
+	done := make(chan int)
+	go func() {
+		status, _ := e.push(t, "pushed", e.token, map[string]any{"full_replace": "commit", "run_id": run})
+		done <- status
+	}()
+	<-inCommit
+	if n := len(e.s.pushSlots); n != 0 {
+		t.Errorf("a commit between its slices holds %d slots", n)
+	}
+	close(resume)
+	if status := <-done; status != 200 {
+		t.Fatalf("the commit: %d", status)
+	}
+	if n := len(e.s.pushSlots); n != 0 {
+		t.Fatalf("%d slots held after the commit", n)
+	}
+}

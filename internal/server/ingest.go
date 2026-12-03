@@ -186,9 +186,11 @@ func (s *Server) serveIngest(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	// A server-wide slot, held until the request ends, before any body
 	// byte is read; none free is source.busy, the body unread.
+	var releaseSlot sync.Once
+	release := func() { releaseSlot.Do(func() { <-s.pushSlots }) }
 	select {
 	case s.pushSlots <- struct{}{}:
-		defer func() { <-s.pushSlots }()
+		defer release()
 	default:
 		ingestFailure(w, http.StatusConflict, "source.busy", "The server is taking as many pushes as it can at once; retry shortly.")
 		return
@@ -201,6 +203,13 @@ func (s *Server) serveIngest(w http.ResponseWriter, r *http.Request) {
 	if err := strictjson.Decode(raw, &in, maxIngestBody); err != nil {
 		ingestFailure(w, http.StatusBadRequest, "input.invalid", "The body must be one JSON object with only the documented fields.")
 		return
+	}
+	// A slot bounds the heap a body holds. A begin, commit or abort carries
+	// no items, so it gives its slot back once decoded: a large commit's
+	// minutes of slices don't keep other sources' pushes out (#360 review).
+	if len(in.Upserts) == 0 && len(in.Deletes) == 0 && len(in.Items) == 0 {
+		raw = nil
+		release()
 	}
 	// The apply, a commit's slices above all, runs on the server's
 	// lifetime: a client that goes away mid-commit doesn't stop it part

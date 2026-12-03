@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
-	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 )
@@ -20,9 +19,9 @@ type SignetStatus struct {
 	// Backup is the signet's backup stream at each destination; empty when
 	// the configuration has no backup.
 	Backup []BackupStatus `json:"backup"`
-	// Canon is each configured canon reference's served snapshot: state,
-	// commit, age and last refresh error.
-	Canon []foundlings.CanonReceipt `json:"canon,omitempty"`
+	// Adoption is each adoption source with its item count and latest
+	// run (a generic error code only).
+	Adoption []AdoptListItem `json:"adoption,omitempty"`
 	// Health is each upkeep check for this signet, or for the server as a
 	// whole on the server entry; empty before the server's first start.
 	Health []serverdb.HealthRow `json:"health"`
@@ -96,15 +95,12 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 				}
 			}
 		}
-		if i < len(c.Signets) && len(c.Signets[i].Canon) > 0 {
-			m, err := canonManager(c.Signets[i])
-			if err == nil {
-				st.Canon, err = m.CanonStatus(ctx)
-				m.Close()
-			}
+		if i < len(c.Signets) {
+			adopt, err := AdoptList(c, c.Signets[i].Slug)
 			if err != nil {
-				return nil, fmt.Errorf("signet %s: canon status unreadable", st.Slug)
+				return nil, fmt.Errorf("signet %s: adoption sources unreadable", st.Slug)
 			}
+			st.Adoption = adopt
 		}
 		out = append(out, st)
 	}
@@ -143,48 +139,4 @@ func backupStatus(ctx context.Context, db *serverdb.Store, stream string, dests 
 		return nil, errors.New("backup state unreadable")
 	}
 	return out, nil
-}
-
-type CanonRefresh struct {
-	Slug  string                    `json:"slug"`
-	Canon []foundlings.CanonReceipt `json:"canon"`
-}
-
-// RefreshCanon refreshes the configured canon references now, for one signet
-// or every signet when slug is empty. A running server serves the new
-// snapshots from its next canon read.
-func RefreshCanon(ctx context.Context, c Config, slug string) ([]CanonRefresh, error) {
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	out := []CanonRefresh{}
-	for _, sc := range c.Signets {
-		if slug != "" && sc.Slug != slug {
-			continue
-		}
-		m, err := canonManager(sc)
-		var receipts []foundlings.CanonReceipt
-		if err == nil {
-			receipts, err = m.Refresh(ctx)
-			m.Close()
-		}
-		if err != nil {
-			return nil, fmt.Errorf("signet %s: canon refresh failed", sc.Slug)
-		}
-		out = append(out, CanonRefresh{Slug: sc.Slug, Canon: receipts})
-	}
-	if slug != "" && len(out) == 0 {
-		return nil, fmt.Errorf("unknown signet %q", slug)
-	}
-	return out, nil
-}
-
-// canonManager reads a signet's canon from a read-only view, as the server's
-// refresh does.
-func canonManager(sc SignetConfig) (*foundlings.Manager, error) {
-	view, err := memory.OpenReadOnlyServiceDB(sc.Database, memory.DBOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return foundlings.NewConfigured(view, foundlingConfig(sc)), nil
 }

@@ -71,13 +71,16 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 		// A takeaway's puck joins the digest only when given, so every
 		// earlier digest stays the same.
 		var payload any = input
-		if input.Puck != nil || input.Cites != nil {
+		if input.Puck != nil || input.Cites != nil || input.DerivedFrom != nil {
 			parts := []any{input}
 			if input.Puck != nil {
 				parts = append(parts, *input.Puck)
 			}
 			if input.Cites != nil {
 				parts = append(parts, map[string]any{"cites": *input.Cites})
+			}
+			if input.DerivedFrom != nil {
+				parts = append(parts, map[string]any{"derived_from": *input.DerivedFrom})
 			}
 			payload = parts
 		}

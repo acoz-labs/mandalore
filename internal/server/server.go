@@ -52,10 +52,9 @@ type Server struct {
 	// serverShip backs up server.db itself; nil without a backup.
 	serverShip *backup.Shipper
 	keys       backup.Keys
-	// refreshing tracks the canon refresh loops Start runs; delivering tracks
-	// its backup loops.
-	refreshing, delivering sync.WaitGroup
-	closed                 atomic.Bool
+	// delivering tracks the backup loops Start runs.
+	delivering sync.WaitGroup
+	closed     atomic.Bool
 	// pullSlots bounds adoption pulls server-wide; adopting tracks the
 	// pull loop Start runs.
 	pullSlots chan struct{}
@@ -131,9 +130,6 @@ func New(c Config, logs io.Writer) (*Server, error) {
 func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
-	}
-	if t.canon == 0 {
-		t.canon = c.canonInterval()
 	}
 	if t.adopt == 0 {
 		t.adopt = time.Minute
@@ -225,7 +221,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			return fail(fmt.Errorf("backup: %w", err))
 		}
 		// The keys and destination credentials are loaded; children such as
-		// canon refresh's git and ssh never see them.
+		// adoption's git and ssh never see them.
 		for _, v := range c.Backup.SecretVariables() {
 			os.Unsetenv(v)
 		}
@@ -273,9 +269,6 @@ func (s *Server) Close() error {
 		if g.ship != nil {
 			errs = append(errs, g.ship.Close())
 		}
-		if g.canon != nil {
-			errs = append(errs, g.canon.Close())
-		}
 		if g.adoption != nil {
 			errs = append(errs, g.adoption.Close())
 		}
@@ -296,7 +289,7 @@ func (s *Server) Close() error {
 
 // Start begins each stream's backup with a new generation, which covers
 // anything written while the server was down, then starts the backup loops
-// and canon refresh. It returns once every snapshot is taken.
+// and adoption's pulls. It returns once every snapshot is taken.
 func (s *Server) Start(ctx context.Context) {
 	s.life = ctx
 	// Compile PDFium into its cache before an attachment needs it.
@@ -357,22 +350,16 @@ func (s *Server) Start(ctx context.Context) {
 			deliver(ctx, st.ship, st.path, st.kick, func(f string, a ...any) { s.log.Printf(st.name+": "+f, a...) }, s.timing)
 		}()
 	}
-	for _, g := range s.signets {
-		s.refreshing.Add(1)
-		go func() {
-			defer s.refreshing.Done()
-			g.refreshCanon(ctx)
-		}()
-	}
 	s.upkeeping.Add(1)
 	go func() {
 		defer s.upkeeping.Done()
 		sched.Run(ctx, s.timing.upkeep)
 	}()
+	committing := s.recoverAdoption(ctx)
 	s.adopting.Add(1)
 	go func() {
 		defer s.adopting.Done()
-		s.adoptLoop(ctx)
+		s.adoptLoop(ctx, committing)
 	}()
 	s.observing.Add(1)
 	go func() {
@@ -413,7 +400,6 @@ func (s *Server) now() time.Time {
 // ends. Tests call it so no background work outlives their directories.
 func (s *Server) wait() {
 	s.delivering.Wait()
-	s.refreshing.Wait()
 	s.adopting.Wait()
 	s.upkeeping.Wait()
 	s.embedding.Wait()
@@ -591,7 +577,6 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	stop()
 	// A refresh in flight finishes recording its receipts, within its budget.
-	s.refreshing.Wait()
 	s.delivering.Wait()
 	// The last observation flush writes server.db before its final upload.
 	s.observing.Wait()

@@ -46,3 +46,27 @@ func TestCreed(t *testing.T) {
 		}
 	}
 }
+
+// Each Creed version's duties, as ID and call. Changing the duties without
+// raising Version, or raising it without recording the new duties here,
+// fails: a harness compares creed_version to know when to refit.
+var dutiesByVersion = map[int][]string{
+	6: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"proposals:proposal_decide", "show:puck_save", "cite:chaincode_capture"},
+	7: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"proposals:proposal_decide", "show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
+}
+
+func TestDutiesPinnedToVersion(t *testing.T) {
+	want, ok := dutiesByVersion[Version]
+	if !ok {
+		t.Fatalf("version %d has no recorded duties; add them to dutiesByVersion", Version)
+	}
+	var got []string
+	for _, d := range Duties {
+		got = append(got, d.ID+":"+d.Call)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("version %d's duties are %v; recorded %v. A duty change needs a new version.", Version, got, want)
+	}
+}

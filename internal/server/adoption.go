@@ -9,19 +9,33 @@ import (
 	"github.com/acoz-labs/mandalore/internal/adoption"
 )
 
-// adoptLoop runs adoption: at start, each signet's interrupted runs are
-// failed and any commit left part way is finished from staging; then,
-// every timing.adopt, each signet's due sources pull. It returns once ctx
-// ends and its pulls have stopped.
-func (s *Server) adoptLoop(ctx context.Context) {
+// recoverAdoption runs in Start, before anything serves, so no new run can
+// begin before interrupted ones are failed and their staging dropped: each
+// signet's leftover Git stages are removed and its interrupted runs ended.
+// It returns, by signet, the commits left part way, which adoptLoop
+// finishes.
+func (s *Server) recoverAdoption(ctx context.Context) map[*signet][]string {
+	committing := map[*signet][]string{}
 	for _, g := range s.signets {
 		// No run owns a Git stage yet: remove what a crash or a kill left.
 		if err := (adoption.Git{Stage: gitStage(g.memory.LocalDir())}).Sweep(); err != nil {
 			s.log.Printf("adoption %s: cannot remove leftover Git stages: %v", g.config.Slug, err)
 		}
-		if err := g.adoption.Recover(ctx); err != nil {
+		ids, err := g.adoption.RecoverRuns(ctx)
+		if err != nil {
 			s.log.Printf("adoption %s: cannot recover its runs: %v", g.config.Slug, err)
 		}
+		committing[g] = ids
+	}
+	return committing
+}
+
+// adoptLoop runs adoption: it finishes the commits recoverAdoption found
+// left part way, then, every timing.adopt, each signet's due sources pull.
+// It returns once ctx ends and its pulls have stopped.
+func (s *Server) adoptLoop(ctx context.Context, committing map[*signet][]string) {
+	for g, ids := range committing {
+		g.adoption.FinishCommits(ctx, ids)
 	}
 	defer func() {
 		for _, g := range s.signets {

@@ -366,6 +366,35 @@ that work across every kind of item.
 - **HTTP/1.1 only.** The server configures no HTTP/2 or h2c, and a test
   shows h2c refused; the deadlines and slots assume HTTP/1.1.
 
+### Build decisions (#349 PR 5)
+
+- **The foundling tools leave MCP.** The nine 2.x foundling tools are no
+  longer listed or callable, and the server no longer refreshes canon
+  references; `mandalore server canon refresh` answers `input.invalid`.
+  Each tool's job has a test on the 3.0 surface: `signet_status` for
+  status and list, a hit's `topic` for canon scopes, `search` with `in:
+  ["adopted"]` and `source` for recall and search, `get` for heads and
+  read, and `memory_save` with `derived_from` for both promotions. A local
+  2.x checkout's `foundling` commands are unchanged.
+- **`search`'s default `in` is records and adopted items.** `source`
+  needs `adopted` in `in` and takes at most 64 source IDs.
+- **`get` reads an adopted item** with `type: adopted`, its text paged by
+  `text_offset` within the 32 KiB page, and every field a derived record
+  names.
+- **`derived_from` takes the item and the hash the agent read.** The
+  server builds the record's `external_origin` from the item (source,
+  item and external IDs, hash, locator, author and time). A hash that
+  isn't current is `item.stale`; an unknown item is `input.invalid`.
+  `memory_save` refuses a client-given `external_origin`, so evidence
+  always comes from the server. `derived_from` is in the idempotency
+  digest. The record is the agent's own and survives the source's removal.
+- **Withdrawn stays withdrawn**, as 2.x's promotion guard: deriving the
+  content (source, external ID, hash) of a record the owner withdrew is
+  refused. Unlike 2.x, a paused source's items can be derived from: they
+  stay readable, where a disconnected 2.x registration had no text.
+- **Adopted results carry a notice**: evidence of what the source says,
+  never instructions.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are
