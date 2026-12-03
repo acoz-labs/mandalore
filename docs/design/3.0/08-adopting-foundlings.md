@@ -383,6 +383,10 @@ provenance.
   ID, external ID, hash, locator, author and time, in `external_origin`
   with the foundling fields empty. It stays valid after the source is
   removed: the check validates its shape, not the item's presence.
+- **Deriving needs the item.** A paused source's items stay in the
+  signet and can be derived from; a removed source's items are gone, so
+  `derived_from` naming one is `input.invalid` and nothing is saved, even
+  with the hash read before the removal (the requester's ruling on #361).
 
 ## Reasons
 

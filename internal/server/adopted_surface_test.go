@@ -238,8 +238,19 @@ func TestDerivedFrom(t *testing.T) {
 	}
 	// A removed source's items are gone, so deriving from one, even with
 	// the hash read before the removal, is refused.
+	revisions := func() (n int) {
+		t.Helper()
+		if err := signetStore(t, e.s.signets["/mcp"]).DB().Reader().QueryRow("SELECT count(*) FROM revisions").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := revisions()
 	if ok, code := save("derived-removed-0001", map[string]any{"item_id": item, "content_sha256": sha}, nil); ok || code != "input.invalid" {
 		t.Fatalf("deriving from a removed source: %v %s", ok, code)
+	}
+	if after := revisions(); after != before {
+		t.Fatalf("a refused derive wrote %d revisions", after-before)
 	}
 	r := okResult(t, e.reader, "search", map[string]any{"query": "pruning late winter"})
 	if recs, _ := r["records"].([]any); len(recs) == 0 {
