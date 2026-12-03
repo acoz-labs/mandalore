@@ -236,6 +236,11 @@ func TestDerivedFrom(t *testing.T) {
 	if _, err := AdoptRemove(e.c, "", "notes"); err != nil {
 		t.Fatal(err)
 	}
+	// A removed source's items are gone, so deriving from one, even with
+	// the hash read before the removal, is refused.
+	if ok, code := save("derived-removed-0001", map[string]any{"item_id": item, "content_sha256": sha}, nil); ok || code != "input.invalid" {
+		t.Fatalf("deriving from a removed source: %v %s", ok, code)
+	}
 	r := okResult(t, e.reader, "search", map[string]any{"query": "pruning late winter"})
 	if recs, _ := r["records"].([]any); len(recs) == 0 {
 		t.Fatalf("the derived record went with its source: %v", r)
