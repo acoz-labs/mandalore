@@ -297,7 +297,7 @@ func TestSessionStartCreedChange(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "creedchange")
 	s, _, _ := startServer(t, testConfig(t, sig))
 	old := creed.Version - 1
-	lines := s.signets["/mcp"].startNotices(context.Background(), Client{ID: "c1"}, ContextInput{CreedVersion: &old})
+	lines, _ := s.signets["/mcp"].startNotices(context.Background(), Client{ID: "c1"}, ContextInput{CreedVersion: &old})
 	want := fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", old, creed.Version)
 	if !slices.ContainsFunc(lines, func(n notice) bool { return n.text == want }) {
 		t.Fatalf("lines %v", lines)

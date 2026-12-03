@@ -179,6 +179,11 @@ covered by that first-prompt fallback.
   must still be answered. Within one session the order is serialised by the
   signet lock, so a start that arrives first always suppresses the
   fallback.
+- **Found by the attacker pass (code review).** A cancelled call now
+  delivers and spends nothing (it checks the context before taking the
+  answer), and a first prompt whose health checks couldn't be read
+  delivers its block without marking the session started, so the next
+  prompt tries again with the health lines.
 - **Prompt latency.** The fallback adds a health read and two proposal
   counts to one prompt per session, all before the answer is taken and so
   inside the prompt's one-second deadline; past it the hook gets nothing,

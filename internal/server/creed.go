@@ -528,15 +528,18 @@ const (
 // the harness reports an older version, and, once a day per installation,
 // a pointer to the Creed for a harness that reports none. No signet
 // content. It changes nothing: spendNotices does, for the lines delivered.
-func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []notice {
+// healthRead is false when the health checks couldn't be read, so their
+// lines are missing.
+func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) (out []notice, healthRead bool) {
 	srv := s.server
 	if srv == nil {
-		return nil
+		return nil, true
 	}
-	var out []notice
 	key := installationKey(c)
 	o := srv.observations
-	if rows, err := srv.upkeep.Health(ctx); err == nil {
+	rows, err := srv.upkeep.Health(ctx)
+	healthRead = err == nil
+	if healthRead {
 		var warn, warnChecks []string
 		o.mu.Lock()
 		for _, r := range rows {
@@ -589,7 +592,7 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) []
 			out = append(out, notice{text: line})
 		}
 	}
-	return out
+	return out, healthRead
 }
 
 // spendNotices spends the one-time state of delivered notices.

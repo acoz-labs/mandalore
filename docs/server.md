@@ -410,6 +410,11 @@ harness's hooks; the 2.x Claude plugin's hooks keep working. It returns Claude C
   and the notices), and the next prompt tries again. A session the server
   has forgotten (above: 1,024 sessions per signet, shared by every
   installation, or 12 hours idle) gets the block again on its next prompt.
+  So does a session whose block went out without its health lines because
+  the checks couldn't be read. A `session-start` that comes after the
+  first prompt is still answered in full (a resume or a compaction sends
+  one), so a harness that calls it late gets the block twice. A cancelled
+  call delivers and spends nothing.
 
 A session start's text, and the block on a first prompt, are at most 4,096
 bytes. Its notices come first; the scopes list takes the room they leave,

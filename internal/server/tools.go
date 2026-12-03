@@ -461,6 +461,10 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		// does anything count as given to the session or spend a one-time
 		// notice. deliver does no I/O, so the deadline still bounds the
 		// answer.
+		// A caller that has gone away takes nothing, so nothing is spent.
+		if ctx.Err() != nil {
+			a, deliver = answer{err: errCancelled}, nil
+		}
 		if settled.CompareAndSwap(false, true) {
 			if deliver != nil {
 				deliver()
@@ -510,22 +514,28 @@ var contextAnswered = func() {}
 // unable to call tools when a session starts.
 func (s *signet) contextAnswer(ctx context.Context, c Client, in ContextInput, session *contextSession, vectors func(string) meaning, gate Gate) (answer, func()) {
 	if in.Event == "start" || in.Event == "prompt" && session != nil && !session.started {
-		start, notices, readable, err := s.startBlock(ctx, c, in, session)
+		b, err := s.startBlock(ctx, c, in, session)
 		if err != nil {
 			return answer{err: err}, nil
 		}
+		start, notices := b.r, b.notices
 		if in.Event == "start" {
 			return answer{text: start.text}, func() {
 				s.spendNotices(notices)
-				if readable {
+				if b.readable {
 					session.delivered(start)
 				}
 				session.markStarted()
 			}
 		}
-		if !readable {
-			// As a direct start answers, and the next prompt tries again.
-			return answer{text: start.text}, func() { s.spendNotices(notices) }
+		// On a signet that can't be read, the prompt answers as a direct
+		// start does, and the next prompt tries again.
+		unreadable := func() (answer, func()) {
+			text, notices := b.unreadable()
+			return answer{text: text}, func() { s.spendNotices(notices) }
+		}
+		if !b.readable {
+			return unreadable()
 		}
 		// The scopes are listed once: by the block, when it lists them.
 		view := session
@@ -535,6 +545,10 @@ func (s *signet) contextAnswer(ctx context.Context, c Client, in ContextInput, s
 			view = &v
 		}
 		r, err := memoryContextGated(s.memory, in, view, vectors, gate)
+		var unreadableErr unreadableError
+		if errors.As(err, &unreadableErr) {
+			return unreadable()
+		}
 		if err != nil {
 			return answer{err: err}, nil
 		}
@@ -542,7 +556,11 @@ func (s *signet) contextAnswer(ctx context.Context, c Client, in ContextInput, s
 			s.spendNotices(notices)
 			session.delivered(start)
 			session.delivered(r)
-			session.markStarted()
+			// Without the health checks the block lacked their lines, so
+			// the next prompt tries again.
+			if b.healthRead {
+				session.markStarted()
+			}
 			if s.server != nil {
 				s.server.observations.sawDuty(installationKey(c), s.config.Slug, "session-start", true, s.server.now())
 			}
@@ -560,31 +578,50 @@ func (s *signet) contextAnswer(ctx context.Context, c Client, in ContextInput, s
 	return answer{text: r.text}, func() { session.delivered(r) }
 }
 
+// startAnswer is a session-start block as startBlock works it out.
+type startAnswer struct {
+	r       contextResult
+	notices []notice // the notices r carries
+	all     []notice // every notice, before the size cap
+	// readable is false on a signet that can't be read: r is then the
+	// unreadable form. healthRead is false when the health checks couldn't
+	// be read.
+	readable, healthRead bool
+}
+
+// unreadable is the block's form on a signet that can't be read: the
+// header, the unreadable line and the notices, within the size cap.
+func (b startAnswer) unreadable() (string, []notice) {
+	base := contextHeader + "\n" + unreadableLine
+	notices := fitNotices(b.all, contextStartMaxBytes-len(base))
+	return withNotices(base, notices), notices
+}
+
 // startBlock is the session-start block: the header, the notices, then the
 // scopes, at most contextStartMaxBytes in all, with the notices first and
 // the scopes list in the room left. A prompt's block takes the default
 // budget, not the prompt's. On a signet that can't be read, the block is
-// the unreadable line and the notices, and readable is false; other
-// failures are errors.
-func (s *signet) startBlock(ctx context.Context, c Client, in ContextInput, session *contextSession) (r contextResult, notices []notice, readable bool, err error) {
-	all := s.startNotices(ctx, c, in)
+// the unreadable form; other failures are errors.
+func (s *signet) startBlock(ctx context.Context, c Client, in ContextInput, session *contextSession) (startAnswer, error) {
+	var b startAnswer
+	b.all, b.healthRead = s.startNotices(ctx, c, in)
 	if in.Event != "start" {
 		in.Event, in.Prompt, in.BudgetBytes = "start", "", nil
 	}
-	notices = fitNotices(all, contextStartMaxBytes-len(contextHeader))
-	in.startRoom = max(contextStartMaxBytes-noticeBytes(notices), 1)
-	r, err = memoryContextGated(s.memory, in, session, nil, defaultGate)
+	b.notices = fitNotices(b.all, contextStartMaxBytes-len(contextHeader))
+	in.startRoom = max(contextStartMaxBytes-noticeBytes(b.notices), 1)
+	r, err := memoryContextGated(s.memory, in, session, nil, defaultGate)
 	var unreadable unreadableError
 	if errors.As(err, &unreadable) {
-		base := contextHeader + "\n" + unreadableLine
-		notices = fitNotices(all, contextStartMaxBytes-len(base))
-		return contextResult{text: withNotices(base, notices)}, notices, false, nil
+		b.r.text, b.notices = b.unreadable()
+		return b, nil
 	}
 	if err != nil {
-		return contextResult{}, nil, false, err
+		return startAnswer{}, err
 	}
-	r.text = withNotices(r.text, notices)
-	return r, notices, true, nil
+	r.text = withNotices(r.text, b.notices)
+	b.r, b.readable = r, true
+	return b, nil
 }
 
 // joinContext puts a prompt's context after the session-start block,

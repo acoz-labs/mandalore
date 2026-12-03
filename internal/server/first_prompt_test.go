@@ -222,7 +222,7 @@ func TestStartNoticesBeforeScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notices := g.startNotices(ctx, writer, ContextInput{CreedVersion: new(creed.Version)})
+	notices, _ := g.startNotices(ctx, writer, ContextInput{CreedVersion: new(creed.Version)})
 	if want := withNotices(base.text, notices); small != want {
 		t.Fatalf("a start that fits changed:\n%s\nwant:\n%s", small, want)
 	}
@@ -379,6 +379,26 @@ func TestFirstPromptBudgetsStaySeparate(t *testing.T) {
 		rest := contextText(t, g, writer, in(started))
 		if want := joinContext(start, rest); got != want || !strings.Contains(rest, "zebrafinch") {
 			t.Fatalf("budget %d:\n%s\nwant:\n%s", budget, got, want)
+		}
+	}
+}
+
+// When only the prompt's own lookup finds the signet unreadable (here, the
+// adopted items' search), the first prompt still answers as a direct start
+// does, with no store error, and the next prompt tries again.
+func TestFirstPromptUnreadablePromptPart(t *testing.T) {
+	_, g := firstPromptServer(t, "unreadable-prompt")
+	ctx := context.Background()
+	textOf(g.call(ctx, writer, "memory_save", mustJSON(t, rememberArgs("unreadable-request-01", "The zebrafinch build cache rotates on Tuesdays."))))
+	if _, err := signetStore(t, g).DB().Writer().Exec("ALTER TABLE adoption_sources RENAME TO adoption_sources_gone"); err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]any{"event": "prompt", "prompt": "When does the zebrafinch cache rotate?", "session": "unreadable-part-0001", "shape": "text"}
+	for i := range 2 {
+		raw, _ := json.Marshal(in)
+		text := textOf(g.call(ctx, writer, "memory_context", raw))
+		if !strings.Contains(text, unreadableLine) || !strings.Contains(text, failingLine) || strings.Contains(text, "adoption_sources") || strings.Contains(text, "zebrafinch") {
+			t.Fatalf("prompt %d:\n%s", i+1, text)
 		}
 	}
 }
