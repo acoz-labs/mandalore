@@ -301,6 +301,9 @@ type AdoptionSource struct {
 	Items       int                        `json:"items"`
 	LastSync    *int64                     `json:"last_sync_at,omitempty"`
 	LastRun     *memory.AdoptionRunSummary `json:"last_run,omitempty"`
+	// Credential and MissingSettings as in AdoptListItem.
+	Credential      string   `json:"credential"`
+	MissingSettings []string `json:"missing_settings,omitempty"`
 }
 
 // UpkeepBacklog is work waiting: pieces without a vector, and the droid's
@@ -368,6 +371,7 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 					a.LastSync = &last.Int64
 				}
 				a.Items, a.LastRun, _ = store.AdoptionSummary(src.ID)
+				a.Credential, a.MissingSettings = s.config.credential(src)
 				out.AdoptionSources = append(out.AdoptionSources, a)
 			}
 		}

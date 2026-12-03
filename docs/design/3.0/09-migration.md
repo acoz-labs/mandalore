@@ -193,8 +193,11 @@ twice. A harness refitted to 3.0 starts with new keys.
   repin, a resume, a removal), which are 3.0's now.
 - **Local paths and credentials.** A migrated configuration's `legacy`
   map still gives each legacy source its root in 3.0, so a migrated
-  `git` or `folder` source syncs with no new setting. A canon source over
-  SSH uses the server user's SSH keys, as 2.x did. A private canon source
+  `git` or `folder` source syncs with no new setting. A source fetched
+  over SSH needs `adoption.sources.<id>.ssh_key_file` and
+  `ssh_known_hosts` (#364): 2.x reached it through the server user's
+  `~/.ssh` and Git configuration (a host alias, an `insteadOf` rewrite),
+  which 3.0 never reads. A private canon source
   over HTTPS needs `adoption.sources.<id>.https_token_env` (and
   `https_token_user` if its host wants another user) and the variable
   set: 2.x read the server user's Git credential helpers, which 3.0 never

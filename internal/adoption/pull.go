@@ -17,6 +17,13 @@ type Local struct {
 	Root           string
 	HTTPSTokenEnv  string
 	HTTPSTokenUser string
+	// SSHKeyFile and SSHKnownHosts are an SSH locator's deploy key and
+	// known-hosts file.
+	SSHKeyFile    string
+	SSHKnownHosts string
+	// Protected are the directories no SSH file may resolve into: every
+	// signet's folder, the state directory and every adoption root.
+	Protected []string
 }
 
 // Pull is what an adapter is given: the source's portable settings and its

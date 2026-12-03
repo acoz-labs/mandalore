@@ -255,7 +255,7 @@ controls for `insteadOf` and submodules all follow this.
 | Unknown host | The known-hosts file lacks the host | Refused; file unchanged (no `accept-new`) |
 | Agent | An agent (`x/crypto/ssh/agent` on a Unix socket) holds the authorized key, `SSH_AUTH_SOCK` points at it; the configured key isn't authorized | Refused; positive control: plain `ssh` with the same socket authenticates |
 | Global Git config | `core.sshCommand` writing a marker, `url.<trap>.insteadOf`, through `HOME` and `XDG_CONFIG_HOME` | Syncs from the real server, marker unwritten, trap server unvisited |
-| Server environment | `GIT_SSH`, `GIT_SSH_COMMAND` (marker), `GIT_SSH_VARIANT=simple` | Syncs, marker unwritten |
+| Server environment | `GIT_SSH`, `GIT_SSH_COMMAND` (marker), `GIT_SSH_VARIANT=tortoiseplink` (`simple` refuses a port before running anything) | Syncs, marker unwritten |
 | User SSH config | `~/.ssh/config` with `IdentityFile` of the authorized key, `ProxyCommand`, `LocalCommand` with `PermitLocalCommand`, `Include` and `Match exec`, each writing a marker | Configured key unauthorized: refused, no marker. Disposable home only |
 | User and system known hosts | The right host key in `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`, a wrong one in the configured file | Refused. Disposable home only |
 | No default identity | The file check mutated off, the configured key removed after the check, and a default-named authorized key (`id_ed25519`) in the home `ssh` would fall back to (container), or `-v` trace (host) | Refused; no identity file but the configured one is tried |

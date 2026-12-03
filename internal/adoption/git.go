@@ -81,15 +81,29 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 	if p.Source.Locator == "" {
 		return call, "", done, fmt.Errorf("%w: no locator or root", ErrUnavailable)
 	}
+	// The stored locator is checked again (a signet can arrive by import
+	// or migration, past adopt add's check), and decides the credential,
+	// before any test rewrite.
+	if err := CheckLocator(p.Source.Locator); err != nil && !(testAllowFile && strings.HasPrefix(p.Source.Locator, "file://")) {
+		return call, "", done, fmt.Errorf("%w: the stored locator is refused: %v", ErrUnavailable, err)
+	}
 	// The token goes only to an https locator's fetch: never to a local
-	// read, and never into an ssh command's environment.
-	header := ""
-	if strings.HasPrefix(p.Source.Locator, "https://") {
+	// read, and never into an ssh command's environment. The SSH command
+	// goes only to an SSH locator's fetch.
+	call = gitCall{}
+	switch {
+	case strings.HasPrefix(p.Source.Locator, "https://"):
 		h, err := basicHeader(p.Local)
 		if err != nil {
 			return call, "", done, err
 		}
-		header = h
+		call.header = h
+	case SSHLocator(p.Source.Locator):
+		files, err := checkSSHFiles(p.Local)
+		if err != nil {
+			return call, "", done, err
+		}
+		call.ssh, call.redact = sshCommand(files), files.redact
 	}
 	if err := os.MkdirAll(g.Stage, 0o700); err != nil {
 		return call, "", done, err
@@ -103,7 +117,7 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 			g.logf("removing a Git stage: %v", err)
 		}
 	}
-	call = gitCall{gitDir: stage, header: header}
+	call.gitDir = stage
 	if _, stderr, err := call.run(ctx, "", "init", "--quiet", "--bare", "--object-format="+algorithm); err != nil {
 		g.logf("git init: %v: %s", err, logText(stderr))
 		return call, "", done, err

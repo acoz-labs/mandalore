@@ -9,6 +9,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/adoption"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
+	"github.com/acoz-labs/mandalore/internal/memory"
 )
 
 // AdoptionConfig is a signet's adoption settings that stay on this server.
@@ -57,10 +58,43 @@ func (s SignetConfig) adoptionLimits() adoption.Limits {
 	return l
 }
 
-// local is a source's local settings, as the adapters take them.
-func (s SignetConfig) local(id string) adoption.Local {
-	c := s.adoptionSource(id)
-	return adoption.Local{Root: c.Root, HTTPSTokenEnv: c.HTTPSTokenEnv, HTTPSTokenUser: c.HTTPSTokenUser}
+// adoptionLocal gives a signet's sources' local settings, as the adapters
+// take them, with the directories no SSH file may resolve into.
+func (c Config) adoptionLocal(s SignetConfig) func(id string) adoption.Local {
+	protected := c.protectedDirectories()
+	return func(id string) adoption.Local {
+		src := s.adoptionSource(id)
+		return adoption.Local{Root: src.Root, HTTPSTokenEnv: src.HTTPSTokenEnv, HTTPSTokenUser: src.HTTPSTokenUser,
+			SSHKeyFile: src.SSHKeyFile, SSHKnownHosts: src.SSHKnownHosts, Protected: protected}
+	}
+}
+
+// protectedDirectories are the server's own directories and every
+// adoption root (configured or 2.x legacy): content a source or the
+// server writes, so no SSH key or known-hosts file may live there.
+func (c Config) protectedDirectories() []string {
+	dirs := c.ownDirectories()
+	for _, s := range c.Signets {
+		for _, root := range s.Legacy {
+			dirs = append(dirs, filepath.Clean(root))
+		}
+		if s.Adoption == nil {
+			continue
+		}
+		for _, src := range s.Adoption.Sources {
+			if src.Root != "" {
+				dirs = append(dirs, src.Root)
+			}
+		}
+	}
+	return dirs
+}
+
+// Credential is a source's credential kind and the settings its locator
+// needs that its configuration lacks (adopt list, signet_status).
+func (s SignetConfig) credential(src memory.AdoptionSource) (string, []string) {
+	c := s.adoptionSource(src.ID)
+	return adoption.Credential(src, adoption.Local{Root: c.Root, HTTPSTokenEnv: c.HTTPSTokenEnv, SSHKeyFile: c.SSHKeyFile, SSHKnownHosts: c.SSHKnownHosts})
 }
 
 // AdoptionSourceConfig is one source's local settings.
@@ -72,6 +106,10 @@ type AdoptionSourceConfig struct {
 	// for a Git locator; HTTPSTokenUser is the user sent with it.
 	HTTPSTokenEnv  string `json:"https_token_env,omitempty"`
 	HTTPSTokenUser string `json:"https_token_user,omitempty"`
+	// SSHKeyFile is the private key (a deploy key) an SSH locator is
+	// fetched with, SSHKnownHosts the only known-hosts file it trusts.
+	SSHKeyFile    string `json:"ssh_key_file,omitempty"`
+	SSHKnownHosts string `json:"ssh_known_hosts,omitempty"`
 }
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
@@ -103,6 +141,20 @@ func (a *AdoptionConfig) validate(s SignetConfig) error {
 		}
 		if u := src.HTTPSTokenUser; u != "" && (src.HTTPSTokenEnv == "" || len(u) > 64 || strings.ContainsAny(u, ":") || strings.IndexFunc(u, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0) {
 			return fmt.Errorf("signet %s: adoption source %s: https_token_user needs https_token_env and is at most 64 visible characters without a colon", s.Slug, id)
+		}
+		if (src.SSHKeyFile == "") != (src.SSHKnownHosts == "") {
+			return fmt.Errorf("signet %s: adoption source %s: ssh_key_file and ssh_known_hosts are set together", s.Slug, id)
+		}
+		if src.SSHKeyFile != "" && src.HTTPSTokenEnv != "" {
+			return fmt.Errorf("signet %s: adoption source %s: a source has https_token_env or ssh_key_file, not both", s.Slug, id)
+		}
+		for name, p := range map[string]string{adoption.SettingSSHKeyFile: src.SSHKeyFile, adoption.SettingSSHKnownHosts: src.SSHKnownHosts} {
+			if p == "" {
+				continue
+			}
+			if err := adoption.CheckSSHPath(p); err != nil {
+				return fmt.Errorf("signet %s: adoption source %s: %s %v", s.Slug, id, name, err)
+			}
 		}
 	}
 	return nil
@@ -142,8 +194,25 @@ func (s SignetConfig) adoptionSource(id string) AdoptionSourceConfig {
 }
 
 // checkAdoptionRoots refuses an adoption root that overlaps any signet's
-// folder or the state directory, not only its own signet's.
+// folder or the state directory, not only its own signet's, and an SSH
+// file inside any of those or any adoption root. Adapters check the SSH
+// files again, resolved, before each fetch.
 func (c Config) checkAdoptionRoots() error {
+	protected := c.protectedDirectories()
+	for _, s := range c.Signets {
+		if s.Adoption == nil {
+			continue
+		}
+		for id, src := range s.Adoption.Sources {
+			for name, p := range map[string]string{adoption.SettingSSHKeyFile: src.SSHKeyFile, adoption.SettingSSHKnownHosts: src.SSHKnownHosts} {
+				for _, dir := range protected {
+					if p != "" && within(p, dir) {
+						return fmt.Errorf("signet %s: adoption source %s: %s may not be inside a signet's folder, the state directory or an adoption root", s.Slug, id, name)
+					}
+				}
+			}
+		}
+	}
 	dirs := c.ownDirectories()
 	for _, s := range c.Signets {
 		if s.Adoption == nil {
