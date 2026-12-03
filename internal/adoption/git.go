@@ -41,6 +41,10 @@ const lfsPointer = "version https://git-lfs.github.com/spec/"
 // (or branch head) is fetched into. done removes the stage.
 func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (call gitCall, commit string, done func(), err error) {
 	done = func() {}
+	if err := checkGitVersion(ctx); err != nil {
+		g.logf("adoption source %s: %v", p.Source.ID, err)
+		return call, "", done, err
+	}
 	algorithm := "sha1"
 	if bySHA && len(ref) == 64 || !bySHA && p.Source.PinAlgorithm == "git-sha256" {
 		algorithm = "sha256"
@@ -56,6 +60,11 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 			gitDir = filepath.Join(root, ".git")
 		case err == nil:
 			return call, "", done, fmt.Errorf("%w: the configured root's .git isn't a directory", ErrChanged)
+		}
+		// Alternates would let the root read objects from another
+		// repository it names; refused, unlike 2.x.
+		if _, err := os.Lstat(filepath.Join(gitDir, "objects", "info", "alternates")); err == nil {
+			return call, "", done, fmt.Errorf("%w: the configured root borrows objects through alternates", ErrChanged)
 		}
 		call = gitCall{gitDir: gitDir}
 		target := ref + "^{commit}"

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"golang.org/x/text/unicode/norm"
 )
 
 // 2.x's bounds on a canon snapshot, kept: a canon source the 2.x server
@@ -69,13 +70,14 @@ func (a Signet2) Read(ctx context.Context, p Pull, emit func([]Item, int) error)
 			a.logf("removing a canon snapshot: %v", err)
 		}
 	}()
-	// Names differing only in case would overwrite each other on a
-	// case-insensitive filesystem (macOS's default): refused.
+	// Names differing only in case, or only in Unicode normalization
+	// (NFC against NFD), would overwrite each other on a filesystem that
+	// folds them (macOS's default): refused.
 	folded := map[string]bool{}
 	for _, e := range files {
-		k := strings.ToLower(e.name)
+		k := strings.ToLower(norm.NFC.String(e.name))
 		if folded[k] {
-			return Pin{}, fmt.Errorf("%w: two paths differ only in case", ErrChanged)
+			return Pin{}, fmt.Errorf("%w: two paths differ only in case or Unicode normalization", ErrChanged)
 		}
 		folded[k] = true
 	}

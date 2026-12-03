@@ -279,6 +279,16 @@ provenance.
   removes stage repositories a crash or a kill left behind when it starts,
   before any pull. Git's error text goes to the log only, cut to 512 bytes
   with control and format characters replaced.
+- **Git 2.44 or later** (#359 review). The adapters check `git version`
+  once and refuse an older Git as `source.unavailable`, the version in the
+  log: before 2.44 Git ignores `GIT_NO_LAZY_FETCH`, so a partial-clone
+  root would fetch from the promisor remote its own configuration names.
+  Real-Git rows show a partial-clone root fetches nothing and fails the
+  run, and a root's replace refs don't change what is adopted at the pin.
+  A configured root that borrows objects through `objects/info/alternates`
+  is refused, unlike 2.x, so it can't name objects from another local
+  repository. The server image and the development container move to
+  Debian trixie (Git 2.47); bookworm's Git is 2.39.
 - **What a `git` source adopts.** One document per Markdown or text file
   of the pinned commit, outside dotfiles and 2.x's excluded names.
   Symlinks and submodules (gitlinks) are skipped and counted, never
@@ -292,8 +302,9 @@ provenance.
   current name (else the bounty's ID), author the head's actor, time its
   recorded time, locator its revision's path. A record in content conflict
   gives one item per head (`<record>#<revision>`). A tree with two paths
-  differing only in case is refused, since they would overwrite each other
-  in a snapshot on a case-insensitive filesystem.
+  differing only in case, or only in Unicode normalization (NFC against
+  NFD), is refused, since they would overwrite each other in a snapshot on
+  a filesystem that folds them (macOS's default).
 - **HTTPS credentials** come only from `https_token_env`, sent as
   `Authorization: Basic` with `https_token_user` (default
   `x-access-token`) and the token, through `GIT_CONFIG_COUNT` environment

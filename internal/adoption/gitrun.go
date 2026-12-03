@@ -9,10 +9,64 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
+
+// MinGitVersion is the oldest Git the adapters run: GIT_NO_LAZY_FETCH,
+// which stops a partial clone fetching from the remote its own
+// configuration names, exists from Git 2.44, and an older Git ignores it.
+var MinGitVersion = [2]int{2, 44}
+
+// gitVersionText reads `git version`; a test replaces it.
+var gitVersionText = func(ctx context.Context) (string, error) {
+	out, _, err := gitCall{gitDir: os.DevNull}.run(ctx, "", "version")
+	return out, err
+}
+
+var gitVersionChecked struct {
+	sync.Mutex
+	ok bool
+}
+
+// checkGitVersion refuses a Git older than MinGitVersion. A good result
+// is kept; a bad one is checked again next time (the binary may change).
+func checkGitVersion(ctx context.Context) error {
+	gitVersionChecked.Lock()
+	defer gitVersionChecked.Unlock()
+	if gitVersionChecked.ok {
+		return nil
+	}
+	text, err := gitVersionText(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: git version: %v", ErrUnavailable, err)
+	}
+	major, minor, ok := parseGitVersion(text)
+	if !ok || major < MinGitVersion[0] || major == MinGitVersion[0] && minor < MinGitVersion[1] {
+		return fmt.Errorf("%w: %s is older than Git %d.%d, which adoption needs", ErrUnavailable, strings.TrimSpace(text), MinGitVersion[0], MinGitVersion[1])
+	}
+	gitVersionChecked.ok = true
+	return nil
+}
+
+// parseGitVersion reads "git version 2.44.0" (with any suffix, such as
+// " (Apple Git-154)" or ".windows.1").
+func parseGitVersion(text string) (major, minor int, ok bool) {
+	rest, found := strings.CutPrefix(strings.TrimSpace(text), "git version ")
+	if !found {
+		return 0, 0, false
+	}
+	parts := strings.SplitN(strings.Fields(rest)[0], ".", 3)
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	return major, minor, err1 == nil && err2 == nil
+}
 
 // The Git runner: the only way adoption runs Git (08-adopting-foundlings.md,
 // Untrusted content). Every call carries the same hardening, so a source's
@@ -23,7 +77,7 @@ import (
 // and rev-parse, ls-tree and cat-file to read objects by hash.
 
 // gitSubcommands are the only subcommands the runner runs.
-var gitSubcommands = []string{"init", "fetch", "rev-parse", "ls-tree", "cat-file"}
+var gitSubcommands = []string{"init", "fetch", "rev-parse", "ls-tree", "cat-file", "version"}
 
 // gitFlags are the configuration every call sets on its command line,
 // above any repository configuration.

@@ -1,5 +1,7 @@
-FROM golang:1.26.11-bookworm
+# Trixie: its Git (2.47) is new enough for adoption's Git sources, which
+# need 2.44 or later; bookworm's is 2.39 (#349 PR 4).
+FROM golang:1.26.11-trixie
 
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 git && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

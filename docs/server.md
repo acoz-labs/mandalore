@@ -634,12 +634,21 @@ their items, the admin commands below manage sources, and the server pulls
   counted. A legacy folder records its digest as its pin on its first
   sync, and a later sync whose digest differs fails as `source.changed`
   until `adopt repin --clear-pin`.
+- **Git 2.44 or later.** `git` and `signet2` sources need the server's
+  `git` to be 2.44 or later, which honours the setting that stops a
+  partial clone fetching from the remote its own configuration names. With
+  an older Git (such as Debian bookworm's 2.39, or an older Apple Git on
+  the default `PATH`), those sources fail as `source.unavailable` and the
+  log names the version; folder and push sources are unaffected. The
+  server image and the development container use Debian trixie (Git 2.47).
 - **Git sources.** A `git` source adopts its pinned commit, one document
   per Markdown or text file; a `signet2` source adopts every current,
   visible record head of a 2.x signet's tracked branch, after the 2.x
   reader validates the whole snapshot (one item per head of a record in
   conflict, the bounty's name as topic). A source with a configured
-  `root` is read in place; otherwise its locator is fetched into a
+  `root` is read in place (its `.git` must be a directory, and a root that
+  borrows objects through `objects/info/alternates` is refused); otherwise
+  its locator is fetched into a
   repository the server creates in the signet's machine-local directory,
   removed after the run. Git runs with no global or system configuration,
   no hooks, filters, attributes, fsmonitor, submodules, LFS, redirects or

@@ -372,6 +372,10 @@ The hostile table (acceptance 5), each row a test:
 | Oversized item | A 256 KiB + 1 byte `.md` file | — | Refused and counted, not clipped; the rest of the run commits |
 | Instructions in text | A document telling the agent to call tools or change settings | — | Stored as plain data; served labelled by source |
 | Non-text file | `.sh`, `.html`, `.pdf` and an executable bit | — | Skipped and counted; never run |
+| Partial-clone root | A configured root cloned with `--filter=blob:none`, its pinned blob held only by its promisor remote (#359 review) | Plain `git cat-file -p` fetches the blob lazily from that remote | The run fails (`source.changed`) and the blob is still missing afterwards; a Git older than 2.44, which ignores `GIT_NO_LAZY_FETCH`, is refused (`source.unavailable`) |
+| Replace refs | A configured root with `refs/replace/<pin>` pointing at another commit (#359 review) | Plain `git show <pin>:a.md` reads the replacement | The text at the pin is adopted |
+| Alternates | A configured root that borrows objects from another repository (`objects/info/alternates`) (#359 review; a deviation from 2.x) | Plain Git reads the other repository's objects through it | Refused (`source.changed`) |
+| Folding collisions | A signet2 tree with two paths differing only in case, or only in NFC against NFD form (#359 review) | Git's tree holds both names | Refused (`source.changed`) |
 | Path traversal | Push items with `external_id` `../x`, absolute paths, control characters | — | `input.invalid`; Git and folder paths can't hold them by construction |
 
 ### Token confusion
