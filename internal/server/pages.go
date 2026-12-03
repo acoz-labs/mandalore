@@ -199,7 +199,7 @@ func (s *Server) puckPage(w http.ResponseWriter, r *http.Request, session *owner
 	}
 	p := holotable.Page{Nonce: secret(), CSRF: session.csrf, AssetBase: s.assets.Base(), PuckID: id, Title: c.Title, Archived: c.Archived, Seq: c.Seq}
 	for _, b := range c.Blocks {
-		p.Blocks = append(p.Blocks, g.pageBlock(c.Scope, b))
+		p.Blocks = append(p.Blocks, g.pageBlock(b))
 	}
 	var body bytes.Buffer
 	if err := holotable.Render(&body, p); err != nil {
@@ -218,8 +218,8 @@ func (s *Server) puckPage(w http.ResponseWriter, r *http.Request, session *owner
 
 // pageBlock is a block as the page shows it: an html block's HTML
 // sanitized again (stored HTML is cut to the current allowlist) with its
-// external links' hosts labelled; a record or todos block's live view.
-func (g *signet) pageBlock(scope memory.Scope, b memory.Block) holotable.Block {
+// external links' hosts labelled; a record block's live view.
+func (g *signet) pageBlock(b memory.Block) holotable.Block {
 	out := holotable.Block{ID: b.BlockID, Type: b.Type, Version: b.VersionID, Position: b.Position}
 	switch b.Type {
 	case "html":
@@ -231,10 +231,6 @@ func (g *signet) pageBlock(scope memory.Scope, b memory.Block) holotable.Block {
 			if v, err := g.memory.RecordView(*b.RecordID); err == nil {
 				out.Record = &v
 			}
-		}
-	case "todos":
-		if t, err := g.memory.OpenTodos(scope); err == nil {
-			out.Todos = t
 		}
 	case "board":
 		if els, err := g.memory.BoardElements(b.BlockID, 0, false); err == nil {
@@ -258,8 +254,8 @@ type blockEvent struct {
 // changes) carry the puck's sequence number and resume from Last-Event-ID
 // (or ?since= on a first connect) with nothing missed or repeated. On
 // every connect and reconnect, and whenever a write changes one, the
-// stream sends each live block's full state (record and todos), which a
-// page can apply twice safely, so a revision or a tick while it was away
+// stream sends each live block's full state (record blocks), which a
+// page can apply twice safely, so a revision while it was away
 // is never missed (plan review round 2).
 func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *ownerSession, id string) {
 	if r.Method != http.MethodGet {
@@ -350,7 +346,7 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 				}
 				ev := blockEvent{BlockID: b.BlockID, Type: b.Type, VersionID: b.VersionID, Position: b.Position, Removed: b.Removed}
 				if b.Type == "html" && !b.Removed {
-					ev.HTML = string(g.pageBlock(c.Scope, b).HTML)
+					ev.HTML = string(g.pageBlock(b).HTML)
 				}
 				if !send("block", "", ev) {
 					return false
@@ -393,9 +389,7 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 			var data any
 			switch b.Type {
 			case "record":
-				event, data = "record", map[string]any{"block_id": b.BlockID, "view": g.pageBlock(c.Scope, b).Record}
-			case "todos":
-				event, data = "todos", map[string]any{"block_id": b.BlockID, "todos": g.pageBlock(c.Scope, b).Todos}
+				event, data = "record", map[string]any{"block_id": b.BlockID, "view": g.pageBlock(b).Record}
 			default:
 				continue
 			}
@@ -447,16 +441,15 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 	}
 }
 
-// editRequest is the page's edits: to-do ticks and html block text.
+// editRequest is the page's edits: html block text and board elements.
 type editRequest struct {
 	EditID string   `json:"edit_id"`
 	Ops    []editOp `json:"ops"`
 }
 
 type editOp struct {
-	Op          string `json:"op"` // tick, html or elements
+	Op          string `json:"op"` // html or elements
 	BlockID     string `json:"block_id"`
-	TodoID      string `json:"todo_id,omitempty"`
 	BaseVersion string `json:"base_version"`
 	HTML        string `json:"html,omitempty"`
 	// elements: the page's changed board elements with Excalidraw's own
@@ -749,9 +742,8 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 	}
 	// Every op is checked before any is written. A stale version found
 	// while writing stops the batch there; the ops written before it stay
-	// (each tick is its own write).
+	// (the html edits are one write, each board its own).
 	var html []memory.BlockWrite
-	var ticks []editOp
 	type boardEdit struct {
 		block    string
 		elements []memory.BoardElement
@@ -762,11 +754,6 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 	for i, op := range in.Ops {
 		b := block(op.BlockID)
 		switch {
-		case op.Op == "tick" && b != nil && b.Type == "todos":
-			if op.TodoID == "" || op.BaseVersion == "" {
-				return editError(http.StatusBadRequest, fmt.Sprintf("ops[%d]: a tick needs todo_id and base_version", i))
-			}
-			ticks = append(ticks, op)
 		case op.Op == "html" && b != nil && b.Type == "html":
 			res, err := g.sanitizer.Sanitize(op.HTML)
 			if err != nil {
@@ -800,8 +787,8 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 	}
 	// Before anything is written: the answer's size, from the losers the
 	// writes would find. One over the small cap needs a large slot; none
-	// free is 503 with nothing written, so the page's retry can't meet a
-	// tick it already made.
+	// free is 503 with nothing written, so the page's retry can't meet an
+	// edit it already made.
 	var expected []staleEntry
 	for _, be := range boards {
 		losers, err := g.memory.BoardLosers(be.block, be.elements)
@@ -814,12 +801,6 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 	}
 	if _, size := replyFit(expected, largeReplyCap, false); size > smallReplyCap && !takeLarge() {
 		return editReply{code: http.StatusServiceUnavailable, text: "too many edits with large answers are in progress", retry: true}
-	}
-	for _, op := range ticks {
-		if _, err := m.TickTodo(c.Scope, op.TodoID, op.BaseVersion); err != nil {
-			g.wrote()
-			return editFailure(err)
-		}
 	}
 	if len(html) > 0 {
 		key := signetdb.RequestKey("page", session.csrf, in.EditID)

@@ -169,6 +169,14 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   no client text) and counts it seen for both duties. Plain
   `memory_save` calls don't show `derive`.
 
+### Build decisions (#366)
+
+- `creed_version` 8: to-dos aren't part of 3.0 ([why](README.md)), so "Work
+  on a bounty" loses `todo_save`, "Find" no longer lists to-dos, and "Show
+  the user" names live records and boards instead of the bounty's to-dos.
+  The tool goes from `Tools()`. No duty changes, but a fitted harness that
+  calls `todo_save` must refit, so the version rises.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

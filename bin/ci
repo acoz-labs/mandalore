@@ -104,7 +104,7 @@ go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanit
 go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopAtTheBudget)$' ./internal/holotable/render/
 # A save's work and cost don't grow with the signet (#301), nor a puck
 # save's (#312 PR 3), nor a withdraw's, restore's, move's or foundling
-# promotion's (#320), nor a to-do's or attachment's (#330 PR 2):
+# promotion's (#320), nor an attachment's (#330 PR 2):
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.

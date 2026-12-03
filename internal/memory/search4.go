@@ -1,20 +1,8 @@
 package memory
 
 import (
-	"database/sql"
-	"strings"
-
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
-
-// TodoHit is a to-do search found, at its current version.
-type TodoHit struct {
-	TodoID string  `json:"todo_id"`
-	Scope  Scope   `json:"scope"`
-	Title  string  `json:"title"`
-	Notes  *string `json:"notes,omitempty"`
-	State  string  `json:"state"`
-}
 
 // AttachmentHit is a piece of attachment text search found.
 type AttachmentHit struct {
@@ -44,73 +32,6 @@ func clip(text string) string {
 		cut--
 	}
 	return text[:cut] + "…"
-}
-
-// SearchTodos finds to-dos by keyword, in one scope or every one, in the
-// given states (all when none).
-func (s *Service) SearchTodos(query string, scope *Scope, states []string, limit int) ([]TodoHit, error) {
-	out := []TodoHit{}
-	if s.store.db == nil {
-		return out, nil
-	}
-	return readTx(s.store.db, func(q querier) ([]TodoHit, error) {
-		f := searchFilter(searchindex.ClassTodo, scope, limit)
-		f.Kinds = states
-		hits, err := searchindex.Keyword(bg, q, query, f)
-		if err != nil {
-			return out, err
-		}
-		for _, h := range hits {
-			t, sc, err := currentTodo(q, h.OwnerID)
-			if err != nil {
-				return out, err
-			}
-			out = append(out, TodoHit{TodoID: t.TodoID, Scope: sc, Title: t.Title, Notes: t.Notes, State: t.State})
-		}
-		return out, nil
-	})
-}
-
-// ListTodos lists to-dos in position order, in one scope or every one,
-// in the given states (all when none): search's todo class with no query.
-func (s *Service) ListTodos(_ string, scope *Scope, states []string, limit int) ([]TodoHit, error) {
-	out := []TodoHit{}
-	if s.store.db == nil {
-		return out, nil
-	}
-	return readTx(s.store.db, func(q querier) ([]TodoHit, error) {
-		where, args := "1", []any{}
-		if scope != nil && scope.Kind != "signet" {
-			where, args = "t.scope = ?", append(args, scopeKey(*scope))
-		}
-		if len(states) > 0 {
-			where += " AND v.state IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(states)), ", ") + ")"
-			for _, st := range states {
-				args = append(args, st)
-			}
-		}
-		rows, err := q.QueryContext(bg, `SELECT t.todo_id, t.scope, v.title, v.notes, v.state FROM todos t
-			JOIN todo_versions v ON v.todo_id = t.todo_id AND NOT EXISTS (SELECT 1 FROM todo_versions c WHERE c.parent_id = v.version_id)
-			WHERE `+where+` ORDER BY t.scope, v.position, t.todo_id LIMIT ?`, append(args, limit)...)
-		if err != nil {
-			return out, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var h TodoHit
-			var key string
-			var notes sql.NullString
-			if err := rows.Scan(&h.TodoID, &key, &h.Title, &notes, &h.State); err != nil {
-				return out, err
-			}
-			if h.Scope, err = parseScope(key); err != nil {
-				return out, err
-			}
-			h.Notes = ptr(notes)
-			out = append(out, h)
-		}
-		return out, rows.Err()
-	})
 }
 
 // SearchAttachments finds pieces of attachment text by keyword, in one

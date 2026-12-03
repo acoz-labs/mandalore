@@ -1,8 +1,9 @@
 # 7. Pucks and the holotable
 
 A puck is a page belonging to a bounty, stored as an ordered list of blocks:
-sanitized HTML, Excalidraw boards, live views of records, and a bounty's
-to-dos. The holotable is how it reaches the human: an agent saves a puck
+sanitized HTML, Excalidraw boards and live views of records. (Builds 3 and
+4 also had a block of the bounty's to-dos; #366 removed it, since to-dos
+aren't part of 3.0, [why](README.md).) The holotable is how it reaches the human: an agent saves a puck
 through MCP and gives the human a link; the page, behind the owner's passkey
 sign-in, updates live over server-sent events and sends the human's edits
 back. Agent-written HTML runs no script; all behaviour comes from
@@ -17,7 +18,6 @@ Mandalore's own page code.
   - `html`: agent-written HTML, sanitized on save (below), at most 256 KiB.
   - `board`: an Excalidraw scene.
   - `record`: a live view of one record's current head.
-  - `todos`: a live view of the bounty's open to-dos.
 - Pucks are archived, never deleted. Their `html` text is indexed for search
   and ranks below records ([retrieval](02-retrieval.md)).
 - A session's takeaways are saved as records that link back to the puck
@@ -103,9 +103,7 @@ Mandalore's own page code.
 
 A `record` block shows the record's current head (summary, body, kind,
 provenance) and updates when the record is revised, withdrawn, moved or put
-in conflict; a withdrawn record shows only that it was withdrawn. A `todos`
-block shows the bounty's open to-dos; the human can tick one off, which
-saves a to-do version written by the page. Citations render as links to the
+in conflict; a withdrawn record shows only that it was withdrawn. Citations render as links to the
 chain code's snapshot and locator.
 
 ### Link auth for the human
@@ -118,7 +116,7 @@ owner, with `via = 'page'`.
 
 ### Several sessions on one puck
 
-- `html`, `record` and `todos` blocks use optimistic concurrency: a save
+- `html` and `record` blocks use optimistic concurrency: a save
   names the block version it read; a stale one gets `item.stale` with the
   current block, and the agent merges and retries. The human's text edits go
   the same way, and the page shows both versions when they collide.
@@ -149,7 +147,7 @@ owner, with `via = 'page'`.
   change piece by piece, rendered into the page the human sees.
 - Agent-written HTML can carry text from untrusted pages. Running none of it
   as script, inside the owner's signed-in origin, removes the largest risk;
-  every needed behaviour (boards, live records, to-dos) is Mandalore's code.
+  every needed behaviour (boards, live records) is Mandalore's code.
 - The board rules are what a working prototype needed: version merge,
   server-assigned versions, server-sent events, an edit endpoint, a render
   for agents, local assets.
@@ -300,15 +298,16 @@ owner, with `via = 'page'`.
 - **A puck belongs to a bounty** (a `project`, `account` or `task` scope)
   and keeps it. At most 200 live blocks, 50 changes per save.
 - **Blocks.** `html` blocks hold sanitized HTML that must keep some
-  content; `record` blocks name any record of the signet; `todos` blocks
-  show the puck's bounty's open to-dos and take no input. A block keeps
+  content; `record` blocks name any record of the signet. (`todos` blocks,
+  which showed the bounty's open to-dos, were removed by #366; schema step
+  7 retires any left in a pre-release signet, and a new one is
+  `input.invalid`.) A block keeps
   its type, and a removed block can't be changed (add a new one).
 - **Indexes (schema step 3).** A puck save and a puck read join by
   `puck_versions.puck_id`, `puck_blocks.puck_id`, `block_versions.block_id`
-  and `puck_refs.puck_id`, and a bounty's pucks and to-dos by `scope`, so
-  step 3 indexes them, with `todo_versions.todo_id` for the page's to-do
-  block. Without them one edit at 2,000 pucks cost 7.3× one at 100; with
-  them 1.1×, and `bin/ci`'s write-scaling step guards it at 2×.
+  and `puck_refs.puck_id`, and a bounty's pucks (and, until step 7, its
+  to-dos) by `scope`, so step 3 indexes them. Without them one edit at
+  2,000 pucks cost 7.3× one at 100; with them 1.1×, and `bin/ci`'s write-scaling step guards it at 2×.
 - **Puck writes keep their own index rows** in their transaction and go
   through the store's ordinary write lock. Since #301 that lock derives
   `record_state` only for the records a write touched, so a puck write
@@ -343,19 +342,15 @@ owner, with `via = 'page'`.
   Excalidraw bundle needs.
 - **Events wake every open stream** after any write, and each stream
   reads what changed on its own puck: block and title changes after its
-  last sequence number, and the full state of each record and todos block,
+  last sequence number, and the full state of each record block,
   sent when it differs from what that stream last sent and always on a
-  connect. The plan had `wrote()` carry the changed puck, record and
-  to-do IDs; re-reading needs no such list and can't miss a change a list
+  connect. The plan had `wrote()` carry the changed puck and record IDs; re-reading needs no such list and can't miss a change a list
   left out, at the cost of a read per open stream per write (at most 64
   streams). A write by another process (an admin command) wakes no
   stream, so each stream also reads its puck again at every 25 s
   heartbeat: such a write shows within one beat.
-- **The minimal to-do store** reads a bounty's open to-dos and ticks one
-  done (title, notes and position copied from the head read). A tick of a
-  done to-do writes nothing; a dropped one is refused. To-do versions take
-  the `tv-` prefix. Build 4's `todo_save` reuses both; once to-dos join
-  the `todo` search class, the tick must update their index rows.
+- **The minimal to-do store** and the page's tick were removed with
+  to-dos (#366): a `tick` op is no page edit, refused with 400.
 - **Page writes** are the owner on the signet's server device, harness
   `mandalore-page`, `via = 'page'`. An `html` edit from the page goes
   through the same sanitizer and the same readable-size check as
@@ -364,8 +359,8 @@ owner, with `via = 'page'`.
   session. Page edits take the signet's lock, as agents' tool calls do, so
   they queue behind an agent's save rather than fail as busy. Every op of
   an edit batch is checked before any is written; a stale version found
-  while writing stops the batch there, and the ticks written before it
-  stay (each is its own write).
+  while writing stops the batch there, and the ops written before it
+  stay (the html edits are one write, each board its own).
 - **Link labels** are a span of class `host-label` after each external
   link, which the sanitizer's class list can't produce, so agent HTML
   can't forge one; the page's editor drops them before it reads a block

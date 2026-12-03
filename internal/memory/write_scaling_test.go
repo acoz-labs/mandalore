@@ -156,17 +156,13 @@ func seedRecords(t testing.TB, s *Service, n int) []Revision {
 	return seeded
 }
 
-// seedItems stores n to-dos and n attachments (with text) across ten
-// bounties, so every row kind a write might read is present (#330 PR 2).
+// seedItems stores n attachments (with text) across ten bounties, so
+// every row kind a write might read is present (#330 PR 2).
 func seedItems(t testing.TB, s *Service, n int) {
 	t.Helper()
 	typed := s.Typed()
 	for i := 0; i < n; i++ {
 		scope := Scope{Kind: "project", ID: fmt.Sprintf("project-seed-%d", i%10)}
-		title := fmt.Sprintf("Seeded to-do %d", i)
-		if _, err := typed.SaveTodoIdempotent(fmt.Sprintf("seed-todo-%06d", i), TodoWrite{Scope: &scope, Title: &title}); err != nil {
-			t.Fatal(err)
-		}
 		name, mt := fmt.Sprintf("notes/seed-%d.md", i), "text/markdown"
 		text := fmt.Sprintf("# Seed %d\nSeeded attachment text %d", i, i)
 		if _, err := typed.SaveAttachmentIdempotent(fmt.Sprintf("seed-att-%06d", i), AttachmentWrite{Scope: &scope, Name: &name, MediaType: &mt,

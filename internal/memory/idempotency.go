@@ -24,8 +24,7 @@ type writeIntent struct {
 	Visibility *VisibilityReceipt `json:"visibility,omitempty"`
 	// Puck is a puck_save's receipt.
 	Puck *PuckReceipt `json:"puck,omitempty"`
-	// Todo and Attachment are todo_save's and attachment_save's receipts.
-	Todo       *TodoReceipt       `json:"todo,omitempty"`
+	// Attachment is attachment_save's receipt.
 	Attachment *AttachmentReceipt `json:"attachment,omitempty"`
 	// Chaincode is chaincode_capture's receipt.
 	Chaincode *ChaincodeReceipt `json:"chaincode,omitempty"`

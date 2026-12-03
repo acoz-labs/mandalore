@@ -233,7 +233,7 @@ func TestStalledReplyGivesItsPlacesBack(t *testing.T) {
 // before its body is read, and its connection closed; a small edit isn't
 // held up; and once the large ones end, their slots are free again.
 func TestLargeEditsShareACap(t *testing.T) {
-	e, addr, puck, block, todo := editServer(t)
+	e, addr, puck, block := editServer(t)
 	stalled := stallBodies(t, e, addr, puck, maxLargeEdits, 1<<20)
 	waitFor(t, "the large slots", func() bool { return len(e.server.bodies.edits) == maxLargeEdits })
 	for name, length := range map[string]string{
@@ -245,15 +245,15 @@ func TestLargeEditsShareACap(t *testing.T) {
 			t.Errorf("one large edit too many (%s): %q", name, firstLine(reply))
 		}
 	}
-	tick := tickEdit(block, todo, "edit-cap-0000000001")
-	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(tick)))+tick); status != "HTTP/1.1 409 Conflict" {
+	stale := staleEdit(block, "edit-cap-0000000001")
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(stale)))+stale); status != "HTTP/1.1 409 Conflict" {
 		t.Errorf("a small edit beside them: %s", status)
 	}
 	for _, c := range stalled {
 		c.Close()
 	}
 	waitFor(t, "the large slots to free", func() bool { return len(e.server.bodies.edits) == 0 })
-	large := strings.Repeat(" ", maxMCPBodyBytes) + tickEdit(block, todo, "edit-cap-0000000002")
+	large := strings.Repeat(" ", maxMCPBodyBytes) + staleEdit(block, "edit-cap-0000000002")
 	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(large)))+large); status != "HTTP/1.1 409 Conflict" {
 		t.Errorf("a large edit once the slots are free: %s", status)
 	}
@@ -264,14 +264,14 @@ func TestLargeEditsShareACap(t *testing.T) {
 // before its body is read; a large edit isn't held up; and once they end,
 // a small edit lands.
 func TestSmallEditsShareACap(t *testing.T) {
-	e, addr, puck, block, todo := editServer(t)
+	e, addr, puck, block := editServer(t)
 	stalled := stallBodies(t, e, addr, puck, maxSmallEdits, 4000)
 	waitFor(t, "the small places", func() bool { return len(e.server.bodies.small) == maxSmallEdits })
 	reply := rawClosed(t, addr, editHead(t, e, puck, "Content-Length: 4000\r\n"))
 	if !strings.HasPrefix(reply, "HTTP/1.1 503") || !strings.Contains(reply, "\r\nRetry-After: ") {
 		t.Errorf("one small edit too many: %q", firstLine(reply))
 	}
-	large := strings.Repeat(" ", maxMCPBodyBytes) + tickEdit(block, todo, "edit-small-00000001")
+	large := strings.Repeat(" ", maxMCPBodyBytes) + staleEdit(block, "edit-small-00000001")
 	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(large)))+large); status != "HTTP/1.1 409 Conflict" {
 		t.Errorf("a large edit beside them: %s", status)
 	}
@@ -279,8 +279,8 @@ func TestSmallEditsShareACap(t *testing.T) {
 		c.Close()
 	}
 	waitFor(t, "the small places to free", func() bool { return len(e.server.bodies.small) == 0 })
-	tick := tickEdit(block, todo, "edit-small-00000002")
-	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(tick)))+tick); status != "HTTP/1.1 409 Conflict" {
+	stale := staleEdit(block, "edit-small-00000002")
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(stale)))+stale); status != "HTTP/1.1 409 Conflict" {
 		t.Errorf("a small edit once the places are free: %s", status)
 	}
 }
@@ -304,8 +304,10 @@ func stallBodies(t *testing.T, e *oauthEnv, addr, puck string, n, length int) []
 	return out
 }
 
-func tickEdit(block, todo, editID string) string {
-	return fmt.Sprintf(`{"edit_id":%q,"ops":[{"op":"tick","block_id":%q,"todo_id":%q,"base_version":"x"}]}`, editID, block, todo)
+// staleEdit is a small html edit against a version that isn't current:
+// read and checked in full, it is refused with 409 and writes nothing.
+func staleEdit(block, editID string) string {
+	return fmt.Sprintf(`{"edit_id":%q,"ops":[{"op":"html","block_id":%q,"base_version":"x","html":"<p>x</p>"}]}`, editID, block)
 }
 
 // The first fix's attacker probe: small edits (about 19 KiB) whose losers
@@ -550,7 +552,7 @@ func TestPageConvergesThroughOmitted(t *testing.T) {
 // same body under the same edit_id, lands, and a second copy of it changes
 // nothing.
 func TestRefusedHTMLEditLandsOnRetry(t *testing.T) {
-	e, addr, puck, _, _ := editServer(t)
+	e, addr, puck, _ := editServer(t)
 	html := blockOf(t, e, puck, "html")
 	var version string
 	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {

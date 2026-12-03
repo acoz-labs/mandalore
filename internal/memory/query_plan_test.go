@@ -2,7 +2,6 @@ package memory
 
 import (
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -61,11 +60,6 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		args    []any
 		indexes []string
 	}{
-		{"currentTodo", sqlCurrentTodo, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
-		{"IndexTodo", searchindex.SQLTodoItem, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
-		{"a to-do's last position", fmt.Sprintf(sqlTodoNeighbour, "max(v.position)", ""), []any{"project:orchard", "todo-x"}, []string{"todos_by_scope", "todo_versions_by_todo"}},
-		{"a to-do's next position", fmt.Sprintf(sqlTodoNeighbour, "min(v.position)", " AND v.position > ?"), []any{"project:orchard", "todo-x", "i"}, []string{"todos_by_scope", "todo_versions_by_todo"}},
-		{"a to-do's versions", sqlTodoVersionCount, []any{"todo-x"}, []string{"todo_versions_by_todo"}},
 		{"currentAttachment", sqlCurrentAttachment, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
 		{"IndexAttachment", searchindex.SQLAttachmentItem, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
 		{"an attachment's versions", sqlAttachmentVersionCount, []any{"att-x"}, []string{"attachment_versions_by_attachment"}},
@@ -97,7 +91,7 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	for _, ix := range []string{"todo_versions_by_todo", "todos_by_scope", "attachment_versions_by_attachment", "attachments_by_scope",
+	for _, ix := range []string{"attachment_versions_by_attachment", "attachments_by_scope",
 		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version", "citations_by_chaincode", "puck_versions_by_puck"} {
 		def := ""
 		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {

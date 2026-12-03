@@ -48,10 +48,9 @@ func get(t *testing.T, c *http.Client, path string, header ...string) (*http.Res
 	return resp, string(body)
 }
 
-// pagePuck saves a puck with an html, a record and a todos block in the
-// orchard bounty, and a to-do there, and returns the puck's ID and the
-// record's.
-func pagePuck(t *testing.T, e *oauthEnv) (puck, record, todo string) {
+// pagePuck saves a puck with an html and a record block in the orchard
+// bounty, and returns the puck's ID and the record's.
+func pagePuck(t *testing.T, e *oauthEnv) (puck, record string) {
 	t.Helper()
 	rec := tool(t, e, "memory_save", map[string]any{"request_id": "page-record-0000001", "record": map[string]any{
 		"kind": "decision", "summary": "Mulch the quince", "body": "In autumn.", "basis": "user-direction", "reason": "Synthetic", "scope": orchardScope}})
@@ -59,43 +58,18 @@ func pagePuck(t *testing.T, e *oauthEnv) (puck, record, todo string) {
 	r := tool(t, e, "puck_save", map[string]any{"request_id": "page-puck-000000001", "puck": map[string]any{"scope": orchardScope, "title": "Autumn <work>", "blocks": []any{
 		map[string]any{"type": "html", "html": `<p onclick="fetch('/x')">Mulch <a href="https://x.example/guide">the guide</a>.</p><script>fetch('/x')</script>`},
 		map[string]any{"type": "record", "record_id": record},
-		map[string]any{"type": "todos"},
 	}}})
-	todo = insertTodo(t, e, "Buy <mulch>")
-	return r["puck_id"].(string), record, todo
-}
-
-// insertTodo writes an open to-do in the orchard bounty directly: build 3
-// has no to-do tool.
-func insertTodo(t *testing.T, e *oauthEnv, title string) string {
-	t.Helper()
-	store, err := e.server.signets["/mcp"].memory.Store()
-	if err != nil {
-		t.Fatal(err)
-	}
-	actor := "Synthetic Owner"
-	id := signetdb.NewID("todo")
-	if _, err := store.DB().Write(context.Background(), signetdb.Provenance{DeviceID: e.server.signets["/mcp"].device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
-		if _, err := w.ExecContext(context.Background(), "INSERT INTO todos (todo_id, scope, created_write) VALUES (?, 'project:orchard', ?)", id, w.WriteID); err != nil {
-			return err
-		}
-		_, err := w.ExecContext(context.Background(), `INSERT INTO todo_versions (version_id, todo_id, parent_id, title, notes, state, position, write_id)
-			VALUES (?, ?, NULL, ?, NULL, 'open', 'i', ?)`, signetdb.NewID("tv"), id, title, w.WriteID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return id
+	return r["puck_id"].(string), record
 }
 
 // A puck page needs the owner's session: without one, the page path shows
 // the sign-in page (the same for a puck that doesn't exist), and every
 // other page path answers 401. Signed in, the page carries the exact
-// policy, re-sanitized HTML, and escaped titles, records and to-dos.
+// policy, re-sanitized HTML, and escaped titles and records.
 func TestPuckPageSessionAndPolicy(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagepolicy")
 	e := startOAuth(t, sig)
-	puck, _, _ := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
 	anon := e.agent
 	missing := "puck-01jdq5x8k2m4n6p8r0s2t4v6w8"
@@ -134,7 +108,7 @@ func TestPuckPageSessionAndPolicy(t *testing.T) {
 	if !strings.Contains(csp, "form-action 'none'") || strings.Contains(csp, "unsafe") {
 		t.Fatalf("policy: %s", csp)
 	}
-	for _, want := range []string{"Autumn &lt;work&gt;", "Mulch the quince", "Buy &lt;mulch&gt;", `the guide</a><span class="host-label">x.example</span>`, `nonce="` + nonce + `"`} {
+	for _, want := range []string{"Autumn &lt;work&gt;", "Mulch the quince", `the guide</a><span class="host-label">x.example</span>`, `nonce="` + nonce + `"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -165,8 +139,8 @@ func TestPuckPageSessionAndPolicy(t *testing.T) {
 	}
 }
 
-// Rows 53–56 of the hostile table: a record, a title and a to-do holding
-// script payloads show as literal text; a page edit carrying them is
+// Rows 53–56 of the hostile table: a record and a title holding script
+// payloads show as literal text; a page edit carrying them is
 // sanitized as puck_save is.
 func TestHostileTextOnThePage(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagehostile")
@@ -175,8 +149,7 @@ func TestHostileTextOnThePage(t *testing.T) {
 	rec := tool(t, e, "memory_save", map[string]any{"request_id": "page-hostile-000001", "record": map[string]any{
 		"kind": "fact", "summary": payload, "body": payload, "basis": "observation", "reason": "Synthetic", "scope": orchardScope}})
 	r := tool(t, e, "puck_save", map[string]any{"request_id": "page-hostile-000002", "puck": map[string]any{"scope": orchardScope, "title": payload, "blocks": []any{
-		map[string]any{"type": "record", "record_id": rec["record_id"]}, map[string]any{"type": "todos"}, map[string]any{"type": "html", "html": "<p>x</p>"}}}})
-	insertTodo(t, e, payload)
+		map[string]any{"type": "record", "record_id": rec["record_id"]}, map[string]any{"type": "html", "html": "<p>x</p>"}}}})
 	e.enrollOwner(t)
 	_, page := get(t, e.browser, "/p/"+r["puck_id"].(string))
 	if strings.Contains(page, "<script>fetch") || strings.Contains(page, "<img") || strings.Contains(page, `href="javascript`) || !strings.Contains(page, "&lt;script&gt;fetch") {
@@ -260,7 +233,7 @@ func eventIs(name, contains string) func(sseEvent) bool {
 func TestPuckPageLiveUpdatesOnRecordSave(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagelive")
 	e := startOAuth(t, sig)
-	puck, record, _ := pagePuck(t, e)
+	puck, record := pagePuck(t, e)
 	e.enrollOwner(t)
 	s := openEvents(t, e, puck)
 	s.next(t, eventIs("record", "Mulch the quince"))
@@ -278,7 +251,7 @@ func TestPuckPageLiveUpdatesOnRecordSave(t *testing.T) {
 func TestReconnectSendsRecordRevisedWhileAway(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pageaway")
 	e := startOAuth(t, sig)
-	puck, record, _ := pagePuck(t, e)
+	puck, record := pagePuck(t, e)
 	e.enrollOwner(t)
 	s := openEvents(t, e, puck)
 	s.next(t, eventIs("record", "Mulch the quince"))
@@ -288,39 +261,6 @@ func TestReconnectSendsRecordRevisedWhileAway(t *testing.T) {
 		"kind": "decision", "summary": "Mulch while we were away", "body": "In autumn.", "basis": "user-direction", "reason": "Synthetic", "scope": orchardScope}})
 	again := openEvents(t, e, puck, "Last-Event-ID", "1")
 	again.next(t, eventIs("record", "Mulch while we were away"))
-}
-
-// Plan review round 2: a tick on one page reaches a second open page; the
-// tick is a to-do version written as the owner via the page.
-func TestTickReachesOtherPage(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pagetick")
-	e := startOAuth(t, sig)
-	puck, _, todo := pagePuck(t, e)
-	e.enrollOwner(t)
-	a, b := openEvents(t, e, puck), openEvents(t, e, puck)
-	a.next(t, eventIs("todos", todo))
-	b.next(t, eventIs("todos", todo))
-	todos := e.server.signets["/mcp"]
-	open, _ := todos.memory.OpenTodos(orchard())
-	block := blockOf(t, e, puck, "todos")
-	resp := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-tick-0000000001", "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": todo, "base_version": open[0].VersionID}}})
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("tick: %d", resp.StatusCode)
-	}
-	b.next(t, func(ev sseEvent) bool { return ev.Event == "todos" && !strings.Contains(ev.Data, todo) })
-	var via string
-	store, _ := todos.memory.Store()
-	if err := store.DB().Reader().QueryRow(`SELECT w.via FROM todo_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.todo_id = ? AND v.state = 'done'`, todo).Scan(&via); err != nil || via != "page" {
-		t.Fatalf("the tick's write: %q %v", via, err)
-	}
-	// A second tick of the done to-do writes nothing; a stale base is 409.
-	if resp := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-tick-0000000002", "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": todo, "base_version": open[0].VersionID}}}); resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("second tick: %d", resp.StatusCode)
-	}
-	other := insertTodo(t, e, "Prune")
-	if resp := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-tick-0000000003", "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": other, "base_version": "tv-stale"}}}); resp.StatusCode != http.StatusConflict {
-		t.Fatalf("stale tick: %d", resp.StatusCode)
-	}
 }
 
 // currentRevisions is a record's only revision, what a correction
@@ -341,6 +281,18 @@ func blockOf(t *testing.T, e *oauthEnv, puck, typ string) string {
 		}
 	}
 	t.Fatalf("no %s block", typ)
+	return ""
+}
+
+// blockVersion is a block's current version, as get reads it.
+func blockVersion(t *testing.T, e *oauthEnv, puck, block string) string {
+	t.Helper()
+	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {
+		if b.(map[string]any)["block_id"] == block {
+			return b.(map[string]any)["version_id"].(string)
+		}
+	}
+	t.Fatalf("no block %s", block)
 	return ""
 }
 
@@ -387,10 +339,10 @@ func (e *oauthEnv) csrf(t *testing.T, puck string) string {
 func TestPageEditRefusals(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pageedits")
 	e := startOAuth(t, sig)
-	puck, _, todo := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
-	block := blockOf(t, e, puck, "todos")
-	ok := map[string]any{"edit_id": "edit-refusal-0000001", "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": todo, "base_version": "x"}}}
+	block := blockOf(t, e, puck, "record")
+	ok := map[string]any{"edit_id": "edit-refusal-0000001", "ops": []any{map[string]any{"op": "html", "block_id": blockOf(t, e, puck, "html"), "base_version": "x", "html": "<p>x</p>"}}}
 	for name, c := range map[string]struct {
 		header []string
 		want   int
@@ -407,7 +359,9 @@ func TestPageEditRefusals(t *testing.T) {
 		}
 	}
 	for name, body := range map[string]any{
-		"short edit_id": map[string]any{"edit_id": "x", "ops": []any{map[string]any{"op": "tick"}}},
+		"short edit_id": map[string]any{"edit_id": "x", "ops": []any{map[string]any{"op": "html"}}},
+		// To-dos aren't part of 3.0 (#366): a tick is no edit at all.
+		"tick":          map[string]any{"edit_id": "edit-refusal-0000006", "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": "todo-x", "base_version": "x"}}},
 		"no ops":        map[string]any{"edit_id": "edit-refusal-0000002", "ops": []any{}},
 		"unknown op":    map[string]any{"edit_id": "edit-refusal-0000003", "ops": []any{map[string]any{"op": "delete", "block_id": block}}},
 		"unknown field": map[string]any{"edit_id": "edit-refusal-0000004", "ops": []any{}, "x": 1},
@@ -445,7 +399,7 @@ func TestPageEditRefusals(t *testing.T) {
 func TestEventsResumeFromLastEventID(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pageresume")
 	e := startOAuth(t, sig)
-	puck, _, _ := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
 	tool(t, e, "puck_save", map[string]any{"request_id": "page-resume-0000001", "puck": map[string]any{"puck_id": puck, "title": "Renamed", "blocks": []any{
 		map[string]any{"type": "html", "html": "<p>Added while away</p>"}}}})
@@ -471,7 +425,7 @@ func TestEventsResumeFromLastEventID(t *testing.T) {
 func TestRevokedSessionEndsTheStream(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagerevoke")
 	e := startOAuth(t, sig)
-	puck, _, _ := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
 	s := openEvents(t, e, puck)
 	s.next(t, eventIs("record", ""))
@@ -585,7 +539,7 @@ func TestDuplicatePuckAcrossSignets(t *testing.T) {
 func TestBlocksAddedInABurstGetTheirLiveState(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pageburst")
 	e := startOAuth(t, sig)
-	puck, record, _ := pagePuck(t, e)
+	puck, record := pagePuck(t, e)
 	e.enrollOwner(t)
 	announced := map[string]bool{blockOf(t, e, puck, "record"): true} // on the rendered page
 	s := openEvents(t, e, puck, "Last-Event-ID", "1")
@@ -627,7 +581,7 @@ func TestBlocksAddedInABurstGetTheirLiveState(t *testing.T) {
 func TestPageEditKeepsThePuckReadable(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagebig")
 	e := startOAuth(t, sig)
-	puck, _, _ := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
 	html := blockOf(t, e, puck, "html")
 	var version string
@@ -648,7 +602,7 @@ func TestPageEditKeepsThePuckReadable(t *testing.T) {
 func TestFutureResumePointStillGetsChanges(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagefuture")
 	e := startOAuth(t, sig)
-	puck, _, _ := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
 	s := openEvents(t, e, puck, "Last-Event-ID", "999999999")
 	s.next(t, eventIs("record", ""))
@@ -657,23 +611,14 @@ func TestFutureResumePointStillGetsChanges(t *testing.T) {
 }
 
 // #323 review M1: page edits queue on the signet's lock with agents' tool
-// calls, so an owner's tick while an agent saves is never refused as busy.
+// calls, so an owner's edit while an agent saves is never refused as busy.
 func TestPageEditsQueueWithAgentSaves(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagequeue")
 	e := startOAuth(t, sig)
-	puck, _, _ := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
-	block := blockOf(t, e, puck, "todos")
+	block := blockOf(t, e, puck, "html")
 	const n = 20
-	todos := make([]string, n)
-	for i := range todos {
-		todos[i] = insertTodo(t, e, fmt.Sprintf("Task %d", i))
-	}
-	open, _ := e.server.signets["/mcp"].memory.OpenTodos(orchard())
-	versions := map[string]string{}
-	for _, td := range open {
-		versions[td.TodoID] = td.VersionID
-	}
 	csrf := e.csrf(t, puck)
 	done := make(chan error, 1)
 	go func() {
@@ -687,11 +632,11 @@ func TestPageEditsQueueWithAgentSaves(t *testing.T) {
 		}
 		done <- nil
 	}()
-	for i, td := range todos {
-		r := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("edit-queue-%010d", i), "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": td, "base_version": versions[td]}}},
-			"X-CSRF-Token", csrf)
+	for i := range n {
+		r := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("edit-queue-%010d", i), "ops": []any{map[string]any{"op": "html", "block_id": block,
+			"base_version": blockVersion(t, e, puck, block), "html": fmt.Sprintf("<p>Edit %d</p>", i)}}}, "X-CSRF-Token", csrf)
 		if r.StatusCode != http.StatusNoContent {
-			t.Fatalf("tick %d while an agent saves: %d", i, r.StatusCode)
+			t.Fatalf("edit %d while an agent saves: %d", i, r.StatusCode)
 		}
 	}
 	if err := <-done; err != nil {
@@ -700,23 +645,23 @@ func TestPageEditsQueueWithAgentSaves(t *testing.T) {
 }
 
 // #323 review L2: every op of a batch is checked before any is written, so
-// a batch with an op refused on its face ticks nothing.
+// a batch with an op refused on its face writes nothing.
 func TestEditBatchIsCheckedFirst(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagebatch")
 	e := startOAuth(t, sig)
-	puck, _, todo := pagePuck(t, e)
+	puck, _ := pagePuck(t, e)
 	e.enrollOwner(t)
-	open, _ := e.server.signets["/mcp"].memory.OpenTodos(orchard())
 	html := blockOf(t, e, puck, "html")
+	version := blockVersion(t, e, puck, html)
 	r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-batch-0000000001", "ops": []any{
-		map[string]any{"op": "tick", "block_id": blockOf(t, e, puck, "todos"), "todo_id": todo, "base_version": open[0].VersionID},
+		map[string]any{"op": "html", "block_id": html, "base_version": version, "html": "<p>Fine</p>"},
 		map[string]any{"op": "html", "block_id": html, "base_version": "x", "html": "<p>" + strings.Repeat("quince ", 20000) + "</p>"},
 	}})
 	if r.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("batch: %d", r.StatusCode)
 	}
-	if still, _ := e.server.signets["/mcp"].memory.OpenTodos(orchard()); len(still) != 1 {
-		t.Fatalf("a refused batch ticked its to-do: %d open", len(still))
+	if now := blockVersion(t, e, puck, html); now != version {
+		t.Fatalf("a refused batch wrote its first op: %s", now)
 	}
 }
 

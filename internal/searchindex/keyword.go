@@ -50,9 +50,7 @@ type Filter struct {
 	Classes   []string
 	Scopes    []string
 	AllScopes bool
-	// Kinds, when set, keeps pieces of these kinds only (a to-do's state).
-	Kinds []string
-	Limit int
+	Limit     int
 }
 
 // Hit is one ranked piece.
@@ -107,12 +105,6 @@ func Keyword(ctx context.Context, q Reader, query string, f Filter) ([]Hit, erro
 		filter += " AND i.scope IN (" + placeholders(len(f.Scopes)) + ")"
 		for _, s := range f.Scopes {
 			filterArgs = append(filterArgs, s)
-		}
-	}
-	if len(f.Kinds) > 0 {
-		filter += " AND i.kind IN (" + placeholders(len(f.Kinds)) + ")"
-		for _, k := range f.Kinds {
-			filterArgs = append(filterArgs, k)
 		}
 	}
 	const from = ` FROM search_fts JOIN search_items i ON i.rowid = search_fts.rowid WHERE search_fts MATCH ?`

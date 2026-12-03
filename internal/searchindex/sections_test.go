@@ -26,7 +26,7 @@ func TestSections(t *testing.T) {
 }
 
 func TestOnlyRecordsAndJournalAreEmbedded(t *testing.T) {
-	for class, want := range map[string]bool{ClassRecord: true, ClassJournal: true, ClassPuck: false, ClassTodo: false, ClassAttachment: false} {
+	for class, want := range map[string]bool{ClassRecord: true, ClassJournal: true, ClassPuck: false, ClassAttachment: false} {
 		if Embedded(class) != want {
 			t.Errorf("%s embedded: %v", class, Embedded(class))
 		}

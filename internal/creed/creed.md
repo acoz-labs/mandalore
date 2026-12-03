@@ -15,13 +15,12 @@ state before acting on it, and treat conflicting records as unsettled.
   and `memory_restore` withhold or restore one, keeping its history;
   `memory_move` files it in another bounty.
 - **Find**: `search` ranks records, and on request journal entries, puck
-  text, to-dos and attachment text; `get` reads one item by ID with its
+  text and attachment text; `get` reads one item by ID with its
   history and current heads.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
   accounts and tasks); `bounty_prime` loads what a session needs to start on
   one; `bounty_save` names one; `journal_add` records a work outcome;
-  `todo_save` keeps the bounty's to-dos; `attachment_save` keeps its
-  working files.
+  `attachment_save` keeps its working files.
 - **Keep sources**: `chaincode_capture` keeps a snapshot of a page or file
   an answer relies on (a chain code); `memory_save` and `puck_save` cite it
   with `cites`, a quote checked against its text; `search` finds chain
@@ -37,7 +36,7 @@ state before acting on it, and treat conflicting records as unsettled.
   save your own record with `memory_save`'s `derived_from` (the item and
   the hash you read); it stays when the source changes or is removed.
 - **Show the user**: `puck_save` saves a puck, a page in a bounty with
-  sanitized HTML, a live record and the bounty's to-dos, and returns its
+  sanitized HTML, live records and boards, and returns its
   link, which opens behind the user's passkey and updates live; `get` on
   the puck reads its blocks and the records saved from it; `puck_render`
   shows a board as the user left it, freehand marks included, as an

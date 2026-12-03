@@ -32,17 +32,17 @@ func editHead(t *testing.T, e *oauthEnv, puck, length string) string {
 
 // editServer serves a signet with a page to edit over the server Run
 // listens with, its handler wrapped by any wrap given, the owner signed
-// in, and returns its address, the page and its to-do block and to-do.
-func editServer(t *testing.T, wrap ...func(http.Handler) http.Handler) (e *oauthEnv, addr, puck, block, todo string) {
+// in, and returns its address, the page and its html block.
+func editServer(t *testing.T, wrap ...func(http.Handler) http.Handler) (e *oauthEnv, addr, puck, block string) {
 	t.Helper()
 	e = startOAuth(t, testfixture.NewServerSignet(t, "editdeadline"))
-	puck, _, todo = pagePuck(t, e)
+	puck, _ = pagePuck(t, e)
 	e.enrollOwner(t)
 	w := func(h http.Handler) http.Handler { return h }
 	if len(wrap) > 0 {
 		w = wrap[0]
 	}
-	return e, serveHTTPWrapped(t, e.server, w), puck, blockOf(t, e, puck, "todos"), todo
+	return e, serveHTTPWrapped(t, e.server, w), puck, blockOf(t, e, puck, "html")
 }
 
 // rawReply sends a request as is and returns the reply's status line.
@@ -92,11 +92,11 @@ func firstLine(s string) string {
 // A signed-in owner's edit body that trickles is cut off by a read
 // deadline counting its declared size (#340), as a large MCP body's is.
 // The same head with its body sent at once is read and checked (a stale
-// tick: 409), so the cut-off isn't a refusal of the head.
+// html edit: 409), so the cut-off isn't a refusal of the head.
 func TestTricklingOwnerEditIsCutOff(t *testing.T) {
-	e, addr, puck, block, todo := editServer(t)
+	e, addr, puck, block := editServer(t)
 	shorten(t, &largeGrace, 300*time.Millisecond)
-	edit := fmt.Sprintf(`{"edit_id":"edit-deadline-000001","ops":[{"op":"tick","block_id":%q,"todo_id":%q,"base_version":"x"}]}`, block, todo)
+	edit := staleEdit(block, "edit-deadline-000001")
 	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit)))+edit); status != "HTTP/1.1 409 Conflict" {
 		t.Fatalf("the edit sent at once: %s", status)
 	}
@@ -117,7 +117,7 @@ func TestTricklingOwnerEditIsCutOff(t *testing.T) {
 // margin after. Wall-clock, so on a plain build only.
 func TestTricklingOwnerEditCutOffWithinTheDeadline(t *testing.T) {
 	plainBuildOnly(t)
-	e, addr, puck, _, _ := editServer(t)
+	e, addr, puck, _ := editServer(t)
 	shorten(t, &largeGrace, 500*time.Millisecond)
 	const body = 4000
 	_, after := trickle(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", body)), body, 20*time.Millisecond)
@@ -131,12 +131,12 @@ func TestTricklingOwnerEditCutOffWithinTheDeadline(t *testing.T) {
 // as a chunked one passes the cap, even if its sender then stalls. A
 // chunked edit is read, up to the cap.
 func TestOversizedEditIsRefusedAndChunkedIsRead(t *testing.T) {
-	e, addr, puck, block, todo := editServer(t)
+	e, addr, puck, block := editServer(t)
 	if reply := rawClosed(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", maxEditBytes+1))); !strings.HasPrefix(reply, "HTTP/1.1 413") {
 		t.Errorf("declared over the cap: %s", firstLine(reply))
 	}
 	chunked := editHead(t, e, puck, "Transfer-Encoding: chunked\r\n")
-	edit := fmt.Sprintf(`{"edit_id":"edit-deadline-000002","ops":[{"op":"tick","block_id":%q,"todo_id":%q,"base_version":"x"}]}`, block, todo)
+	edit := staleEdit(block, "edit-deadline-000002")
 	if status := rawReply(t, addr, chunked+fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(edit), edit)); status != "HTTP/1.1 409 Conflict" {
 		t.Errorf("a chunked edit: %s", status)
 	}
@@ -154,7 +154,7 @@ func TestOversizedEditIsRefusedAndChunkedIsRead(t *testing.T) {
 // body's end, so this guards the behaviour, not that one line.)
 func TestEditDeadlineEndsWithTheBody(t *testing.T) {
 	ended := make(chan error, 2)
-	e, addr, puck, block, todo := editServer(t, func(h http.Handler) http.Handler {
+	e, addr, puck, block := editServer(t, func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h.ServeHTTP(w, r)
 			ended <- r.Context().Err()
@@ -174,7 +174,7 @@ func TestEditDeadlineEndsWithTheBody(t *testing.T) {
 	replies := bufio.NewReader(conn)
 	send := func(id string) {
 		t.Helper()
-		edit := fmt.Sprintf(`{"edit_id":%q,"ops":[{"op":"tick","block_id":%q,"todo_id":%q,"base_version":"x"}]}`, id, block, todo)
+		edit := staleEdit(block, id)
 		if _, err := io.WriteString(conn, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit)))+edit); err != nil {
 			t.Fatal(err)
 		}

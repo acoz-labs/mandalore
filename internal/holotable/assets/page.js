@@ -44,22 +44,6 @@
     return box;
   }
 
-  function renderTodos(todos) {
-    const list = el("ul", "todos");
-    if (!todos || todos.length === 0) { list.append(el("li", "empty", "No open to-dos.")); return list; }
-    for (const t of todos) {
-      const li = el("li");
-      li.dataset.todo = t.todo_id;
-      li.dataset.version = t.version_id;
-      const b = el("button", "tick", "Done");
-      b.type = "button";
-      li.append(b, document.createTextNode(" "), el("span", "todo-title", t.title));
-      if (t.notes) li.append(el("span", "todo-notes", t.notes));
-      list.append(li);
-    }
-    return list;
-  }
-
   function renderHTML(html) {
     const box = el("div", "content");
     const t = document.createElement("template");
@@ -97,7 +81,7 @@
         section.replaceChildren(renderHTML(b.html || ""), button);
       }
     }
-    else if (b.type === "board" && !section.firstChild) section.replaceChildren(el("div", "board")); else if (!section.firstChild) section.replaceChildren(el("div", b.type === "record" ? "record" : "todos"));
+    else if (b.type === "board" && !section.firstChild) section.replaceChildren(el("div", "board")); else if (!section.firstChild) section.replaceChildren(el("div", "record"));
     place(section);
   }
 
@@ -105,10 +89,9 @@
     const section = sectionOf(data.block_id);
     if (!section) return;
     if (kind === "record") section.replaceChildren(renderRecord(data.view));
-    if (kind === "todos") section.replaceChildren(renderTodos(data.todos));
   }
 
-  // edit sends a tick or an html edit. One the server couldn't take yet
+  // edit sends an html edit. One the server couldn't take yet
   // (503, while its edit slots are busy, or no answer) is sent again, the
   // same body under the same edit_id, after 2 s, doubling to 30 s, never
   // sooner than Retry-After, until it gets another answer.
@@ -135,13 +118,6 @@
   }
 
   blocks.addEventListener("click", (ev) => {
-    const tick = ev.target.closest("button.tick");
-    if (tick) {
-      const li = tick.closest("li");
-      const section = tick.closest("section");
-      edit([{ op: "tick", block_id: section.dataset.block, todo_id: li.dataset.todo, base_version: li.dataset.version }]);
-      return;
-    }
     const open = ev.target.closest("button.edit-html");
     if (open) {
       const section = open.closest("section");
@@ -275,7 +251,6 @@
   source.addEventListener("scene", (ev) => applyElements(JSON.parse(ev.data), true));
   source.addEventListener("elements", (ev) => applyElements(JSON.parse(ev.data), false));
   source.addEventListener("record", (ev) => applyLive("record", JSON.parse(ev.data)));
-  source.addEventListener("todos", (ev) => applyLive("todos", JSON.parse(ev.data)));
   source.addEventListener("open", () => say(""));
   source.addEventListener("error", () => {
     // A stream the server refused (a session ended) doesn't come back.

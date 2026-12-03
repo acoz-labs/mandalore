@@ -1,8 +1,8 @@
 // Package holotable renders a puck's page for the owner's browser and
 // serves its assets (docs/design/3.0/07-pucks-and-holotable.md). Agent-
 // written HTML is sanitized again on every serve and inserted as markup the
-// allowlist kept; every other piece of signet text (titles, records,
-// to-dos) is a text value the template escapes. The page runs only
+// allowlist kept; every other piece of signet text (titles, records) is
+// a text value the template escapes. The page runs only
 // Mandalore's own script, loaded by nonce.
 package holotable
 
@@ -124,7 +124,6 @@ type Block struct {
 	// labelled; never set from anything else.
 	HTML   template.HTML
 	Record *memory.RecordView
-	Todos  []memory.Todo
 	// Elements is a board's count of live elements.
 	Elements int
 }
@@ -308,5 +307,4 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 {{if eq .Type "html"}}<div class="content">{{.HTML}}</div>
 {{else if eq .Type "record"}}<div class="record">{{with .Record}}{{if eq .State "withdrawn"}}<p class="withdrawn">This record was withdrawn.</p>{{else if eq .State "missing"}}<p class="withdrawn">This record isn't in this signet.</p>{{else}}{{if eq .State "conflict"}}<p class="conflict">This record is in conflict: its current versions differ.</p>{{end}}{{range .Heads}}<article class="head"><h2>{{.Summary}}</h2><p class="body">{{.Body}}</p><p class="provenance">{{.Actor}}{{if .Harness}} via {{.Harness}}{{end}}, {{.At}}</p></article>{{end}}{{end}}{{end}}</div>
 {{else if eq .Type "board"}}<div class="board"><p class="board-note">Loading the board ({{.Elements}} elements)…</p></div>
-{{else if eq .Type "todos"}}<ul class="todos">{{range .Todos}}<li data-todo="{{.TodoID}}" data-version="{{.VersionID}}"><button type="button" class="tick">Done</button> <span class="todo-title">{{.Title}}</span>{{with .Notes}}<span class="todo-notes">{{.}}</span>{{end}}</li>{{else}}<li class="empty">No open to-dos.</li>{{end}}</ul>
 {{end}}</section>{{end}}`))
