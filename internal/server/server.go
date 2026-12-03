@@ -62,6 +62,9 @@ type Server struct {
 	adopting  sync.WaitGroup
 	// ingest counts push ingest's refusals and each source's batches.
 	ingest ingestGate
+	// life is Start's context: work that must outlive a request (a push's
+	// commit) stops with the server, not with its client.
+	life context.Context
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. yielded is a test hook, called while it waits.
@@ -293,6 +296,7 @@ func (s *Server) Close() error {
 // anything written while the server was down, then starts the backup loops
 // and canon refresh. It returns once every snapshot is taken.
 func (s *Server) Start(ctx context.Context) {
+	s.life = ctx
 	// Compile PDFium into its cache before an attachment needs it.
 	if s.extractor != nil && s.config.ExtractWarm {
 		s.upkeeping.Add(1)

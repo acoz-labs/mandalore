@@ -671,7 +671,10 @@ their items, the admin commands below manage sources, and the server pulls
     `run_id`), `{"full_replace": "stage", "run_id": …, "items": [ITEM…]}`,
     then `{"full_replace": "commit", "run_id": …}`, or `"abort"`. The
     previous items stay until commit. A pushed full replace has 30 minutes
-    (`push_deadline_minutes`).
+    (`push_deadline_minutes`). A commit finishes even if the client goes
+    away; retrying the same `commit` answers with its counts. While a full
+    replace runs, other requests for the source are `source.busy`, naming
+    the run, so a client that lost its `run_id` can abort it.
 
   An ITEM is `{"external_id", "kind" (a record kind or "document"),
   "title", "text", "topic"?, "author"?, "at"? (RFC 3339), "locator"?}`;

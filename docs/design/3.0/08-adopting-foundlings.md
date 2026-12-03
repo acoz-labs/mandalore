@@ -342,6 +342,20 @@ provenance.
   loopback peer; the MCP verifier never reads `ingest_tokens`; a request
   with an `Origin` header is refused. Tests try an ingest token at MCP and
   an OAuth access token at `/ingest/` on a real OAuth server.
+- **A commit outlives its client.** A push request's apply runs on the
+  server's lifetime, not the request's: a client that goes away
+  mid-commit (a client timeout, the tunnel's origin timeout) doesn't stop
+  it part way. A retried `commit` of a run already done answers 200 with
+  that run's counts. The pull manager's minute also finishes a push
+  source's commit left part way. A `begin` or batch while the source's
+  full replace runs is `source.busy`, naming that run, so a client that
+  lost its `run_id` can abort it.
+- **The failure bound** counts refusals over a sliding 60 seconds, so no
+  burst fits through at a minute's edge.
+- **An inactive source.** A valid token for a paused or removed-then-
+  unrevoked source gets `409 source.unavailable` after authentication,
+  not `unauthorized` (removal revokes the source's tokens, so a removed
+  source's token is `unauthorized`).
 - **Codes.** `unauthorized`, `limit.exceeded`, `source.busy`,
   `source.unavailable`, `run.ended` and `input.invalid` (naming the
   field); anything else is `internal`, with the detail in the log.

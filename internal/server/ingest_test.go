@@ -2,15 +2,19 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
@@ -399,5 +403,179 @@ func TestLargestPushMemory(t *testing.T) {
 	t.Logf("a %d MiB push raised the heap by at most %d MiB", len(raw)>>20, grew)
 	if grew > 512 {
 		t.Fatalf("a 16 MiB push took %d MiB of heap", grew)
+	}
+}
+
+// A client that goes away mid-commit doesn't leave the source half
+// applied: the commit runs on the server's lifetime and finishes, and the
+// client's retried commit answers with its counts (#349 PR 2 attacker
+// pass: before, the commit stopped with the request and the retry said
+// run.ended).
+func TestPushCommitOutlivesItsClient(t *testing.T) {
+	e, _ := startPush(t)
+	e.push(t, "pushed", e.token, map[string]any{"upserts": []any{item("a", "apple"), item("b", "birch")}})
+	_, out := e.push(t, "pushed", e.token, map[string]any{"full_replace": "begin"})
+	run := out["result"].(map[string]any)["run_id"].(string)
+	e.push(t, "pushed", e.token, map[string]any{"full_replace": "stage", "run_id": run, "items": []any{item("a", "apple two"), item("c", "cedar"), item("d", "dogwood")}})
+	runner := e.s.signets["/mcp"].adoption
+	runner.SliceItems = 1
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	runner.Sleep = func(time.Duration) {
+		once.Do(func() {
+			cancel() // the client goes away after the first slice
+			time.Sleep(50 * time.Millisecond)
+		})
+	}
+	t.Cleanup(func() { runner.Sleep = func(time.Duration) {} })
+	raw, _ := json.Marshal(map[string]any{"full_replace": "commit", "run_id": run})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.h.URL+ingestPrefix+"pushed", bytes.NewReader(raw))
+	req.Host = "memory.example.com"
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+	want := map[string]string{"a": "apple two", "c": "cedar", "d": "dogwood"}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		got := e.adopted(t, "pushed")
+		if fmt.Sprint(got) == fmt.Sprint(want) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the commit didn't finish after its client left: %v", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		if _, pending, _ := runner.Pending(context.Background(), "pushed"); !pending {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	status, out := e.push(t, "pushed", e.token, map[string]any{"full_replace": "commit", "run_id": run})
+	counts, _ := out["result"].(map[string]any)["counts"].(map[string]any)
+	if status != 200 || counts["upserted"].(float64) != 3 || counts["deleted"].(float64) != 1 {
+		t.Fatalf("the retried commit: %d %v", status, out)
+	}
+}
+
+// The order auth, then rate, then lock, then body: a second request while
+// a slow body holds the source is refused at once, before the first ends;
+// a request without a valid token is answered and closed without its body
+// being read.
+func TestPushOrder(t *testing.T) {
+	e, _ := startPush(t)
+	addr := serveHTTP(t, e.s)
+	const size = 4000
+	head := fmt.Sprintf("POST %spushed HTTP/1.1\r\nHost: memory.example.com\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", ingestPrefix, e.token, size)
+	slow, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	io.WriteString(slow, head+"{")
+	// Wait until the slow request holds the source.
+	runner := e.s.signets["/mcp"].adoption
+	// A test bound, not a timing assertion: a regression that reads the
+	// body before taking the lock fails here instead of hanging.
+	held := time.Now().Add(30 * time.Second)
+	for {
+		unlock, ok := runner.TryLock("pushed")
+		if !ok {
+			break
+		}
+		unlock()
+		if time.Now().After(held) {
+			t.Fatal("the slow request never took the source's lock before its body was in")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+ingestPrefix+"pushed", strings.NewReader(`{"upserts":[{"external_id":"a","kind":"document","title":"A","text":"x"}]}`))
+	req.Host = "memory.example.com"
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("a request during a slow one: %d", resp.StatusCode)
+	}
+	if _, ok := runner.TryLock("pushed"); ok {
+		t.Fatal("the slow request ended before the second was answered")
+	}
+	// No token: answered and closed with none of the body sent.
+	bare, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bare.Close()
+	io.WriteString(bare, fmt.Sprintf("POST %spushed HTTP/1.1\r\nHost: memory.example.com\r\nContent-Length: %d\r\n\r\n", ingestPrefix, size))
+	bare.SetReadDeadline(time.Now().Add(30 * time.Second))
+	reply, err := io.ReadAll(bare)
+	if !strings.HasPrefix(string(reply), "HTTP/1.1 401") {
+		t.Fatalf("without a token, before any body byte: %q %v", reply, err)
+	}
+}
+
+// A token names its signet: the same source ID in two signets, each push
+// lands in its own token's signet.
+func TestPushTokenNamesItsSignet(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "one"), testfixture.NewServerSignet(t, "two"))
+	st, err := openServerDB(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	tokens := map[string]string{}
+	for _, slug := range []string{"a", "b"} {
+		r, err := AdoptAdd(c, slug, AdoptAddInput{ID: "pushed", Name: "Pushed", Description: "Synthetic", Adapter: "push"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens[slug] = r.IngestToken
+	}
+	s, h, _ := startServer(t, c)
+	e := &pushEnv{s: s, h: h}
+	for slug, token := range tokens {
+		if status, out := e.push(t, "pushed", token, map[string]any{"upserts": []any{item("from-"+slug, slug)}}); status != 200 {
+			t.Fatalf("%s: %d %v", slug, status, out)
+		}
+	}
+	for _, slug := range []string{"a", "b"} {
+		g := s.signetBySlug(slug)
+		var ids []string
+		rows, _ := g.adoption.Store().DB().Reader().Query("SELECT external_id FROM adopted_items")
+		for rows.Next() {
+			var id string
+			rows.Scan(&id)
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if len(ids) != 1 || ids[0] != "from-"+slug {
+			t.Fatalf("signet %s holds %v", slug, ids)
+		}
+	}
+}
+
+// The failure bound is a sliding minute: no burst fits through at a
+// minute's edge, and the window frees as refusals age.
+func TestIngestFailureWindow(t *testing.T) {
+	var g ingestGate
+	start := time.Date(2026, 1, 1, 0, 0, 59, 0, time.UTC) // a second before a minute's edge
+	for i := 0; i < ingestFailuresPerMinute; i++ {
+		if ok, _ := g.failed(start); !ok {
+			t.Fatalf("refusal %d", i)
+		}
+	}
+	if ok, _ := g.failed(start.Add(2 * time.Second)); ok {
+		t.Fatal("the bound reset at the minute's edge")
+	}
+	if ok, _ := g.failed(start.Add(61 * time.Second)); !ok {
+		t.Fatal("the window didn't free")
+	}
+	if got := logText("line sep‮override\x00" + strings.Repeat("é", 100)); strings.ContainsAny(got, " ‮\x00") || len(got) > 128 || !utf8.ValidString(got) {
+		t.Fatalf("logText: %q", got)
 	}
 }

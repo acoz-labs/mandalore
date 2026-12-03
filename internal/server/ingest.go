@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/adoption"
 	"github.com/acoz-labs/mandalore/internal/api"
@@ -47,25 +49,34 @@ var ingestReadDeadline = 60 * time.Second
 // resets them.
 type ingestGate struct {
 	mu        sync.Mutex
-	minute    time.Time // the current minute of the failure counter
-	failures  int
+	seconds   [60]int   // refusals in each of the last 60 seconds
+	stamps    [60]int64 // the Unix second each slot counts
 	loggedAt  time.Time
 	perSource map[string][]time.Time // slug, NUL, source → accepted requests in the last minute
 }
 
 // failed counts a refused request and says whether the server-wide bound
-// still allows a full answer, and whether to log this one.
+// (refusals in the last 60 seconds, a sliding window) still allows a full
+// answer, and whether to log this one.
 func (g *ingestGate) failed(now time.Time) (answer, log bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if m := now.Truncate(time.Minute); !m.Equal(g.minute) {
-		g.minute, g.failures = m, 0
+	sec := now.Unix()
+	slot := int(sec % 60)
+	if g.stamps[slot] != sec {
+		g.stamps[slot], g.seconds[slot] = sec, 0
 	}
-	g.failures++
+	g.seconds[slot]++
+	total := 0
+	for i := range g.seconds {
+		if sec-g.stamps[i] < 60 {
+			total += g.seconds[i]
+		}
+	}
 	if now.Sub(g.loggedAt) >= time.Second {
 		g.loggedAt, log = now, true
 	}
-	return g.failures <= ingestFailuresPerMinute, log
+	return total <= ingestFailuresPerMinute, log
 }
 
 // allow counts an authenticated request against its source's budget.
@@ -177,7 +188,15 @@ func (s *Server) serveIngest(w http.ResponseWriter, r *http.Request) {
 		ingestFailure(w, http.StatusBadRequest, "input.invalid", "The body must be one JSON object with only the documented fields.")
 		return
 	}
-	result, err := s.applyIngest(r.Context(), g, sourceID, in)
+	// The apply, a commit's slices above all, runs on the server's
+	// lifetime: a client that goes away mid-commit doesn't stop it part
+	// way. It stops between slices only when the server stops (and resumes
+	// from staging at the next start).
+	life := s.life
+	if life == nil {
+		life = context.Background()
+	}
+	result, err := s.applyIngest(life, g, sourceID, in)
 	if err != nil {
 		s.ingestError(w, slug, sourceID, err)
 		return
@@ -205,10 +224,8 @@ func (s *Server) ingestAuth(r *http.Request, sourceID string) (string, *signet, 
 	if source != sourceID {
 		return "", nil, false
 	}
-	for _, g := range s.signets {
-		if g.config.Slug == slug {
-			return slug, g, true
-		}
+	if g := s.signetBySlug(slug); g != nil {
+		return slug, g, true
 	}
 	return "", nil, false
 }
@@ -251,8 +268,14 @@ func (s *Server) applyIngest(ctx context.Context, g *signet, sourceID string, in
 	if id, pending, err := run.Pending(ctx, sourceID); err != nil {
 		return out, err
 	} else if pending {
-		if _, err := run.Finish(ctx, id); err != nil {
+		c, err := run.Finish(ctx, id)
+		if err != nil {
 			return out, err
+		}
+		if in.FullReplace == "commit" && in.RunID == id {
+			// A retried commit of the run just finished: its answer.
+			out.RunID, out.Counts = id, &c
+			return out, nil
 		}
 	}
 	batch := len(in.Upserts) > 0 || len(in.Deletes) > 0
@@ -281,6 +304,12 @@ func (s *Server) applyIngest(ctx context.Context, g *signet, sourceID string, in
 		return out, run.Stage(ctx, in.RunID, in.Items, 0)
 	case (in.FullReplace == "commit" || in.FullReplace == "abort") && len(in.Items) == 0:
 		if err := ownRun(ctx, run, in.RunID, sourceID); err != nil {
+			// A retried commit of a run already done answers as it did.
+			if source, r, rerr := run.Store().AdoptionRunByID(in.RunID); in.FullReplace == "commit" && rerr == nil && source == sourceID &&
+				r.State == "done" && r.Kind == "full-replace" {
+				out.RunID, out.Counts = in.RunID, r.Counts
+				return out, nil
+			}
 			return out, err
 		}
 		out.RunID = in.RunID
@@ -313,7 +342,15 @@ func (s *Server) ingestError(w http.ResponseWriter, slug, sourceID string, err e
 		ingestFailure(w, http.StatusBadRequest, "input.invalid", inv.Error())
 	case errors.As(err, &lim):
 		ingestFailure(w, http.StatusRequestEntityTooLarge, "limit.exceeded", lim.Error())
-	case errors.Is(err, adoption.ErrBusy), errors.Is(err, memory.ErrRunActive), errors.Is(err, adoption.ErrCommitPending), errors.Is(err, memory.ErrWriterBusy):
+	case errors.Is(err, memory.ErrRunActive):
+		msg := "This source has a run in progress; retry shortly."
+		if g := s.signetBySlug(slug); g != nil {
+			if id, ok, _ := g.adoption.Store().RunningAdoptionRun(sourceID); ok {
+				msg = "This source's full replace " + id + " is in progress: stage and commit it, abort it, or let it pass its deadline."
+			}
+		}
+		ingestFailure(w, http.StatusConflict, "source.busy", msg)
+	case errors.Is(err, adoption.ErrBusy), errors.Is(err, adoption.ErrCommitPending), errors.Is(err, memory.ErrWriterBusy):
 		ingestFailure(w, http.StatusConflict, "source.busy", "This source has a run in progress; retry shortly.")
 	case errors.Is(err, adoption.ErrNoRun), errors.Is(err, memory.ErrRunEnded), errors.Is(err, adoption.ErrDeadline):
 		ingestFailure(w, http.StatusConflict, "run.ended", "That full replace isn't running (never begun, ended, aborted or past its deadline); begin another.")
@@ -325,15 +362,28 @@ func (s *Server) ingestError(w http.ResponseWriter, slug, sourceID string, err e
 	}
 }
 
-// logText is untrusted text cut for one log line.
+// logText is untrusted text cut for one log line: at most 128 bytes on a
+// character boundary, with control, separator and format characters
+// replaced.
 func logText(s string) string {
-	if len(s) > 128 {
-		s = s[:128]
+	for len(s) > 128 {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
 	}
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Cf) || r == utf8.RuneError {
 			return '?'
 		}
 		return r
 	}, s)
+}
+
+// signetBySlug is the served signet with this slug, or nil.
+func (s *Server) signetBySlug(slug string) *signet {
+	for _, g := range s.signets {
+		if g.config.Slug == slug {
+			return g
+		}
+	}
+	return nil
 }
