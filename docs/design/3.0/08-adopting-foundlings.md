@@ -190,6 +190,68 @@ provenance.
   allow-list with the search changes that fuse them with records (PR 5),
   not before, so no vectors are computed for items nothing ranks yet.
 
+### Build decisions (#349 PR 3)
+
+- **Scheduling.** One loop per server looks for due sources every
+  minute. A canon source is due every `canon_refresh_minutes` (default
+  10) since its last full replace began. A legacy source is due once at
+  its pin, and again after its settings change; it counts as synced once a
+  done full replace *began* after its settings last changed (so a repin
+  during a pull runs again at the new pin), or when the change was that
+  run's own first pin. Until then a failed run is retried every
+  `canon_refresh_minutes` (the plan review's low: without it, a legacy
+  source whose first run failed would never converge). Sources added by
+  the admin CLI are seen on the next minute, with no restart. The rule
+  compares run times with write times, both wall clock; a clock stepped
+  back delays canon pulls until it catches up.
+- **Queued pulls.** A due source waits for a slot before it takes its
+  run lock, so a source queued behind four pulls doesn't refuse a push or
+  a manual sync. Each minute also fails any run left staging past its
+  deadline (a push client that went away), so its source isn't blocked
+  until a restart. Every failure of a pull ends its run, a shutdown
+  included.
+- **Concurrency.** At most four pulls at once across the server, each
+  holding its source's run lock (a push to the source is refused while it
+  runs), each reading under the pull deadline without the writer. The
+  commit isn't bound by the deadline; once begun it finishes, stopping
+  only between slices when the server stops (it resumes from staging at
+  the next start). One commit or batch per signet applies at a time (a pull
+  waits for that turn at most a minute, holding its slot; past it the
+  commit stays pending and resumes on the source's next pull, and a batch
+  is refused as busy), and
+  its writes wait for the writer up to 2 s behind any write rather than
+  failing at once; tool writes wait out only adoption writes, so they
+  compete with one adoption writer, not four.
+- **The folder adapter** is 2.x's folder reader, exported from the 2.x
+  foundling package rather than copied, with its rules and open discipline
+  unchanged: two walks that must match, every component `Lstat`ed, files
+  opened `O_NOFOLLOW|O_NONBLOCK` under `os.Root` and checked with
+  `SameFile`, depth 64, 30,000 entries, 4 MiB a file, 10,000 files and
+  64 MiB a source. A symlink or special file anywhere refuses the whole
+  folder, as in 2.x. Only Markdown and plain text become items; JSON files
+  are read for the digest only, so a 2.x pin verifies. These bounds are
+  below the defaults above, so a folder source holds at most 10,000 files
+  and 64 MiB. A root that overlaps the signet's folder or local directory
+  is refused at read time, on the resolved path, as well as in the
+  configuration: every signet's folder (holding its local directory) and
+  the state directory. A deviation from 2.x (#356 review): a regular
+  file with several names (a hard link) must have every name inside the
+  walk, or the folder is refused as `source.changed`, since a link could
+  otherwise read any file on the same volume the server can read,
+  including the server's own state. Links whose names all stay inside
+  read as in 2.x, so their 2.x pins still verify; a pin that covered a
+  link to an outside file, or one whose other name sits under an excluded
+  directory such as `.git`, is refused, which is the safe direction.
+  The 2.x foundling tools' own reads are unchanged until they go. Only one walk's documents are held at a
+  time, and each is released as it becomes an item, so a pull holds about
+  64 MiB at most. A file that goes or changes mid-walk fails the run as
+  `source.changed`; a missing root as `source.unavailable`.
+- **A legacy folder's first pin** is recorded by the commit that
+  adopts its items, with a settings revision ("first sync's pin"), so the
+  pin and the items it describes arrive together.
+- **Run log.** Ended runs older than 90 days are pruned daily, keeping
+  each source's latest ended run.
+
 ## Reasons
 
 - One contract for every source keeps the server's job small: adapters and

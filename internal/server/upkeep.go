@@ -108,12 +108,15 @@ const (
 // daily and at every server start.
 const taskDatabaseCheck = "database check"
 
+// adoptionRunDays is how long ended adoption runs are kept; each source's
+// latest ended run stays whatever its age.
+const adoptionRunDays = 90
+
 // observationDays is how long client observation rows are kept.
 const observationDays = 90
 
 // tasks is this build's upkeep. Embedding itself runs in its own worker
-// (embedding.go); adoption syncs and droid jobs come with later PRs and
-// issue 5.
+// (embedding.go), and adoption pulls in their own loop (adoption.go).
 func (s *Server) tasks() []upkeep.Task {
 	var out []upkeep.Task
 	add := func(name, scope string, every time.Duration, heavy bool, run func(context.Context) *upkeep.Result) {
@@ -149,6 +152,13 @@ func (s *Server) tasks() []upkeep.Task {
 		})
 		add("search index", slug, daily, true, func(ctx context.Context) *upkeep.Result { return s.indexUpkeep(ctx, g) })
 		add("droid", slug, hourly, false, func(ctx context.Context) *upkeep.Result { return s.droidUpkeep(g) })
+		add("adoption runs", slug, daily, false, func(ctx context.Context) *upkeep.Result {
+			n, err := store.PruneAdoptionRuns(s.now().UTC().AddDate(0, 0, -adoptionRunDays).UnixNano())
+			if err != nil {
+				return &upkeep.Result{State: serverdb.HealthWarn, Message: "old adoption runs could not be pruned"}
+			}
+			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("pruned %d adoption runs older than %d days, keeping each source's latest", n, adoptionRunDays)}
+		})
 		path := g.config.Database
 		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
 			c, err := memory.CheckDB(path)

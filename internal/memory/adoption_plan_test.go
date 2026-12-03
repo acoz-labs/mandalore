@@ -23,6 +23,8 @@ func TestAdoptionQueriesUseTheirIndexes(t *testing.T) {
 		{"a source's last generation", sqlLastGeneration, "adoption_runs_by_source"},
 		{"a source's last done generation", sqlDoneGeneration, "adoption_runs_by_source"},
 		{"a source's last run", sqlLastRun, "adoption_runs_by_source"},
+		{"a source's last full replace", sqlLastFullStart, "adoption_runs_by_source"},
+		{"a source's last done full replace", sqlLastFullDone, "adoption_runs_by_source"},
 	}
 	args := map[string][]any{}
 	for _, c := range cases {

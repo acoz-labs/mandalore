@@ -5,13 +5,62 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/acoz-labs/mandalore/internal/adoption"
 	"github.com/acoz-labs/mandalore/internal/foundlings"
 )
 
 // AdoptionConfig is a signet's adoption settings that stay on this server.
 type AdoptionConfig struct {
 	Sources map[string]AdoptionSourceConfig `json:"sources,omitempty"`
+	// Limits override note 08's defaults, within the hard maximums.
+	Limits *AdoptionLimits `json:"limits,omitempty"`
+}
+
+// AdoptionLimits are a signet's adoption limits; a zero field keeps the
+// default.
+type AdoptionLimits struct {
+	ItemsPerSource       int   `json:"items_per_source,omitempty"`
+	TextBytesPerItem     int   `json:"text_bytes_per_item,omitempty"`
+	BytesPerRun          int64 `json:"bytes_per_run,omitempty"`
+	PullDeadlineMinutes  int   `json:"pull_deadline_minutes,omitempty"`
+	PushDeadlineMinutes  int   `json:"push_deadline_minutes,omitempty"`
+	PushBatchesPerMinute int   `json:"push_batches_per_minute,omitempty"`
+}
+
+// adoptionLimits are the signet's limits: the defaults with its overrides.
+func (s SignetConfig) adoptionLimits() adoption.Limits {
+	l := adoption.DefaultLimits
+	if s.Adoption == nil || s.Adoption.Limits == nil {
+		return l
+	}
+	o := s.Adoption.Limits
+	if o.ItemsPerSource != 0 {
+		l.ItemsPerSource = o.ItemsPerSource
+	}
+	if o.TextBytesPerItem != 0 {
+		l.TextPerItem = o.TextBytesPerItem
+	}
+	if o.BytesPerRun != 0 {
+		l.BytesPerRun = o.BytesPerRun
+	}
+	if o.PullDeadlineMinutes != 0 {
+		l.PullDeadline = time.Duration(o.PullDeadlineMinutes) * time.Minute
+	}
+	if o.PushDeadlineMinutes != 0 {
+		l.PushDeadline = time.Duration(o.PushDeadlineMinutes) * time.Minute
+	}
+	if o.PushBatchesPerMinute != 0 {
+		l.PushPerMinute = o.PushBatchesPerMinute
+	}
+	return l
+}
+
+// local is a source's local settings, as the adapters take them.
+func (s SignetConfig) local(id string) adoption.Local {
+	c := s.adoptionSource(id)
+	return adoption.Local{Root: c.Root, HTTPSTokenEnv: c.HTTPSTokenEnv, HTTPSTokenUser: c.HTTPSTokenUser}
 }
 
 // AdoptionSourceConfig is one source's local settings.
@@ -30,6 +79,12 @@ var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 func (a *AdoptionConfig) validate(s SignetConfig) error {
 	if a == nil {
 		return nil
+	}
+	if o := a.Limits; o != nil && (o.ItemsPerSource < 0 || o.TextBytesPerItem < 0 || o.BytesPerRun < 0 || o.PullDeadlineMinutes < 0 || o.PushDeadlineMinutes < 0 || o.PushBatchesPerMinute < 0) {
+		return fmt.Errorf("signet %s: adoption limits must be positive", s.Slug)
+	}
+	if err := s.adoptionLimits().Check(); err != nil {
+		return fmt.Errorf("signet %s: %w (items_per_source ≤ 1,000,000; text_bytes_per_item ≤ 1 MiB; bytes_per_run ≤ 2 GiB; pull_deadline_minutes ≤ 60; push_deadline_minutes ≤ 120; push_batches_per_minute ≤ 60)", s.Slug, err)
 	}
 	if len(a.Sources) > 256 {
 		return fmt.Errorf("signet %s allows at most 256 adoption sources", s.Slug)
@@ -89,10 +144,7 @@ func (s SignetConfig) adoptionSource(id string) AdoptionSourceConfig {
 // checkAdoptionRoots refuses an adoption root that overlaps any signet's
 // folder or the state directory, not only its own signet's.
 func (c Config) checkAdoptionRoots() error {
-	dirs := []string{filepath.Clean(c.StateDir)}
-	for _, s := range c.Signets {
-		dirs = append(dirs, filepath.Dir(filepath.Clean(s.Database)))
-	}
+	dirs := c.ownDirectories()
 	for _, s := range c.Signets {
 		if s.Adoption == nil {
 			continue
@@ -109,4 +161,15 @@ func (c Config) checkAdoptionRoots() error {
 		}
 	}
 	return nil
+}
+
+// ownDirectories are the server's own directories no adoption root may
+// overlap: every signet's folder (holding its local directory) and the
+// state directory.
+func (c Config) ownDirectories() []string {
+	dirs := []string{filepath.Clean(c.StateDir)}
+	for _, s := range c.Signets {
+		dirs = append(dirs, filepath.Dir(filepath.Clean(s.Database)))
+	}
+	return dirs
 }
