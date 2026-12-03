@@ -144,10 +144,7 @@ func (s SignetConfig) adoptionSource(id string) AdoptionSourceConfig {
 // checkAdoptionRoots refuses an adoption root that overlaps any signet's
 // folder or the state directory, not only its own signet's.
 func (c Config) checkAdoptionRoots() error {
-	dirs := []string{filepath.Clean(c.StateDir)}
-	for _, s := range c.Signets {
-		dirs = append(dirs, filepath.Dir(filepath.Clean(s.Database)))
-	}
+	dirs := c.ownDirectories()
 	for _, s := range c.Signets {
 		if s.Adoption == nil {
 			continue
@@ -164,4 +161,15 @@ func (c Config) checkAdoptionRoots() error {
 		}
 	}
 	return nil
+}
+
+// ownDirectories are the server's own directories no adoption root may
+// overlap: every signet's folder (holding its local directory) and the
+// state directory.
+func (c Config) ownDirectories() []string {
+	dirs := []string{filepath.Clean(c.StateDir)}
+	for _, s := range c.Signets {
+		dirs = append(dirs, filepath.Dir(filepath.Clean(s.Database)))
+	}
+	return dirs
 }

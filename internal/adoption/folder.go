@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -16,8 +17,9 @@ import (
 // adapters): a directory on the server, read with 2.x's folder reader and
 // rules, unchanged, so a 2.x pin verifies. Markdown and plain text files
 // become documents; JSON files count in the digest but aren't adopted.
-// Avoid names the directories a root may not overlap (the signet's folder
-// and its local directory).
+// Avoid names the directories a root may not overlap: every signet's
+// folder (which holds its local directory) and the state directory,
+// compared as they resolve when the folder is read.
 type Folder struct {
 	Avoid []string
 }
@@ -31,6 +33,13 @@ func (f Folder) Read(ctx context.Context, p Pull, emit func([]Item, int) error) 
 		return Pin{}, fmt.Errorf("%w: no root configured", ErrUnavailable)
 	}
 	snap, err := foundlings.ReadFolder(ctx, p.Local.Root, f.Avoid)
+	if errors.Is(err, foundlings.ErrUnavailable) {
+		if _, serr := os.Lstat(p.Local.Root); serr == nil {
+			// The root is there, so something in it went or was swapped
+			// mid-walk.
+			err = fmt.Errorf("%w: %v", foundlings.ErrChanged, err)
+		}
+	}
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
@@ -61,6 +70,7 @@ func (f Folder) Read(ctx context.Context, p Pull, emit func([]Item, int) error) 
 			continue
 		}
 		text := string(snap.Documents[name])
+		delete(snap.Documents, name) // one copy of each document at a time
 		batch = append(batch, Item{ExternalID: name, Kind: "document", Title: documentTitle(name, text), Text: text, Locator: name})
 		if len(batch) == folderBatch {
 			if err := emit(batch, skipped); err != nil {

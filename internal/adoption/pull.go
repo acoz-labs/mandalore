@@ -67,7 +67,9 @@ type Manager struct {
 	CanonEvery time.Duration
 	Log        *log.Logger
 
-	wg sync.WaitGroup
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	queued map[string]bool
 }
 
 // due says whether a source should pull now.
@@ -81,16 +83,24 @@ func (m *Manager) due(row memory.AdoptionScheduleRow, now time.Time) bool {
 		return stale
 	}
 	// Legacy: synced at its current settings once a done full replace
-	// finished after they last changed.
-	if row.LastDone != 0 && row.LastDone >= row.ChangedAt {
+	// began after they last changed, so a repin during a run reruns. A
+	// change the run made itself (a legacy folder's first pin, recorded
+	// by its commit) counts as synced once that run is done.
+	if row.LastDone != 0 && (row.LastDoneStarted >= row.ChangedAt || row.ChangedByRun && row.LastDone >= row.ChangedAt) {
 		return false
 	}
 	return row.LastStarted < row.ChangedAt || stale
 }
 
-// Tick starts a pull for every due source not already running, and
-// returns without waiting for them. Wait waits.
+// Tick fails expired runs, then starts a pull for every due source not
+// already queued or running, and returns without waiting for them. A
+// queued pull takes a slot before its source's run lock, so a source
+// waiting for a slot isn't locked against a push or a manual sync. Wait
+// waits.
 func (m *Manager) Tick(ctx context.Context) {
+	if err := m.Runner.Sweep(ctx); err != nil {
+		m.Log.Printf("adoption: cannot sweep expired runs: %v", err)
+	}
 	rows, err := m.Store.AdoptionSchedule()
 	if err != nil {
 		m.Log.Printf("adoption: cannot read the schedule: %v", err)
@@ -98,30 +108,63 @@ func (m *Manager) Tick(ctx context.Context) {
 	}
 	now := m.Runner.Now()
 	for _, row := range rows {
-		if !m.due(row, now) {
-			continue
-		}
-		unlock, ok := m.Runner.TryLock(row.Source.ID)
-		if !ok {
+		id := row.Source.ID
+		if !m.due(row, now) || !m.queue(id) {
 			continue
 		}
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
+			defer m.dequeue(id)
+			select {
+			case m.Slots <- struct{}{}:
+				defer func() { <-m.Slots }()
+			case <-ctx.Done():
+				return
+			}
+			unlock, ok := m.Runner.TryLock(id)
+			if !ok {
+				return // a push or a manual sync has it
+			}
 			defer unlock()
-			if _, err := m.pull(ctx, row.Source.ID); err != nil && !errors.Is(err, context.Canceled) {
-				m.Log.Printf("adoption: source %s: %v", row.Source.ID, err)
+			if _, err := m.pull(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
+				m.Log.Printf("adoption: source %s: %v", id, err)
 			}
 		}()
 	}
+}
+
+func (m *Manager) queue(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.queued == nil {
+		m.queued = map[string]bool{}
+	}
+	if m.queued[id] {
+		return false
+	}
+	m.queued[id] = true
+	return true
+}
+
+func (m *Manager) dequeue(id string) {
+	m.mu.Lock()
+	delete(m.queued, id)
+	m.mu.Unlock()
 }
 
 // Wait waits for every pull Tick started.
 func (m *Manager) Wait() { m.wg.Wait() }
 
 // Sync pulls one source now, refusing at once (ErrBusy) if it has a run in
-// progress.
+// progress; it waits for a slot.
 func (m *Manager) Sync(ctx context.Context, sourceID string) (memory.AdoptionCounts, error) {
+	select {
+	case m.Slots <- struct{}{}:
+		defer func() { <-m.Slots }()
+	case <-ctx.Done():
+		return memory.AdoptionCounts{}, ctx.Err()
+	}
 	unlock, ok := m.Runner.TryLock(sourceID)
 	if !ok {
 		return memory.AdoptionCounts{}, ErrBusy
@@ -130,16 +173,11 @@ func (m *Manager) Sync(ctx context.Context, sourceID string) (memory.AdoptionCou
 	return m.pull(ctx, sourceID)
 }
 
-// pull runs one source's pull under its run lock: it finishes a pending
-// commit first, then reads the source into a new full replace and commits.
+// pull runs one source's pull, holding a slot and its run lock: it
+// finishes a pending commit first, then reads the source into a new full
+// replace and commits. Every failure ends the run, so none is left running.
 func (m *Manager) pull(ctx context.Context, sourceID string) (memory.AdoptionCounts, error) {
 	var counts memory.AdoptionCounts
-	select {
-	case m.Slots <- struct{}{}:
-		defer func() { <-m.Slots }()
-	case <-ctx.Done():
-		return counts, ctx.Err()
-	}
 	if runID, pending, err := m.Runner.Pending(ctx, sourceID); err != nil {
 		return counts, err
 	} else if pending {
@@ -157,6 +195,15 @@ func (m *Manager) pull(ctx context.Context, sourceID string) (memory.AdoptionCou
 	if err != nil {
 		return counts, err
 	}
+	fail := func(err error) (memory.AdoptionCounts, error) {
+		code := codeOf(err)
+		// Ended even when ctx has ended (a shutdown), so the run isn't
+		// left running.
+		if aerr := m.Runner.Abort(context.WithoutCancel(ctx), run.RunID, "failed", code, err); aerr != nil && !errors.Is(aerr, ErrNoRun) {
+			m.Log.Printf("adoption: source %s: ending a failed run: %v", sourceID, aerr)
+		}
+		return counts, fmt.Errorf("%s: %w", code, err)
+	}
 	readCtx, cancel := context.WithTimeout(ctx, m.Runner.Limits().PullDeadline)
 	defer cancel()
 	pin, err := adapter.Read(readCtx, Pull{Source: src, Local: m.Local(sourceID)}, func(items []Item, skipped int) error {
@@ -168,20 +215,22 @@ func (m *Manager) pull(ctx context.Context, sourceID string) (memory.AdoptionCou
 	if err == nil && readCtx.Err() != nil {
 		err = readCtx.Err()
 	}
+	if err == nil && src.Mode == "legacy" && src.Pin == "" && pin.Value != "" {
+		err = m.Runner.SetPin(ctx, run.RunID, pin.Algorithm, pin.Value)
+	}
 	if err != nil {
-		code := codeOf(err)
-		if aerr := m.Runner.Abort(ctx, run.RunID, "failed", code, err); aerr != nil && !errors.Is(aerr, ErrNoRun) {
-			m.Log.Printf("adoption: source %s: ending a failed run: %v", sourceID, aerr)
-		}
-		return counts, fmt.Errorf("%s: %w", code, err)
+		return fail(err)
 	}
-	if src.Mode == "legacy" && src.Pin == "" && pin.Value != "" {
-		if err := m.Runner.SetPin(ctx, run.RunID, pin.Algorithm, pin.Value); err != nil {
-			return counts, err
+	// Commit isn't bound by the read's deadline: once begun it finishes,
+	// stopping only between slices when the server stops (it resumes
+	// from staging).
+	counts, err = m.Runner.Commit(ctx, run.RunID)
+	if err != nil && !errors.Is(err, ErrCommitPending) && !errors.Is(err, memory.ErrSourceInactive) && !errors.Is(err, memory.ErrRunEnded) {
+		if _, pending, _ := m.Runner.Pending(context.WithoutCancel(ctx), sourceID); !pending {
+			return fail(err)
 		}
 	}
-	// Commit isn't bound by the read's deadline: once begun it finishes.
-	return m.Runner.Commit(context.WithoutCancel(ctx), run.RunID)
+	return counts, err
 }
 
 // codeOf is the generic code a failed pull records; the detail goes to the

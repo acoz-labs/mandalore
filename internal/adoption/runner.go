@@ -100,6 +100,9 @@ type Runner struct {
 
 	mu    sync.Mutex
 	locks map[string]bool
+	// committing lets one commit or batch of this signet apply at a time,
+	// so tool writes wait out one adoption writer, not several.
+	committing sync.Mutex
 }
 
 // Open opens a signet's runner with its staging database in localDir (the
@@ -313,6 +316,8 @@ func (r *Runner) Commit(ctx context.Context, runID string) (memory.AdoptionCount
 // run done with the counts of the first plan.
 func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCounts, error) {
 	var total memory.AdoptionCounts
+	r.committing.Lock()
+	defer r.committing.Unlock()
 	run, err := r.stage.run(ctx, runID)
 	if err != nil {
 		return total, err
@@ -341,6 +346,9 @@ func (r *Runner) finish(ctx context.Context, runID string) (memory.AdoptionCount
 			return ErrCommitPending
 		}
 		r.Sleep(r.Now().Sub(started)) // leave the writer free as long as the slice held it
+		if ctx.Err() != nil {
+			return ErrCommitPending // the server is stopping; the commit resumes from staging
+		}
 		return nil
 	}
 	for _, op := range []string{"upsert", "delete"} {
@@ -398,6 +406,32 @@ func (r *Runner) applySlice(n int, s memory.AdoptionSlice) (memory.AdoptionCount
 		}
 		r.Sleep(r.Retries[attempt])
 	}
+}
+
+// Sweep fails every run still staging past its deadline (a push client
+// that went away, a pull that never committed), unless its source's run
+// lock is held: that run ends itself.
+func (r *Runner) Sweep(ctx context.Context) error {
+	runs, err := r.stage.runs(ctx)
+	if err != nil {
+		return err
+	}
+	now := r.Now().UnixNano()
+	for _, run := range runs {
+		if run.Committing || now <= run.Deadline {
+			continue
+		}
+		unlock, ok := r.TryLock(run.SourceID)
+		if !ok {
+			continue
+		}
+		err := r.end(run.RunID, "failed", CodeDeadline, nil)
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Pending reports whether a source has a commit to finish.
@@ -528,6 +562,8 @@ func (r *Runner) Batch(ctx context.Context, sourceID string, upserts []Item, del
 	if err != nil {
 		return total, err
 	}
+	r.committing.Lock()
+	defer r.committing.Unlock()
 	var slices []memory.AdoptionSlice
 	cur := memory.AdoptionSlice{SourceID: sourceID, RunID: run.RunID, Generation: run.Generation}
 	bytes := 0

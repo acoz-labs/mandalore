@@ -112,8 +112,9 @@ const (
 	sqlRunningRuns     = "SELECT count(*) FROM adoption_runs WHERE source_id = ? AND state = 'running'"
 	sqlRunState        = "SELECT state FROM adoption_runs WHERE run_id = ?"
 	sqlLastFullStart   = "SELECT coalesce(max(started_at), 0) FROM adoption_runs WHERE source_id = ? AND kind = 'full-replace'"
-	sqlLastFullDone    = "SELECT coalesce(max(finished_at), 0) FROM adoption_runs WHERE source_id = ? AND kind = 'full-replace' AND state = 'done'"
-	sqlLastRun         = `SELECT run_id, kind, state, coalesce(generation, 0), started_at, finished_at, counts, error
+	sqlLastFullDone    = `SELECT coalesce(max(started_at), 0), coalesce(max(finished_at), 0) FROM adoption_runs
+		WHERE source_id = ? AND kind = 'full-replace' AND state = 'done'`
+	sqlLastRun = `SELECT run_id, kind, state, coalesce(generation, 0), started_at, finished_at, counts, error
 		FROM adoption_runs WHERE source_id = ? ORDER BY started_at DESC, run_id DESC LIMIT 1`
 )
 
@@ -743,8 +744,13 @@ func (s *Store) AdoptionSummary(sourceID string) (int, *AdoptionRunSummary, erro
 type AdoptionScheduleRow struct {
 	Source      AdoptionSource
 	LastStarted int64 // 0: never
-	LastDone    int64 // finished_at of the last done full replace; 0: never
-	ChangedAt   int64 // the time of the source's updated_write
+	// LastDoneStarted and LastDone are when the last done full replace
+	// began and finished; 0: never.
+	LastDoneStarted, LastDone int64
+	ChangedAt                 int64 // the time of the source's updated_write
+	// ChangedByRun: that write was a run's own (a legacy folder's first
+	// pin), not the owner's.
+	ChangedByRun bool
 }
 
 // AdoptionSchedule lists every active source with its schedule.
@@ -774,19 +780,22 @@ func (s *Store) AdoptionSchedule() ([]AdoptionScheduleRow, error) {
 			if err := q.QueryRowContext(bg, sqlLastFullStart, id).Scan(&out[i].LastStarted); err != nil {
 				return nil, err
 			}
-			if err := q.QueryRowContext(bg, sqlLastFullDone, id).Scan(&out[i].LastDone); err != nil {
+			if err := q.QueryRowContext(bg, sqlLastFullDone, id).Scan(&out[i].LastDoneStarted, &out[i].LastDone); err != nil {
 				return nil, err
 			}
-			if err := q.QueryRowContext(bg, "SELECT w.at FROM adoption_sources s JOIN writes w ON w.write_id = s.updated_write WHERE s.source_id = ?", id).Scan(&out[i].ChangedAt); err != nil {
+			var via string
+			if err := q.QueryRowContext(bg, "SELECT w.at, w.via FROM adoption_sources s JOIN writes w ON w.write_id = s.updated_write WHERE s.source_id = ?", id).Scan(&out[i].ChangedAt, &via); err != nil {
 				return nil, err
 			}
+			out[i].ChangedByRun = via == string(signetdb.ViaAdoption)
 		}
 		return out, nil
 	})
 }
 
-// PruneAdoptionRuns deletes runs that ended before cutoff, keeping each
-// source's latest ended run, and says how many it deleted.
+// PruneAdoptionRuns deletes runs that ended before cutoff and have a later
+// ended run of their source, so each source keeps its latest ended run,
+// and says how many it deleted.
 func (s *Store) PruneAdoptionRuns(cutoff int64) (int, error) {
 	if s.db == nil {
 		return 0, errors.New("adoption needs a signet.db signet")
@@ -798,8 +807,8 @@ func (s *Store) PruneAdoptionRuns(cutoff int64) (int, error) {
 			return err
 		}
 		res, err := tx.ExecContext(bg, `DELETE FROM adoption_runs WHERE state != 'running' AND finished_at < ?
-			AND run_id NOT IN (SELECT (SELECT r.run_id FROM adoption_runs r WHERE r.source_id = s.source_id AND r.state != 'running'
-				ORDER BY r.started_at DESC, r.run_id DESC LIMIT 1) FROM adoption_sources s)`, cutoff)
+			AND EXISTS (SELECT 1 FROM adoption_runs later WHERE later.source_id = adoption_runs.source_id AND later.state != 'running'
+				AND (later.started_at > adoption_runs.started_at OR later.started_at = adoption_runs.started_at AND later.run_id > adoption_runs.run_id))`, cutoff)
 		if err != nil {
 			return err
 		}

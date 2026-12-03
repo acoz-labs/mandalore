@@ -315,8 +315,14 @@ func ReadFolder(ctx context.Context, root string, avoid []string) (FolderSnapsho
 		return FolderSnapshot{}, err
 	}
 	for _, dir := range avoid {
-		if overlapping(resolved, dir) {
-			return FolderSnapshot{}, classified{"the folder overlaps the signet's own directories", ErrRefused}
+		// An avoided directory is compared as it resolves; one that doesn't
+		// exist can't be overlapped.
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		if overlapping(resolved, real) {
+			return FolderSnapshot{}, classified{"the folder overlaps the server's own directories", ErrRefused}
 		}
 	}
 	source := memory.FoundlingSource{Kind: "local"}
@@ -324,11 +330,13 @@ func ReadFolder(ctx context.Context, root string, avoid []string) (FolderSnapsho
 	if err != nil {
 		return FolderSnapshot{}, err
 	}
+	view := first.View
+	first = nil // only its view is compared: one walk's documents in memory at a time
 	second, err := observeOnce(ctx, source, resolved)
 	if err != nil {
 		return FolderSnapshot{}, err
 	}
-	if first.View != second.View {
+	if view != second.View {
 		return FolderSnapshot{}, ErrChanged
 	}
 	return FolderSnapshot{Documents: second.Documents, Digest: second.View.ContentSHA256, Excluded: second.View.Excluded}, nil

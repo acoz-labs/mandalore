@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 )
 
@@ -148,25 +147,35 @@ func TestLegacyFolderPin(t *testing.T) {
 	}
 }
 
-// A pin 2.x computed for a folder verifies under 3.0, on a folder with
-// each edge case of 2.x's rules.
-func TestTwoXFolderPinVerifies(t *testing.T) {
-	f := newFixture(t, "unused")
+// twoXEdgeDigest is the pin v2.5.1's folder reader (foundlings.Observe at
+// the v2.5.1 tag) computed for edgeFolder's files: a golden value from the
+// released code, so this test fails if 3.0's reading of a folder drifts.
+const twoXEdgeDigest = "a655cd637de991371d8cd8004362bd56128b16aad5d48af920af98d6bf6a9fef"
+
+// edgeFolder writes a folder with each edge case of 2.x's rules: a
+// dotfile, a JSON file, a Markdown file over 256 KiB, a file at depth 40
+// and an excluded directory name.
+func edgeFolder(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
 	write(t, root, ".hidden.md", "a dotfile")
 	write(t, root, "data.json", `{"a":1}`)
 	write(t, root, "big.md", strings.Repeat("x", 300<<10))
 	write(t, root, strings.Repeat("d/", 40)+"deep.md", "# Deep\n\nat depth 40")
 	write(t, root, "plain.txt", "plain")
-	obs, err := foundlings.Observe(bg, memory.FoundlingSource{Kind: "local", Locator: "notes-folder"}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.addSource(t, memory.AdoptionSource{ID: "notes", Adapter: "folder", Mode: "legacy", PinAlgorithm: "sha256", Pin: obs.ContentSHA256})
+	write(t, root, "node_modules/skip.md", "excluded by name")
+	return root
+}
+
+// A pin 2.x recorded for a folder verifies under 3.0.
+func TestTwoXFolderPinVerifies(t *testing.T) {
+	f := newFixture(t, "unused")
+	root := edgeFolder(t)
+	f.addSource(t, memory.AdoptionSource{ID: "notes", Adapter: "folder", Mode: "legacy", PinAlgorithm: "sha256", Pin: twoXEdgeDigest})
 	m := f.manager(t, folderAdapters(f), map[string]string{"notes": root})
 	c, err := m.Sync(bg, "notes")
 	if err != nil {
-		t.Fatalf("a 2.x pin didn't verify: %v", err)
+		t.Fatalf("v2.5.1's pin didn't verify: %v", err)
 	}
 	got := f.items(t, "notes")
 	if len(got) != 2 || got["plain.txt"] == "" || got[strings.Repeat("d/", 40)+"deep.md"] == "" || c.Refused != 1 {
