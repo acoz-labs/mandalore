@@ -35,6 +35,12 @@ covered by that first-prompt fallback.
   fallback counts as `session-start`). `startNotices` splits into a read
   with no side effects and a commit of its one-time state (review finding
   2).
+- **The owner's `/creed` page** (`internal/server/owner.go`; added at the
+  requester's decision during code review): its duties column also reads
+  `installation_duties` within the 14-day window, so an installation fitted
+  through the first-prompt fallback shows `session-start (via first
+  prompt)`. Proof: `TestCreedPage`, which fails when the page goes back to
+  call counts only.
 - **Upkeep** (`internal/server/upkeep.go`): the daily `observations` task
   also deletes `installation_duties` rows whose `seen_at` is older than
   the observation retention (`observationDays`, 90 days), as it does for

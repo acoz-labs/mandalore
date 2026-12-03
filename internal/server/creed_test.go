@@ -321,6 +321,15 @@ func TestCreedPage(t *testing.T) {
 	e.enrollOwner(t)
 	e.server.observations.record("inst-<script>", "a", "memory_save", "", false, e.server.now())
 	e.server.observations.reportVersion("inst-<script>", "a", creed.Version)
+	// An installation fitted through the first-prompt fallback (#368): its
+	// calls show only prompts, its sightings session-start via the first
+	// prompt; one fitted the other way shows it plainly.
+	now := e.server.now()
+	e.server.observations.record("inst-fallback", "a", "memory_context", "prompt", false, now)
+	e.server.observations.sawDuty("inst-fallback", "a", "prompt", false, now)
+	e.server.observations.sawDuty("inst-fallback", "a", "session-start", true, now)
+	e.server.observations.record("inst-direct", "a", "memory_context", "session-start", false, now)
+	e.server.observations.sawDuty("inst-direct", "a", "session-start", false, now)
 	if err := e.server.observations.flush(context.Background(), e.server.state); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +343,8 @@ func TestCreedPage(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatalf("/creed: %d %v", resp.StatusCode, resp.Header)
 	}
-	for _, want := range []string{fmt.Sprintf("The Mandalore Creed, version %d", creed.Version), "inst-&lt;script&gt;", fmt.Sprintf("<td>v%d</td>", creed.Version), "<td>decision</td>"} {
+	for _, want := range []string{fmt.Sprintf("The Mandalore Creed, version %d", creed.Version), "inst-&lt;script&gt;", fmt.Sprintf("<td>v%d</td>", creed.Version), "<td>decision</td>",
+		"<td>session-start (via first prompt), prompt</td>", "<td>session-start</td>"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}

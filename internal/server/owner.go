@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
@@ -480,7 +481,9 @@ type installationRow struct {
 
 // creedPageHandler serves GET /creed to the signed-in owner: the Creed as
 // agents get it, and per installation and signet what the server has seen
-// over the last 14 days (06-creed-and-armorer.md). /creed is a new public
+// over the last 14 days (06-creed-and-armorer.md): calls, and the duties
+// its calls or duty sightings show, session-start marked when a first
+// prompt last covered it (#368). /creed is a new public
 // path, so the 3.0.0 release adds it to the firewall allowlist.
 func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -501,6 +504,12 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
 		return
 	}
+	sightings, err := a.dutySightings(r.Context(), a.now().Add(-observeWindow).UnixNano())
+	if err != nil {
+		rows.Close()
+		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+		return
+	}
 	for rows.Next() {
 		var row installationRow
 		var tools string
@@ -516,8 +525,13 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		seen := strings.Split(tools, ",")
 		var duties []string
+		sighted := sightings[fitKey{row.Installation, row.Signet}]
 		for _, d := range creed.Duties {
-			if slices.ContainsFunc(dutyEvidence[d.ID], func(n string) bool { return slices.Contains(seen, n) }) {
+			last, ok := sighted[d.ID]
+			switch {
+			case ok && last.ViaFirstPrompt:
+				duties = append(duties, d.ID+" (via first prompt)")
+			case ok || slices.ContainsFunc(dutyEvidence[d.ID], func(n string) bool { return slices.Contains(seen, n) }):
 				duties = append(duties, d.ID)
 			}
 		}
@@ -526,4 +540,28 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	a.page(w, http.StatusOK, data)
+}
+
+// dutySightings reads the flushed duty sightings since a time (Unix
+// nanoseconds), by installation and signet.
+func (a *authServer) dutySightings(ctx context.Context, since int64) (map[fitKey]map[string]DutySeen, error) {
+	rows, err := a.state.DB.Reader.QueryContext(ctx, "SELECT installation_id, signet_slug, duty, seen_at, via_first_prompt FROM installation_duties WHERE seen_at >= ?", since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[fitKey]map[string]DutySeen{}
+	for rows.Next() {
+		var k fitKey
+		var duty string
+		var d DutySeen
+		if err := rows.Scan(&k.installation, &k.slug, &duty, &d.SeenAt, &d.ViaFirstPrompt); err != nil {
+			return nil, err
+		}
+		if out[k] == nil {
+			out[k] = map[string]DutySeen{}
+		}
+		out[k][duty] = d
+	}
+	return out, rows.Err()
 }

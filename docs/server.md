@@ -1076,8 +1076,9 @@ The Creed tells a harness when to call which tool. It is compiled into the
 server, served by `creed_get`, the resource `mandalore://creed` and, to the
 signed-in owner, `GET /creed`. That page also lists, per installation and
 signet over the last 14 days, the Creed version it reported, its calls and
-errors, and the duties its calls show, as of the last flush (at most a
-minute old).
+errors, and the duties its calls or duty sightings show, `session-start`
+marked "(via first prompt)" when a first prompt last covered it, as of the
+last flush (at most a minute old).
 
 The server counts calls per installation, signet, UTC day, tool and
 `memory_context` event, with errors, and keeps each installation's

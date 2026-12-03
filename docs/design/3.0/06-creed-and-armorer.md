@@ -204,6 +204,9 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   per installation and signet, so `signet_status`'s `duties_last_seen`
   survives a restart; the daily `observations` task prunes it after 90
   days.
+- The owner's `/creed` page reads the same sightings, so an installation
+  fitted through the first prompt shows `session-start (via first
+  prompt)` there too, not only in `signet_status`.
 
 ## Reasons
 
