@@ -211,23 +211,31 @@ back below step 7, so the earlier steps' upgrade tests keep running.
    Mutations, each shown failing: step 7 without the block retirement;
    without the derived-row cleanup; retiring every `todos` block, removed
    or not.
-3. **No write path produces a to-do row** (requester's item). One test
-   drives every write path on a fresh signet: every write tool including
-   `puck_save` (a `todos` block attempt refused), page edits (`html`,
-   `elements` and a `tick` op, refused), `droid_report` for each job type,
-   `migrate from-2x` on the 2.x fixture, import of an export, and a full
-   search rebuild. It then asserts no `puck_blocks` row of type `todos`
-   and no `search_items` row of class `todo` exists. A second case imports
-   a step-7 archive with a live `todos` block and is refused. The write
-   tools come from the server, not a list in the test: the test reads
-   `tools/list` on a write connection and on a droid connection, keeps
-   each tool the server's own write lists (`internal/server/tools.go`,
-   `tools3.go`, `droid.go`) mark as writing, and fails unless it drove
-   every one, so a new write tool fails the test until it is covered.
+3. **No write path produces a to-do row** (requester's item). Three
+   tests, by where each write path can run, each asserting at the end no
+   `puck_blocks` row of type `todos` that isn't removed and no
+   `search_items` row of class `todo`:
+   - `TestNoWritePathMakesATodo` (server): every write tool, including a
+     `puck_save` with a `todos` block (refused), then a claim and a
+     `droid_report` for every job type in `droid.Types()`, then a full
+     search rebuild. The write tools come from the server, not a list in
+     the test: it reads `tools/list` on a write connection and on a droid
+     connection, keeps each tool the server's own write list (`isWrite`)
+     marks as writing, and fails unless it drove every one, so a new write
+     tool fails the test until it is covered. The calls come from
+     `everyToolCall`, the table `TestEveryToolAnswersWithTheEmbedderDown`
+     already kept of every served tool, moved into a helper both share.
+   - `TestNoPageEditMakesATodo` (server): an `html` edit is written and a
+     `tick` op is refused with 400.
+   - `TestNoMigrationOrImportMakesATodo` (portable): `migrate from-2x` on
+     the 2.x fixture, an export of it and its import (whose search
+     rebuild runs); then a signet with a live `todos` block planted
+     exports, and its import is refused.
+
    Mutations, each shown failing: `todos` restored in `blockTypes` (the
-   block save succeeds and the assertion fails); the database-check rule
-   removed (the import succeeds); one tool dropped from the driven set
-   (the coverage assertion fails).
+   block save succeeds and the row assertion fails); the database-check
+   rule removed (the import succeeds); one tool dropped from the driven
+   set (the coverage assertion fails).
 4. **Migration still passes.** `migrate from-2x` and `migrate verify` on
    the existing 2.x fixtures (their tests in `bin/ci`, and one manual run
    with output in the PR).
