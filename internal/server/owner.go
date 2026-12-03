@@ -495,18 +495,19 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := creedPage{Text: creed.Text()}
+	// Read before the observations query: its rows hold a read connection
+	// until closed, and a second one taken meanwhile can exhaust the pool.
+	sightings, err := a.dutySightings(r.Context(), a.now().Add(-observeWindow).UnixNano())
+	if err != nil {
+		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+		return
+	}
 	since := a.now().Add(-observeWindow).UTC().Format(time.DateOnly)
 	rows, err := a.state.DB.Reader.QueryContext(r.Context(), `SELECT o.installation_id, o.signet_slug, sum(o.calls), sum(o.errors),
 		group_concat(DISTINCT o.tool || CASE WHEN o.event <> '' THEN ':' || o.event ELSE '' END), f.creed_version
 		FROM client_observations o LEFT JOIN installation_fit f ON f.installation_id = o.installation_id AND f.signet_slug = o.signet_slug
 		WHERE o.day >= ? GROUP BY o.installation_id, o.signet_slug ORDER BY o.installation_id, o.signet_slug`, since)
 	if err != nil {
-		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
-		return
-	}
-	sightings, err := a.dutySightings(r.Context(), a.now().Add(-observeWindow).UnixNano())
-	if err != nil {
-		rows.Close()
 		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
 		return
 	}

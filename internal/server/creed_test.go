@@ -328,6 +328,8 @@ func TestCreedPage(t *testing.T) {
 	e.server.observations.record("inst-fallback", "a", "memory_context", "prompt", false, now)
 	e.server.observations.sawDuty("inst-fallback", "a", "prompt", false, now)
 	e.server.observations.sawDuty("inst-fallback", "a", "session-start", true, now)
+	// A sighting older than the 14-day window doesn't show.
+	e.server.observations.sawDuty("inst-fallback", "a", "cite", false, now.Add(-observeWindow-24*time.Hour))
 	e.server.observations.record("inst-direct", "a", "memory_context", "session-start", false, now)
 	e.server.observations.sawDuty("inst-direct", "a", "session-start", false, now)
 	if err := e.server.observations.flush(context.Background(), e.server.state); err != nil {
@@ -354,6 +356,26 @@ func TestCreedPage(t *testing.T) {
 	}
 	if post, _ := e.browser.Post(publicURL+"/creed", "text/plain", nil); post.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("POST /creed: %d", post.StatusCode)
+	}
+	// The page takes one read connection at a time: with all but one of
+	// server.db's read pool held elsewhere, it still answers (#368 review).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for range 3 {
+		conn, err := e.server.state.DB.Reader.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/creed", nil)
+	held, err := e.browser.Do(req)
+	if err != nil {
+		t.Fatalf("/creed with the read pool nearly held: %v", err)
+	}
+	held.Body.Close()
+	if held.StatusCode != http.StatusOK {
+		t.Fatalf("/creed with the read pool nearly held: %d", held.StatusCode)
 	}
 }
 
