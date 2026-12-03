@@ -67,13 +67,26 @@ func plainGit(t *testing.T, dir string, env []string, args ...string) (string, e
 	return string(out), err
 }
 
-// markerScript writes an executable script that creates marker.
+// markerScript writes an executable script that creates marker and exits,
+// reading nothing: a hook, an fsmonitor or an ssh command.
 func markerScript(t *testing.T, path, marker string) {
+	t.Helper()
+	scriptFile(t, path, "#!/bin/sh\ntouch '"+marker+"'\nexit 0\n")
+}
+
+// filterScript writes a clean/smudge filter that creates marker and
+// passes its input through.
+func filterScript(t *testing.T, path, marker string) {
+	t.Helper()
+	scriptFile(t, path, "#!/bin/sh\ntouch '"+marker+"'\nexec cat\n")
+}
+
+func scriptFile(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+marker+"'\ncat\n"), 0o700); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -302,23 +315,31 @@ func TestEveryGitCallIsHardened(t *testing.T) {
 	if len(calls) < 20 {
 		t.Fatalf("only %d Git calls recorded", len(calls))
 	}
+	// The expected hardening, written out here rather than read from the
+	// runner, so dropping anything from the runner fails this test.
+	wantFlags := []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null", "core.askPass=",
+		"core.sshCommand=ssh -oBatchMode=yes", "credential.interactive=false", "credential.helper=", "protocol.allow=never",
+		"protocol.https.allow=always", "protocol.ssh.allow=always", "protocol.ext.allow=never", "fetch.recurseSubmodules=false",
+		"submodule.recurse=false", "http.followRedirects=false"}
+	wantEnv := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL=https:ssh:file"}
 	subs := map[string]bool{}
 	for _, call := range calls {
 		args, env := call[0], call[1]
-		for i := 0; i < len(gitFlags); i += 2 {
-			if !containsPair(args, gitFlags[i], gitFlags[i+1]) {
-				t.Fatalf("a call lacks %s %s: %q", gitFlags[i], gitFlags[i+1], args)
+		for _, flag := range wantFlags {
+			if !containsPair(args, "-c", flag) {
+				t.Fatalf("a call lacks -c %s: %q", flag, args)
 			}
 		}
-		for _, want := range gitEnvFixed {
+		for _, want := range wantEnv {
 			if !slices.Contains(env, want) {
 				t.Fatalf("a call's environment lacks %s", want)
 			}
 		}
 		for _, e := range env {
 			key, _, _ := strings.Cut(e, "=")
-			if strings.HasPrefix(key, "GIT_") && !slices.Contains(gitEnvFixed, e) && key != "GIT_ALLOW_PROTOCOL" {
-				t.Fatalf("a call's environment carries %s", key)
+			if strings.HasPrefix(key, "GIT_") && !slices.Contains(wantEnv, e) {
+				t.Fatalf("a call's environment carries %s", e)
 			}
 		}
 		sub := ""

@@ -64,6 +64,8 @@ var (
 	testAllowFile bool
 	testTransport func(locator string) string
 	gitRecorder   func(args, env []string)
+	// testFlags add configuration for one test (a test server's CA).
+	testFlags []string
 )
 
 const (
@@ -147,6 +149,7 @@ func (g gitCall) run(ctx context.Context, input string, sub string, args ...stri
 	} else {
 		full = append(full, "-c", "protocol.file.allow=never")
 	}
+	full = append(full, testFlags...)
 	full = append(append(full, sub), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = os.TempDir() // never a source's directory

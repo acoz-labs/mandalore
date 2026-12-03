@@ -60,7 +60,7 @@ type Receipt struct {
 	// resumes one.
 	PausedSources []string `json:"paused_sources,omitempty"`
 	Result        string   `json:"result"` // verified or failed
-	Error        string                  `json:"error,omitempty"`
+	Error         string   `json:"error,omitempty"`
 }
 
 // ServerStateReceipt says what server.db received.
