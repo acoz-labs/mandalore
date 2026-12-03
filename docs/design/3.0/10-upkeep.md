@@ -98,7 +98,10 @@ prompts are waiting (as built, they wait before starting).
   `interrupted` (a server stop) or `aborted` says nothing about the
   source and counts neither way. Push sources never warn: their runs end
   as their client decides. Paused and removed sources never warn, and a
-  resumed one is judged on its runs as they stand.
+  resumed one is judged on its runs as they stand. A failed run whose code
+  is `aborted` (its source paused or removed under its commit) counts
+  neither way either. A run still `running`, a commit left pending among
+  them, isn't judged until it ends.
 - **The message** counts the failing sources and names none; the log names
   each with its generic codes, once each time the set changes, and
   `signet_status`'s `adoption_sources` shows each source's last run.

@@ -559,23 +559,28 @@ func (s *Server) adoptionHealth(g *signet, store *memory.Store) *upkeep.Result {
 		s.log.Printf("adoption %s: cannot read adoption runs for health: %v", g.config.Slug, err)
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "adoption runs couldn't be read"}
 	}
-	var seen []string
+	var ids, detail []string
 	for _, f := range failing {
-		seen = append(seen, f.SourceID+" ("+strings.Join(f.Codes, ", ")+")")
+		ids = append(ids, f.SourceID)
+		detail = append(detail, f.SourceID+" ("+strings.Join(f.Codes, ", ")+")")
 	}
+	// Logged when the set of sources changes, not at each new failure.
 	// Only this task reads and writes failingLogged, and a task never
 	// overlaps itself.
-	if now := strings.Join(seen, "; "); now != g.failingLogged {
+	if now := strings.Join(ids, " "); now != g.failingLogged {
 		if now != "" {
-			s.log.Printf("adoption %s: canon sources failing their last %d runs: %s", g.config.Slug, adoptionFailRuns, now)
+			s.log.Printf("adoption %s: canon sources failing their last %d runs: %s", g.config.Slug, adoptionFailRuns, strings.Join(detail, "; "))
 		} else {
 			s.log.Printf("adoption %s: no canon source is failing now", g.config.Slug)
 		}
 		g.failingLogged = now
 	}
-	if len(failing) > 0 {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d canon sources failed their last %d runs; signet_status lists each source's last run",
-			len(failing), adoptionFailRuns)}
+	if n := len(failing); n > 0 {
+		what := fmt.Sprintf("%d canon sources failed their", n)
+		if n == 1 {
+			what = "1 canon source failed its"
+		}
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%s last %d runs; signet_status lists each source's last run", what, adoptionFailRuns)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("no canon source has failed its last %d runs", adoptionFailRuns)}
 }

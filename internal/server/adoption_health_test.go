@@ -34,6 +34,7 @@ func adoptionCheck(t *testing.T, s *Server) *upkeep.Result {
 // source; the log does.
 func TestAdoptionSourcesCheck(t *testing.T) {
 	c := adoptConfig(t)
+	c.Signets[0].Adoption.Sources["old"] = AdoptionSourceConfig{Root: t.TempDir()}
 	add := func(in AdoptAddInput) {
 		t.Helper()
 		in.Name, in.Description = "Synthetic "+in.ID, "Synthetic source"
@@ -43,6 +44,7 @@ func TestAdoptionSourcesCheck(t *testing.T) {
 	}
 	add(AdoptAddInput{ID: "notes", Adapter: "folder", Mode: "canon"})
 	add(AdoptAddInput{ID: "pushed", Adapter: "push"})
+	add(AdoptAddInput{ID: "old", Adapter: "folder", Mode: "legacy"})
 	logs := &syncBuffer{}
 	s, err := newServer(c, logs, fastTiming)
 	if err != nil {
@@ -72,7 +74,7 @@ func TestAdoptionSourcesCheck(t *testing.T) {
 		if r.State != want {
 			t.Fatalf("%s: %s (%s), want %s", why, r.State, r.Message, want)
 		}
-		if strings.Contains(r.Message, "notes") || strings.Contains(r.Message, "pushed") {
+		if strings.Contains(r.Message, "notes") || strings.Contains(r.Message, "pushed") || strings.Contains(r.Message, "old") {
 			t.Fatalf("the message names a source: %s", r.Message)
 		}
 	}
@@ -83,7 +85,7 @@ func TestAdoptionSourcesCheck(t *testing.T) {
 	expect(serverdb.HealthOK, "two failures")
 	run("notes", "failed", "deadline")
 	expect(serverdb.HealthWarn, "three failures")
-	if r := adoptionCheck(t, s); r.Message != "1 canon sources failed their last 3 runs; signet_status lists each source's last run" {
+	if r := adoptionCheck(t, s); r.Message != "1 canon source failed its last 3 runs; signet_status lists each source's last run" {
 		t.Fatalf("message: %s", r.Message)
 	}
 	if got := logs.String(); !strings.Contains(got, "canon sources failing their last 3 runs: notes (deadline, source.unavailable, source.unavailable)") ||
@@ -96,22 +98,26 @@ func TestAdoptionSourcesCheck(t *testing.T) {
 		t.Fatalf("no recovery log:\n%s", logs.String())
 	}
 
-	// A server stop or an abort isn't the source failing: the streak
-	// counts past them.
+	// A server stop, an abort, or a commit ended because its source was
+	// paused under it isn't the source failing: the streak counts past
+	// them.
 	run("notes", "failed", "source.changed")
 	run("notes", "failed", "interrupted")
 	run("notes", "aborted", "aborted")
+	run("notes", "failed", "aborted")
 	run("notes", "failed", "source.changed")
-	expect(serverdb.HealthOK, "two failures around an interruption and an abort")
+	expect(serverdb.HealthOK, "two failures around an interruption and aborts")
 	run("notes", "failed", "source.changed")
-	expect(serverdb.HealthWarn, "three failures around an interruption and an abort")
+	expect(serverdb.HealthWarn, "three failures around an interruption and aborts")
 
-	// A push source's failures are its client's.
+	// A push source's failures are its client's, and a legacy source isn't
+	// canon.
 	for range 4 {
-		run("pushed", "failed", "aborted")
+		run("pushed", "failed", "internal")
+		run("old", "failed", "source.unavailable")
 	}
-	if r := adoptionCheck(t, s); !strings.HasPrefix(r.Message, "1 canon sources") {
-		t.Fatalf("a push source counted: %s", r.Message)
+	if r := adoptionCheck(t, s); !strings.HasPrefix(r.Message, "1 canon source failed") {
+		t.Fatalf("a push or legacy source counted: %s", r.Message)
 	}
 
 	// Paused, then removed: never warns.
@@ -192,7 +198,7 @@ func TestAdoptionSourcesHealthSurfaces(t *testing.T) {
 	found := false
 	for _, raw := range st["health"].([]any) {
 		r := raw.(map[string]any)
-		if r["check"] == taskAdoptionSources && r["state"] == serverdb.HealthWarn && strings.Contains(r["message"].(string), "failed their last 3 runs") {
+		if r["check"] == taskAdoptionSources && r["state"] == serverdb.HealthWarn && strings.Contains(r["message"].(string), "failed its last 3 runs") {
 			found = true
 		}
 	}

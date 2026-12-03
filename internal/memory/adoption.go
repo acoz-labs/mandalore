@@ -939,9 +939,9 @@ type FailingSource struct {
 
 // FailingCanonSources lists the active canon sources the server pulls
 // (not push sources) whose last n counted runs all failed (10-upkeep.md,
-// health). A run that is still running, was aborted, or was failed as
-// interrupted by a server stop counts neither way: it says nothing about
-// the source. Each source's runs are read newest first by the
+// health). A run that is still running, was aborted, or failed as
+// interrupted (a server stop) or aborted (the source paused or removed
+// under its commit) counts neither way: it says nothing about the source. Each source's runs are read newest first by the
 // (source_id, started_at) index.
 func (s *Store) FailingCanonSources(n int) ([]FailingSource, error) {
 	if s.db == nil {
@@ -954,9 +954,7 @@ func (s *Store) FailingCanonSources(n int) ([]FailingSource, error) {
 		}
 		var out []FailingSource
 		for _, id := range ids {
-			rows, err := q.QueryContext(bg, `SELECT state, coalesce(error, '') FROM adoption_runs
-				WHERE source_id = ? AND state IN ('done', 'failed') AND NOT (state = 'failed' AND coalesce(error, '') = ?)
-				ORDER BY started_at DESC LIMIT ?`, id, adoptionInterrupted, n)
+			rows, err := q.QueryContext(bg, sqlCountedRuns, id, adoptionInterrupted, adoptionAborted, n)
 			if err != nil {
 				return nil, err
 			}
@@ -984,6 +982,16 @@ func (s *Store) FailingCanonSources(n int) ([]FailingSource, error) {
 	})
 }
 
-// adoptionInterrupted is the code a run gets when a server stop ends it
-// (adoption.CodeInterrupted).
-const adoptionInterrupted = "interrupted"
+// adoptionInterrupted and adoptionAborted are the codes of a run a server
+// stop ended, and of a commit whose source was paused or removed under it
+// (adoption.CodeInterrupted, adoption.CodeAborted).
+const (
+	adoptionInterrupted = "interrupted"
+	adoptionAborted     = "aborted"
+)
+
+// sqlCountedRuns reads a source's last counted runs, newest first, by the
+// (source_id, started_at) index; rowid breaks a tie in start time.
+const sqlCountedRuns = `SELECT state, coalesce(error, '') FROM adoption_runs
+	WHERE source_id = ? AND state IN ('done', 'failed') AND NOT (state = 'failed' AND coalesce(error, '') IN (?, ?))
+	ORDER BY started_at DESC, rowid DESC LIMIT ?`

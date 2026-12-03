@@ -25,10 +25,14 @@ func TestAdoptionQueriesUseTheirIndexes(t *testing.T) {
 		{"a source's last run", sqlLastRun, "adoption_runs_by_source"},
 		{"a source's last full replace", sqlLastFullStart, "adoption_runs_by_source"},
 		{"a source's last done full replace", sqlLastFullDone, "adoption_runs_by_source"},
+		{"a source's last counted runs", sqlCountedRuns, "adoption_runs_by_source"},
 	}
 	args := map[string][]any{}
 	for _, c := range cases {
-		args[c.name] = []any{"docs", "a.md"}[:countArgs(c.query)]
+		args[c.name] = []any{"docs", "a.md"}[:min(2, countArgs(c.query))]
+		if c.query == sqlCountedRuns {
+			args[c.name] = []any{"docs", adoptionInterrupted, adoptionAborted, 3}
+		}
 		if problem := indexed(queryPlan(t, db, c.query, args[c.name]...), []string{c.index}); problem != "" {
 			t.Errorf("%s %s:\n%s", c.name, problem, queryPlan(t, db, c.query, args[c.name]...))
 		}
