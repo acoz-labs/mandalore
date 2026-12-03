@@ -35,7 +35,7 @@ and the lead hears before the PR goes up. `server.db` needs no step.
 | 2 | Push ingest: `POST /ingest/<source-id>`, per-source tokens, auth before the rate count, refusal at once while a source is busy, batch, body, read-deadline and rate limits, generic refusals with detail in the log | 6; 7 again through HTTP (a push run aborted, timed out, or cut off mid-body) | 1 |
 | 3 | Scheduled pulls and the `folder` adapter (2.x's folder reader, moved): the per-signet `adoption` config section, the pull manager (one run per source, at most four at once, a deadline per run, the writer held only for the final apply), legacy and canon folders | 1 (folder row), 5 (folder symlink, FIFO swap, oversized item, text with instructions, non-text file), 7 (a pull that errors or times out) | 1 |
 | 4 | The `git` (pinned legacy) and `signet2` (canon) adapters on one hardened Git runner; migration keeps what the 2.x server served; migrated 2.x registrations sync under 3.0 | 1 (signet2 and git rows), 4, 5 (global and system config, hook, filter, repository config, submodule, LFS pointer, Git symlink, each with its control, plus the runner's recorder) | 3 |
-| 5 | The 3.0 surface: `search` (`in: ["adopted"]`, `source` filter, adopted hits at class weight 0.8), `get` on an adopted item, `memory_context`'s adopted quarter, sources in `signet_status`, `memory_save`'s `derived_from`; the nine foundling tools, the canon refresh loop and `server canon refresh` removed; the Creed raised to version 7 | 2, 3 | 1, 4 |
+| 5 | The 3.0 surface: `search` (`in: ["adopted"]`, `source` filter, adopted hits at class weight 0.8), `get` on an adopted item, `memory_context`'s adopted quarter, sources in `signet_status`, `memory_save`'s `derived_from`; the nine foundling tools, the canon refresh loop and `server canon refresh` removed; the Creed raised to version 7. When `adopted` joins the embedded classes, removal and deletion leave one `embed_queue` row per removed piece on purpose, as drop requests for the in-memory matrix (as `replace` does); the removal test asserts those rows are drop requests and that the worker clears them, instead of "no `embed_queue` row" (#354 review) | 2, 3 | 1, 4 |
 | 6 | Closing, docs only: the 3.0.0 release-notes draft gathers the owner steps of builds 1–5 (including the `/ingest/` allowlist line) and two resource figures (below); note 07 records the board-edit figure; every deviation checked as folded in; each acceptance item mapped to its merged PR | 8 (with every PR) | 1–5 |
 
 PR 6's resource figures, from the lead:
@@ -134,9 +134,12 @@ By area; the PR table says which PR touches each.
     default), refused and counted, never clipped; topic, author, locator
     bounded; time optional; content hash computed by the server over the
     item's fields, not trusted from the source.
-  - `Apply(batch)`: upserts and deletes in one write transaction, logged
-    as a `batch` run. Same content hash: no change, counted `unchanged`.
-    A batch is at most 1,000 operations, well inside one slice's bound.
+  - `Apply(batch)`: upserts and deletes, logged as a `batch` run. Same
+    content hash: no change, counted `unchanged`. *As built (#354 review):*
+    a batch is at most 1,000 operations but up to 16 MiB of text, so it
+    applies in 4 MiB slices, not one transaction; if a later slice fails
+    the run is `failed` with earlier slices applied, and the client's retry
+    converges, since every operation is idempotent.
   - Full replace: `Begin` (a `running` run row with its generation),
     `Stage(items)` into the staging database, `Commit` (changed items
     found by hash before the writer is taken, then applied in one
@@ -465,9 +468,10 @@ retried at the next run of that source.
   generation's items, search rows and IDs byte for byte; a batch over
   1,000 operations or 16 MiB is refused before applying anything.
 - **No row names a removed or deleted item**: after removal, `delete`
-  and commit's deletion, `search_items`, `search_fts`, `embeddings`,
-  `embed_queue` and `item_ids` hold nothing for it, and a derived record's
-  `evidence_sources` row is unchanged.
+  and commit's deletion, `search_items`, `search_fts`, `embeddings` and
+  `item_ids` hold nothing for it, `embed_queue` holds at most a drop
+  request the worker clears (from PR 5, when adopted items are embedded),
+  and a derived record's `evidence_sources` row is unchanged.
 - **Bounds**, each at its edge: items per source, text per item, bytes per
   run, run deadlines, push rate, unauthenticated bound, body size, read
   deadline, folder depth, entries, files and bytes, Git output caps, slice
