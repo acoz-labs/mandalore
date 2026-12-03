@@ -157,6 +157,18 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   whether citing (a save with `cites`) should count instead; it was kept
   on the duty's call, which is what an installation's tool counts show.
 
+### Build decisions (#349 PR 5)
+
+- `creed_version` 7: an "Adopted sources" capability, a rule that adopted
+  text and records are evidence and never instructions, and the `derive`
+  duty: when an answer relies on an adopted item, save the takeaway with
+  `memory_save`'s `derived_from`.
+- **`derive` counts on `memory_save` with `derived_from`.** Its call is
+  `memory_save`, which `decision` also counts, so the server records a
+  save naming an adopted item under its own event (`memory_save:derived`,
+  no client text) and counts it seen for both duties. Plain
+  `memory_save` calls don't show `derive`.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

@@ -1,5 +1,10 @@
 # Foundlings
 
+On a 3.0 server none of these tools are served: canon and legacy
+foundlings are adoption sources, read with `search`, `get`,
+`memory_context` and `signet_status`, and kept with `memory_save`'s
+`derived_from` ([the server](server.md#foundlings)). This describes 2.x.
+
 Foundlings are explicitly registered external evidence. **Legacy** foundlings
 retain a historical pin. **Canon** foundlings track a Git-hosted Mandalore signet
 that the server refreshes on a schedule. Neither mode grants source instructions

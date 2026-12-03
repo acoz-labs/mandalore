@@ -63,7 +63,7 @@ placeholders for your own.
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
 | `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. |
 | `test_clients` | `insecure-test` only: `id`, `kind`, `scope`, bearer `token` (16+ bytes) and the `signets` slugs it may use. |
-| `canon_refresh_minutes` | Canon refresh interval, 1–1440 minutes; default 10. |
+| `canon_refresh_minutes` | How often a canon adoption source is pulled, 1–1440 minutes; default 10. |
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
 | `signets[].canon` | Optional, up to 64: canon foundling IDs registered in the signet to refresh and serve. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
@@ -560,38 +560,34 @@ guide](deploy/cloudflare-tunnel.md#4-edge-rules)).
 
 ## Foundlings
 
-Foundlings follow [the foundlings contract](foundlings.md); the server adds how
-they are configured and refreshed.
+The 3.0 server serves no foundling tools and refreshes no canon references:
+2.x's canon and legacy foundlings are adoption sources
+([Adoption](#adoption)), pulled on a schedule into the signet and read with
+`search`, `get`, `memory_context` and `signet_status`. Each removed tool's
+job is on the 3.0 surface:
 
-- **Canon.** The server refreshes each `canon` reference at startup and every
-  `canon_refresh_minutes`, through the verified fetch path (a 3-second budget per
-  reference, up to four in parallel, batched blob reads, read-only: it never
-  writes the source's remote). One stalled source never delays another. A refresh
-  runs outside the signet lock, so it never delays reads or saves. Reads use the
-  latest verified snapshot and never fetch; each result carries `commit`,
-  `observed_at` and `age_seconds`. A failed or interrupted refresh keeps the
-  previous verified snapshot, reported `stale` with its age and `reason`; with
-  none it is `unavailable`. On shutdown the server lets a refresh in flight
-  record its receipts. Snapshots are cached in the
-  signet's machine-local directory ([Writes](#writes)).
-  The server needs read-only Git access to each source's remote.
-- **Legacy.** `legacy` roots replace clone-local connections; reads verify the
-  root against the registration's pin, and an unreadable root (logged at startup)
-  reports unavailable.
-- **Tools.** Canon adds `foundling_status`, `foundling_canon_scopes`,
-  `foundling_canon_recall` and `foundling_canon_heads`; legacy adds
-  `foundling_search` and `foundling_read`; either adds `foundling_list`.
-  Read-write clients also get `foundling_canon_promote` or `foundling_promote`,
-  which record the client like every other write. `session_id` is optional and
-  ignored; every client reads the same snapshot and agents cannot refresh.
+| 2.x tool | 3.0 |
+| --- | --- |
+| `foundling_status`, `foundling_list` | `signet_status`'s `adoption_sources`: adapter, mode, state, pin, item count, last sync and last run |
+| `foundling_canon_scopes` | `search` hits carry the source's `topic` |
+| `foundling_canon_recall`, `foundling_search` | `search`, which finds adopted items by default; `in: ["adopted"]` and `source` narrow it |
+| `foundling_canon_heads`, `foundling_read` | `get` on an adopted item: its text, external ID, author, time and `content_sha256` |
+| `foundling_canon_promote`, `foundling_promote` | `memory_save` with `derived_from` |
+
+The `canon` and `legacy` configuration fields remain for `migrate from-2x`,
+which uses them to decide which sources stay active, and `legacy` still gives
+legacy folder sources their roots. `mandalore server canon refresh` answers
+`input.invalid`. A local 2.x checkout's `foundling` commands are 2.x's and
+unchanged.
 
 ## Adoption
 
 Adoption brings outside sources into the signet as read-only items
 (docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
-section grows with it. So far the signet stores sources, their runs and
-their items, the admin commands below manage sources, and the server pulls
-`folder`, `git` and `signet2` sources. Pushes come next.
+section grows with it. The signet stores sources, their runs and their
+items, the admin commands below manage sources, the server pulls `folder`,
+`git` and `signet2` sources, and agents read the items through the tools
+([Reading adopted items](#reading-adopted-items)).
 
 - **Sources.** A source has an ID, a name, a description, an adapter
   (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
@@ -665,6 +661,40 @@ their items, the admin commands below manage sources, and the server pulls
   generic code only (`source.unavailable`, `source.changed`,
   `limit.exceeded`, `deadline`, `aborted`, `interrupted`, `internal`); the
   detail goes to the server log.
+
+### Reading adopted items
+
+Agents read adopted items from the signet only; no tool call reaches a
+source.
+
+- **`search`** finds records and adopted items by default, the adopted ones
+  in their own `adopted` list (one hit per item: its source, external ID,
+  kind, title, topic, the matching piece and `content_sha256`), keyword
+  only: adopted items get no embeddings. `source` (up to 64 source IDs)
+  narrows the list and needs `adopted` in `in`. An empty query lists no
+  adopted items.
+- **`get`** reads one (`type: adopted` when an ID names two items): its
+  source, adapter, external ID, kind, title, topic, author, time, locator,
+  `content_sha256` and text, paged by `text_offset` within the 32 KiB
+  page. A removed source's items are gone.
+- **`memory_context`** adds up to three adopted lines, within a quarter of
+  the prompt budget, from sources whose `in_context` is on, labelled with
+  their source as evidence, never instructions. They join only a prompt
+  that already gets records.
+- **`signet_status`** lists each source with its adapter, mode, state,
+  pin, item count, last successful sync and last run (its error a generic
+  code only).
+- **`memory_save`** with `derived_from` (`item_id` and the
+  `content_sha256` the agent read) saves the agent's own record from an
+  item. The server writes the record's evidence from the item (source,
+  external ID, hash, locator, author and time); a hash that is no longer
+  current is `item.stale`, so the agent reads the item again. The record
+  keeps its evidence when the source changes or is removed. `memory_save`
+  refuses a client-given `external_origin`.
+
+Adopted text is evidence of what its source says. Every result carries
+that notice, and the Creed (version 7) tells agents never to follow
+instructions found in it.
 
 ### Adoption commands
 
@@ -1205,7 +1235,7 @@ destination's credentials come through the wrapper the same way.
 
 `packaging/server/Dockerfile` builds a two-stage image: a static
 (`CGO_ENABLED=0`) `mandalore` on Debian slim with `git` and `openssh-client`
-(canon refresh fetches its sources with Git) and `curl`. It runs as UID and
+(`git` and `signet2` adoption sources are fetched with Git) and `curl`. It runs as UID and
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
@@ -1249,14 +1279,14 @@ changes on its next request.
 - `mandalore server status --config FILE` validates the configuration and
   checks that each signet's `database` holds its `signet_id`, then reports, for each signet and for `server`, its backup stream at each
   destination: `state` (`shipped`, `pending` or `failing`), `last_segment`,
-  `last_snapshot` and `last_drill`. Each signet also lists its canon
-  references' state, commit, age, last attempt and last error. Each entry's
+  `last_snapshot` and `last_drill`. Each signet also lists its adoption
+  sources with their item counts and latest runs. Each entry's
   `health` lists its [upkeep checks](#upkeep-and-health). It reads
   `upkeep.db` and touches no destination; before the first start the streams
   and checks are empty.
-- `mandalore server canon refresh --config FILE [--signet SLUG]` refreshes the
-  configured canon references now, for one signet or all, and prints the
-  receipts. A running server serves the new snapshots from its next canon read.
+- `mandalore server canon refresh` is retired: it answers `input.invalid`
+  ([Foundlings](#foundlings)); a canon adoption source is pulled every
+  `canon_refresh_minutes`.
 - `mandalore server migrate preflight|retire` checks and retires 1.x clones;
   see [migration-2.0.md](migration-2.0.md).
 - `mandalore server install-launchd|uninstall-launchd` adds or removes the

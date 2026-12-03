@@ -155,11 +155,19 @@ can still alter produced files; these guards are not a sandbox against that owne
 
 ## Canon reference failure
 
-For canon, inspect `foundling_status` or `mandalore server status`.
+On a 3.0 server, canon references are adoption sources. Read
+`signet_status`'s `adoption_sources` or `mandalore adopt list`: a failed
+run shows a generic code (`source.unavailable`, `source.changed`,
+`limit.exceeded`, `deadline`), and the server log has the detail. Fix the
+server's access or the source, and the next pull, within
+`canon_refresh_minutes`, retries; agents keep reading the last synced
+items meanwhile. An unavailable source is not proof that its knowledge is
+absent.
+
+On a 2.x server, inspect `foundling_status` or `mandalore server status`.
 Keep network/authentication failure, stale verified snapshots, missing cache,
 source identity/format failure and registration conflicts distinct. Fix actual
 server access or explicit registration problems, then run
 `mandalore server canon refresh`; do not
 repeat semantic saves to retry transport or manually edit receipts/cache pins.
-An unavailable reference is not proof that source knowledge is absent. Do not
-fall back to source journals/history to recreate withdrawn records.
+Do not fall back to source journals/history to recreate withdrawn records.

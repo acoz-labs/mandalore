@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/adoption"
 	"github.com/acoz-labs/mandalore/internal/creed"
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -36,7 +37,7 @@ func TestCreedToolsAreServed(t *testing.T) {
 		}
 	}
 	for _, name := range served {
-		if !slices.Contains(creed.Tools(), name) && !strings.HasPrefix(name, "foundling_") {
+		if !slices.Contains(creed.Tools(), name) {
 			t.Errorf("%s is served but not in the Creed", name)
 		}
 	}
@@ -200,7 +201,7 @@ func TestSignetStatus(t *testing.T) {
 	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
 		t.Errorf("observed %s", got)
 	}
-	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals","show","cite"]` {
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals","show","derive","cite"]` {
 		t.Errorf("missing %s", got)
 	}
 	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
@@ -442,6 +443,24 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	if r := okResult(t, session, "get", map[string]any{"id": saved["record_id"]}); !strings.Contains(asJSON(r["citations"]), "to avoid silver leaf") || !strings.Contains(asJSON(r["citations"]), cited["id"].(string)) {
 		t.Fatalf("cite: %v", r["citations"])
 	}
+
+	// The owner adopted a source; search finds its item, labelled, and the
+	// harness keeps a takeaway from it as derive says.
+	g := e.server.signets["/mcp"]
+	device, _ := signetStore(t, g).DB().Meta(context.Background(), "server_device_id")
+	if err := signetStore(t, g).AddAdoptionSource(memory.AdoptionSource{ID: "orchard-guide", Name: "Orchard guide", Description: "Synthetic",
+		Adapter: "push", Mode: "canon", State: "active", InContext: true}, memory.Authorship{DeviceID: device, Actor: "Synthetic Owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.adoption.Batch(context.Background(), "orchard-guide", []adoption.Item{{ExternalID: "plums.md", Kind: "document",
+		Title: "Plum care", Text: "Thin plum fruit in early summer."}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	found := okResult(t, session, "search", map[string]any{"query": "thin plum fruit"})["adopted"].([]any)[0].(map[string]any)
+	name, args = duty("derive", map[string]any{"request_id": "acc3-request-0000007", "record": map[string]any{"kind": "procedure", "summary": "Thin the plums in early summer",
+		"body": "Thin plum fruit in early summer.", "basis": "import", "reason": "From the orchard guide", "scope": bounty},
+		"derived_from": map[string]any{"item_id": found["item_id"], "content_sha256": found["content_sha256"]}})
+	okResult(t, session, name, args)
 
 	// Upkeep proposes withdrawing the decision; the next session start on
 	// the bounty raises it, and the harness puts it to the user and

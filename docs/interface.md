@@ -710,6 +710,11 @@ The output is a derived report, not a restorable bank or safe-publication promis
 
 ## Canon reference operations
 
+On a 3.0 server none of these tools are served: canon and legacy
+foundlings are adoption sources, read with `search`, `get`,
+`memory_context` and `signet_status`, and kept with `memory_save`'s
+`derived_from` ([the server](server.md#foundlings)). This section describes 2.x.
+
 `foundling_register` accepts `mode`, `branch` and `source_signet_id` for canon;
 mode omission preserves legacy registration. `foundling_status` pages each
 reference's refresh receipt (state, commit, observation time, age and last

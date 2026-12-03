@@ -319,6 +319,20 @@ provenance.
   its state; it doesn't compare the settings of a source a later
   `mandalore adopt` changed.
 
+### Build decisions (#349 PR 5)
+
+- **Reading never reaches a source.** `search`, `get`, `memory_context`
+  and `signet_status` read adopted items from the signet only. A test
+  replaces every adapter with one that fails the test when called, deletes
+  the folder, and still finds the items through all three read paths.
+- **Adopted items are keyword-only.** They get no embeddings (note 02,
+  #349 PR 5), so a sync adds no embedder work and a source's removal has
+  no vectors to drop.
+- **A derived record's evidence** is the adopted item's source ID, item
+  ID, external ID, hash, locator, author and time, in `external_origin`
+  with the foundling fields empty. It stays valid after the source is
+  removed: the check validates its shape, not the item's presence.
+
 ## Reasons
 
 - One contract for every source keeps the server's job small: adapters and

@@ -19,7 +19,6 @@ import (
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/embedder"
-	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -48,10 +47,6 @@ type signet struct {
 	ship         *backup.Shipper
 	upkeep       *serverdb.Store
 	destinations []backup.Destination
-	// foundlings serves the configured canon and legacy references; canon
-	// refreshes them through its own read-only view, outside mu.
-	foundlings foundlings.Config
-	canon      *foundlings.Manager
 	// adoption applies this signet's adoption runs; pulls schedules its
 	// pulled sources (08-adopting-foundlings.md).
 	adoption *adoption.Runner
@@ -88,14 +83,10 @@ type signet struct {
 // timing is the backup loop's poll interval, canon's refresh interval and
 // how often upkeep looks for due tasks.
 type timing struct {
-	debounce, canon, upkeep, embedIdle, observe time.Duration
+	debounce, upkeep, embedIdle, observe time.Duration
 	// adopt is how often the pull manager looks for due sources.
 	adopt time.Duration
 }
-
-// canonTransport rewrites canon source locators to local test remotes. Only
-// tests set it; production fetches the registered locator.
-var canonTransport func(string) string
 
 // serverWriteWait is how long a tool's write waits for another process's
 // write lock (an admin command) before store.busy, which the client may
@@ -104,7 +95,7 @@ var canonTransport func(string) string
 const serverWriteWait = time.Second
 
 func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Logger, t timing) (*signet, error) {
-	// Machine-local state (foundling connections, canon snapshots) lives
+	// Machine-local state (adoption staging, foundling connections) lives
 	// beside the database, in signet.db.local.
 	opts := memory.DBOptions{Via: signetdb.ViaMCP, WriteWait: serverWriteWait}
 	// Opened for writing first, so an older schema is upgraded before the
@@ -165,23 +156,11 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 		m.Close()
 		return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
 	}
-	s.foundlings = foundlingConfig(sc)
-	if len(sc.Canon) > 0 {
-		view, err := memory.OpenReadOnlyServiceDB(sc.Database, memory.DBOptions{})
-		if err != nil {
-			m.Close()
-			return nil, fmt.Errorf("signet %s: cannot open a canon refresh view", sc.Slug)
-		}
-		s.canon = foundlings.NewConfigured(view, s.foundlings)
-	}
 	store, err := m.Store()
 	if err == nil {
 		s.adoption, err = adoption.Open(store, m.LocalDir(), sc.adoptionLimits(), logger)
 	}
 	if err != nil {
-		if s.canon != nil {
-			s.canon.Close()
-		}
 		m.Close()
 		return nil, fmt.Errorf("signet %s: cannot open its adoption staging", sc.Slug)
 	}
@@ -193,37 +172,6 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 		}
 	}
 	return s, nil
-}
-
-func foundlingConfig(sc SignetConfig) foundlings.Config {
-	return foundlings.Config{Canon: sc.Canon, Legacy: sc.Legacy, Transport: canonTransport}
-}
-
-// refreshCanon refreshes the configured canon references now and then on
-// every interval. A failed refresh keeps the last verified snapshot, which
-// reads report stale; it never blocks serving.
-func (s *signet) refreshCanon(ctx context.Context) {
-	if s.canon == nil {
-		return
-	}
-	tick := time.NewTicker(s.timing.canon)
-	defer tick.Stop()
-	for {
-		receipts, err := s.canon.Refresh(ctx)
-		if err != nil && ctx.Err() == nil {
-			s.log.Printf("signet %s: canon refresh failed", s.config.Slug)
-		}
-		for _, r := range receipts {
-			if r.State != "available" {
-				s.log.Printf("signet %s: canon %s %s (%s)", s.config.Slug, r.FoundlingID, r.State, r.Reason)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
 }
 
 func readState(path string, v any) error {

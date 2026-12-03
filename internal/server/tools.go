@@ -13,40 +13,12 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/creed"
-	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-// foundlingTools are the catalog's foundling operations for the references
-// this signet configures; a signet without any offers none.
-func (s *signet) foundlingTools(write bool) []string {
-	canon, legacy := len(s.foundlings.Canon) > 0, len(s.foundlings.Legacy) > 0
-	if write {
-		tools := []string{}
-		if canon {
-			tools = append(tools, "foundling_canon_promote")
-		}
-		if legacy {
-			tools = append(tools, "foundling_promote")
-		}
-		return tools
-	}
-	tools := []string{}
-	if canon {
-		tools = append(tools, "foundling_status", "foundling_canon_scopes", "foundling_canon_recall", "foundling_canon_heads")
-	}
-	if legacy {
-		tools = append(tools, "foundling_search", "foundling_read")
-	}
-	if canon || legacy {
-		tools = append(tools, "foundling_list")
-	}
-	return tools
-}
 
 var descriptions = map[string]string{
 	"memory_context":  "Memory and notices for a lifecycle event: session-start, prompt or pre-compact. Hook output JSON by default (shape: text for the text alone). Hooks call it; the Creed (creed_get) says when.",
@@ -65,6 +37,8 @@ type RememberInput struct {
 	Record    memory.Write        `json:"record"`
 	Puck      *memory.PuckLink    `json:"puck,omitempty" jsonschema:"The puck (and optionally its block) this record's takeaway came from; get on the puck lists it."`
 	Cites     *[]memory.CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes (chaincode_capture) this revision relies on, at most 20. Omitted: a correction keeps its parents' citations; [] clears them."`
+	// DerivedFrom names the adopted item a takeaway comes from.
+	DerivedFrom *memory.DerivedFrom `json:"derived_from,omitempty" jsonschema:"The adopted item (search or get) this record's takeaway comes from, with the content_sha256 you read; a changed item is item.stale. The record keeps its own copy if the source changes or goes."`
 }
 
 type NameScopeInput struct {
@@ -174,9 +148,6 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 		}
 		return out
 	}
-	for _, name := range s.foundlingTools(false) {
-		add(name, ops[name].InputSchema, true)
-	}
 	add("memory_context", schema(new(ContextInput)), true)
 	add("creed_get", schema(new(struct{})), true)
 	add("signet_status", schema(new(struct{})), true)
@@ -195,9 +166,6 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 		return server
 	}
 	add("proposal_decide", schema(new(DecideInput)), false)
-	for _, name := range s.foundlingTools(true) {
-		add(name, ops[name].InputSchema, false)
-	}
 	add("memory_withdraw", maxLengths(schema(new(VisibilityInput)), map[string]int{"reason": 4096}), false)
 	add("memory_restore", maxLengths(schema(new(VisibilityInput)), map[string]int{"reason": 4096}), false)
 	add("memory_move", limit(schema(new(MoveInput)), "move", map[string]int{"reason": memory.MaxReasonBytes}), false)
@@ -213,7 +181,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 
 func isWrite(name string) bool {
 	switch name {
-	case "memory_move", "memory_withdraw", "memory_restore", "foundling_promote", "foundling_canon_promote",
+	case "memory_move", "memory_withdraw", "memory_restore",
 		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "todo_save", "attachment_save", "chaincode_capture":
 		return true
 	}
@@ -289,23 +257,11 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 		return result(v)
 	}
 	if !isWrite(name) {
-		return result(api.New(s.memory, true).WithFoundlings(foundlings.NewConfigured(s.memory, s.foundlings)).Call(ctx, name, raw))
+		return result(api.New(s.memory, true).Call(ctx, name, raw))
 	}
-	author, err := s.author(c, sessionFrom(ctx))
-	if err != nil {
-		return result(api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false))
-	}
-	m, err := s.memory.As(author)
-	if err != nil {
-		return result(api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false))
-	}
-	// The foundling promotions, recording the client like every other
-	// write.
-	v := api.New(m, false).WithFoundlings(foundlings.NewConfigured(m, s.foundlings)).Call(ctx, name, raw)
-	if v.OK {
-		s.wrote()
-	}
-	return result(v)
+	// Every write tool is a 3.0 tool, handled above; the 2.x foundling
+	// promotions are gone with the foundling tools (#349 PR 5).
+	return result(api.Failure("operation.unknown", "Unknown tool "+name+".", false))
 }
 
 func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) api.Envelope {
@@ -317,7 +273,10 @@ func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) 
 	if err != nil {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
-	in.Record.Puck, in.Record.Cites = in.Puck, in.Cites
+	if in.Record.ExternalOrigin != nil {
+		return api.Failure("input.invalid", "memory_save takes no external_origin; name an adopted item with derived_from.", false)
+	}
+	in.Record.Puck, in.Record.Cites, in.Record.DerivedFrom = in.Puck, in.Cites, in.DerivedFrom
 	r, err := m.RememberIdempotent(key, in.Record)
 	if err != nil {
 		return saveFailure(err)
@@ -409,6 +368,10 @@ func saveFailure(err error) api.Envelope {
 	}
 	if errors.Is(err, memory.ErrStaleLabels) {
 		return api.Failure("memory.stale_heads", memory.ErrStaleLabels.Error()+"; nothing was saved.", false)
+	}
+	if stale := (*memory.StaleAdoptedError)(nil); errors.As(err, &stale) {
+		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
+		return out
 	}
 	if stale := (*memory.StaleBlockError)(nil); errors.As(err, &stale) {
 		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)

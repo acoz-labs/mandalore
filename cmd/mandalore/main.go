@@ -24,7 +24,7 @@ var sourceCommit = "" // Stamped only by the pinned exact-source release builder
 const help = `Mandalore — durable memory across tools
 
   mandalore serve --config FILE                  Single-writer MCP server for configured signets
-  mandalore server status --config FILE          Per-signet backup stream and canon references
+  mandalore server status --config FILE          Per-signet backup stream, adoption sources and health
   mandalore server owner enroll --config FILE [--replace]
                                                  Print a one-time, 10-minute owner passkey enrollment link
   mandalore server clients list --config FILE [--format json|text]
@@ -46,8 +46,6 @@ const help = `Mandalore — durable memory across tools
   mandalore adopt remove --config FILE [--signet SLUG] ID
                                                  Revoke a source's ingest tokens and delete all its items in one step
   mandalore adopt list --config FILE [--signet SLUG]
-  mandalore server canon refresh --config FILE [--signet SLUG]
-                                                 Refresh configured canon references now
   mandalore server migrate preflight --clone PATH [--format json|text]
                                                  Read-only 1.x clone check: exit 0 clean, 1 blocked, 2 error
   mandalore server migrate retire --clone PATH --server URL [--native HARNESS=HOME,BINARY]...

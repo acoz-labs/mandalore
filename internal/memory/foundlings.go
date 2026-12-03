@@ -53,6 +53,14 @@ type ExternalOrigin struct {
 	ContentSHA256          string          `json:"content_sha256"`
 	OriginalRecordedAt     string          `json:"original_recorded_at,omitempty"`
 	OriginalAuthor         string          `json:"original_author,omitempty"`
+	// An adopted item's origin (memory_save's derived_from, 3.0): its
+	// source, item, the source's own ID for it and its locator, with
+	// ContentSHA256 the item's hash when the record was saved. The 2.x
+	// foundling fields stay empty.
+	AdoptionSourceID  string `json:"adoption_source_id,omitempty"`
+	AdoptedItemID     string `json:"item_id,omitempty"`
+	AdoptedExternalID string `json:"external_id,omitempty"`
+	AdoptedLocator    string `json:"locator,omitempty"`
 }
 
 var hexDigest = regexp.MustCompile(`^[0-9a-f]+$`)
@@ -292,6 +300,12 @@ func validateOriginAgainst(origin *ExternalOrigin, items []FoundlingRegistration
 	if origin == nil {
 		return nil
 	}
+	if origin.AdoptionSourceID != "" || origin.AdoptedItemID != "" {
+		return validateAdoptedOrigin(origin)
+	}
+	if origin.AdoptedExternalID != "" || origin.AdoptedLocator != "" {
+		return errors.New("invalid external-source citation")
+	}
 	if !identifier.MatchString(origin.FoundlingID) || !identifier.MatchString(origin.RegistrationRevisionID) || !relativeLocator(origin.RelativeLocator) || strings.Contains(origin.RelativeLocator, ":") || len(origin.ContentSHA256) != 64 || !hexDigest.MatchString(origin.ContentSHA256) {
 		return errors.New("invalid external-source citation")
 	}
@@ -309,4 +323,29 @@ func validateOriginAgainst(origin *ExternalOrigin, items []FoundlingRegistration
 		}
 	}
 	return errors.New("citation does not match an existing immutable registration")
+}
+
+// validateAdoptedOrigin checks an adopted item's origin by its shape only:
+// the item may since have changed or its source been removed, and the
+// record keeps its own copy and this provenance (08-adopting-foundlings.md,
+// Removal).
+func validateAdoptedOrigin(o *ExternalOrigin) error {
+	if !identifier.MatchString(o.AdoptionSourceID) || !strings.HasPrefix(o.AdoptedItemID, "adp-") || len(o.AdoptedItemID) != 30 ||
+		!hexDigest.MatchString(o.AdoptedItemID[4:]) || !textWithin(o.AdoptedExternalID, 1024) || len(o.ContentSHA256) != 64 ||
+		!hexDigest.MatchString(o.ContentSHA256) || o.FoundlingID != "" || o.RegistrationRevisionID != "" || o.RelativeLocator != "" ||
+		o.SourceIdentity != (FoundlingSource{}) || o.SourcePin != (SourcePin{}) {
+		return errors.New("invalid adopted-item citation")
+	}
+	if o.AdoptedLocator != "" && !textWithin(o.AdoptedLocator, 2048) {
+		return errors.New("invalid adopted-item locator")
+	}
+	if o.OriginalAuthor != "" && !textWithin(o.OriginalAuthor, 256) {
+		return errors.New("invalid original author")
+	}
+	if o.OriginalRecordedAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, o.OriginalRecordedAt); err != nil {
+			return errors.New("invalid original source time")
+		}
+	}
+	return nil
 }
