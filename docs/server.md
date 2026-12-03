@@ -428,7 +428,8 @@ A result with nothing to inject is empty, and the hook adds nothing.
 
 A session start, and a session's first prompt, on a signet that can't be
 read answer with the unreadable line, as above. Any other answer that can't
-read the signet (a later prompt, or pre-compact) is refused as
+read the signet (a later prompt, a prompt without a session, or
+pre-compact) is refused as
 `store.unavailable` with a generic, retryable reason; the store's error goes
 only to the server log, since it can quote signet content (#371).
 
