@@ -297,9 +297,9 @@ func TestSessionStartCreedChange(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "creedchange")
 	s, _, _ := startServer(t, testConfig(t, sig))
 	old := creed.Version - 1
-	lines := s.signets["/mcp"].startNotices(context.Background(), Client{ID: "c1"}, ContextInput{CreedVersion: &old})
+	lines, _ := s.signets["/mcp"].startNotices(context.Background(), Client{ID: "c1"}, ContextInput{CreedVersion: &old})
 	want := fmt.Sprintf("Mandalore's Creed changed (v%d → v%d); refit this harness: call creed_get.", old, creed.Version)
-	if !slices.Contains(lines, want) {
+	if !slices.ContainsFunc(lines, func(n notice) bool { return n.text == want }) {
 		t.Fatalf("lines %v", lines)
 	}
 }
@@ -321,6 +321,17 @@ func TestCreedPage(t *testing.T) {
 	e.enrollOwner(t)
 	e.server.observations.record("inst-<script>", "a", "memory_save", "", false, e.server.now())
 	e.server.observations.reportVersion("inst-<script>", "a", creed.Version)
+	// An installation fitted through the first-prompt fallback (#368): its
+	// calls show only prompts, its sightings session-start via the first
+	// prompt; one fitted the other way shows it plainly.
+	now := e.server.now()
+	e.server.observations.record("inst-fallback", "a", "memory_context", "prompt", false, now)
+	e.server.observations.sawDuty("inst-fallback", "a", "prompt", false, now)
+	e.server.observations.sawDuty("inst-fallback", "a", "session-start", true, now)
+	// A sighting older than the 14-day window doesn't show.
+	e.server.observations.sawDuty("inst-fallback", "a", "cite", false, now.Add(-observeWindow-24*time.Hour))
+	e.server.observations.record("inst-direct", "a", "memory_context", "session-start", false, now)
+	e.server.observations.sawDuty("inst-direct", "a", "session-start", false, now)
 	if err := e.server.observations.flush(context.Background(), e.server.state); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +345,8 @@ func TestCreedPage(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatalf("/creed: %d %v", resp.StatusCode, resp.Header)
 	}
-	for _, want := range []string{fmt.Sprintf("The Mandalore Creed, version %d", creed.Version), "inst-&lt;script&gt;", fmt.Sprintf("<td>v%d</td>", creed.Version), "<td>decision</td>"} {
+	for _, want := range []string{fmt.Sprintf("The Mandalore Creed, version %d", creed.Version), "inst-&lt;script&gt;", fmt.Sprintf("<td>v%d</td>", creed.Version), "<td>decision</td>",
+		"<td>session-start (via first prompt), prompt</td>", "<td>session-start</td>"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -344,6 +356,26 @@ func TestCreedPage(t *testing.T) {
 	}
 	if post, _ := e.browser.Post(publicURL+"/creed", "text/plain", nil); post.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("POST /creed: %d", post.StatusCode)
+	}
+	// The page takes one read connection at a time: with all but one of
+	// server.db's read pool held elsewhere, it still answers (#368 review).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for range 3 {
+		conn, err := e.server.state.DB.Reader.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/creed", nil)
+	held, err := e.browser.Do(req)
+	if err != nil {
+		t.Fatalf("/creed with the read pool nearly held: %v", err)
+	}
+	held.Body.Close()
+	if held.StatusCode != http.StatusOK {
+		t.Fatalf("/creed with the read pool nearly held: %d", held.StatusCode)
 	}
 }
 
@@ -484,6 +516,24 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	}
 	if fit["creed_read_at"] == nil {
 		t.Error("the Creed read wasn't recorded")
+	}
+
+	// A harness that can't call tools at session start wires only the
+	// prompt duty (#368): its first prompt carries the session-start block,
+	// its second doesn't, and signet_status says the first prompt covered
+	// session-start.
+	e.server.upkeep.SetHealth(context.Background(), serverdb.HealthScopeServer, "synthetic check", serverdb.HealthFail, "synthetic failure", e.server.now().UnixNano())
+	prompt := map[string]any{"prompt": "When should the plum trees be pruned?", "shape": "text", "session": "prompt-only-session-0001"}
+	name, args = duty("prompt", prompt)
+	if _, text := call(t, session, name, args); !strings.Contains(text, "synthetic check failing") || !strings.Contains(text, "Prune the plum trees in summer") {
+		t.Fatalf("a prompt-only session's first prompt: %s", text)
+	}
+	if _, text := call(t, session, name, args); strings.Contains(text, "Mandalore:") {
+		t.Fatalf("a prompt-only session's second prompt: %s", text)
+	}
+	fit = okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any)
+	if start := fit["duties_last_seen"].(map[string]any)["session-start"].(map[string]any); start["via_first_prompt"] != true {
+		t.Fatalf("session-start last seen: %v", start)
 	}
 }
 

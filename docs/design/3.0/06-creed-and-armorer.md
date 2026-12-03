@@ -177,6 +177,37 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   The tool goes from `Tools()`. No duty changes, but a fitted harness that
   calls `todo_save` must refit, so the version rises.
 
+### Build decisions (#368)
+
+- Claude Code refuses tool-calling hooks at session start and resume, so
+  a fit there could never carry `session-start`, while `signet_status`
+  counted any installation's call (a manual test included) as seen. A
+  session's first `memory_context` prompt with a `session` now also carries
+  the session-start block when the session hasn't had one, and counts as
+  the duty, flagged `via_first_prompt`.
+- The session table that de-duplicates records holds the flag: 1,024
+  sessions per signet, shared by its installations, least recently used
+  first out, 12 hours idle. A forgotten session's next prompt gets the
+  block again, at most 4,096 bytes; keeping forgotten IDs to prevent that
+  would grow without bound.
+- A session start's text is capped at 4,096 bytes, notices first: health
+  lines are the only ones cut, with one pointer to `signet_status`. Notices
+  are read without side effects and their one-time lines spent only on
+  delivery, so a dropped prompt answer, or a line the cap cut, spends
+  nothing.
+- `creed_version` 9: the Fitting section says the first prompt covers
+  `session-start` and that a fit is checked in a fresh session, never by
+  calling a tool by hand; the prompt duty passes `creed_version` and the
+  session ID, so a harness that never calls `session-start` still gets
+  the Creed-change line and reports its version.
+- `installation_duties` (server.db step 5) keeps each duty's last sighting
+  per installation and signet, so `signet_status`'s `duties_last_seen`
+  survives a restart; the daily `observations` task prunes it after 90
+  days.
+- The owner's `/creed` page reads the same sightings, so an installation
+  fitted through the first prompt shows `session-start (via first
+  prompt)` there too, not only in `signet_status`.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

@@ -57,6 +57,8 @@ var dutiesByVersion = map[int][]string{
 		"proposals:proposal_decide", "show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
 	8: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
 		"proposals:proposal_decide", "show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
+	9: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"proposals:proposal_decide", "show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
 }
 
 func TestDutiesPinnedToVersion(t *testing.T) {

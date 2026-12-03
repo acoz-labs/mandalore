@@ -396,6 +396,33 @@ harness's hooks; the 2.x Claude plugin's hooks keep working. It returns Claude C
   Code's session ID from 2.1.1 on
   ([#228](https://github.com/acoz-labs/mandalore/issues/228)), which stays the
   same across `--resume`.
+- **First prompt** (#368). A session's first prompt also carries the
+  session-start block when the session hasn't had a `session-start` (or
+  `start`) answer, for harnesses that can't call tools when a session
+  starts: the header, the start's notices and the scopes, then the prompt's
+  own lines, in one answer of the same shape. The block takes the default
+  budget whatever the prompt's `budget_bytes`, and the prompt's lines keep
+  that budget. A prompt with no `session` never gets the block. The block
+  counts as the installation's `session-start` duty, flagged
+  `via_first_prompt` in `signet_status`. A first prompt past its deadline
+  spends nothing, so the next prompt gets the block. On a signet that can't
+  be read, the prompt answers as a session start does (the unreadable line
+  and the notices), and the next prompt tries again. A session the server
+  has forgotten (above: 1,024 sessions per signet, shared by every
+  installation, or 12 hours idle) gets the block again on its next prompt.
+  So does a session whose block went out without its health lines because
+  the checks couldn't be read. A `session-start` that comes after the
+  first prompt is still answered in full (a resume or a compaction sends
+  one), so a harness that calls it late gets the block twice. A cancelled
+  call delivers and spends nothing.
+
+A session start's text, and the block on a first prompt, are at most 4,096
+bytes. Its notices come first; the scopes list takes the room they leave,
+within the budget. Past 4,096 bytes, health lines give way, the warnings
+line first, then recovered lines, then failing checks from the last, and
+one line says how many were left out and that `signet_status` has details;
+the Creed and proposal lines always stay. A one-time line (a recovery, the
+daily Creed pointer) is spent only when it is delivered.
 
 A result with nothing to inject is empty, and the hook adds nothing.
 
@@ -1049,16 +1076,27 @@ The Creed tells a harness when to call which tool. It is compiled into the
 server, served by `creed_get`, the resource `mandalore://creed` and, to the
 signed-in owner, `GET /creed`. That page also lists, per installation and
 signet over the last 14 days, the Creed version it reported, its calls and
-errors, and the duties its calls show, as of the last flush (at most a
-minute old).
+errors, and the duties its calls or duty sightings show, `session-start`
+marked "(via first prompt)" when a first prompt last covered it, as of the
+last flush (at most a minute old).
 
 The server counts calls per installation, signet, UTC day, tool and
 `memory_context` event, with errors, and keeps each installation's
 reported Creed version and last Creed read (`client_observations` and
-`installation_fit` in `server.db`). Nothing else: no prompts, arguments,
+`installation_fit` in `server.db`), and when it last carried out each duty,
+with whether a first prompt carried the session-start block
+(`installation_duties`, #368). Nothing else: no prompts, arguments,
 results, session IDs or addresses. Counts are kept in memory and written
 once a minute and at shutdown, so a crash loses at most a minute of them;
-the daily `observations` task deletes rows older than 90 days.
+the daily `observations` task deletes counts and duty sightings older than
+90 days.
+
+`signet_status`'s `installation.duties_last_seen` gives, per duty seen,
+`seen_at` (Unix nanoseconds) and `via_first_prompt`. A duty counts as seen
+on a successful call that shows it; `duties_observed` lists the duties
+seen in the last 14 days. To check a fit, start a fresh session in the
+harness, send a prompt, and compare each duty's `seen_at` with the
+session's start: a call made by hand would count too.
 
 `/creed` is a new public path: a release that serves it adds it to the
 firewall's path allowlist.

@@ -443,13 +443,10 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 	if s.server != nil && s.server.gate != nil {
 		gate = s.server.gate
 	}
-	type answer struct {
-		text string
-		err  error
-	}
 	var settled atomic.Bool
 	done := make(chan answer, 1)
 	go func() {
+		defer contextAnswered()
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if ctx.Err() != nil {
@@ -459,28 +456,20 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 			return
 		}
 		session := s.contexts.session(c, in.Session)
-		r, err := memoryContextGated(s.memory, in, session, func(string) meaning { return vec }, gate)
-		// Delivered only if the caller still takes the answer.
+		a, deliver := s.contextAnswer(ctx, c, in, session, func(string) meaning { return vec }, gate)
+		// Delivered only if the caller still takes the answer: only then
+		// does anything count as given to the session or spend a one-time
+		// notice. deliver does no I/O, so the deadline still bounds the
+		// answer.
+		// A caller that has gone away takes nothing, so nothing is spent.
+		if ctx.Err() != nil {
+			a, deliver = answer{err: errCancelled}, nil
+		}
 		if settled.CompareAndSwap(false, true) {
-			var unreadable unreadableError
-			if in.Event == "start" && errors.As(err, &unreadable) {
-				// The session still hears why, with any failing check's
-				// line; nothing counts as delivered, so the next start
-				// tries again.
-				done <- answer{withNotices(contextHeader+"\n"+unreadableLine, s.startNotices(ctx, c, in)), nil}
-				return
+			if deliver != nil {
+				deliver()
 			}
-			// The notices are worked out only for an answer that is
-			// delivered, so a dropped one spends no one-time line.
-			if err == nil && in.Event == "start" {
-				r.text = withNotices(r.text, s.startNotices(ctx, c, in))
-			}
-			// pre-compact delivers nothing to the session: the session start
-			// that follows a compaction still lists the scopes.
-			if err == nil && in.Event != "pre-compact" {
-				session.delivered(r)
-			}
-			done <- answer{r.text, err}
+			done <- a
 		}
 	}()
 	var a answer
@@ -505,6 +494,146 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		return result(api.Failure("input.invalid", a.err.Error(), false))
 	}
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: output(a.text)}}}
+}
+
+// answer is a memory_context answer: its text, or an error.
+type answer struct {
+	text string
+	err  error
+}
+
+// contextAnswered runs when a memory_context lookup has finished, whether
+// or not its answer was taken. Tests replace it to wait for a late lookup.
+var contextAnswered = func() {}
+
+// contextAnswer works out a memory_context answer under the signet's lock,
+// changing nothing; deliver records what it gives the session and spends
+// its one-time notices, and is nil when there is nothing to record. A
+// session's first prompt, in a session that has had no session-start
+// answer, also carries the session-start block (#368): the harness may be
+// unable to call tools when a session starts.
+func (s *signet) contextAnswer(ctx context.Context, c Client, in ContextInput, session *contextSession, vectors func(string) meaning, gate Gate) (answer, func()) {
+	if in.Event == "start" || in.Event == "prompt" && session != nil && !session.started {
+		b, err := s.startBlock(ctx, c, in, session)
+		if err != nil {
+			return answer{err: err}, nil
+		}
+		start, notices := b.r, b.notices
+		if in.Event == "start" {
+			return answer{text: start.text}, func() {
+				s.spendNotices(notices)
+				if b.readable {
+					session.delivered(start)
+				}
+				session.markStarted()
+			}
+		}
+		// On a signet that can't be read, the prompt answers as a direct
+		// start does, and the next prompt tries again.
+		unreadable := func() (answer, func()) {
+			text, notices := b.unreadable()
+			return answer{text: text}, func() { s.spendNotices(notices) }
+		}
+		if !b.readable {
+			return unreadable()
+		}
+		// The scopes are listed once: by the block, when it lists them.
+		view := session
+		if start.listed {
+			v := *session
+			v.scopes = true
+			view = &v
+		}
+		r, err := memoryContextGated(s.memory, in, view, vectors, gate)
+		var unreadableErr unreadableError
+		if errors.As(err, &unreadableErr) {
+			return unreadable()
+		}
+		if err != nil {
+			return answer{err: err}, nil
+		}
+		return answer{text: joinContext(start.text, r.text)}, func() {
+			s.spendNotices(notices)
+			session.delivered(start)
+			session.delivered(r)
+			// Without the health checks the block lacked their lines, so
+			// the next prompt tries again.
+			if b.healthRead {
+				session.markStarted()
+			}
+			if s.server != nil {
+				s.server.observations.sawDuty(installationKey(c), s.config.Slug, "session-start", true, s.server.now())
+			}
+		}
+	}
+	r, err := memoryContextGated(s.memory, in, session, vectors, gate)
+	if err != nil {
+		return answer{err: err}, nil
+	}
+	if in.Event == "pre-compact" {
+		// pre-compact delivers nothing to the session: the session start
+		// that follows a compaction still lists the scopes.
+		return answer{text: r.text}, nil
+	}
+	return answer{text: r.text}, func() { session.delivered(r) }
+}
+
+// startAnswer is a session-start block as startBlock works it out.
+type startAnswer struct {
+	r       contextResult
+	notices []notice // the notices r carries
+	all     []notice // every notice, before the size cap
+	// readable is false on a signet that can't be read: r is then the
+	// unreadable form. healthRead is false when the health checks couldn't
+	// be read.
+	readable, healthRead bool
+}
+
+// unreadable is the block's form on a signet that can't be read: the
+// header, the unreadable line and the notices, within the size cap.
+func (b startAnswer) unreadable() (string, []notice) {
+	base := contextHeader + "\n" + unreadableLine
+	notices := fitNotices(b.all, contextStartMaxBytes-len(base))
+	return withNotices(base, notices), notices
+}
+
+// startBlock is the session-start block: the header, the notices, then the
+// scopes, at most contextStartMaxBytes in all, with the notices first and
+// the scopes list in the room left. A prompt's block takes the default
+// budget, not the prompt's. On a signet that can't be read, the block is
+// the unreadable form; other failures are errors.
+func (s *signet) startBlock(ctx context.Context, c Client, in ContextInput, session *contextSession) (startAnswer, error) {
+	var b startAnswer
+	b.all, b.healthRead = s.startNotices(ctx, c, in)
+	if in.Event != "start" {
+		in.Event, in.Prompt, in.BudgetBytes = "start", "", nil
+	}
+	b.notices = fitNotices(b.all, contextStartMaxBytes-len(contextHeader))
+	in.startRoom = max(contextStartMaxBytes-noticeBytes(b.notices), 1)
+	r, err := memoryContextGated(s.memory, in, session, nil, defaultGate)
+	var unreadable unreadableError
+	if errors.As(err, &unreadable) {
+		b.r.text, b.notices = b.unreadable()
+		return b, nil
+	}
+	if err != nil {
+		return startAnswer{}, err
+	}
+	r.text = withNotices(r.text, b.notices)
+	b.r, b.readable = r, true
+	return b, nil
+}
+
+// joinContext puts a prompt's context after the session-start block,
+// under the one header.
+func joinContext(start, prompt string) string {
+	switch {
+	case start == "":
+		return prompt
+	case prompt == "":
+		return start
+	}
+	return start + "\n" + strings.TrimPrefix(prompt, contextHeader+"\n")
 }
 
 // checkContextInput checks memory_context's 3.0 inputs: shape, the bounty

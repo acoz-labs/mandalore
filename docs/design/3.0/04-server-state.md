@@ -105,6 +105,15 @@ CREATE TABLE installation_fit (
   PRIMARY KEY (installation_id, signet_slug)
 ) STRICT;
 
+CREATE TABLE installation_duties (    -- schema step 5 (#368)
+  installation_id  TEXT NOT NULL,
+  signet_slug      TEXT NOT NULL,
+  duty             TEXT NOT NULL,     -- a Creed duty ID
+  seen_at          INTEGER NOT NULL,  -- last successful call showing it
+  via_first_prompt INTEGER NOT NULL CHECK (via_first_prompt IN (0, 1)),
+  PRIMARY KEY (installation_id, signet_slug, duty)
+) STRICT;
+
 CREATE TABLE ingest_tokens (
   token_hash  TEXT PRIMARY KEY,
   signet_slug TEXT NOT NULL,

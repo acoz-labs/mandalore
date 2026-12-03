@@ -378,6 +378,13 @@ Document any required deviation in `docs/development.md`.
 - `git add -A` drops a gitlink staged with `update-index --cacheinfo` when
   the path is missing from the work tree; commit a submodule fixture
   without it (#364).
+- `memory_context` works out its answer without side effects
+  (`contextAnswer`), and its bookkeeping (what the session was given,
+  one-time notices, duty sightings) runs only in the `deliver` step after
+  the answer wins `settled`, with no I/O there, so the prompt deadline
+  still bounds it. Anything one-time a new answer part spends goes into
+  `deliver`, or a dropped or cut answer spends it unseen (#368 plan
+  review).
 - Every Creed duty change raises `creed.Version` and records the new
   duty list in `dutiesByVersion` (`internal/creed`), which fails
   otherwise (#361 review).
