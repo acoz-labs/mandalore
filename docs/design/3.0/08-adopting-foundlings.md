@@ -366,6 +366,9 @@ provenance.
   held until the request ends and given back on every path; with none
   free the push is `source.busy`, its body unread. So pushes hold about
   320 MiB of heap at most, whatever the number of push sources.
+  A begin, commit or abort carries no items, so it gives its slot back
+  once decoded (#360 review, fixed in #349 PR 5): a large first sync's
+  commit, slicing for minutes, doesn't keep other sources' pushes out.
 
 ### Build decisions (#349 PR 5)
 
