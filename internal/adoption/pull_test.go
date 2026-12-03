@@ -274,3 +274,36 @@ func TestCommitTurnWaitIsBounded(t *testing.T) {
 		t.Fatalf("the refused batch's run: %+v", last)
 	}
 }
+
+// A push source has no pull, but its commit left part way (a client gone,
+// a failed slice) is finished by the manager's tick.
+func TestTickFinishesAPushSourcesPendingCommit(t *testing.T) {
+	f := newFixture(t) // "docs" is a push source
+	f.run.SliceItems = 1
+	run, err := f.run.Begin(bg, "docs", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run.Stage(bg, run.RunID, []Item{doc("a.md", "apple"), doc("b.md", "birch")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.run.SliceFault = func(n int) error {
+		if n == 1 {
+			return errors.New("injected slice failure")
+		}
+		return nil
+	}
+	if _, err := f.run.Commit(bg, run.RunID); !errors.Is(err, ErrCommitPending) {
+		t.Fatalf("got %v", err)
+	}
+	f.run.SliceFault = nil
+	m := f.manager(t, map[string]Adapter{}, nil)
+	m.Tick(bg)
+	m.Wait()
+	if _, pending, _ := f.run.Pending(bg, "docs"); pending {
+		t.Fatal("the tick left the commit pending")
+	}
+	if n, _ := f.store.AdoptedCount("docs"); n != 2 {
+		t.Fatalf("%d items", n)
+	}
+}

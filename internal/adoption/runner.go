@@ -142,6 +142,19 @@ func (r *Runner) Close() error { return r.stage.close() }
 // Limits are the runner's limits.
 func (r *Runner) Limits() Limits { return r.limits }
 
+// Store is the signet the runner applies to.
+func (r *Runner) Store() *memory.Store { return r.store }
+
+// RunSource is the source of a run still staging; ErrNoRun when there is
+// none.
+func (r *Runner) RunSource(ctx context.Context, runID string) (string, error) {
+	run, err := r.stage.run(ctx, runID)
+	if errors.Is(err, errNoStagedRun) {
+		return "", ErrNoRun
+	}
+	return run.SourceID, err
+}
+
 // TryLock takes a source's run lock without waiting: a pull, a push
 // request and a pending commit of one source never run at once, and a
 // second comes back refused at once rather than queued.
