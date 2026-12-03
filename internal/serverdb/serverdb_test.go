@@ -83,3 +83,35 @@ func TestServerAndSignetDatabasesDontOpenAsEachOther(t *testing.T) {
 		t.Fatalf("server.db opened as a signet: %v", err)
 	}
 }
+
+// A schema-4 server.db (before #368) upgrades to step 5's duty table,
+// keeping a snapshot of the old file beside it.
+func TestUpgradeAddsInstallationDuties(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.db")
+	old := Kind
+	old.Steps = Kind.Steps[:4]
+	db, err := sqlstore.Create(ctx, path, old, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var version int
+	if err := s.DB.Reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+		t.Fatalf("version %d, %v", version, err)
+	}
+	if _, err := s.DB.Writer.ExecContext(ctx, "INSERT INTO installation_duties (installation_id, signet_slug, duty, seen_at, via_first_prompt) VALUES ('i', 'a', 'prompt', 1, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Writer.ExecContext(ctx, "INSERT INTO installation_duties (installation_id, signet_slug, duty, seen_at, via_first_prompt) VALUES ('i', 'a', 'decision', 1, 2)"); err == nil {
+		t.Fatal("via_first_prompt took 2")
+	}
+	if snapshots, _ := filepath.Glob(path + ".pre-v5-*"); len(snapshots) != 1 {
+		t.Fatalf("snapshots %v", snapshots)
+	}
+}

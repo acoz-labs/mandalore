@@ -351,3 +351,34 @@ func TestPruneDuties(t *testing.T) {
 		}
 	}
 }
+
+// The block takes the default budget whatever the prompt's, and the
+// prompt's lines keep theirs: a first prompt's answer is a default session
+// start's text followed by what the same prompt gets in a started session.
+func TestFirstPromptBudgetsStaySeparate(t *testing.T) {
+	_, g := firstPromptServer(t, "budgets")
+	ctx := context.Background()
+	// Records in several scopes, so the scopes list outgrows a small budget.
+	for i := range 6 {
+		args := rememberArgs(fmt.Sprintf("budget-request-%05d", i),
+			fmt.Sprintf("The zebrafinch build cache number %d rotates on Tuesdays and keeps a long synthetic explanation of why that is.", i))
+		args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": fmt.Sprintf("synthetic-project-with-a-long-name-%02d", i)}
+		if r := textOf(g.call(ctx, writer, "memory_save", mustJSON(t, args))); !strings.Contains(r, `"ok":true`) {
+			t.Fatalf("save %d: %s", i, r)
+		}
+	}
+	prompt := "When does the zebrafinch cache rotate?"
+	for _, budget := range []int{contextMinBytes, contextMaxBytes} {
+		in := func(session string) map[string]any {
+			return map[string]any{"event": "prompt", "prompt": prompt, "session": session, "shape": "text", "budget_bytes": budget, "creed_version": creed.Version}
+		}
+		first := fmt.Sprintf("first-%d", budget)
+		got := contextText(t, g, writer, in(first))
+		started := fmt.Sprintf("started-%d", budget)
+		start := contextText(t, g, writer, map[string]any{"event": "session-start", "session": started, "shape": "text", "creed_version": creed.Version})
+		rest := contextText(t, g, writer, in(started))
+		if want := joinContext(start, rest); got != want || !strings.Contains(rest, "zebrafinch") {
+			t.Fatalf("budget %d:\n%s\nwant:\n%s", budget, got, want)
+		}
+	}
+}
