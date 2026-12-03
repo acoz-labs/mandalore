@@ -33,7 +33,7 @@ the server in transactions:
 | --- | --- |
 | `upsert` (item) | Insert or replace the item with this `external_id`. Same content hash: no change. |
 | `delete` (`external_id`) | Remove the item. |
-| `begin_full_replace` → items → `commit_full_replace` | Start a new generation, upsert every item the source has, then, in one transaction, delete every item of the source the generation didn't see. `abort_full_replace`, an error or a timeout leaves the previous generation in place. |
+| `begin_full_replace` → items → `commit_full_replace` | Start a new generation, upsert every item the source has, then, in one transaction, delete every item of the source the generation didn't see (*as built, staged and committed in slices; see the build decisions*). `abort_full_replace`, an error or a timeout leaves the previous generation in place. |
 
 An item carries `external_id` (the source's own ID or relative path), kind (a
 record kind or `document`), title, text, the source's topic as plain data,

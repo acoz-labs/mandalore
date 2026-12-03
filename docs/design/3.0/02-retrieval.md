@@ -2,7 +2,8 @@
 
 3.0 searches every item two ways, keyword search with SQLite FTS5 and
 meaning search with a local embedding model, and fuses the two lists by
-reciprocal rank fusion. Whether the per-prompt hook says anything is decided
+reciprocal rank fusion (*as built, adopted items are keyword-only and
+listed apart; see #349 PR 5's build decisions*). Whether the per-prompt hook says anything is decided
 by a gate: 2.x's word rules carry over unless a fitted gate matches them on
 every set of the private evaluation. The requester settled the stack after
 research and follow-up checks; this area designs it in detail.

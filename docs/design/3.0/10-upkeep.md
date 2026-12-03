@@ -42,7 +42,8 @@ prompts are waiting (as built, they wait before starting).
 - **Thresholds** (operator config): backup segments unshipped for 10
   minutes warn, for an hour fail; no successful snapshot in 36 hours fails;
   a failed restore drill fails; a canon source failing three runs in a row
-  warns; the embedder down for 5 minutes warns; queued droid jobs unclaimed
+  warns (*as built, a fixed threshold, for canon sources the server pulls;
+  see #349 PR 7*); the embedder down for 5 minutes warns; queued droid jobs unclaimed
   for 3 days warn; any integrity error fails.
 - **Surfacing to agents:**
   - `signet_status` returns every check with its state and message.
@@ -78,10 +79,8 @@ prompts are waiting (as built, they wait before starting).
   a destination behind, in memory; a restart starts a new generation, so
   the timing starts over with it.
 - **Not in this build:** the canon-source check (three failures in a row)
-  waits for adoption syncs (issue 5). *Issue 5 (#349) didn't build it
-  either:* a failed run shows only in `signet_status`'s and `adopt
-  list`'s last run, and no health row flags repeated failures (open for
-  a follow-up). The embedder and droid checks come with issues 2 and 5;
+  waits for adoption syncs (issue 5). *Issue 5 built it late, in #349 PR
+  7 (build decisions below).* The embedder and droid checks come with issues 2 and 5;
   surfacing in `signet_status` and
   `memory_context` comes with those tools' 3.0 versions (issue 2), so
   `memory_context` output stays 2.x's here.
@@ -105,6 +104,13 @@ prompts are waiting (as built, they wait before starting).
   is `aborted` (its source paused or removed under its commit) counts
   neither way either. A run still `running`, a commit left pending among
   them, isn't judged until it ends.
+- **What raises no warning** (#363 review). A legacy source that keeps
+  failing is retried every `canon_refresh_minutes` until a full replace
+  is done, but isn't canon, so it never warns; and a commit left pending
+  keeps its run `running`, so its source isn't judged while it stays
+  stuck. Both show in `signet_status`'s `adoption_sources` and in
+  `mandalore adopt list`, and the 3.0.0 release notes tell the owner to
+  look there.
 - **The message** counts the failing sources and names none; the log names
   each with its generic codes, once each time the set changes, and
   `signet_status`'s `adoption_sources` shows each source's last run.
