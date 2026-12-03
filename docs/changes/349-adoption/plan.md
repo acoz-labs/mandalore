@@ -37,6 +37,7 @@ and the lead hears before the PR goes up. `server.db` needs no step.
 | 4 | The `git` (pinned legacy) and `signet2` (canon) adapters on one hardened Git runner; migration keeps what the 2.x server served; migrated 2.x registrations sync under 3.0 | 1 (signet2 and git rows), 4, 5 (global and system config, hook, filter, repository config, submodule, LFS pointer, Git symlink, each with its control, plus the runner's recorder) | 3 |
 | 5 | The 3.0 surface: `search` (`in: ["adopted"]`, `source` filter, adopted hits at class weight 0.8), `get` on an adopted item, `memory_context`'s adopted quarter, sources in `signet_status`, `memory_save`'s `derived_from`; the nine foundling tools, the canon refresh loop and `server canon refresh` removed; the Creed raised to version 7. *As built:* adopted items stay keyword-only and unembedded, so removal and deletion leave no `embed_queue` rows and the removal test's "no `embed_queue` row" stands (#354 review asked for drop requests only if `adopted` joined the embedded classes) | 2, 3 | 1, 4 |
 | 6 | Closing, docs only: the 3.0.0 release-notes draft gathers the owner steps of builds 1–5 (including the `/ingest/` allowlist line) and two resource figures (below); note 07 records the board-edit figure; every deviation checked as folded in; each acceptance item mapped to its merged PR. *As built:* also the edit-memory figure (about 148 MiB, #346), the repository lessons, and the notes' leftover text the deviation check found | 8 (with every PR) | 1–5 |
+| 7 | The canon-source health check note 10 deferred to issue 5 (the requester's ruling after PR 6): `adoption sources`, a per-signet upkeep task every minute, warns while an active canon source the server pulls has failed its last 3 runs, computed from `adoption_runs` by its index (no schema step); `signet_status` and the session-start warnings line carry it, and a successful run clears it with the existing one-time recovered line; push, paused and removed sources never warn; runs ended by a server stop or an abort count neither way; a generic message, with the sources and codes in the log only | 9 | 3 |
 
 PR 6's resource figures, from the lead:
 
@@ -64,6 +65,7 @@ Acceptance items, by the PR that proves them:
 | 6 | A push token can't call MCP tools, and an OAuth token can't ingest | PR 2 |
 | 7 | A full replace aborted mid-run (error, timeout, explicit abort) leaves the previous generation intact | PR 1, again in PRs 2 and 3 |
 | 8 | Merged to `main` after review; no tag, release or deploy | Every PR |
+| 9 | A canon source failing 3 runs in a row warns in `signet_status` and once in the next session's start context; a successful run clears it, with the one-time recovered line; a paused or removed source never warns; a threshold of 2 or 4 fails a test (`TestAdoptionSourcesCheck`, `TestAdoptionSourcesHealthSurfaces`) | PR 7 |
 
 *As built:* the plan's PRs merged as #354 (PR 1, 98bc40f), #360 (PR 2,
 2441989), #356 (PR 3, f6a35fb), #359 (PR 4, afebe21) and #361 (PR 5,

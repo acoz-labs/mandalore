@@ -51,6 +51,9 @@ type signet struct {
 	// pulled sources (08-adopting-foundlings.md).
 	adoption *adoption.Runner
 	pulls    *adoption.Manager
+	// failingLogged is the failing canon sources the adoption-sources
+	// check last logged (upkeep.go); only that task touches it.
+	failingLogged string
 
 	mu       sync.Mutex
 	devices  map[string]string // Client.device() → enrolled device ID

@@ -990,6 +990,8 @@ in flight to finish, at most 5 minutes, before they start.
 | `database check` | Daily and at every start for a signet, weekly for `server`; heavy | Each signet, `server` | Integrity and foreign-key checks; for a signet, the whole graph validated (a write validates only the records it touches) and a rebuild-and-compare of its derived state. A graph-validation failure is counted in the message, never quoted |
 | `blob sweep` | Weekly | Each signet | Deletes blobs unreferenced for 30 days |
 | `request keys` | Daily | Each signet | Deletes request keys older than 30 days |
+| `adoption runs` | Daily | Each signet | Deletes ended adoption runs older than 90 days, keeping each source's latest |
+| `adoption sources` | Every minute | Each signet | `warn` while any active canon source the server pulls has failed its last 3 runs; the message counts them, and the log names each with its codes. Runs ended by a server stop or an abort don't count; push sources, paused and removed sources never warn. A successful run clears it |
 | `oauth sweep` | Hourly | `server` | Prunes expired tokens, installations and enrolment links |
 | `observations` | Daily | `server` | Deletes client observations older than 90 days |
 | `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
@@ -1011,7 +1013,8 @@ optional `upkeep` section:
 | `disk_fail_percent` | 2 | Less free than this fails |
 
 A failed drill or database check fails; a destination nothing has reached
-for the warn threshold warns. Health reaches agents through `signet_status`
+for the warn threshold warns. The adoption-sources threshold (3 runs) is
+fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
 tools](interface.md#the-30-mcp-tools-in-progress-on-main-not-released)).
 
