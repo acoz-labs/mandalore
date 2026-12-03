@@ -599,6 +599,9 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 			vec = vectors(in.Prompt)
 		}
 		if p.Current, added, p.Conflicts, addedConflicts, err = relevantGated(m, in.Prompt, vec, gate); err != nil {
+			if errors.Is(err, memory.ErrInvalidInput) {
+				return contextResult{}, err
+			}
 			return contextResult{}, unreadableError{err}
 		}
 		p.Current = session.fresh(p.Current)
