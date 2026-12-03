@@ -2,6 +2,7 @@ package adoption
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,23 +77,16 @@ func Credential(src memory.AdoptionSource, local Local) (kind string, missing []
 	return CredentialNone, nil
 }
 
-// sshFiles are a source's checked SSH files: the paths the command uses
-// (resolved), and every form of them the log must not show.
+// sshFiles are a source's checked SSH files: the private copies the
+// command uses, and every form of the paths the log must not show.
 type sshFiles struct {
 	key, knownHosts string
 	redact          []string // old, new pairs for strings.NewReplacer
 }
 
-// checkSSHFiles checks a source's SSH settings before a fetch. Each path
-// is followed through symlinks (a mounted secret is often one) and the
-// target checked: a regular file of at most 1 MiB, outside the server's
-// own directories and every adoption root, its name still in SSHPath's
-// set. The key must be the server user's, readable by it alone (a key
-// anyone else can read is refused, though SSH accepts one it doesn't
-// own); the known-hosts file the server user's or root's, writable by its
-// owner alone (anyone who can write it can add a host key). The error
-// names the setting and the rule, never the path.
-func checkSSHFiles(local Local) (sshFiles, error) {
+// sshMissing refuses an SSH locator's fetch when a setting is unset,
+// before any stage is made or connection tried.
+func sshMissing(local Local) error {
 	var missing []string
 	if local.SSHKeyFile == "" {
 		missing = append(missing, SettingSSHKeyFile)
@@ -101,28 +95,58 @@ func checkSSHFiles(local Local) (sshFiles, error) {
 		missing = append(missing, SettingSSHKnownHosts)
 	}
 	if len(missing) > 0 {
-		return sshFiles{}, fmt.Errorf("%w: an ssh locator needs %s", ErrUnavailable, strings.Join(missing, " and "))
+		return fmt.Errorf("%w: an ssh locator needs %s", ErrUnavailable, strings.Join(missing, " and "))
 	}
-	out := sshFiles{}
-	var err error
-	if out.key, err = checkSSHFile(SettingSSHKeyFile, local.SSHKeyFile, local.Protected, true); err != nil {
+	return nil
+}
+
+// checkSSHFiles checks a source's SSH settings before a fetch and copies
+// both files into dir, a directory the server made for this fetch, which
+// is what SSH reads. Each path is followed through symlinks (a mounted
+// secret is often one) and the target opened once; the open file is
+// checked and its bytes copied, so nothing can change between the check
+// and SSH's read, and SSH finds no sibling file (a -cert.pub) beside the
+// copies. The target must be a regular file with one link, of at most
+// 1 MiB, outside the server's own directories and every adoption root.
+// The key must be the server user's, readable by it alone (a key anyone
+// else can read is refused, though SSH accepts one it doesn't own); the
+// known-hosts file the server user's or root's, writable by its owner
+// alone (anyone who can write it can add a host key). Access control
+// lists aren't read: Linux shows a POSIX ACL's grants in the group bits,
+// which these rules refuse, but a macOS ACL sits beside the mode and
+// isn't seen (docs/server.md says so). The error names the setting and
+// the rule, never the path.
+func checkSSHFiles(local Local, dir string) (sshFiles, error) {
+	if err := sshMissing(local); err != nil {
 		return sshFiles{}, err
 	}
-	if out.knownHosts, err = checkSSHFile(SettingSSHKnownHosts, local.SSHKnownHosts, local.Protected, false); err != nil {
-		return sshFiles{}, err
+	if CheckSSHPath(dir) != nil {
+		return sshFiles{}, fmt.Errorf("%w: the fetch stage's path has characters SSH can't take; give the signet a plainer path", ErrUnavailable)
 	}
-	// Longer strings first, so a path that contains another is replaced
-	// whole.
-	for _, p := range [][2]string{{local.SSHKeyFile, "<" + SettingSSHKeyFile + ">"}, {out.key, "<" + SettingSSHKeyFile + ">"},
-		{local.SSHKnownHosts, "<" + SettingSSHKnownHosts + ">"}, {out.knownHosts, "<" + SettingSSHKnownHosts + ">"}} {
-		out.redact = append(out.redact, p[0], p[1])
+	out := sshFiles{key: filepath.Join(dir, "key"), knownHosts: filepath.Join(dir, "known_hosts")}
+	pairs := [][2]string{{out.key, SettingSSHKeyFile}, {out.knownHosts, SettingSSHKnownHosts}}
+	for _, f := range []struct {
+		setting, path, copy string
+		key                 bool
+	}{{SettingSSHKeyFile, local.SSHKeyFile, out.key, true}, {SettingSSHKnownHosts, local.SSHKnownHosts, out.knownHosts, false}} {
+		data, resolved, err := readSSHFile(f.setting, f.path, local.Protected, f.key)
+		if err != nil {
+			return sshFiles{}, err
+		}
+		if err := os.WriteFile(f.copy, data, 0o600); err != nil {
+			return sshFiles{}, fmt.Errorf("%w: %s couldn't be copied for the fetch", ErrUnavailable, f.setting)
+		}
+		pairs = append(pairs, [2]string{f.path, f.setting}, [2]string{resolved, f.setting})
+	}
+	for _, p := range pairs {
+		out.redact = append(out.redact, p[0], "<"+p[1]+">")
 	}
 	sortRedactions(out.redact)
 	return out, nil
 }
 
 // sortRedactions orders old, new pairs by the old string's length,
-// longest first.
+// longest first, so a path that contains another is replaced whole.
 func sortRedactions(pairs []string) {
 	for i := 0; i < len(pairs); i += 2 {
 		for j := i + 2; j < len(pairs); j += 2 {
@@ -133,35 +157,41 @@ func sortRedactions(pairs []string) {
 	}
 }
 
-func checkSSHFile(setting, path string, protected []string, key bool) (string, error) {
-	refuse := func(rule string) (string, error) {
-		return "", fmt.Errorf("%w: %s %s", ErrUnavailable, setting, rule)
+// readSSHFile reads one SSH setting's file under checkSSHFiles' rules.
+func readSSHFile(setting, path string, protected []string, key bool) (data []byte, resolved string, err error) {
+	refuse := func(rule string) ([]byte, string, error) {
+		return nil, "", fmt.Errorf("%w: %s %s", ErrUnavailable, setting, rule)
 	}
 	if CheckSSHPath(path) != nil {
 		return refuse("must be a clean absolute path of letters, digits and . _ + @ - /")
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err = filepath.EvalSymlinks(path)
 	if err != nil {
 		return refuse("doesn't resolve to a file")
 	}
-	if CheckSSHPath(resolved) != nil {
-		return refuse("resolves to a path outside the letters, digits and . _ + @ - / it may use")
+	if insideProtected(path, resolved, protected) {
+		return refuse("may not be inside a signet's folder, the state directory or an adoption root")
 	}
-	for _, dir := range protected {
-		if within(resolved, dir) || within(path, dir) {
-			return refuse("may not be inside a signet's folder, the state directory or an adoption root")
-		}
+	// No symlink at the last step (resolved has none, unless one was just
+	// put there), and no wait on a FIFO.
+	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return refuse("doesn't resolve to a file")
 	}
-	st, err := os.Stat(resolved)
+	defer f.Close()
+	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		return refuse("must be a regular file")
-	}
-	if st.Size() > maxSSHFile {
-		return refuse("is over 1 MiB")
 	}
 	sys, ok := st.Sys().(*syscall.Stat_t)
 	if !ok {
 		return refuse("has no owner to check")
+	}
+	if sys.Nlink != 1 {
+		return refuse("must have one link (no hard links)")
+	}
+	if st.Size() > maxSSHFile {
+		return refuse("is over 1 MiB")
 	}
 	uid, me := int(sys.Uid), os.Geteuid()
 	mode := st.Mode().Perm()
@@ -171,7 +201,39 @@ func checkSSHFile(setting, path string, protected []string, key bool) (string, e
 	case !key && (uid != me && uid != 0 || mode&0o022 != 0):
 		return refuse("must be owned by the server's user or root, and writable by its owner only")
 	}
-	return resolved, nil
+	data, err = io.ReadAll(io.LimitReader(f, maxSSHFile+1))
+	if err != nil || len(data) > maxSSHFile {
+		return refuse("couldn't be read whole")
+	}
+	return data, resolved, nil
+}
+
+// insideProtected says whether a file is inside a protected directory:
+// by path (configured and resolved), and by identity, walking the
+// resolved path's parents, so another spelling of a directory (a case on
+// a case-insensitive volume, a firmlink) doesn't hide it.
+func insideProtected(path, resolved string, protected []string) bool {
+	var dirs []os.FileInfo
+	for _, d := range protected {
+		if within(path, d) || within(resolved, d) {
+			return true
+		}
+		if st, err := os.Stat(d); err == nil {
+			dirs = append(dirs, st)
+		}
+	}
+	for p := filepath.Dir(resolved); ; p = filepath.Dir(p) {
+		if st, err := os.Stat(p); err == nil {
+			for _, d := range dirs {
+				if os.SameFile(st, d) {
+					return true
+				}
+			}
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
 }
 
 // within says whether path is dir or inside it, by both their cleaned and

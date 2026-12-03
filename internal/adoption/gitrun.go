@@ -160,14 +160,17 @@ func basicHeader(local Local) (string, error) {
 	return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token)), nil
 }
 
-// gitEnvironment is a call's environment: the server's, less GIT_* and
-// SSH_*, with the fixed entries; an HTTPS fetch's header, or an SSH
+// gitEnvironment is a call's environment: the server's, less GIT_*,
+// SSH_* and the shell's start-up variables, with the fixed entries; an HTTPS fetch's header, or an SSH
 // fetch's command (and SSH allowed), on a fetch only.
 func gitEnvironment(header, ssh string) []string {
 	var env []string
 	for _, e := range os.Environ() {
 		key, _, _ := strings.Cut(e, "=")
-		if !strings.HasPrefix(key, "GIT_") && !strings.HasPrefix(key, "SSH_") {
+		// BASH_FUNC_*, ENV and BASH_ENV: a bash /bin/sh (macOS's) would
+		// otherwise define a function or run a file named there, which
+		// could replace ssh in the command Git runs through sh.
+		if !strings.HasPrefix(key, "GIT_") && !strings.HasPrefix(key, "SSH_") && !strings.HasPrefix(key, "BASH_FUNC_") && key != "ENV" && key != "BASH_ENV" {
 			env = append(env, e)
 		}
 	}

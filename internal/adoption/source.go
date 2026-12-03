@@ -36,6 +36,10 @@ func CheckLocator(locator string) error {
 		}
 		return nil
 	}
+	// The scheme as Git matches it: lowercase (url.Parse lowercases it).
+	if !strings.HasPrefix(locator, "https://") && !strings.HasPrefix(locator, "ssh://") {
+		return bad
+	}
 	u, err := url.Parse(locator)
 	if err != nil || u.Host == "" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path == "" || u.Path == "/" {
 		return bad

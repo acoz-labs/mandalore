@@ -103,6 +103,18 @@ the server's user, mode 0600 or 0400"), never the path:
   it can add a host key;
 - both are at most 1 MiB.
 
+*As built, after the attacker pass:* the adapter opens each resolved
+file once (no symlink at the last step, no wait on a FIFO), checks the
+open file, also requires one link (no hard links), and copies both files
+into a fetch stage of their own; SSH reads the copies. Nothing can swap a
+file between the check and SSH's read, and SSH finds no `-cert` or
+`.pub` beside the key. The resolved path's character set no longer
+matters (only the copies' paths reach SSH; the stage path is checked).
+The protected-directory check also compares each parent of the resolved
+path by device and inode, so another spelling of a directory (case on a
+case-insensitive volume, a firmlink) doesn't hide it. A macOS access
+control list isn't detected without cgo; `docs/server.md` says so.
+
 **The Git runner** (`gitrun.go`, `git.go`).
 
 - `protocol.ssh.allow` becomes `never` on every call except an SSH
@@ -116,14 +128,18 @@ the server's user, mode 0600 or 0400"), never the path:
 - The environment drops every inherited `SSH_*` variable
   (`SSH_AUTH_SOCK`, `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`), not just
   `SSH_ASKPASS`. Inherited `GIT_*` variables (`GIT_SSH`,
-  `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`) are already dropped.
+  `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`) are already dropped. *As built:* also
+  `BASH_FUNC_*`, `ENV` and `BASH_ENV`, since macOS's `/bin/sh` is bash
+  and imports an exported function named `ssh` (attacker pass).
 - The adapter checks the stored locator with `CheckLocator` again before
   any fetch, and decides from the stored locator whether it is SSH, before
   the `testTransport` seam rewrites it, so the seam can't hide a refusal
   production makes; `credential` and `missing_settings` also come from the
   stored locator. Only `adopt add` checks it today, and a signet can also arrive by
   import or migration. A host or user beginning with `-` is refused there,
-  and Git refuses one too.
+  and Git refuses one too. *As built:* `CheckLocator` also requires a lowercase
+  `https://` or `ssh://`, as Git matches it (`url.Parse` lowercases the
+  scheme, so `SSH://…` passed and showed no credential).
 - An SSH locator with no SSH settings is refused before the stage is made:
   log `adoption source <id>: an ssh locator needs ssh_key_file and
   ssh_known_hosts`, run error `source.unavailable`.

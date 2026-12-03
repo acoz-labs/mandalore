@@ -349,11 +349,15 @@ provenance.
   30-second connect timeout. Git's own `core.sshCommand` is `false`,
   `protocol.ssh.allow` is `never` and `ssh` is left out of
   `GIT_ALLOW_PROTOCOL` on every other call, and every inherited `SSH_*`
-  variable is dropped. Before each fetch the stored locator is checked
-  again, and both files must resolve to regular files outside the
-  server's directories and adoption roots, the key owned by the server's
-  user at `0600` or `0400`, the known-hosts file the server's user's or
-  root's and writable by its owner only. A missing setting or a broken
+  variable is dropped, as are `BASH_FUNC_*`, `ENV` and `BASH_ENV` (a
+  bash `/bin/sh` would run a function named `ssh`). Before each fetch
+  the stored locator is checked again (a lowercase `https://` or
+  `ssh://` only), and each file is resolved, opened once and checked: a
+  regular file with one link, outside the server's directories and
+  adoption roots (by path and by device and inode), the key owned by the
+  server's user at `0600` or `0400`, the known-hosts file the server's
+  user's or root's and writable by its owner only. SSH reads private
+  copies made from the checked open files. A missing setting or a broken
   rule is `source.unavailable`, the setting and the rule in the log, never
   a path (SSH's stderr has the paths replaced by the setting names).
   `adopt list` and `signet_status` show `credential` (`none`,

@@ -664,7 +664,11 @@ through the tools ([Reading adopted items](#reading-adopted-items)).
   server's directories and adoption roots: the key owned by the server's
   user with mode `0600` or `0400` (a key anyone else can read is refused,
   even one SSH would accept), the known-hosts file owned by the server's
-  user or root and writable by its owner only. Write the known-hosts file
+  user or root and writable by its owner only, each with one link. The
+  server checks the open file, then gives SSH a private copy of each, so
+  nothing can swap them in between. A macOS access control list isn't
+  checked (it sits beside the mode): don't put one on either file. Write
+  the known-hosts file
   with `ssh-keyscan -t ed25519 HOST` and check the key against the host's
   published fingerprint first. A source with an SSH locator and no
   settings is refused before Git runs, as `source.unavailable`; the log

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -184,6 +185,20 @@ func TestSSHFileChecks(t *testing.T) {
 		}
 		return p
 	}
+	hardlink := func(target, name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.Link(target, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	fifo := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := syscall.Mkfifo(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
 	inside := filepath.Join(protected, "deploy")
 	if err := os.WriteFile(inside, fileBytes(t, e.key.path), 0o600); err != nil {
 		t.Fatal(err)
@@ -209,9 +224,19 @@ func TestSSHFileChecks(t *testing.T) {
 		{"key missing", filepath.Join(dir, "absent"), e.knownHosts, SettingSSHKeyFile, "doesn't resolve to a file"},
 		{"key inside a protected directory", inside, e.knownHosts, SettingSSHKeyFile, "may not be inside"},
 		{"symlink into a protected directory", symlink(inside, "inlink"), e.knownHosts, SettingSSHKeyFile, "may not be inside"},
-		{"symlink to a path with a space", symlink(spaced, "spacelink"), e.knownHosts, SettingSSHKeyFile, "resolves to a path outside"},
+		{"symlink to a path with a space", symlink(spaced, "spacelink"), e.knownHosts, "", ""}, // SSH reads the copy
+		{"hard-linked key", hardlink(keyCopy("klinked", 0o600), "khard"), e.knownHosts, SettingSSHKeyFile, "must have one link"},
+		{"key a FIFO", fifo("kfifo"), e.knownHosts, SettingSSHKeyFile, "must be a regular file"},
 		{"relative key", "deploy", e.knownHosts, SettingSSHKeyFile, "clean absolute path"},
 		{"missing known hosts", e.key.path, "", SettingSSHKnownHosts, "an ssh locator needs ssh_known_hosts"},
+	}
+	// Another spelling of a protected directory: on a case-insensitive
+	// volume (macOS's default), its name in capitals.
+	upper := filepath.Join(filepath.Dir(protected), strings.ToUpper(filepath.Base(protected)), "deploy")
+	if st, err := os.Stat(upper); err == nil && st.Mode().IsRegular() {
+		rows = append(rows, row{"protected directory spelled otherwise", upper, e.knownHosts, SettingSSHKeyFile, "may not be inside"})
+	} else {
+		t.Log("a case-sensitive volume: no other spelling of a directory to check")
 	}
 	if os.Geteuid() == 0 {
 		// Root reads every file, so these show the owner check itself,
@@ -231,14 +256,20 @@ func TestSSHFileChecks(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			files, err := checkSSHFiles(Local{SSHKeyFile: r.key, SSHKnownHosts: r.hosts, Protected: []string{protected}})
+			copies := filepath.Join(t.TempDir(), "copies")
+			if err := os.Mkdir(copies, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			files, err := checkSSHFiles(Local{SSHKeyFile: r.key, SSHKnownHosts: r.hosts, Protected: []string{protected}}, copies)
 			if r.setting == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
 				}
-				for _, p := range []string{files.key, files.knownHosts} {
-					if p2, _ := filepath.EvalSymlinks(p); p2 != p {
-						t.Fatalf("%s isn't resolved", p)
+				// SSH reads private copies, owner-only, with the same bytes.
+				for p, from := range map[string]string{files.key: r.key, files.knownHosts: r.hosts} {
+					st, err := os.Stat(p)
+					if err != nil || filepath.Dir(p) != copies || st.Mode().Perm() != 0o600 || string(fileBytes(t, p)) != string(fileBytes(t, from)) {
+						t.Fatalf("%s isn't a private copy of %s: %v", p, from, err)
 					}
 				}
 				return
@@ -316,7 +347,7 @@ func TestSSHPathsStayOutOfTheLog(t *testing.T) {
 	// The log line is cut to 512 bytes before SSH names the file, so the
 	// runner's own stderr is checked too: the warning there names the
 	// setting instead.
-	files, err := checkSSHFiles(local)
+	files, err := checkSSHFiles(local, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,5 +378,22 @@ func TestSSHPathsStayOutOfTheLog(t *testing.T) {
 	key64 := strings.Split(string(fileBytes(t, e.key.path)), "\n")[1]
 	if strings.Contains(text, key64) {
 		t.Fatal("the log carries key material")
+	}
+}
+
+// Locator schemes are lowercase, as Git matches them: an upper-case one
+// would pass url.Parse (which lowercases it), be shown with no credential,
+// and never fetch.
+func TestCheckLocatorSchemeCase(t *testing.T) {
+	for _, l := range []string{"ssh://git@git.example.invalid/a.git", "https://git.example.invalid/a.git", "git@git.example.invalid:a.git"} {
+		if err := CheckLocator(l); err != nil {
+			t.Errorf("%s refused: %v", l, err)
+		}
+	}
+	for _, l := range []string{"SSH://git@git.example.invalid/a.git", "Ssh://git.example.invalid/a.git", "HTTPS://git.example.invalid/a.git",
+		"git+ssh://git.example.invalid/a.git", "ssh+git://git.example.invalid/a.git", "ext::sh -c touch% /tmp/x", "git://git.example.invalid/a.git"} {
+		if CheckLocator(l) == nil {
+			t.Errorf("%s accepted", l)
+		}
 	}
 }

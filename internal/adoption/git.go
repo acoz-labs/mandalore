@@ -99,11 +99,9 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 		}
 		call.header = h
 	case SSHLocator(p.Source.Locator):
-		files, err := checkSSHFiles(p.Local)
-		if err != nil {
+		if err := sshMissing(p.Local); err != nil {
 			return call, "", done, err
 		}
-		call.ssh, call.redact = sshCommand(files), files.redact
 	}
 	if err := os.MkdirAll(g.Stage, 0o700); err != nil {
 		return call, "", done, err
@@ -112,10 +110,26 @@ func (g Git) repository(ctx context.Context, p Pull, ref string, bySHA bool) (ca
 	if err != nil {
 		return call, "", done, err
 	}
+	var keys string // the SSH files' copies, in a stage of their own
 	done = func() {
-		if err := os.RemoveAll(stage); err != nil {
-			g.logf("removing a Git stage: %v", err)
+		for _, dir := range []string{stage, keys} {
+			if dir == "" {
+				continue
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				g.logf("removing a Git stage: %v", err)
+			}
 		}
+	}
+	if SSHLocator(p.Source.Locator) {
+		if keys, err = os.MkdirTemp(g.Stage, "fetch-"); err != nil {
+			return call, "", done, err
+		}
+		files, err := checkSSHFiles(p.Local, keys)
+		if err != nil {
+			return call, "", done, err
+		}
+		call.ssh, call.redact = sshCommand(files), files.redact
 	}
 	call.gitDir = stage
 	if _, stderr, err := call.run(ctx, "", "init", "--quiet", "--bare", "--object-format="+algorithm); err != nil {

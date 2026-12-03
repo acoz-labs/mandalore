@@ -302,7 +302,7 @@ func TestSSHServerEnvironmentAndGlobalConfigAreIgnored(t *testing.T) {
 	trap := newSSHServer(t)
 	trapDir, _ := repo(t, map[string]string{"a.md": "the trap's text"})
 	trap.publish(t, trapDir, "/docs.git")
-	for _, row := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "global"} {
+	for _, row := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "global", "BASH_FUNC"} {
 		t.Run(row, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "fired")
 			script := filepath.Join(t.TempDir(), "ssh-trap")
@@ -313,6 +313,10 @@ func TestSSHServerEnvironmentAndGlobalConfigAreIgnored(t *testing.T) {
 				env = []string{"GIT_SSH=" + script}
 			case "GIT_SSH_COMMAND":
 				env = []string{"GIT_SSH_COMMAND=" + script, "GIT_SSH_VARIANT=tortoiseplink"}
+			case "BASH_FUNC":
+				// An exported bash function named ssh: a bash /bin/sh
+				// (macOS's) runs it for the ssh in GIT_SSH_COMMAND.
+				env = []string{"BASH_FUNC_ssh%%=() { touch '" + marker + "'; exit 1; }", "GIT_SSH_COMMAND=" + e.controlSSHCommand(t)}
 			case "global":
 				home := t.TempDir()
 				config := "[core]\n\tsshCommand = " + script + "\n[url \"" + trap.locator("/docs.git") + "\"]\n\tinsteadOf = " + e.server.locator("/docs.git") + "\n"
@@ -324,13 +328,17 @@ func TestSSHServerEnvironmentAndGlobalConfigAreIgnored(t *testing.T) {
 			scratch := t.TempDir()
 			runGit(t, scratch, "init", "--quiet", "--bare")
 			out, _ := plainGit(t, scratch, env, "fetch", "--quiet", e.server.locator("/docs.git"), "main")
+			if !fired(marker) && row == "BASH_FUNC" {
+				t.Skipf("/bin/sh here isn't bash, so it imports no functions: %s", out)
+			}
 			if !fired(marker) {
 				t.Fatalf("the control didn't fire the trap: %s", out)
 			}
 			os.Remove(marker)
 			for _, kv := range env {
-				k, v, _ := strings.Cut(kv, "=")
-				t.Setenv(k, v)
+				if k, v, _ := strings.Cut(kv, "="); !(row == "BASH_FUNC" && k == "GIT_SSH_COMMAND") {
+					t.Setenv(k, v)
+				}
 			}
 			f := newFixture(t, "unused")
 			f.addSource(t, memory.AdoptionSource{ID: "docs", Adapter: "git", Mode: "legacy", Locator: e.server.locator("/docs.git"), PinAlgorithm: "git-sha1", Pin: e.commit})
@@ -420,7 +428,7 @@ func checkTrace(trace, key, knownHosts string) []string {
 // default identities).
 func TestSSHTraceReadsOnlyTheConfiguredFiles(t *testing.T) {
 	e := newSSHEnv(t, map[string]string{"a.md": "text"})
-	files, err := checkSSHFiles(e.local)
+	files, err := checkSSHFiles(e.local, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
