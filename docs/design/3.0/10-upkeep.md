@@ -86,6 +86,25 @@ prompts are waiting (as built, they wait before starting).
   or `fail`), so a container's health check, which only needs the server
   to answer, keeps working while a check fails.
 
+### Build decisions (#349 PR 7)
+
+- **The canon-source check** is `adoption sources`, a task per signet
+  every minute, computed from `adoption_runs` by its `(source_id,
+  started_at)` index: no schema step and no stored counter. It warns while
+  any active canon source the server pulls has failed its last 3 counted
+  runs, and a successful run clears it; the existing start lines carry it
+  (in the warnings line) and its one-time recovered line.
+- **What counts.** Only `done` and `failed` runs. A run failed as
+  `interrupted` (a server stop) or `aborted` says nothing about the
+  source and counts neither way. Push sources never warn: their runs end
+  as their client decides. Paused and removed sources never warn, and a
+  resumed one is judged on its runs as they stand.
+- **The message** counts the failing sources and names none; the log names
+  each with its generic codes, once each time the set changes, and
+  `signet_status`'s `adoption_sources` shows each source's last run.
+- **The threshold is fixed** at 3, not an `upkeep` setting: nothing asked
+  for another, and a test fails at 2 or 4.
+
 ### Build decisions (issue 2, #296 PR 3)
 
 - **Embedding and its supervision** run in their own worker and
