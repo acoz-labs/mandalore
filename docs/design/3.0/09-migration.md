@@ -181,9 +181,10 @@ twice. A harness refitted to 3.0 starts with new keys.
   CLI; the receipt lists the paused sources, and `adopt repin --resume`
   resumes one. So 3.0 fetches nothing the 2.x server didn't.
 - **Re-verification after 3.0 changes.** `migrate verify` still compares
-  every 2.x registration revision, field by field, but not the current
-  settings of a source with a 3.0 settings revision (a pause, a repin, a
-  removal), which are 3.0's now.
+  every 2.x registration revision, field by field, and a paused source's
+  current settings in every field but its state. It doesn't compare the
+  current settings of a source a later `mandalore adopt` changed (a
+  repin, a resume, a removal), which are 3.0's now.
 - **Local paths and credentials.** A migrated configuration's `legacy`
   map still gives each legacy source its root in 3.0, so a migrated
   `git` or `folder` source syncs with no new setting. A canon source over

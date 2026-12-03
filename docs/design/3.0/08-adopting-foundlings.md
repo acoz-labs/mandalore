@@ -273,7 +273,12 @@ provenance.
   removes after the run. A `git` source fetches its pinned commit by SHA
   (a remote that refuses that fails the run as `source.unavailable`; the
   owner then configures a local `root`); a `signet2` source fetches its
-  branch. When both a root and a locator exist, the root wins.
+  branch, in the object format its pin names. When both a root and a
+  locator exist, the root wins. A root's `.git` must be a directory: a
+  symlink or a `gitdir:` file is refused, as 2.x refused it. The server
+  removes stage repositories a crash or a kill left behind when it starts,
+  before any pull. Git's error text goes to the log only, cut to 512 bytes
+  with control and format characters replaced.
 - **What a `git` source adopts.** One document per Markdown or text file
   of the pinned commit, outside dotfiles and 2.x's excluded names.
   Symlinks and submodules (gitlinks) are skipped and counted, never
@@ -286,18 +291,22 @@ provenance.
   visible head: title its summary, text its body, topic its bounty's one
   current name (else the bounty's ID), author the head's actor, time its
   recorded time, locator its revision's path. A record in content conflict
-  gives one item per head (`<record>#<revision>`).
+  gives one item per head (`<record>#<revision>`). A tree with two paths
+  differing only in case is refused, since they would overwrite each other
+  in a snapshot on a case-insensitive filesystem.
 - **HTTPS credentials** come only from `https_token_env`, sent as
   `Authorization: Basic` with `https_token_user` (default
   `x-access-token`) and the token, through `GIT_CONFIG_COUNT` environment
-  entries on fetches only, never in arguments, logs or the signet. A test
+  entries on fetches of `https` locators only (never a local read, never
+  an ssh command's environment), never in arguments, logs or the signet. A test
   checks the header against a local `git http-backend` and that a redirect
   is never followed.
 - **Migrated foundlings.** `migrate from-2x` pauses, after its
   verification, every active source the 2.x server didn't serve (note 09),
-  and `migrate verify` compares a source's 2.x registrations but not the
-  settings of a source with a 3.0 settings revision, which a pause, a
-  repin or a removal makes.
+  and `migrate verify` compares a source's 2.x registrations, and the
+  current settings of a source the migration paused in every field but
+  its state; it doesn't compare the settings of a source a later
+  `mandalore adopt` changed.
 
 ## Reasons
 
