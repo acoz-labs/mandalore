@@ -67,8 +67,12 @@ bin/check-holotable-assets
 (cd internal/extract/pdfium && shasum -a 256 --quiet -c SHA256SUMS) || { echo "internal/extract/pdfium/pdfium.wasm doesn't match SHA256SUMS: rerun bin/vendor-pdfium" >&2; exit 1; }
 # The Claude plugin and its marketplace entry were removed (#229); neither
 # comes back.
+# Tracked files are what ships; a symlink counts even when it dangles.
 for path in plugins .claude-plugin; do
-  [[ ! -e "$path" ]] || { echo "$path is back: the Claude plugin was removed in #229." >&2; exit 1; }
+  if [[ -n "$(git ls-files -- "$path")" || -L "$path" ]]; then
+    echo "$path is back: the Claude plugin was removed in #229." >&2
+    exit 1
+  fi
 done
 go mod verify
 git --version

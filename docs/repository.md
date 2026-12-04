@@ -202,18 +202,22 @@ Document any required deviation in `docs/development.md`.
   inspects or changes Claude Code configuration, including any `claude mcp`
   command. A temporary `HOME` alone isn't enough: Claude Code still uses the
   real login when `CLAUDE_CONFIG_DIR` is unset. Native OAuth runs keep
-  `mcpOAuth` state in the login keychain; run `claude mcp logout
-  plugin:mandalore:mandalore` before and after, only inside that isolation.
+  `mcpOAuth` state in the login keychain; run `claude mcp logout NAME` for
+  the server under test (it was `plugin:mandalore:mandalore` while the
+  plugin existed) before and after, only inside that isolation.
 - Claude Code (2.1.310) revokes on `claude mcp logout`: refresh token first,
   then access token, with `client_id` in the form.
 - Claude Code `mcp_tool` hooks inject only JSON
   `hookSpecificOutput.additionalContext`, not plain text. `mcp_tool` on
   `SessionStart` errors at every launch, whatever the matcher.
-- Claude Code (2.1.310) drops a `plugin:` MCP server when a claude.ai
-  connector has the same normalized URL, and `mcp_tool`'s `server` is an
-  exact name with no `user_config` substitution, so plugin hooks can't follow
-  a renamed or synced server. Fix it with `deniedMcpServers` for the
-  connector (#201).
+- While the 2.x plugin existed (removed in #229), Claude Code (2.1.310)
+  dropped its `plugin:` MCP server when a claude.ai connector had the same
+  normalized URL, and `mcp_tool`'s `server` is an exact name with no
+  `user_config` substitution, so hooks can't follow a renamed or synced
+  server; `deniedMcpServers` for the connector fixed it (#201). An install
+  that adds the server itself as an HTTP MCP server and also has the
+  connector still denies the synced connector, so writes stay on its own
+  installation.
 - The claude.ai connector syncs into `claude mcp list`, so guards ignore
   `claude.ai …` lines and match keychain `mcpOAuth` entries by `serverUrl`.
   Headless Macs need `claude mcp login --no-browser` under a pty.

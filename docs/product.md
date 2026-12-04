@@ -110,7 +110,7 @@ distinct. Capability code and credentials are not memory-import targets.
 integration, everyday setup/update/recovery and immutable release acceptance,
 then Pi, then Claude Code and Hermes. 2.0 delivers the single-writer server with
 its own OAuth, the 1.x cutover, and one Claude plugin for Claude Code and the
-Claude app. Codex, Pi and Hermes plugins are paused until they're ported to the
+Claude app (removed after 3.0.0, #229). Codex, Pi and Hermes plugins are paused until they're ported to the
 server model.
 
 Shared installation UX includes a clear menu, arrows/Vim keys, accessible plain

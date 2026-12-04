@@ -360,9 +360,18 @@ updated. Any lesson the lead passes on goes here too.
 - `docs/repository.md`: the conventions about plugin changes tracking the
   marketplace (#229) and the #250 exception become history, since there is
   no plugin left to track.
-- `bin/check-current-docs` gains `plugins/` as a path that must not exist;
-  its "Removing the Claude plugin" exemption stays, since the notes keep
-  that step.
+- `bin/check-current-docs` keeps its "Removing the Claude plugin"
+  exemption, since the notes keep that step. As built, the rule that
+  `plugins/` and `.claude-plugin/` must not come back is a guard in
+  `bin/ci` instead (tracked files or a symlink at either path fail), since
+  it is about the tree, not the docs.
+- As built, also: `TestPluginHookInputInjectsOncePerSession` read the
+  plugin's `hooks.json`; it now holds that hook input inline, since an
+  install that hasn't uninstalled the plugin still sends it. The release
+  notes' removal step also logs the plugin's MCP server out (which
+  revokes its tokens) and revokes its client on the server, and says
+  which `deniedMcpServers` entry to keep. Two repository lessons that
+  named the plugin (#201's, and the isolation one) say it is gone.
 - No `plugin.json` bump: there is no plugin left. The PR body carries the
   per-install steps (as in the 3.0.0 notes' later step).
 
