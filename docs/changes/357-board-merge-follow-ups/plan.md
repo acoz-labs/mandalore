@@ -17,8 +17,9 @@ the read.
 is schema step 8, the next after main's step 7; #371 takes no schema step.
 At 100,000 board changes, the index takes reading one element as it stood
 at `base_seq` from 10.6 ms to 0.19 ms, and the per-element query below
-takes it to 0.02 ms (the benchmark on the built branch, below). The (e) refusal shape below is accepted as planned,
-with plan review's corrections folded in.
+takes it to 0.02 ms (the benchmark on the built branch, below). The (e)
+refusal shape below is accepted as planned, with plan review's
+corrections folded in.
 
 ### (d) What the measurement shows
 
