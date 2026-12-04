@@ -474,3 +474,126 @@ func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 		t.Fatalf("second board: %+v", st)
 	}
 }
+
+// #357 (e): a whole-scene save that deletes elements the agent read and
+// keeps none of them is refused, whether it leaves them out or sends them
+// deleted. Each save is real, and its effect is read back from the store:
+// without the guard the refused saves empty the board.
+func TestBoardDeleteAllCountsDeletesSent(t *testing.T) {
+	s := sqliteService(t)
+	n := 0
+	// board makes a board of a, b and c that the agent reads at seq 1; the
+	// owner's page then makes the page edits given. It returns the agent's
+	// save at that read's seq.
+	board := func(page ...BoardElement) (string, func(partial bool, els ...BoardElement) (PuckReceipt, error)) {
+		n++
+		raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false))
+		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("board-delall-%04d", n), PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		puck, block := r.PuckID, r.Blocks[0].BlockID
+		seq := boardSeq(t, s, puck)
+		for _, e := range page {
+			if out, err := s.ApplyBoardEdits(puck, block, []BoardElement{e}, nil); err != nil || len(out.Applied) != 1 {
+				t.Fatalf("page edit of %s: %+v %v", e.ID, out, err)
+			}
+		}
+		return block, func(partial bool, els ...BoardElement) (PuckReceipt, error) {
+			n++
+			raws, checked := agentScene(els...)
+			return s.Typed().SavePuckIdempotent(fmt.Sprintf("board-delall-%04d", n), PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked, Partial: partial}}})
+		}
+	}
+	live := func(block string) []string {
+		var out []string
+		for _, id := range []string{"a", "b", "c", "d"} {
+			if e, ok := boardState(t, s, block)[id]; ok && !e.IsDeleted {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	del := func(id string) BoardElement { return bel(id, 0, 0, 0, true) }
+	moved := func(id string) BoardElement { return bel(id, 50, 2, 1, false) }
+	ownerDeleted := func(id string) BoardElement { return bel(id, 0, 2, 1, true) }
+	for _, row := range []struct {
+		name  string
+		page  []BoardElement
+		els   []BoardElement
+		count string
+	}{
+		{"every element read sent deleted", nil, []BoardElement{del("a"), del("b"), del("c")}, "delete 3 elements"},
+		{"every element read sent deleted, one added", nil, []BoardElement{del("a"), del("b"), del("c"), bel("d", 4, 0, 0, false)}, "delete 3 elements"},
+		{"one sent deleted, the rest left out", nil, []BoardElement{del("a")}, "delete 3 elements"},
+		{"one sent deleted, the rest left out, one added", nil, []BoardElement{del("a"), bel("d", 4, 0, 0, false)}, "delete 3 elements"},
+		{"one sent deleted, the rest changed since and left out or sent deleted", []BoardElement{moved("b"), moved("c")}, []BoardElement{del("a"), del("c")}, "delete 1 elements"},
+		// The attacker pass: a, which the owner deleted since, sent live
+		// keeps nothing, since the owner's delete stands.
+		{"only an element the owner deleted since sent live", []BoardElement{ownerDeleted("a")}, []BoardElement{bel("a", 1, 0, 0, false)}, "delete 2 elements"},
+		{"only an element the owner deleted since sent changed, one added", []BoardElement{ownerDeleted("a")}, []BoardElement{bel("a", 9, 0, 0, false), bel("d", 4, 0, 0, false)}, "delete 2 elements"},
+	} {
+		block, save := board(row.page...)
+		before := live(block)
+		_, err := save(false, row.els...)
+		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "read the board") || !strings.Contains(err.Error(), row.count) {
+			t.Errorf("%s: %v", row.name, err)
+		}
+		if after := live(block); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Errorf("%s: live before %v, after %v", row.name, before, after)
+		}
+	}
+	// The same deletion as a partial write empties the board.
+	block, save := board()
+	if _, err := save(true, del("a"), del("b"), del("c")); err != nil || len(live(block)) != 0 {
+		t.Fatalf("a partial write deleting everything: %v, live %v", err, live(block))
+	}
+	// Accepted: one read element kept as read, the rest sent deleted.
+	block, save = board()
+	if r, err := save(false, bel("a", 1, 0, 0, false), del("b"), del("c")); err != nil || r.Blocks[0].DeletedCount != 2 || fmt.Sprint(live(block)) != "[a]" {
+		t.Fatalf("one kept, the rest sent deleted: %v, live %v", err, live(block))
+	}
+	// Accepted: one read element kept; c, changed since, sent deleted, is
+	// a conflict and stands.
+	block, save = board(moved("c"))
+	if r, err := save(false, bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), del("c")); err != nil || len(r.Blocks[0].Conflicts) != 1 || fmt.Sprint(live(block)) != "[a b c]" {
+		t.Fatalf("c changed since and sent deleted: %v, live %v", err, live(block))
+	}
+	// Accepted (plan review): b, changed since, sent as it now stands, is
+	// kept, while a and c are sent deleted and nothing is left out.
+	block, save = board(moved("b"))
+	if r, err := save(false, del("a"), bel("b", 50, 0, 0, false), del("c")); err != nil || r.Blocks[0].DeletedCount != 2 || fmt.Sprint(live(block)) != "[b]" {
+		t.Fatalf("b kept as it now stands, a and c sent deleted: %v, live %v", err, live(block))
+	}
+	// Accepted: a, deleted by the owner since, sent live beside b kept.
+	block, save = board(ownerDeleted("a"))
+	if r, err := save(false, bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false)); err != nil || r.Blocks[0].DeletedCount != 1 || fmt.Sprint(live(block)) != "[b]" {
+		t.Fatalf("a deleted since and sent live, b kept: %v, live %v", err, live(block))
+	}
+}
+
+// #357: reading an element as it stood at base_seq seeks its last change
+// in board_changes_by_element, one element at a time, so its cost doesn't
+// grow with the board's history. The test explains the exact statement
+// elementsAt runs, for several elements.
+func TestElementsAtUsesTheElementIndex(t *testing.T) {
+	s := sqliteService(t)
+	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false))
+	r, err := s.Typed().SavePuckIdempotent("board-atindex-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	puck, block := r.PuckID, r.Blocks[0].BlockID
+	for v := int64(2); v <= 5; v++ {
+		if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{bel("a", int(v), v, 1, false), bel("b", int(v), v, 1, false)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seq := boardSeq(t, s, puck)
+	for _, id := range []string{"a", "b", "c", "missing"} {
+		plan := queryPlan(t, s.store.db.db.Reader(), boardChangeAtQuery, block, id, seq-1)
+		if problem := indexed(plan, []string{"board_changes_by_element"}); problem != "" || !strings.Contains(plan, "COVERING INDEX board_changes_by_element (block_id=? AND element_id=? AND seq<?)") {
+			t.Errorf("%s: %s\n%s", id, problem, plan)
+		}
+	}
+}

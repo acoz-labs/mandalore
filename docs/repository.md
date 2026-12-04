@@ -397,6 +397,11 @@ Document any required deviation in `docs/development.md`.
   any schema upgrade fails ("signet schema N; this binary reads N+1 only
   after upgrading it") until the server's first upload after start, which
   begins a generation at the new schema (`TestDrillAcrossTheTodoDrop`).
+- A new schema step also updates the backup drill's hand rollback
+  (`stepSixTodos` in `internal/backup/upgrade_drill_test.go`), not only
+  `stepIndexes`: it rolls the latest signet back to step 6 by hand, so a
+  later step's index it leaves in place fails the reopen ("index … already
+  exists"). `bin/ci` catches it, but only about 10 minutes in (#357).
 
 ## Current delivery
 
