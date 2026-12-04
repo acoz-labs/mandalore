@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"github.com/acoz-labs/mandalore/internal/memory"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 func fixture(t *testing.T) *API {
@@ -20,6 +22,23 @@ func fixture(t *testing.T) *API {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return New(service, false)
+}
+
+// sqliteFixture is a 3.0 signet, as the CLI's call and the server open it.
+func sqliteFixture(t *testing.T) *API {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "signet.db")
+	s, err := memory.CreateDB(path, memory.CreateDBInput{Name: "Example", DeviceID: "device-test", DeviceLabel: "Test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	service, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-test", Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { service.Close() })
 	return New(service, false)
 }
 
@@ -43,8 +62,8 @@ func TestCorruptStoreIsNotAnInputError(t *testing.T) {
 func TestCatalogAndSharedCalls(t *testing.T) {
 	a := fixture(t)
 	catalog := Catalog()
-	if len(catalog) != 44 {
-		t.Fatalf("expected 44 implemented operations, got %d", len(catalog))
+	if len(catalog) != 17 {
+		t.Fatalf("expected 17 implemented operations, got %d", len(catalog))
 	}
 	for _, op := range catalog {
 		if op.InputSchema == nil || op.OutputSchema == nil {

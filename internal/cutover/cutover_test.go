@@ -38,10 +38,14 @@ func TestPreflightFormatOneNamesTheRunbookStep(t *testing.T) {
 			blocker = b
 		}
 	}
-	for _, want := range []string{"runbook step 1 in docs/migration-2.0.md", "signet_upgrade_preview", "stopped_writers: true", "1.x binary", "sync"} {
+	for _, want := range []string{"runbook step 1 in docs/migration-2.0.md", "signet_upgrade_preview", "stopped_writers: true", "1.x binary", "sync", "3.0 removed it"} {
 		if !strings.Contains(blocker, want) {
 			t.Errorf("format 1 blocker %q lacks %q", blocker, want)
 		}
+	}
+	// It points at nothing 3.0 rewrote for SQLite signets (#376).
+	if strings.Contains(blocker, "A new signet") || strings.Contains(blocker, "docs/server.md") {
+		t.Errorf("format 1 blocker %q points at the 3.0 server guide", blocker)
 	}
 	doc, err := os.ReadFile("../../docs/migration-2.0.md")
 	if err != nil {

@@ -32,6 +32,9 @@ func (k Kind) version() int { return len(k.Steps) }
 
 var (
 	ErrNewerSchema = errors.New("database schema is newer than this binary supports")
+	// ErrOlderSchema is a read-only open's refusal of a database this
+	// binary would upgrade on its first writable open.
+	ErrOlderSchema = errors.New("database schema is older than this binary; a writable open upgrades it")
 	ErrNotDatabase = errors.New("not a Mandalore database of this kind")
 	ErrExists      = errors.New("target already exists")
 	// ErrStaleSidecar refuses a new database beside an old one's WAL or
@@ -140,10 +143,24 @@ func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
 	}
 	if version != k.version() {
 		r.Close()
-		return nil, fmt.Errorf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version())
+		cause := ErrOlderSchema
+		if version > k.version() {
+			cause = ErrNewerSchema
+		}
+		return nil, schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version()), cause}
 	}
 	return &DB{Path: path, Reader: r}, nil
 }
+
+// schemaError keeps a read-only open's message as it was and lets callers
+// tell an older schema from a newer one.
+type schemaError struct {
+	message string
+	cause   error
+}
+
+func (e schemaError) Error() string { return e.message }
+func (e schemaError) Unwrap() error { return e.cause }
 
 func regularFile(path string) error {
 	info, err := os.Lstat(path)

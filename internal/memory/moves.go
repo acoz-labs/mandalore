@@ -70,9 +70,6 @@ func movePath(m RecordMove) string {
 	return filepath.Join(movesDir, m.RecordID, m.ID+".json")
 }
 
-// CanonicalMovePath is a move's slash-separated path in a signet.
-func CanonicalMovePath(m RecordMove) string { return filepath.ToSlash(movePath(m)) }
-
 func sortScopes(scopes []Scope) {
 	sort.Slice(scopes, func(i, j int) bool {
 		if scopes[i].Kind != scopes[j].Kind {
