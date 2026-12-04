@@ -30,10 +30,11 @@ the [release records](docs/releases/) keep the history of 1.x and 2.x.
 ## A small vocabulary
 
 - **Mandalore**: the application and its CLI and server, `mandalore`.
-- **Signet**: your private memory bank, one `signet.db`. `signet` is a
-  suggested name, not a required one.
+- **Signet**: your private memory bank, one `signet.db`, which also holds
+  everything else below. `signet` is a suggested name, not a required one.
 - **Record** and **journal**: a remembered fact, preference, decision or
-  procedure, with its revisions; and short entries on what happened.
+  procedure, with its revisions; and short entries on what happened, the
+  **mission log**.
 - **Bounty**: a named topic an agent primes on in one call.
 - **Puck**: a page in a bounty (HTML, boards and live views of records),
   shown to you live on the **holotable**.

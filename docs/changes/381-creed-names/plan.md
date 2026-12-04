@@ -25,10 +25,13 @@ deploys.
   - **puck**: a page in a bounty (`puck_save`), shown live on the
     **holotable**;
   - **chain code**: a saved snapshot of a source (`chaincode_capture`);
-  - **foundling**: an adopted outside source;
-  - **the droid**: the upkeep agent;
-  - **the Creed** and **the Armorer**: this document, and a harness fitting
-    itself to it.
+  - **foundling**: an adopted outside source; there is no foundling tool:
+    `search` finds its items, labelled by source, `get` reads one, and
+    `signet_status` lists the sources;
+  - **the droid**: the upkeep agent, with no tool named (only the droid's
+    own installation calls its tools);
+  - **the Creed** and **the Armorer**: this document (`creed_get`), and a
+    harness fitting itself to it.
   One closing line: accept either name from the user, and answer in
   whichever the user uses.
 - **The Creed's revision** (`internal/creed/creed.go`): `Revision` 1 → 2;
@@ -41,10 +44,11 @@ deploys.
   600-byte cap the creed test enforces.
 - **Tests**:
   - `internal/creed/creed_test.go`: the text has the Names section, placed
-    after "What Mandalore is" and before "Capabilities", with each name and,
-    inside that section, each of its tools in backticks; every tool named
-    in the section is in `Tools()`; the instructions mention the Names
-    section.
+    after "What Mandalore is" and before "Capabilities"; every backticked
+    bare identifier in the section (`^[a-z]+(_[a-z]+)*$`) is in `Tools()`,
+    so an argument example such as `in: ["journal"]` neither fails the
+    check nor hides a misspelt tool, and a mutated tool name is shown to
+    fail it; the instructions mention the Names section.
   - `internal/server/creed_test.go`: on the served text (`creed_get` over
     MCP), the Names section with every name and its tools; and the refit
     answer: a harness that reports `creed_version` 9 gets no Creed-change
@@ -123,6 +127,11 @@ deploys.
 - `bin/container bin/ci` (or `bin/ci`) ends with "Engine/interface checks
   and target builds passed; cross-builds are not native acceptance."
 - `bin/sdlc check` prints `"conforms": true`.
+- After merge (the issue's fourth acceptance item), the reviewer builds a
+  candidate from the merge commit and verifies it with
+  `bin/promote-local-candidate --verify-only`, reporting the sha256 per
+  platform and the server image digest if the build produces one. No tag,
+  nomination or publish.
 - No timing assertions are added, so nothing joins `bin/ci`'s plain step.
 
 ## Rollback

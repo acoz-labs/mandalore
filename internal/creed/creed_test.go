@@ -3,6 +3,7 @@ package creed
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestCreed(t *testing.T) {
 		t.Fatal("the text lacks the duties JSON")
 	}
 	for _, write := range []bool{false, true} {
-		if s := Instructions(write); len(s) >= 600 || !strings.Contains(s, "creed_get") {
+		if s := Instructions(write); len(s) >= 600 || !strings.Contains(s, "creed_get") || !strings.Contains(s, "the Creed's Names section") {
 			t.Errorf("instructions (%v): %d bytes: %s", write, len(s), s)
 		}
 	}
@@ -72,5 +73,53 @@ func TestDutiesPinnedToVersion(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("version %d's duties are %v; recorded %v. A duty change needs a new version.", Version, got, want)
+	}
+}
+
+// namesSection is the text of the Creed's Names section, without its
+// heading, or "" when the Names section isn't directly between "What
+// Mandalore is" and "Capabilities".
+func namesSection(text string) string {
+	headings := regexp.MustCompile(`(?m)^## (.+)$`).FindAllStringSubmatchIndex(text, -1)
+	for i, h := range headings {
+		if text[h[2]:h[3]] == "Names" && i > 0 && i+1 < len(headings) &&
+			text[headings[i-1][2]:headings[i-1][3]] == "What Mandalore is" && text[headings[i+1][2]:headings[i+1][3]] == "Capabilities" {
+			return text[h[1]:headings[i+1][0]]
+		}
+	}
+	return ""
+}
+
+// unknownTools lists the backticked bare identifiers in a Names section
+// that aren't tools the Creed lists. Argument examples such as `in:
+// ["journal"]` aren't bare identifiers, so they neither fail the check nor
+// hide a misspelt tool.
+func unknownTools(section string) (unknown []string, seen int) {
+	for _, m := range regexp.MustCompile("`([a-z]+(?:_[a-z]+)*)`").FindAllStringSubmatch(section, -1) {
+		seen++
+		if !slices.Contains(Tools(), m[1]) {
+			unknown = append(unknown, m[1])
+		}
+	}
+	return unknown, seen
+}
+
+// The Names section (#381) stands between "What Mandalore is" and
+// "Capabilities", and every tool it names is one the Creed lists.
+func TestNamesSection(t *testing.T) {
+	section := namesSection(Text())
+	if section == "" {
+		t.Fatal("the Creed has no Names section between \"What Mandalore is\" and \"Capabilities\"")
+	}
+	unknown, seen := unknownTools(section)
+	if len(unknown) > 0 || seen < 12 {
+		t.Errorf("the Names section names %d tools, unknown: %v", seen, unknown)
+	}
+	if !strings.Contains(section, `in: ["journal"]`) || !strings.Contains(section, "Accept either name from the user, and answer in whichever the user uses.") {
+		t.Errorf("Names section:\n%s", section)
+	}
+	// A misspelt tool fails the check.
+	if unknown, _ := unknownTools(strings.Replace(section, "`journal_add`", "`journal_ad`", 1)); !slices.Equal(unknown, []string{"journal_ad"}) {
+		t.Errorf("a misspelt tool passed: %v", unknown)
 	}
 }
