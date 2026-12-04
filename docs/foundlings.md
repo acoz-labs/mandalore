@@ -1,5 +1,8 @@
 # Foundlings
 
+> This page describes 2.x: foundling references kept in a checkout. 3.0
+> adopts foundlings as sources instead ([adoption](server.md#adoption)).
+
 On a 3.0 server none of these tools are served: canon and legacy
 foundlings are adoption sources, read with `search`, `get`,
 `memory_context` and `signet_status`, and kept with `memory_save`'s

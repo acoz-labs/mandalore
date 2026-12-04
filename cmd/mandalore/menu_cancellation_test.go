@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,44 +69,6 @@ func TestPlainMenuBlockedInputCancellation(t *testing.T) {
 					t.Error("cancelled prompt waited for another input byte")
 				}
 			})
-		}
-	}
-}
-
-func TestPlainMenuCancellationAtPendingApplyDoesNotCreate(t *testing.T) {
-	dir := t.TempDir()
-	root, binding := filepath.Join(dir, "signet"), filepath.Join(dir, "binding.json")
-	script := strings.Join([]string{"1", root, "Synthetic", "Test host", "Test actor", binding}, "\n") + "\n2"
-	held := &heldMenuInput{make(chan struct{}), make(chan struct{}), make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var out bytes.Buffer
-	result := make(chan int, 1)
-	go func() {
-		result <- run(ctx, []string{"menu", "--plain", "--binding", binding}, io.MultiReader(strings.NewReader(script), held), &out, &out)
-	}()
-	returned := false
-	defer func() {
-		close(held.release)
-		<-held.finished
-		if !returned {
-			<-result
-		}
-	}()
-	<-held.started
-	cancel()
-	select {
-	case code := <-result:
-		returned = true
-		if code != 130 || !strings.Contains(out.String(), "Apply these changes?") {
-			t.Fatalf("unexpected cancellation result: %d %s", code, out.String())
-		}
-	case <-time.After(time.Second):
-		t.Error("cancelled pending apply waited for a newline")
-	}
-	for _, path := range []string{root, binding} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatal("cancellation created state", path, err)
 		}
 	}
 }

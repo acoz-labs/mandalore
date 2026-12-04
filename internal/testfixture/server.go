@@ -1,7 +1,6 @@
 package testfixture
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
-	signetsync "github.com/acoz-labs/mandalore/internal/sync"
 )
 
 // ServerSignet is a synthetic signet.db, with the server's own device, in a
@@ -34,25 +32,6 @@ func NewServerSignet(t testing.TB, name string) ServerSignet {
 // server still fetches over Git.
 type GitSignet struct {
 	Root, SignetID, DeviceID, Remote, RemoteDir string
-}
-
-func NewGitSignet(t testing.TB, name string) GitSignet {
-	t.Helper()
-	base := t.TempDir()
-	store, err := memory.Create(filepath.Join(base, "signet"), "Synthetic "+name, "device-server", "Synthetic server")
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := signetsync.Open(store.Root, store.Signet.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Initialize(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	remote := filepath.Join(base, "remote.git")
-	Git(t, base, "init", "--bare", "--initial-branch=main", remote)
-	return GitSignet{Root: store.Root, SignetID: store.Signet.ID, DeviceID: "device-server", Remote: "file://" + remote, RemoteDir: remote}
 }
 
 // Git runs git for a fixture with no user or system configuration.

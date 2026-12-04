@@ -32,6 +32,9 @@ func (k Kind) version() int { return len(k.Steps) }
 
 var (
 	ErrNewerSchema = errors.New("database schema is newer than this binary supports")
+	// ErrOlderSchema is a read-only open's refusal of a database this
+	// binary would upgrade on its first writable open.
+	ErrOlderSchema = errors.New("database schema is older than this binary; a writable open upgrades it")
 	ErrNotDatabase = errors.New("not a Mandalore database of this kind")
 	ErrExists      = errors.New("target already exists")
 	// ErrStaleSidecar refuses a new database beside an old one's WAL or
@@ -140,10 +143,24 @@ func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
 	}
 	if version != k.version() {
 		r.Close()
-		return nil, fmt.Errorf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version())
+		cause := ErrOlderSchema
+		if version > k.version() {
+			cause = ErrNewerSchema
+		}
+		return nil, schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version()), cause}
 	}
 	return &DB{Path: path, Reader: r}, nil
 }
+
+// schemaError keeps a read-only open's message as it was and lets callers
+// tell an older schema from a newer one.
+type schemaError struct {
+	message string
+	cause   error
+}
+
+func (e schemaError) Error() string { return e.message }
+func (e schemaError) Unwrap() error { return e.cause }
 
 func regularFile(path string) error {
 	info, err := os.Lstat(path)
@@ -228,6 +245,17 @@ func Create(ctx context.Context, path string, k Kind, init func(context.Context,
 // version is upgraded forward in one transaction, after a VACUUM INTO
 // snapshot beside it; a newer one is refused.
 func Open(ctx context.Context, path string, k Kind) (*DB, error) {
+	return open(ctx, path, k, true)
+}
+
+// OpenWithoutUpgrade opens an existing database of kind k for writing but
+// refuses an older schema (ErrOlderSchema) instead of upgrading it, for a
+// command run beside a server that may be older than it.
+func OpenWithoutUpgrade(ctx context.Context, path string, k Kind) (*DB, error) {
+	return open(ctx, path, k, false)
+}
+
+func open(ctx context.Context, path string, k Kind, upgrade bool) (*DB, error) {
 	if err := regularFile(path); err != nil {
 		return nil, err
 	}
@@ -240,7 +268,7 @@ func Open(ctx context.Context, path string, k Kind) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := d.check(ctx, k); err != nil {
+	if err := d.check(ctx, k, upgrade); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -280,7 +308,7 @@ func identify(ctx context.Context, path string, k Kind) error {
 	return nil
 }
 
-func (d *DB) check(ctx context.Context, k Kind) error {
+func (d *DB) check(ctx context.Context, k Kind, upgrade bool) error {
 	var app int32
 	var version int
 	if err := d.Writer.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
@@ -294,6 +322,8 @@ func (d *DB) check(ctx context.Context, k Kind) error {
 		return fmt.Errorf("%w (%s)", ErrNotDatabase, k.Name)
 	case version > k.version():
 		return fmt.Errorf("%w: %s schema %d, supported %d", ErrNewerSchema, k.Name, version, k.version())
+	case version < k.version() && !upgrade:
+		return schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which this open doesn't do", k.Name, version, k.version()), ErrOlderSchema}
 	case version < k.version():
 		return d.upgrade(ctx, k, version)
 	}

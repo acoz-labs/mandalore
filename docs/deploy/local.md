@@ -1,7 +1,7 @@
 # Local server on a work laptop
 
-> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
-> [2.x branch's local deploy guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/local.md).
+> This describes the 3.0 server. For 2.5.1, see
+> [Installing 2.5.1](../releases/2.5.1.md#installing-251).
 
 A work laptop runs its own [Mandalore server](../server.md) on loopback. It owns
 the work signet as its only writer, and Claude Code on the same laptop connects
@@ -14,7 +14,7 @@ never writes it.
 ## 1. Prepare the signet
 
 The server serves each signet from its own `signet.db`. For a new signet,
-create one with `mandalore signet create-db` ([A new signet](../server.md#a-new-signet));
+create one with `mandalore signet create` ([A new signet](../server.md#a-new-signet));
 from a 2.x server, migrate it with `mandalore migrate from-2x`
 ([Moving from 2.x](../server.md#moving-from-2x)). Paths under `/example/` stand
 for absolute paths of your choice.

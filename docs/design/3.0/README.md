@@ -48,11 +48,14 @@ The requester decided these on 2026-11-30, beyond the issue text:
   now.
 - Running agent sessions is out of scope.
 - #277 is closed and folded into this design.
+
+<!-- removed-behaviour -->
 - To-dos are not part of 3.0 (the owner, 2026-12-03, #366): a bounty is a
   long-lived topic with no lifecycle, a to-do exists to reach a finished
   state, and a task list without dates or reminders blurs what the product
   is. Where a bounty stands stays in its project-state record and journal.
   Builds 3 and 4 had them; schema step 7 drops their tables.
+<!-- /removed-behaviour -->
 
 ## Words
 

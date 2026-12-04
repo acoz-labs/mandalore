@@ -340,8 +340,8 @@ CREATE TABLE puck_versions (          -- history: title and archive state
 CREATE TABLE puck_blocks (            -- history
   block_id      TEXT PRIMARY KEY,     -- 'blk-…'
   puck_id       TEXT NOT NULL REFERENCES pucks,
-  type          TEXT NOT NULL CHECK (type IN ('html','board','record','todos')),
-  created_write TEXT NOT NULL REFERENCES writes   -- 'todos': only a retired block (schema step 7)
+  type          TEXT NOT NULL CHECK (type IN ('html','board','record','todos')),  -- 'todos': only a retired block (schema step 7)
+  created_write TEXT NOT NULL REFERENCES writes
 ) STRICT;
 
 CREATE TABLE block_versions (         -- history: a linear chain per block

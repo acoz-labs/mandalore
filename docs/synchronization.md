@@ -1,5 +1,9 @@
 # Local-first Git synchronization
 
+> This page describes 2.x: Git checkouts and their synchronization. 3.0
+> has neither; the server backs each `signet.db` up ([backup](server.md#backup)),
+> and 3.0 removed the local checkout commands ([3.0.0](releases/3.0.0.md#removed-and-renamed-commands)).
+
 Mandalore saves memory locally before network work. This page describes Git
 checkouts, the 2.x signet: the explicit CLI operations and the guided menu
 share the toolkit below. It does not create hosting accounts or store

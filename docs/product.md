@@ -11,10 +11,10 @@ required.
 
 ## Names
 
-`mandalore` is the lowercase repository, CLI and plugin identifier. Mandalore is
-the display name. A signet is a private Git-backed memory bank; users may choose
-any repo name and keep multiple independent signets. The memory skill is
-`this-is-the-way`. Errors and schemas should remain understandable without lore.
+`mandalore` is the lowercase repository, CLI and server identifier. Mandalore is
+the display name. A signet is a private memory bank, one `signet.db`; users may
+choose any name and keep multiple independent signets. Errors and schemas should
+remain understandable without lore.
 
 ## Learning and current direction
 
@@ -57,11 +57,12 @@ The shared engine owns all memory semantics; adapters map real native lifecycle
 features and document gaps. Keep inherited skills, settings and native auth.
 The host agent supplies semantic extraction using its existing model access.
 
-In 2.0 one [server](server.md) is each signet's only writer, so every client
-reads current memory without syncing first. Agents connect over MCP: the
-[Claude plugin](../plugins/claude/README.md) in Claude Code, or a connector in the
-Claude app. The plugin's hook asks the server for relevant memory on each prompt;
-the app has no hooks, so recall there depends on the model calling the tools.
+One [server](server.md) is each signet's only writer, so every client reads
+current memory without syncing first. Agents connect over MCP at the server's
+URL, in Claude Code as an HTTP MCP server or in the Claude app as a connector,
+and fit themselves from the Creed: a harness with hooks asks the server for
+relevant memory on each prompt; the app has no hooks, so recall there depends
+on the model calling the tools.
 The agent selects useful content to save. Hooks never extract memory from
 transcripts.
 

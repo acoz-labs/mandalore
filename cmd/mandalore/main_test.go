@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"github.com/acoz-labs/mandalore/internal/api"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,23 +24,34 @@ func cli(t *testing.T, args []string, input string) (api.Envelope, int) {
 	return v, code
 }
 
-func TestCLICreateBindRememberRecallAndDiscovery(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "signet")
-	binding := filepath.Join(t.TempDir(), "binding.json")
-	for _, args := range [][]string{
-		{"signet", "create", "--repository", root, "--name", "Example", "--device-label", "Test"},
-		{"signet", "bind", "--repository", root, "--binding", binding, "--device-label", "Test bound", "--actor", "Example"},
-	} {
-		if out, code := cli(t, args, ""); code != 0 || !out.OK {
-			t.Fatal(out, code)
-		}
-	}
-	t.Chdir(t.TempDir())
-	out, code := cli(t, []string{"memory", "remember", "--binding", binding}, `{"kind":"fact","summary":"Project","body":"Copper Finch","basis":"user-direction","reason":"Confirmed"}`)
+// callConfig writes a server configuration naming one new signet, made
+// with `mandalore signet create`, and returns the configuration's path and
+// the signet's database.
+func callConfig(t *testing.T) (string, string) {
+	t.Helper()
+	database := filepath.Join(t.TempDir(), "signets", "primary", "signet.db")
+	out, code := cli(t, []string{"signet", "create", "--to", database, "--name", "Example", "--device-label", "Server"}, "")
 	if code != 0 || !out.OK {
 		t.Fatal(out, code)
 	}
-	out, code = cli(t, []string{"memory", "recall", "--binding", binding, "--query", "Copper"}, "")
+	id := out.Result.(map[string]any)["signet_id"].(string)
+	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8730", "public_url": "https://memory.example.com", "state_dir": filepath.Join(t.TempDir(), "state"), "owner": map[string]any{"name": "Example Owner"},
+		"signets": []any{map[string]any{"slug": "primary", "database": database, "signet_id": id}}})
+	config := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return config, database
+}
+
+func TestCLICreateCallRememberRecallAndDiscovery(t *testing.T) {
+	config, _ := callConfig(t)
+	t.Chdir(t.TempDir())
+	out, code := cli(t, []string{"call", "memory_remember", "--config", config}, `{"kind":"fact","summary":"Project","body":"Copper Finch","basis":"user-direction","reason":"Confirmed"}`)
+	if code != 0 || !out.OK {
+		t.Fatal(out, code)
+	}
+	out, code = cli(t, []string{"call", "memory_recall", "--config", config, "--signet", "primary"}, `{"query":"Copper"}`)
 	if code != 0 || !out.OK {
 		t.Fatal(out, code)
 	}
@@ -50,14 +62,24 @@ func TestCLICreateBindRememberRecallAndDiscovery(t *testing.T) {
 	if out, code := cli(t, []string{"operations"}, ""); code != 0 || !out.OK {
 		t.Fatal(out, code)
 	}
-	out, code = cli(t, []string{"call", "memory_remember", "--binding", binding, "--read-only"}, `{}`)
+	out, code = cli(t, []string{"call", "memory_remember", "--config", config, "--read-only"}, `{}`)
 	if code != 2 || out.Error.Code != "operation.read_only" {
 		t.Fatal(out, code)
 	}
 }
 
 func TestCLIUsageDoesNotFallThrough(t *testing.T) {
-	for _, args := range [][]string{{"unknown"}, {"call", "mcp"}, {"memory", "recall", "extra"}, {"memory", "recall", "--scope-id", "alone"}, {"call", "memory_recall", "--unknown"}} {
+	config, _ := callConfig(t)
+	for _, args := range [][]string{
+		{"unknown"}, {"call"}, {"call", "mcp"}, {"call", "memory_recall"},
+		{"call", "memory_recall", "--config", config, "--unknown"},
+		{"call", "memory_recall", "--config", config, "extra"},
+		{"call", "memory_recall", "--binding", config},
+		{"call", "memory_remember", "--config", config, "--actor", "Someone"},
+		{"call", "memory_remember", "--config", config, "--harness", "other"},
+		{"call", "release_inspect", "--config", config},
+		{"signet"}, {"signet", "unknown"},
+	} {
 		out, code := cli(t, args, `{}`)
 		if code != 2 || out.OK {
 			t.Fatal(args, out, code)
@@ -65,21 +87,56 @@ func TestCLIUsageDoesNotFallThrough(t *testing.T) {
 	}
 }
 
-func TestCLIVisibilityAndUpgradeReadOnlyBeforeInput(t *testing.T) {
-	for _, args := range [][]string{
-		{"memory", "withdraw", "--read-only"},
-		{"memory", "restore", "--read-only"},
-		{"call", "signet_upgrade_apply", "--read-only"},
-		{"call", "signet_upgrade_recover", "--read-only"},
+// The 2.x checkout and 1.x commands answer operation.unknown with a pointer
+// to a 2.x binary, or to the new name (#376).
+func TestRemovedCommandsSayWhere(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"signet", "create-db", "--to", "x"}, "renamed to signet create"},
+		{[]string{"signet", "bind", "--repository", "x"}, "use a 2.x binary"},
+		{[]string{"signet", "upgrade-preview"}, "use a 2.x binary"},
+		{[]string{"memory", "recall", "--binding", "x"}, "use a 2.x binary"},
+		{[]string{"foundling", "list"}, "use a 2.x binary"},
+		{[]string{"migration", "preflight"}, "use a 2.x binary"},
+		{[]string{"export", "preview"}, "use a 2.x binary"},
+		{[]string{"call", "memory_git_init"}, "removed in 3.0"},
+		{[]string{"call", "signet_create"}, "removed in 3.0"},
+		{[]string{"call", "foundling_list"}, "removed in 3.0"},
+		{[]string{"call", "export_preview"}, "removed in 3.0"},
+		{[]string{"call", "retention_preview"}, "removed in 3.0"},
+		{[]string{"call", "signet_upgrade_apply"}, "removed in 3.0"},
+		{[]string{"call", "migration_apply"}, "removed in 3.0"},
+		{[]string{"call", "memory_recall", "--binding", "x"}, "use a 2.x binary"},
+		{[]string{"call", "memory_recall", "--binding-sha256=x"}, "use a 2.x binary"},
+		{[]string{"call", "memory_recall", "--signet-id", "x"}, "use a 2.x binary"},
+		{[]string{"signet", "create", "--repository", "x", "--name", "N", "--device-label", "L"}, "use a 2.x binary"},
+		{[]string{"signet", "create", "--name", "N", "--repository=x"}, "use a 2.x binary"},
 	} {
-		out, code := cli(t, args, "invalid")
-		if code != 2 || out.OK || out.Error.Code != "operation.read_only" || out.Error.WriteMayHaveOccurred {
-			t.Fatal(args, out, code)
+		out, code := cli(t, c.args, `{}`)
+		if code != 2 || out.OK || out.Error.Code != "operation.unknown" || !strings.Contains(out.Error.Message, c.says) {
+			t.Fatal(c.args, out.Error, code)
 		}
 	}
-	out, code := cli(t, []string{"call", "signet_upgrade_apply", "--binding", "/synthetic/ignored.json"}, "{}")
-	if code != 2 || out.OK || out.Error.Code != "input.invalid" {
-		t.Fatal("silently ignored binding flag", out, code)
+}
+
+func TestSignetHelp(t *testing.T) {
+	for _, flag := range []string{"--help", "-h"} {
+		var out bytes.Buffer
+		if code := run(context.Background(), []string{"signet", flag}, strings.NewReader(""), &out, io.Discard); code != 0 || !strings.Contains(out.String(), "mandalore signet create --to FILE") {
+			t.Fatal(flag, code, out.String())
+		}
+	}
+}
+
+func TestCLIVisibilityReadOnlyBeforeInput(t *testing.T) {
+	config, _ := callConfig(t)
+	for _, name := range []string{"memory_withdraw", "memory_restore"} {
+		out, code := cli(t, []string{"call", name, "--config", config, "--read-only"}, "invalid")
+		if code != 2 || out.OK || out.Error.Code != "operation.read_only" || out.Error.WriteMayHaveOccurred {
+			t.Fatal(name, out, code)
+		}
 	}
 }
 
@@ -112,7 +169,8 @@ type forbiddenRead struct{ t *testing.T }
 func (r forbiddenRead) Read([]byte) (int, error) { r.t.Fatal("unexpected stdin read"); return 0, nil }
 func TestReadOnlyMutationDoesNotWaitForInput(t *testing.T) {
 	var out, errout bytes.Buffer
-	if code := run(context.Background(), []string{"call", "signet_create", "--read-only"}, forbiddenRead{t}, &out, &errout); code != 2 {
+	config, _ := callConfig(t)
+	if code := run(context.Background(), []string{"call", "memory_remember", "--config", config, "--read-only"}, forbiddenRead{t}, &out, &errout); code != 2 {
 		t.Fatal(code)
 	}
 }

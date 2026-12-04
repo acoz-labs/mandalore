@@ -35,7 +35,6 @@ func TestCompiledCLIAndServer(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, output)
 	}
-	root, binding := filepath.Join(base, "signet"), filepath.Join(base, "binding.json")
 	cwd := filepath.Join(base, "unrelated-project")
 	if err := os.Mkdir(cwd, 0700); err != nil {
 		t.Fatal(err)
@@ -44,13 +43,14 @@ func TestCompiledCLIAndServer(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir = cwd
+		// A 2.x binding in the environment selects nothing in 3.0.
 		cmd.Env = append(os.Environ(), "MANDALORE_BINDING="+filepath.Join(base, "absent.json"))
 		cmd.Stdin = strings.NewReader(input)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err := cmd.Run()
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != wantCode || stderr.Len() != 0 {
-			t.Fatalf("exit: %v, stderr: %s", err, stderr.String())
+			t.Fatalf("%v: exit: %v, stderr: %s, stdout: %s", args, err, stderr.String(), stdout.String())
 		}
 		var out api.Envelope
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
@@ -58,44 +58,49 @@ func TestCompiledCLIAndServer(t *testing.T) {
 		}
 		return out
 	}
-	invoke("", 0, "signet", "create", "--repository", root, "--name", "Example", "--device-label", "Test")
-	invoke("", 0, "signet", "bind", "--repository", root, "--binding", binding, "--device-label", "Bound test", "--actor", "Example")
-	for _, name := range []string{"git-init", "checkpoint"} {
-		if out := invoke("", 0, "memory", name, "--binding", binding); !out.OK {
-			t.Fatal(name, out.Error)
-		}
+	database := filepath.Join(base, "cli", "signet.db")
+	created := invoke("", 0, "signet", "create", "--to", database, "--name", "Example", "--device-label", "Test")
+	config := filepath.Join(base, "cli.json")
+	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8730", "public_url": "https://memory.example.com", "state_dir": filepath.Join(base, "cli-state"), "owner": map[string]string{"name": "Example"},
+		"signets": []map[string]string{{"slug": "primary", "database": database, "signet_id": created.Result.(map[string]any)["signet_id"].(string)}}})
+	if err := os.WriteFile(config, raw, 0600); err != nil {
+		t.Fatal(err)
 	}
-	first := invoke(`{"kind":"fact","summary":"Project name","body":"Copper Finch","basis":"user-direction","reason":"Confirmed"}`, 0, "memory", "remember", "--binding", binding)
+	first := invoke(`{"kind":"fact","summary":"Project name","body":"Copper Finch","basis":"user-direction","reason":"Confirmed"}`, 0, "call", "memory_remember", "--config", config)
 	data, _ := json.Marshal(first.Result)
 	var receipt api.Receipt
 	if err := json.Unmarshal(data, &receipt); err != nil || !receipt.DurableLocally {
 		t.Fatal(receipt, err)
 	}
 	correction, _ := json.Marshal(map[string]any{"kind": "fact", "summary": "Project name", "body": "Silver Heron", "basis": "user-direction", "reason": "Renamed", "record_id": receipt.RecordID, "supersedes": []string{receipt.ID}})
-	invoke(string(correction), 0, "call", "memory_remember", "--binding", binding)
-	before := treeDigest(t, root)
-	recall := invoke("", 0, "memory", "recall", "--binding", binding)
+	invoke(string(correction), 0, "call", "memory_remember", "--config", config)
+	before := treeDigest(t, filepath.Dir(database))
+	recall := invoke(`{}`, 0, "call", "memory_recall", "--config", config, "--read-only")
 	data, _ = json.Marshal(recall.Result)
 	if !bytes.Contains(data, []byte("Silver Heron")) || bytes.Contains(data, []byte("Copper Finch")) {
 		t.Fatal(string(data))
 	}
-	invoke("", 0, "memory", "history", "--binding", binding, "--record-id", receipt.RecordID)
-	refused := invoke(`{}`, 2, "call", "memory_remember", "--binding", binding, "--read-only")
+	history, _ := json.Marshal(map[string]any{"record_id": receipt.RecordID})
+	invoke(string(history), 0, "call", "memory_history", "--config", config, "--read-only")
+	refused := invoke(`{}`, 2, "call", "memory_remember", "--config", config, "--read-only")
 	if refused.Error.Code != "operation.read_only" {
 		t.Fatal(refused)
 	}
-	invalid := invoke(`{"query":"PRIVATE-CANARY","query":"other"}`, 2, "call", "memory_recall", "--binding", binding)
+	invalid := invoke(`{"query":"PRIVATE-CANARY","query":"other"}`, 2, "call", "memory_recall", "--config", config)
 	if invalid.Error.Code != "input.invalid" || strings.Contains(invalid.Error.Message, "PRIVATE-CANARY") {
 		t.Fatal(invalid)
 	}
-	// Explicit flag wins over an intentionally unusable environment selection.
-	invoke("", 1, "memory", "recall")
-	if !reflect.DeepEqual(before, treeDigest(t, root)) {
-		t.Fatal("read-only CLI changed the signet")
+	if !reflect.DeepEqual(before, treeDigest(t, filepath.Dir(database))) {
+		t.Fatal("read-only CLI calls changed the signet")
+	}
+	for _, args := range [][]string{{"memory", "recall"}, {"signet", "bind"}, {"signet", "create-db"}, {"foundling", "list"}, {"migration", "preflight"}, {"export", "preview"}} {
+		if out := invoke("", 2, args...); out.Error.Code != "operation.unknown" {
+			t.Fatal(args, out)
+		}
 	}
 
 	serveCompiled(ctx, t, binary, base)
-	t.Log("Compiled CLI and server: create, bind, correction/history, cwd and selection, read-only file hashes, malformed input, create-db, serve, backup, status, clean stop and restore passed")
+	t.Log("Compiled CLI and server: signet create, call writes, correction/history, read-only file hashes, malformed input, removed commands, serve, a call beside the server, backup, status, clean stop and restore passed")
 }
 
 // serveCompiled creates a signet.db with the compiled CLI and serves it on
@@ -123,7 +128,7 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 	if err := os.MkdirAll(filepath.Dir(database), 0700); err != nil {
 		t.Fatal(err)
 	}
-	created := run(nil, "signet", "create-db", "--to", database, "--name", "Example", "--device-label", "Example server")
+	created := run(nil, "signet", "create", "--to", database, "--name", "Example", "--device-label", "Example server")
 	signetID := created.Result.(map[string]any)["signet_id"].(string)
 
 	id, err := age.GenerateX25519Identity()
@@ -202,6 +207,16 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 	result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"query": "compiled route"}})
 	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte("Golden Trail")) {
 		t.Fatalf("server search: %v %s", err, text)
+	}
+	// The CLI writes beside the running server, which reads it back.
+	beside := exec.CommandContext(ctx, binary, "call", "memory_remember", "--config", config)
+	beside.Stdin = strings.NewReader(`{"kind":"fact","summary":"Written beside the server","body":"Amber Lantern","basis":"user-direction","reason":"Synthetic compiled test"}`)
+	if output, err := beside.CombinedOutput(); err != nil || !bytes.Contains(output, []byte(`"ok":true`)) {
+		t.Fatalf("call beside the server: %v %s", err, output)
+	}
+	result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: "search", Arguments: map[string]any{"query": "amber lantern"}})
+	if text, _ := json.Marshal(result.StructuredContent); err != nil || result.IsError || !bytes.Contains(text, []byte("Amber Lantern")) {
+		t.Fatalf("the server didn't see the CLI's write: %v %s", err, text)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		status, _ := json.Marshal(run(nil, "server", "status", "--config", config).Result)

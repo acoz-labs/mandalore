@@ -10,14 +10,8 @@ import (
 	"syscall"
 
 	"github.com/acoz-labs/mandalore/internal/distribution"
-	"github.com/acoz-labs/mandalore/internal/exportreport"
-	"github.com/acoz-labs/mandalore/internal/formatupgrade"
-	"github.com/acoz-labs/mandalore/internal/foundlings"
 	"github.com/acoz-labs/mandalore/internal/memory"
-	"github.com/acoz-labs/mandalore/internal/migration"
-	"github.com/acoz-labs/mandalore/internal/retention"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
-	signetsync "github.com/acoz-labs/mandalore/internal/sync"
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
@@ -28,22 +22,17 @@ const MaxOutputBytes = 65536
 // MemoryError is the bound memory protocol's error shape. Machine installation
 // details must not inflate every memory tool's model-facing schema.
 type MemoryError struct {
-	SyncStatus           *signetsync.Status `json:"sync_status,omitempty"`
-	Code                 string             `json:"code"`
-	Message              string             `json:"message"`
-	Retryable            bool               `json:"retryable"`
-	WriteMayHaveOccurred bool               `json:"write_may_have_occurred"`
-	InspectBeforeRetry   bool               `json:"inspect_before_retry"`
+	Code                 string `json:"code"`
+	Message              string `json:"message"`
+	Retryable            bool   `json:"retryable"`
+	WriteMayHaveOccurred bool   `json:"write_may_have_occurred"`
+	InspectBeforeRetry   bool   `json:"inspect_before_retry"`
 }
 type Error struct {
 	MemoryError
-	FoundlingResult  *FoundlingMutationResult    `json:"foundling_result,omitempty"`
-	MigrationResult  *migration.Result           `json:"migration_result,omitempty"`
 	ReleaseResult    *distribution.InstallResult `json:"release_result,omitempty"`
 	ReleaseRetry     *distribution.ReleaseRetry  `json:"release_retry,omitempty"`
-	ExportResult     *exportreport.Receipt       `json:"export_result,omitempty"`
 	VisibilityResult *memory.VisibilityReceipt   `json:"visibility_result,omitempty"`
-	UpgradeResult    *formatupgrade.Receipt      `json:"upgrade_result,omitempty"`
 	// StaleBlock is an item.stale's current block: merge and retry.
 	StaleBlock *memory.Block `json:"current_block,omitempty"`
 }
@@ -196,34 +185,19 @@ var operations = []Operation{
 
 func Catalog() []Operation {
 	result := []Operation{}
-	for _, group := range [][]Operation{operations, administration, synchronization, migrations, foundlingOperations, canonOperations, releases, exports, visibilityOperations, upgradeOperations, retentionOperations} {
+	for _, group := range [][]Operation{operations, releases, visibilityOperations} {
 		result = append(result, group...)
 	}
 	return result
 }
 
 type API struct {
-	service    *memory.Service
-	foundlings *foundlings.Manager
-	ReadOnly   bool
+	service  *memory.Service
+	ReadOnly bool
 }
 
 func New(service *memory.Service, readOnly bool) *API {
 	return &API{service: service, ReadOnly: readOnly}
-}
-
-// WithFoundlings serves foundling operations through m, such as a server's
-// configured Manager, instead of the service's local connections.
-func (a *API) WithFoundlings(m *foundlings.Manager) *API {
-	a.foundlings = m
-	return a
-}
-
-func (a *API) foundlingManager() *foundlings.Manager {
-	if a.foundlings != nil {
-		return a.foundlings
-	}
-	return foundlings.New(a.service)
 }
 
 func (a *API) Call(ctx context.Context, name string, data []byte) Envelope {
@@ -261,10 +235,6 @@ func (a *API) Call(ctx context.Context, name string, data []byte) Envelope {
 
 // failure is shared by standalone operations and delivery after a durable save.
 func (a *API) failure(op Operation, err error) Envelope {
-	var upgrade *upgradeFailure
-	if errors.As(err, &upgrade) {
-		return upgradeFailureEnvelope(upgrade)
-	}
 	var visibility *visibilityFailure
 	if errors.As(err, &visibility) {
 		return visibilityFailureEnvelope(visibility)
@@ -294,45 +264,7 @@ func (a *API) failure(op Operation, err error) Envelope {
 		}
 		return out
 	}
-	var reference *foundlingFailure
-	if errors.As(err, &reference) {
-		return foundlingFailureEnvelope(reference)
-	}
-	var migration *migrationFailure
-	var export *exportFailure
-	if errors.As(err, &export) {
-		code := "export.failed"
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			code = "operation.cancelled"
-		}
-		mayWrite := export.result != nil && export.result.StagingDirectory != ""
-		out := Failure(code, export.Error(), mayWrite)
-		out.Error.ExportResult = export.result
-		return out
-	}
-	if errors.As(err, &migration) {
-		code := "migration.failed"
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			code = "operation.cancelled"
-		}
-		mayWrite := migration.result != nil && migration.result.Phase != "preflight"
-		out := Failure(code, migration.Error(), mayWrite)
-		out.Error.MigrationResult = migration.result
-		return out
-	}
-	var stopped *signetsync.Failure
-	if errors.As(err, &stopped) && !errors.Is(err, memory.ErrWriterBusy) {
-		code := "sync.failed"
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			code = "operation.cancelled"
-		}
-		out := Failure(code, stopped.Error(), true)
-		out.Error.SyncStatus = &stopped.Status
-		return out
-	}
 	switch {
-	case errors.Is(err, retention.ErrPreview):
-		return Failure("retention.invalid", retention.ErrPreview.Error(), false)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return Failure("operation.cancelled", "Operation cancelled before execution.", false)
 	case errors.Is(err, memory.ErrWriterBusy):

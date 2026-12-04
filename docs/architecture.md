@@ -16,13 +16,15 @@ describes the packages that remain.
 sources/devices, journals, supersession, scoped lexical recall, bounded service
 responses, and immutable foundling registration/routing/citation validation. See the
 [format contract](signet-format.md) and [extraction inventory](memory-extraction.md).
-`internal/api`, `internal/binding` and `cmd/mandalore` provide
-the [shared local interface](interface.md). `internal/sync` now supplies explicit
-[Git checkpoints and reconciliation](synchronization.md). `plugins/claude` is the
-one 2.0 plugin: an HTTP MCP server URL, a `memory_context` hook and two skills, with
-no runtime. `internal/console` supplies presentation-only terminal prompts and
-reports. The [guided menu](setup.md)
-delegates to shared operations rather than owning a second implementation.
+`internal/api` and `cmd/mandalore` provide the [CLI and operation
+catalog](interface.md); `mandalore call` runs it on a configured `signet.db`.
+3.0 removed the local 2.x checkout commands; `internal/binding`, `internal/sync`,
+`internal/foundlings` and `internal/formatupgrade` remain only for what still
+reads 2.x checkouts and 1.x clones (`migrate from-2x`, the 1.x retirement and
+their test fixtures). The 2.x Claude plugin, an HTTP MCP server URL, a
+`memory_context` hook and two skills, is retired after the 3.0.0 release.
+`internal/console` supplies presentation-only terminal prompts and reports for
+the [guided CLI installation](setup.md).
 `internal/distribution` supplies strict release identity, pinned builds, candidate
 transport, owned CLI activation/recovery and verified same-byte publication.
 Maintainer commands and workflows coordinate nomination, acceptance guards and
@@ -35,24 +37,20 @@ build in 2.0 (#163); [Codex](codex-native-evidence.md) and
 
 | Location | Responsibility |
 | --- | --- |
-| `cmd/mandalore` | Human CLI/menu and machine-readable commands |
+| `cmd/mandalore` | The CLI: the server, admin commands, `call` and the CLI installation menu |
 | `internal/memory` | Records, journals, scoped retrieval, provenance, supersession |
-| `internal/formatupgrade` | Explicit pinned in-place format transition and retained recovery, without checkpoint or delivery |
-| `internal/exportreport` | Bounded source snapshots, scoped derived reports and no-replace publication |
-| `internal/retention` | Read-only explicit policy/selection metadata review; no expiry or apply |
+| `internal/formatupgrade` | 2.x format 1 to 2 transition, kept for the 1.x clone fixture of the retirement tests |
 | `internal/api`, `internal/strictjson` | Shared operations, bounded strict schemas, receipts and errors |
-| `internal/sync` | Local checkpoints and recoverable Git synchronization of 2.x checkouts |
-| `internal/binding` | Local signet selection and originating-device identity |
-| `internal/foundlings` | Bounded local/Git reference observation, clone-local connections and verified selective promotion |
+| `internal/sync` | 2.x checkout Git checks that `migrate from-2x` and the 1.x retirement use |
+| `internal/binding` | 2.x binding selection, read by the 1.x retirement's preflight |
+| `internal/foundlings` | Foundling IDs and folder reads that the server and adoption use |
 | `internal/server` | Single-writer Streamable HTTP MCP server on `signet.db` and `server.db`: config, authenticators, scoped tools, `memory_context`, per-installation authorship, the backup loop and status |
 | `internal/cutover` | 1.x clone retirement: finding and disabling 1.x native connections through each harness's own commands |
 | `internal/distribution` | Versioned assets, provenance and byte verification, owned CLI installation and phased publication |
 | `cmd/build-artifacts`, `cmd/candidate-transport`, `cmd/promote-candidate`, `cmd/release-publication` | Repository-maintainer build/verification/publication entrypoints; not memory tools |
-| `internal/migration` | Read-only legacy census, explicit out-of-place conversion and retained recovery receipts |
 | `internal/console` | Presentation-only terminal prompts, navigation and bounded-width reports |
-| `plugins/claude` | The Claude plugin: server URL, `memory_context` hook, `this-is-the-way` and `the-armorer` |
 
-### 3.0 storage (in progress on `main`, not released)
+### 3.0 storage
 
 Mandalore 3.0 replaces the Git signet with one SQLite database per signet
 and a separate server-state database ([design](design/3.0/README.md),

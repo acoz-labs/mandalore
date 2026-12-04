@@ -50,9 +50,6 @@ func NewConfigured(service *memory.Service, c Config) *Manager {
 	return &Manager{memory: service, canonTransport: c.Transport, configured: true, canon: c.Canon, legacy: c.Legacy}
 }
 
-// Memory is the signet service the Manager reads and promotes into.
-func (m *Manager) Memory() *memory.Service { return m.memory }
-
 func (m *Manager) now() time.Time {
 	if m.clock != nil {
 		return m.clock()

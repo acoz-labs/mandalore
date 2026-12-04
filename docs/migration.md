@@ -1,5 +1,8 @@
 # Transition from My Friday
 
+> This page describes 2.x and earlier: the transition from My Friday and
+> the 1.x conversion, which 3.0 removed. It is kept as a record.
+
 ## Strategy and sources
 
 Transition completed: the predecessor repository is archived and its planning

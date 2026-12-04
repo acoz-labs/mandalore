@@ -10,13 +10,13 @@
 
 Delivery profile: **artifact**. There is no staging service or hosted production
 application. A GitHub Release publishes the candidate's seven files: four CLI
-binaries, the bootstrap, the manifest and its checksums. 2.0.x publishes no
-container image: operators build it from `packaging/server`, and a published
-[server image](delivery.md#server-image) will follow in #188. The
-[Claude plugin](../plugins/claude/README.md) isn't a release asset; it installs
-from the repository's marketplace. The latest release is
-[2.5.1](releases/2.5.1.md), and the [release records](releases/) keep the
-1.x history, when releases also shipped native plugin packages. Publication does
+binaries, the bootstrap, the manifest and its checksums. No release publishes a
+container image yet: operators build it from `packaging/server`, and a published
+[server image](delivery.md#server-image) will follow in #188. The 2.x Claude
+plugin was never a release asset; it installed from the repository's
+marketplace and is retired after 3.0.0. The latest release is
+[3.0.0](releases/3.0.0.md), and the [release records](releases/) keep the
+1.x and 2.x history, when 1.x releases also shipped native plugin packages. Publication does
 not automatically update an existing installation.
 
 The product now has a pinned [local candidate builder](development.md#local-distribution-candidates),

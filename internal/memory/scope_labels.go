@@ -394,9 +394,3 @@ func (s *Service) NameScope(in ScopeLabelWrite) (ScopeLabel, error) {
 
 // CanonicalLabelPath is a label's slash-separated path in a signet.
 func CanonicalLabelPath(l ScopeLabel) string { return filepath.ToSlash(labelPath(l)) }
-
-// CanonicalJournalPath is a journal entry's slash-separated path in a signet.
-func CanonicalJournalPath(e JournalEntry) (string, error) {
-	p, err := journalPath(e)
-	return filepath.ToSlash(p), err
-}
