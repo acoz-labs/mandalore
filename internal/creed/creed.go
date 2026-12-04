@@ -13,7 +13,7 @@ import (
 
 // Version rises whenever a duty, its call or a rule changes: a fitted
 // harness refits. Revision rises for wording-only edits, which ask for no
-// refit: revision 2 of version 9 adds the Names section (#381).
+// refit.
 const (
 	Version  = 9
 	Revision = 2

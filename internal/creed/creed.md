@@ -14,10 +14,10 @@ The user may call things by Mandalore's own names; the tools keep plain
 ones. Each name, its plain word and the tools that act on it:
 
 - **signet**: the user's memories, as records (`memory_save`, `search`,
-  `get`), and also the store that holds everything below
-  (`signet_status`).
-- **mission log**: the journal (`journal_add`; `search` with the journal
-  included, `in: ["journal"]`).
+  `get`), and also the store that holds them with the journal, bounties,
+  pucks, attachments, chain codes and adopted items (`signet_status`).
+- **mission log**: the journal (`journal_add`; `search` with
+  `in: ["journal"]`, adding `"record"` to search both).
 - **bounty**: a topic (`bounty_list`, `bounty_prime`, `bounty_save`); its
   working files are attachments (`attachment_save`).
 - **puck**: a page in a bounty (`puck_save`), shown live on the

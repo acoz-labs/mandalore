@@ -85,7 +85,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 	}
 	text := r["text"].(string)
 	start, end := strings.Index(text, "\n## Names\n"), strings.Index(text, "\n## Capabilities\n")
-	if start < 0 || end < start || strings.Index(text, "\n## What Mandalore is\n") > start {
+	if what := strings.Index(text, "\n## What Mandalore is\n"); what < 0 || start < what || end < start {
 		t.Fatalf("no Names section between \"What Mandalore is\" and \"Capabilities\":\n%s", text)
 	}
 	bullets := strings.Split(text[start:end], "\n- ")

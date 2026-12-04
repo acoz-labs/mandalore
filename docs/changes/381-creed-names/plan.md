@@ -17,9 +17,11 @@ deploys.
 - **The Creed's text** (`internal/creed/creed.md`): a `## Names` section
   right after "What Mandalore is", one bullet per name:
   - **signet**: the user's memories, its records (`memory_save`, `search`,
-    `get`), and also the store that holds everything (`signet_status`);
-  - **mission log**: the journal (`journal_add`; `search` with the journal
-    included, `in: ["journal"]`);
+    `get`), and also the store that holds them with the journal, bounties,
+    pucks, attachments, chain codes and adopted items (`signet_status`);
+  - **mission log**: the journal (`journal_add`; `search` with
+    `in: ["journal"]`, adding `"record"` to search both, since `in`
+    replaces the default classes);
   - **bounty**: a topic (`bounty_list`, `bounty_prime`, `bounty_save`); its
     working files are attachments (`attachment_save`);
   - **puck**: a page in a bounty (`puck_save`), shown live on the
@@ -60,7 +62,7 @@ deploys.
     server test, not only from the function.
 - **README** (`README.md`, "A small vocabulary"): "Record and journal"
   names the journal's themed name, **mission log**; the Signet entry keeps
-  "your private memory bank" and adds that it also holds everything else
+  "your private memory bank" and adds that it also holds the rest
   (journal, bounties, pucks, attachments, chain codes, adopted items).
 - **Release notes** (`docs/releases/3.0.0.md`): one line that the Creed
   names the themed terms (revision 2 of version 9, no refit needed).

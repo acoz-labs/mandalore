@@ -112,7 +112,7 @@ func TestNamesSection(t *testing.T) {
 		t.Fatal("the Creed has no Names section between \"What Mandalore is\" and \"Capabilities\"")
 	}
 	unknown, seen := unknownTools(section)
-	if len(unknown) > 0 || seen < 12 {
+	if len(unknown) > 0 || seen < 16 {
 		t.Errorf("the Names section names %d tools, unknown: %v", seen, unknown)
 	}
 	if !strings.Contains(section, `in: ["journal"]`) || !strings.Contains(section, "Accept either name from the user, and answer in whichever the user uses.") {

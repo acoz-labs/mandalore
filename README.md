@@ -31,7 +31,8 @@ the [release records](docs/releases/) keep the history of 1.x and 2.x.
 
 - **Mandalore**: the application and its CLI and server, `mandalore`.
 - **Signet**: your private memory bank, one `signet.db`, which also holds
-  everything else below. `signet` is a suggested name, not a required one.
+  its journal, bounties, pucks, attachments, chain codes and adopted items.
+  `signet` is a suggested name, not a required one.
 - **Record** and **journal**: a remembered fact, preference, decision or
   procedure, with its revisions; and short entries on what happened, the
   **mission log**.
