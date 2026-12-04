@@ -616,11 +616,11 @@ a 2.x binary still runs them.
 ## Adoption
 
 Adoption brings outside sources into the signet as read-only items
-(docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
-section grows with it. The signet stores sources, their runs and their
-items, the admin commands below manage sources, the server pulls `folder`,
-`git` and `signet2` sources and accepts pushes, and agents read the items
-through the tools ([Reading adopted items](#reading-adopted-items)).
+(docs/design/3.0/08-adopting-foundlings.md), shipped in 3.0.0 (#349). The
+signet stores sources, their runs and their items, the admin commands below
+manage sources, the server pulls `folder`, `git` and `signet2` sources and
+accepts pushes, and agents read the items through the tools
+([Reading adopted items](#reading-adopted-items)).
 
 - **Sources.** A source has an ID, a name, a description, an adapter
   (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
@@ -982,7 +982,7 @@ for the bound.
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write
 them to a file in the repository or the configuration
-([backup secrets](deployment.md#30-backup-secrets-in-progress-on-main-not-released)).
+([backup secrets](deployment.md#30-backup-secrets)).
 The server refuses to start when either is missing or invalid, when its
 identity isn't among `recipients`, or when the signing key's public key isn't
 among `verification_keys`. Keep the owner's offline identity off the server:

@@ -1,6 +1,6 @@
 ---
 title: 'Mandalore 3.0 design: one self-hosted system for agents'
-status: Proposed (design issue #281; built through the follow-up issues in the build plan)
+status: Proposed (design issue #281; built through the follow-up issues in the build plan and released in 3.0.0)
 created: '2026-11-30'
 source: 'acoz-labs/mandalore at 4978055 (2.5.1)'
 ---
@@ -12,10 +12,9 @@ signet and widens it from memory into everything agents share with their
 user: memory, bounties and their working files, pages for the human
 (pucks) and snapshots of outside sources (chain codes). This note settles
 the thirteen areas of #281, one file each, every one with its decision,
-reasons, rejected alternatives and open questions. Issue 1 (#283: storage,
-migration, backup, upkeep and export) is built; each area it touched records
-its build decisions. The [build plan](13-build-plan.md) lists the five
-follow-up issues.
+reasons, rejected alternatives and open questions. The [build plan](13-build-plan.md)
+lists the five follow-up issues that built it; each area records its build
+decisions, and 3.0.0 released them (#383).
 
 File and type names refer to the repository at commit `4978055` (version
 2.5.1, the last 2.x release).
