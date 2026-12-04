@@ -76,7 +76,7 @@ up and the prompt goes through without memory, saves fail with an honest error,
 and nothing is stored on the client to retry later. The model must not claim a
 save the server didn't confirm.
 
-Disable the plugin or remove the connector to opt out, and revoke the client on
+Remove the MCP server or connector to opt out, and revoke the client on
 the server to stop its access. Disconnecting cannot remove context already read.
 A request to stop Mandalore requires an actual disconnect or revocation, not a
 model acknowledgment alone. Installing a runtime does not migrate a signet; the
