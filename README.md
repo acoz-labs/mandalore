@@ -58,6 +58,9 @@ portability is not included.
 
 ## Install
 
+The [3.0.0 release notes](docs/releases/3.0.0.md#installing-300) keep
+these steps and the connection steps below.
+
 1. **Get `mandalore`** with the release's bootstrap, which checks the
    binary against the release's checksums before running it:
 

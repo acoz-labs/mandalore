@@ -12,14 +12,15 @@ A region between <!-- removed-behaviour --> and <!-- /removed-behaviour -->
 is skipped only directly under an allowed heading, at most one region per
 heading; the check prints every skipped span.
 
-The README's not-yet-released note (<!-- unreleased-note -->) must be gone
-when a release candidate is accepted: the acceptance receipt runs bin/ci
-with RELEASE_ARTIFACT set to the candidate's identity (bin/sdlc-evidence
-sets it whenever a receipt names an artifact; the documented validation
-receipt names none, so it is empty there), so the release stops there,
-before publication. As a backstop it must also be gone once v<VERSION> is a tag
-in the repository at the root. The release checklist removes it in the
-release commit.
+A README that describes an unreleased version may carry a
+not-yet-released note (<!-- unreleased-note -->); 3.0.0's release commit
+removed the last one. Any such note must be gone when a release candidate
+is accepted: the acceptance receipt runs bin/ci with RELEASE_ARTIFACT set
+to the candidate's identity (bin/sdlc-evidence sets it whenever a receipt
+names an artifact; the documented validation receipt names none, so it is
+empty there), so the release stops there, before publication. As a
+backstop it must also be gone once v<VERSION> is a tag in the repository
+at the root. Remove it in the release commit.
 
 Usage: bin/check-current-docs [--root DIR]
        bin/check-current-docs --controls   (plant one fault per copy; each must fail)
@@ -120,9 +121,9 @@ def released_note(root, ceiling=None, artifact=None):
     if NOTE not in readme:
         return []
     if artifact:
-        return [f"README.md: the not-yet-released note is still there, but a release candidate ({artifact}) is being accepted; remove it in the release commit (the release checklist in docs/releases/{version}.md)"]
+        return [f"README.md: the not-yet-released note is still there, but a release candidate ({artifact}) is being accepted; remove it in the release commit"]
     if tagged(root, version, ceiling):
-        return [f"README.md: the not-yet-released note is still there, but v{version} is tagged; remove it (the release checklist in docs/releases/{version}.md)"]
+        return [f"README.md: the not-yet-released note is still there, but v{version} is tagged; remove it"]
     return []
 
 
