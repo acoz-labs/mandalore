@@ -10,7 +10,7 @@ cleanup() { docker rm -f "$run" >/dev/null 2>&1 || true; docker volume rm "$run-
 trap cleanup EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-created=$(docker run --rm -v "$run-state:/state" "$image" signet create-db --to /state/signets/primary/signet.db --name Synthetic --device-label server)
+created=$(docker run --rm -v "$run-state:/state" "$image" signet create --to /state/signets/primary/signet.db --name Synthetic --device-label server)
 signet_id=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["signet_id"])' "$created")
 
 docker run --rm -i --user 0 -v "$run-config:/config" --entrypoint sh "$image" -c 'cat > /config/server.json' <<EOF
@@ -37,9 +37,11 @@ tools=$(docker exec "$run" curl -fsS -X POST http://127.0.0.1:8730/mcp -H 'Conte
   -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
 python3 -c '
 import json, sys
-names = {t["name"] for t in json.loads(sys.argv[1])["result"]["tools"]}
-assert "memory_recall" in names and "memory_context" in names, names
-assert "memory_remember" not in names, "read scope listed a write tool"
+tools = json.loads(sys.argv[1])["result"]["tools"]
+names = {t["name"] for t in tools}
+assert {"search", "get", "memory_context"} <= names, names
+writes = [t["name"] for t in tools if not (t.get("annotations") or {}).get("readOnlyHint")]
+assert not writes and "memory_save" not in names, "read scope listed a write tool: %s" % writes
 print("ok: tools/list over loopback-trust:", " ".join(sorted(names)))' "$tools"
 
 uid=$(docker exec "$run" id -u)

@@ -45,6 +45,7 @@ trap 'exit 1' HUP INT TERM
 
 release_base="https://github.com/acoz-labs/mandalore/releases/download/v$release_version"
 asset_name="mandalore_${release_version}_${target_os}_${target_arch}"
+# download URL FILE MAX_BYTES MAX_SECONDS
 download() {
   # -q disables user curlrc settings; no credentials, netrc or token headers are used.
   # Follow redirects ourselves so an untrusted intermediate host is never contacted.
@@ -56,7 +57,7 @@ download() {
       *) fail 'Download requested an untrusted release host. Nothing was installed.';;
     esac
     response=$(curl -q --fail --silent --show-error --proto '=https' \
-      --connect-timeout 15 --max-time 120 --max-filesize "$3" --output "$2" \
+      --connect-timeout 15 --max-time "$4" --max-filesize "$3" --output "$2" \
       --write-out '%{http_code}\n%{redirect_url}' "$download_url" 2>/dev/null) ||
       fail 'Download failed, exceeded its limit or the selected release does not exist. Nothing was installed.'
     status=$(printf '%s\n' "$response" | sed -n '1p')
@@ -72,12 +73,13 @@ download() {
   done
 }
 printf 'Downloading Mandalore %s for %s/%s from its official GitHub release.\n' "$release_version" "$target_os" "$target_arch"
-download "$release_base/SHA256SUMS" "$bootstrap_tmp/SHA256SUMS" 65536
+download "$release_base/SHA256SUMS" "$bootstrap_tmp/SHA256SUMS" 65536 120
 expected=$(awk -v name="$asset_name" '
   NF==2 && $2==name { count++; if(length($1)!=64 || $1~/[^0-9a-f]/) bad=1; hash=$1 }
   END { if(count!=1 || bad) exit 1; print hash }
 ' "$bootstrap_tmp/SHA256SUMS") || fail 'Missing, duplicate or invalid platform checksum.'
-download "$release_base/$asset_name" "$bootstrap_tmp/mandalore" 134217728
+# The binary gets 600 s: 3.0.0's are about 74 MB, so about 1 Mbit/s.
+download "$release_base/$asset_name" "$bootstrap_tmp/mandalore" 134217728 600
 if [ "$checksum_tool" = sha256sum ]; then actual=$(sha256sum "$bootstrap_tmp/mandalore" | awk '{print $1}')
 else actual=$(shasum -a 256 "$bootstrap_tmp/mandalore" | awk '{print $1}')
 fi

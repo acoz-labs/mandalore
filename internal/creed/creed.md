@@ -96,11 +96,13 @@ changes where the harness allows. Pass `creed_version` on `memory_context`
 so Mandalore can tell when this Creed changes.
 
 Where a harness can't call tools when a session starts (some refuse hooks
-that call tools before their MCP servers connect), the first prompt covers
-`session-start`: a session's first `memory_context` with `event: prompt`
-and a `session` ID also carries the session-start block (notices and
-scopes) when the session hasn't had it. Then wire only the prompt duty for
-it; a session that does call `session-start` doesn't get the block again.
+that call tools before their MCP servers connect, as Claude Code does with
+`mcp_tool` hooks at startup), don't wire a session-start hook: the first
+prompt covers `session-start`. A session's first `memory_context` with
+`event: prompt` and a `session` ID also carries the session-start block
+(notices and scopes) when the session hasn't had it, so wire only the
+prompt duty for it; a session that does call `session-start` doesn't get
+the block again.
 
 Verify a fit in a fresh session, never by calling a tool by hand: start a
 new session in the fitted harness, send a prompt, then read
