@@ -74,9 +74,9 @@ My Friday releases as compatible Mandalore updates just because they contain Go.
 
 ### 3.0 backup secrets
 
-The 3.0 server's backup (`internal/backup`, shipped in 3.0.0) reads two secrets from the
-environment the operator gives the process. The `backup` section of the
-server configuration names the variables in `identity_env` and
+The 3.0 server's backup (`internal/backup`, shipped in 3.0.0) reads two
+secrets from the environment the operator gives the process. The `backup`
+section of the server configuration names the variables in `identity_env` and
 `signing_key_env` ([Backup](server.md#backup)); suggested names:
 
 - `MANDALORE_BACKUP_IDENTITY`: the server's age X25519 identity
