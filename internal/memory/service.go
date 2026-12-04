@@ -396,7 +396,7 @@ func (s *Service) RecallAll(query string, limit int) (Packet, error) {
 // leads are words a name's place can't show (Query.Leads).
 func (s *Service) RecallAllNamed(query string, names, leads []string, limit int) (Packet, error) {
 	if len(query) > 2048 || limit < 1 || limit > 50 {
-		return Packet{}, errors.New("recall requires query <=2048 bytes and limit 1–50")
+		return Packet{}, invalidInput("recall requires query <=2048 bytes and limit 1–50")
 	}
 	return s.store.Recall(Query{Text: query, Limit: limit, AllScopes: true, Names: names, Leads: leads}, time.Now())
 }
