@@ -1,5 +1,11 @@
 # Mandalore
 
+<!-- unreleased-note -->
+> **3.0.0 isn't released yet.** This README describes it. The current
+> release is 2.5.1: see [its README](https://github.com/acoz-labs/mandalore/blob/v2.5.1/README.md)
+> and [its install steps](https://github.com/acoz-labs/mandalore/blob/v2.5.1/README.md#install).
+<!-- /unreleased-note -->
+
 Your lore, across time and space. This is the way.
 
 Automatic, durable memory across agents and tools. Bring your own agent;

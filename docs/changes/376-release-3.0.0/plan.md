@@ -481,3 +481,29 @@ removed checkout commands uses a 2.x binary.
 PR B: until it merges, nothing has happened. After it merges, reverting it
 restores the marketplace entry, and installs that kept the plugin update
 back to it.
+
+## Addendum: the README's not-yet-released note (PR A2)
+
+The requester asked for this after PR A merged; it has no separate plan
+review.
+
+- **README:** a short note at the top, between `<!-- unreleased-note -->`
+  markers, says 3.0.0 isn't released yet and links the `v2.5.1` tag's
+  README and install steps. The rest of the README is unchanged.
+- **Release notes:** they gain a "Release checklist" section (they had
+  none) with one step: remove the note in the release commit.
+- **The check:** `bin/check-current-docs` fails while the note is there
+  and `v<VERSION>` is a tag in the repository. "Being released" is
+  detected by that tag, the only signal in the repository. The release
+  tooling (`bin/sdlc-release`) is SDLC-managed and hash-pinned, so a
+  check at nomination, before publication, would change the managed
+  standard for every repository; it isn't cheap. The tag check therefore
+  catches a release that kept the note only after publication, on
+  `main`'s next `bin/ci`; the checklist step is the control before it. A
+  clone without tags fetched misses it; `git fetch` fetches tags by
+  default.
+- **Controls, both ways:** the note with the version tagged fails; the
+  note before the tag passes; the note removed with the tag passes. They
+  run on copies made Git repositories with one tagged commit, and plant
+  a note when the README has none, so they keep working after the
+  release removes it.

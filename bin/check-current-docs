@@ -12,12 +12,18 @@ A region between <!-- removed-behaviour --> and <!-- /removed-behaviour -->
 is skipped only directly under an allowed heading, at most one region per
 heading; the check prints every skipped span.
 
+The README's not-yet-released note (<!-- unreleased-note -->) must be gone
+once the version in VERSION is tagged (v<VERSION> exists in the repository
+at the root): the release checklist removes it in the release commit, and
+this catches a release that kept it.
+
 Usage: bin/check-current-docs [--root DIR]
        bin/check-current-docs --controls   (plant one fault per copy; each must fail)
 """
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -47,6 +53,7 @@ ALLOWED = {
 }
 OPEN, CLOSE = "<!-- removed-behaviour -->", "<!-- /removed-behaviour -->"
 BANNER = "> This page describes 2.x"
+NOTE = "<!-- unreleased-note -->"
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)(\s*\(2\.x\))?")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 
@@ -75,9 +82,32 @@ def banner(root, path):
     return bool(rest) and rest[0].startswith(BANNER)
 
 
+def tagged(root, version):
+    """Whether v<version> is a tag in the Git repository at root."""
+    try:
+        result = subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}"],
+                                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def released_note(root):
+    """A failure when the README keeps its not-yet-released note for a tagged version."""
+    readme = open(os.path.join(root, "README.md"), encoding="utf-8").read()
+    try:
+        version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
+    except OSError:
+        return []
+    if NOTE in readme and tagged(root, version):
+        return [f"README.md: the not-yet-released note is still there, but v{version} is tagged; remove it (the release checklist in docs/releases/{version}.md)"]
+    return []
+
+
 def check(root):
     failures, skipped = [], []
     current, old = pages(root)
+    failures += released_note(root)
     for path in old:
         if not banner(root, path):
             failures.append(f"{path}: listed as 2.x but its first paragraph isn't '{BANNER} …'")
@@ -178,14 +208,58 @@ CONTROLS = [
 ]
 
 
+def copy_tree(root, copy):
+    for page in os.listdir(root):
+        if (page.endswith(".md") or page == "VERSION") and os.path.isfile(os.path.join(root, page)):
+            shutil.copy(os.path.join(root, page), copy)
+    shutil.copytree(os.path.join(root, "docs"), os.path.join(copy, "docs"))
+
+
+def tag_copy(copy, version):
+    """Make the copy a Git repository whose only commit is tagged v<version>."""
+    git = ["git", "-C", copy, "-c", "user.name=check", "-c", "user.email=check@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "control"], ["tag", f"v{version}"]):
+        subprocess.run(git + args, check=True, capture_output=True, timeout=30)
+
+
+def without_note(s):
+    start, end = s.index(NOTE), s.index("<!-- /unreleased-note -->") + len("<!-- /unreleased-note -->")
+    return s[:start] + s[end:].lstrip("\n")
+
+
+# Controls for the note, both ways: (name, change to the README, tag the
+# version, must fail).
+NOTE_CONTROLS = [
+    ("the note kept after the version is tagged", None, True, True),
+    ("the note before the version is tagged", None, False, False),
+    ("the note removed and the version tagged", without_note, True, False),
+]
+
+
 def controls(root):
     bad = 0
+    version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
+    for name, plant, tag, must_fail in NOTE_CONTROLS:
+        with tempfile.TemporaryDirectory() as copy:
+            copy_tree(root, copy)
+            readme = os.path.join(copy, "README.md")
+            text = open(readme, encoding="utf-8").read()
+            if NOTE not in text:  # after the release removed it, plant one
+                title, _, rest = text.partition("\n")
+                text = f"{title}\n\n{NOTE}\n> Not released yet.\n<!-- /unreleased-note -->\n{rest}"
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write(plant(text) if plant else text)
+            if tag:
+                tag_copy(copy, version)
+            failed = any("not-yet-released note" in failure for failure in check(copy)[0])
+            if failed != must_fail:
+                print(f"check-current-docs control '{name}': {'passed' if not failed else 'failed'}, but must {'fail' if must_fail else 'pass'}", file=sys.stderr)
+                bad += 1
+            else:
+                print(f"check-current-docs control '{name}': {'fails' if must_fail else 'passes'} as planned")
     for name, path, plant, reason in CONTROLS:
         with tempfile.TemporaryDirectory() as copy:
-            for page in os.listdir(root):
-                if page.endswith(".md") and os.path.isfile(os.path.join(root, page)):
-                    shutil.copy(os.path.join(root, page), copy)
-            shutil.copytree(os.path.join(root, "docs"), os.path.join(copy, "docs"))
+            copy_tree(root, copy)
             target = os.path.join(copy, path)
             before = open(target, encoding="utf-8").read()
             after = plant(before)
