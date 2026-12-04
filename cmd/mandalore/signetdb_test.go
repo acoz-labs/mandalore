@@ -7,15 +7,15 @@ import (
 	"testing"
 )
 
-func TestSignetCreateDBAndCheck(t *testing.T) {
+func TestSignetCreateAndCheck(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "signet.db")
-	v, code := cli(t, []string{"signet", "create-db", "--to", path, "--name", "Synthetic", "--device-label", "Laptop"}, "")
+	v, code := cli(t, []string{"signet", "create", "--to", path, "--name", "Synthetic", "--device-label", "Laptop"}, "")
 	if code != 0 || !v.OK {
-		t.Fatalf("create-db: %d %+v", code, v.Error)
+		t.Fatalf("create: %d %+v", code, v.Error)
 	}
-	if v, code = cli(t, []string{"signet", "create-db", "--to", path, "--name", "Again", "--device-label", "Laptop"}, ""); code == 0 || v.OK {
-		t.Fatal("create-db replaced an existing signet")
+	if v, code = cli(t, []string{"signet", "create", "--to", path, "--name", "Again", "--device-label", "Laptop"}, ""); code == 0 || v.OK {
+		t.Fatal("create replaced an existing signet")
 	}
 	if v, code = cli(t, []string{"signet", "check", path}, ""); code != 0 || !v.OK {
 		t.Fatalf("check: %d %+v", code, v.Error)
@@ -41,7 +41,7 @@ func TestSignetCreateDBAndCheck(t *testing.T) {
 	if v, code = cli(t, []string{"signet", "check", path}, ""); v.OK || v.Error.Code != "signet.check_failed" || code == 0 {
 		t.Fatalf("check missed a damaged derived table: %d %+v", code, v)
 	}
-	for _, args := range [][]string{{"signet", "check"}, {"signet", "check", "--help"}, {"signet", "create-db", "--to", path}} {
+	for _, args := range [][]string{{"signet", "check"}, {"signet", "check", "--help"}, {"signet", "create", "--to", path}} {
 		if v, code = cli(t, args, ""); v.OK || v.Error.Code != "input.invalid" || code != 2 {
 			t.Fatalf("%v: %d %+v", args, code, v)
 		}

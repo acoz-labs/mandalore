@@ -1,5 +1,8 @@
 # Cutover from 1.x to the 2.0 server
 
+> This page describes 2.x: the cutover from 1.x to the 2.0 server. A 1.x
+> user reaches 3.0 through it and then `mandalore migrate from-2x`.
+
 In 1.x every device holds its own Git clone of the signet. In 2.0 one
 [server](server.md) owns the signet and is its only writer. The cutover happens
 once, with `mandalore server migrate`. Old clones are retired, never deleted.

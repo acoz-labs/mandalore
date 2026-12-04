@@ -1,27 +1,19 @@
 # CLI and operation catalog
 
-Mandalore 2.0 serves agents only through the [server](server.md)
-(`mandalore serve`), which takes its tools from this catalog by scope. The 1.x
-stdio MCP server, native lifecycle hooks, 1.x session transport, the
-save-and-sync tools and the 1.x connection installers are gone from the build;
-Git history keeps them.
+Mandalore serves agents only through the [server](server.md)
+(`mandalore serve`) and its MCP tools. The CLI runs the operation catalog on a
+configured `signet.db` with `mandalore call`, and holds the admin commands the
+server guide describes. It does not supply a model, replace native agent
+identity, discover memory from cwd, or discover permission from conversation
+text. 3.0 removed the local commands that acted on 2.x checkouts or 1.x data
+([3.0.0](releases/3.0.0.md#removed-and-renamed-commands)); a 2.x binary still
+runs them. No live migration is implied.
 
-The development CLI uses one typed operation dispatcher. It does
-not supply a model, replace native agent identity, discover memory from cwd,
-or discover permission from conversation text. Default administrative
-CLI calls retain their declared local/network effects. The
-[guided menu](setup.md) delegates to these same operations. Explicit Git work is
-described in [synchronization](synchronization.md). Exact-candidate/release
-acceptance and publication are recorded for [v1.0.0](releases/1.0.0.md).
-No live migration is implied.
+## Withdrawal and restoration
 
-## Explicit withdrawal, restoration and format upgrades
-
-Development format2 adds `memory_withheld`, `memory_visibility_history`,
+The catalog has `memory_withheld`, `memory_visibility_history`,
 `memory_withdraw` and
-`memory_restore` to the shared CLI and server contract (over MCP since 3.0,
-visibility history is read with `get`). Ordinary format1 use remains
-supported. These operations do not automatically upgrade a bank.
+`memory_restore` (over MCP, visibility history is read with `get`).
 
 For explicit historical inspection/restoration when the ID is unknown,
 `memory_withheld` returns only record IDs, scopes, kinds and visibility states.
@@ -34,13 +26,13 @@ ID, not bodies or superseded summaries. Empty query lists that scope's withheld
 records. Results sort by record ID, with default limit 5, maximum 50 and a 32 KiB
 page ceiling. Page offsets can shift after writes. This is intentional historical
 routing, not a fallback for ordinary empty recall; use content/visibility history
-to inspect candidates and fresh heads before deciding. Human equivalent:
-`mandalore memory withheld --query TEXT --scope-kind KIND --scope-id ID`.
+to inspect candidates and fresh heads before deciding. From the CLI:
 
 ```sh
-mandalore memory visibility-history --binding /example/binding.json --record-id record-example
-mandalore memory withdraw --binding /example/binding.json < reviewed-heads.json
-mandalore memory restore --binding /example/binding.json < reviewed-heads.json
+mandalore call memory_withheld --config FILE <<<'{"query":"TEXT","scope":{"kind":"project","id":"ID"}}'
+mandalore call memory_visibility_history --config FILE <<<'{"record_id":"rec-example"}'
+mandalore call memory_withdraw --config FILE < reviewed-heads.json
+mandalore call memory_restore --config FILE < reviewed-heads.json
 ```
 
 Mutation input contains `record_id`, explicit `expected_content_heads` and
@@ -57,94 +49,13 @@ visibility, confirmed local durability and whether publication may have occurred
 cancelled writes retain `error.visibility_result`; inspect the exact event before
 retrying. Only these two MCP tools advertise the additional error receipt schema.
 
-Withdrawal preserves content, provenance and Git history. It does not delete
+Withdrawal preserves content, provenance and history. It does not delete
 journals or source references, revoke offline copies, or remove already-read
 model context. Restore resolves the selected visibility heads, not conflicting
-content revisions. History (`get` over MCP, `mandalore memory history` in
+content revisions. History (`get` over MCP, `mandalore call memory_history` in
 the CLI) still exposes historical content; visibility
 history supplies the separate decisions and their provenance, paged under a
 32 KiB result bound. Neither kind of history is automatically current guidance.
-
-Upgrade maintenance is CLI-only and takes explicit JSON, without `--binding`:
-
-```sh
-mandalore call signet_upgrade_preview < explicit-binding.json
-mandalore call signet_upgrade_apply < reviewed-upgrade.json
-mandalore call signet_upgrade_recover < reviewed-upgrade.json
-```
-
-Preview input is `{"binding_path":"/example/binding.json"}`. Apply/recover input
-contains the exact returned `plan` and `stopped_writers: true`, acknowledging that
-affected writers are stopped. Inspect the effects before applying: older clients
-refuse format2. Preview requires a valid clean format1 Git checkpoint and does
-not checkpoint or fetch. Activation retains the same bank/repository and private
-recovery preparation, publishes upgrade evidence and atomically changes the
-manifest. It does not checkpoint or deliver; those are separate operations.
-Partial failures retain `error.upgrade_result`. Recovery requires the original
-pins and existing preparation; it does not start an absent upgrade, downgrade,
-delete evidence or automatically roll back. Changed binding/source/HEAD requires
-inspection. A format1 clone seeing a format2 remote reports `upgrade-required`;
-explicitly upgrade the local clone before requesting synchronization again.
-
-Runtime installation and bank upgrade remain separate. The released 1.1.0
-installer accepts only format1 compatibility declarations, so its built-in
-release updater cannot accept a release declaring formats1/2. For that runtime
-transition, use the reviewed release bootstrap or its verified platform binary
-to open the new installer's preview. Do not weaken the old verifier or alter an
-immutable release. Installing the new runtime still does not upgrade a bank or
-refresh an already-open native connection automatically.
-
-## Retention review without expiry or deletion
-
-`retention_preview` is a typed CLI-only, read-only operation. It has no apply
-counterpart and does not withdraw records, expire anything, initialize Git,
-checkpoint or synchronize. Supply an explicit binding inside JSON, not a
-`--binding` flag or ambient default:
-
-```sh
-mandalore call retention_preview --read-only < review.json
-```
-
-```json
-{
-  "binding_path": "/example/binding.json",
-  "selection": {"record_ids": ["record-example"]},
-  "policy": {
-    "id": "policy-review",
-    "visibility": "any",
-    "age": {"timestamp": "recorded_at", "before": "2026-01-01T00:00:00Z"}
-  }
-}
-```
-
-Selection requires record IDs, exact stored scopes, or separately named journal
-IDs. There is no implicit whole-bank selection or record-to-journal inference.
-Limits are 128 records after scope expansion, 16 scope selectors, 128 journal
-IDs, and 32 KiB for the complete result. Unknown/duplicate selectors and oversized
-results are refused rather than silently truncated. Source reads reuse the bounded
-128 MiB portable snapshot reader and recheck its digest and pinned binding.
-
-Policy requires an identifier and `visibility` of `any` or `withheld`. Optional
-`age` requires an absolute RFC3339 cutoff and `timestamp` of `recorded_at`,
-`effective_from`, or `last_verified_at`. Every structural current content head,
-including future-effective and conflicting heads, must strictly precede the
-cutoff; equality is not a match. Missing verification timestamps are reported as
-`timestamp-missing`, never guessed. No current clock or default TTL is involved.
-
-Visibility filtering applies only to records. Explicit journals remain separate;
-only `recorded_at` is applicable to them, and another age field yields
-`timestamp-not-applicable`. With no age rule, an explicitly selected journal
-matches independently of record visibility.
-
-The result pins source identity/data digest, binding bytes, selection and policy.
-It reports selected IDs, match reasons, visibility/current heads, revision/source
-IDs, shared source references and known foundling/registration IDs. It excludes
-bodies, summaries, decision reasons, authorship and external locators. Metadata is
-still sensitive. Foundling relationships are historical attribution, not a check
-of external availability. Git history, external originals, offline copies and
-prior model context persist; unmodeled relationships are not inferred. This is a
-review report, not authority to erase data or an atomic snapshot against arbitrary
-external filesystem changes.
 
 ## MCP result presentation
 
@@ -159,10 +70,11 @@ envelope; the 2.0 skill has no such guidance. The
 [synthetic presentation checks](evidence/mcp-rendering/README.md) are 1.x
 engineering history.
 
-`mandalore version` is read-only and does not need a signet binding. It reports
+`mandalore version` is read-only and does not need a signet. It reports
 the runtime version, source commit (empty for an unstamped development build),
-actual Go version, OS/architecture, protocol, and supported signet read/write
-schema versions.
+actual Go version, OS/architecture, protocol, and the signet read/write
+versions `[1, 2]`, which are the installer's compatibility claim, kept so 2.x
+installers accept 3.0, not what 3.0 reads ([known limits](releases/3.0.0.md#known-limits)).
 These declarations support verification; they are not publisher authentication or
 proof that the binary has passed independent acceptance. See
 [candidate builds](development.md#local-distribution-candidates).
@@ -231,7 +143,7 @@ published version or retained manifest SHA-256 (`--retained SHA256`). Omitting a
 three selects the latest stable published release and pins its exact release ID,
 version, manifest and asset identities in the plan. No binary is downloaded or run
 by published planning. Local planning verifies the complete candidate bytes.
-Neither interface requires a signet binding or adds a tool to memory MCP.
+Neither interface needs a signet or adds a tool to memory MCP.
 
 The plan names the current machine's exact target, executable and plugin digests,
 launcher, retained runtime, observed directory identities and current receipt/target.
@@ -367,15 +279,20 @@ mise exec go@1.26.11 -- go build -o ./mandalore ./cmd/mandalore
 ```
 
 Use new, explicit paths of your choosing; the following are placeholders, not
-existing configuration:
+existing configuration. Create a signet, name it in a server configuration
+([configuration](server.md#configuration)), then call operations on it:
 
 ```sh
-./mandalore signet create --repository /example/signet --name Example --device-label Test
-./mandalore signet bind --repository /example/signet --binding /example/local/binding.json --device-label Test --actor Example
-./mandalore memory inspect --binding /example/local/binding.json
-./mandalore memory remember --binding /example/local/binding.json < confirmed-memory.json
-./mandalore memory recall --binding /example/local/binding.json --query project
+./mandalore signet create --to /example/signets/primary/signet.db --name Example --device-label Server
+# /example/server.json names it under "signets" with the printed signet_id.
+./mandalore call memory_remember --config /example/server.json < confirmed-memory.json
+./mandalore call memory_recall --config /example/server.json <<<'{"query":"project"}'
 ```
+
+`call` writes as the configuration's owner on the signet's server device,
+recorded as `via: cli`; with several signets, name one with `--signet SLUG`.
+It refuses a signet whose schema is older than the binary: start the server
+on the new binary first, which upgrades it. It may run beside the server.
 
 `confirmed-memory.json` can contain:
 
@@ -386,9 +303,9 @@ existing configuration:
 Record prose enters through structured stdin, not shell interpolation. Do not
 store secrets or raw transcripts. A correction supplies the returned `record_id`
 and the predecessor revision ID in `supersedes`, plus a new body and reason.
-`memory history --record-id ID` preserves original and correction provenance.
+`memory_history` with the `record_id` preserves original and correction provenance.
 Omitting scope means only this signet's global scope, not every project; use
-`memory scopes` to discover stored IDs before selecting a project/account/task
+`memory_scopes` to discover stored IDs before selecting a project/account/task
 when the relevant ID has not already been discovered. Reusing a known ID routes
 a fresh recall, not a cached answer. Recall defaults to five hits and an 8192-byte
 result budget; increase these only when needed. See [retrieval](retrieval.md) for
@@ -396,49 +313,44 @@ lexical limits, completeness/conflict semantics and measured scale behavior.
 
 Topics (bounties) are named project, account or task scopes; the
 [server guide](server.md#topics-bounties) describes them. The CLI reaches the
-same operations: `memory scopes --query TEXT`, `memory journal --scope-kind
-KIND --scope-id ID`, and `memory prime` and `memory name-scope` with JSON on
-stdin, for example:
+same operations through `call`: `memory_scopes`, `memory_journal`,
+`memory_prime` and `memory_name_scope`, for example:
 
 ```sh
-./mandalore memory name-scope --binding /example/local/binding.json < topic.json
-./mandalore memory prime --binding /example/local/binding.json <<<'{"scope":{"kind":"project","id":"copper-finch"}}'
+./mandalore call memory_name_scope --config /example/server.json < topic.json
+./mandalore call memory_prime --config /example/server.json <<<'{"scope":{"kind":"project","id":"copper-finch"}}'
 ```
 
 where `topic.json` is
 `{"scope":{"kind":"project","id":"copper-finch"},"name":"Copper Finch","description":"The fictional Copper Finch project.","reason":"The user named this topic."}`.
 A journal entry joins a topic with `"scope"` in its `memory journal-append`
-input. The CLI forms have no `request_id`; only the server's tools do.
+input (`memory_journal_append`). The CLI forms have no `request_id`; only the
+server's tools do.
 
-A misfiled record moves to another scope with `memory move` (2.3.0), which
+A misfiled record moves to another scope with `memory_move` (2.3.0), which
 keeps its `record_id`, kind, content and history; the
 [server guide](server.md#moving-a-record) describes the rules. Its input is
 the `move` object of the server tool, for example:
 
 ```sh
-./mandalore memory move --binding /example/local/binding.json < move.json
+./mandalore call memory_move --config /example/server.json < move.json
 ```
 
 where `move.json` is
 `{"record_id":"record-example","scope":{"kind":"project","id":"example-y"},"expected_content_heads":["revision-example"],"expected_move_heads":[],"reason":"Filed under the wrong project."}`.
 The receipt adds `scope` and `moved` to `durable_locally` and
-`synchronization`. `memory history` output gains `scope`, `move_heads`,
+`synchronization`. `memory_history` output gains `scope`, `move_heads`,
 `move_count` and `moves` on every record from 2.3.0, moved or not; a
 revision's own `scope` is where the record was saved.
 
-## SQLite signets (3.0, in progress on `main`, not released)
+## SQLite signets
 
 Mandalore 3.0 keeps each signet in one SQLite database, `signet.db`
 ([design](design/3.0/README.md)), and the [server](server.md) serves only
-that. Two commands create and check one. Their names avoid the 2.x
-`signet create`, which still makes a Git checkout; the 3.0.0 release renames
-them. The local commands for Git checkouts (`signet create` and `bind`,
-`memory` and `call` with a binding, the menu, export preview, retention
-review, the format upgrade and the 1.x conversion) are unchanged and act only
-on checkouts. A 3.0 server refuses a checkout until it is migrated with
-`mandalore migrate from-2x`.
+that. These commands create, check, export and import one; a 2.x checkout
+reaches 3.0 through `mandalore migrate from-2x`.
 
-- `mandalore signet create-db --to FILE --name NAME --device-label LABEL`
+- `mandalore signet create --to FILE --name NAME --device-label LABEL`
   creates an empty signet with a new server device and prints its signet ID,
   device ID and path. It refuses an existing file. Name it as a signet's
   `database` in the server configuration and the server serves it.
@@ -446,10 +358,9 @@ on checkouts. A 3.0 server refuses a checkout until it is migrated with
   beside it, the first time this binary opens it for writing:
   `mandalore serve` does at start. Until then the read-only commands
   (`signet check`, `signet export`) refuse it and say so. Schemas 2 (#301)
-  and 3 (#312, for pucks and to-dos) add indexes only. Schema 7 (#366)
-  drops the to-do tables: to-dos aren't part of 3.0, so any `todos` puck
-  block still current gets a removal version and the to-do search pieces
-  go.
+  and 3 (#312, for pucks) add indexes only. Schema 7 (#366) drops the
+  tables of a feature pre-release builds had and 3.0.0 doesn't, and gives
+  its puck blocks a removal version ([pre-release signets](releases/3.0.0.md#pre-release-signets)).
 - `mandalore signet check FILE` checks a signet without changing it:
   SQLite's integrity and foreign-key checks, the 2.x validation of every
   record, source, device, registration, label and journal entry, and the
@@ -515,12 +426,11 @@ A SQLite signet keeps machine-local state (foundling connections and canon
 snapshots) in a directory beside it, `signet.db.local`, which a serving
 process creates on first open.
 
-## The 3.0 MCP tools (in progress on `main`, not released)
+## The 3.0 MCP tools
 
-From #296 PR 6b the server serves only the 3.0 memory tools over MCP
-([the design](design/3.0/05-mcp-surface.md)); the 2.x memory tools remain
-local CLI commands (`mandalore memory …` and `mandalore call`) until the
-3.0.0 release:
+The server serves these tools over MCP
+([the design](design/3.0/05-mcp-surface.md)); the catalog's operations stay
+reachable from the CLI through `mandalore call`:
 
 | Tool | Grant | Does |
 | --- | --- | --- |
@@ -553,39 +463,13 @@ memory is evidence, the Creed's version and a pointer to `creed_get`
 ([the Creed](design/3.0/06-creed-and-armorer.md)). The Creed is compiled
 into the server; an upgrade changes it.
 
-## Binding and provenance
+## Provenance
 
-Selection is explicit `--binding`, then absolute `MANDALORE_BINDING`, then
-`mandalore/binding.json` under Go's platform user-config directory. No cwd search
-occurs. On macOS the default base is the user's Library/Application Support;
-on Linux it is XDG_CONFIG_HOME or the user's .config directory. Keep environment
-selection absolute so changing project directory cannot select a different bank.
-
-A version-1 binding pins the canonical signet path/ID, enrolled device ID and
-actor. It must be a regular bounded JSON file outside the signet, including through
-symlink ancestors. Creation refuses existing destinations. Reads reject unknown
-fields/versions and changed bank identity. Labels and actors are user-supplied;
-hostnames are not discovered. CLI harness attribution comes from `--harness`
-(default `cli`), not from automatic native-session detection; the server records
-each client's kind instead.
-
-Short-lived bound CLI callers can also pass `--binding-sha256 SHA256 --signet-id ID`
-to pin a connection between invocations. Both nonempty values are required; the
-digest is lowercase SHA-256 of the complete binding file. The runtime hashes the
-same bounded bytes it decodes, checks the expected signet before opening it, and
-retains normal root-identity validation. Replacing a binding with another valid
-binding therefore cannot silently redirect a guarded call. Malformed or
-inapplicable guards are `input.invalid`; mismatches are `binding.invalid`, before
-reading mutation input or performing writes/network operations. Unbound setup
-operations refuse these guards. Existing unguarded selection is unchanged.
-Digests pin identity, not publisher trust or a sandbox against a hostile local user.
-
-Create and bind are deliberately separate. Create writes a bootstrap device;
-each new binding enrolls a fresh opaque device ID, including another binding on
-the same machine. Thus a label is descriptive, not a global hardware identity.
-Old authorship remains intact. Binding publication failure may leave an unused
-device record; preserve it and inspect instead of deleting history. Creating a
-signet does **not** initialize Git in this slice; its receipt says so explicitly.
+Every write names its device, actor, harness and surface. `mandalore call`
+writes as the configuration's `owner.name` on the signet's server device
+(`server_device_id`), with the harness `mandalore-cli`, recorded as `via:
+cli`; no operation input can set any of them. The server records each
+client's installation and kind instead ([who wrote it](server.md#who-wrote-it)).
 
 ## Failure and retry
 
@@ -604,15 +488,11 @@ signet does **not** initialize Git in this slice; its receipt says so explicitly
 | `save.incomplete` | 1 | Server only: a save may have been written; retry only identical input with the same `request_id` |
 | `store.busy` | 3 | Another writer owns the lock; retry after it finishes. A server tool waits 1 s for it, the admin CLI 5 s; retry a tool with the same `request_id` |
 | `operation.cancelled` | 130 | Cancelled before execution, or an interrupted read/server |
-| `binding.invalid`, `store.invalid` | 1 | Inspect selected configuration/data; no automatic repair |
+| `signet.unavailable`, `store.invalid` | 1 | Inspect the configuration and the signet; no automatic repair |
+| `signet.schema_older` | 1 | `call` refused a signet on an older schema and changed nothing; start the server on this binary first, which upgrades it |
 | `operation.io`, `output.invalid` | 1 | Inspect I/O/output failure and any possible partial write |
-| `sync.failed` | 1 | Inspect the returned sync phase/head and local/remote history before retrying |
-| `foundling.budget` | 1 | First remaining search item cannot fit; explicitly increase the result budget, preserving query/registration/offset; not evidence of absence |
-| `foundling.changed`, `foundling.unavailable`, `foundling.connection`, `foundling.failed` | 1 | Inspect the selected source/registration/connection and any partial setup result; no automatic repair or promotion |
 
 Errors include `retryable`, `write_may_have_occurred` and `inspect_before_retry`.
-Stopped synchronization may also include `sync_status`; its wrapped cancellation
-does not erase evidence of an earlier checkpoint or possible delivery.
 Sensitive input values and raw filesystem errors are not reflected into error
 messages. Conservative write ambiguity is intentional: publication followed by
 an I/O or response failure is not a proven rollback. A lost process/transport
@@ -628,106 +508,12 @@ receipt when available. SIGINT/SIGTERM stop the process.
 
 ## Verification boundary
 
-Tests cover strict schemas, binding isolation/replacement, compiled executable
-create/correction/history, unrelated cwd, explicit binding precedence, no-write
-hashes, and the compiled server over Streamable HTTP with backup and a clean stop. Full race tests,
+Tests cover strict schemas, every catalog operation through `call` on a
+`signet.db`, its authorship and its refusal of an older schema, compiled
+executable create/correction/history, a `call` write beside a running server,
+no-write hashes, and the compiled server over Streamable HTTP with backup and a clean stop. Full race tests,
 vet and four platform builds run in `bin/ci`. Cross-builds are not native runtime
 acceptance. These tests use synthetic local data and an SDK client, not a model
 conversation or installed native plugin. 1.x native Codex acceptance is recorded
 in [v1.0.0](releases/1.0.0.md), and 1.x Pi engineering evidence in
 [the Pi evidence](evidence/pi/README.md).
-
-## Scoped report export
-
-`export_preview` and `export_apply` are typed, CLI-only operations. They do not
-appear in the server's tool catalog. Agents can discover their schemas with
-`mandalore operations` and call them using JSON stdin. No menu, network operation,
-checkpoint, journal or source mutation is part of export.
-
-```sh
-mandalore export preview < selection.json > preview.json
-mandalore export apply < preview.json
-```
-
-Review the preview before apply; it is sensitive metadata, not the report itself.
-The preview request has `binding_path`, `destination` and `selection`, for example:
-
-```json
-{
-  "binding_path": "/tmp/synthetic/config/binding.json",
-  "destination": "/tmp/synthetic/reports/selected-report",
-  "selection": {
-    "record_ids": ["record-example"],
-    "omit_fields": ["authorship", "timestamps"]
-  }
-}
-```
-
-Use actual discovered IDs and an explicit binding; the example is not executable
-setup. At least one `record_ids`, `scopes` or `journal_ids` selection is required.
-Scopes are `{ "kind": "project", "id": "example" }` objects. Record/scope
-selection is a union. A scope also selects its scoped journal entries and its
-current labels (with `include_history`, every label revision), and can be
-selected when it holds only labels or scoped entries; other journal entries
-require exact IDs, which reach scoped and unscoped entries alike. A label is a
-`scope_label` report item in the existing field categories: `identity` (label
-ID and scope), `content` (name and description), `timestamps`, `authorship`
-and `change_history`. A scoped entry's `classification` carries its scope.
-A scope selects the records that are in it now, after any moves, and a
-record item's `identity.scope` is that current scope (during a move conflict,
-the scope it was saved in, with the conflict listed and its `move_scopes`).
-With `include_history`, a selected record's moves are `record_move` items:
-`identity` (move and record IDs), `content` (destination scope and reason),
-`timestamps`, `authorship` and `change_history` (observed content heads and
-parent moves). `include_history` and
-`include_details` default false. `omit_record_ids`, `omit_journal_ids` and
-`omit_fields` further restrict disclosure. See [privacy](privacy.md) for field
-dependency rules. History labels future-effective and conflicting revisions;
-current-only export never picks a conflict winner.
-
-The wrapper accepts `--binding PATH` for preview only; a conflicting JSON binding
-is refused. Typed `call export_preview` takes the complete request in JSON, not
-the common `--binding` flag. Apply accepts the complete plan or a successful
-preview envelope in the wrapper; typed `call export_apply` takes the plan itself.
-`--read-only` refuses apply before reading input. Apply cannot override the binding,
-selection or destination from the reviewed plan.
-
-Preview pins source/binding/connection digests, canonical paths and directory
-identities, exact selected IDs/conflicts, effective omissions, report size/hash
-and filesystem effects. It never returns bodies, reasons or citation contents.
-Limits: 128 record IDs, 16 scopes, 128 journal entries (scope-selected ones
-included); 128 total report items;
-128 MiB portable-source reads, 4 MiB per source file/report, 24 KiB plan.
-Configured reference inspection allows 256 files of at most 16 KiB each.
-Oversized input is refused, not silently truncated. Common API input remains
-32 KiB. The report is written to disk, not returned inside the 64 KiB envelope.
-
-Apply reconstructs the plan from fresh validated bytes, writes only the final
-redacted report to a private sibling stage, and publishes the new directory
-without replacing existing entries. Destination parent must already exist.
-Bank, binding-directory and configured-reference overlap—including disconnected
-references and aliases—is refused. Uninspectable reference metadata/roots fail
-closed. Restrictive modes are 0700 for new directories and 0600 for `report.json`.
-The output is a derived report, not a restorable bank or safe-publication promise.
-
-## Canon reference operations
-
-On a 3.0 server none of these tools are served: canon and legacy
-foundlings are adoption sources, read with `search`, `get`,
-`memory_context` and `signet_status`, and kept with `memory_save`'s
-`derived_from` ([the server](server.md#foundlings)). This section describes 2.x.
-
-`foundling_register` accepts `mode`, `branch` and `source_signet_id` for canon;
-mode omission preserves legacy registration. `foundling_status` pages each
-reference's refresh receipt (state, commit, observation time, age and last
-error) without network effects. `foundling_canon_scopes`,
-`foundling_canon_recall` and `foundling_canon_heads` consult semantic source
-state at the latest verified snapshot. `foundling_canon_promote` verifies a
-selected visible head and records explicit adapted knowledge with generated
-provenance. `session_id` is optional and ignored on every canon operation.
-
-Canon reads never refresh; the server refreshes on a schedule and through
-`mandalore server canon refresh`. Status, scopes and visible-head results are
-bounded and paged; use their `next_offset` values rather than treating
-truncation as absence. Read the active operation catalog for bounds and continuation fields.
-See [foundlings](foundlings.md) for content and compatibility semantics.

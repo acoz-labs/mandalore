@@ -53,9 +53,6 @@ type CanonRecallResult struct {
 	Memory    memory.RecallPacket `json:"memory"`
 }
 
-// Close releases the manager's signet view.
-func (m *Manager) Close() error { return m.memory.Close() }
-
 func (m *Manager) canonRoot(create bool) (string, error) {
 	root, err := m.localRoot(create)
 	if err != nil {
@@ -382,14 +379,6 @@ func (m *Manager) CanonRecall(ctx context.Context, in CanonRecallInput) (CanonRe
 	}
 	p, err := svc.Recall(in.Query, in.Scope, in.Limit, in.BudgetBytes)
 	return CanonRecallResult{Reference: r, Memory: p}, err
-}
-func (m *Manager) CanonScopes(ctx context.Context, in CanonRecallInput) ([]memory.ScopeInfo, CanonReceipt, error) {
-	svc, r, err := m.selectedCanon(ctx, in)
-	if err != nil {
-		return nil, r, err
-	}
-	v, err := svc.Scopes()
-	return v, r, err
 }
 
 func (m *Manager) phase(ctx context.Context, id, phase string) error {

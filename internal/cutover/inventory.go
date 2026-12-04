@@ -319,13 +319,6 @@ type MemoryInventory struct {
 	Notice           string         `json:"notice,omitempty"`
 }
 
-// InspectMemoryPlugins invokes only the selected native CLI's listing commands.
-// Installation is not proof of an active session or the bank a plugin targets.
-// Native logging/caching is owned by the selected CLI, not edited by Mandalore.
-func InspectMemoryPlugins(ctx context.Context, home, binary string) (MemoryInventory, error) {
-	return inspectMemoryPlugins(ctx, home, binary, native)
-}
-
 func inspectMemoryPlugins(ctx context.Context, home, binary string, run runner) (MemoryInventory, error) {
 	result := MemoryInventory{Status: "not-tested", Plugins: []MemoryPlugin{}}
 	var err error

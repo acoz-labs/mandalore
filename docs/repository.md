@@ -158,6 +158,13 @@ Document any required deviation in `docs/development.md`.
 - In 2.x, unknown subcommands under `server`, `release`, `export` and
   `migration` return `input.invalid`, not `operation.unknown`.
 - Relevance-threshold work gets a 4-round budget, not 3.
+- `bin/check-current-docs` reads the README, the 3.0.0 release notes and
+  every page the README's Documentation list links, and fails on to-do,
+  plugin-install or 2.x checkout wording (#376). A page that describes 2.x
+  gets a `> This page describes 2.x …` banner after its title and a
+  "(2.x)" README entry; text about removed behaviour on a current page
+  goes in a `removed-behaviour` region, only under the headings the script
+  allows. Add a heading there rather than loosening a pattern.
 
 ## Known mistakes
 

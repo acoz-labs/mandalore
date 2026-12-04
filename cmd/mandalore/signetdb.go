@@ -7,20 +7,55 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/portable"
 )
 
-// signetDBCommands are the 3.0 SQLite signet commands. They take names that
-// don't clash with the 2.x checkout commands under "signet" until the 3.0.0
-// release retires those.
-var signetDBCommands = map[string]func([]string, io.Writer) int{
-	"create-db": runSignetCreateDB,
-	"check":     runSignetCheck,
-	"export":    runSignetExport,
-	"import":    runSignetImport,
+// signetCommands are the SQLite signet commands.
+var signetCommands = map[string]func([]string, io.Writer) int{
+	"create": runSignetCreate,
+	"check":  runSignetCheck,
+	"export": runSignetExport,
+	"import": runSignetImport,
+}
+
+// signetRemoved answers a 2.x signet command 3.0 removed or renamed.
+var signetRemoved = map[string]string{
+	"create-db": "signet create-db was renamed to signet create in 3.0.",
+	"bind":      "signet bind (a 2.x checkout's binding) was removed in 3.0; use a 2.x binary.",
+}
+
+// runSignet serves `mandalore signet`.
+func runSignet(args []string, out io.Writer) int {
+	if len(args) == 0 {
+		return bad(out, "missing signet command; use --help")
+	}
+	if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		if _, err := io.WriteString(out, help); err != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "create" {
+		for _, arg := range args[1:] {
+			if name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "="); strings.HasPrefix(arg, "-") && name == "repository" {
+				return emit(out, api.Failure("operation.unknown", "signet create --repository (a 2.x checkout) was removed in 3.0: signet create now makes a signet.db with --to FILE; use a 2.x binary for a checkout.", false))
+			}
+		}
+	}
+	if command, ok := signetCommands[args[0]]; ok {
+		return command(args[1:], out)
+	}
+	if message, ok := signetRemoved[args[0]]; ok {
+		return emit(out, api.Failure("operation.unknown", message, false))
+	}
+	if strings.HasPrefix(args[0], "upgrade") {
+		return emit(out, api.Failure("operation.unknown", "The 2.x format upgrade was removed in 3.0; use a 2.x binary.", false))
+	}
+	return emit(out, api.Failure("operation.unknown", "Unknown signet command; use --help.", false))
 }
 
 // runSignetExport writes a SQLite signet to a new archive. It reads one
@@ -92,16 +127,16 @@ func summary(m portable.Manifest, path string) map[string]any {
 	return map[string]any{"path": path, "signet_id": m.SignetID, "name": m.Name, "format_version": m.FormatVersion, "rows": rows, "blobs": m.Blobs}
 }
 
-// runSignetCreateDB creates an empty SQLite signet (signet.db) with a new
+// runSignetCreate creates an empty SQLite signet (signet.db) with a new
 // server device.
-func runSignetCreateDB(args []string, out io.Writer) int {
-	f := flag.NewFlagSet("signet create-db", flag.ContinueOnError)
+func runSignetCreate(args []string, out io.Writer) int {
+	f := flag.NewFlagSet("signet create", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	to := f.String("to", "", "New signet.db path")
 	name := f.String("name", "", "Signet name")
 	label := f.String("device-label", "", "Label for the server's device")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 || *to == "" || *name == "" || *label == "" {
-		return bad(out, "signet create-db requires --to FILE, --name NAME and --device-label LABEL")
+		return bad(out, "signet create requires --to FILE, --name NAME and --device-label LABEL")
 	}
 	if err := os.MkdirAll(filepath.Dir(*to), 0700); err != nil {
 		return emit(out, api.Failure("signet.create_failed", "Cannot create the signet's folder: "+err.Error(), false))

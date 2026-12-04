@@ -79,7 +79,7 @@ func (m *menu) releaseCall(name string, value any) api.Envelope {
 	if m.releaseInvoke != nil {
 		return m.releaseInvoke(name, value)
 	}
-	return m.call(name, value, false)
+	return m.call(name, value)
 }
 
 func defaultReleasePrefix() (string, error) {

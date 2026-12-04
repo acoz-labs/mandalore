@@ -19,6 +19,12 @@ done
 git diff --check
 git diff --cached --check
 
+# The README, its Documentation list's current pages and the 3.0.0 notes
+# present no to-do, plugin install or 2.x checkout command as current
+# (#376 acceptance 2). The controls plant one fault per copy; each must fail.
+bin/check-current-docs
+bin/check-current-docs --controls
+
 # Heuristic safeguard only: review remains necessary before public publication.
 # Only this script, which holds the pattern, is skipped.
 if git grep -I -l -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|/(Users|home)/[[:alnum:]][[:alnum:]_.-]*/' -- . ':!bin/ci'; then

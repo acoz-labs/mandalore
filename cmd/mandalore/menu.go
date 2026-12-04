@@ -8,17 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/acoz-labs/mandalore/internal/api"
-	"github.com/acoz-labs/mandalore/internal/binding"
 	"github.com/acoz-labs/mandalore/internal/console"
-	signetsync "github.com/acoz-labs/mandalore/internal/sync"
 )
 
 // This adapter owns conversation flow only. Every durable operation delegates
@@ -28,10 +24,8 @@ type menu struct {
 	in            *bufio.Reader
 	out           io.Writer
 	tui           *console.Console
-	binding       string
 	failed        bool
 	outputErr     error
-	foundlingAPI  *api.API // Selected signet is fixed while its reference menu is open.
 	releasePrefix string
 	// Private test seams; never user-configurable scripts or operation names.
 	releaseInvoke func(string, any) api.Envelope
@@ -44,7 +38,6 @@ func runMenu(ctx context.Context, args []string, input io.Reader, out io.Writer)
 	f.SetOutput(io.Discard)
 	plain := f.Bool("plain", false, "Numbered plain-text prompts")
 	m := &menu{ctx: ctx, in: bufio.NewReader(input), out: out}
-	f.StringVar(&m.binding, "binding", "", "Selected local binding")
 	f.StringVar(&m.releasePrefix, "prefix", "", "CLI installation prefix for the release journey")
 	if err := f.Parse(args); err != nil || f.NArg() != 0 {
 		if errors.Is(err, flag.ErrHelp) {
@@ -59,15 +52,8 @@ func runMenu(ctx context.Context, args []string, input io.Reader, out io.Writer)
 			m.tui = m.tui.WithCancellation(ctx)
 		}
 	}
-	if m.binding == "" {
-		var err error
-		m.binding, err = binding.DefaultPath()
-		if err != nil {
-			return bad(out, "Cannot select binding default; supply --binding with an absolute path.")
-		}
-	}
-	m.block(console.Block{Title: "Mandalore", Body: "Memory across time and space. Opening this menu changes nothing. A signet is your private memory bank."})
-	choices := []string{"Signet · Create a new local memory bank", "Signet · Connect an existing local clone", "Signet · Inspect selected memory and sync status", "Signet · Synchronize with its configured remote", "Foundlings · Manage historical references", "CLI · Install, update or select a retained runtime", "Exit"}
+	m.block(console.Block{Title: "Mandalore", Body: "Memory across time and space. Opening this menu changes nothing. 3.0 signets are managed by the server and its commands; this menu installs the CLI."})
+	choices := []string{"CLI · Install, update or select a retained runtime", "Exit"}
 	for {
 		if m.outputErr != nil {
 			return 1
@@ -77,20 +63,7 @@ func runMenu(ctx context.Context, args []string, input io.Reader, out io.Writer)
 			break
 		}
 		if err == nil {
-			switch n {
-			case 0:
-				err = m.setup(true)
-			case 1:
-				err = m.setup(false)
-			case 2:
-				err = m.inspect()
-			case 3:
-				err = m.sync()
-			case 4:
-				err = m.foundlings()
-			case 5:
-				err = m.chooseRelease()
-			}
+			err = m.chooseRelease()
 		}
 		if m.ctx.Err() != nil {
 			return 130
@@ -251,7 +224,7 @@ func (m *menu) confirm() error {
 	return m.ctx.Err()
 }
 
-func (m *menu) call(name string, value any, bound bool) api.Envelope {
+func (m *menu) call(name string, value any) api.Envelope {
 	if value == nil {
 		value = struct{}{}
 	}
@@ -259,30 +232,13 @@ func (m *menu) call(name string, value any, bound bool) api.Envelope {
 	if err != nil {
 		return api.Failure("input.invalid", "Cannot encode operation input.", false)
 	}
-	a := api.New(nil, false)
-	if bound && m.foundlingAPI != nil && strings.HasPrefix(name, "foundling_") {
-		return m.foundlingAPI.Call(m.ctx, name, raw)
-	}
-	if bound {
-		s, err := binding.Open(m.binding, "menu")
-		if err != nil {
-			return api.Failure("binding.invalid", "Cannot open the selected binding; inspect it or connect a signet first.", false)
-		}
-		a = api.New(s, false)
-	}
-	return a.Call(m.ctx, name, raw)
+	return api.New(nil, false).Call(m.ctx, name, raw)
 }
 
 func (m *menu) outcome(title string, v api.Envelope) error {
 	if !v.OK {
 		if v.Error.ReleaseResult != nil {
 			m.releaseResult(*v.Error.ReleaseResult)
-		}
-		if v.Error.FoundlingResult != nil {
-			m.foundlingReceipt(*v.Error.FoundlingResult)
-		}
-		if v.Error.SyncStatus != nil {
-			m.jsonBlock("Synchronization receipt", v.Error.SyncStatus)
 		}
 		message := v.Error.Message
 		if v.Error.WriteMayHaveOccurred {
@@ -332,143 +288,4 @@ func sortedMenuKeys(fields map[string]json.RawMessage) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func (m *menu) setup(create bool) error {
-	var root, name, label, actor, path string
-	inputs := []struct {
-		title, def string
-		dest       *string
-	}{{"Local signet directory (absolute path)", "", &root}}
-	if create {
-		inputs = append(inputs, struct {
-			title, def string
-			dest       *string
-		}{"Signet name", "My signet", &name})
-	}
-	inputs = append(inputs, []struct {
-		title, def string
-		dest       *string
-	}{
-		{"Machine label (stored in memory; choose deliberately)", "", &label},
-		{"Writer attribution (stored in memory)", "", &actor},
-		{"New machine-local binding file", m.binding, &path},
-	}...)
-	for _, item := range inputs {
-		value, err := m.input(item.title, item.def)
-		if err != nil {
-			return err
-		}
-		if value == "" {
-			return errors.New("all setup fields are required")
-		}
-		*item.dest = value
-	}
-	if !filepath.IsAbs(root) || !filepath.IsAbs(path) {
-		return errors.New("signet and binding paths must be absolute")
-	}
-	if err := binding.ValidateBindingDestination(root, path); err != nil {
-		return err
-	}
-	if len(label) > 256 || len(actor) > 256 {
-		return errors.New("machine label and writer must fit within 256 bytes")
-	}
-	body := "Create a local memory bank, enroll this device, write the binding outside Git, then initialize standalone Git. These are separate durable steps. No remote, credentials or native plugin will be configured."
-	if !create {
-		body = "Connect an already-cloned Mandalore signet and enroll a new device. Preserve the bank identity. No fetch, push, Git initialization or native plugin installation. Predecessor banks must be migrated separately."
-	}
-	m.block(console.Block{Title: "Review local setup", Body: body, Fields: []console.Field{{Label: "Signet", Value: root}, {Label: "Name", Value: name}, {Label: "Machine", Value: label}, {Label: "Writer", Value: actor}, {Label: "Binding", Value: path}}})
-	if err := m.confirm(); err != nil {
-		return err
-	}
-	if create {
-		v := m.call("signet_create", api.CreateInput{Repository: root, Name: name, DeviceLabel: label}, false)
-		if err := m.outcome("Signet created locally", v); err != nil {
-			return err
-		}
-	}
-	v := m.call("signet_bind", api.BindInput{Repository: root, Binding: path, DeviceLabel: label, Actor: actor}, false)
-	if err := m.outcome("Device binding created", v); err != nil {
-		if create {
-			return fmt.Errorf("Partial setup: signet created at %s, but binding did not complete. Existing files were retained. %w", root, err)
-		}
-		return err
-	}
-	m.binding = path
-	if create {
-		v = m.call("memory_git_init", nil, true)
-		if err := m.outcome("Local Git initialized", v); err != nil {
-			return fmt.Errorf("Partial setup: signet and binding are ready, but Git initialization did not complete. Inspect the signet and retry memory git-init with the displayed binding. %w", err)
-		}
-	}
-	title := "[PASS] Local signet connected"
-	if create {
-		title = "[PASS] Local signet ready"
-	}
-	body = "Selected for this menu. To give agents this memory, serve it with mandalore serve and install the Claude plugin. No synchronization was performed; inspect its existing Git configuration before synchronizing."
-	if create {
-		body = "Remote synchronization is not configured. Keep this private bank backed up; configure its native Git origin separately. Next: serve it with mandalore serve and install the Claude plugin. No agent was launched."
-	}
-	m.block(console.Block{Title: title, Body: body, Tone: console.Success, Fields: []console.Field{{Label: "Signet", Value: root}, {Label: "Binding", Value: path}}})
-	return nil
-}
-
-func (m *menu) inspect() error {
-	m.block(console.Block{Title: "Selected memory", Fields: []console.Field{{Label: "Binding", Value: m.binding}}, Body: "Read-only local inspection; remote freshness is not tested."})
-	for _, title := range []string{"Signet structure", "Local synchronization status"} {
-		var v api.Envelope
-		if title == "Signet structure" {
-			v = m.call("memory_inspect", nil, true)
-		} else {
-			v = m.git(false)
-		}
-		if err := m.outcome(title, v); err != nil {
-			return err
-		}
-		m.jsonBlock(title, v.Result)
-	}
-	return nil
-}
-
-// git inspects or synchronizes the selected 1.x clone directly; agents no
-// longer have synchronization tools. It leaves with the 1.x connections.
-func (m *menu) git(sync bool) api.Envelope {
-	s, err := binding.Open(m.binding, "menu")
-	if err != nil {
-		return api.Failure("binding.invalid", "Cannot open the selected binding; inspect it or connect a signet first.", false)
-	}
-	g, err := signetsync.Open(s.Root(), s.ID())
-	if err != nil {
-		return api.Failure("binding.invalid", "The signet identity changed; inspect and explicitly rebind.", false)
-	}
-	if !sync {
-		inspection, err := g.Inspect(m.ctx)
-		if err != nil {
-			return api.Failure("sync.failed", "Cannot read local synchronization state; inspect the signet's Git repository.", false)
-		}
-		return api.Success(inspection)
-	}
-	status, err := g.Sync(m.ctx, 10*time.Second)
-	if err != nil {
-		out := api.Failure("sync.failed", "Synchronization stopped; a write or delivery may have occurred. Inspect history before retrying.", true)
-		out.Error.SyncStatus = &status
-		return out
-	}
-	return api.Success(status)
-}
-
-func (m *menu) sync() error {
-	if err := m.inspect(); err != nil {
-		return err
-	}
-	m.block(console.Block{Title: "Review synchronization", Body: "Checkpoint local changes, fetch, validate, integrate and push through this signet's configured Git origin. Uses existing Git authentication. Pending/offline or conflicting results are not successful delivery. No force push.", Fields: []console.Field{{Label: "Binding", Value: m.binding}}})
-	if err := m.confirm(); err != nil {
-		return err
-	}
-	v := m.git(true)
-	if err := m.outcome("Synchronization command completed (inspect delivery state below)", v); err != nil {
-		return err
-	}
-	m.jsonBlock("Delivery status", v.Result)
-	return nil
 }

@@ -70,6 +70,9 @@ type Options struct {
 	// WriteWait is how long a write waits for another process's write
 	// lock; 0 keeps the default 5 s.
 	WriteWait time.Duration
+	// NoUpgrade refuses an older schema (sqlstore.ErrOlderSchema) instead
+	// of upgrading it on a writable open.
+	NoUpgrade bool
 }
 
 const (
@@ -172,7 +175,11 @@ func Create(ctx context.Context, path string, in CreateInput, o Options) (*Store
 
 // Open opens an existing signet.db, upgrading an older schema forward.
 func Open(ctx context.Context, path string, o Options) (*Store, error) {
-	db, err := sqlstore.Open(ctx, path, Kind)
+	open := sqlstore.Open
+	if o.NoUpgrade {
+		open = sqlstore.OpenWithoutUpgrade
+	}
+	db, err := open(ctx, path, Kind)
 	if err != nil {
 		return nil, err
 	}

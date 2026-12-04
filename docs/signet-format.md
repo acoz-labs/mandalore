@@ -1,5 +1,9 @@
 # Signet formats
 
+> This page describes 2.x: the signet as a Git checkout. 3.0 keeps each
+> signet in one `signet.db` ([the data model](design/3.0/01-data-model.md));
+> `mandalore migrate from-2x` moves a checkout there.
+
 This page describes the 2.x signet, a Git checkout. From 3.0 the server reads
 only `signet.db`, one SQLite database per signet ([design](design/3.0/01-data-model.md));
 a checkout reaches it through `mandalore migrate from-2x`, which keeps every
@@ -42,7 +46,7 @@ local filesystem owner. Symlink checks do not turn the library into a sandbox.
 
 Machine bindings are versioned local files outside this tree; they pin signet
 identity, canonical path, enrolled device and actor. They never travel with Git.
-See [the interface contract](interface.md#binding-and-provenance) for selection,
+The 2.x interface contract on the `2.x` branch describes selection,
 new-device enrollment, validation and no-overwrite publication.
 
 Writes share a nonblocking local file lock. A busy writer reports a retryable

@@ -44,11 +44,15 @@ if [ "$1" = --version ]; then
 fi
 [ "$SCENARIO" != download-error ] || exit 22
 while [ "$#" -gt 0 ]; do
-  case "$1" in --output) output=$2; shift;; esac
+  case "$1" in
+    --output) output=$2; shift;;
+    --max-time) seconds=$2; shift;;
+    --max-filesize) bytes=$2; shift;;
+  esac
   url=$1
   shift
 done
-printf '%s\n' "$url" >> "$TEST_FIXTURES/requests"
+printf '%s %s %s\n' "$url" "$seconds" "$bytes" >> "$TEST_FIXTURES/requests"
 case "$url" in
   https://github.com/acoz-labs/mandalore/releases/download/v1.0.0/SHA256SUMS) cp "$TEST_FIXTURES/sums" "$output";;
   https://github.com/acoz-labs/mandalore/releases/download/v1.0.0/mandalore_1.0.0_linux_arm64) cp "$TEST_FIXTURES/payload" "$output";;
@@ -82,8 +86,16 @@ else printf '200\n'; fi
 					t.Fatalf("wrong handoff: %q %v", args, err)
 				}
 				requests, err := os.ReadFile(filepath.Join(root, "requests"))
-				if err != nil || len(strings.Fields(string(requests))) != 2 {
-					t.Fatal("bootstrap must account for its two independent asset downloads", err, string(requests))
+				// The checksum file gets 120 s and 64 KiB; the binary 600 s
+				// (#376: a 74 MB binary at about 1 Mbit/s) and the 128 MiB
+				// every installer enforces.
+				want := "https://github.com/acoz-labs/mandalore/releases/download/v1.0.0/SHA256SUMS 120 65536\n" +
+					"https://github.com/acoz-labs/mandalore/releases/download/v1.0.0/mandalore_1.0.0_linux_arm64 600 134217728\n"
+				if err != nil || string(requests) != want {
+					t.Fatalf("bootstrap downloads %q, want %q (%v)", requests, want, err)
+				}
+				if MaxBinaryBytes != 134217728 {
+					t.Fatalf("MaxBinaryBytes is %d; install.sh caps the binary at 134217728", MaxBinaryBytes)
 				}
 			} else {
 				if err == nil {

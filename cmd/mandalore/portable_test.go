@@ -18,8 +18,8 @@ import (
 func TestSignetExportAndImportCommands(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "signet.db")
-	if v, code := cli(t, []string{"signet", "create-db", "--to", src, "--name", "Synthetic", "--device-label", "Synthetic server"}, ""); code != 0 || !v.OK {
-		t.Fatalf("create-db: %d %+v", code, v)
+	if v, code := cli(t, []string{"signet", "create", "--to", src, "--name", "Synthetic", "--device-label", "Synthetic server"}, ""); code != 0 || !v.OK {
+		t.Fatalf("create: %d %+v", code, v)
 	}
 	archive := filepath.Join(dir, "synthetic.tar.zst")
 	v, code := cli(t, []string{"signet", "export", src, "--out", archive}, "")
@@ -62,8 +62,8 @@ func TestSignetExportAndImportCommands(t *testing.T) {
 func TestSignetExportReportsAndImportRefusesAGraphFault(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "signet.db")
-	if v, code := cli(t, []string{"signet", "create-db", "--to", src, "--name", "Synthetic", "--device-label", "Synthetic server"}, ""); code != 0 || !v.OK {
-		t.Fatalf("create-db: %d %+v", code, v)
+	if v, code := cli(t, []string{"signet", "create", "--to", src, "--name", "Synthetic", "--device-label", "Synthetic server"}, ""); code != 0 || !v.OK {
+		t.Fatalf("create: %d %+v", code, v)
 	}
 	raw, err := sql.Open("sqlite", "file:"+src)
 	if err != nil {

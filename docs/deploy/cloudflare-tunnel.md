@@ -1,7 +1,7 @@
 # Cloudflare Tunnel in front of a home server
 
-> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
-> [2.x branch's Cloudflare Tunnel guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/deploy/cloudflare-tunnel.md).
+> This describes the 3.0 server. For 2.5.1, see
+> [Installing 2.5.1](../releases/2.5.1.md#installing-251).
 
 A home [Mandalore server](../server.md) listens on loopback, and `cloudflared` on
 the same host carries `https://memory.example.com` to it. Nothing is exposed
@@ -89,9 +89,9 @@ curl https://memory.example.com/.well-known/oauth-authorization-server
 Open the enrollment link on the device that will hold the owner passkey (it
 works once, for 10 minutes). The metadata request should return JSON whose
 `issuer` is `https://memory.example.com`. Then add `https://memory.example.com/mcp`
-as a connector in Claude, or as the Claude plugin's server URL; with several
-signets each is at `/s/<slug>/mcp`. With both, deny the connector in Claude Code
-([plugin and connector together](../../plugins/claude/README.md#plugin-and-connector-together)).
+as a connector in Claude, or as an HTTP MCP server in Claude Code; with
+several signets each is at `/s/<slug>/mcp`. With both, deny the synced
+connector in Claude Code with a `deniedMcpServers` entry.
 
 ## 4. Edge rules
 

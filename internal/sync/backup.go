@@ -181,6 +181,3 @@ func (s *Synchronizer) FastForward(ctx context.Context, remote string) (Status, 
 	})
 	return out, err
 }
-
-// Head returns committed local main, or empty before the first commit.
-func (s *Synchronizer) Head(ctx context.Context) (string, error) { return s.head(ctx) }
