@@ -69,21 +69,36 @@ Nothing in this job tags, nominates, releases, publishes or deploys.
   preflight` and `retire` (the 1.x retirement), `migrate from-2x`, the
   server and adoption still call them.
 
-**Not removed, and asked of the lead.** Export preview (`export preview
---binding`, `call export_preview`), retention review, the format upgrade
-(`signet_upgrade_*`) and the 1.x conversion (`migration_*`) also act only
-on 2.x checkouts or 1.x data, and the 283 plan counted them with the
-checkout commands. The issue doesn't name them, so this plan keeps them:
-they take their paths in their JSON input and need no `--binding` flag.
-Removing them is a product change the lead decides at plan review.
+**The other 2.x and 1.x commands go too** (the requester's ruling at plan
+review). Export preview (the `export preview` command and
+`export_preview`), retention review (`retention_preview`), the format
+upgrade (`signet_upgrade_*`) and the 1.x conversion (the `migration`
+command and `migration_*`) act only on 2.x checkouts or 1.x data; 2.x
+users keep a 2.x binary for them. Only the commands and their catalog
+operations go. Code they leave without a caller goes only where the
+`deadcode` sweep finds it unreachable from every kept command and test
+fixture: `migrate from-2x` and `migrate verify` read 2.x checkouts, and
+the 2.x fixtures they are tested on (`internal/migrate2x`,
+`internal/testfixture`) may still need parts of `internal/sync`,
+`internal/binding` or `internal/formatupgrade`. `server migrate preflight`
+and `retire` (the 1.x retirement) aren't named and stay.
 
 **Tests** (`cmd/mandalore`, `internal/api`, `internal/testfixture`).
 `main_test.go`, `process_test.go` (the compiled binary) and the evaluation
 benchmark move from `signet create`/`bind` and `memory …` to `signet
 create` plus `call --signet`. Tests of removed paths go:
 `binding_guard_test.go`, `foundlings_process_test.go`,
-`foundlings_menu_test.go`, the menu tests' checkout paths, `api/sync_test.go`
-and the catalog's foundling and canon tests. The catalog count
+`foundlings_menu_test.go`, the menu tests' checkout paths, `api/sync_test.go`,
+the catalog's foundling, canon, export, retention, upgrade and migration
+tests, and `cmd/mandalore`'s `export_test.go` and `migration_test.go`.
+`migrate from-2x` and `migrate verify` keep every test unchanged on the
+existing 2.x fixtures: `TestMigrateCommands` (`cmd/mandalore`) and the
+`internal/migrate2x` tests (among them
+`TestMigrationVerifiesAndLeavesTheSourceUntouched`,
+`TestVerifyWithoutTheCheckoutAndAfterTampering`,
+`TestVerifyFindsChangedObjectsOfEveryType` and
+`TestVerifyValidatesTheMigratedGraph`); a diff of those files against
+`main` in the PR shows them untouched. The catalog count
 (`TestCatalogAndSharedCalls`) drops to the new total. New tests:
 
 - `call` on a `signet.db`: a write and a read back, the write's `via` and
@@ -92,7 +107,8 @@ and the catalog's foundling and canon tests. The catalog count
 - Every catalog operation through `call` (the rule above).
 - `signet create`: creates a signet the server serves (the compiled-binary
   test already does this under `create-db`); `signet create-db` and
-  `signet bind` answer `input.invalid`, as do `memory` and `foundling`.
+  `signet bind` answer `input.invalid`, as do `memory`, `foundling`,
+  `migration` and `export preview`.
 
 **Packaging.** `packaging/server/smoke-test.sh` uses `signet create`.
 
@@ -124,7 +140,10 @@ content lands as:
   after a fresh session, never by calling a tool by hand. On Claude Code no
   session-start hook is needed; the session-start block's limits stay as
   drafted;
-- **removed and renamed commands:** the list above;
+- **removed and renamed commands:** every command and operation this plan
+  removes (including export preview, retention review, the format upgrade
+  and the 1.x conversion), each with what to use instead: a 2.x binary for
+  2.x checkouts and 1.x data;
 - **retrieval:** the rules gate shipped (no figures); meaning search is off
   unless the configuration has an `embedder` section;
 - **pre-release signets:** the to-do removal in the drafted words, and the
@@ -239,8 +258,10 @@ updated. Any lesson the lead passes on goes here too.
   them and the store's version tells the server's cache; the test writes
   through `call` while a started server holds the signet and reads it back
   through the server.
-- **`migrate from-2x` or the 1.x retirement lose code they need.** They
-  stay out of the removal; their tests run in `bin/ci`.
+- **`migrate from-2x`, `migrate verify` or the 1.x retirement lose code
+  they need.** Only commands and catalog operations are removed outright;
+  shared code goes only when `deadcode` finds it unreachable. Their tests
+  run unchanged in `bin/ci` on the existing 2.x fixtures.
 - **The docs check is too broad or too narrow.** Too broad fails `bin/ci`
   at once and is visible; too narrow is what the positive controls catch.
 - **Version sweep misses a pinned `2.5.1`.** Release tooling tests run in
@@ -255,7 +276,8 @@ backup drill's hand rollback doesn't change either.
   check` conforms.
 - On the built binary: `signet create`, then `call memory_remember` and
   `call memory_recall --signet FILE`; `signet create-db`, `signet bind`,
-  `memory recall` and `foundling list` each return `input.invalid`; `menu`
+  `memory recall`, `foundling list`, `migration preflight` and `export
+  preview` each return `input.invalid`; `menu`
   offers only the release path.
 - `bin/check-current-docs` passes on the tree and its three controls fail
   as planned (shown in the PR).
