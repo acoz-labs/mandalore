@@ -163,6 +163,11 @@ mean of 5, so one element reads 0.018 ms here against the probe's
   this binary reads 8 only after upgrading it" until the server's first
   backup upload after start.
 - **Tests for (e)** (`internal/memory/board_test.go`): below, under Proof.
+- **The backup drill test across the to-do drop**
+  (`internal/backup/upgrade_drill_test.go`, `stepSixTodos`): it rolls the
+  latest signet back to step 6 by hand, so it also drops step 8's index;
+  without that, step 8 fails on reopening ("index board_changes_by_element
+  already exists"). Found by `bin/ci`.
 - **Repository lessons** (`docs/repository.md`): only what the lead passes
   on, per the implement process.
 
@@ -171,7 +176,8 @@ mean of 5, so one element reads 0.018 ms here against the probe's
 Refused now, accepted before: a whole-scene save (not `partial: true`)
 that keeps live none of the elements that stood live at its `base_seq`,
 and sends at least one of them, unchanged since `base_seq`, with
-`isDeleted: true`. Three shapes:
+`isDeleted: true`. Three shapes, and a fourth the attacker pass found
+(below):
 
 1. Every element it read is sent deleted and none is left out. Before,
    nothing was left out, so the guard never looked; the board was emptied.
@@ -183,6 +189,14 @@ and sends at least one of them, unchanged since `base_seq`, with
    it was accepted: the unchanged ones were deleted and the changed ones
    survived. Now it is refused, as the same save is already refused when
    the unchanged ones are left out rather than sent deleted.
+
+4. (Added after the attacker pass on the code.) The only read element it
+   sends live is one someone else deleted since `base_seq`; the rest are
+   left out. Before, that element counted as kept, but the other delete
+   stands, so the save emptied the board with no conflict listed. Now an
+   element someone else changed since counts as kept only if it is still
+   live; the same element sent live beside another kept element is still
+   accepted.
 
 Any of the shapes may also add new elements (replacing the board); that is
 refused too, as it already is when the old elements are left out.
@@ -290,6 +304,8 @@ change stands).
        read-back finds the board emptied.
     4. Line 238 left as `keptRead || len(gone) == 0`: plan review's
        accepted row fails.
+    5. An element someone else deleted since counts as kept again: shape
+       4's rows fail.
 - **(d):** the query-plan test (mutation: the step removed, the test
   fails); the upgrade tests with the new step; the benchmark rerun on the
   branch, with machine load, against the figures above.

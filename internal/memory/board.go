@@ -252,9 +252,11 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			return out, err
 		}
 		for _, e := range check {
-			if b, ok := base[e.ID]; ok && !b.deleted && !e.IsDeleted {
+			if b, ok := base[e.ID]; ok && !b.deleted && !e.IsDeleted && !stored[e.ID].deleted {
 				// It stood at base_seq and the agent keeps it, so it kept
 				// one it read, even though someone else changed it since.
+				// One someone else deleted since stays deleted, so sending
+				// it live keeps nothing (#357).
 				keptRead = true
 			}
 		}
