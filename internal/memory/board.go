@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -161,8 +160,9 @@ func putElement(tx *signetdb.Tx, blockID string, seq int64, id string, version, 
 //
 // A partial write lists only the elements to change: none left out is
 // deleted, so an agent can edit a board too large to send in one call. A
-// whole-scene write that would delete elements but keeps none of the ones
-// it could have read is refused: it most likely never read the board.
+// whole-scene write that would delete elements it could have read, by
+// leaving them out or sending them deleted, but keeps none of them is
+// refused: it most likely never read the board (#357).
 func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []BoardElement, partial bool) (agentMerge, error) {
 	var out agentMerge
 	stored, err := loadElements(tx, blockID)
@@ -186,7 +186,10 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		out.Applied++
 		return nil
 	}
-	keptRead := false
+	// keptRead is whether the agent keeps live any element that stood live
+	// at base_seq; sentDeleted counts those, unchanged since, it sends
+	// deleted.
+	keptRead, sentDeleted := false, 0
 	// later are elements someone else changed after base_seq that the
 	// agent sent changed; since, ones it sent as they stand now. Either
 	// counts as kept and read if it stood at base_seq and the agent
@@ -199,7 +202,11 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		mentioned[e.ID] = true
 		st, ok := stored[e.ID]
 		if ok && !st.deleted && st.seq <= baseSeq {
-			keptRead = true
+			if e.IsDeleted {
+				sentDeleted++
+			} else {
+				keptRead = true
+			}
 		}
 		switch {
 		case !ok && e.IsDeleted:
@@ -235,7 +242,8 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		}
 		sort.Strings(gone)
 	}
-	if keptRead || len(gone) == 0 {
+	deletes := len(gone) + sentDeleted
+	if keptRead || deletes == 0 {
 		since = nil // only a save that deletes and keeps nothing yet needs them
 	}
 	if check := append(later[:len(later):len(later)], since...); len(check) > 0 {
@@ -260,8 +268,8 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 	if partial {
 		return out, nil
 	}
-	if len(gone) > 0 && !keptRead {
-		return out, invalidInput("this save would delete all %d elements of the board it could have read and keeps none of them: read the board with get on the block, or send partial: true", len(gone))
+	if deletes > 0 && !keptRead {
+		return out, invalidInput("this save would delete %d elements of the board it could have read and keeps none of them: read the board with get on the block, or send partial: true", deletes)
 	}
 	for _, id := range gone {
 		if err := put(id, stored[id].json, stored[id].version+1, true); err != nil {
@@ -272,47 +280,35 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 	return out, nil
 }
 
+// boardChangeAtQuery finds an element's last change at or before a seq.
+// Asked one element at a time, SQLite's min/max shortcut reads one entry
+// of board_changes_by_element, whatever the element's history (#357).
+const boardChangeAtQuery = `SELECT max(seq) FROM board_changes WHERE block_id = ? AND element_id = ? AND seq <= ?`
+
 // elementsAt reads the given elements as they stood at seq, from the
 // board's change log. It finds each one's last change at or before seq
-// from the log's key columns alone (never reading the stored JSON of other
-// rows), then reads just those rows by primary key. Only elements someone
+// from the log's index alone (never reading the stored JSON of other
+// rows), then reads just that row by primary key. Only elements someone
 // else changed after base_seq come here.
 func elementsAt(tx *signetdb.Tx, blockID string, seq int64, want []BoardElement) (map[string]storedElement, error) {
-	args := []any{blockID, seq}
-	marks := make([]string, len(want))
-	for i, e := range want {
-		marks[i] = "?"
-		args = append(args, e.ID)
-	}
-	rows, err := tx.QueryContext(bg, `SELECT element_id, max(seq) FROM board_changes WHERE block_id = ? AND seq <= ? AND element_id IN (`+
-		strings.Join(marks, ", ")+`) GROUP BY element_id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	last := map[string]int64{}
-	for rows.Next() {
-		var id string
-		var at int64
-		if err := rows.Scan(&id, &at); err != nil {
-			rows.Close()
+	out := map[string]storedElement{}
+	for _, e := range want {
+		var at sql.NullInt64
+		if err := tx.QueryRowContext(bg, boardChangeAtQuery, blockID, e.ID, seq).Scan(&at); err != nil {
 			return nil, err
 		}
-		last[id] = at
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	out := map[string]storedElement{}
-	for id, at := range last {
+		if !at.Valid {
+			continue // no change at or before seq: it didn't stand then
+		}
 		var raw string
-		if err := tx.QueryRowContext(bg, `SELECT element FROM board_changes WHERE block_id = ? AND seq = ? AND element_id = ?`, blockID, at, id).Scan(&raw); err != nil {
+		if err := tx.QueryRowContext(bg, `SELECT element FROM board_changes WHERE block_id = ? AND seq = ? AND element_id = ?`, blockID, at.Int64, e.ID).Scan(&raw); err != nil {
 			return nil, err
 		}
 		var head struct {
 			IsDeleted bool `json:"isDeleted"`
 		}
 		_ = json.Unmarshal([]byte(raw), &head)
-		out[id] = storedElement{json: raw, deleted: head.IsDeleted}
+		out[e.ID] = storedElement{json: raw, deleted: head.IsDeleted}
 	}
 	return out, nil
 }

@@ -743,6 +743,14 @@ func schemaAdoption(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// schemaBoardChangesByElement (step 8, #357) indexes a board's change log
+// by element, so reading an element as it stood at an agent's base_seq
+// seeks its last change there instead of walking the board's history.
+func schemaBoardChangesByElement(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "CREATE INDEX board_changes_by_element ON board_changes(block_id, element_id, seq)")
+	return err
+}
+
 // droppedTodoTables are the to-do tables step 7 drops, child first.
 var droppedTodoTables = []string{"todo_versions", "todos"}
 

@@ -132,8 +132,9 @@ memory without bound: 8 connections reading only the status line held
   with `Retry-After: 10`, the connection closed unread when the body isn't
   read yet.
 - **The store** (`internal/memory/board.go`): a read-only
-  `BoardLosers(blockID, elements)` that returns how many bytes of
-  stored JSON the losers among `elements` would come back as. It reads
+  `BoardLosers(blockID, elements)` that returns the losers among
+  `elements`, in the order given, each with the size in bytes of the
+  stored JSON it would come back as. It reads
   only the listed IDs by the table's primary key (`block_id,
   element_id`), not the whole board, with a query-plan test as
   `docs/repository.md` asks for an index a hot path depends on.

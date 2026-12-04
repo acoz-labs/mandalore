@@ -457,7 +457,12 @@ Excalidraw's stylesheet and fonts. The assets are committed and embedded;
 - Updating Excalidraw is its own PR: bump `web/holotable/package.json`,
   rerun `bin/vendor-holotable`, review the patches, the bundled-package
   list and every new URL, rerun the browser test with `--record`, and post
-  the binary size.
+  the binary size. Recheck the five defaults the board tests' page model
+  copies from Excalidraw's `restoreElements` (`x`, `y`, `width` and
+  `height` 0, `strokeColor` `#1e1e1e`; `excalidrawRestored` in
+  `internal/server/board_test.go`) against the new version's
+  `restoreElementWithProperties`, and update them and the version that
+  helper's comment names.
 
 ## The vendored PDFium
 

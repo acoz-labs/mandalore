@@ -17,7 +17,7 @@ the read.
 is schema step 8, the next after main's step 7; #371 takes no schema step.
 At 100,000 board changes, the index takes reading one element as it stood
 at `base_seq` from 10.6 ms to 0.19 ms, and the per-element query below
-takes it to 0.04 ms. The (e) refusal shape below is accepted as planned,
+takes it to 0.02 ms (the benchmark on the built branch, below). The (e) refusal shape below is accepted as planned,
 with plan review's corrections folded in.
 
 ### (d) What the measurement shows
@@ -69,6 +69,23 @@ checked, whatever the history's length. Checking every element of a
 10,000-element board stays about 150–170 ms in every form: that is one
 lookup and one row read per element, which grows with the save, not the
 history.
+
+Rerun on the built branch with the benchmark
+(`BenchmarkElementsAtAfter100kChanges`, `go test -run '^$' -bench
+ElementsAtAfter100kChanges ./internal/memory`), load average 6.7–7.8, the
+per-element query with the index:
+
+| Board | Elements checked | `base_seq` 1 | `base_seq` latest − 1 |
+| --- | --- | --- | --- |
+| 100 × 1,000 changes | 1 | 0.018 ms | 0.018 ms |
+| 100 × 1,000 changes | 100 | 1.75 ms | 1.78 ms |
+| 10,000 × 10 changes | 1 | 0.018 ms | 0.017 ms |
+| 10,000 × 10 changes | 100 | 1.77 ms | 1.75 ms |
+| 10,000 × 10 changes | 10,000 | 187 ms | 179 ms |
+
+The benchmark's loop times single lookups more finely than the probe's
+mean of 5, so one element reads 0.018 ms here against the probe's
+0.03–0.04 ms; the history no longer shows in any row.
 
 ## Files that change
 
@@ -141,7 +158,7 @@ history.
   3.0.0 release PR"): a pre-release signet builds the new index once, at
   its first start on this release (schema step 8), which takes reading an
   element as it stood at an agent's read from 10.6 ms to 0.19 ms at
-  100,000 board changes, and to 0.04 ms with the per-element query. The
+  100,000 board changes, and to 0.02 ms with the per-element query. The
   first backup drill after that upgrade can fail with "signet schema 7;
   this binary reads 8 only after upgrading it" until the server's first
   backup upload after start.

@@ -83,11 +83,13 @@ type pageScene struct {
 	sending bool
 	held    []sseEvent
 	copies  map[string]int
+	// lostTies counts each element's answers that named it stale.
+	lostTies map[string]int
 }
 
 func newPageScene(block string, seed uint64) *pageScene {
 	p := &pageScene{block: block, els: map[string]map[string]any{}, known: map[string][2]float64{}, base: map[string]map[string]any{},
-		rng: rand.New(rand.NewPCG(seed, 3)), copies: map[string]int{}}
+		rng: rand.New(rand.NewPCG(seed, 3)), copies: map[string]int{}, lostTies: map[string]int{}}
 	p.changed = sync.NewCond(&p.mu)
 	return p
 }
@@ -327,6 +329,11 @@ func (p *pageScene) answered(batch []any, resp *http.Response) {
 	for _, e := range d.Stale[p.block] {
 		lost[e["id"].(string)] = true
 	}
+	p.mu.Lock()
+	for id := range lost {
+		p.lostTies[id]++
+	}
+	p.mu.Unlock()
 	// An omitted element lost too, but its stored copy didn't fit the
 	// answer: it stays unsaved and goes again.
 	if readOmitted {
@@ -752,13 +759,13 @@ func TestOwnerChangeBeatsTheServersRewrite(t *testing.T) {
 		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("anchor", 0)}}}}})
 	puck, block := r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
 	e.enrollOwner(t)
+	_, before := boardScene(t, e, block)
 	stream := openEvents(t, e, puck)
 	scene := newPageScene(block, 1)
-	go func() {
-		for ev := range stream.events {
-			scene.apply(ev)
-		}
-	}()
+	go scene.follow(stream.events)
+	// Every write after the connect scene reaches the page as a puck
+	// event, so reach can wait for any seq read later.
+	scene.connected(t, before)
 	csrf := e.csrf(t, puck)
 	n := 0
 	send := func(batch []any) {
@@ -814,17 +821,31 @@ func TestOwnerChangeBeatsTheServersRewrite(t *testing.T) {
 			_ = name
 		}
 	}
-	// Whatever lost is reapplied and saved; the stream then goes quiet.
-	for round := 0; round < 10; round++ {
-		time.Sleep(300 * time.Millisecond)
+	// Whatever lost is reapplied and saved, each time after the page's
+	// stream has caught up with the board.
+	for round := 0; ; round++ {
+		_, seq := boardScene(t, e, block)
+		scene.reach(t, seq)
 		pending := scene.unsaved()
 		if len(pending) == 0 {
 			break
 		}
+		if round == 10 {
+			t.Fatalf("still unsaved after %d rounds: %d elements", round, len(pending))
+		}
 		send(pending)
 	}
-	time.Sleep(300 * time.Millisecond)
-	stored, _ := boardScene(t, e, block)
+	stored, seq := boardScene(t, e, block)
+	scene.reach(t, seq)
+	// Each owner change lost its tie to the server's rewrite at least once,
+	// so the test forced the case it is about.
+	scene.mu.Lock()
+	for id := range wants {
+		if scene.lostTies[id] == 0 {
+			t.Errorf("%s: the owner's change never lost a tie", id)
+		}
+	}
+	scene.mu.Unlock()
 	seen := scene.live()
 	for id, w := range wants {
 		el, ok := stored[id]

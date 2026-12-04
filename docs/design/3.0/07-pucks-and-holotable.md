@@ -416,8 +416,9 @@ owner, with `via = 'page'`.
   what the agent read and left out, keeps what others changed since, and
   lists both-changed elements as conflicts, and the receipt names what it
   deleted (the first 100 and a count). A whole-scene write that would
-  delete elements but keeps none of those it could have read is refused:
-  it most likely never read the board. **A partial write** lists only
+  delete elements it could have read, by leaving them out or sending
+  them with `isDeleted: true`, but keeps none of them is refused: it
+  most likely never read the board (#357). **A partial write** lists only
   the elements to change and deletes nothing left out (delete one by
   sending it with `isDeleted: true`), because an MCP request is capped at
   64 KiB: a board of a few hundred elements can't be sent whole.
