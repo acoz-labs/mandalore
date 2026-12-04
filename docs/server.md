@@ -616,8 +616,7 @@ a 2.x binary still runs them.
 ## Adoption
 
 Adoption brings outside sources into the signet as read-only items
-(docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
-section grows with it. The signet stores sources, their runs and their
+(docs/design/3.0/08-adopting-foundlings.md), shipped in 3.0.0 (#349). The signet stores sources, their runs and their
 items, the admin commands below manage sources, the server pulls `folder`,
 `git` and `signet2` sources and accepts pushes, and agents read the items
 through the tools ([Reading adopted items](#reading-adopted-items)).
