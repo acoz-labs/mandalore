@@ -488,22 +488,25 @@ The requester asked for this after PR A merged; it has no separate plan
 review.
 
 - **README:** a short note at the top, between `<!-- unreleased-note -->`
-  markers, says 3.0.0 isn't released yet and links the `v2.5.1` tag's
-  README and install steps. The rest of the README is unchanged.
+  markers, says 3.0.0 isn't released yet and links 2.5.1's README (at
+  `ccf89e8`, which points the docs at 2.5.1; the `v2.5.1` tag's README
+  still names 2.5.0) and the 2.5.1 record's install steps. The rest of
+  the README is unchanged.
 - **Release notes:** they gain a "Release checklist" section (they had
   none) with one step: remove the note in the release commit.
 - **The check:** `bin/check-current-docs` fails while the note is there
-  and `v<VERSION>` is a tag in the repository. "Being released" is
-  detected by that tag, the only signal in the repository. The release
-  tooling (`bin/sdlc-release`) is SDLC-managed and hash-pinned, so a
-  check at nomination, before publication, would change the managed
-  standard for every repository; it isn't cheap. The tag check therefore
-  catches a release that kept the note only after publication, on
-  `main`'s next `bin/ci`; the checklist step is the control before it. A
-  clone without tags fetched misses it; `git fetch` fetches tags by
-  default.
-- **Controls, both ways:** the note with the version tagged fails; the
-  note before the tag passes; the note removed with the tag passes. They
+  and a release candidate is being accepted: the acceptance receipt
+  (`bin/sdlc-evidence`) runs `bin/ci` with `RELEASE_ARTIFACT` set to the
+  candidate's identity; it is set whenever a receipt names an artifact,
+  and the documented validation receipt names none, so it is empty there
+  (code review of PR A2, round 1). A release that kept the note stops at
+  acceptance, before publication, with no change to the SDLC-managed
+  release tooling. As a backstop it also fails once `v<VERSION>` is a
+  tag in the repository; a clone without tags fetched misses that one.
+- **Controls, both ways:** the note while a candidate is accepted fails;
+  the note with the version tagged fails; the note in a validation run,
+  untagged, passes; the note removed passes, both while a candidate is
+  accepted and with the version tagged. They
   run on copies made Git repositories with one tagged commit, and plant
   a note when the README has none, so they keep working after the
   release removes it.
