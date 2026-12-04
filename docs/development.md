@@ -30,8 +30,8 @@ Go is pinned to 1.26.11 in mise, the module toolchain, CI and the development
 container. The module language baseline is Go 1.26.0. CI rejects a different
 active toolchain; do not install or use an unrecorded latest runtime.
 
-The [Claude plugin](../plugins/claude/README.md) is JSON and Markdown with no
-build step. `bin/ci` greps its skills for 1.x sync, session, binding and
+The 2.x Claude plugin, under `plugins/` until it is retired after 3.0.0 (#229),
+is JSON and Markdown with no build step. `bin/ci` greps its skills for 1.x sync, session, binding and
 `connection.json` guidance, and runs `claude plugin validate --strict` on the
 plugin and the marketplace when Claude Code is on PATH. The development container
 has no Claude Code, so there it prints a notice and skips that step; run `bin/ci`
@@ -598,7 +598,7 @@ signet; use synthetic or copied signets only.
 ```sh
 bin/fetch-embedder ~/mandalore-embedder        # outside any repository; prints the "embedder" object
 go build -o ~/mandalore-dev/mandalore ./cmd/mandalore
-~/mandalore-dev/mandalore signet create-db --to ~/mandalore-dev/signets/dev/signet.db --name Dev --device-label "Dev server"
+~/mandalore-dev/mandalore signet create --to ~/mandalore-dev/signets/dev/signet.db --name Dev --device-label "Dev server"
 # Write ~/mandalore-dev/server.json (docs/server.md, Configuration) with the
 # signet and the "embedder" object, and a short state_dir such as ~/mandalore-dev/state.
 ~/mandalore-dev/mandalore server status --config ~/mandalore-dev/server.json

@@ -1,7 +1,7 @@
 # Mandalore server
 
-> This describes the unreleased 3.0 server on `main`. For 2.5.1, see the
-> [2.x branch's server guide](https://github.com/acoz-labs/mandalore/blob/2.x/docs/server.md).
+> This describes the 3.0 server. For 2.5.1, see
+> [Installing 2.5.1](releases/2.5.1.md#installing-251).
 
 `mandalore serve --config FILE` is Mandalore's single-writer memory server. It
 owns one or more signets and serves MCP over Streamable HTTP. From 3.0 each
@@ -123,23 +123,20 @@ scope. Its writes record a harness made from the name and the kind
 
 ### A new signet
 
-`mandalore signet create-db --to FILE --name NAME --device-label LABEL`
+`mandalore signet create --to FILE --name NAME --device-label LABEL`
 creates an empty `signet.db` with the server's own device, and prints its
 `signet_id`, `device_id` and path. It refuses an existing file and creates
 the folder if needed:
 
 ```sh
 mkdir -p -m 0700 /var/lib/mandalore/state/signets/primary
-mandalore signet create-db --to /var/lib/mandalore/state/signets/primary/signet.db \
+mandalore signet create --to /var/lib/mandalore/state/signets/primary/signet.db \
   --name Example --device-label server
 ```
 
 Add a `signets[]` entry with that `database` and `signet_id`, and start the
 server; it serves the new signet. The server refuses a signet whose latest
 migration isn't verified.
-
-`signet create` and the menu still make a 2.x Git checkout. A 3.0 server
-refuses it until it is migrated with `mandalore migrate from-2x`.
 
 ## OAuth
 
@@ -258,7 +255,7 @@ Browsers treat `http://localhost` as a secure context, so passkeys and the
 ## Tools
 
 The server serves the 3.0 tools ([the
-list](interface.md#the-30-mcp-tools-in-progress-on-main-not-released)); 2.x's
+list](interface.md#the-30-mcp-tools)); 2.x's
 memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
 documented at its tag. Read scope gets `creed_get`, `signet_status`,
 `search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
@@ -611,8 +608,8 @@ job is on the 3.0 surface:
 The `canon` and `legacy` configuration fields remain for `migrate from-2x`,
 which uses them to decide which sources stay active, and `legacy` still gives
 legacy folder sources their roots. `mandalore server canon refresh` answers
-`input.invalid`. A local 2.x checkout's `foundling` commands are 2.x's and
-unchanged.
+`input.invalid`. 3.0 removed the local 2.x checkout's foundling commands;
+a 2.x binary still runs them.
 
 ## Adoption
 
@@ -888,8 +885,9 @@ is the claude.ai client, so every write through it is recorded as the claude.ai
 client (`<its name> (redirect to claude.ai)` from 2.4.0),
 including writes by Claude Code agents: Claude Code syncs the account's
 connectors into its own MCP servers and its agents can call them. To keep
-Claude Code's writes on its own installation, deny the connector in Claude Code
-([plugin and connector together](../plugins/claude/README.md#plugin-and-connector-together)).
+Claude Code's writes on its own installation, add the server to Claude Code as
+its own HTTP MCP server and deny the synced connector there with a
+`deniedMcpServers` entry.
 
 ## Backup
 
@@ -1075,7 +1073,7 @@ A failed drill or database check fails; a destination nothing has reached
 for the warn threshold warns. The adoption-sources threshold (3 runs) is
 fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
-tools](interface.md#the-30-mcp-tools-in-progress-on-main-not-released)).
+tools](interface.md#the-30-mcp-tools)).
 
 ### The Creed and what the server observes
 
@@ -1272,7 +1270,7 @@ A 2.x server served Git checkouts and pushed each to a remote; 3.0 reads only
 2. For each of its signets, run `mandalore migrate from-2x --config 2X-FILE
    --slug SLUG --to DIR`, with the same `DIR` for every signet. It writes
    `DIR/signets/SLUG/signet.db` and `DIR/server.db`, and nothing in 2.x. Its
-   preflight and options are in [the interface](interface.md#sqlite-signets-30-in-progress-on-main-not-released).
+   preflight and options are in [the interface](interface.md#sqlite-signets).
 3. Write the 3.0 configuration: `state_dir` is `DIR`, and each signet keeps its
    slug and `signet_id` and names its `database`. Check it with
    `mandalore server status --config FILE`, which also opens each database

@@ -120,7 +120,11 @@ compliance or physical-disk sanitization certification.
 
 ## Scoped export and derived redaction
 
-The current source implements the report contract selected by
+This section describes 2.x's scoped report export, which 3.0 removed; a 2.x
+binary still runs it on a 2.x checkout. 3.0 exports a whole signet with
+`mandalore signet export` ([the export format](signet-export-format.md)).
+
+The 2.x source implemented the report contract selected by
 [#16's reviewed discovery](https://github.com/acoz-labs/mandalore/blob/b0e6880bc5f1e6f2085e26a093625ba69e2a0abb/docs/discovery/16-privacy-lifetime/README.md).
 This is not a claim about the immutable 1.1.0 release. Export requires an explicit
 request; ordinary memory use does not create reports.
@@ -161,9 +165,8 @@ or IDs are errors. No automatic secret-detection guarantee is provided.
 
 Even a fully field-redacted report retains fixed structure, item counts, derived
 revision status and report-local ordinals. Review previews separately: they retain
-source IDs, paths and hashes that the eventual report may omit. See
-[interface](interface.md#scoped-report-export) and
-[recovery](runbook.md#export-failure-and-partial-output).
+source IDs, paths and hashes that the eventual report may omit. The 2.x
+interface and runbook on the `2.x` branch describe its commands and recovery.
 
 ## Withdrawal and explicit retention review
 
@@ -184,25 +187,12 @@ Exact same-origin foundling re-promotion cannot bypass withdrawal; unrelated
 journals, original reference documents and semantically similar records are not
 implicitly withdrawn. This is not access control or automatic duplicate detection.
 
-Upgrade is explicit for each local clone and preserves signet identity and Git
-history. Old clients refuse upgraded banks. Old offline copies and already-read
-conversation context cannot be revoked. A runtime update does not itself migrate
-a signet. See [format](signet-format.md#explicit-format-transition) and
-[interface](interface.md) for preview/apply/recovery and partial-outcome rules.
-
-CLI-only `retention_preview` requires explicit record/scope/journal selection and
-a policy. It produces bounded metadata, not memory bodies or an applied change:
-selected IDs, current visibility/heads, revision/source relationships, matched
-status and source/policy pins. Shared-source relationships may expose IDs outside
-the selected records; previews therefore remain sensitive.
-
-An optional absolute age cutoff must name the timestamp being compared. All
-structural heads must satisfy it, including conflicting or future-effective
-heads. Missing or inapplicable timestamps are reported rather than guessed.
-Journals require separate IDs; source relationships do not imply journal links
-or availability of external copies. Oversized reviews refuse instead of silently
-truncating. There is no retention apply, TTL, background expiry or deletion.
-Age alone never grants withdrawal or erasure authority.
+2.x's explicit format upgrade and read-only retention review were removed in
+3.0; a 2.x binary still runs them on a 2.x checkout
+([format](signet-format.md#explicit-format-transition)). Old offline copies and
+already-read conversation context cannot be revoked. There is no retention
+apply, TTL, background expiry or deletion. Age alone never grants withdrawal or
+erasure authority.
 
 ## Evidence and limits
 

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Check that the current docs present no to-do, plugin install or 2.x
+checkout command as current behaviour (#376 acceptance 2).
+
+It reads the README, the 3.0.0 release notes and every repository page the
+README's Documentation list links, except a page marked 2.x: its entry ends
+in "(2.x)" and its first paragraph after the title starts with
+"> This page describes 2.x". Each paragraph is matched with whitespace
+collapsed and case ignored, so a command wrapped across lines is caught.
+
+A region between <!-- removed-behaviour --> and <!-- /removed-behaviour -->
+is skipped only directly under an allowed heading, at most one region per
+heading; the check prints every skipped span.
+
+Usage: bin/check-current-docs [--root DIR]
+       bin/check-current-docs --controls   (plant one fault per copy; each must fail)
+"""
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+NOTES = "docs/releases/3.0.0.md"
+PATTERNS = [
+    # To-dos
+    r"\bto-?dos?\b", r"memory_todo", r"\btodo_",
+    # The Claude plugin
+    r"/plugin install", r"\bplugin install\b", r"--marketplace", r"plugins/claude",
+    r"this-is-the-way", r"the-armorer",
+    # 2.x checkout and 1.x commands
+    r"\bsignet bind\b", r"\bsignet create-db\b", r"\bsignet create --repository\b",
+    r"--binding\b", r"mandalore_binding", r"\bgit-init\b",
+    r"\bmandalore memory (recall|remember|scopes|history|journal|journal-append|inspect|withdraw|restore|withheld|visibility-history|prime|name-scope|move|checkpoint)\b",
+    r"\bmemory checkpoint\b", r"\bmandalore foundling\b",
+    r"\bfoundling (list|inspect|search|read|history)\b", r"\bexport preview\b",
+    r"\bmandalore migration\b", r"signet_upgrade", r"retention_preview",
+    r"install\.sh 2\.5\.1", r"v2\.5\.1/install\.sh", r"blob/2\.x/", r"tree/2\.x/",
+]
+ALLOWED = {
+    NOTES: {"Removed and renamed commands", "Removing the Claude plugin", "Pre-release signets"},
+    "docs/server.md": {"Moving from 2.x"},
+    "docs/design/3.0/README.md": {"Settled before this note"},
+}
+OPEN, CLOSE = "<!-- removed-behaviour -->", "<!-- /removed-behaviour -->"
+BANNER = "> This page describes 2.x"
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)(\s*\(2\.x\))?")
+HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
+
+
+def pages(root):
+    """The files to check, and the 2.x pages whose banners to confirm."""
+    readme = open(os.path.join(root, "README.md"), encoding="utf-8").read()
+    match = re.search(r"^## Documentation\n(.*?)(?=^## |\Z)", readme, re.M | re.S)
+    if not match:
+        raise SystemExit("check-current-docs: the README has no Documentation section")
+    current, old = ["README.md", NOTES], []
+    for target, marked in LINK.findall(match.group(1)):
+        path = target.split("#")[0]
+        if "://" in target or not path.endswith(".md"):
+            continue
+        path = os.path.normpath(path)
+        if not os.path.isfile(os.path.join(root, path)):
+            raise SystemExit(f"check-current-docs: the Documentation list links a missing page: {path}")
+        (old if marked else current).append(path)
+    return list(dict.fromkeys(current)), old
+
+
+def banner(root, path):
+    lines = open(os.path.join(root, path), encoding="utf-8").read().split("\n")
+    rest = [line for line in lines[1:] if line.strip()] if lines and lines[0].startswith("# ") else []
+    return bool(rest) and rest[0].startswith(BANNER)
+
+
+def check(root):
+    failures, skipped = [], []
+    current, old = pages(root)
+    for path in old:
+        if not banner(root, path):
+            failures.append(f"{path}: listed as 2.x but its first paragraph isn't '{BANNER} …'")
+    for path in current:
+        lines = open(os.path.join(root, path), encoding="utf-8").read().split("\n")
+        heading, region, used, paragraph, start = None, None, set(), [], 0
+
+        def flush():
+            if paragraph:
+                text = " ".join(" ".join(paragraph).split()).lower()
+                for pattern in PATTERNS:
+                    if re.search(pattern, text):
+                        failures.append(f"{path}:{start}: '{pattern}' in: {' '.join(paragraph)[:120]}")
+                        break
+            paragraph.clear()
+
+        fenced = False
+        for number, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                fenced = not fenced
+            if not fenced and stripped in (OPEN, CLOSE):
+                flush()
+                if stripped == OPEN:
+                    if region is not None:
+                        failures.append(f"{path}:{number}: a nested {OPEN}")
+                    elif heading not in ALLOWED.get(path, set()):
+                        failures.append(f"{path}:{number}: {OPEN} outside an allowed heading (under {heading!r})")
+                    elif heading in used:
+                        failures.append(f"{path}:{number}: a second region under {heading!r}")
+                    used.add(heading)
+                    region = number
+                elif region is None:
+                    failures.append(f"{path}:{number}: {CLOSE} without an opening marker")
+                else:
+                    skipped.append(f"{path}:{region}-{number} (under {heading!r})")
+                    region = None
+                continue
+            title = None if fenced else HEADING.match(line)
+            if title:
+                flush()
+                if region is not None:
+                    failures.append(f"{path}:{number}: a heading inside the region opened at line {region}")
+                heading = title.group(1)
+            if region is not None:
+                continue
+            if not stripped:
+                flush()
+                continue
+            if not paragraph:
+                start = number
+            paragraph.append(line)
+        flush()
+        if region is not None:
+            failures.append(f"{path}:{region}: {OPEN} is never closed")
+    return failures, skipped, current, old
+
+
+def report(root):
+    failures, skipped, current, old = check(root)
+    for span in skipped:
+        print(f"check-current-docs: exempted {span}")
+    for failure in failures:
+        print(f"check-current-docs: {failure}", file=sys.stderr)
+    if failures:
+        print("check-current-docs: the current docs present removed behaviour as current; reword it, or mark the page 2.x.", file=sys.stderr)
+        return 1
+    print(f"check-current-docs: {len(current)} current pages checked, {len(old)} 2.x pages bannered, {len(skipped)} regions exempted.")
+    return 0
+
+
+def append(text):
+    return lambda s: s.rstrip("\n") + "\n\n" + text + "\n"
+
+
+def last_close_then(text):
+    def plant(s):
+        i = s.rindex(CLOSE) + len(CLOSE)
+        return s[:i] + "\n\n" + text + s[i:]
+    return plant
+
+
+CONTROLS = [
+    ("plugin install in the README", "README.md", append("Install it with /plugin install mandalore."), "plugin install"),
+    ("a checkout command wrapped across lines", "README.md", append("First run `mandalore signet\nbind --repository DIR`."), "signet bind"),
+    ("a capitalised To-dos as a feature", "README.md", append("To-Dos track what is left."), "to-?dos?"),
+    ("a checkout command in the notes outside a region", NOTES, append("Check it with mandalore memory recall."), "mandalore memory"),
+    ("a marker in the README", "README.md", append(f"{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
+    ("an unclosed marker in the notes", NOTES, lambda s: s[:s.rindex(CLOSE)] + s[s.rindex(CLOSE) + len(CLOSE):], "never closed"),
+    ("a region under a heading not allowed", NOTES, append(f"## Other\n\n{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
+    ("a second region under an allowed heading", NOTES, last_close_then(f"{OPEN}\nNothing.\n{CLOSE}"), "second region"),
+    ("a pattern in a linked current page", "docs/interface.md", append("Pass --binding FILE."), "--binding"),
+    ("a (2.x) entry whose page lacks the banner", "README.md", lambda s: s.replace("[CLI installation](docs/setup.md)", "[CLI installation](docs/setup.md) (2.x)", 1), "listed as 2.x"),
+]
+
+
+def controls(root):
+    bad = 0
+    for name, path, plant, reason in CONTROLS:
+        with tempfile.TemporaryDirectory() as copy:
+            for page in os.listdir(root):
+                if page.endswith(".md") and os.path.isfile(os.path.join(root, page)):
+                    shutil.copy(os.path.join(root, page), copy)
+            shutil.copytree(os.path.join(root, "docs"), os.path.join(copy, "docs"))
+            target = os.path.join(copy, path)
+            before = open(target, encoding="utf-8").read()
+            after = plant(before)
+            if after == before:
+                print(f"check-current-docs control '{name}': the plant changed nothing", file=sys.stderr)
+                bad += 1
+                continue
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(after)
+            failures, _, _, _ = check(copy)
+            if not any(reason in failure for failure in failures):
+                print(f"check-current-docs control '{name}' passed or failed for another reason: {failures}", file=sys.stderr)
+                bad += 1
+            else:
+                print(f"check-current-docs control '{name}': fails as planned")
+    return 1 if bad else 0
+
+
+def main(argv):
+    root = "."
+    if argv[:1] == ["--controls"] and len(argv) == 1:
+        return controls(root)
+    if argv[:1] == ["--root"] and len(argv) == 2:
+        root = argv[1]
+    elif argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return report(root)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

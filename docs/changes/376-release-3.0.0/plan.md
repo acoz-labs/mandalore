@@ -117,6 +117,23 @@ the 2.x fixtures they are tested on (`internal/migrate2x`,
 `internal/binding` or `internal/formatupgrade`. `server migrate preflight`
 and `retire` (the 1.x retirement) aren't named and stay.
 
+**As built.** `export apply` goes with `export preview`: it only applies a
+reviewed preview, so the whole `export` command group and both operations
+go. Three packages lost every importer outside their own tests and are
+removed: `internal/exportreport`, `internal/retention` and
+`internal/migration`. `deadcode -test` then found eight more functions
+(three in `internal/foundlings`, four in `internal/sync`, `testfixture.
+NewGitSignet`), and after the package removal three more
+(`cutover.InspectMemoryPlugins`, `memory.CanonicalMovePath`,
+`memory.CanonicalJournalPath`); all are removed. Code that only its own
+package's tests reach (most of `internal/foundlings` and `internal/sync`)
+stays: `deadcode -test` counts those tests as callers. The compiled
+retrieval benchmark (`BenchmarkCompiledRetrieval`) timed 2.x recall
+through a binding and is removed; the server's latency tests measure 3.0's.
+A read-only open now tells an older schema from a newer one
+(`sqlstore.ErrOlderSchema`, message unchanged), which `call`'s refusal
+uses.
+
 **Tests** (`cmd/mandalore`, `internal/api`, `internal/testfixture`).
 `main_test.go`, `process_test.go` (the compiled binary) and the evaluation
 benchmark move from `signet create`/`bind` and `memory …` to `signet
@@ -269,9 +286,10 @@ install or a 2.x checkout command as current behaviour.
 
 - **What it reads:** the README, `docs/releases/3.0.0.md`, and every
   repository page the README's Documentation list links, except a page
-  marked 2.x. A 2.x page carries a first-line banner (`> This page
-  describes 2.x …`) and its README entry says "(2.x)"; a "(2.x)" entry
-  whose page has no banner fails.
+  marked 2.x. A 2.x page's first paragraph after its title is a banner
+  (`> This page describes 2.x …`) and its README entry says "(2.x)"; a
+  "(2.x)" entry whose page has no banner fails. Headings and markers
+  inside fenced code don't count.
 - **How it matches:** per paragraph (blank-line separated, code blocks
   included), with whitespace collapsed and case ignored, so a command
   wrapped across lines or a capitalised word is still caught. A failure
@@ -289,7 +307,9 @@ install or a 2.x checkout command as current behaviour.
   -->` and `<!-- /removed-behaviour -->` is skipped only directly under an
   allowed heading: in the release notes "Removed and renamed commands",
   "Removing the Claude plugin" and "Pre-release signets"; in
-  `docs/server.md` "Moving from 2.x". At most one region per allowed
+  `docs/server.md` "Moving from 2.x"; in the 3.0 design note "Settled
+  before this note", for its decision that 3.0 has no to-dos. At most one
+  region per allowed
   heading. A marker anywhere else, a second region under one heading, or
   a nested or unclosed one fails. The check prints every skipped region's
   file and line span, so a reviewer reads exactly what was exempted.
