@@ -507,3 +507,12 @@ review.
   run on copies made Git repositories with one tagged commit, and plant
   a note when the README has none, so they keep working after the
   release removes it.
+- **Git isolation** (fresh-context review): every git call the script
+  makes drops inherited `GIT_*` variables and system and global
+  configuration, and the controls' calls stop at their temporary
+  copy (`GIT_CEILING_DIRECTORIES`). A control runs them with a `GIT_DIR`
+  pointing at a decoy repository and fails if anything lands there.
+- **Effect on open branches:** once `v3.0.0` is fetched, `bin/ci` fails
+  on any branch that still has the note, such as one based on `main`
+  before the release commit; merging `main` in after the release clears
+  it.

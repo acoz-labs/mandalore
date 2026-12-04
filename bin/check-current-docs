@@ -82,32 +82,43 @@ def banner(root, path):
     return bool(rest) and rest[0].startswith(BANNER)
 
 
-def tagged(root, version):
+def git_env(ceiling=None):
+    """The environment for this script's git: no inherited GIT_* variable
+    (a hook's GIT_DIR would point git at another repository), no system or
+    global configuration, and optionally a ceiling git won't search above."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if ceiling:
+        env["GIT_CEILING_DIRECTORIES"] = ceiling
+    return env
+
+
+def tagged(root, version, ceiling=None):
     """Whether v<version> is a tag in the Git repository at root."""
     try:
         result = subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}"],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=30, env=git_env(ceiling))
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
 
 
-def released_note(root):
+def released_note(root, ceiling=None):
     """A failure when the README keeps its not-yet-released note for a tagged version."""
     readme = open(os.path.join(root, "README.md"), encoding="utf-8").read()
     try:
         version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
     except OSError:
         return []
-    if NOTE in readme and tagged(root, version):
+    if NOTE in readme and tagged(root, version, ceiling):
         return [f"README.md: the not-yet-released note is still there, but v{version} is tagged; remove it (the release checklist in docs/releases/{version}.md)"]
     return []
 
 
-def check(root):
+def check(root, ceiling=None):
     failures, skipped = [], []
     current, old = pages(root)
-    failures += released_note(root)
+    failures += released_note(root, ceiling)
     for path in old:
         if not banner(root, path):
             failures.append(f"{path}: listed as 2.x but its first paragraph isn't '{BANNER} …'")
@@ -219,7 +230,7 @@ def tag_copy(copy, version):
     """Make the copy a Git repository whose only commit is tagged v<version>."""
     git = ["git", "-C", copy, "-c", "user.name=check", "-c", "user.email=check@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
     for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "control"], ["tag", f"v{version}"]):
-        subprocess.run(git + args, check=True, capture_output=True, timeout=30)
+        subprocess.run(git + args, check=True, capture_output=True, timeout=30, env=git_env(os.path.dirname(copy)))
 
 
 def without_note(s):
@@ -251,12 +262,33 @@ def controls(root):
                 f.write(plant(text) if plant else text)
             if tag:
                 tag_copy(copy, version)
-            failed = any("not-yet-released note" in failure for failure in check(copy)[0])
+            failed = any("not-yet-released note" in failure for failure in check(copy, os.path.dirname(copy))[0])
             if failed != must_fail:
                 print(f"check-current-docs control '{name}': {'passed' if not failed else 'failed'}, but must {'fail' if must_fail else 'pass'}", file=sys.stderr)
                 bad += 1
             else:
                 print(f"check-current-docs control '{name}': {'fails' if must_fail else 'passes'} as planned")
+    # A GIT_DIR in the environment (as in a Git hook) must not redirect the
+    # controls' git into another repository.
+    with tempfile.TemporaryDirectory() as decoy:
+        subprocess.run(["git", "init", "-q", decoy], check=True, capture_output=True, timeout=30, env=git_env())
+        saved = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = os.path.join(decoy, ".git")
+        try:
+            with tempfile.TemporaryDirectory() as copy:
+                copy_tree(root, copy)
+                tag_copy(copy, version)
+        finally:
+            if saved is None:
+                del os.environ["GIT_DIR"]
+            else:
+                os.environ["GIT_DIR"] = saved
+        refs = subprocess.run(["git", "-C", decoy, "for-each-ref"], capture_output=True, text=True, timeout=30, env=git_env()).stdout
+        if refs.strip():
+            print(f"check-current-docs control 'a GIT_DIR in the environment': the controls wrote to it: {refs.strip()}", file=sys.stderr)
+            bad += 1
+        else:
+            print("check-current-docs control 'a GIT_DIR in the environment': left untouched as planned")
     for name, path, plant, reason in CONTROLS:
         with tempfile.TemporaryDirectory() as copy:
             copy_tree(root, copy)
