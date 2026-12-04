@@ -110,7 +110,21 @@ existing 2.x fixtures: `TestMigrateCommands` (`cmd/mandalore`) and the
   `signet bind` answer `input.invalid`, as do `memory`, `foundling`,
   `migration` and `export preview`.
 
-**Packaging.** `packaging/server/smoke-test.sh` uses `signet create`.
+**Packaging.** The image's smoke test (`packaging/server/smoke-test.sh`)
+uses `signet create`, and its tools check is fixed: it still asserts
+2.x's `memory_recall`, which 3.0 doesn't list (#296), so it fails on
+`main` today. It asserts instead that a read-scoped `tools/list` has
+`search`, `get` and `memory_context` and no write tool. `bin/ci` doesn't
+run it: it needs a Docker daemon and an image build of several minutes,
+and `bin/container bin/ci` runs inside a container that has neither. It
+runs in this PR's proof and in the reviewer's candidate check.
+
+**Signet format fields** (`cmd/mandalore/version.go`,
+`internal/distribution/build.go`). The manifest and `mandalore version`
+keep `signet_read_versions` and `signet_write_versions` at `[1, 2]`, the
+2.x Git formats, unless the requester rules otherwise: the installer
+cross-checks them, and changing them changes its compatibility contract.
+The release notes' known limits say what the fields describe.
 
 **Version.** `VERSION` goes to `3.0.0`. A sweep finds every other
 hardcoded `2.5.1` that means "this version" (not a record of 2.5.1, not
@@ -149,7 +163,11 @@ content lands as:
 - **pre-release signets:** the to-do removal in the drafted words, and the
   board index with the figure users get, 10.6 ms to 0.02 ms (the 0.19 ms
   intermediate goes);
-- the size and bounds section as it is.
+- the size and bounds section as it is;
+- **known limits:** the manifest's and `mandalore version`'s signet
+  format fields name the 2.x Git formats (`[1, 2]`), which 3.0 reads only
+  through `migrate from-2x`; a 3.0 signet's format is its `signet.db`
+  schema.
 
 The draft's claim that the release PR's acceptance includes the
 requester's private evaluation and `migrate from-2x` on a real-size copy
@@ -287,10 +305,14 @@ backup drill's hand rollback doesn't change either.
   2.5.1; `bin/promote-local-candidate --verify-only` verifies them. The
   native darwin/arm64 binary runs `version` and the commands above; the
   linux binaries run `version` in containers of their architecture. The
-  server image builds from `packaging/server/Dockerfile` and its smoke test
-  passes; inside it the PDFium module's sha256 matches its pin and the
-  vendored Excalidraw fonts are present. The PR records every file's size
-  and the image's size.
+  server image builds from `packaging/server/Dockerfile` and its fixed
+  smoke test passes (health check, `/healthz`, the 3.0 read tools and no
+  write tool, non-root, read-only `/config`); the same test fails on
+  `main`'s image, as the control. Every binary, the image's among them,
+  holds the PDFium module and every vendored Excalidraw font byte for
+  byte (a content search for each file). The darwin/amd64 binary is
+  cross-built only where no amd64 Mac or Rosetta is at hand, and the PR
+  says so. The PR records every file's size and the image's size.
 - **After merge**, the reviewer builds the candidate from the merge commit
   with `bin/build-artifacts --output DIR`, then `bin/promote-local-candidate
   --verify-only --directory DIR --identity PRODUCT_IDENTITY`, and reports
