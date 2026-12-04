@@ -76,7 +76,7 @@ up and the prompt goes through without memory, saves fail with an honest error,
 and nothing is stored on the client to retry later. The model must not claim a
 save the server didn't confirm.
 
-Disable the plugin or remove the connector to opt out, and revoke the client on
+Remove the MCP server or connector to opt out, and revoke the client on
 the server to stop its access. Disconnecting cannot remove context already read.
 A request to stop Mandalore requires an actual disconnect or revocation, not a
 model acknowledgment alone. Installing a runtime does not migrate a signet; the
@@ -110,7 +110,7 @@ distinct. Capability code and credentials are not memory-import targets.
 integration, everyday setup/update/recovery and immutable release acceptance,
 then Pi, then Claude Code and Hermes. 2.0 delivers the single-writer server with
 its own OAuth, the 1.x cutover, and one Claude plugin for Claude Code and the
-Claude app. Codex, Pi and Hermes plugins are paused until they're ported to the
+Claude app (removed after 3.0.0, #229). Codex, Pi and Hermes plugins are paused until they're ported to the
 server model.
 
 Shared installation UX includes a clear menu, arrows/Vim keys, accessible plain

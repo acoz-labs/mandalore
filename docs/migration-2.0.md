@@ -140,7 +140,8 @@ checks recall no longer shows it, and pushes. It passes only when the remote's
 7. On the server, `init`, then `verify`.
 8. Start the server (`mandalore serve --config FILE`) and check
    `mandalore server status`.
-9. Install the 2.0 plugin.
+9. Connect each harness by the server's MCP URL and fit it from the Creed
+   (the 2.x plugin was removed, #229).
 
 A device you can't reach is marked lost at step 7. If it comes back, retire it
 before it syncs; the server refuses to serve a signet whose remote moved.

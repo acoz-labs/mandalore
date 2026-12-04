@@ -30,16 +30,10 @@ Go is pinned to 1.26.11 in mise, the module toolchain, CI and the development
 container. The module language baseline is Go 1.26.0. CI rejects a different
 active toolchain; do not install or use an unrecorded latest runtime.
 
-The 2.x Claude plugin, under `plugins/` until it is retired after 3.0.0 (#229),
-is JSON and Markdown with no build step. `bin/ci` greps its skills for 1.x sync, session, binding and
-`connection.json` guidance, and runs `claude plugin validate --strict` on the
-plugin and the marketplace when Claude Code is on PATH. The development container
-has no Claude Code, so there it prints a notice and skips that step; run `bin/ci`
-on a host with Claude Code before review. Native checks are recorded with
-[`docs/evidence/2.0/claude-plugin-native.sh`](evidence/2.0/claude-plugin-native.sh).
-It runs Claude Code with its own temporary `HOME` and `CLAUDE_CONFIG_DIR` and a
-token from the environment, and `bin/ci` checks that it refuses to start
-otherwise.
+The 2.x Claude plugin and its marketplace entry were removed after 3.0.0
+(#229), with `bin/ci`'s checks of them; `bin/ci` now fails if `plugins/` or
+`.claude-plugin/` comes back. The plugin's native evidence scripts stay under
+[`docs/evidence/2.0/`](evidence/2.0/claude-plugin.md) as dated records.
 
 Use synthetic banks and disposable project workspaces. Native integration tests
 may inherit existing native resources and authentication with explicit local
@@ -507,11 +501,10 @@ heads, original snapshot bytes/empty directories, lock observations, stale input
 typed/CLI parity and retained staging/publication failures. Cross-builds still
 do not establish native Linux filesystem/locking acceptance.
 
-The Claude plugin's structural check is `claude plugin validate --strict` (see
-above). Structural checks do not establish model behavior: in 1.x a native
-forward test caught an ambiguous no-save orientation sentence that the unit
-tests could not. Repeat relevant fresh-session scenarios after skill or server
-instruction changes and record the exact tested binary/plugin identities.
+Structural checks do not establish model behavior: in 1.x a native forward
+test caught an ambiguous no-save orientation sentence that the unit tests
+could not. Repeat relevant fresh-session scenarios after Creed or server
+instruction changes and record the exact tested binary identity.
 
 Foundling fixtures exercise bounded local files and standalone Git sources without
 executing source configuration. Their creation commands disable automatic Git

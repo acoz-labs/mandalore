@@ -65,22 +65,16 @@ done
 bin/check-holotable-assets
 # The extractor's vendored PDFium module matches its pin (bin/vendor-pdfium).
 (cd internal/extract/pdfium && shasum -a 256 --quiet -c SHA256SUMS) || { echo "internal/extract/pdfium/pdfium.wasm doesn't match SHA256SUMS: rerun bin/vendor-pdfium" >&2; exit 1; }
-# The skills describe the 2.0 server; 1.x sync, session, binding and
-# connection guidance must not come back (#163 acceptance 4).
-if grep -r -n -i -E 'memory_sync|session_sync|binding|connection\.json' plugins/claude/skills; then
-  echo "Skills reference 1.x sync, sessions, bindings or connection.json." >&2
-  exit 1
-fi
-# The native plugin evidence script must not reach the operator's Claude Code
-# login (#235). The check stubs claude, so it runs everywhere.
-docs/evidence/2.0/claude-plugin-native-isolation.sh
-# Claude Code's own validator, when this host has it; the container doesn't.
-if command -v claude >/dev/null 2>&1; then
-  claude plugin validate --strict plugins/claude
-  claude plugin validate --strict .
-else
-  echo "NOTICE: claude not found; strict plugin validation skipped on this host." >&2
-fi
+# The Claude plugin and its marketplace entry were removed (#229); neither
+# comes back.
+# Tracked files are what ships, in any letter case; a symlink counts even
+# when it dangles.
+for path in plugins .claude-plugin; do
+  if [[ -n "$(GIT_LITERAL_PATHSPECS= git ls-files -- ":(icase)$path")" || -L "$path" ]]; then
+    echo "$path is back: the Claude plugin was removed in #229." >&2
+    exit 1
+  fi
+done
 go mod verify
 git --version
 go test -race ./...

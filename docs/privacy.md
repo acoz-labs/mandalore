@@ -54,9 +54,9 @@ Requests not to remember or journal particular material control what the agent
 saves. They don't stop the [server](server.md) backing up records already saved:
 it pushes each signet to its Git remote after writes.
 
-To stop Mandalore activity, disable the Claude plugin or remove the connector and
-start a fresh session without its skills, hook, tools or context. Disabling only
-skills is insufficient; already-injected context cannot be recalled from the
+To stop Mandalore activity, remove the MCP server or connector and any hooks
+fitted from the Creed, and start a fresh session without its tools or context.
+Disabling only hooks is insufficient; already-injected context cannot be recalled from the
 model. To cut a client off, revoke it on the server, which ends its tokens.
 Native agent memory, logs and caches remain independently controlled by that
 harness.

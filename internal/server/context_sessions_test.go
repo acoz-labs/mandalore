@@ -1,9 +1,7 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -64,30 +62,17 @@ func TestMemoryContextInjectsEachRevisionOncePerSession(t *testing.T) {
 	}
 }
 
-// #228: the Claude plugin's hook sends Claude Code's session ID, and the server
-// accepts exactly the input the hook sends (it refuses unknown fields, so one
-// it didn't know would cost every prompt its context) and injects a record
-// once per session.
+// #228: the 2.x Claude plugin's prompt hook sends Claude Code's session ID,
+// and the server accepts exactly the input it sends (it refuses unknown
+// fields, so one it didn't know would cost every prompt its context) and
+// injects a record once per session. The plugin was removed (#229), but an
+// install that hasn't uninstalled it yet still sends this input, as its
+// hooks.json had it.
 func TestPluginHookInputInjectsOncePerSession(t *testing.T) {
-	data, err := os.ReadFile("../../plugins/claude/hooks/hooks.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plugin struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Tool  string
-				Input map[string]string
-			}
-		}
-	}
-	if err := json.Unmarshal(data, &plugin); err != nil {
-		t.Fatal(err)
-	}
-	hook := plugin.Hooks["UserPromptSubmit"][0].Hooks[0]
-	if hook.Tool != "memory_context" || hook.Input["session"] != "${session_id}" {
-		t.Fatalf("prompt hook: %+v", hook)
-	}
+	hook := struct {
+		Tool  string
+		Input map[string]string
+	}{"memory_context", map[string]string{"event": "prompt", "prompt": "${prompt}", "session": "${session_id}"}}
 	a := testfixture.NewServerSignet(t, "alpha")
 	_, h, _ := startServer(t, testConfig(t, a))
 	mcp := connect(t, h, "/mcp", writeToken)

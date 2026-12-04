@@ -92,8 +92,9 @@ portability is not included.
    Check the fit in a fresh session with `signet_status`'s
    `duties_last_seen`.
 
-Mandalore 3.0 needs no plugin. The 2.x Claude plugin is retired in a later
-step after the release ([the release notes](docs/releases/3.0.0.md#removing-the-claude-plugin)).
+Mandalore 3.0 needs no plugin. The 2.x Claude plugin has been removed; an
+install that still has it connects without it as
+[the release notes](docs/releases/3.0.0.md#removing-the-claude-plugin) describe.
 
 ## Migrate from 2.x
 
