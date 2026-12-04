@@ -65,6 +65,77 @@ func TestCreedGetAndResource(t *testing.T) {
 	}
 }
 
+// The served Creed names Mandalore's themed terms with their tools (#381),
+// and the initialize instructions point at them. The section is wording:
+// revision 2 of version 9, so a harness fitted to version 9 is not told to
+// refit, at session start or on its first prompt.
+func TestCreedNamesServedWithoutRefit(t *testing.T) {
+	if creed.Version != 9 || creed.Revision != 2 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 2 of version 9; update it with the Creed", creed.Version, creed.Revision)
+	}
+	sig := testfixture.NewServerSignet(t, "creednames")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	if got := session.InitializeResult().Instructions; got != creed.Instructions(true) || !strings.Contains(got, "Themed names (signet, mission log, bounty, puck, …) are defined in the Creed's Names section.") {
+		t.Errorf("instructions: %s", got)
+	}
+	r := okResult(t, session, "creed_get", map[string]any{})
+	if r["creed_version"] != float64(9) || r["revision"] != float64(2) {
+		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
+	}
+	text := r["text"].(string)
+	start, end := strings.Index(text, "\n## Names\n"), strings.Index(text, "\n## Capabilities\n")
+	if what := strings.Index(text, "\n## What Mandalore is\n"); what < 0 || start < what || end < start {
+		t.Fatalf("no Names section between \"What Mandalore is\" and \"Capabilities\":\n%s", text)
+	}
+	bullets := strings.Split(text[start:end], "\n- ")
+	for _, n := range []struct {
+		name  string
+		tools []string
+	}{
+		{"**signet**", []string{"memory_save", "search", "get", "signet_status"}},
+		{"**mission log**", []string{"journal_add", "search"}},
+		{"**bounty**", []string{"bounty_list", "bounty_prime", "bounty_save", "attachment_save"}},
+		{"**puck**", []string{"puck_save"}},
+		{"**chain code**", []string{"chaincode_capture"}},
+		{"**foundling**", []string{"search", "get", "signet_status"}},
+		{"**the droid**", nil},
+		{"**the Creed** and **the Armorer**", []string{"creed_get"}},
+	} {
+		i := slices.IndexFunc(bullets, func(b string) bool { return strings.HasPrefix(b, n.name+":") })
+		if i < 0 {
+			t.Errorf("the Names section has no %s", n.name)
+			continue
+		}
+		for _, tool := range n.tools {
+			if !strings.Contains(bullets[i], "`"+tool+"`") {
+				t.Errorf("%s doesn't name %s:\n%s", n.name, tool, bullets[i])
+			}
+		}
+	}
+	for _, want := range []string{"**holotable**", `in: ["journal"]`, "Accept either name from the user, and answer in whichever the user uses."} {
+		if !strings.Contains(text[start:end], want) {
+			t.Errorf("the Names section lacks %s", want)
+		}
+	}
+	fitted := map[string]any{"shape": "text", "creed_version": 9}
+	for _, in := range []map[string]any{{"event": "session-start"}, {"event": "prompt", "prompt": "check the mission log", "session": "names-session-1"}} {
+		for k, v := range fitted {
+			in[k] = v
+		}
+		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
+			t.Errorf("%v: a harness fitted to version 9 was told about the Creed:\n%s", in["event"], got)
+		}
+	}
+	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
+		t.Errorf("fit: %v", fit)
+	}
+	// The positive control: an older version is still told to refit.
+	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 8}); !strings.Contains(got, "Mandalore's Creed changed (v8 → v9); refit this harness: call creed_get.") {
+		t.Errorf("version 8 wasn't told to refit:\n%s", got)
+	}
+}
+
 // Calls are counted per installation, signet, day, tool and event, with
 // errors, and flushed to server.db; nothing a client sent is stored, and an
 // unknown tool name counts as "other".
