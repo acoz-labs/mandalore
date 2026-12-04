@@ -313,6 +313,18 @@ backup drill's hand rollback doesn't change either.
   byte (a content search for each file). The darwin/amd64 binary is
   cross-built only where no amd64 Mac or Rosetta is at hand, and the PR
   says so. The PR records every file's size and the image's size.
+- **The 2.5.1 installer takes a 3.0.0 candidate** (the requester's ask,
+  with the format fields kept at `[1, 2]`). A recorded run, its output in
+  the PR: the v2.5.1 binary, built from the `v2.5.1` tag with
+  `bin/build-artifacts` and matched against 2.5.1's published
+  `SHA256SUMS` (so it is 2.5.1's bytes, not a download), runs `release
+  inspect --candidate DIR` and `release plan --candidate DIR --prefix
+  PREFIX` on PR A's local candidate directory, then `release apply` with
+  that plan. `HOME`, `PREFIX` and every path are fresh temporary
+  directories; nothing reads the network, the real installation or
+  anything published. The installed binary's `version` then reports 3.0.0
+  and the candidate's source commit. A refusal at any step is a finding
+  reported to the lead, not worked around.
 - **After merge**, the reviewer builds the candidate from the merge commit
   with `bin/build-artifacts --output DIR`, then `bin/promote-local-candidate
   --verify-only --directory DIR --identity PRODUCT_IDENTITY`, and reports
