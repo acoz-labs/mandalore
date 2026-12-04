@@ -372,6 +372,17 @@ updated. Any lesson the lead passes on goes here too.
   revokes its tokens) and revokes its client on the server, and says
   which `deniedMcpServers` entry to keep. Two repository lessons that
   named the plugin (#201's, and the isolation one) say it is gone.
+- Code review round 1: the notes say the merge stops the plugin on every
+  install that still has it (at its next marketplace refresh; agents
+  fail open), so step 1, connecting by URL, comes before the merge. A
+  revoke after a logout that couldn't reach the server names the
+  plugin's installation, never `--client`: every Claude Code
+  installation shares one client ID. The guard matches tracked paths in
+  any letter case. After the round's fresh-context review: steps 1 and 2
+  both come before the merge, while the plugin still loads; step 1
+  labels the new installation, and step 2 checks that the plugin's shows
+  `expired` before revoking it alone; the guard ignores an inherited
+  `GIT_LITERAL_PATHSPECS`.
 - No `plugin.json` bump: there is no plugin left. The PR body carries the
   per-install steps (as in the 3.0.0 notes' later step).
 
