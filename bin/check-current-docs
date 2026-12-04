@@ -26,20 +26,23 @@ PATTERNS = [
     # To-dos
     r"\bto-?dos?\b", r"memory_todo", r"\btodo_",
     # The Claude plugin
-    r"/plugin install", r"\bplugin install\b", r"--marketplace", r"plugins/claude",
-    r"this-is-the-way", r"the-armorer",
+    r"/plugin install", r"\bplugin install\b", r"\bplugin marketplace add\b", r"--marketplace",
+    r"plugins/claude", r"this-is-the-way", r"the-armorer",
     # 2.x checkout and 1.x commands
-    r"\bsignet bind\b", r"\bsignet create-db\b", r"\bsignet create --repository\b",
+    r"\bsignet bind\b", r"\bsignet create-db\b", r"\bsignet create\b[^.]*--repository\b",
     r"--binding\b", r"mandalore_binding", r"\bgit-init\b",
     r"\bmandalore memory (recall|remember|scopes|history|journal|journal-append|inspect|withdraw|restore|withheld|visibility-history|prime|name-scope|move|checkpoint)\b",
     r"\bmemory checkpoint\b", r"\bmandalore foundling\b",
-    r"\bfoundling (list|inspect|search|read|history)\b", r"\bexport preview\b",
-    r"\bmandalore migration\b", r"signet_upgrade", r"retention_preview",
+    r"\bfoundling (list|inspect|history|search|read|preview|register|connect|disconnect|promote|status|refresh|canon-scopes|canon-recall|canon-heads|canon-promote)\b",
+    r"\bexport preview\b", r"\bmandalore export\b", r"\bmandalore migration\b", r"signet_upgrade",
+    r"retention_preview", r"\bexport_(preview|apply)\b", r"\bmigration_(preflight|apply)\b",
+    r"\bmemory_(git_init|checkpoint)\b", r"\bsignet_(create|bind)\b", r"\bfoundling_(?!id\b)\w+",
+    r"\bcanon_(scopes|recall|heads|promote)\b",
     r"install\.sh 2\.5\.1", r"v2\.5\.1/install\.sh", r"blob/2\.x/", r"tree/2\.x/",
 ]
 ALLOWED = {
     NOTES: {"Removed and renamed commands", "Removing the Claude plugin", "Pre-release signets"},
-    "docs/server.md": {"Moving from 2.x"},
+    "docs/server.md": {"Moving from 2.x", "Foundlings"},
     "docs/design/3.0/README.md": {"Settled before this note"},
 }
 OPEN, CLOSE = "<!-- removed-behaviour -->", "<!-- /removed-behaviour -->"
@@ -94,7 +97,7 @@ def check(root):
         fenced = False
         for number, line in enumerate(lines, 1):
             stripped = line.strip()
-            if stripped.startswith("```"):
+            if stripped.startswith(("```", "~~~")):
                 fenced = not fenced
             if not fenced and stripped in (OPEN, CLOSE):
                 flush()
@@ -166,6 +169,10 @@ CONTROLS = [
     ("an unclosed marker in the notes", NOTES, lambda s: s[:s.rindex(CLOSE)] + s[s.rindex(CLOSE) + len(CLOSE):], "never closed"),
     ("a region under a heading not allowed", NOTES, append(f"## Other\n\n{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
     ("a second region under an allowed heading", NOTES, last_close_then(f"{OPEN}\nNothing.\n{CLOSE}"), "second region"),
+    ("a marketplace add in the README", "README.md", append("Add it with `/plugin marketplace add acoz-labs/mandalore`."), "plugin marketplace add"),
+    ("a removed operation name", "README.md", append("Run `mandalore call export_preview` first."), "export_"),
+    ("a removed foundling subcommand", "README.md", append("Then run `foundling register` on it."), "foundling ("),
+    ("a checkout create with its flag later", "README.md", append("Run `signet create --name N --repository DIR`."), "--repository"),
     ("a pattern in a linked current page", "docs/interface.md", append("Pass --binding FILE."), "--binding"),
     ("a (2.x) entry whose page lacks the banner", "README.md", lambda s: s.replace("[CLI installation](docs/setup.md)", "[CLI installation](docs/setup.md) (2.x)", 1), "listed as 2.x"),
 ]

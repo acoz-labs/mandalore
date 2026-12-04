@@ -132,7 +132,20 @@ retrieval benchmark (`BenchmarkCompiledRetrieval`) timed 2.x recall
 through a binding and is removed; the server's latency tests measure 3.0's.
 A read-only open now tells an older schema from a newer one
 (`sqlstore.ErrOlderSchema`, message unchanged), which `call`'s refusal
-uses.
+uses. After the fresh-context review, `call`'s writable open refuses an
+older schema too (`NoUpgrade`, through `memory.DBOptions`,
+`signetdb.Options` and `sqlstore.OpenWithoutUpgrade`), so a file swapped
+in after the read-only probe isn't upgraded either, and the probe compares
+the configured `signet_id` before anything opens the file for writing.
+`call --binding`, `--binding-sha256`, `--signet-id` and `signet create
+--repository` answer `operation.unknown` with the 2.x pointer. The
+retirement preflight's format-1 message names the 1.x binary, not a 2.x
+one: a format-1 clone is 1.x's, and the runbook it cites
+(`docs/migration-2.0.md`) upgrades it with the 1.x binary. The docs check
+also allows a region under the server guide's "Foundlings", for its table
+mapping 2.x foundling tools to 3.0; it doesn't match "to do", which is
+ordinary English ("what to do"): the feature's names (to-do, todo) are
+matched.
 
 **Tests** (`cmd/mandalore`, `internal/api`, `internal/testfixture`).
 `main_test.go`, `process_test.go` (the compiled binary) and the evaluation
@@ -307,10 +320,10 @@ install or a 2.x checkout command as current behaviour.
   -->` and `<!-- /removed-behaviour -->` is skipped only directly under an
   allowed heading: in the release notes "Removed and renamed commands",
   "Removing the Claude plugin" and "Pre-release signets"; in
-  `docs/server.md` "Moving from 2.x"; in the 3.0 design note "Settled
-  before this note", for its decision that 3.0 has no to-dos. At most one
-  region per allowed
-  heading. A marker anywhere else, a second region under one heading, or
+  `docs/server.md` "Moving from 2.x" and "Foundlings"; in the 3.0 design
+  note "Settled before this note", for its decision that 3.0 has no
+  to-dos. At most one region per allowed heading. A marker anywhere
+  else, a second region under one heading, or
   a nested or unclosed one fails. The check prints every skipped region's
   file and line span, so a reviewer reads exactly what was exempted.
 - **Controls.** It takes `--root DIR`. `bin/ci` runs it on the tree, then

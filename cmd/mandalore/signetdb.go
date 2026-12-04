@@ -33,6 +33,19 @@ func runSignet(args []string, out io.Writer) int {
 	if len(args) == 0 {
 		return bad(out, "missing signet command; use --help")
 	}
+	if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		if _, err := io.WriteString(out, help); err != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "create" {
+		for _, arg := range args[1:] {
+			if name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "="); strings.HasPrefix(arg, "-") && name == "repository" {
+				return emit(out, api.Failure("operation.unknown", "signet create --repository (a 2.x checkout) was removed in 3.0: signet create now makes a signet.db with --to FILE; use a 2.x binary for a checkout.", false))
+			}
+		}
+	}
 	if command, ok := signetCommands[args[0]]; ok {
 		return command(args[1:], out)
 	}
@@ -114,7 +127,7 @@ func summary(m portable.Manifest, path string) map[string]any {
 	return map[string]any{"path": path, "signet_id": m.SignetID, "name": m.Name, "format_version": m.FormatVersion, "rows": rows, "blobs": m.Blobs}
 }
 
-// runSignetCreateDB creates an empty SQLite signet (signet.db) with a new
+// runSignetCreate creates an empty SQLite signet (signet.db) with a new
 // server device.
 func runSignetCreate(args []string, out io.Writer) int {
 	f := flag.NewFlagSet("signet create", flag.ContinueOnError)

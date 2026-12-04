@@ -108,10 +108,24 @@ func TestRemovedCommandsSayWhere(t *testing.T) {
 		{[]string{"call", "retention_preview"}, "removed in 3.0"},
 		{[]string{"call", "signet_upgrade_apply"}, "removed in 3.0"},
 		{[]string{"call", "migration_apply"}, "removed in 3.0"},
+		{[]string{"call", "memory_recall", "--binding", "x"}, "use a 2.x binary"},
+		{[]string{"call", "memory_recall", "--binding-sha256=x"}, "use a 2.x binary"},
+		{[]string{"call", "memory_recall", "--signet-id", "x"}, "use a 2.x binary"},
+		{[]string{"signet", "create", "--repository", "x", "--name", "N", "--device-label", "L"}, "use a 2.x binary"},
+		{[]string{"signet", "create", "--name", "N", "--repository=x"}, "use a 2.x binary"},
 	} {
 		out, code := cli(t, c.args, `{}`)
 		if code != 2 || out.OK || out.Error.Code != "operation.unknown" || !strings.Contains(out.Error.Message, c.says) {
 			t.Fatal(c.args, out.Error, code)
+		}
+	}
+}
+
+func TestSignetHelp(t *testing.T) {
+	for _, flag := range []string{"--help", "-h"} {
+		var out bytes.Buffer
+		if code := run(context.Background(), []string{"signet", flag}, strings.NewReader(""), &out, io.Discard); code != 0 || !strings.Contains(out.String(), "mandalore signet create --to FILE") {
+			t.Fatal(flag, code, out.String())
 		}
 	}
 }

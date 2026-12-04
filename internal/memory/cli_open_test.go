@@ -13,6 +13,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -86,6 +87,14 @@ func TestCLIOpenRefusesAnOlderSchema(t *testing.T) {
 		if v != version || i != indexes || !bytes.Equal(after, before) {
 			t.Fatalf("the refused open changed the signet: version %d→%d, indexes %q→%q, bytes equal %v", version, v, indexes, i, bytes.Equal(after, before))
 		}
+	}
+	// The writable open call uses refuses it too, so a file swapped in
+	// after the probe isn't upgraded either.
+	if _, err := memory.OpenDB(s.Database, memory.DBOptions{Via: signetdb.ViaCLI, NoUpgrade: true}); !errors.Is(err, sqlstore.ErrOlderSchema) {
+		t.Fatalf("a no-upgrade open of an older schema: %v", err)
+	}
+	if v, i, after := schemaState(t, s.Database); v != version || i != indexes || !bytes.Equal(after, before) {
+		t.Fatal("the no-upgrade open changed the signet")
 	}
 	// The control: a writable open (the server's) upgrades it.
 	store, err := memory.OpenDB(s.Database, memory.DBOptions{Via: signetdb.ViaMCP})

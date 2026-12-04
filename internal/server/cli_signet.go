@@ -19,8 +19,10 @@ var ErrSchemaNotUpgraded = errors.New("this signet's schema is older than this b
 // OpenCLISignet opens a configured signet for `mandalore call`, as the
 // configured owner on the signet's server device, with writes recorded as
 // via 'cli'. slug may be empty when the configuration has one signet. It
-// reads the schema version without changing the file first and refuses an
-// older one, so a new binary never upgrades a schema under an older server.
+// first reads the file without changing it, refusing an older schema or a
+// signet other than the configured one, and its writable open refuses an
+// older schema too, so a new binary never upgrades a schema under an older
+// server and never touches a signet it wasn't pointed at.
 func OpenCLISignet(c Config, slug string) (*memory.Service, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -41,13 +43,20 @@ func OpenCLISignet(c Config, slug string) (*memory.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("signet %s: cannot open its database: %w", sc.Slug, err)
 	}
+	id, idErr := probe.Meta(bg, "signet_id")
 	device, err := probe.Meta(bg, "server_device_id")
 	probe.Close()
+	if idErr != nil || id != sc.SignetID {
+		return nil, fmt.Errorf("signet %s: identity does not match signet_id", sc.Slug)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("signet %s: database names no server device", sc.Slug)
 	}
-	opts := memory.DBOptions{Via: signetdb.ViaCLI, WriteWait: serverWriteWait}
+	opts := memory.DBOptions{Via: signetdb.ViaCLI, WriteWait: serverWriteWait, NoUpgrade: true}
 	m, err := memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: CLIHarness}, opts)
+	if errors.Is(err, sqlstore.ErrOlderSchema) {
+		return nil, ErrSchemaNotUpgraded
+	}
 	if errors.Is(err, memory.ErrMigrationNotVerified) {
 		return nil, fmt.Errorf("signet %s: its migration is not verified; run mandalore migrate verify", sc.Slug)
 	}

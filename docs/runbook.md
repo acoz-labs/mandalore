@@ -91,10 +91,6 @@ server's access or the source, and the next pull, within
 items meanwhile. An unavailable source is not proof that its knowledge is
 absent.
 
-On a 2.x server, inspect `foundling_status` or `mandalore server status`.
-Keep network/authentication failure, stale verified snapshots, missing cache,
-source identity/format failure and registration conflicts distinct. Fix actual
-server access or explicit registration problems, then run
-`mandalore server canon refresh`; do not
-repeat semantic saves to retry transport or manually edit receipts/cache pins.
-Do not fall back to source journals/history to recreate withdrawn records.
+A 2.x server's canon references are covered by the 2.x runbook on the `2.x`
+branch. Do not fall back to source journals/history to recreate withdrawn
+records.

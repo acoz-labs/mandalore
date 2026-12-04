@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/acoz-labs/mandalore/internal/extract"
@@ -207,6 +208,11 @@ func runCall(ctx context.Context, args []string, input io.Reader, out io.Writer)
 	}
 	if selected == nil {
 		return emit(out, api.Failure("operation.unknown", "Unknown operation; inspect the operation catalog (mandalore operations). The 2.x checkout and 1.x operations were removed in 3.0; use a 2.x binary.", false))
+	}
+	for _, arg := range args[1:] {
+		if name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "="); strings.HasPrefix(arg, "-") && (name == "binding" || name == "binding-sha256" || name == "signet-id") {
+			return emit(out, api.Failure("operation.unknown", "call --"+name+" (a 2.x checkout's binding) was removed in 3.0; give --config FILE, or use a 2.x binary for a checkout.", false))
+		}
 	}
 	f := flag.NewFlagSet("call", flag.ContinueOnError)
 	f.SetOutput(io.Discard)

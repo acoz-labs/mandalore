@@ -597,6 +597,7 @@ The 3.0 server serves no foundling tools and refreshes no canon references:
 `search`, `get`, `memory_context` and `signet_status`. Each removed tool's
 job is on the 3.0 surface:
 
+<!-- removed-behaviour -->
 | 2.x tool | 3.0 |
 | --- | --- |
 | `foundling_status`, `foundling_list` | `signet_status`'s `adoption_sources`: adapter, mode, state, pin, item count, last sync and last run, credential and missing settings |
@@ -604,6 +605,7 @@ job is on the 3.0 surface:
 | `foundling_canon_recall`, `foundling_search` | `search`, which finds adopted items by default; `in: ["adopted"]` and `source` narrow it |
 | `foundling_canon_heads`, `foundling_read` | `get` on an adopted item: its text, external ID, author, time and `content_sha256` |
 | `foundling_canon_promote`, `foundling_promote` | `memory_save` with `derived_from` |
+<!-- /removed-behaviour -->
 
 The `canon` and `legacy` configuration fields remain for `migrate from-2x`,
 which uses them to decide which sources stay active, and `legacy` still gives
