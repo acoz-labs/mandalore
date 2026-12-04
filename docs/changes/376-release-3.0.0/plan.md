@@ -19,7 +19,10 @@ Two PRs:
   marketplace entry. It branches from `main` after PR A merges, so it
   starts from PR A's README and notes and doesn't stack on an unmerged
   branch. If PR A's review runs long, PR B branches from `main` earlier and
-  merges `main` in once PR A lands (never a rebase).
+  merges `main` in once PR A lands (never a rebase). Once approved, PR B
+  waits; it isn't refreshed at every move of `main`. When the owner's go
+  comes, it merges `main` in and is re-reviewed, with a fresh receipt, as
+  the repository requires after any change to `main` since approval.
 
 Nothing in this job tags, nominates, releases, publishes or deploys.
 
@@ -34,23 +37,43 @@ Nothing in this job tags, nominates, releases, publishes or deploys.
   (`internal/api/admin.go`).
 - `signet create-db` becomes `signet create`. Its siblings `check`,
   `export` and `import` already have their final names; only the comment
-  that called them temporary changes (`signetdb.go`). The old name
-  `create-db` gets the usual unknown-subcommand answer.
+  that called them temporary changes (`signetdb.go`).
+- **What a removed command answers.** Every removed command and
+  subcommand (`signet create-db`, `signet bind`, `memory …`, `foundling
+  …`, `migration …`, `export preview`) answers `operation.unknown`, as
+  `main` answers any unknown command today, with the message "removed in
+  3.0; use a 2.x binary" (for `create-db`: "renamed to signet create").
+  `call` with a removed operation answers `operation.unknown` too.
 - The `memory` and `foundling` command groups are removed: both only ever
   opened a binding. `memory_git_init` and `memory_checkpoint` leave the
   catalog (`internal/api/sync.go`), and so do the `foundling_*` and canon
   reference operations, which read 2.x foundling connections (3.0's
   foundlings are adoption, through `mandalore adopt`).
-- `mandalore call OPERATION --signet FILE --actor NAME [--harness NAME]`
-  opens a `signet.db` with `memory.OpenServiceDB`, as the server's device
-  (`server_device_id`), with writes recorded as `via = 'cli'`; `--harness`
-  defaults to `mandalore-cli`. `--binding`, `--binding-sha256`,
-  `--signet-id` and `MANDALORE_BINDING` go. Operations that need no signet
-  (`release_*` and the others the catalog marks so) still run without
-  `--signet`. A signet whose migration isn't verified is refused, as the
-  server refuses it. The store already notices another process's write
-  (`internal/memory/cache.go`), so `call` may run beside the server; a
-  write waits for the server's write lock like any other process.
+- `mandalore call OPERATION --config FILE [--signet SLUG]` follows the
+  existing CLI writers (`chaincode import-bookmarks`, `upkeep revert`):
+  it reads the server configuration, picks the signet by slug (required
+  when the configuration has more than one), opens its `database` with
+  `memory.OpenServiceDB` as the configured owner (`owner.name`) on the
+  signet's server device (`server_device_id`), with the server's write
+  wait and the signet's real local-state directory, and writes as `via =
+  'cli'`, which the store forces (`Authorship.Via` isn't in any input).
+  There is no `--actor`: a CLI write can't appear under an agent's name.
+  The harness is `mandalore-cli`. `--binding`, `--binding-sha256`,
+  `--signet-id`, `--harness` and `MANDALORE_BINDING` go from `call`.
+  Operations that need no signet (`release_*`) still run without
+  `--config`. A signet whose migration isn't verified is refused, as the
+  server refuses it, and so is one whose `signet_id` doesn't match the
+  configuration.
+- **`call` never upgrades a signet.** Opening a `signet.db` for writing
+  upgrades an older schema and rebuilds indexes (`signetdb.Open`,
+  `ensureIndex`). `call` first opens it read-only and reads its schema
+  version; on an older schema it refuses, before any write, with "this
+  signet's schema is older than this binary: start the server on this
+  binary first, which upgrades it", and opens nothing for writing. So a
+  binary update can't upgrade a schema under an older server still
+  running. The store notices another process's write
+  (`internal/memory/cache.go`), so `call` may run beside a server of the
+  same version; a write waits for the server's write lock.
 - The rule for what stays in the catalog: an operation stays only if
   `call` runs it on a `signet.db` or it needs no signet. A table test runs
   every catalog operation through `call` to prove that; anything that
@@ -62,12 +85,23 @@ Nothing in this job tags, nominates, releases, publishes or deploys.
 - Help text (`main.go`) and the `mandalore operations` list follow.
 - Code that loses its last caller goes too: `internal/sync`'s push code
   (the 283 plan's deferral), `testfixture.NewGitSignet`, and whatever
-  `deadcode` (`golang.org/x/tools/cmd/deadcode`, run with `go run`, not
-  installed) reports as newly unreachable in the packages this PR touches.
-  `internal/binding`, `internal/sync`'s clone checks and
-  `internal/foundlings`' ID and folder helpers stay: `server migrate
-  preflight` and `retire` (the 1.x retirement), `migrate from-2x`, the
-  server and adoption still call them.
+  `deadcode -test ./...` (`golang.org/x/tools/cmd/deadcode`, run with `go
+  run`, not installed), run after the removed paths' tests are deleted,
+  reports as newly unreachable in the packages this PR touches. `-test`
+  matters: without it, fixtures look dead. Known keeps:
+  `internal/formatupgrade` (`testfixture.NewLegacySignet` builds the 1.x
+  clone for the kept retirement tests, `server_migrate_test.go` and
+  `cutover/retire_test.go`), `internal/binding` (the same fixtures,
+  `testfixture/retrieval.go`, and `internal/cutover`), `internal/sync`'s
+  `CleanEnvironment` and clone checks (`migrate from-2x`, `cutover`), and
+  `internal/foundlings`' ID and folder helpers (the server and adoption).
+- **A kept message that names a removed command.** `server migrate
+  preflight`'s format-1 block (`internal/cutover/cutover.go:90`) names
+  `signet_upgrade_preview` and `signet_upgrade_apply` and "A new signet in
+  docs/server.md", which this PR rewrites to the SQLite `signet create`.
+  It is reworded to upgrade with a 2.x binary, following the 2.x docs. A
+  `git grep -P` over non-test Go for every removed command and operation
+  name goes in the PR to show no other kept string names one.
 
 **The other 2.x and 1.x commands go too** (the requester's ruling at plan
 review). Export preview (the `export preview` command and
@@ -101,14 +135,23 @@ existing 2.x fixtures: `TestMigrateCommands` (`cmd/mandalore`) and the
 `main` in the PR shows them untouched. The catalog count
 (`TestCatalogAndSharedCalls`) drops to the new total. New tests:
 
-- `call` on a `signet.db`: a write and a read back, the write's `via` and
-  author, the refusal of an unverified migration, of a missing file and of
-  `--binding`; `call release_*` without `--signet`.
+- `call` on a configured signet: a write and a read back; the write's
+  `via` is `cli`, its actor the configured owner and its device the
+  server's; an operation input that carries `via`, `device_id`, `actor` or
+  `author` fields changes none of them; the refusal of an unverified
+  migration, of a `signet_id` mismatch, of an unknown slug, of several
+  signets without `--signet`, and of `--binding` and `--actor`; `call
+  release_*` without `--config`.
+- **The older-schema refusal:** a signet rolled back to an older schema
+  (the upgrade tests' `rollBack`) is refused by `call`, for a read and a
+  write, and afterwards its schema version, its file's bytes and its
+  indexes are unchanged.
+- A write through `call` while a started server serves the signet, read
+  back through the server.
 - Every catalog operation through `call` (the rule above).
 - `signet create`: creates a signet the server serves (the compiled-binary
-  test already does this under `create-db`); `signet create-db` and
-  `signet bind` answer `input.invalid`, as do `memory`, `foundling`,
-  `migration` and `export preview`.
+  test already does this under `create-db`); each removed command answers
+  `operation.unknown` with its message.
 
 **Packaging.** The image's smoke test (`packaging/server/smoke-test.sh`)
 uses `signet create`, and its tools check is fixed: it still asserts
@@ -117,14 +160,27 @@ uses `signet create`, and its tools check is fixed: it still asserts
 `search`, `get` and `memory_context` and no write tool. `bin/ci` doesn't
 run it: it needs a Docker daemon and an image build of several minutes,
 and `bin/container bin/ci` runs inside a container that has neither. It
-runs in this PR's proof and in the reviewer's candidate check.
+runs in this PR's proof and in the reviewer's candidate check, against
+the image built from the candidate's linux binaries (Proof).
+
+**The bootstrap's download timeout** (`packaging/install.sh`, the
+requester's ruling). Its one `download` function fetches both
+`SHA256SUMS` and the binary. It takes the time limit as an argument
+beside its size cap: the binary gets `--max-time 600` in place of 120
+(about 1 Mbit/s for a 74 MB binary, where 120 s needed about 5);
+`SHA256SUMS` keeps 120 s. The size caps don't change. A bootstrap test
+(`internal/distribution/bootstrap_test.go`) pins the binary's 600 s, the
+checksum file's 120 s and both caps (134,217,728 bytes in `install.sh`,
+`MaxBinaryBytes` 128 MiB), and fails on the old value. The Go `release
+install` doesn't change.
 
 **Signet format fields** (`cmd/mandalore/version.go`,
-`internal/distribution/build.go`). The manifest and `mandalore version`
-keep `signet_read_versions` and `signet_write_versions` at `[1, 2]`, the
-2.x Git formats, unless the requester rules otherwise: the installer
-cross-checks them, and changing them changes its compatibility contract.
-The release notes' known limits say what the fields describe.
+`internal/distribution/build.go`; the requester's ruling). The manifest
+and `mandalore version` keep `signet_read_versions` and
+`signet_write_versions` at `[1, 2]`, and `version`'s output keeps exactly
+`main`'s fields: 2.5.1's installer checks them field by field, so a
+changed or added field breaks the install. The manifest keeps exactly five
+assets (four binaries and `install.sh`) and protocol 1.
 
 **Version.** `VERSION` goes to `3.0.0`. A sweep finds every other
 hardcoded `2.5.1` that means "this version" (not a record of 2.5.1, not
@@ -163,11 +219,15 @@ content lands as:
 - **pre-release signets:** the to-do removal in the drafted words, and the
   board index with the figure users get, 10.6 ms to 0.02 ms (the 0.19 ms
   intermediate goes);
-- the size and bounds section as it is;
-- **known limits:** the manifest's and `mandalore version`'s signet
-  format fields name the 2.x Git formats (`[1, 2]`), which 3.0 reads only
-  through `migrate from-2x`; a 3.0 signet's format is its `signet.db`
-  schema.
+- the size and bounds section, plus one line on the binary: about 26–28
+  MB per platform in 2.5.1 to about 70–74 MB in 3.0.0, each under the 128
+  MiB cap every 2.x installer enforces, with `install.sh`'s binary
+  download now allowed 600 s (about 1 Mbit/s);
+- **known limits:** the signet versions `[1, 2]` in the manifest and in
+  `mandalore version` are the installer's compatibility claim, kept so
+  2.x installers accept 3.0.0, not what 3.0 reads: 3.0 serves only
+  `signet.db`, the checkout commands are gone, and `migrate from-2x`
+  refuses format 1.
 
 The draft's claim that the release PR's acceptance includes the
 requester's private evaluation and `migrate from-2x` on a real-size copy
@@ -188,7 +248,9 @@ binding guide as current, 2.x pages marked as 2.x.
 **The 2.x README content** (2.5.1's install steps, the 2.x branch links)
 moves to the 2.5.1 release record (`docs/releases/2.5.1.md`), as an
 "Installing 2.5.1" section. That keeps it on `main` beside the other 2.x
-records, so the `2.x` branch doesn't change and needs no PR.
+records, so the `2.x` branch doesn't change and needs no PR. It is the one
+exception to dated records staying as written (below): a section is
+added, nothing in the record changes. No release tool reads that file.
 
 **Durable docs** that describe the removed commands as current:
 `docs/interface.md` (the synthetic-signet walk-through becomes `signet
@@ -202,21 +264,43 @@ and `docs/foundlings.md` (marked as 2.x pages, their CLI sections go),
 `docs/history/`) stay as written.
 
 **The check for acceptance item 2** (`bin/check-current-docs`, run by
-`bin/ci`). It reads the README (including its Documentation list) and
-`docs/releases/3.0.0.md`, and fails on any line that presents a to-do, a
-plugin install or a 2.x checkout command as current: patterns such as
-`to-?dos?`, `memory_todo`, `/plugin install`, `--marketplace`,
-`plugins/claude`, `signet bind`, `signet create-db`, `--binding`,
-`git-init`, `memory checkpoint`, `mandalore foundling`, `blob/2.x/docs`.
-The release notes must mention two of these as removed (the to-do
-paragraph and the plugin's removal), so a region between
-`<!-- removed-behaviour -->` and `<!-- /removed-behaviour -->` is skipped,
-only in the release notes; a marker in the README, or an unclosed one,
-fails. It takes `--root DIR` so it can check a copy. `bin/ci` runs it on
-the tree, then as its positive controls on a temporary copy: a planted
-plugin-install line in the README fails it, a planted checkout command in
-the notes outside a marker fails it, and a marker planted in the README
-fails it; any control that passes fails `bin/ci`.
+`bin/ci`). It fails when a current page presents a to-do, a plugin
+install or a 2.x checkout command as current behaviour.
+
+- **What it reads:** the README, `docs/releases/3.0.0.md`, and every
+  repository page the README's Documentation list links, except a page
+  marked 2.x. A 2.x page carries a first-line banner (`> This page
+  describes 2.x …`) and its README entry says "(2.x)"; a "(2.x)" entry
+  whose page has no banner fails.
+- **How it matches:** per paragraph (blank-line separated, code blocks
+  included), with whitespace collapsed and case ignored, so a command
+  wrapped across lines or a capitalised word is still caught. A failure
+  prints the file, the paragraph's first line and the pattern.
+- **Patterns:** to-dos (`to-?dos?`, `memory_todo`, `todo_`); the plugin
+  (`/plugin install`, `plugin install`, `--marketplace`, `plugins/claude`,
+  `this-is-the-way`, `the-armorer`); 2.x checkout use (`signet bind`,
+  `signet create-db`, `signet create --repository`, `--binding`,
+  `MANDALORE_BINDING`, `git-init`, `mandalore memory`, `memory
+  checkpoint`, `mandalore foundling`, the `foundling` subcommands,
+  `export preview`, `mandalore migration`, `signet_upgrade`,
+  `retention_preview`, `install.sh 2.5.1`, `v2.5.1/install.sh`,
+  `blob/2.x/`, `tree/2.x/`).
+- **The exemption, bounded.** A region between `<!-- removed-behaviour
+  -->` and `<!-- /removed-behaviour -->` is skipped only directly under an
+  allowed heading: in the release notes "Removed and renamed commands",
+  "Removing the Claude plugin" and "Pre-release signets"; in
+  `docs/server.md` "Moving from 2.x". At most one region per allowed
+  heading. A marker anywhere else, a second region under one heading, or
+  a nested or unclosed one fails. The check prints every skipped region's
+  file and line span, so a reviewer reads exactly what was exempted.
+- **Controls.** It takes `--root DIR`. `bin/ci` runs it on the tree, then
+  on temporary copies, each with one planted fault, and fails if any copy
+  passes: a plugin-install line in the README; a checkout command wrapped
+  across two lines (`signet` / `bind`); a capitalised "To-dos" as a
+  feature; a checkout command in the notes outside a region; a marker in
+  the README; an unclosed marker in the notes; a region under a heading
+  not allowed; a second region under an allowed heading; a pattern in a
+  linked current page; a "(2.x)" entry whose page lacks the banner.
 
 **The open lows.**
 
@@ -243,7 +327,9 @@ updated. Any lesson the lead passes on goes here too.
 - `docs/repository.md`: the conventions about plugin changes tracking the
   marketplace (#229) and the #250 exception become history, since there is
   no plugin left to track.
-- `bin/check-current-docs` gains `plugins/` as a path that must not exist.
+- `bin/check-current-docs` gains `plugins/` as a path that must not exist;
+  its "Removing the Claude plugin" exemption stays, since the notes keep
+  that step.
 - No `plugin.json` bump: there is no plugin left. The PR body carries the
   per-install steps (as in the 3.0.0 notes' later step).
 
@@ -292,43 +378,63 @@ backup drill's hand rollback doesn't change either.
 
 - `bin/ci` passes in this clone, with `CLAUDE_CONFIG_DIR` unset, and `bin/sdlc
   check` conforms.
-- On the built binary: `signet create`, then `call memory_remember` and
-  `call memory_recall --signet FILE`; `signet create-db`, `signet bind`,
-  `memory recall`, `foundling list`, `migration preflight` and `export
-  preview` each return `input.invalid`; `menu`
-  offers only the release path.
-- `bin/check-current-docs` passes on the tree and its three controls fail
-  as planned (shown in the PR).
+- On the built binary: `signet create`, a configuration naming it, then
+  `call memory_remember` and `call memory_recall --config FILE`; `signet
+  create-db`, `signet bind`, `memory recall`, `foundling list`,
+  `migration preflight` and `export preview` each return
+  `operation.unknown` with its message; `menu` offers only the release
+  path.
+- `bin/check-current-docs` passes on the tree, prints each exempted span,
+  and every control fails as planned (shown in the PR).
+- `deadcode -test ./...` before and after, each new finding removed or
+  named as a keep; the `git grep -P` for removed names over kept Go.
+- `migrate from-2x`'s and `migrate verify`'s tests unchanged: `git diff
+  origin/main -- internal/migrate2x cmd/mandalore/migrate_test.go
+  internal/testfixture/twox.go` is empty.
+- The bootstrap test pins the download limits; `bin/ci` runs it.
 - **Platforms, probed not assumed.** `bin/build-artifacts --output DIR` from
   PR A's head builds the four binaries (darwin and linux, amd64 and arm64),
   `install.sh`, `manifest.json` and `SHA256SUMS`, the same seven files as
   2.5.1; `bin/promote-local-candidate --verify-only` verifies them. The
   native darwin/arm64 binary runs `version` and the commands above; the
-  linux binaries run `version` in containers of their architecture. The
-  server image builds from `packaging/server/Dockerfile` and its fixed
-  smoke test passes (health check, `/healthz`, the 3.0 read tools and no
-  write tool, non-root, read-only `/config`); the same test fails on
-  `main`'s image, as the control. Every binary, the image's among them,
-  holds the PDFium module and every vendored Excalidraw font byte for
-  byte (a content search for each file). The darwin/amd64 binary is
-  cross-built only where no amd64 Mac or Rosetta is at hand, and the PR
-  says so. The PR records every file's size and the image's size.
+  linux binaries run `version` in containers of their architecture. Each
+  binary's size is recorded against the 128 MiB cap. The darwin/amd64
+  binary is cross-built only where no amd64 Mac or Rosetta is at hand,
+  and the PR says so.
+- **The server image, built as the repository publishes it, not
+  pushed.** The candidate's linux binaries are staged as the image
+  publish script (`bin/publish-server-image`) stages them, then built
+  with that script's `docker buildx build --platform
+  linux/amd64,linux/arm64 --build-context build=… -f
+  packaging/server/Dockerfile`, its labels and `--metadata-file`, with
+  `--output type=oci,dest=…` in place of its tag and push. The index
+  digest comes from the metadata file and is evidence only: the
+  published image's digest will differ, since nothing pins the build
+  time. That image, loaded per platform, runs the fixed smoke test
+  (health check, `/healthz`, the 3.0 read tools and no write tool,
+  non-root, read-only `/config`); the old smoke test fails on it, as the
+  control. Every binary, the image's among them, holds the PDFium module
+  and every vendored Excalidraw font byte for byte (a content search for
+  each file). The PR records every file's size and the image's size.
 - **The 2.5.1 installer takes a 3.0.0 candidate** (the requester's ask,
   with the format fields kept at `[1, 2]`). A recorded run, its output in
-  the PR: the v2.5.1 binary, built from the `v2.5.1` tag with
-  `bin/build-artifacts` and matched against 2.5.1's published
-  `SHA256SUMS` (so it is 2.5.1's bytes, not a download), runs `release
-  inspect --candidate DIR` and `release plan --candidate DIR --prefix
-  PREFIX` on PR A's local candidate directory, then `release apply` with
-  that plan. `HOME`, `PREFIX` and every path are fresh temporary
-  directories; nothing reads the network, the real installation or
-  anything published. The installed binary's `version` then reports 3.0.0
-  and the candidate's source commit. A refusal at any step is a finding
+  the PR. The published 2.5.1 assets are downloaded once and verified
+  against 2.5.1's published `SHA256SUMS`. With a fresh temporary `HOME`
+  and prefix, the 2.5.1 binary first installs 2.5.1 into the prefix
+  (`release install --candidate` on a local directory of those assets),
+  then runs `release install --candidate DIR --prefix PREFIX` on PR A's
+  local candidate, over that 2.5.1 install, answering its preview. The
+  installed binary's `version` then reports 3.0.0 and the candidate's
+  source commit. The candidate's manifest has exactly five assets,
+  protocol 1, and every binary under 128 MiB. Nothing touches the real
+  installation or publishes anything. A refusal at any step is a finding
   reported to the lead, not worked around.
 - **After merge**, the reviewer builds the candidate from the merge commit
   with `bin/build-artifacts --output DIR`, then `bin/promote-local-candidate
-  --verify-only --directory DIR --identity PRODUCT_IDENTITY`, and reports
-  each platform's sha256 and the image digest. No nomination.
+  --verify-only --directory DIR --identity PRODUCT_IDENTITY`, builds the
+  image from it as above (OCI output, not pushed), and reports each
+  platform's sha256 and the image's index digest, marked evidence only.
+  No nomination.
 - PR B: `bin/ci` passes without `plugins/`; a grep shows no current-docs
   link to the plugin.
 
