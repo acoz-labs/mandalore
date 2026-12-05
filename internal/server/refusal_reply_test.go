@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -257,5 +258,112 @@ func TestRefusalThroughAReverseProxy(t *testing.T) {
 		if token != "" && resp.Header.Get("WWW-Authenticate") != invalidTokenChallenge {
 			t.Fatalf("challenge %q", resp.Header.Get("WWW-Authenticate"))
 		}
+	}
+}
+
+// wrapLikeHandler wraps h in the refusal wrapper as Server.Handler does.
+func wrapLikeHandler(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := &readMark{ReadCloser: r.Body}
+		r.Body = body
+		refusal := &closeOnRefusal{ResponseWriter: w, body: body, hasBody: r.ContentLength != 0}
+		defer refusal.finish()
+		h(refusal, r)
+	})
+}
+
+// deadlineConn notes a write made with no write deadline set.
+type deadlineConn struct {
+	net.Conn
+	deadline  atomic.Bool
+	unbounded *atomic.Bool
+}
+
+func (c *deadlineConn) SetWriteDeadline(d time.Time) error {
+	c.deadline.Store(!d.IsZero())
+	return c.Conn.SetWriteDeadline(d)
+}
+
+func (c *deadlineConn) SetDeadline(d time.Time) error {
+	c.deadline.Store(!d.IsZero())
+	return c.Conn.SetDeadline(d)
+}
+
+func (c *deadlineConn) Write(p []byte) (int, error) {
+	if !c.deadline.Load() {
+		c.unbounded.Store(true)
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *deadlineConn) CloseWrite() error { return c.Conn.(*net.TCPConn).CloseWrite() }
+
+type deadlineListener struct {
+	net.Listener
+	unbounded *atomic.Bool
+}
+
+func (l deadlineListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &deadlineConn{Conn: c, unbounded: l.unbounded}, nil
+}
+
+// A held refusal larger than net/http's buffers is written under the
+// write deadline from its first byte, so a peer that never reads can't
+// hold the handler (#387 attacker pass).
+func TestRefusalWritesUnderItsDeadline(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unbounded atomic.Bool
+	srv := &http.Server{Handler: wrapLikeHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write(bytes.Repeat([]byte("e"), 8<<10))
+	})}
+	go func() { _ = srv.Serve(deadlineListener{ln, &unbounded}) }()
+	stopHTTP(t, srv)
+	read := &atomic.Int64{}
+	resp, got, _ := refusedReply(t, ln.Addr().String(), read, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n", []byte("abc"))
+	if resp.StatusCode != http.StatusBadRequest || len(got) != 8<<10 {
+		t.Fatalf("%s, %d bytes", resp.Status, len(got))
+	}
+	if unbounded.Load() {
+		t.Fatal("the refusal was written with no write deadline")
+	}
+}
+
+// A 4xx after the reply has started isn't a refusal to hold: the reply
+// already went out as it was, and net/http completes it.
+func TestStatusAfterTheReplyStartedIsNotHeld(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: wrapLikeHandler(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "partial ")
+		w.(http.Flusher).Flush()
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "rest")
+	}), ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = srv.Serve(ln) }()
+	stopHTTP(t, srv)
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	_, _ = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n0123456789")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || string(got) != "partial rest" {
+		t.Fatalf("%s %q %v", resp.Status, got, err)
 	}
 }

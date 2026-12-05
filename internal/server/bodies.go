@@ -359,6 +359,7 @@ type closeOnRefusal struct {
 	body    *readMark
 	hasBody bool
 	refused bool
+	started bool // the reply's header went out
 	code    int
 	reply   bytes.Buffer
 }
@@ -381,7 +382,7 @@ func (c *closeOnRefusal) WriteHeader(code int) {
 	if c.refused {
 		return
 	}
-	if code >= 400 && c.hasBody && !c.body.ended.Load() {
+	if code >= 400 && !c.started && c.hasBody && !c.body.ended.Load() {
 		c.refused, c.code = true, code
 		c.Header().Set("Connection", "close")
 		// net/http otherwise reads up to 256 KiB of an unread body after
@@ -390,11 +391,15 @@ func (c *closeOnRefusal) WriteHeader(code int) {
 		_ = http.NewResponseController(c.ResponseWriter).EnableFullDuplex()
 		return
 	}
+	if code >= 200 {
+		c.started = true
+	}
 	c.ResponseWriter.WriteHeader(code)
 }
 
 func (c *closeOnRefusal) Write(p []byte) (int, error) {
 	if !c.refused {
+		c.started = true
 		return c.ResponseWriter.Write(p)
 	}
 	n := min(len(p), maxRefusalBytes-c.reply.Len())
@@ -419,15 +424,21 @@ func (c *closeOnRefusal) finish() {
 	if !c.refused {
 		return
 	}
+	// The handler has returned, so the body can't be read further now.
+	closing := !c.body.ended.Load()
+	rc := http.NewResponseController(c.ResponseWriter)
+	if closing {
+		// Before the first write: past net/http's buffers, a write to a
+		// peer that doesn't read would otherwise block for good.
+		_ = rc.SetWriteDeadline(time.Now().Add(refusalWriteDeadline))
+	}
 	c.Header().Set("Content-Length", strconv.Itoa(c.reply.Len()))
 	c.Header().Del("Transfer-Encoding")
 	c.ResponseWriter.WriteHeader(c.code)
 	_, _ = c.ResponseWriter.Write(c.reply.Bytes())
-	if c.body.ended.Load() {
+	if !closing {
 		return
 	}
-	rc := http.NewResponseController(c.ResponseWriter)
-	_ = rc.SetWriteDeadline(time.Now().Add(refusalWriteDeadline))
 	sent := rc.Flush() == nil
 	conn, _, err := rc.Hijack()
 	if err != nil {

@@ -20,7 +20,8 @@ import (
 //     read deadline of unauthBodyDeadline from its handler's start until
 //     its body ends, and a body of at most maxFormBytes
 //     (boundUnauthenticated). The deadline also bounds net/http's own read
-//     of an unread body after the reply.
+//     of a body left unread after a reply that isn't a refusal; a refusal's
+//     connection is closed with the rest unread (closeOnRefusal).
 //
 // MCP requests are bounded by bodies.go once authenticated; a refused one
 // has its connection closed unread.
@@ -58,7 +59,7 @@ func boundUnauthenticated(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// http.MaxBytesReader closes the connection after the reply only through
 	// net/http's own writer, under any wrapper (closeOnRefusal closes only
-	// a refusal whose body nobody read).
+	// a refusal whose body wasn't read to its end).
 	base := w
 	for {
 		u, ok := base.(interface{ Unwrap() http.ResponseWriter })

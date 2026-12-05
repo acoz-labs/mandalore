@@ -14,6 +14,10 @@ clients with an expired token refresh or sign in again; released as 3.0.1.
   shortly after, never reading the body. It applies to any refusal of a
   body not read to its end, so a body refused part-read (over 64 KiB, too
   slow, over the credential-less cap) isn't drained either.
+  The write deadline is set before the held reply's first byte, and a
+  4xx sent after the reply has started isn't held (attacker pass).
+- `internal/server/ingest.go`, `unauthenticated.go`: comments only, where
+  they said net/http drains a refused body.
 - `internal/server/refusal_reply_test.go` (new), `bodies_test.go`: wire
   tests for each refused POST, a reverse-proxy test, and the existing
   close-path test updated to the "read to its end" rule.
