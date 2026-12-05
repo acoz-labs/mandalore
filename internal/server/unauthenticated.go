@@ -57,9 +57,10 @@ func boundUnauthenticated(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "cannot bound this request's read", http.StatusInternalServerError)
 		return false
 	}
-	// http.MaxBytesReader closes the connection after the reply only through
-	// net/http's own writer, under any wrapper (closeOnRefusal closes only
-	// a refusal whose body wasn't read to its end).
+	// http.MaxBytesReader marks the connection to close only through
+	// net/http's own writer, under any wrapper; closeOnRefusal then also
+	// sends the refusal whole and closes the connection, as the body
+	// wasn't read to its end.
 	base := w
 	for {
 		u, ok := base.(interface{ Unwrap() http.ResponseWriter })

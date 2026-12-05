@@ -371,9 +371,8 @@ const maxRefusalBytes = 64 << 10
 
 // refusalWriteDeadline bounds sending a refusal to a peer that doesn't
 // read it, and refusalLinger how long its connection stays half-closed
-// for the peer to read the reply before it is closed. A variable so tests
-// can shorten them.
-var (
+// for the peer to read the reply before it is closed.
+const (
 	refusalWriteDeadline = 10 * time.Second
 	refusalLinger        = 500 * time.Millisecond
 )
