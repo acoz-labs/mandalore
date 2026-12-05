@@ -330,14 +330,20 @@ that work across every kind of item.
   - **The SDK.** It reads that one buffer. Its own limit is a second
     bound: 11 MiB only for clients offered the tools, 64 KiB for the
     rest.
-  - **Refusals.** A refusal (4xx or 5xx) of a request whose body nobody
-    read closes the connection: the server takes it over after the reply
-    and closes it. net/http would otherwise read up to 256 KiB of a
-    refused body to keep the connection, even with `Connection: close`.
-    So a refused body, an unauthenticated one included, is never read
-    past the server's first buffer (a counting-listener test). A refusal
-    of a request with no body, or after its body was read, keeps the
-    connection (#336 review L2, settled in #330 PR 5).
+  - **Refusals.** A refusal (4xx or 5xx) of a request whose body wasn't
+    read to its end closes the connection: the server holds the reply
+    until the handler returns, sends it with a `Content-Length`, takes
+    the connection over, closes its sending side and closes it half a
+    second later. net/http would otherwise read up to 256 KiB of a
+    refused body to keep the connection, even with `Connection: close`,
+    and it writes a chunked reply's last chunk only after the handler,
+    too late for a connection taken over (3.0.0 cut its refusals off
+    there, so proxies answered 502; #387). So a refused body, an
+    unauthenticated one included, is never read past the server's first
+    buffer, nor a part-read one past what its handler read
+    (counting-listener tests). A refusal of a request with no body, or
+    after its whole body was read, keeps the connection (#336 review L2,
+    settled in #330 PR 5).
 - **The upload's own copies.** `attachment_save` reads `content` in place
   and runs the strict decoder on the input with `content` blanked. The
   write's digest covers the content's SHA-256, not its base64.

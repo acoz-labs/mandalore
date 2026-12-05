@@ -2,8 +2,9 @@
 """Check that the current docs present no to-do, plugin install or 2.x
 checkout command as current behaviour (#376 acceptance 2).
 
-It reads the README, the 3.0.0 release notes and every repository page the
-README's Documentation list links, except a page marked 2.x: its entry ends
+It reads the README, the 3.0.0 release notes, the current version's
+release notes (docs/releases/<VERSION>.md, when VERSION is past 3.0.0)
+and every repository page the README's Documentation list links, except a page marked 2.x: its entry ends
 in "(2.x)" and its first paragraph after the title starts with
 "> This page describes 2.x". Each paragraph is matched with whitespace
 collapsed and case ignored, so a command wrapped across lines is caught.
@@ -70,6 +71,12 @@ def pages(root):
     if not match:
         raise SystemExit("check-current-docs: the README has no Documentation section")
     current, old = ["README.md", NOTES], []
+    version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
+    notes = f"docs/releases/{version}.md"
+    if notes != NOTES:
+        if not os.path.isfile(os.path.join(root, notes)):
+            raise SystemExit(f"check-current-docs: VERSION is {version} but {notes} is missing")
+        current.append(notes)
     for target, marked in LINK.findall(match.group(1)):
         path = target.split("#")[0]
         if "://" in target or not path.endswith(".md"):
@@ -218,6 +225,7 @@ CONTROLS = [
     ("a checkout command wrapped across lines", "README.md", append("First run `mandalore signet\nbind --repository DIR`."), "signet bind"),
     ("a capitalised To-dos as a feature", "README.md", append("To-Dos track what is left."), "to-?dos?"),
     ("a checkout command in the notes outside a region", NOTES, append("Check it with mandalore memory recall."), "mandalore memory"),
+    ("a plugin install in the current version's notes", "CURRENT_NOTES", append("Install it with /plugin install mandalore."), "plugin install"),
     ("a marker in the README", "README.md", append(f"{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
     ("an unclosed marker in the notes", NOTES, lambda s: s[:s.rindex(CLOSE)] + s[s.rindex(CLOSE) + len(CLOSE):], "never closed"),
     ("a region under a heading not allowed", NOTES, append(f"## Other\n\n{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
@@ -305,6 +313,8 @@ def controls(root):
         else:
             print("check-current-docs control 'a GIT_DIR in the environment': left untouched as planned")
     for name, path, plant, reason in CONTROLS:
+        if path == "CURRENT_NOTES":
+            path = f"docs/releases/{version}.md"
         with tempfile.TemporaryDirectory() as copy:
             copy_tree(root, copy)
             target = os.path.join(copy, path)

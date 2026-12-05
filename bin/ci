@@ -19,7 +19,8 @@ done
 git diff --check
 git diff --cached --check
 
-# The README, its Documentation list's current pages and the 3.0.0 notes
+# The README, its Documentation list's current pages, the 3.0.0 notes and
+# the current version's
 # present no to-do, plugin install or 2.x checkout command as current
 # (#376 acceptance 2). The controls plant one fault per copy; each must fail.
 bin/check-current-docs
