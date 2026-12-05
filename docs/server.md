@@ -287,7 +287,8 @@ that upload slot: 4 large slots and 16 small places (the
 `/p/<puck-id>/edits` row below). A large body declares its `Content-Length` and must arrive
 within 30 s plus 1 s per 256 KiB (74 s for 11 MiB); the first 64 KiB of
 any body within 30 s. Each device has at most 8 bodies being sent at once.
-A refusal of a request whose body nobody read closes the connection, so a
+A refusal of a request whose body wasn't read to its end is sent whole,
+with a `Content-Length`, and then closes the connection, so the rest of a
 refused body is never read; other responses keep it. The server speaks
 HTTP/1.1 only.
 
