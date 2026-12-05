@@ -359,6 +359,11 @@ func (c countingConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// CloseWrite passes the half-close through, as a refusal closes.
+func (c countingConn) CloseWrite() error {
+	return c.Conn.(interface{ CloseWrite() error }).CloseWrite()
+}
+
 // The server reads no more of an unauthenticated request than its first
 // buffer holds (headers and at most a few KiB), however much is sent.
 func TestUnauthenticatedBodiesCostNoRead(t *testing.T) {
@@ -515,16 +520,18 @@ func measureMemory() func() (heap, rss float64) {
 }
 
 // The two ways a refused connection closes don't overlap (PR 6's merge of
-// #338). closeOnRefusal closes only a refusal whose body nobody read;
-// #338's cap on a credential-less body closes through net/http's writer
-// only after the body was read past it. So each refusal has one closer,
-// and the reply carries one Connection: close.
+// #338). closeOnRefusal closes only a refusal whose body nobody read to
+// its end; #338's cap on a credential-less body also marks the connection
+// to close through net/http's writer once the body was read past it, and
+// the wrapper then sends the reply and closes. Either way the reply
+// carries one Connection: close.
 func TestRefusalClosePathsDoNotOverlap(t *testing.T) {
-	// The wrapper's side, alone: a read body is never its refusal.
+	// The wrapper's side, alone: a body read to its end is never its
+	// refusal.
 	for _, read := range []bool{false, true} {
 		body := &readMark{ReadCloser: io.NopCloser(strings.NewReader("x"))}
 		if read {
-			_, _ = body.Read(make([]byte, 1))
+			_, _ = io.ReadAll(body)
 		}
 		c := &closeOnRefusal{ResponseWriter: httptest.NewRecorder(), body: body, hasBody: true}
 		c.WriteHeader(http.StatusRequestEntityTooLarge)
