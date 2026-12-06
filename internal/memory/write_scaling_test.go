@@ -65,6 +65,8 @@ func seededRegistration(t testing.TB, s *Service) FoundlingRegistration {
 //   - every tenth record from the fifth is left withdrawn;
 //   - every tenth record from the seventh has a second revision;
 //   - record 3 is left in a visibility conflict;
+//   - every tenth record from the first links to the next, see-also, and
+//     record 1 also to records 2 and 3, because (#392);
 //   - seededRegistrations foundling registrations, and a fixed six records
 //     (1, 2, 4, 6, 8, 9) citing their origins: 1 and 2 cite guardOrigin, 2
 //     is withdrawn and restored, 4 and 8 are withdrawn.
@@ -148,6 +150,19 @@ func seedRecords(t testing.TB, s *Service, n int) []Revision {
 						return err
 					}
 				}
+			}
+		}
+		tx, err := s.store.db.writing()
+		if err != nil {
+			return err
+		}
+		for i := 1; i+1 < n; i += 10 {
+			links := []LinkWrite{{To: seeded[i+1].RecordID, Type: "see-also"}}
+			if i == 1 {
+				links = append(links, LinkWrite{To: seeded[2].RecordID, Type: "because"}, LinkWrite{To: seeded[3].RecordID, Type: "because"})
+			}
+			if _, err := putLinks(tx, seeded[i].RecordID, links); err != nil {
+				return err
 			}
 		}
 		return nil

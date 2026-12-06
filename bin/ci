@@ -115,7 +115,7 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes)$' ./internal/memory/
 # An adoption commit's slice holds the signet's writer under a second, and
 # saves keep working while a 64 MiB first sync commits in slices, and a
 # slice's cost doesn't grow with the signet: wall-clock,
