@@ -450,8 +450,9 @@ about 1.4 s p95) are not part of 3.0.
 - **Compile's query seeds are keyword hits, in every scope.** A
   `memory_compile` query takes its best five hits from the full-text
   index (`searchindex.Keyword`) over current visible records in every
-  scope, or in `scope` when given; meaning search is left out so the
-  answer doesn't depend on the embedder being up.
+  scope; meaning search is left out so the answer doesn't depend on the
+  embedder being up. With `scope` too, the bounty's records come first
+  (below).
 - **Byte stability has one limit.** Seed and scope compiles give the same
   bytes while memory is unchanged. A query compile does only while the
   full-text index is unchanged: BM25 statistics cover every class, so any
@@ -469,6 +470,24 @@ about 1.4 s p95) are not part of 3.0.
   graph on its own; a record is placed once, in the first tier that
   reaches it. The further hits come from the same full-text index as the
   seeds, so the byte-stability limit above covers them too.
+- **With a query and a scope, the bounty's records rank first** (the
+  second evaluation fix, ruled by the requester after their re-run found
+  a compile falling short of a plain in-scope `search` on bounties
+  without links). A synthetic diagnosis traced it to ranking: `search`
+  orders a bounty's matches with Mandalore's keyword ranker
+  (`Store.Recall`), the compile by BM25, and on bounties of 70 and 300
+  records they agree on about two pairs in three. One ranking now serves
+  the query seeds (its first five) and the backfill. Records inside the
+  scope by graph placement come first, from their own read of the
+  scope's pieces and the unscoped pieces of move-conflicted records, so
+  better pieces in other scopes never push them past the read limit
+  (only other scopes' move-conflicted records share it); then the rest from an all-scope read, each group in Keyword's
+  order. The bounty's best 100 are reordered by the keyword ranker over
+  those 100 alone (ties by revision ID; conflicts among them count
+  toward its statistics, as in search), not over the whole bounty, which
+  costs about 0.8 ms a matching record and passes 200 ms in a big bounty.
+  Meaning search stays out, as above. Packing is unchanged: full bodies
+  until the first that doesn't fit, then summaries.
 - **`all_scopes` reuses the scoped ranking.** Its keyword half is the same
   ranking with every scope allowed, and its meaning half allows every
   scope's vectors, fused as a scoped search is. Every matching record is

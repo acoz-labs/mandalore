@@ -1,0 +1,949 @@
+=== query "decision", hops 1, budget 2048
+# Compile
+Query: "decision". Hops: 1. Budget: 2048 bytes.
+Records: 1 in full, 6 as summaries, 0 omitted.
+Further hits: 0.
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## Summaries
+- <d5> · decision · project:orchard · Decision 5 about the orchard
+- <d4> · decision · project:orchard · Decision 4 about the orchard
+- <d3> · decision · project:orchard · Decision 3 about the orchard
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+- <d1> · decision · project:orchard · Decision 1 about the orchard
+- <wanderer> · fact · move conflict: project:barn | project:loft · A record moved twice at once
+
+=== query "decision", hops 1, budget 16384
+# Compile
+Query: "decision". Hops: 1. Budget: 16384 bytes.
+Records: 9 in full, 0 as summaries, 0 omitted.
+Further hits: 1.
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+← because <state>
+← refines <d2>
++1 more links (get pages them)
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+=== query "decision", hops 2, budget 2048
+# Compile
+Query: "decision". Hops: 2. Budget: 2048 bytes.
+Records: 1 in full, 6 as summaries, 2 omitted.
+Further hits: 0.
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## Summaries
+- <d5> · decision · project:orchard · Decision 5 about the orchard
+- <d4> · decision · project:orchard · Decision 4 about the orchard
+- <d3> · decision · project:orchard · Decision 3 about the orchard
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+- <d1> · decision · project:orchard · Decision 1 about the orchard
+- <wanderer> · fact · move conflict: project:barn | project:loft · A record moved twice at once
+
+=== query "decision", hops 2, budget 16384
+# Compile
+Query: "decision". Hops: 2. Budget: 16384 bytes.
+Records: 10 in full, 0 as summaries, 0 omitted.
+Further hits: 1.
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+← depends-on <d1>
++1 more links (get pages them)
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+=== query "orchard decision", hops 1, budget 2048
+# Compile
+Query: "orchard decision". Hops: 1. Budget: 2048 bytes.
+Records: 3 in full, 0 as summaries, 5 omitted.
+Further hits: 0.
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+=== query "orchard decision", hops 1, budget 16384
+# Compile
+Query: "orchard decision". Hops: 1. Budget: 16384 bytes.
+Records: 10 in full, 0 as summaries, 0 omitted.
+Further hits: 2.
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+← depends-on <d1>
++1 more links (get pages them)
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+=== query "orchard decision", hops 2, budget 2048
+# Compile
+Query: "orchard decision". Hops: 2. Budget: 2048 bytes.
+Records: 3 in full, 0 as summaries, 6 omitted.
+Further hits: 0.
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+=== query "orchard decision", hops 2, budget 16384
+# Compile
+Query: "orchard decision". Hops: 2. Budget: 16384 bytes.
+Records: 11 in full, 0 as summaries, 0 omitted.
+Further hits: 2.
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+=== query "supplier ladder", hops 1, budget 2048
+# Compile
+Query: "supplier ladder". Hops: 1. Budget: 2048 bytes.
+Records: 3 in full, 0 as summaries, 0 omitted.
+Further hits: 0.
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
++2 more links (get pages them)
+
+=== query "supplier ladder", hops 1, budget 16384
+# Compile
+Query: "supplier ladder". Hops: 1. Budget: 16384 bytes.
+Records: 3 in full, 0 as summaries, 0 omitted.
+Further hits: 0.
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
++2 more links (get pages them)
+
+=== query "supplier ladder", hops 2, budget 2048
+# Compile
+Query: "supplier ladder". Hops: 2. Budget: 2048 bytes.
+Records: 3 in full, 2 as summaries, 0 omitted.
+Further hits: 0.
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## Summaries
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+
+=== query "supplier ladder", hops 2, budget 16384
+# Compile
+Query: "supplier ladder". Hops: 2. Budget: 16384 bytes.
+Records: 5 in full, 0 as summaries, 0 omitted.
+Further hits: 0.
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d1>
++1 more links (get pages them)
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
++1 more links (get pages them)
+
+=== query "quince", hops 1, budget 2048
+# Compile
+Query: "quince". Hops: 1. Budget: 2048 bytes.
+Records: 0 in full, 3 as summaries, 0 omitted.
+Further hits: 0.
+
+## Summaries
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d1> · decision · project:orchard · Decision 1 about the orchard
+- <d0> · decision · project:orchard · Decision 0 about the orchard
+
+=== query "quince", hops 1, budget 16384
+# Compile
+Query: "quince". Hops: 1. Budget: 16384 bytes.
+Records: 3 in full, 0 as summaries, 0 omitted.
+Further hits: 0.
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+← because <state>
++2 more links (get pages them)
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+=== query "quince", hops 2, budget 2048
+# Compile
+Query: "quince". Hops: 2. Budget: 2048 bytes.
+Records: 0 in full, 5 as summaries, 0 omitted.
+Further hits: 0.
+
+## Summaries
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d1> · decision · project:orchard · Decision 1 about the orchard
+- <d0> · decision · project:orchard · Decision 0 about the orchard
+- <supplier> · fact · signet · The supplier delivers on Tuesdays
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+
+=== query "quince", hops 2, budget 16384
+# Compile
+Query: "quince". Hops: 2. Budget: 16384 bytes.
+Records: 5 in full, 0 as summaries, 0 omitted.
+Further hits: 0.
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+← depends-on <d1>
++1 more links (get pages them)
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
++1 more links (get pages them)
+
+=== query "supplier", seeds [d3], budget 2048
+# Compile
+Seeds: <d3>. Query: "supplier". Hops: 2. Budget: 2048 bytes.
+Records: 3 in full, 0 as summaries, 3 omitted.
+Further hits: 0.
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+=== query "supplier", seeds [d3], budget 16384
+# Compile
+Seeds: <d3>. Query: "supplier". Hops: 2. Budget: 16384 bytes.
+Records: 6 in full, 0 as summaries, 0 omitted.
+Further hits: 0.
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d1>
++1 more links (get pages them)
+
+=== seeds [d1], scope orchard, hops 1, budget 2048
+# Compile
+Seeds: <d1>. Scope: project:orchard. Hops: 1. Budget: 2048 bytes.
+Records: 2 in full, 8 as summaries, 0 omitted.
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+← depends-on <d1>
++1 more links (get pages them)
+
+## Summaries
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+- <d6> · decision · project:orchard · Decision 6 about the orchard
+- <d5> · decision · project:orchard · Decision 5 about the orchard
+- <d4> · decision · project:orchard · Decision 4 about the orchard
+- <d3> · decision · project:orchard · Decision 3 about the orchard
+- <d0> · decision · project:orchard · Decision 0 about the orchard
+- <wanderer> · fact · move conflict: project:barn | project:loft · A record moved twice at once
+
+=== seeds [d1], scope orchard, hops 1, budget 16384
+# Compile
+Seeds: <d1>. Scope: project:orchard. Hops: 1. Budget: 16384 bytes.
+Records: 10 in full, 0 as summaries, 0 omitted.
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+← depends-on <d1>
++1 more links (get pages them)
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+=== seeds [d1], scope orchard, hops 3, budget 2048
+# Compile
+Seeds: <d1>. Scope: project:orchard. Hops: 3. Budget: 2048 bytes.
+Records: 2 in full, 9 as summaries, 0 omitted.
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## Summaries
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+- <d0> · decision · project:orchard · Decision 0 about the orchard
+- <d3> · decision · project:orchard · Decision 3 about the orchard
+- <tool> · fact · project:shed · The ladder is in the shed
+- <d6> · decision · project:orchard · Decision 6 about the orchard
+- <d5> · decision · project:orchard · Decision 5 about the orchard
+- <d4> · decision · project:orchard · Decision 4 about the orchard
+- <wanderer> · fact · move conflict: project:barn | project:loft · A record moved twice at once
+
+=== seeds [d1], scope orchard, hops 3, budget 16384
+# Compile
+Seeds: <d1>. Scope: project:orchard. Hops: 3. Budget: 16384 bytes.
+Records: 11 in full, 0 as summaries, 0 omitted.
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+=== seeds [supplier wanderer], scope orchard, hops 1, budget 2048
+# Compile
+Seeds: <supplier>, <wanderer>. Scope: project:orchard. Hops: 1. Budget: 2048 bytes.
+Records: 4 in full, 4 as summaries, 3 omitted.
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## Summaries
+- <d4> · decision · project:orchard · Decision 4 about the orchard
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d6> · decision · project:orchard · Decision 6 about the orchard
+- <d5> · decision · project:orchard · Decision 5 about the orchard
+
+=== seeds [supplier wanderer], scope orchard, hops 1, budget 16384
+# Compile
+Seeds: <supplier>, <wanderer>. Scope: project:orchard. Hops: 1. Budget: 16384 bytes.
+Records: 11 in full, 0 as summaries, 0 omitted.
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+=== seeds [supplier wanderer], scope orchard, hops 3, budget 2048
+# Compile
+Seeds: <supplier>, <wanderer>. Scope: project:orchard. Hops: 3. Budget: 2048 bytes.
+Records: 4 in full, 4 as summaries, 3 omitted.
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## Summaries
+- <d4> · decision · project:orchard · Decision 4 about the orchard
+- <state> · project-state · project:orchard · Where the orchard stands
+- <d2> · decision · project:orchard · Decision 2 about the orchard
+- <d0> · decision · project:orchard · Decision 0 about the orchard
+
+=== seeds [supplier wanderer], scope orchard, hops 3, budget 16384
+# Compile
+Seeds: <supplier>, <wanderer>. Scope: project:orchard. Hops: 3. Budget: 16384 bytes.
+Records: 11 in full, 0 as summaries, 0 omitted.
+
+## <wanderer> · fact · move conflict: project:barn | project:loft · <time>
+A record moved twice at once
+It was filed in the shed.
+← see-also <d4>
+
+## <supplier> · fact · signet · <time>
+The supplier delivers on Tuesdays
+Deliveries come before noon.
+→ see-also <tool>
+← depends-on <d1>
+
+## <d1> · decision · project:orchard · <time>
+Decision 1 about the orchard
+Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. Reasoning for decision 1. 
+→ depends-on <supplier>
+← because <state>
+← refines <d2>
+
+## <tool> · fact · project:shed · <time>
+The ladder is in the shed
+Second hook from the left.
+← see-also <supplier>
+
+## <d4> · decision · project:orchard · <time>
+Decision 4 about the orchard
+Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. Reasoning for decision 4. 
+→ see-also <wanderer>
+
+## <state> · project-state · project:orchard · <time>
+Where the orchard stands
+The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. The quince beds are built and mulched; the hedge is planned for March. 
+→ because <d0>
+→ because <d1>
+
+## <d2> · decision · project:orchard · <time>
+Decision 2 about the orchard
+Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. Reasoning for decision 2. 
+→ refines <d1>
+← contradicts <d3>
+
+## <d0> · decision · project:orchard · <time>
+Decision 0 about the orchard
+Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. Reasoning for decision 0. 
+← because <state>
+
+## <d3> · decision · project:orchard · <time>
+Decision 3 about the orchard
+Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. Reasoning for decision 3. 
+→ contradicts <d2>
+
+## <d6> · decision · project:orchard · <time>
+Decision 6 about the orchard
+Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. Reasoning for decision 6. 
+
+## <d5> · decision · project:orchard · <time>
+Decision 5 about the orchard
+Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. Reasoning for decision 5. 
+

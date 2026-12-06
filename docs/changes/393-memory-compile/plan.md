@@ -789,3 +789,220 @@ previous ordering with no data change, since compile writes nothing.
   about 2.2): p95 51 ms over the mixed compiles, and 47 ms for the worst
   case, one common word matching a mean of about 4,300 of 5,000 records'
   pieces, both against the 200 ms bound.
+
+## Evaluation fix 2
+
+### Issue
+
+Refs #393. The requester's re-run on the candidate with the first fix
+(merge 189e9af) found that a compile given `query` and `scope` still
+falls short of a plain in-scope `search` on bounties without links:
+it leaves out, or shows only as a summary, a record inside the bounty
+that search shows in full at the same budget. This section is the plan
+for the fix, a new PR from 189e9af; everything above stands except
+where this section changes it.
+
+On 189e9af a query-plus-scope compile reads the full-text index for the
+bounty only, in both its query seeds and its backfill. A synthetic
+diagnosis (no requester data) found the cause:
+
+- **Ranking.** `search` orders a bounty's matches with Mandalore's own
+  keyword ranker (`Store.Recall`); the compile orders them by the index's
+  BM25. On synthetic bounties of 70 and 300 records the two agree on the
+  relative order of only about two pairs in three, so the records each
+  shows in full differ. Most records search showed in full and the
+  compile didn't sat within the compile's own full-record count in
+  search's order.
+- **Move-conflicted records.** The index holds no scope for a record in a
+  move conflict, so a scoped read never returns one, though the record
+  belongs to every scope its moves name. Search lists it as a conflict.
+- Not the cause: the compile's per-record overhead (about 140 bytes beside
+  search's 307) fits as many full records as search.
+
+The requester ruled (binding):
+
+1. **In scope first.** With `query` and `scope` both given, every
+   full-text ranking in the compile (the query seeds and the backfill)
+   puts records inside the scope ahead of records outside it, keeping
+   rank order within each group. The lead's decision: since 189e9af reads
+   only the bounty, this **widens** both reads to every scope, in-scope
+   records first. Links still reach other bounties from any placed
+   record; the scope tier (state and newest records) stays last.
+2. **In scope means graph placement** (`Placement.In`, as prime and the
+   scope tier use): a record moved into the bounty is in, one moved out
+   is out, and a record whose contested move scopes include the bounty is
+   in.
+3. **The same ranking as search**, if the two differ, for the query seeds
+   and backfill, bounded for cost as ruled below (Risks): search's ranker over every matching record takes about
+   1.1 s at the 95th percentile on the 5,000-record synthetic signet when
+   one word matches most records, and about 160 ms for one bounty of
+   about 200 matches, against compile's 200 ms bound.
+4. Query alone, scope alone and seeds (with or without scope) are
+   unchanged.
+
+**The requester's ruling on 3 and on packing** (binding): the in-scope
+group's best 100 records by BM25 are
+reranked with search's ranker, its term statistics taken over those 100;
+in-scope records below them, and every out-of-scope record, keep BM25
+order. Packing keeps the compile's rule: full bodies until the first
+that doesn't fit, then summaries (search instead skips a hit that doesn't
+fit and tries the next). The worst-case p95 stays under 200 ms,
+asserted, with the figure in the PR.
+
+What that means in the code (the reviewer's three points before code
+review):
+
+- **Search's ranker is its keyword half only**: the ordering
+  `Store.Recall` gives (`recallHeads`), which is `search`'s order without
+  an embedder. Never the fused hybrid ranking, which depends on the
+  embedder and the vector index and would break determinism and the R1
+  wording.
+- **The rerank's cost is bounded by the 100 records**: the ranker runs on
+  those 100 records' heads only, never a recall over the whole bounty, so
+  its term statistics cover those 100. A record among them the keyword
+  ranker doesn't place among its current matches (a content or move
+  conflict, or no match by its own terms) follows the reranked ones in
+  BM25 order, still ahead of the in-scope records below the 100.
+- **One ranking per compile** (plan check M2): one ranked list at the
+  backfill's read limit (1,000 pieces for each read), reranked once. The
+  query seeds are its first five, with scores 1.0 down to 0.6, given
+  after the partition and the rerank (L5); the backfill walks the rest.
+  There is no separate seed read or rerank, which would disagree with the
+  backfill and double the cost. Without a scope, the seeds and backfill
+  read as on 189e9af.
+- **"Best 100 by BM25"** (L1) means Keyword's order: more of the query's
+  terms exact among the identifiers first, then a text match, then BM25,
+  then the item ID.
+- **Ties in the rerank** (L2) go by revision ID, as search's ranker breaks
+  them.
+- **Conflicts in the rerank's statistics** (L3): the ranker is called as
+  a scoped search calls it (the scope, exact), so a content- or
+  move-conflicted record among the 100 counts toward the term statistics
+  as in search, and, since search lists it as a conflict rather than a
+  match, follows the ranker's matches in BM25 order.
+- **Move-conflicted in-scope records** (L4) come from the in-scope read
+  itself: it asks for the scope's pieces and the pieces with no scope
+  (`searchindex.Filter.Unscoped`), keeping those whose placement names
+  the scope, so it doesn't depend on the all-scope read's limit.
+- **Packing is unchanged across the boundary**: the first record that
+  doesn't fit in full switches the rest to summaries, whether it falls
+  among the reranked 100 or after them.
+
+### Files that change
+
+- `internal/memory/compile.go`:
+  - A ranked-records helper that both the query seeds and the backfill
+    use. Without a scope it is today's single all-scope read. With a
+    scope: an in-scope read first (the scoped filter, plus the
+    move-conflicted records whose placement includes the scope, which
+    that filter can't find), then an all-scope read with repeats
+    removed. Records are partitioned by graph placement, in-scope first,
+    each group in its ranking's order; a record ranks by its best piece.
+    The in-scope read comes first so read limits never drop an in-scope
+    hit behind out-of-scope pieces.
+  - The rerank of the in-scope group's best 100 with search's ranker
+    (as ruled), through a memory-package function that ranks
+    a given set of current heads as `Store.Recall` does.
+  - `CompileInput.Scope`'s schema text: a query searches every scope,
+    the bounty's records first.
+- `internal/searchindex`: Keyword's order as an exported comparator, to
+  merge the two reads' in-scope pieces, and `Filter.Unscoped` (L4).
+- `internal/api/remember.go`: the tool description.
+- Tests: a new `compile_scope_first_test.go` and a new golden file for query-only
+  compiles, plus a seeds-and-scope golden, both recorded from 189e9af
+  before any code change; the determinism, budget and latency tests gain
+  query-and-scope inputs.
+- `bounty_prime` and `search` don't change.
+- Docs: the server guide's "Compiling records", design note 02 and the
+  3.2.0 release notes, where they say a query searches only the bounty.
+
+### Order of work
+
+1. This plan section, alone, in a draft PR.
+2. A query-only golden (with out-of-scope matches and a backfill) and a
+   seeds-and-scope golden, recorded from 189e9af's code.
+3. The two-read ranking with the in-scope partition, and its tests.
+4. The in-scope rerank, as ruled.
+5. Tool description, schema text, docs and release notes.
+6. Self-review, including an attacker pass on the ranking, `bin/ci`, and
+   the worst-case timing.
+
+### Risks
+
+- **Cost of search's ranker.** It grows with the number of matching
+  records. Full parity for a bounty's matches can pass 200 ms near 200
+  matches, and for every scope it is over a second. Reranking only the
+  top N BM25 records bounds it (about 0.8 ms a record), but search's
+  ranker takes its term statistics from its candidate set, so it won't
+  reproduce search's order exactly. The requester ruled the top-100
+  rerank; the worst-case p95 with both caps binding is asserted under
+  200 ms.
+- **Widening reads more.** Two full-text reads instead of one: at most
+  2 × (4,000 text rows + 1,000 identifier rows) for the backfill.
+- **A query compile with a scope now shows other scopes' records** after
+  the bounty's own, where 189e9af showed none. That's the ruling.
+- **Golden drift.** Query-only, scope-only, seeds-only and seeds-and-scope
+  goldens from 189e9af must stay byte-identical.
+
+### Proof
+
+- With query and scope, an in-scope hit packs ahead of a higher-ranked
+  out-of-scope hit, in the query seeds and in the backfill.
+- An in-scope match ranked below 1,000 out-of-scope pieces still leads
+  (a query term equal to the bounty's ID matches every in-scope record's
+  identifiers, which builds the case cheaply).
+- No in-scope match: the all-scope order applies unchanged, with the same
+  header shape.
+- All matches in scope (plan check M1): the same records as 189e9af, in
+  the reranked order, so identical to 189e9af only where the two rankers
+  agree.
+- A record moved into the bounty counts as in, one moved out as out, and
+  a move-conflicted record naming the bounty as in.
+- Ties keep Keyword's order, ending on item ID; a record with several
+  pieces ranks by its best.
+- Backfill: in-scope first, the 200 cap across both groups, neighbours
+  unchanged (links still reach other bounties), the bounty's state and
+  newest records never neighbours, the scope tier last, each record
+  placed once.
+- The in-scope rerank: in a bounty whose records all match (so the 100
+  are the bounty), where BM25 and search's ranker disagree, the compile's
+  in-scope order equals keyword-only `search`'s order on the same
+  records; below the 100, and for out-of-scope records, BM25 order.
+- First-misfit packing across the boundary between the reranked 100 and
+  the rest.
+- The worst case also covers a big bounty with thousands of in-scope
+  matches for one common word, so the rerank and both caps bind, with
+  the match counts stated and 200 ms asserted.
+- Query-only, scope-only, seeds-only and seeds-and-scope goldens pass;
+  `TestPrimeFromBase` and the search tests pass unchanged.
+- Determinism and hard-budget property tests with query-and-scope inputs
+  that match other scopes.
+- The worst-case p95 with a scope and one common word, both caps binding,
+  with match counts and load stated and 200 ms asserted; the
+  `internal/server` race step re-checked against the 600 s limit.
+
+### Rollback
+
+Before release: revert the PR. After release: a later release can restore
+the previous ordering with no data change, since compile writes nothing.
+
+### Departures during the build
+
+- **The determinism and budget property tests** gained query-and-scope
+  inputs with matches in other scopes, as the checklist asks; the budget
+  test now draws among four input shapes instead of three, so its random
+  inputs differ from 189e9af's.
+- **A big-bounty timing** (`TestCompileLatencyOnABigBounty`, in `bin/ci`'s
+  write-scaling step): 4,000 of 5,000 records in one bounty. At load
+  average about 1.5, one common word matching a mean of about 3,500
+  in-scope records (4,366 pieces in all) took p95 99 ms; the large-signet
+  worst case, half its compiles with a scope, rose from 47 ms to 84 ms.
+  Both against the 200 ms bound.
+- **Self-review folds**: tests for conflicts after the reranked matches
+  (L3), ties in both orders, and the backfill's cap across both groups;
+  the query field's schema text now says it searches every scope. A
+  piece both reads return carries the same order keys in each (both
+  reads rank by the same columns), so the merge's duplicate rule has no
+  case to test today; the all-scope read's in-scope merge likewise adds
+  nothing while the index's scope and graph placement agree, and is kept
+  so the partition doesn't depend on that.

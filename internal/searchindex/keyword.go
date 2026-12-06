@@ -45,12 +45,16 @@ func Terms(text string) []string {
 
 // Filter limits a search. Scopes are scope keys ('project:garden'); with
 // AllScopes false, only pieces in one of them are returned, and a record
-// in move conflict (no current scope) only by an all-scope search.
+// in move conflict (no current scope) only by an all-scope search or with
+// Unscoped.
 type Filter struct {
 	Classes   []string
 	Scopes    []string
 	AllScopes bool
-	Limit     int
+	// Unscoped adds pieces with no scope (a record in move conflict) to a
+	// search of Scopes (#393, evaluation fix 2).
+	Unscoped bool
+	Limit    int
 }
 
 // Hit is one ranked piece.
@@ -102,7 +106,11 @@ func Keyword(ctx context.Context, q Reader, query string, f Filter) ([]Hit, erro
 		filterArgs = append(filterArgs, c)
 	}
 	if !f.AllScopes {
-		filter += " AND i.scope IN (" + placeholders(len(f.Scopes)) + ")"
+		unscoped := ""
+		if f.Unscoped {
+			unscoped = " OR i.scope IS NULL"
+		}
+		filter += " AND (i.scope IN (" + placeholders(len(f.Scopes)) + ")" + unscoped + ")"
 		for _, s := range f.Scopes {
 			filterArgs = append(filterArgs, s)
 		}
@@ -168,23 +176,28 @@ func Keyword(ctx context.Context, q Reader, query string, f Filter) ([]Hit, erro
 			out = append(out, *h)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.ExactIdentifiers != b.ExactIdentifiers {
-			return a.ExactIdentifiers > b.ExactIdentifiers
-		}
-		if a.text != b.text {
-			return a.text
-		}
-		if a.BM25 != b.BM25 {
-			return a.BM25 < b.BM25
-		}
-		return a.ItemID < b.ItemID
-	})
+	sort.SliceStable(out, func(i, j int) bool { return Before(out[i], out[j]) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// Before is Keyword's order: more of the query's terms exact among the
+// identifiers, then a text match, then the better BM25, then the item ID.
+// BM25 doesn't depend on the filter, so hits from two Keyword calls on one
+// snapshot merge in this order.
+func Before(a, b Hit) bool {
+	if a.ExactIdentifiers != b.ExactIdentifiers {
+		return a.ExactIdentifiers > b.ExactIdentifiers
+	}
+	if a.text != b.text {
+		return a.text
+	}
+	if a.BM25 != b.BM25 {
+		return a.BM25 < b.BM25
+	}
+	return a.ItemID < b.ItemID
 }
 
 func placeholders(n int) string {
