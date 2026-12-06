@@ -41,11 +41,17 @@ unchanged, and unnamed scopes that already hold records stay readable.
   - `bookmark_import.go`: the owner's `mandalore chaincode
     import-bookmarks --bounty`, the one other write that takes a scope.
   - `batch.go` gains `Batch.RequireBounty`, and `internal/droid` calls it
-    when the owner accepts a droid's proposal to file a record in a
-    bounty (`proposal_decide`), so an accepted proposal can't create a
-    scope either. The droid's own moves (its fixes, which file into the
-    job's bounty, and the revert of one) are unchanged: they create no
-    scope a caller typed.
+    before two moves: when the owner accepts a droid's proposal to file a
+    record in a bounty (`proposal_decide`), and when a droid's report
+    files a record into its job's bounty as a fix (`droid_report`'s file
+    action). Either is refused like any other `memory_move` into an
+    unnamed scope: the accept with `input.invalid`, the report as a
+    whole with `input.invalid`, since a report applies all or nothing.
+    The check reads inside the report's batch, so a describe action
+    earlier in the same report that names the bounty lets the file
+    through. Reverting a droid job's move, which puts a record back in
+    the scope it came from, stays exempt (the requester's ruling on
+    this plan).
   Updates that don't name a scope are unchanged: withdraw and restore,
   puck and attachment changes by ID, and the droid's revisions.
 - Tool text, so agents name a bounty first: the `memory_save`,
@@ -131,6 +137,10 @@ unchanged, and unnamed scopes that already hold records stay readable.
   of every table in `signet.db` byte-identical before and after.
 - `proposal_decide` accepting a droid file proposal into an unnamed scope
   is refused the same way; into a named bounty it moves the record.
+- A droid report whose fix files a record into its job's unnamed bounty
+  is refused as `input.invalid` with every table unchanged; the same
+  report with a describe action first applies; reverting a job's move
+  back into an unnamed scope still succeeds.
 - `bounty_save` on a new scope, then each of the writes above into it,
   succeeds.
 - Signet-wide writes, writes into named bounties, reads of an unnamed
