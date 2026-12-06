@@ -132,22 +132,32 @@ func claimBytes(inputs []byte) int {
 	return len(b)
 }
 
-// queueLinks queues link jobs for the signet (droid.QueueLinks) with no
-// server lock held, waiting before each record's candidate search while
-// a prompt lookup is in flight. One run at a time: with try, it returns
-// at once when another run holds the queue.
-func (s *signet) queueLinks(ctx context.Context, try bool) (int, error) {
-	if try {
-		if !s.linkQueueMu.TryLock() {
-			return 0, nil
-		}
-	} else {
-		s.linkQueueMu.Lock()
-	}
+// queueLinks queues link jobs for the signet (droid.QueueLinks): it reads
+// with no server lock held, waiting before each record's candidate
+// search while a prompt lookup is in flight, then takes the signet's
+// lock only for the insert. The caller must not hold s.mu. One run at a time: with onlyIfNone, it
+// waits for a run in progress and then queues only if no link job is
+// queued.
+func (s *signet) queueLinks(ctx context.Context, onlyIfNone bool) (int, error) {
+	s.linkQueueMu.Lock()
 	defer s.linkQueueMu.Unlock()
-	q := droid.LinkQueue{ClaimBytes: claimBytes}
-	if s.server != nil {
-		q.Yield = func() error { return s.server.yieldToLookups(ctx) }
+	if onlyIfNone {
+		if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
+			return 0, err
+		}
+	}
+	q := droid.LinkQueue{ClaimBytes: claimBytes, Locked: func(fn func() error) error {
+		// Writes in the process are serialised by the signet's lock; the
+		// insert holds it for milliseconds.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return fn()
+	}}
+	q.Yield = func() error {
+		if err := ctx.Err(); err != nil || s.server == nil {
+			return err
+		}
+		return s.server.yieldToLookups(ctx)
 	}
 	return droid.QueueLinks(s.memory, q, s.now())
 }
@@ -155,17 +165,15 @@ func (s *signet) queueLinks(ctx context.Context, try bool) (int, error) {
 // beforeClaim runs before dispatch takes the signet's lock, for a droid
 // that may write (L7: never for another client): when its claim takes
 // link jobs and none is queued, it queues the next ones, so a runner that
-// drains the queue doesn't wait for the hourly upkeep. A failure leaves
-// the claim to find what is queued.
+// drains the queue doesn't wait for the hourly upkeep. It holds only the
+// link queue's own lock, so at most this droid's claim waits on it. A
+// failure leaves the claim to find what is queued.
 func (s *signet) beforeClaim(ctx context.Context, c Client, raw []byte) {
 	if !c.Droid() || !c.CanWrite() {
 		return
 	}
 	var in ClaimInput
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || len(in.Types) > 0 && !slices.Contains(in.Types, droid.TypeLink) {
-		return
-	}
-	if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
 		return
 	}
 	_, _ = s.queueLinks(ctx, true)

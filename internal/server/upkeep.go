@@ -159,7 +159,7 @@ func (s *Server) tasks() []upkeep.Task {
 			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("marked %d, cleared %d, deleted %d blobs", r.Marked, r.Cleared, r.Deleted)}
 		})
 		add("search index", slug, daily, true, func(ctx context.Context) *upkeep.Result { return s.indexUpkeep(ctx, g) })
-		add("droid", slug, hourly, false, func(ctx context.Context) *upkeep.Result { return s.droidUpkeep(g) })
+		add("droid", slug, hourly, false, func(ctx context.Context) *upkeep.Result { return s.droidUpkeep(ctx, g) })
 		add("adoption runs", slug, daily, false, func(ctx context.Context) *upkeep.Result {
 			n, err := store.PruneAdoptionRuns(s.now().UTC().AddDate(0, 0, -adoptionRunDays).UnixNano())
 			if err != nil {
@@ -518,7 +518,7 @@ func (s *Server) diskHealth() *upkeep.Result {
 // leases back to the queue (or failed after the third), proposals whose
 // target changed lapsed, tidy queued where a bounty has new records. It
 // warns while a job failed in the last week.
-func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
+func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	now := s.now()
 	// The scan only reads, so it runs outside the signet's lock; the
 	// queue's writes take it, one writer at a time with the tool calls.
@@ -546,8 +546,9 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 		return res
 	}
 	// Link jobs build their inputs with no server lock, so prompt lookups
-	// and every other tool go on meanwhile (#407).
-	links, err := g.queueLinks(context.Background(), false)
+	// and every other tool go on meanwhile (#407); a stopping server ends
+	// the build.
+	links, err := g.queueLinks(ctx, false)
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "link jobs could not be queued"}
 	}

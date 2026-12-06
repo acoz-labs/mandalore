@@ -93,11 +93,14 @@ func linkInput(entries []linkEntry) LinkInput {
 }
 
 // LinkQueue is what QueueLinks needs from its caller: a wait before each
-// record's candidate search (the server's yield to prompt lookups), and
-// the size of the claim's whole result for given inputs.
+// record's candidate search (the server's yield to prompt lookups), the
+// size of the claim's whole result for given inputs, and the lock its
+// short insert runs under (the server's signet lock, which serialises
+// writes in the process: a second writer is refused, not queued).
 type LinkQueue struct {
 	Yield      func() error
 	ClaimBytes func(inputs []byte) int
+	Locked     func(fn func() error) error
 }
 
 // linkState is what the link jobs say about records: those in an open
@@ -185,8 +188,9 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 // always takes its first record). The inputs are read first, with no
 // lock, one record at a time in a read of its own, waiting on q.Yield
 // before each; an input describes each record's state when it was read,
-// and a report rechecks every link it names. Then one batch rereads the
-// jobs and each record's state under the writer lock, drops a record now
+// and a report rechecks every link it names. Then one batch, under
+// q.Locked, rereads the jobs and each record's state under the writer
+// lock, drops a record now
 // in an open job, linked, resting or changed, and inserts the jobs, so no
 // record is ever in two open link jobs. It returns how many it queued.
 func QueueLinks(m *memory.Service, q LinkQueue, now time.Time) (int, error) {
@@ -195,52 +199,59 @@ func QueueLinks(m *memory.Service, q LinkQueue, now time.Time) (int, error) {
 		return 0, err
 	}
 	queued := 0
-	err = m.Batch(func(b *memory.Batch) error {
-		st, err := readLinkState(b.Query, now)
-		if err != nil {
-			return err
-		}
-		for i, job := range jobs {
-			ids := make([]string, len(job))
-			for j, e := range job {
-				ids[j] = e.rec.RecordID
-			}
-			still, err := b.Unlinked(ids)
+	insert := func() error {
+		return m.Batch(func(b *memory.Batch) error {
+			st, err := readLinkState(b.Query, now)
 			if err != nil {
 				return err
 			}
-			var kept []linkEntry
-			for _, e := range job {
-				stored, ok := still[e.rec.RecordID]
-				if !ok {
-					continue
+			for i, job := range jobs {
+				ids := make([]string, len(job))
+				for j, e := range job {
+					ids[j] = e.rec.RecordID
 				}
-				heads, err := memory.ParseHeads(stored)
+				still, err := b.Unlinked(ids)
 				if err != nil {
 					return err
 				}
-				if !slices.Equal(heads, e.rec.Heads) || st.waiting(e.rec.RecordID, heads) {
+				var kept []linkEntry
+				for _, e := range job {
+					stored, ok := still[e.rec.RecordID]
+					if !ok {
+						continue
+					}
+					heads, err := memory.ParseHeads(stored)
+					if err != nil {
+						return err
+					}
+					if !slices.Equal(heads, e.rec.Heads) || st.waiting(e.rec.RecordID, heads) {
+						continue
+					}
+					st.open[e.rec.RecordID] = true
+					kept = append(kept, e)
+				}
+				if len(kept) == 0 {
 					continue
 				}
-				st.open[e.rec.RecordID] = true
-				kept = append(kept, e)
+				raw, err := json.Marshal(linkInput(kept))
+				if err != nil {
+					return err
+				}
+				// Created in queue order: claims take the oldest records first.
+				if _, err := b.Exec("INSERT INTO droid_jobs (job_id, type, scope, inputs, state, lease_count, created_at) VALUES (?, ?, NULL, ?, 'queued', 0, ?)",
+					memory.NewID("job"), TypeLink, string(raw), nanos(now)+int64(i)); err != nil {
+					return err
+				}
+				queued++
 			}
-			if len(kept) == 0 {
-				continue
-			}
-			raw, err := json.Marshal(linkInput(kept))
-			if err != nil {
-				return err
-			}
-			// Created in queue order: claims take the oldest records first.
-			if _, err := b.Exec("INSERT INTO droid_jobs (job_id, type, scope, inputs, state, lease_count, created_at) VALUES (?, ?, NULL, ?, 'queued', 0, ?)",
-				memory.NewID("job"), TypeLink, string(raw), nanos(now)+int64(i)); err != nil {
-				return err
-			}
-			queued++
-		}
-		return nil
-	})
+			return nil
+		})
+	}
+	if q.Locked != nil {
+		err = q.Locked(insert)
+	} else {
+		err = insert()
+	}
 	if err != nil {
 		return 0, err
 	}

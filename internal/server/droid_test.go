@@ -62,7 +62,7 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 		// and a link job for the three unlinked records (#407). The total,
 		// not how many this run added: the scheduled run at start may have
 		// queued some already.
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.HasPrefix(r.Message, "4 jobs queued") {
+		if r := s.droidUpkeep(context.Background(), g); r.State != "ok" || !strings.HasPrefix(r.Message, "4 jobs queued") {
 			t.Fatalf("droid upkeep: %+v", r)
 		}
 	}
@@ -329,7 +329,7 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 	g := s.signets["/mcp"]
 	// The total, a link job for the unlinked records among them (#407):
 	// the scheduled run at start may have queued some already.
-	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "5 jobs queued") {
+	if r := s.droidUpkeep(context.Background(), g); !strings.HasPrefix(r.Message, "5 jobs queued") {
 		t.Fatalf("droid upkeep: %+v", r)
 	}
 	claim := func(jobType string) (string, map[string]any) {
@@ -442,7 +442,7 @@ func TestUnclaimedJobsWarnOnlyWithADroid(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := s.droidUpkeep(g)
+		r := s.droidUpkeep(context.Background(), g)
 		warned := r.State == "warn" && strings.Contains(r.Message, "unclaimed for 3 days")
 		if warned != withDroid {
 			t.Errorf("with a droid %v: %+v", withDroid, r)
@@ -465,7 +465,7 @@ func TestDroidFindabilityEndToEnd(t *testing.T) {
 		"blocks": []any{map[string]any{"type": "html", "html": "<p>Run the drip line for twenty minutes at dawn.</p>"}}}})
 	block := saved["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
 	for _, g := range s.signets {
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.Contains(r.Message, "1 puck pieces unlabelled") {
+		if r := s.droidUpkeep(context.Background(), g); r.State != "ok" || !strings.Contains(r.Message, "1 puck pieces unlabelled") {
 			t.Fatalf("droid upkeep: %+v", r)
 		}
 	}

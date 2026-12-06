@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -76,7 +77,7 @@ func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 	run("agent", "puck_save", map[string]any{"request_id": "unchanged32-request-08", "puck": map[string]any{
 		"scope": garden, "title": "Watering", "blocks": []any{map[string]any{"type": "html", "html": "<p>Run the drip line at dawn.</p>"}}}})
 	g := s.signets["/mcp"]
-	s.droidUpkeep(g)
+	s.droidUpkeep(context.Background(), g)
 	g.mu.Lock()
 	_, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:garden", map[string]any{}, time.Now())
 	g.mu.Unlock()

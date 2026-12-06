@@ -95,6 +95,7 @@ of a job at once.
 | `findability` | Attachment or puck pieces without a context label | Writes a one-line label per piece saying what it is about | `label` | Nothing |
 | `organisation-audit` | Weekly | Looks for catch-all bounties, near-duplicate bounty names, records with no bounty, chain codes nothing cites | Nothing | Everything it finds |
 | `probe-questions` | New or revised records without probes | Writes questions each record answers (in other words than the record's) and near-miss questions it doesn't | `probe` | Nothing |
+| `link` (3.3) | Visible records with no shown link, up to 20 per job | Picks typed links from each record to its full-text candidates | `link`, at most 5 per record | Nothing |
 
 ### Limits
 
@@ -278,6 +279,43 @@ evaluation.
   weekly blob sweep deletes the bytes 30 days after it marks them. The
   server reads the chain-code storage total afresh after an accepted
   decision.
+
+### Build decisions (#407, 3.3)
+
+- **Which records.** A link job offers visible records with no shown
+  link either way, oldest first by record ID, up to 20 a job within a
+  48 KiB claim. Records in a content or move conflict are left out
+  until the conflict is resolved, because a link to or from one is
+  refused. Each record comes with up to 10 candidates: the full-text
+  hits for its summary and the first 2 KiB of its body, over every
+  scope, visible and unconflicted, each with its kind, summary and up to
+  5 of its links.
+- **When.** The hourly `droid` task queues them, and so does a droid's
+  claim that asks for link jobs when none is queued, so a runner that
+  drains the queue doesn't wait an hour. Building reads with no server
+  lock and waits while any prompt lookup is in flight, then one short
+  write inserts the jobs, rechecking each record. A record already in an
+  open link job isn't queued again.
+- **Candidates may be stale.** Each record's part of the input is read
+  on its own, so writes during a build can change what a candidate
+  looked like. A report checks every link again as it applies it.
+- **Reports apply per action.** A link job's report is refused whole
+  only above 100 actions. Each action is otherwise checked alone and
+  applied or rejected with a reason: it must be a `link` with only
+  `from`, `to`, `type` and `note`, from a job record to one of that
+  record's candidates, at most 5 per record and none repeated, and pass
+  `memory_link`'s own checks. Applied links carry the job's ID in their
+  write's provenance, so `memory_link`'s `withdraw_job` or `mandalore
+  upkeep revert JOB` withdraws them all.
+- **Rests.** A record the report named in no action is `checked`, and
+  rests 30 days unless it changes (its heads differ). After
+  `withdraw_job`, records at either end of a withdrawn link rest 30 days
+  from the withdrawal unless they change, so a rolled-back run doesn't
+  make the same links again at once. A record that has been in 2 failed
+  link jobs is held back for 7 days after the later failure, and the
+  `droid` health check names the count.
+- **No schema step.** Rests and rollbacks live in the job's outcome,
+  open-job membership in its inputs, provenance in `writes.job_id`.
 
 ## Reasons
 

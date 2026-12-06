@@ -144,7 +144,7 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 		okResult(t, agent, "journal_add", map[string]any{"request_id": fmt.Sprintf("no-todo-journal-%04d", i), "entry": map[string]any{
 			"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": map[string]any{"kind": "project", "id": "garden"}}})
 	}
-	s.droidUpkeep(g)
+	s.droidUpkeep(context.Background(), g)
 	g.mu.Lock()
 	_, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:garden", map[string]any{}, time.Now())
 	g.mu.Unlock()

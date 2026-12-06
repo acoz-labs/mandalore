@@ -75,6 +75,11 @@ func TestEveryOperationRunsThroughCallOnASignet(t *testing.T) {
 	decodeResult(t, call("memory_remember", `{"kind":"fact","summary":"Plums ripen in August","body":"Plums ripen in August.","basis":"observation","reason":"Seen"}`), &other)
 	link, _ := json.Marshal(map[string]any{"from": other.RecordID, "to": saved.RecordID, "type": "see-also"})
 	call("memory_link", string(link))
+	// withdraw_job reaches the same store call (#407): a job ID no droid
+	// job has is refused.
+	if out, code := cli(t, []string{"call", "memory_link", "--config", config}, `{"withdraw_job":"job-00000000000000000000000000"}`); code != 2 || out.Error.Code != "input.invalid" || !strings.Contains(out.Error.Message, "no droid job has the ID") {
+		t.Fatalf("withdraw_job: %d %+v", code, out.Error)
+	}
 	compile := call("memory_compile", `{"seeds":["`+other.RecordID+`"]}`, "--read-only")
 	if raw, _ := json.Marshal(compile.Result); !strings.Contains(string(raw), "→ see-also "+saved.RecordID) {
 		t.Fatalf("compile: %s", raw)
