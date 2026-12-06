@@ -70,7 +70,8 @@ type signet struct {
 	// for one upkeep run.
 	triggers   droid.Triggers
 	triggersMu sync.Mutex
-	// linkQueueMu lets one link queue run at a time (#407).
+	// linkQueueMu lets one link queue run at a time (#407): the upkeep
+	// task waits for it, a claim only tries it.
 	linkQueueMu sync.Mutex
 	matrix      *embedder.Matrix
 	embed       *embedder.Supervisor

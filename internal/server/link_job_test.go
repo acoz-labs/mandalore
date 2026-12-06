@@ -104,7 +104,9 @@ func TestLinkJobOverMCP(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "linkjob")
 	nameBounties(t, sig, "garden")
 	seedLinkRecords(t, sig, 8, func(i int) string { return "The cedar beds by the shed." })
-	s, h, _ := startServer(t, droidConfig(t, sig))
+	// Not started: a start-time upkeep run building the same jobs would
+	// leave the claim to find none yet, as designed.
+	s, h := servedUnstarted(t, droidConfig(t, sig))
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	g := s.signets["/mcp"]
 

@@ -551,6 +551,36 @@ Findings from the plan review at `a3b9bd1`, and where each is folded:
   release.
 - **L5** (one transaction): Memory service.
 - **L6** (existing runners get link jobs): Docs and release.
+- **L7** (found at the start of the code; folded without a plan round):
+  the claim's queue step runs before `dispatch`'s role checks, so it runs
+  only for a droid that may write. An agent's or a read-only droid's
+  claim, refused after it, queues nothing
+  (`TestClaimFromOtherClientsQueuesNothing`).
+
+## Departures in the code
+
+- **The queue's insert holds the signet lock.** The batch that inserts
+  link jobs runs under `s.mu` as well as the store's writer lock. The
+  store refuses a second writer in the process rather than queueing it,
+  so an agent's write arriving during the insert failed with
+  `store.busy`. Reads still run with no server lock; the insert takes
+  milliseconds.
+- **The upkeep build stops with the server.** `droidUpkeep` takes the
+  upkeep task's context, so a stopping server ends a long backfill
+  between records instead of waiting it out.
+- **One result shape for `memory_link`.** Its result is one struct whose
+  add, withdraw and `withdraw_job` fields are each left out when unused,
+  so 3.2's answers stay byte-identical (the golden test). A candidate
+  link's `direction` is `outgoing` or `incoming`.
+- **The 5,000-record timing is opt-in.** `TestLinkBackfillTimes` runs
+  with `MANDALORE_LINK_TIMING=1` on a plain build, like the
+  write-scaling tables: in `bin/ci` its seeding and worst-case backfill
+  would add about a minute. Its figures go in the PR and the release
+  notes.
+- **Two existing count checks** (`TestDroidTidyEndToEnd`,
+  `TestDroidJobsEndToEnd`) now count link jobs apart from the others:
+  the start-time upkeep run can queue a link job between the test's
+  saves, so the total was one or two higher depending on timing.
 
 ## Rollback
 
