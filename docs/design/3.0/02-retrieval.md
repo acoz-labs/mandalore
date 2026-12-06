@@ -458,6 +458,17 @@ about 1.4 s p95) are not part of 3.0.
   change to searchable text (records, journal entries, pucks,
   attachments, chain codes, context labels, or an adoption sync) can
   reorder near-tied hits. The tool description says so.
+- **A query compile fills its budget in tiers** (the evaluation fix,
+  ruled by the requester after their evaluation of the 3.2.0 candidate
+  found bounty records crowding out the question's records and query
+  compiles leaving budget unused). The query tier (seeds, the five best
+  hits and what links reach from them) comes first; then further
+  full-text hits in rank order, each with up to 20 one-hop neighbours,
+  at most 200 hits, read from at most 1,000 pieces; then the bounty's
+  state and newest records and what they reach. Each tier walks the
+  graph on its own; a record is placed once, in the first tier that
+  reaches it. The further hits come from the same full-text index as the
+  seeds, so the byte-stability limit above covers them too.
 - **`all_scopes` reuses the scoped ranking.** Its keyword half is the same
   ranking with every scope allowed, and its meaning half allows every
   scope's vectors, fused as a scoped search is. Every matching record is

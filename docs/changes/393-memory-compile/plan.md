@@ -769,3 +769,15 @@ beside the overall figure, and the 200 ms bound asserted on them.
 Before release: revert the PR; 3.2.0 isn't published, and nothing is
 stored differently. After release: a later release can restore the
 previous ordering with no data change, since compile writes nothing.
+
+### Departures during the build
+
+- **The determinism test's fixture.** Its "unrelated write" linked two
+  records the query input matched. With backfill a query compile shows
+  every record its query matches, so that link now sits inside the answer
+  and changes it, correctly. The two records now hold text the query
+  doesn't match; the test's assertions are unchanged.
+- **Performance figures** (`TestCompileLatencyOnLargeSignet`, load average
+  about 2.2): p95 51 ms over the mixed compiles, and 47 ms for the worst
+  case, one common word matching a mean of about 4,300 of 5,000 records'
+  pieces, both against the 200 ms bound.
