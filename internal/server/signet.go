@@ -300,6 +300,105 @@ func destinationNames(dests []backup.Destination) string {
 	return string(raw)
 }
 
+// destinationLog logs each destination of a stream (#391). Its lines are
+// bounded whatever the failures do: per destination, at most one failing
+// line every logEvery (the first at once), one shipped-again line for each
+// failing line, and one reconnect line every logEvery.
+//   - A destination that starts failing is logged at once unless a
+//     failing line was logged for it within logEvery; such a failure is
+//     counted, and the next failing line says how many there were.
+//   - While it fails, a change of class or detail is logged at most every
+//     logEvery, with the attempts so far.
+//   - It shipping again is logged only if its failure was.
+//   - A reconnect after a dropped connection that then shipped is logged
+//     the first time and then at most every logEvery, with the count.
+type destinationLog struct {
+	ship destinations
+	logf func(string, ...any)
+	now  func() time.Time
+	dest map[string]*destinationLines
+}
+
+// destinationLines is what destinationLog remembers of one destination.
+type destinationLines struct {
+	shown    string    // the failure last logged; empty when none is
+	failAt   time.Time // the last failing line
+	last     backup.Failing
+	unshown  int       // failures not logged since the last failing line
+	counted  time.Time // the Since of the failure last counted in unshown
+	retries  uint64
+	retryAt  time.Time
+	loggedAt bool // a reconnect line was logged
+}
+
+const logEvery = 10 * time.Minute
+
+// destinations is what destinationLog reads of a shipper.
+type destinations interface {
+	Destinations() []backup.Destination
+	Failing(dest string) (backup.Failing, bool)
+	Retries(dest string) uint64
+}
+
+func newDestinationLog(ship destinations, logf func(string, ...any), now func() time.Time) *destinationLog {
+	return &destinationLog{ship: ship, logf: logf, now: now, dest: map[string]*destinationLines{}}
+}
+
+func (l *destinationLog) observe() {
+	now := l.now()
+	for _, d := range l.ship.Destinations() {
+		x := l.dest[d.Name]
+		if x == nil {
+			x = &destinationLines{}
+			l.dest[d.Name] = x
+		}
+		f, failing := l.ship.Failing(d.Name)
+		quiet := !x.failAt.IsZero() && now.Sub(x.failAt) < logEvery
+		switch {
+		case failing && x.shown == "" && !quiet:
+			if x.counted.Equal(f.Since) && x.unshown > 0 {
+				x.unshown-- // this failure, counted while quiet, is the one logged
+			}
+			more := ""
+			if x.unshown > 0 {
+				more = fmt.Sprintf(" (%d more %s since the last line)", x.unshown, plural(x.unshown, "failure", "failures"))
+			}
+			l.logf("backup: upload to %s (%s) failing: %s; retrying%s", d.Name, d.Kind, f.Failure.Summary(), more)
+			x.shown, x.failAt, x.unshown = f.Failure.Summary(), now, 0
+		case failing && x.shown == "":
+			if !x.counted.Equal(f.Since) {
+				x.unshown++
+				x.counted = f.Since
+			}
+		case failing && x.shown != f.Failure.Summary() && !quiet:
+			l.logf("backup: upload to %s (%s) still failing: %s after %d failed %s in %s; retrying", d.Name, d.Kind, f.Failure.Summary(),
+				f.Attempts, plural(f.Attempts, "attempt", "attempts"), now.Sub(f.Since).Round(time.Second))
+			x.shown, x.failAt = f.Failure.Summary(), now
+		case !failing && x.shown != "":
+			l.logf("backup: upload to %s (%s) shipped again after %d failed %s in %s", d.Name, d.Kind, x.last.Attempts,
+				plural(x.last.Attempts, "attempt", "attempts"), now.Sub(x.last.Since).Round(time.Second))
+			x.shown = ""
+		}
+		if failing {
+			x.last = f
+		}
+		if r := l.ship.Retries(d.Name); r > x.retries {
+			x.retries = r
+			if !failing && (!x.loggedAt || now.Sub(x.retryAt) >= logEvery) {
+				l.logf("backup: upload to %s (%s) reconnected after a dropped connection (%d since start)", d.Name, d.Kind, r)
+				x.retryAt, x.loggedAt = now, true
+			}
+		}
+	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
 // walThreshold is the WAL size at which the backup loop checkpoints.
 const walThreshold = 4 << 20
 
@@ -320,6 +419,7 @@ func deliver(ctx context.Context, ship *backup.Shipper, path string, kick <-chan
 		}
 		failing[what] = err != nil
 	}
+	dests := newDestinationLog(ship, logf, time.Now)
 	step := func(force bool) {
 		_, err := ship.Poll(ctx)
 		report("seal", err)
@@ -328,6 +428,7 @@ func deliver(ctx context.Context, ship *backup.Shipper, path string, kick <-chan
 			// can't be sealed; the stream is failing until a seal works.
 			if ctx.Err() == nil {
 				report("failing state", ship.MarkFailing(ctx))
+				dests.observe()
 			}
 			return
 		}
@@ -335,7 +436,17 @@ func deliver(ctx context.Context, ship *backup.Shipper, path string, kick <-chan
 			_, err := ship.Checkpoint(ctx)
 			report("checkpoint", err)
 		}
-		report("upload", ship.Upload(ctx))
+		err = ship.Upload(ctx)
+		// A destination's own failure is logged per destination; anything
+		// else (the spool, the backup state) is the shipper's own.
+		var own error
+		if err != nil && len(backup.Failures(err)) == 0 {
+			own = err
+		}
+		report("upload", own)
+		if ctx.Err() == nil {
+			dests.observe()
+		}
 	}
 	for {
 		select {

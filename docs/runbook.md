@@ -58,7 +58,11 @@ From 3.0 the [server](server.md) backs every `signet.db` and `server.db` up,
 encrypted, to its destinations. `mandalore server status` shows each stream's
 state, `mandalore backup restore` restores one and `mandalore backup drill`
 proves it can be restored ([Backup](server.md#backup)). A failing destination
-never fails a save, and the backup retries until it ships. The server's own
+never fails a save, and the backup retries until it ships. The log names each
+failing destination and its class of error: check credentials and keys for
+`auth`, the address, firewall or provider for `network` and `timeout`, and the
+destination's own space and permissions for `remote status`
+([the log lines](server.md#backup)). The server's own
 upkeep takes a daily snapshot, drills a restore weekly and checks the databases
 and free space; `server status` shows each check's health and `/healthz` the
 worst state ([Upkeep and health](server.md#upkeep-and-health)). 3.0 removed

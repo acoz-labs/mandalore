@@ -404,6 +404,22 @@ Document any required deviation in `docs/development.md`.
   any schema upgrade fails ("signet schema N; this binary reads N+1 only
   after upgrading it") until the server's first upload after start, which
   begins a generation at the new schema (`TestDrillAcrossTheTodoDrop`).
+- A deadline set on a connection the code keeps between operations must
+  be cleared when the operation ends. The SFTP store set one per operation
+  and never cleared it, so each kept connection closed itself a minute
+  later and every upload after an idle minute failed once (#391). A test
+  of a kept connection idles past a shortened deadline and counts
+  handshakes: a retry alone would make the operation succeed.
+- An idle limit measured through Colima's port forwarding can be the
+  client's own timeout: check sshd's log for who closed the connection and
+  move the client's deadline to see whether the failure follows it (#391
+  step 0 first blamed the forwarder).
+- Backup failures reach logs, health messages and status only as a
+  `backup.Failure` (destination, kind, class and a fixed-vocabulary
+  detail), never as an error's text: Go's `*url.Error` carries the request
+  URL, an S3 body or an SFTP status message is server-chosen text. A new
+  store error gets a sentinel or type that `classify` maps; anything
+  unmapped renders as `other` with no detail (#391).
 - A new schema step also updates the backup drill's hand rollback
   (`stepSixTodos` in `internal/backup/upgrade_drill_test.go`), not only
   `stepIndexes`: it rolls the latest signet back to step 6 by hand, so a

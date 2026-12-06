@@ -967,7 +967,11 @@ The destination kinds:
   The server must offer OpenSSH's `posix-rename` SFTP extension, as
   OpenSSH's own server does: each object is written to a temporary file and renamed
   over its name. A temporary file a dropped connection left behind is
-  removed after a day.
+  removed after a day. The server keeps one SSH connection per stream open
+  between uploads. If something on the path has closed it while idle, the
+  operation is tried once more on a new connection, and the log says so
+  (below); a timeout, a refusal or a status from the server is never
+  retried that way.
 
 ```json
 "destinations": [
@@ -992,6 +996,53 @@ snapshot; it never lowers it. The server's scheduled drill keeps the live
 bound, so a snapshot with an object above it fails that drill; drill it by
 hand with `--max-object`. Restore holds an object in memory, so size the host
 for the bound.
+
+The server logs each stream's destinations by name, kind and the class of
+error, never the error's own text (which can carry a URL, a server's
+message or a response body). The lines per destination are bounded,
+whatever the failures do:
+
+```text
+mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying
+mudhorn: backup: upload to offsite (sftp) still failing: auth (key refused) after 601 failed attempts in 10m0s; retrying
+mudhorn: backup: upload to offsite (sftp) shipped again after 734 failed attempts in 12m14s
+mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying (12 more failures since the last line)
+mudhorn: backup: upload to offsite (sftp) reconnected after a dropped connection (3 since start)
+```
+
+- A destination that starts failing is logged at once, unless a failing
+  line was logged for it in the last 10 minutes; then the failure is only
+  counted, and the next failing line says how many there were.
+- While it keeps failing, a change of class or detail is logged at most
+  every 10 minutes (`still failing`), with the attempts so far.
+- It shipping again is logged once for each failure that was logged.
+- The reconnect line is logged the first time and then at most every 10
+  minutes, with the count of successful reconnects since the server
+  started. It means a hop (a NAT, firewall or the provider) drops idle
+  connections, and the retry is covering for it.
+
+The stream comes first: a signet's slug, or `server` for `server.db`. A
+failure shows its latest class, except that `auth` isn't replaced by
+`network` or `timeout` until 15 minutes after the last attempt refused for
+auth. OpenSSH 9.8 and later penalise an address after a refused key (for
+up to 10 minutes) and drop its connections meanwhile, so without this a
+refused key would read as a network failure. The classes:
+
+| Class | Meaning | Details |
+| --- | --- | --- |
+| `timeout` | No answer within the operation's deadline | `no answer within the deadline` |
+| `network` | The connection failed | `connection refused`, `connection reset`, `connection closed`, `broken pipe`, `name not resolved`, `unreachable` |
+| `auth` | Credentials or keys refused or missing | an S3 status and code such as `403 AccessDenied`; `key refused`, `host key mismatch`; `credentials missing or invalid` |
+| `remote status` | The destination answered with an error | another S3 status and code, such as `503 SlowDown`; an SFTP status such as `permission denied` or `no space`; `destination root missing`; `sftp unavailable`; `unreadable listing` |
+| `local` | Mandalore's own side | `seal failing` (the stream's commits couldn't be sealed), `invalid destination`, `invalid object name`, `object over the limit` |
+| `backlog` | The destination's backlog went over its cap | `backlog dropped`, `waiting for a new generation` |
+| `other` | Anything else | none |
+
+An S3 detail names the error code only when it is one S3 defines; any
+other code is the server's own text and shows as the status alone.
+
+A failure of the shipper's own state (the spool or `upkeep.db`) logs
+`<stream>: backup: upload failing; retrying`, as before.
 
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write
@@ -1074,7 +1125,10 @@ in flight to finish, at most 5 minutes, before they start.
 Each task keeps a health row: `ok`, `warn` or `fail`, since when, its last
 success, and a one-line message that never holds signet content or a path.
 `server status` shows them, and `/healthz` (loopback only) answers with the
-worst state: `ok`, `warn` or `fail`. The thresholds can be changed in an
+worst state: `ok`, `warn` or `fail`. The `backup` check runs every one to
+two minutes, and its clock starts at the first check that sees a
+destination unshipped, so its `warn` and `fail` can come a few minutes
+after the threshold. The thresholds can be changed in an
 optional `upkeep` section:
 
 | Field | Default | Meaning |
@@ -1086,7 +1140,11 @@ optional `upkeep` section:
 | `disk_fail_percent` | 2 | Less free than this fails |
 
 A failed drill or database check fails; a destination nothing has reached
-for the warn threshold warns. The adoption-sources threshold (3 runs) is
+for the warn threshold warns. The `backup` check's message names the
+destination, how long it has been unshipped and, while it is failing, the
+class of its latest error, as the log does: `backup to offsite failing for
+12m0s: network (connection closed)`. A failure that clears within a minute
+never shows there, since the check runs every one to two minutes; the log shows it. The adoption-sources threshold (3 runs) is
 fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
 tools](interface.md#the-30-mcp-tools)).
