@@ -1018,10 +1018,13 @@ per destination, with the count since the server started; it means a hop
 | `timeout` | No answer within the operation's deadline | `no answer within the deadline` |
 | `network` | The connection failed | `connection refused`, `connection reset`, `connection closed`, `broken pipe`, `name not resolved`, `unreachable` |
 | `auth` | Credentials or keys refused or missing | an S3 status and code such as `403 AccessDenied`; `key refused`, `host key mismatch`; `credentials missing or invalid` |
-| `remote status` | The destination answered with an error | another S3 status and code, such as `503 SlowDown`; an SFTP status such as `permission denied` or `no space`; `destination root missing`; `unreadable listing` |
+| `remote status` | The destination answered with an error | another S3 status and code, such as `503 SlowDown`; an SFTP status such as `permission denied` or `no space`; `destination root missing`; `sftp unavailable`; `unreadable listing` |
 | `local` | Mandalore's own side | `seal failing` (the stream's commits couldn't be sealed), `invalid destination`, `invalid object name`, `object over the limit` |
 | `backlog` | The destination's backlog went over its cap | `backlog dropped`, `waiting for a new generation` |
 | `other` | Anything else | none |
+
+An S3 detail names the error code only when it is one S3 defines; any
+other code is the server's own text and shows as the status alone.
 
 A failure of the shipper's own state (the spool or `upkeep.db`) logs
 `<stream>: backup: upload failing; retrying`, as before.

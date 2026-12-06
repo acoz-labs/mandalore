@@ -496,6 +496,9 @@ func (s *sftpStore) connect() error {
 	client, err := sftp.NewClient(conn)
 	if err != nil {
 		conn.Close()
+		if class, _ := classify(err); class != ClassNetwork && class != ClassTimeout {
+			err = fmt.Errorf("%w: %w", errNoSFTP, err)
+		}
 		return fmt.Errorf("sftp session: %w", err)
 	}
 	raw.SetDeadline(time.Time{})

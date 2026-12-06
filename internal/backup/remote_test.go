@@ -195,6 +195,8 @@ type sftpOptions struct {
 	// refuseWrites serves an in-memory file system whose writes fail with
 	// this status message (permission denied).
 	refuseWrites string
+	// noSubsystem refuses the SFTP subsystem.
+	noSubsystem bool
 }
 
 func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
@@ -297,7 +299,7 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 					}
 					go func() {
 						for req := range in {
-							ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp"
+							ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" && !o.noSubsystem
 							req.Reply(ok, nil)
 							if ok {
 								if o.inMemory || o.refuseWrites != "" {

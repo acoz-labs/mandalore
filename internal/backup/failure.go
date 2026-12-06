@@ -92,6 +92,7 @@ var (
 	errWaitingNewGen    = errors.New("waiting for a new generation after its backlog was dropped")
 	errSealFailing      = errors.New("the stream's newest commits couldn't be sealed")
 	errChangedWhileRead = errors.New("sftp: object changed while read")
+	errNoSFTP           = errors.New("the server refused the sftp subsystem")
 )
 
 // credentialsError is a destination whose secret is missing or unusable.
@@ -136,8 +137,10 @@ func (e *s3StatusError) Error() string {
 	return fmt.Sprintf("s3 %s: status %d", e.op, e.status)
 }
 
+// detail names the code only from s3Codes: any other is the server's own
+// text, which a health message would carry into an agent's context.
 func (e *s3StatusError) detail() string {
-	if e.code != "" {
+	if s3AuthCodes[e.code] || s3Codes[e.code] {
 		return fmt.Sprintf("%d %s", e.status, e.code)
 	}
 	return fmt.Sprintf("status %d", e.status)
@@ -147,6 +150,13 @@ func (e *s3StatusError) detail() string {
 // were refused.
 var s3AuthCodes = map[string]bool{"AccessDenied": true, "InvalidAccessKeyId": true, "SignatureDoesNotMatch": true,
 	"ExpiredToken": true, "InvalidToken": true, "RequestTimeTooSkewed": true}
+
+// s3Codes are the other S3 error codes a detail may name.
+var s3Codes = map[string]bool{"NoSuchBucket": true, "NoSuchKey": true, "SlowDown": true, "InternalError": true,
+	"ServiceUnavailable": true, "RequestTimeout": true, "EntityTooLarge": true, "QuotaExceeded": true,
+	"AccountProblem": true, "InvalidBucketName": true, "InvalidRequest": true, "XAmzContentSHA256Mismatch": true,
+	"BadDigest": true, "MethodNotAllowed": true, "NotImplemented": true, "OperationAborted": true,
+	"PermanentRedirect": true, "TemporaryRedirect": true, "PreconditionFailed": true, "InvalidArgument": true}
 
 // sftpCodes names the SFTP status codes a server can answer with.
 var sftpCodes = map[uint32]string{2: "no such file", 3: "permission denied", 4: "failure", 5: "bad message",
@@ -186,6 +196,8 @@ func classify(err error) (class, detail string) {
 		return ClassRemoteStatus, "unreadable listing"
 	case errors.Is(err, errChangedWhileRead):
 		return ClassRemoteStatus, "object changed while read"
+	case errors.Is(err, errNoSFTP):
+		return ClassRemoteStatus, "sftp unavailable"
 	case errors.Is(err, errInvalidName):
 		return ClassLocal, "invalid object name"
 	case errors.Is(err, errTooLarge):
