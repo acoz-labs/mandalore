@@ -78,7 +78,16 @@ for path in plugins .claude-plugin; do
 done
 go mod verify
 git --version
-go test -race ./...
+# internal/server's race run took 514–542 s of Go's 600 s package limit
+# by 3.3.0, so it runs in two halves split on one pattern, -run and
+# -skip, which together run each test once: about 284 s and 257 s on
+# #407's timing run. Every other package runs under -race in one step.
+# TestRaceStepSplitsThisPackage fails if the halves stop matching
+# (#405, #407).
+packages=$(go list ./... | grep -vx 'github.com/acoz-labs/mandalore/internal/server')
+go test -race $packages
+go test -race -run '^Test[A-M]' ./internal/server/
+go test -race -skip '^Test[A-M]' ./internal/server/
 # The race detector slows memory_context several times over; on a plain build
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.
@@ -97,8 +106,8 @@ go test -race ./...
 # deadline under the race detector (#351). A trickled push body's cut-off
 # and the heap a 16 MiB push takes are measured here too (#349 PR 2).
 # bounty_prime's budget property, 750 calls on one server, runs here too
-# (#393).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestGetPagesManyLinks|TestPrimeStaysWithinBudget|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory)$' ./internal/server/
+# (#393). So do the link queue's prompt-latency tests, wall-clock (#407).
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestGetPagesManyLinks|TestPrimeStaysWithinBudget|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory|Test(Claim|Upkeep)QueueingLeavesPromptsAnswered)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/

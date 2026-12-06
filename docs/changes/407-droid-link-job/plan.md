@@ -335,9 +335,11 @@ none of them changes.
 
 This PR adds tests to `internal/server`, whose race run takes 516–523 s
 of Go's 600 s package limit. `go test -race ./...` leaves that package
-out, and the package then runs twice: `-run '^Test[A-L]'` and `-skip
-'^Test[A-L]'`. The boundary letter is chosen from measured times so each
-run stays under 360 s, 60% of the limit. The two runs are complements,
+out, and the package then runs twice: `-run '^Test[A-M]'` and `-skip
+'^Test[A-M]'`. The boundary letter is chosen from measured times so each
+run stays under 360 s, 60% of the limit: on a full race run of 541.7 s
+(load about 2), tests through `M` took 284.0 s and the rest 256.8 s;
+splitting at `L` would have left 350.2 s in the second half. The two runs are complements,
 so no test is dropped. A test beside `TestPlainBuildStepRunsEvery-
 SkippedTest` reads `bin/ci` and fails unless both runs use the same
 pattern and every other package still runs under `-race`.
