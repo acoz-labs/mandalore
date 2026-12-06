@@ -115,7 +115,7 @@ const maxReportBytes = 60 << 10
 // measured in it give the claim's whole result size.
 var claimSizeJob = func() droid.Job {
 	j := droid.Job{ID: "job-" + strings.Repeat("0", 32), Type: droid.TypeLink, Allowed: droid.Allowed(droid.TypeLink),
-		LeaseUntil: time.Date(2999, 12, 31, 23, 59, 59, 999999999, time.FixedZone("", -(9*3600 + 30*60)))}
+		LeaseUntil: time.Date(2999, 12, 31, 23, 59, 59, 999999999, time.FixedZone("", -(9*3600+30*60)))}
 	j.Limits.Revisions, j.Limits.Proposals = droid.MaxLimits.Revisions, droid.MaxLimits.Proposals
 	return j
 }()
