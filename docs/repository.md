@@ -33,8 +33,6 @@ Document any required deviation in `docs/development.md`.
 
 - `bin/ci` (either form). Healthy: exits 0 and ends with `Engine/interface
   checks and target builds passed; cross-builds are not native acceptance.`
-  It skips strict plugin validation when `claude` isn't on `PATH`, so review
-  plugin changes where `claude` is installed.
 - `bin/check-old-reader` (2.1.2 and 2.2.1 run against signets this tree
   writes) runs on the `2.x` branch, where 2.x storage changes now happen; run
   it there for any change to the 2.x signet layout, intents or sync paths. On
@@ -115,20 +113,14 @@ Document any required deviation in `docs/development.md`.
   main.
 - Merged branches are not deleted automatically; delete the branch after
   merge.
-- A `VERSION` or `plugin.json` bump means an artifact release
-  (`docs/development.md`, `docs/operations/sdlc.md`). Plugin-only changes
-  must bump `plugin.json` for installs to update, so they ship as a patch
-  release and their PR says `Refs`, not `Closes`.
-- Installed plugins track the marketplace on main (#229), so merging a plugin
-  change is its rollout. Until #229 is fixed, a plugin-touching PR merges only
-  after the owner confirms the live server supports the change.
-- The exception (the requester's ruling on #250): a wording-only plugin change
-  that applies only when the server lists a tool may merge on the reviewer's
-  posted evidence from the live server's version: `tools/list` without that
-  tool, and the diff. The wording is inert there, so no call fails and nothing
-  changes. A plugin change that alters hooks or `.mcp.json`, or calls a tool
-  unconditionally, still waits for the requester's confirmation after the
-  server upgrade.
+- A `VERSION` bump means an artifact release (`docs/development.md`,
+  `docs/operations/sdlc.md`).
+- The Claude plugin and its marketplace entry were removed (#229) once the
+  live server ran 3.0; harnesses connect by MCP URL and fit from the Creed.
+  The rules for plugin changes (a `plugin.json` bump per change, merging
+  only after the owner confirmed the live server, the #250 wording
+  exception) ended with it. `bin/ci` fails if `plugins/` or
+  `.claude-plugin/` comes back.
 - `bin/sdlc-release` nominates only commits that contain the PR's merge
   commit, so a pre-merge candidate's binary always differs at release in its
   embedded `source_commit`. Builds are reproducible (`-trimpath`,
@@ -210,18 +202,22 @@ Document any required deviation in `docs/development.md`.
   inspects or changes Claude Code configuration, including any `claude mcp`
   command. A temporary `HOME` alone isn't enough: Claude Code still uses the
   real login when `CLAUDE_CONFIG_DIR` is unset. Native OAuth runs keep
-  `mcpOAuth` state in the login keychain; run `claude mcp logout
-  plugin:mandalore:mandalore` before and after, only inside that isolation.
+  `mcpOAuth` state in the login keychain; run `claude mcp logout NAME` for
+  the server under test (it was `plugin:mandalore:mandalore` while the
+  plugin existed) before and after, only inside that isolation.
 - Claude Code (2.1.310) revokes on `claude mcp logout`: refresh token first,
   then access token, with `client_id` in the form.
 - Claude Code `mcp_tool` hooks inject only JSON
   `hookSpecificOutput.additionalContext`, not plain text. `mcp_tool` on
   `SessionStart` errors at every launch, whatever the matcher.
-- Claude Code (2.1.310) drops a `plugin:` MCP server when a claude.ai
-  connector has the same normalized URL, and `mcp_tool`'s `server` is an
-  exact name with no `user_config` substitution, so plugin hooks can't follow
-  a renamed or synced server. Fix it with `deniedMcpServers` for the
-  connector (#201).
+- While the 2.x plugin existed (removed in #229), Claude Code (2.1.310)
+  dropped its `plugin:` MCP server when a claude.ai connector had the same
+  normalized URL, and `mcp_tool`'s `server` is an exact name with no
+  `user_config` substitution, so hooks can't follow a renamed or synced
+  server; `deniedMcpServers` for the connector fixed it (#201). An install
+  that adds the server itself as an HTTP MCP server and also has the
+  connector still denies the synced connector, so writes stay on its own
+  installation.
 - The claude.ai connector syncs into `claude mcp list`, so guards ignore
   `claude.ai …` lines and match keychain `mcpOAuth` entries by `serverUrl`.
   Headless Macs need `claude mcp login --no-browser` under a pty.

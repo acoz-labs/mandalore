@@ -14,8 +14,8 @@ Git checkouts and pushed each to a remote, moves to 3.0 with
 `mandalore migrate from-2x` ([Moving from 2.x](#moving-from-2x)).
 
 The server includes its own OAuth 2.1 authorization server with owner passkey
-approval (#161) and serves foundlings (#162). The Claude plugin comes with
-#163. The cutover from 1.x clones ([migration-2.0.md](migration-2.0.md)) runs
+approval (#161) and serves foundlings (#162). The 2.x Claude plugin (#163)
+was removed after 3.0.0 (#229). The cutover from 1.x clones ([migration-2.0.md](migration-2.0.md)) runs
 on a 2.x release; a 1.x user reaches 3.0 through 2.x.
 [Running it](#running-it) covers launchd and Docker; the deployment guides cover
 a [work laptop on loopback](deploy/local.md) and a
@@ -341,7 +341,7 @@ format 1 column applies to 2.x checkouts:
 `memory_context` (`event`: `session-start` or 2.x's `start`, `prompt` or
 `pre-compact`, optional `prompt`, optional `budget_bytes` 256–4096, default
 2048, optional `session`, `shape`, `bounty` and `creed_version`) answers a
-harness's hooks; the 2.x Claude plugin's hooks keep working. It returns Claude Code hook output JSON,
+harness's hooks. It returns Claude Code hook output JSON,
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"..."}}`
 (`SessionStart` for `start`), because Claude Code adds an `mcp_tool` hook's
 `additionalContext` to context but not its plain text. The budget applies to
@@ -391,7 +391,7 @@ harness's hooks; the 2.x Claude plugin's hooks keep working. It returns Claude C
   until the record is revised, and the scopes are listed once. The server
   keeps this in memory only, per installation, client scope and session, for
   up to 1,024 sessions of up to 512 revisions each, each forgotten after 12
-  hours idle; a restart forgets them all. The Claude plugin sends Claude
+  hours idle; a restart forgets them all. The 2.x Claude plugin sent Claude
   Code's session ID from 2.1.1 on
   ([#228](https://github.com/acoz-labs/mandalore/issues/228)), which stays the
   same across `--resume`.
@@ -902,8 +902,8 @@ the token authorizes every request, and the server keeps no session table, so a
 restart doesn't end a session. The sessionless protocol `2026-07-28` has no
 transport session, so its writes record `null`, as every write did before 2.4.0.
 Claude Code uses `2026-07-28`, so its writes record `null`. Where an ID is
-recorded, it isn't the Claude Code session ID that the plugin's prompt hook sends
-to `memory_context`: a connection gets a new ID after `--resume`, a reconnect or
+recorded, it isn't the Claude Code session ID that a prompt hook sends to
+`memory_context`: a connection gets a new ID after `--resume`, a reconnect or
 a restart of the client, and subagents share their process's connection. Saying
 which agent session wrote a record on sessionless MCP is
 [#258](https://github.com/acoz-labs/mandalore/issues/258).

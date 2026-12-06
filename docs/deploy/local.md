@@ -96,8 +96,8 @@ reaches processes inside the container, so a container on a laptop uses OAuth:
 
 ## 4. Connect Claude Code
 
-Give the Mandalore Claude plugin the server URL `http://127.0.0.1:8730/mcp` when
-it asks at install. Without the plugin, add the server directly:
+Add the server to Claude Code as an HTTP MCP server, then fit it from the
+Creed ([connect](../../README.md#connect)):
 
 ```sh
 claude mcp add --transport http mandalore http://127.0.0.1:8730/mcp

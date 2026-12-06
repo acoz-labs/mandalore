@@ -33,7 +33,7 @@ sequence and scope; issue creation is not implementation or acceptance.
 [#168](https://github.com/acoz-labs/mandalore/issues/168) tracks 2.0, following
 the [design](design/2.0.md): a single-writer [server](server.md) (#167), built-in
 OAuth and owner passkeys (#161), foundlings on the server (#162), one
-Claude plugin and its skills (#163, retired after 3.0.0), the
+Claude plugin and its skills (#163, removed after 3.0.0 in #229), the
 [1.x cutover](migration-2.0.md) (#164) and packaging (#165). Each is a reviewed
 merge with no release; #166 accepts and publishes 2.0.0. Codex, Pi and Hermes
 plugins are paused until they're ported to the server model.
