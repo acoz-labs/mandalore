@@ -24,8 +24,8 @@ import (
 // CompileInput is memory_compile's input.
 type CompileInput struct {
 	Seeds       []string `json:"seeds,omitempty" jsonschema:"Record IDs to start from, at most 16."`
-	Query       string   `json:"query,omitempty" jsonschema:"Full-text query, at most 2048 bytes: its 5 best records start the compile. Every scope unless scope is given."`
-	Scope       *Scope   `json:"scope,omitempty" jsonschema:"A bounty (project, account or task scope): its project-state records and 5 newest records start the compile, and a query searches only it."`
+	Query       string   `json:"query,omitempty" jsonschema:"Full-text query, at most 2048 bytes: its 5 best records start the compile. Every scope; with scope, the bounty's records first."`
+	Scope       *Scope   `json:"scope,omitempty" jsonschema:"A bounty (project, account or task scope): its project-state records and 5 newest records start the compile last. With a query, the query searches every scope, the bounty's records first."`
 	Hops        *int     `json:"hops,omitempty" jsonschema:"How many links to follow from a start, 1–3; default 2."`
 	BudgetBytes *int     `json:"budget_bytes,omitempty" jsonschema:"The most bytes the answer takes, 2048–32768; default 16384."`
 }
@@ -293,7 +293,7 @@ func walk(q querier, g compileState, seeds map[string]float64, hops int, edges m
 // a query, the backfill, then the scope tier (a bounty's state and newest
 // records and what they reach). Each tier walks on its own, through every
 // record; a record is placed in the first tier that reached it, once.
-func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead, scope map[string]float64, hops int) (compileTraversal, error) {
+func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead, scope map[string]float64, ranked []string, hops int) (compileTraversal, error) {
 	out := compileTraversal{edges: map[string][]compileEdge{}}
 	placed := map[string]bool{}
 	place := func(records []*reached) {
@@ -314,7 +314,7 @@ func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead,
 	}
 	if strings.TrimSpace(in.Query) != "" {
 		// backfill marks what it places itself, as it goes.
-		records, err := s.store.db.backfill(q, g, in, placed, scope, out.edges)
+		records, err := s.store.db.backfill(q, g, in, ranked, placed, scope, out.edges)
 		if err != nil {
 			return out, err
 		}
@@ -342,26 +342,16 @@ func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead,
 // scope tier's seeds (a bounty's state and newest records) are never
 // taken as neighbours: they stay in their tier, counted as omitted if the
 // backfill leaves them no room.
-func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, placed map[string]bool, scopeSeeds map[string]float64, edges map[string][]compileEdge) ([]*reached, error) {
-	f := searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: in.Scope == nil, Limit: compileBackfillPieces}
-	if in.Scope != nil {
-		f.Scopes = []string{scopeKey(*in.Scope)}
-	}
-	pieces, err := searchindex.Keyword(bg, q, in.Query, f)
-	if err != nil {
-		return nil, err
-	}
-	var hits []string
-	seen := map[string]bool{}
-	for _, p := range pieces {
-		id := p.OwnerID
-		if seen[id] {
-			continue
+//
+// With a scope too, hits is the compile's one ranking (queryRanking);
+// without one, the backfill reads its own, in every scope.
+func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, hits []string, placed map[string]bool, scopeSeeds map[string]float64, edges map[string][]compileEdge) ([]*reached, error) {
+	if in.Scope == nil {
+		pieces, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, Limit: compileBackfillPieces})
+		if err != nil {
+			return nil, err
 		}
-		seen[id] = true
-		if hs, ok := g.heads[id]; ok && sameHeads(revisionIDs(hs), g.states[id].ContentHeads) {
-			hits = append(hits, id)
-		}
+		hits = recordsOf(g, pieces)
 	}
 	var out []*reached
 	taken := 0
@@ -556,7 +546,11 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 		return out, errors.New("memory_compile needs a SQLite signet")
 	}
 	err := s.store.withGraph(func(g compileState) error {
-		lead, scope, err := s.compileSeeds(g, in)
+		ranked, err := s.queryRanking(g, in)
+		if err != nil {
+			return err
+		}
+		lead, scope, err := s.compileSeeds(g, in, ranked)
 		if err != nil {
 			return err
 		}
@@ -564,7 +558,7 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 			afterCompileGraph()
 		}
 		return s.store.db.inGraph(g, func(q querier) error {
-			t, err := s.compileTiers(q, g, in, lead, scope, hops)
+			t, err := s.compileTiers(q, g, in, lead, scope, ranked, hops)
 			if err != nil {
 				return err
 			}
@@ -581,7 +575,10 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 // best records at 1.0 down to 0.6 by rank. The scope tier: a bounty's
 // project-state records at 1.0 and its 5 newest other records at 0.7. A
 // record from several in one tier keeps its best.
-func (s *Service) compileSeeds(g compileState, in CompileInput) (lead, scope map[string]float64, err error) {
+//
+// With a query and a scope, the query's records are the first
+// compileQuerySeeds of ranked, the compile's one ranking (queryRanking).
+func (s *Service) compileSeeds(g compileState, in CompileInput, ranked []string) (lead, scope map[string]float64, err error) {
 	lead, scope = map[string]float64{}, map[string]float64{}
 	seeds := lead
 	add := func(id string, score float64) { seeds[id] = max(seeds[id], score) }
@@ -595,9 +592,11 @@ func (s *Service) compileSeeds(g compileState, in CompileInput) (lead, scope map
 		add(id, 1.0)
 	}
 	if strings.TrimSpace(in.Query) != "" {
-		ids, err := s.store.db.querySeeds(g, in.Query, in.Scope)
-		if err != nil {
-			return nil, nil, err
+		ids := ranked[:min(len(ranked), compileQuerySeeds)]
+		if in.Scope == nil {
+			if ids, err = s.store.db.querySeeds(g, in.Query); err != nil {
+				return nil, nil, err
+			}
 		}
 		for i, id := range ids {
 			add(id, 1.0-0.1*float64(i))
@@ -626,37 +625,123 @@ func (s *Service) compileSeeds(g compileState, in CompileInput) (lead, scope map
 	return lead, scope, nil
 }
 
-// querySeeds are the records of a query's best full-text pieces (#393):
-// Keyword's own order over at most KeywordLimit record pieces, in every
-// scope or in one; a piece counts while its record is visible with its
-// effective heads indexed. The first compileQuerySeeds distinct records.
-func (b *sqliteStore) querySeeds(g compileState, query string, scope *Scope) ([]string, error) {
+// querySeeds are the records of a query's best full-text pieces (#393)
+// with no scope: Keyword's own order over at most KeywordLimit record
+// pieces in every scope; a piece counts while its record is visible with
+// its effective heads indexed. The first compileQuerySeeds distinct
+// records.
+func (b *sqliteStore) querySeeds(g compileState, query string) ([]string, error) {
 	return readTx(b, func(q querier) ([]string, error) {
-		f := searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: scope == nil, Limit: searchindex.KeywordLimit}
-		if scope != nil {
-			f.Scopes = []string{scopeKey(*scope)}
-		}
-		hits, err := searchindex.Keyword(bg, q, query, f)
+		hits, err := searchindex.Keyword(bg, q, query, searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, Limit: searchindex.KeywordLimit})
 		if err != nil {
 			return nil, err
 		}
-		var out []string
-		seen := map[string]bool{}
-		for _, h := range hits {
-			if seen[h.OwnerID] || len(out) == compileQuerySeeds {
-				continue
-			}
-			hs, ok := g.heads[h.OwnerID]
-			// The index holds the content heads; while they aren't the
-			// effective heads it holds text not yet in effect.
-			if !ok || !sameHeads(revisionIDs(hs), g.states[h.OwnerID].ContentHeads) {
-				continue
-			}
-			seen[h.OwnerID] = true
-			out = append(out, h.OwnerID)
-		}
-		return out, nil
+		ids := recordsOf(g, hits)
+		return ids[:min(len(ids), compileQuerySeeds)], nil
 	})
+}
+
+// recordsOf is pieces' distinct records in the pieces' order, each at its
+// best piece, keeping those visible with their effective heads indexed:
+// while the index holds other heads it holds text not yet in effect.
+func recordsOf(g compileState, pieces []searchindex.Hit) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range pieces {
+		id := p.OwnerID
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if hs, ok := g.heads[id]; ok && sameHeads(revisionIDs(hs), g.states[id].ContentHeads) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// compileRerank is how many of a query-and-scope compile's best in-scope
+// records search's keyword ranker reorders (evaluation fix 2, #393).
+var compileRerank = 100
+
+// queryRanking is a compile's one full-text ranking when it has both a
+// query and a scope (evaluation fix 2, #393; nil otherwise). The query
+// seeds are its first compileQuerySeeds records and the backfill walks
+// the rest. Records inside the scope, by graph placement, come first, then
+// the rest, each group in Keyword's order at its best piece. The in-scope
+// group comes from its own read (the scope's pieces and the unscoped ones
+// of move-conflicted records), so better pieces in other scopes never push
+// it past its read limit; only other scopes' move-conflicted records share
+// that limit. Any in-scope record the all-scope read finds is merged in;
+// today the index's scope and graph placement agree, so that adds nothing,
+// but the partition doesn't depend on it. Its best compileRerank records
+// are then reordered by search's keyword ranker over those records alone.
+func (s *Service) queryRanking(g compileState, in CompileInput) ([]string, error) {
+	if in.Scope == nil || strings.TrimSpace(in.Query) == "" {
+		return nil, nil
+	}
+	scope := *in.Scope
+	return readTx(s.store.db, func(q querier) ([]string, error) {
+		record := []string{searchindex.ClassRecord}
+		inside, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, Scopes: []string{scopeKey(scope)}, Unscoped: true, Limit: compileBackfillPieces})
+		if err != nil {
+			return nil, err
+		}
+		everywhere, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, AllScopes: true, Limit: compileBackfillPieces})
+		if err != nil {
+			return nil, err
+		}
+		inScope := func(p searchindex.Hit) bool { return g.states[p.OwnerID].Placement.In(scope) }
+		var mine, theirs []searchindex.Hit
+		for _, p := range inside {
+			if inScope(p) {
+				mine = append(mine, p)
+			}
+		}
+		for _, p := range everywhere {
+			if inScope(p) {
+				mine = append(mine, p)
+			} else {
+				theirs = append(theirs, p)
+			}
+		}
+		// A piece both reads returned sorts twice (with the same order
+		// keys, since both reads rank alike); recordsOf keeps the record at
+		// its first place.
+		sort.SliceStable(mine, func(i, j int) bool { return searchindex.Before(mine[i], mine[j]) })
+		return append(s.rerank(g, in.Query, scope, recordsOf(g, mine)), recordsOf(g, theirs)...), nil
+	})
+}
+
+// rerank reorders the first compileRerank of a scope's ranked records as
+// keyword-only search does (Store.Recall's ranking, the scope exact), with
+// its statistics over those records alone: its current matches in its
+// order, then the others among them (conflicts, which count toward the
+// statistics as in search, and records its terms don't match) in their
+// order, then the records after them unchanged.
+func (s *Service) rerank(g compileState, query string, scope Scope, ids []string) []string {
+	top := ids[:min(len(ids), compileRerank)]
+	if len(top) == 0 {
+		return ids
+	}
+	heads := make(map[string][]Revision, len(top))
+	for _, id := range top {
+		// recallHeads sorts a conflict's heads in place; g is shared.
+		heads[id] = append([]Revision{}, g.heads[id]...)
+	}
+	p := s.store.recallHeads(Query{Text: query, Scope: scope, ExactScope: true, Limit: len(top)}, Packet{}, heads, g.states)
+	out := make([]string, 0, len(ids))
+	done := map[string]bool{}
+	for _, r := range p.Current {
+		out = append(out, r.RecordID)
+		done[r.RecordID] = true
+	}
+	for _, id := range top {
+		if !done[id] {
+			out = append(out, id)
+		}
+	}
+	return append(out, ids[len(top):]...)
 }
 
 // scopeText is a scope as the compile writes it.

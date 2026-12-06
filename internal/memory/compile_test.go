@@ -306,7 +306,11 @@ func TestCompileSeeds(t *testing.T) {
 		var seeds map[string]float64
 		err := g.store.traverse(func(st compileState) (map[string]float64, error) {
 			// Both tiers, merged as one map: this test is about who seeds.
-			lead, scope, err := g.compileSeeds(st, in)
+			ranked, err := g.queryRanking(st, in)
+			if err != nil {
+				return nil, err
+			}
+			lead, scope, err := g.compileSeeds(st, in, ranked)
 			seeds = lead
 			for id, sc := range scope {
 				seeds[id] = max(seeds[id], sc)
@@ -501,6 +505,8 @@ func TestCompileIsDeterministic(t *testing.T) {
 		"seeds": {Seeds: []string{g.ids["a"], g.ids["b"]}},
 		"scope": {Scope: &orchard},
 		"query": {Query: "body of record"},
+		// x, outside the bounty, matches too (evaluation fix 2, #393).
+		"query+scope": {Query: "body of record", Scope: &orchard},
 	}
 	first := map[string]string{}
 	for name, in := range inputs {
@@ -523,7 +529,7 @@ func TestCompileIsDeterministic(t *testing.T) {
 	// every result, and a new bounty's label.
 	g.link("y", "because", "z")
 	nameBounty(t, g.Service, Scope{Kind: "task", ID: "pruning"})
-	same("seeds", "scope", "query")
+	same("seeds", "scope", "query", "query+scope")
 	// Writes that change searchable text: a record and a journal entry in
 	// another bounty, and a puck's html block.
 	g.add("w", &shed, "")
@@ -596,7 +602,7 @@ func TestCompileStaysWithinBudget(t *testing.T) {
 		}
 		for range 60 {
 			in := CompileInput{}
-			switch rng.IntN(3) {
+			switch rng.IntN(4) {
 			case 0:
 				for range 1 + rng.IntN(4) {
 					in.Seeds = append(in.Seeds, ids[rng.IntN(len(ids))])
@@ -606,6 +612,11 @@ func TestCompileStaysWithinBudget(t *testing.T) {
 			case 1:
 				in.Query = clipRunes(text(5+rng.IntN(3000)), 2040)
 			case 2:
+				in.Scope = scopes[1+rng.IntN(2)]
+			case 3:
+				// A query and a scope: records in other scopes match too
+				// (evaluation fix 2, #393).
+				in.Query = clipRunes(text(5+rng.IntN(3000)), 2040)
 				in.Scope = scopes[1+rng.IntN(2)]
 			}
 			hops, budget := 1+rng.IntN(3), 2048+rng.IntN(32768-2048+1)

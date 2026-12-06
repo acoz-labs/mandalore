@@ -532,10 +532,18 @@ the upgrade; take a backup before upgrading.
 
 `memory_compile` (read, 3.2, #393) answers "why", "what depends on this"
 and "what's the whole picture" with one Markdown text. It starts from
-`seeds` (up to 16 record IDs), a `query` (full-text hits, the best five,
-in every scope unless `scope` is given) or a `scope` (the bounty's
-project-state records and its five newest others), and follows shown
-links both ways for `hops` (1–3, default 2).
+`seeds` (up to 16 record IDs), a `query` (full-text hits in every scope,
+the best five) or a `scope` (the bounty's project-state records and its
+five newest others), and follows shown links both ways for `hops` (1–3,
+default 2).
+
+With both `query` and `scope`, the query's hits rank the bounty's records
+first (a record moved into the bounty counts, as does one whose
+conflicting moves name it), then every other scope's, each group in
+full-text order. The bounty's best 100 matches are reordered as a
+`search` without an embedder orders them, ranked among themselves; its
+matches below them keep full-text order. The query's best five, and the
+further hits below, both follow this order.
 
 Records come in tiers, packed in order:
 
@@ -572,7 +580,8 @@ when either cap applied. A seed that isn't
 a visible record is `input.invalid`.
 
 The same seeds or scope give the same bytes while memory is unchanged. A
-query's hits and further hits come from the full-text index, which any
+query's hits and further hits come from the full-text index in every
+scope, which any
 change to searchable text anywhere can reorder among near-ties, so a
 query compile is stable only while that index is. `mandalore call memory_compile` takes
 the same input and prints the same envelope, with a closing newline

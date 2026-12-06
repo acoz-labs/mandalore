@@ -114,7 +114,7 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # graphs, its spec bound (p95 under 200 ms at 16 KiB on 5,000 records and
 # 15,000 links) and its link-row guard (#393). TestPlainStepRunsTheRaceSkippedTests fails if this
 # pattern misses a test that skips under -race.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileLatencyOnLargeSignet|TestCompileWorkDoesNotGrowWithSignet)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileLatencyOnLargeSignet|TestCompileLatencyOnABigBounty|TestCompileWorkDoesNotGrowWithSignet)$' ./internal/memory/
 # An adoption commit's slice holds the signet's writer under a second, and
 # saves keep working while a 64 MiB first sync commits in slices, and a
 # slice's cost doesn't grow with the signet: wall-clock,
