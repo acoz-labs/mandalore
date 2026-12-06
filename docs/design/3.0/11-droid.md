@@ -327,10 +327,13 @@ evaluation.
   `served` (record IDs, heads and candidates' IDs, no text) and its
   inputs become `{}`; withdrawal rests are appended there. Every rest
   and hold-back read scans the link job history, two of them under the
-  signet lock, so finished rows stay small: beside 8,000 earlier link
-  jobs on 5,000 records the queue's insert holds the lock 55 ms and
-  `signet_status` takes 156 ms. The cost still grows with the history;
-  an index would bound it.
+  signet lock, so finished rows stay small. Beside 8,000 earlier link
+  jobs built through the real code, one in ten failed, on 5,000 records,
+  the queue's insert held the lock 282 ms and `signet_status` took
+  665 ms (3.3.0's second code review; rows seeded directly measured 55 ms
+  and 156 ms, understating real rows). The hold-back read also scans
+  every failed link job. The cost still grows with the history; an
+  index would bound it.
 
 ## Reasons
 

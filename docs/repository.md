@@ -483,8 +483,22 @@ Document any required deviation in `docs/development.md`.
   come after `inputs`, so every scan that filters on them read each
   link job's input (up to 48 KiB) until finished jobs dropped theirs
   (#407 review M1). Keep what a scan filters or reads out of a large
-  earlier column, and remember that SQLite's JSON loses its subtype
-  through a subquery: wrap it in `json()`.
+  earlier column: a finished row keeps its bulk at the end (a compacted
+  link job's `outcome.served`) and a small `inputs`, so history queries
+  stay on each row's first page. SQLite's JSON loses its subtype through
+  a subquery: wrap it in `json()`.
+- Rows seeded straight into a table understate what the real code
+  leaves: 3.3.0's history test seeded finished link jobs in one batch and
+  measured 16 ms and 46 ms, where a history built through the real
+  queue, claim, report and lease expiry cost 2.5 to 4 times as much
+  (#407 code review round 2). Measure a history's cost through the real
+  claim, report and expire code, with failed jobs among them, and seed
+  directly only for a guard that counts rows.
+- An absolute-time assert in `bin/ci`'s plain step for a bound the spec
+  doesn't set sits at the edge under load and on real data
+  (`TestLinkHistoryKeepsTheLockShort`'s 40 ms and 100 ms, #407 round 2).
+  Prefer a ratio between history sizes or a count of the rows a read
+  touches, and keep any time assert a loose tripwire.
 - A started test server runs every upkeep task once at start, the droid
   queue among them, so a test that counts queued jobs or exercises a
   claim's own queueing uses a server that isn't started, serving
