@@ -539,12 +539,12 @@ func TestDatabaseCheckRefusesBadLinks(t *testing.T) {
 		"two withdrawals in a row": {event("lev-x", "NULL", "withdraw", "''"), event("lev-y", "'lev-x'", "withdraw", "''")},
 		"an event of another link": {link("lnk-x", "because", "NULL", "at"), event("lev-x", "NULL", "withdraw", "''"),
 			"INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) SELECT 'lev-y', 'lnk-x', 'lev-x', 'restore', '', write_id" + latest},
-		"a link ID that isn't an identifier": {link("Lnk Bad", "because", "NULL", "at")},
+		"a link ID that isn't an identifier":   {link("Lnk Bad", "because", "NULL", "at")},
 		"an event ID that isn't an identifier": {event("Lev Bad", "NULL", "withdraw", "''")},
 		// Two events naming each other, as only a crafted archive (with
 		// deferred foreign keys) could hold (#392 review low).
 		"events with no first event": {"BEGIN; PRAGMA defer_foreign_keys = ON; " + event("lev-x", "'lev-y'", "withdraw", "''") + "; " + event("lev-y", "'lev-x'", "restore", "''") + "; COMMIT"},
-		"two current equal links": {"INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at) SELECT 'lnk-x', '$A', '$B', 'refines', write_id, at" + latest},
+		"two current equal links":    {"INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at) SELECT 'lnk-x', '$A', '$B', 'refines', write_id, at" + latest},
 	}
 	for name, stmts := range plants {
 		t.Run(name, func(t *testing.T) {
