@@ -18,7 +18,7 @@ import (
 // queue takes to build the jobs for 448 unlinked records of a 5,000-record
 // signet, and signet_status's p50 and p95 there. Every record carries the
 // word "garden", so each candidate query matches all 5,000 records: the
-// worst case. It runs only when MANDALORE_LINK_TIMING=1, on a plain build.
+// worst case, with 2 KiB bodies, all of which the query reads. It runs only when MANDALORE_LINK_TIMING=1, on a plain build.
 func TestLinkBackfillTimes(t *testing.T) {
 	if os.Getenv("MANDALORE_LINK_TIMING") != "1" {
 		t.Skip("set MANDALORE_LINK_TIMING=1 to measure")
@@ -40,7 +40,7 @@ func TestLinkBackfillTimes(t *testing.T) {
 	for i := range records {
 		pick := func(k int) string { return words[(i*k+k)%len(words)] }
 		w := memory.Write{Kind: "fact", Summary: fmt.Sprintf("Garden note %d: %s %s %s", i, pick(3), pick(7), pick(11)),
-			Body:  strings.Repeat(fmt.Sprintf("The garden's %s by the %s, with %s and %s. ", pick(5), pick(13), pick(17), pick(19)), 8),
+			Body:  strings.Repeat(fmt.Sprintf("The garden's %s by the %s, with %s and %s. ", pick(5), pick(13), pick(17), pick(19)), 80)[:2048],
 			Basis: "observation", Reason: "Synthetic", Scope: &garden}
 		// Records after the first 448 each link to the one before, so
 		// exactly 448 have no link either way.
