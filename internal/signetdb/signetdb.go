@@ -28,7 +28,7 @@ const ApplicationID int32 = 0x4d534947
 var Kind = sqlstore.Kind{
 	Name:          "signet",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{schemaV1, schemaV2, schemaV3, schemaOriginIndexes, schemaAttachments, schemaAdoption, schemaDropTodos, schemaBoardChangesByElement},
+	Steps:         []sqlstore.Step{schemaV1, schemaV2, schemaV3, schemaOriginIndexes, schemaAttachments, schemaAdoption, schemaDropTodos, schemaBoardChangesByElement, schemaRecordLinks},
 }
 
 // OriginMigration is signet_meta's "origin" for a signet a migration made.

@@ -60,6 +60,11 @@ var LeftOut = map[string]string{
 	"adoption_runs":     "operational: one server's sync log, whose errors can name local paths",
 }
 
+// oldestImported is the oldest schema an archive may come from: 8, the
+// schema of every released 3.x. An earlier archive came from a pre-release
+// build.
+const oldestImported = 8
+
 // stateDirPrefix marks import_files rows that hold server state (the 2.0
 // cutover receipt), which an export leaves out.
 const stateDirPrefix = "state_dir/"
@@ -468,11 +473,18 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 		return err
 	}
 	// The archive carries exactly this schema's exported tables, each with
-	// exactly its columns.
+	// exactly its columns. An archive from an earlier released schema (8
+	// on, every 3.x release) lacks exactly the tables later steps added,
+	// which stay empty (#392).
 	want, err := exported(ctx, tx)
 	if err != nil {
 		return err
 	}
+	if m.SchemaVersion < oldestImported || m.SchemaVersion > len(signetdb.Kind.Steps) {
+		return invalid("schema %d isn't one this build imports (%d to %d)", m.SchemaVersion, oldestImported, len(signetdb.Kind.Steps))
+	}
+	later := signetdb.TablesAddedAfter(m.SchemaVersion)
+	want = slices.DeleteFunc(want, func(t string) bool { return slices.Contains(later, t) })
 	names := make([]string, 0, len(m.Tables))
 	for name := range m.Tables {
 		names = append(names, name)
