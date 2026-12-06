@@ -811,7 +811,7 @@ func TestWithdrawingOneJobLinkRestsItsEnds(t *testing.T) {
 	}
 	var withdrawn int
 	if err := f.m.Batch(func(b *memory.Batch) error {
-		return b.QueryRow("SELECT COALESCE(sum(json_array_length(outcome, '$.withdrawn')), 0) FROM droid_jobs").Scan(&withdrawn)
+		return b.QueryRow("SELECT COALESCE(sum(json_array_length(inputs, '$.withdrawn')), 0) FROM droid_jobs WHERE type = 'link' AND state = 'done'").Scan(&withdrawn)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -909,46 +909,51 @@ func TestLinkQueueDropsARecordRevisedMeanwhile(t *testing.T) {
 	}
 }
 
-// Q4 (#407): a finished link job's stored input keeps each record's ID,
-// heads and candidates' IDs, and no record or candidate text: on a report
-// (done) and on a third lapsed lease (failed). Withdraw-by-job works on the
-// compacted job; the rests and hold-back tests above run on compacted jobs.
+// Q4 and code review M1 (#407): a finished link job keeps, as its
+// outcome's served, each record's ID, heads and candidates' IDs, and its
+// inputs become {}; the stored row holds no record or candidate text. On a
+// report (done) and on a third lapsed lease (failed). Withdraw-by-job
+// works on the finished job, its rest going into the small inputs; the
+// rest and hold-back tests above all run on finished jobs.
 func TestFinishedLinkJobInputIsCompacted(t *testing.T) {
 	f := newFixture(t)
-	stored := func(jobID string) (string, string) {
+	stored := func(jobID string) (string, string, string) {
 		t.Helper()
-		var inputs, state string
+		var inputs, outcome, state string
 		if err := f.m.Batch(func(b *memory.Batch) error {
-			return b.QueryRow("SELECT inputs, state FROM droid_jobs WHERE job_id = ?", jobID).Scan(&inputs, &state)
+			return b.QueryRow("SELECT inputs, outcome, state FROM droid_jobs WHERE job_id = ?", jobID).Scan(&inputs, &outcome, &state)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return inputs, state
+		return inputs, outcome, state
 	}
-	compacted := func(served LinkInput, inputs string) {
+	compacted := func(served LinkInput, inputs, outcome string) {
 		t.Helper()
-		var got struct {
-			Records []map[string]json.RawMessage `json:"records"`
+		if inputs != "{}" {
+			t.Fatalf("a finished job's inputs: %s", inputs)
 		}
-		var keys map[string]json.RawMessage
-		if json.Unmarshal([]byte(inputs), &keys) != nil || len(keys) != 1 || json.Unmarshal([]byte(inputs), &got) != nil || len(got.Records) != len(served.Records) {
-			t.Fatalf("stored input: %s", inputs)
+		var got struct {
+			Served []map[string]json.RawMessage `json:"served"`
+		}
+		if json.Unmarshal([]byte(outcome), &got) != nil || len(got.Served) != len(served.Records) {
+			t.Fatalf("outcome: %s", outcome)
 		}
 		for i, r := range served.Records {
 			want, _ := json.Marshal(map[string]any{"record_id": r.RecordID, "heads": r.Heads, "candidates": r.Candidates})
-			have, _ := json.Marshal(got.Records[i])
+			have, _ := json.Marshal(got.Served[i])
 			if string(have) != string(want) {
 				t.Fatalf("record %d stored as %s, want %s", i, have, want)
 			}
 		}
+		row := inputs + outcome
 		for _, r := range served.Records {
-			if strings.Contains(inputs, r.Summary) || strings.Contains(inputs, r.Body) {
-				t.Fatalf("a record's text stayed: %s", inputs)
+			if strings.Contains(row, r.Summary) || strings.Contains(row, r.Body) {
+				t.Fatalf("a record's text stayed: %s", row)
 			}
 		}
 		for _, c := range served.Candidates {
-			if strings.Contains(inputs, c.Summary) {
-				t.Fatalf("a candidate's text stayed: %s", inputs)
+			if strings.Contains(row, c.Summary) {
+				t.Fatalf("a candidate's text stayed: %s", row)
 			}
 		}
 	}
@@ -959,14 +964,17 @@ func TestFinishedLinkJobInputIsCompacted(t *testing.T) {
 	if err != nil || len(out.Links) != 1 {
 		t.Fatalf("report: %+v, %v", out, err)
 	}
-	inputs, state := stored(job.ID)
+	inputs, outcome, state := stored(job.ID)
 	if state != "done" {
 		t.Fatalf("state %s", state)
 	}
-	compacted(in, inputs)
+	compacted(in, inputs, outcome)
 	w, err := f.m.WithdrawJobLinks(job.ID, "after compaction")
 	if err != nil || !slices.Equal(w.Withdrawn, out.Links) {
-		t.Fatalf("withdraw_job on a compacted job: %+v, %v", w, err)
+		t.Fatalf("withdraw_job on a finished job: %+v, %v", w, err)
+	}
+	if inputs, _, _ = stored(job.ID); !strings.HasPrefix(inputs, `{"withdrawn":[{"at":`) {
+		t.Fatalf("the rest after withdraw_job: %s", inputs)
 	}
 	// A failed job: a new record, leased three times without a report.
 	if _, err := f.m.Remember(memory.Write{Kind: "fact", Summary: "The shed door is green", Body: "Green paint, last spring.", Basis: "observation", Reason: "Synthetic", Scope: &garden}); err != nil {
@@ -983,11 +991,11 @@ func TestFinishedLinkJobInputIsCompacted(t *testing.T) {
 		failedJob = id
 	}
 	served := f.failLinkJob()
-	inputs, state = stored(failedJob)
+	inputs, outcome, state = stored(failedJob)
 	if state != "failed" {
 		t.Fatalf("state %s", state)
 	}
-	compacted(served, inputs)
+	compacted(served, inputs, outcome)
 }
 
 // Code review L1: a record withdrawn after its job was queued, so the

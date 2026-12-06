@@ -57,9 +57,10 @@ func TestLinkBackfillTimes(t *testing.T) {
 	t.Logf("load %s; signet_status on %d records and %d link jobs: p50 %v, p95 %v", loadAverage(), records, n, times[len(times)/2], times[len(times)*95/100])
 }
 
-// seedLinkHistory inserts n finished link jobs as 3.3.0 leaves them: a
-// compacted input of 20 records with their heads and 10 candidates' IDs,
-// and an outcome with links, checked records and rejections. They
+// seedLinkHistory inserts n finished link jobs as 3.3.0 leaves them
+// (TestFinishedLinkJobInputIsCompacted pins the shape): inputs {}, and an
+// outcome with links, checked records, rejections and the served records,
+// 20 with their heads and 10 candidates' IDs each. They
 // finished 31 to 395 days ago, outside every window.
 func seedLinkHistory(t *testing.T, g *signet, from, n int, records []string, now time.Time) {
 	t.Helper()
@@ -97,8 +98,8 @@ func seedLinkHistory(t *testing.T, g *signet, from, n int, records []string, now
 					done = append(done, checked{r.RecordID, r.Heads})
 				}
 			}
-			out["links"], out["checked"], out["rejected"] = links, done, rejected
-			inputs, _ := json.Marshal(in)
+			out["links"], out["checked"], out["rejected"], out["served"] = links, done, rejected, in.Records
+			inputs := []byte("{}")
 			outcome, _ := json.Marshal(out)
 			finished := now.Add(-time.Duration(31+j%365) * 24 * time.Hour).UnixNano()
 			if _, err := b.Exec(`INSERT INTO droid_jobs (job_id, type, scope, inputs, state, leased_by, lease_count, lease_until, created_at, finished_at, outcome)
@@ -216,4 +217,28 @@ func seedTimingSignet(t *testing.T, sig testfixture.ServerSignet, records, unlin
 	t.Logf("seeded %d records in %v", records, time.Since(began))
 	return ids
 
+}
+
+// Code review M1 (#407): 2,000 finished link jobs, about four years of a
+// signet with the live one's backlog, add little to the queue insert's
+// hold on the signet lock or to signet_status, which prompt lookups wait
+// behind. Bounds: insert at most 40 ms, signet_status's median at most
+// 100 ms, on 5,000 records with 100 unlinked (measured 16 ms and 46 ms at
+// load 1.3). The history is seeded in the shape the code leaves, which
+// TestFinishedLinkJobInputIsCompacted pins. Timed, so a plain build only.
+func TestLinkHistoryKeepsTheLockShort(t *testing.T) {
+	plainBuildOnly(t)
+	sig := testfixture.NewServerSignet(t, "linkhistorybound")
+	nameBounties(t, sig, "garden")
+	ids := seedTimingSignet(t, sig, 5000, 100)
+	s, h := servedUnstarted(t, droidConfig(t, sig))
+	g := s.signets["/mcp"]
+	agent := connect(t, h, "/mcp", writeToken)
+	seedLinkHistory(t, g, 0, 2000, ids, s.now())
+	jobs, held := timedQueue(t, s, g)
+	p50, p95 := statusTimes(t, func() { okResult(t, agent, "signet_status", map[string]any{}) })
+	t.Logf("load %s; beside 2,000 earlier link jobs the insert of %d jobs held the lock %v; signet_status p50 %v, p95 %v", loadAverage(), jobs, held, p50, p95)
+	if jobs == 0 || held > 40*time.Millisecond || p50 > 100*time.Millisecond {
+		t.Fatalf("insert held %v (at most 40 ms), signet_status p50 %v (at most 100 ms)", held, p50)
+	}
 }

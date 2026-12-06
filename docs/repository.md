@@ -478,6 +478,13 @@ Document any required deviation in `docs/development.md`.
   outside `s.mu` takes it for its write, or an agent's write that lands
   meanwhile fails: the link queue's insert did, until it took `s.mu`
   (#407).
+- A column after a large one is read by walking the large one's
+  overflow pages: in `droid_jobs`, `state`, `finished_at` and `outcome`
+  come after `inputs`, so every scan that filters on them read each
+  link job's input (up to 48 KiB) until finished jobs dropped theirs
+  (#407 review M1). Keep what a scan filters or reads out of a large
+  earlier column, and remember that SQLite's JSON loses its subtype
+  through a subquery: wrap it in `json()`.
 - A started test server runs every upkeep task once at start, the droid
   queue among them, so a test that counts queued jobs or exercises a
   claim's own queueing uses a server that isn't started, serving

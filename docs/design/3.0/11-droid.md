@@ -319,8 +319,18 @@ evaluation.
   the claim isn't checked. A record that has been in 2 failed
   link jobs is held back for 7 days after the later failure, and the
   `droid` health check names the count.
-- **No schema step.** Rests and rollbacks live in the job's outcome,
-  open-job membership in its inputs, provenance in `writes.job_id`.
+- **No schema step.** Open-job membership lives in the job's inputs,
+  checked records and applied links in its outcome, provenance in
+  `writes.job_id`.
+- **Finished jobs are compacted.** When a link job is reported or fails,
+  in the same statement, its input's records are kept in the outcome as
+  `served` (record IDs, heads and candidates' IDs, no text) and its
+  inputs become `{}`; withdrawal rests are appended there. Every rest
+  and hold-back read scans the link job history, two of them under the
+  signet lock, so finished rows stay small: beside 8,000 earlier link
+  jobs on 5,000 records the queue's insert holds the lock 55 ms and
+  `signet_status` takes 156 ms. The cost still grows with the history;
+  an index would bound it.
 
 ## Reasons
 

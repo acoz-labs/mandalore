@@ -245,9 +245,12 @@ func nullable(s string) any {
 // its third lease. The caller holds the batch.
 func expire(b *memory.Batch, now time.Time) error {
 	_, err := b.Exec(`UPDATE droid_jobs SET state = CASE WHEN lease_count >= ? THEN 'failed' ELSE 'queued' END,
-		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END, outcome = CASE WHEN lease_count >= ? THEN '{"failed":"not reported in three leases"}' ELSE outcome END,
-		inputs = CASE WHEN lease_count >= ? AND type = ? THEN `+compactedInputs+` ELSE inputs END,
-		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, MaxLeases, TypeLink, nanos(now))
+		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END,
+		outcome = CASE WHEN lease_count < ? THEN outcome
+		  WHEN type = ? THEN json_set('{"failed":"not reported in three leases"}', '$.served', `+servedRecords+`)
+		  ELSE '{"failed":"not reported in three leases"}' END,
+		inputs = CASE WHEN lease_count >= ? AND type = ? THEN '{}' ELSE inputs END,
+		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, TypeLink, MaxLeases, TypeLink, nanos(now))
 	return err
 }
 

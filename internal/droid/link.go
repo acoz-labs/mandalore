@@ -92,18 +92,22 @@ func linkInput(entries []linkEntry) LinkInput {
 	return in
 }
 
-// compactedInputs is a finished link job's stored input (Q4, #407): each
-// record's ID, heads and candidates' IDs, which the rests, the hold-back
-// and a later grade need, and no record or candidate text. Every history
-// read walks finished jobs' inputs, so they must stay small. It is a SQL
-// expression over the row's inputs, so it runs in the statement that
-// finishes the job: the report's (done) and the lease expiry's (failed).
+// servedRecords is what a finished link job keeps of its input (Q4 and
+// code review M1, #407): each record's ID, heads and candidates' IDs,
+// which the hold-back and a later grade need, and no record or candidate
+// text. It goes at the end of the outcome, as served, and the row's
+// inputs become {} (later holding only withdrawal rests). In droid_jobs,
+// state, finished_at and outcome come after inputs, so a large input in a
+// finished row would make every history read walk its overflow pages; a
+// small one keeps them on the row's first page. It is a SQL expression
+// over the row's inputs, so it runs in the statement that finishes the
+// job: the report's (done) and the third lapsed lease's (failed).
 //
 // A subquery's result loses SQLite's JSON subtype, so json() restores it,
-// or records would be stored as a string.
-const compactedInputs = `json_object('records', json((SELECT json_group_array(json_object(
+// or served would be stored as a string.
+const servedRecords = `json((SELECT json_group_array(json_object(
 	'record_id', r.value ->> '$.record_id', 'heads', json(r.value -> '$.heads'), 'candidates', json(r.value -> '$.candidates')))
-	FROM json_each(inputs, '$.records') r)))`
+	FROM json_each(inputs, '$.records') r))`
 
 // visibleOnly drops from a link job's input the records and candidates
 // withdrawn since it was built, so a claim never serves their text. A
@@ -216,11 +220,11 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 		WHERE j.type = ? AND j.state = 'done' AND j.finished_at > ?`, rest, TypeLink, since); err != nil {
 		return st, err
 	}
-	if err := each(`SELECT r.value ->> '$.record_id', r.value -> '$.heads' FROM droid_jobs j, json_each(j.outcome, '$.withdrawn') w, json_each(w.value, '$.records') r
+	if err := each(`SELECT r.value ->> '$.record_id', r.value -> '$.heads' FROM droid_jobs j, json_each(j.inputs, '$.withdrawn') w, json_each(w.value, '$.records') r
 		WHERE j.type = ? AND j.state = 'done' AND (w.value ->> '$.at') > ?`, rest, TypeLink, since); err != nil {
 		return st, err
 	}
-	err = each(`SELECT r.value ->> '$.record_id', count(*), max(j.finished_at) FROM droid_jobs j, json_each(j.inputs, '$.records') r
+	err = each(`SELECT r.value ->> '$.record_id', count(*), max(j.finished_at) FROM droid_jobs j, json_each(j.outcome, '$.served') r
 		WHERE j.type = ? AND j.state = 'failed' GROUP BY 1`, func(rows *sql.Rows) error {
 		var id sql.NullString
 		var n int
@@ -512,7 +516,7 @@ func reportLinks(m *memory.Service, droid string, job *Job, actions []Action, no
 			}
 		}
 		outcome, _ := json.Marshal(out)
-		res, err := b.Exec("UPDATE droid_jobs SET state = 'done', finished_at = ?, outcome = ?, inputs = "+compactedInputs+", leased_by = NULL, lease_until = NULL WHERE job_id = ? AND state = 'leased' AND leased_by = ?",
+		res, err := b.Exec("UPDATE droid_jobs SET state = 'done', finished_at = ?, outcome = json_set(?, '$.served', "+servedRecords+"), inputs = '{}', leased_by = NULL, lease_until = NULL WHERE job_id = ? AND state = 'leased' AND leased_by = ?",
 			nanos(now), string(outcome), job.ID, droid)
 		if err != nil {
 			return err

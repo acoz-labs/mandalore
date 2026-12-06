@@ -69,7 +69,8 @@ records per job is fine.
    make the same links again at once; the rest stops that loop, and a
    corrected record or day 31 brings it back. Each withdrawal that
    withdraws at least one link appends `{at, records: [{record_id,
-   heads}]}` to the job's outcome list `withdrawn`, which the resting
+   heads}]}` to the job's list `withdrawn` (in its outcome as planned; in
+   its finished row's small `inputs` since review M1), which the resting
    rule reads. The job's own checked records keep their rest. The
    `memory_link` description, `05-mcp-surface.md`, `docs/server.md` and
    the droid design note say this beside `withdraw_job` (plan review
@@ -92,8 +93,8 @@ records per job is fine.
     in its outcome's `checked`, with heads equal to the record's
     `record_state.heads` now. A new revision changes the heads, so the
     record is offered again, as it is on the 31st day.
-  - **Rolled back** (decision 8): an entry of a link job's outcome list
-    `withdrawn` lists it with its current heads, less than 30 days after
+  - **Rolled back** (decision 8): an entry of a link job's list
+    `withdrawn` (in its `inputs` since review M1) lists it with its current heads, less than 30 days after
     that entry's `at`. Entries are only ever appended, so a later
     withdrawal never moves or erases an earlier one's rest (plan review
     M1).
@@ -262,7 +263,7 @@ records per job is fine.
     ("the job hasn't reported yet; nothing was withdrawn"), so no report
     can apply links after the owner's rollback (plan review M2). A
     `failed` job applied nothing, so the call withdraws nothing.
-  - The link events, the job's outcome update (appending to `withdrawn`,
+  - The link events, the job's update (appending to `withdrawn`,
     decision 8) and the request receipt are written in one transaction,
     so a crash can't leave the links withdrawn without their rest (plan
     review L5). A call that withdraws nothing appends nothing, so it
@@ -591,6 +592,48 @@ Findings from the plan review at `a3b9bd1`, and where each is folded:
   - a rejected action may be corrected later in the same report: only
     an action that passes counts toward a repeat;
   - a rejection quotes at most 32 bytes of an unknown `kind`.
+- **Code review round 1** (`87c5ec1`), folded:
+  - **M1 and the requester's Q4 ruling: finished link jobs are
+    compacted.** Every rest, hold-back and applied-count query reads the
+    link job history, two of them under the signet lock (`signet_status`
+    and the queue's insert), and `droid_jobs` has no index but its key. A
+    job finishes when it is reported (`done`) or its third lease lapses
+    (`failed`); a withdrawal acts on a `done` job, already compacted. In
+    the same statement that finishes it, its input's records are kept,
+    as the outcome's `served`, with only each record's ID, heads and
+    candidates' IDs (no record or candidate text), and its `inputs` become
+    `{}`. Withdrawal rests are appended to those small `inputs`. The
+    lead placed the kept content in the outcome rather than the inputs
+    (option a′): `state`, `finished_at` and `outcome` come after
+    `inputs` in the row, so a 9 KiB input made every history read walk
+    overflow pages to reach them.
+  - Measured on 5,000 records with 448 unlinked (load 1.5–3.4, plain
+    build; `TestLinkHistoryTimes` with `MANDALORE_LINK_TIMING=1`), the
+    queue insert's hold on the signet lock and `signet_status`'s median:
+
+    | Earlier link jobs | Before (reviewer) | Inputs compacted in place | Final (a′) |
+    | ---: | ---: | ---: | ---: |
+    | 0 | 11 ms / 37–41 ms | 12.5 ms / 40 ms | 11.9 ms / 40.1 ms |
+    | 2,000 | 117 ms / 281–287 ms | 49 ms / 126 ms | 17.3 ms / 50.2 ms |
+    | 8,000 | 453 ms / 1.00–1.02 s | 169 ms / 350 ms | 54.6 ms / 156.4 ms |
+
+    Growth: a job holds up to 20 records, and a record the droid declines
+    returns every 30 days, so the live signet's 448 unlinked records make
+    about 25–40 jobs a month, 300–500 a year: 2,000 jobs is about four
+    years, 8,000 about sixteen. Each history read is still a scan of the
+    link-job rows, so the cost stays linear; a constant bound needs an
+    index (a schema step), which the lead has passed to the requester.
+    `TestLinkHistoryKeepsTheLockShort` (`bin/ci`'s plain step) bounds
+    2,000 jobs at an insert of at most 40 ms and a `signet_status`
+    median of at most 100 ms (16 ms and 46 ms measured, load 1.3).
+  - L1: the claim stores what it served as the job's input, so only
+    served records are checked or counted in a failure.
+  - L2: `withdraw_job` reads the outcome's link IDs `DISTINCT`.
+  - L3: `TestLinkReportByteEdge`: 100 actions with 245-quote notes
+    (61,313 bytes) apply over real HTTP; 246 (61,513 bytes) are refused
+    with nothing applied.
+  - L4: `open_by_type` lists every job type, zeros included.
+  - L5: `Claim` returns no job with an error.
 - **Two existing count checks** (`TestDroidTidyEndToEnd`,
   `TestDroidJobsEndToEnd`) now count link jobs apart from the others:
   the start-time upkeep run can queue a link job between the test's

@@ -437,15 +437,17 @@ type linkRest struct {
 	Heads    []string `json:"heads"`
 }
 
-// appendLinkRest appends {at, records} to the job's outcome list
+// appendLinkRest appends {at, records} to the finished job's inputs list
 // withdrawn, at the write's time. Entries are only ever appended.
 func appendLinkRest(tx *signetdb.Tx, jobID string, rests []linkRest) error {
 	entry, err := json.Marshal(rests)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(bg, `UPDATE droid_jobs SET outcome = json_set(outcome, '$.withdrawn',
-		json_insert(COALESCE(json_extract(outcome, '$.withdrawn'), json('[]')), '$[#]',
+	// In the finished row's small inputs, not its outcome: the rest rule
+	// reads every reported link job's withdrawals (code review M1).
+	_, err = tx.ExecContext(bg, `UPDATE droid_jobs SET inputs = json_set(inputs, '$.withdrawn',
+		json_insert(COALESCE(json_extract(inputs, '$.withdrawn'), json('[]')), '$[#]',
 		  json_object('at', (SELECT at FROM writes WHERE write_id = ?), 'records', json(?))))
 		WHERE job_id = ?`, tx.WriteID, string(entry), jobID)
 	return err
