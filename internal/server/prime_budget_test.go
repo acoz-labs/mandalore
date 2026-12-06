@@ -358,7 +358,7 @@ func TestPrimeKeepsTheNewestProposals(t *testing.T) {
 		args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "props"}
 		made = append(made, proposeWithdrawal(t, g, okResult(t, session, "memory_save", args)["record_id"].(string), scope))
 	}
-	ids := func(budget int) []string {
+	ids := func(budget int) ([]string, int) {
 		var v struct {
 			Result struct {
 				Proposals []struct {
@@ -366,23 +366,26 @@ func TestPrimeKeepsTheNewestProposals(t *testing.T) {
 				} `json:"proposals"`
 			} `json:"result"`
 		}
-		if err := json.Unmarshal([]byte(mustCall(t, session, "bounty_prime", map[string]any{"scope": map[string]any{"kind": "project", "id": "props"}, "budget_bytes": budget})), &v); err != nil {
+		text := mustCall(t, session, "bounty_prime", map[string]any{"scope": map[string]any{"kind": "project", "id": "props"}, "budget_bytes": budget})
+		if err := json.Unmarshal([]byte(text), &v); err != nil {
 			t.Fatal(err)
 		}
 		var out []string
 		for _, p := range v.Result.Proposals {
 			out = append(out, p.ID)
 		}
-		return out
+		return out, len(text)
 	}
-	all := ids(32768)
+	all, size := ids(32768)
 	sorted := slices.Sorted(slices.Values(made))
 	if !slices.Equal(all, sorted) {
 		t.Fatalf("all fit: %v, want 3.1's order %v", all, sorted)
 	}
 	cut := false
-	for budget := 8192; budget >= 1024; budget -= 128 {
-		got := ids(budget)
+	// Budgets just under the whole answer: proposals pack ahead of
+	// current records, so these cut one proposal, then more.
+	for budget := size - 1; budget >= max(size-1800, 1024); budget -= 300 {
+		got, _ := ids(budget)
 		if len(got) == len(made) {
 			continue
 		}
