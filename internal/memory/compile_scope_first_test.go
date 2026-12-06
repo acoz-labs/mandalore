@@ -299,3 +299,78 @@ func TestCompileFirstMisfitAcrossTheRerank(t *testing.T) {
 		t.Fatalf("at %d bytes: want three in full, then long and short as summaries; full %v:\n%s", budget, got, text)
 	}
 }
+
+// Plan check L3 (#393 evaluation fix 2): a content- or move-conflicted
+// record among the reranked records follows the keyword ranker's matches,
+// as search lists it among conflicts rather than matches; beyond the
+// rerank, a conflicted record keeps its BM25 place.
+func TestCompileRerankPutsConflictsAfterMatches(t *testing.T) {
+	g := newGraph(t)
+	orchard, shed := Scope{Kind: "project", ID: "orchard"}, Scope{Kind: "project", ID: "shed"}
+	g.matching("forked", &orchard, "quince", 30)
+	fork(t, g.Service, g.rev["forked"], "Quince one way")
+	fork(t, g.Service, g.rev["forked"], "Quince the other way")
+	g.matching("contested", &shed, "quince", 29)
+	moveConflict(t, g, "contested", orchard, Scope{Kind: "project", ID: "barn"})
+	for i := range 4 {
+		g.matching(fmt.Sprintf("m%d", i), &orchard, "quince", 10-i)
+	}
+	text := compileText(t, g.Service, CompileInput{Query: "quince", Scope: &orchard})
+	got := g.names(fullOrder(text))
+	if len(got) != 6 || !slices.Equal(got[:4], []string{"m0", "m1", "m2", "m3"}) || !slices.Contains(got[4:], "forked") || !slices.Contains(got[4:], "contested") {
+		t.Fatalf("want the four matches, then the two conflicts; full %v:\n%s", got, text)
+	}
+
+	// With the rerank cut to 3, the conflicts rank above it by BM25 and
+	// are reranked; with it cut to 0, nothing is, and they lead.
+	defer func(n int) { compileRerank = n }(compileRerank)
+	compileRerank = 0
+	text = compileText(t, g.Service, CompileInput{Query: "quince", Scope: &orchard})
+	if f, c, m := at(text, g.ids["forked"]), at(text, g.ids["contested"]), at(text, g.ids["m0"]); f < 0 || c < 0 || f > m || c > m {
+		t.Fatalf("without a rerank the conflicts keep their BM25 places, first:\n%s", text)
+	}
+}
+
+// Ties: two records with the same text tie in Keyword's order and break by
+// item ID; reranked, they break by revision ID, as search breaks them.
+func TestCompileInScopeTies(t *testing.T) {
+	g := newGraph(t)
+	orchard := Scope{Kind: "project", ID: "orchard"}
+	for _, n := range []string{"a", "b", "c"} {
+		g.written(n, &orchard, "fact", "Quince twin", "quince quince filler filler")
+	}
+	byRevision := []string{"a", "b", "c"}
+	slices.SortFunc(byRevision, func(x, y string) int { return strings.Compare(g.rev[x].ID, g.rev[y].ID) })
+	byRecord := []string{"a", "b", "c"}
+	slices.SortFunc(byRecord, func(x, y string) int { return strings.Compare(g.ids[x], g.ids[y]) })
+	text := compileText(t, g.Service, CompileInput{Query: "quince", Scope: &orchard})
+	if got := g.names(fullOrder(text)); !slices.Equal(got, byRevision) {
+		t.Fatalf("reranked ties: got %v, want %v", got, byRevision)
+	}
+	defer func(n int) { compileRerank = n }(compileRerank)
+	compileRerank = 0
+	text = compileText(t, g.Service, CompileInput{Query: "quince", Scope: &orchard})
+	if got := g.names(fullOrder(text)); !slices.Equal(got, byRecord) {
+		t.Fatalf("Keyword's ties: got %v, want %v", got, byRecord)
+	}
+}
+
+// The backfill's cap counts hits across both groups: in-scope further hits
+// first, then out-of-scope ones, until the cap.
+func TestCompileBackfillCapAcrossGroups(t *testing.T) {
+	g := newGraph(t)
+	orchard, shed := Scope{Kind: "project", ID: "orchard"}, Scope{Kind: "project", ID: "shed"}
+	for i := range 7 {
+		g.matching(fmt.Sprintf("in%d", i), &orchard, "quince", 10-i)
+	}
+	for i := range 4 {
+		g.matching(fmt.Sprintf("out%d", i), &shed, "quince", 30-i)
+	}
+	defer func(n int) { compileBackfill = n }(compileBackfill)
+	compileBackfill = 3
+	text := compileText(t, g.Service, CompileInput{Query: "quince", Scope: &orchard})
+	got := g.names(fullOrder(text))
+	if len(got) != 8 || !slices.Equal(got[5:], []string{"in5", "in6", "out0"}) || !strings.Contains(text, "Further hits: 3.\n") {
+		t.Fatalf("want in5, in6, out0 as the three further hits; got %v:\n%s", got, text)
+	}
+}

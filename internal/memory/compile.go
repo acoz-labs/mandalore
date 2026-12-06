@@ -24,7 +24,7 @@ import (
 // CompileInput is memory_compile's input.
 type CompileInput struct {
 	Seeds       []string `json:"seeds,omitempty" jsonschema:"Record IDs to start from, at most 16."`
-	Query       string   `json:"query,omitempty" jsonschema:"Full-text query, at most 2048 bytes: its 5 best records start the compile. Every scope unless scope is given."`
+	Query       string   `json:"query,omitempty" jsonschema:"Full-text query, at most 2048 bytes: its 5 best records start the compile. Every scope; with scope, the bounty's records first."`
 	Scope       *Scope   `json:"scope,omitempty" jsonschema:"A bounty (project, account or task scope): its project-state records and 5 newest records start the compile last. With a query, the query searches every scope, the bounty's records first."`
 	Hops        *int     `json:"hops,omitempty" jsonschema:"How many links to follow from a start, 1–3; default 2."`
 	BudgetBytes *int     `json:"budget_bytes,omitempty" jsonschema:"The most bytes the answer takes, 2048–32768; default 16384."`
@@ -670,10 +670,12 @@ var compileRerank = 100
 // the rest. Records inside the scope, by graph placement, come first, then
 // the rest, each group in Keyword's order at its best piece. The in-scope
 // group comes from its own read (the scope's pieces and the unscoped ones
-// of move-conflicted records), so no number of better out-of-scope pieces
-// pushes it past a read limit, merged with any in-scope record the
-// all-scope read finds; its best compileRerank records are then reordered
-// by search's keyword ranker.
+// of move-conflicted records), so better pieces in other scopes never push
+// it past its read limit; only other scopes' move-conflicted records share
+// that limit. Any in-scope record the all-scope read finds is merged in;
+// today the index's scope and graph placement agree, so that adds nothing,
+// but the partition doesn't depend on it. Its best compileRerank records
+// are then reordered by search's keyword ranker over those records alone.
 func (s *Service) queryRanking(g compileState, in CompileInput) ([]string, error) {
 	if in.Scope == nil || strings.TrimSpace(in.Query) == "" {
 		return nil, nil
@@ -703,8 +705,9 @@ func (s *Service) queryRanking(g compileState, in CompileInput) ([]string, error
 				theirs = append(theirs, p)
 			}
 		}
-		// A piece both reads returned sorts twice; recordsOf keeps the
-		// record at its first, best place.
+		// A piece both reads returned sorts twice (with the same order
+		// keys, since both reads rank alike); recordsOf keeps the record at
+		// its first place.
 		sort.SliceStable(mine, func(i, j int) bool { return searchindex.Before(mine[i], mine[j]) })
 		return append(s.rerank(g, in.Query, scope, recordsOf(g, mine)), recordsOf(g, theirs)...), nil
 	})

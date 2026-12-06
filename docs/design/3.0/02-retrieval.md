@@ -480,8 +480,8 @@ about 1.4 s p95) are not part of 3.0.
   the query seeds (its first five) and the backfill. Records inside the
   scope by graph placement come first, from their own read of the
   scope's pieces and the unscoped pieces of move-conflicted records, so
-  no number of better out-of-scope pieces pushes them past the read
-  limit; then the rest from an all-scope read, each group in Keyword's
+  better pieces in other scopes never push them past the read limit
+  (only other scopes' move-conflicted records share it); then the rest from an all-scope read, each group in Keyword's
   order. The bounty's best 100 are reordered by the keyword ranker over
   those 100 alone (ties by revision ID; conflicts among them count
   toward its statistics, as in search), not over the whole bounty, which

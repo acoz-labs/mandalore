@@ -908,7 +908,7 @@ review):
 - `internal/searchindex`: Keyword's order as an exported comparator, to
   merge the two reads' in-scope pieces, and `Filter.Unscoped` (L4).
 - `internal/api/remember.go`: the tool description.
-- Tests: `compile_tiers_test.go` and a new golden file for query-only
+- Tests: a new `compile_scope_first_test.go` and a new golden file for query-only
   compiles, plus a seeds-and-scope golden, both recorded from 189e9af
   before any code change; the determinism, budget and latency tests gain
   query-and-scope inputs.
@@ -998,3 +998,11 @@ the previous ordering with no data change, since compile writes nothing.
   in-scope records (4,366 pieces in all) took p95 99 ms; the large-signet
   worst case, half its compiles with a scope, rose from 47 ms to 84 ms.
   Both against the 200 ms bound.
+- **Self-review folds**: tests for conflicts after the reranked matches
+  (L3), ties in both orders, and the backfill's cap across both groups;
+  the query field's schema text now says it searches every scope. A
+  piece both reads return carries the same order keys in each (both
+  reads rank by the same columns), so the merge's duplicate rule has no
+  case to test today; the all-scope read's in-scope merge likewise adds
+  nothing while the index's scope and graph placement agree, and is kept
+  so the partition doesn't depend on that.
