@@ -75,6 +75,10 @@ func TestEveryOperationRunsThroughCallOnASignet(t *testing.T) {
 	decodeResult(t, call("memory_remember", `{"kind":"fact","summary":"Plums ripen in August","body":"Plums ripen in August.","basis":"observation","reason":"Seen"}`), &other)
 	link, _ := json.Marshal(map[string]any{"from": other.RecordID, "to": saved.RecordID, "type": "see-also"})
 	call("memory_link", string(link))
+	compile := call("memory_compile", `{"seeds":["`+other.RecordID+`"]}`, "--read-only")
+	if raw, _ := json.Marshal(compile.Result); !strings.Contains(string(raw), "→ see-also "+saved.RecordID) {
+		t.Fatalf("compile: %s", raw)
+	}
 	call("memory_prime", `{"scope":{"kind":"project","id":"garden"}}`, "--read-only")
 	call("memory_scopes", `{}`, "--read-only")
 	recall := call("memory_recall", `{"query":"prune","scope":{"kind":"project","id":"garden"}}`, "--read-only")

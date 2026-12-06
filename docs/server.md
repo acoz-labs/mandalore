@@ -258,7 +258,8 @@ The server serves the 3.0 tools ([the
 list](interface.md#the-30-mcp-tools)); 2.x's
 memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
 documented at its tag. Read scope gets `creed_get`, `signet_status`,
-`search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
+`search`, `get`, `bounty_list`, `bounty_prime`, `memory_compile` and
+`memory_context`.
 Read-write adds `memory_save`, `memory_link`, `journal_add`, `bounty_save`, `memory_move`,
 `memory_withdraw`, `memory_restore`, `puck_save`, `attachment_save` and
 `chaincode_capture`. Read clients never see write tools,
@@ -478,12 +479,26 @@ are corrected as things change.
   as record and head IDs; `current`, every other current record as a summary
   without its body (`id`, `record_id`, `kind`, `summary`, `recorded_at`,
   `basis`, `confidence`); and `journal`, the scope's entries. Each section is
-  newest first by `recorded_at`. It is exact-scope: signet-wide records and
-  withdrawn records are left out. The budget covers the whole response and
-  whole items are dropped, never clipped, in this order of priority: names,
-  descriptions, state, conflicts, the newest three journal entries, current,
-  the rest of the journal. `matching_counts` and `truncated` say what was left
-  out. Fetch a body with `search` in the scope or `get`.
+  newest first by `recorded_at`, then by revision ID. It is exact-scope:
+  signet-wide records and withdrawn records are left out. Over MCP the
+  answer also carries the bounty's open upkeep `proposals`, its `pucks` and
+  its `attachments`. From 3.2 (#393) state and current items carry a
+  `links` count, and `linked` lists the records outside the bounty that
+  its records' links reach within two hops, best first, each with the
+  link lines that reached it (`→ type rec-…` outgoing, `← type rec-…`
+  incoming, at most five). A conflicted record is marked `conflict` and
+  shows no side: a content conflict lists its `head_ids` instead of an
+  `id` and summary, and its `kind` only when every head has it; a move
+  conflict gives the contested `move_scopes` instead of a `scope`. A
+  bounty without links gets no counts and no `linked`
+  section. A bounty of over a thousand records follows links from its
+  first thousand and, if its records have links, sets `truncated`. The
+  budget is a hard limit on the whole returned text, and
+  whole items are dropped, never clipped, in this order of priority:
+  names, descriptions, state, conflicts, proposals, the newest three
+  journal entries, current, pucks, attachments, linked, the rest of the
+  journal. `matching_counts` and `truncated` say what was left out. Fetch
+  a body with `get`, or a connected whole with `memory_compile`.
 
 `memory_context` doesn't use names or scoped journal entries.
 
@@ -512,6 +527,43 @@ Upgrading to 3.2 adds two tables (schema 9) after taking a `pre-v9`
 snapshot beside the signet. A 3.1 binary refuses the upgraded signet, so
 rolling back means restoring that snapshot, which loses every write since
 the upgrade; take a backup before upgrading.
+
+### Compiling records
+
+`memory_compile` (read, 3.2, #393) answers "why", "what depends on this"
+and "what's the whole picture" with one Markdown text. It starts from
+`seeds` (up to 16 record IDs), a `query` (full-text hits, the best five,
+in every scope unless `scope` is given) or a `scope` (the bounty's
+project-state records and its five newest others), and follows shown
+links both ways for `hops` (1–3, default 2). Each record scores its
+entry weight (1.0 for a seed, a bounty's state record or the best hit,
+0.1 less for each lower hit, 0.7 for a bounty's newest records),
+multiplied at each hop by 0.5 and the link's weight: `because` and
+`depends-on` 1.0, `refines` and `contradicts` 0.9, `see-also` 0.5. A record reached several ways keeps its best score; ties
+go to the newer record, then the lower ID.
+
+The answer fits `budget_bytes` (2,048–32,768, default 16,384), measured
+on the returned text. It opens with a header (the inputs and how many
+records came in full, as summaries and omitted), then the best records in
+full with their links inline, then one line each for the rest that fit.
+A record in a content conflict is marked `not resolved` and lists every
+head with its own kind, time and summary; a move conflict shows the
+contested scopes. A record's text can't make a Markdown heading: a line
+that would be one is escaped. Traversal expands at most 1,000 records per
+hop, and the answer keeps at most the best 5,000 reached; the header says
+when either cap applied. A seed that isn't
+a visible record is `input.invalid`.
+
+The same seeds or scope give the same bytes while memory is unchanged. A
+query's hits come from the full-text index, which any change to
+searchable text anywhere can reorder among near-ties, so a query compile
+is stable only while that index is. `mandalore call memory_compile` takes
+the same input and prints the same envelope, with a closing newline
+beyond the budget.
+
+`search` with `all_scopes: true` (3.2) searches records in every scope,
+signet-wide and every bounty, ranked together; it is refused beside
+`scope`. Without either, `search` covers signet-wide records only.
 
 ### Moving a record
 

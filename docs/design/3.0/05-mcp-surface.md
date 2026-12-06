@@ -1,7 +1,7 @@
 # 5. MCP surface
 
 3.0 served 20 tools, against 2.x's 13 memory tools plus up to 9 foundling
-tools; 3.2 adds `memory_link`, making 21. (Build 4's `todo_save` made 21
+tools; 3.2 adds `memory_link` and `memory_compile`, making 22. (Build 4's `todo_save` made 21
 until #366 removed to-dos: they are not part of 3.0, [why](README.md).) Every 2.x tool is kept, renamed, merged or removed as listed below;
 the foundling tools go because adopted content is in the signet. Names follow
 one pattern, `<noun>_<verb>`, with two generic readers, `search` and `get`,
@@ -52,6 +52,7 @@ that work across every kind of item.
 | `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
 | `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
 | `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
+| `memory_compile` | read | The records connected to seeds, a query's hits or a bounty by typed links, as one budgeted Markdown text (3.2, #393) | New |
 | `memory_link` | read-write | Add a typed link between two records, or withdraw one (3.2, #392) | New |
 | `memory_withdraw` | read-write | Withhold a record from search and context, keeping its history | Kept |
 | `memory_restore` | read-write | Restore a withdrawn record | Kept |
@@ -431,6 +432,23 @@ that work across every kind of item.
 - **No change without links.** Every 3.1 call that uses no links answers
   as before, except `tools/list`, `signet_status`'s new `links` block and
   the Creed's Capabilities line (Revision 4); golden tests pin the rest.
+
+### Build decisions (#393, 3.2)
+
+- `memory_compile` is a read: read clients, droids among them, may call
+  it. It renders Markdown rather than JSON because its reader is the
+  model, and its budget is measured on the returned envelope, as
+  `bounty_prime`'s now is.
+- `bounty_prime` stays the overview and keeps its JSON shape: it gains a
+  `links` count on state and current items and a `linked` section, both
+  absent for a bounty without links, so such a bounty's answer is the
+  3.1 one. Its open proposals, pucks and attachments, which 3.1 added
+  after the budget was applied, now pack inside it (names, descriptions,
+  state, conflicts, proposals, the newest three journal entries,
+  current, pucks, attachments, linked, the rest of the journal).
+- `search` keeps its default of signet-wide records and gains
+  `all_scopes`, a boolean, rather than a scope wildcard: a scope names
+  one place, and a wildcard there would be read as one more.
 
 ## Reasons
 

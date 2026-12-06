@@ -62,8 +62,8 @@ func TestCorruptStoreIsNotAnInputError(t *testing.T) {
 func TestCatalogAndSharedCalls(t *testing.T) {
 	a := fixture(t)
 	catalog := Catalog()
-	if len(catalog) != 18 {
-		t.Fatalf("expected 18 implemented operations, got %d", len(catalog))
+	if len(catalog) != 19 {
+		t.Fatalf("expected 19 implemented operations, got %d", len(catalog))
 	}
 	for _, op := range catalog {
 		if op.InputSchema == nil || op.OutputSchema == nil {

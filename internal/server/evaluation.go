@@ -152,13 +152,29 @@ func (e evalEngine) PromptSignals(prompt string) (retrieval.Signals, bool, error
 // then the newer of two records on one subject goes just ahead of the older
 // (retrieval.NewerFirst), as 2.5 does.
 func hybridSearch(m *memory.Service, vectors func(query string, allow func(string) bool) []string, query string, scope memory.Scope, limit, budget int) ([]string, error) {
+	return hybridSearchIn(m, vectors, query, &scope, limit, budget)
+}
+
+// hybridSearchIn is hybridSearch in one scope, or in every scope ranked
+// together when scope is nil (search's all_scopes, #393).
+func hybridSearchIn(m *memory.Service, vectors func(query string, allow func(string) bool) []string, query string, scope *memory.Scope, limit, budget int) ([]string, error) {
 	var vector []string
 	if vectors != nil {
-		key := scope.Kind + ":" + scope.ID
-		vector = vectors(query, func(s string) bool { return s == key })
+		allow := func(string) bool { return true }
+		if scope != nil {
+			key := scope.Kind + ":" + scope.ID
+			allow = func(s string) bool { return s == key }
+		}
+		vector = vectors(query, allow)
+	}
+	recall := func() (memory.RecallPacket, error) {
+		if scope == nil {
+			return m.RecallEvery(query, limit, budget)
+		}
+		return m.Recall(query, scope, limit, budget)
 	}
 	if len(vector) == 0 {
-		p, err := m.Recall(query, &scope, limit, budget)
+		p, err := recall()
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +188,13 @@ func hybridSearch(m *memory.Service, vectors func(query string, allow func(strin
 	if limit < 1 || limit > 50 || budget < 1024 || budget > 32768 {
 		return nil, errors.New("search requires limit 1–50 and budget_bytes 1024–32768")
 	}
-	p, err := m.RecallScope(query, &scope)
+	var p memory.Packet
+	var err error
+	if scope == nil {
+		p, err = m.RecallScopeEvery(query)
+	} else {
+		p, err = m.RecallScope(query, scope)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +202,12 @@ func hybridSearch(m *memory.Service, vectors func(query string, allow func(strin
 	// current in this scope: no conflict, no head waiting to take effect
 	// (memory.RecallableRecords). The index's own checks (still indexed,
 	// in scope, unchanged text) already ran in rankByMeaning.
-	recallable, err := m.RecallableRecords(&scope)
+	var recallable map[string]memory.Revision
+	if scope == nil {
+		recallable, err = m.RecallableRecordsAll()
+	} else {
+		recallable, err = m.RecallableRecords(scope)
+	}
 	if err != nil {
 		return nil, err
 	}

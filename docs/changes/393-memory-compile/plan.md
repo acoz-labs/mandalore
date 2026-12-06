@@ -1,0 +1,610 @@
+# Plan: memory_compile, a deterministic read that follows links
+
+## Issue
+
+Refs #393. A new read tool, `memory_compile`, assembles the records
+connected to some seeds by typed links (#392) into one budgeted Markdown
+text, the same bytes every time for the same state and inputs, with no
+model in the server. `bounty_prime` follows links the same way and keeps
+its budget as a hard limit on the text it returns. `search` gains an
+explicit all-scopes option. The Creed goes to version 10. This PR is
+3.2.0's release preparation: `VERSION` 3.2.0 and the release notes, which
+also ship #392's links and its schema step 9 (3.1.1 is the latest
+release).
+
+### Contract
+
+The issue body, plus these, all binding:
+
+- **[A] The amendment** (issue comment from `case-mandalore-2`).
+  `memory_compile`'s `query` seeds come from full-text search over current
+  visible records in every scope unless `scope` is given. `search` gets an
+  explicit all-scopes option, ranked together, with the default unchanged
+  and the description plain about what each covers. Budgets are hard
+  limits on the returned text for `bounty_prime` as well as
+  `memory_compile`, each with a property test.
+- **[B]** The release notes carry the requester's rollback text (under
+  Rollback below).
+- **[C]** `get` pages links with `link_after` in and `next_after` out. #392
+  shipped exactly that to `main`, so nothing changes here; the golden test
+  (Proof 7) holds it.
+- **[D]** `internal/server`'s race step stays under Go's 600 s package
+  limit (Risks, "Race step").
+- **[E] Creed v10**, ruled by the requester: `creed_version` goes to 10
+  and every harness refits on upgrade. The four new items are rules, not
+  guidance.
+- **[F]** p95 under 200 ms for a 16 KiB compile on a 5,000-record,
+  15,000-link synthetic signet, measured as Proof 6 says, with the figure
+  in the PR.
+- **[G]** Public repository: no machine paths, host or account names in
+  anything committed or posted.
+
+### Requester rulings
+
+Made through the lead before this plan's review, all binding. Marked
+**[R1]** to **[R4]** where they apply.
+
+- **[R1] Query compiles and the index.** Acceptance 1 (byte-identical
+  output) holds for seed and scope compiles, and for query compiles across
+  writes that don't change the full-text index. A query compile is
+  byte-stable only while that index is unchanged. The tool description
+  and design note 02 state the limit.
+- **[R2] Prime's shape.** Prime keeps its JSON shape and order, gains
+  link counts and the `linked` section, and is unchanged for bounties with
+  no links. Prime is the overview; `memory_compile` is the deep read with
+  full bodies. The Creed says so: prime to start on a bounty, compile to
+  answer why, what-depends-on and whole-picture questions.
+- **[R3]** `bounty_prime`'s trimming order, as below.
+- **[R4]** `search`'s `all_scopes` boolean, as below.
+
+## Files that change
+
+### The compile core (`internal/memory`, new `compile.go`)
+
+One function does the selection for both `memory_compile` and
+`bounty_prime`: `compileGraph(seeds, hops) → []reached`, where each
+reached record carries its best score, its hop and the shown links that
+reached it. Rendering is separate (Markdown for compile, JSON for prime).
+
+**Inputs** (`CompileInput`): `seeds` (record IDs, at most 16), `query`
+(at most 2048 bytes), `scope` (a project, account or task scope), `hops`
+1–3 (default 2), `budget_bytes` 2048–32768 (default 16384). At least one
+of seeds, query and scope, or `input.invalid`. A seed that isn't a record
+ID, or names a record that is withdrawn or in a visibility conflict, is
+`input.invalid` naming it: a compile is a read, and a silent skip would
+look like an empty answer.
+
+**Entry points.** A record reached by several keeps its highest score.
+
+- *Seeds*: 1.0 each.
+- *Query*: full-text search through `searchindex.Keyword` (FTS5 BM25,
+  record class only), never the vector half, so no embedding model or
+  index state enters the result. With no `scope`, `AllScopes`; with
+  `scope`, that scope only. Hits map to records by `owner_id`; a hit
+  counts only when its revision is the record's current effective head
+  and the record is visible, otherwise it's skipped. The filter's limit
+  is `KeywordLimit` (50 pieces), in `Keyword`'s own order: pieces with
+  more exact identifier matches first; among equal counts, text matches
+  ahead of identifier-only hits (BM25 0), then BM25, then item ID. A record split into several pieces counts once, at its best piece.
+  The first 5 distinct records score 1.0, 0.9, 0.8, 0.7 and 0.6 by rank.
+  Fewer than 5 seeds come back when fewer distinct visible records match
+  within those 50 pieces; they take the first scores in that list. A query
+  with no searchable terms adds no seeds.
+- *Scope*: every current project-state record in the bounty at 1.0 (a
+  bounty can hold several, or none), and the bounty's 5 newest current
+  records that aren't project-state at 0.7.
+
+**Current records.** Heads come from the service's validated graph
+(`store.graph()`, which the server caches between writes), resolved with
+`RecallableHeads` at the call's time, as recall and prime do. A revision
+whose `effective_from` hasn't come is never shown. The service's clock is
+the injectable one tests already use. "Recency" is the record's newest
+effective head's `recorded_at`; ties after that go by record ID.
+
+**One state for both reads.** The graph and the hop statements must see
+the same writes. The traversal's read transaction first reads the
+signet's version (`max(rowid)` of `writes`, the query the cache already
+uses) and compares it with the version the graph was loaded at. On a
+difference it ends the transaction, reloads the graph and starts again, at
+most 3 times, then answers `store.unavailable` (retryable). As a second
+guard, a record SQL reaches that the graph doesn't hold is treated as not
+reached, and SQL's visibility always wins over the graph's.
+
+**Traversal.** Breadth-first, one SQL statement per hop (at most 3), in
+one read transaction:
+
+```sql
+WITH f(id) AS (VALUES (?),(?),…)
+SELECT l.link_id, l.from_record, l.to_record, l.type
+  FROM f JOIN record_links l ON l.from_record = f.id
+  JOIN record_state fs ON fs.record_id = l.from_record
+  JOIN record_state ts ON ts.record_id = l.to_record
+ WHERE <shownLink>
+UNION ALL
+SELECT … ON l.to_record = f.id …
+```
+
+- `shownLink` is #392's rule, reused as is: the link has no withdrawal
+  ending its event chain, and both ends' `record_state.visibility` is
+  `visible`. A content- or move-conflicted record is visible, so
+  traversal passes through it, as `get` shows its links. A withdrawn or
+  visibility-conflicted record is never reached, and a link to one is
+  never shown. Restoring the record brings both back.
+- The two halves use `record_links_by_from` and `record_links_by_to`. No
+  new index and no schema step; a query-plan test pins both halves.
+- Rows are read to the end and closed before the next statement (#392's
+  reader-pool rule).
+- **Scores.** A path's score is its seed's score × 0.5^hops × the product
+  of its links' type weights. This is a reading of the issue's "seed
+  score × 0.5^hop × type weight", which names one weight; on a multi-hop
+  path every link's type counts. The weights are `because` and `depends-on` 1.0, `refines`
+  and `contradicts` 0.9, `see-also` 0.5. A record's score is its best
+  path. The hop loop keeps, per record, the best score of a walk of
+  exactly *k* links and expands from that, which gives the best over all
+  walks; a walk through a cycle multiplies in more factors of at most 0.5,
+  so it never beats the path without the cycle. A seed reached again at a
+  later hop keeps its seed score.
+- **Bound.** Each hop expands at most 1,000 frontier records, the best by
+  score, then recency, then ID; records past that are still reached and
+  scored but not expanded. The reached set stops at 5,000 records. The
+  32 KiB budget shows a few hundred at most. When a cap applies, the
+  header says so. (Build: the 5,000 cap bounds what is kept, not work;
+  see Departures.)
+
+**Order.** Score descending, then recency (newest first), then record ID.
+Nothing in the output comes from map iteration order; every list is
+sorted before rendering.
+
+### `memory_compile` output (`internal/memory/compile.go`, `internal/server`)
+
+The tool's result is `{"signet_id": …, "text": "<Markdown>"}`. The text:
+
+```
+# Compile
+Seeds: rec-…, rec-…. Query: "…". Scope: project:… Hops: 2. Budget: 16384 bytes.
+Records: 7 in full, 12 as summaries, 3 omitted.
+
+## rec-… · decision · project:garden · 2026-11-30T…Z
+Summary line
+Body…
+→ depends-on rec-…
+← because rec-…
+
+## rec-… · fact · signet · … — conflict: 2 heads, not resolved
+- rev-… Summary of one head
+- rev-… Summary of the other
+
+## Summaries
+- rec-… · fact · project:garden · Summary
+```
+
+- The query is echoed clipped to 200 bytes at a rune boundary, so a long
+  query can't take the budget.
+- **Links inline.** A full record lists its shown links whose other end is
+  in the reached set, outgoing then backlinks, by `link_id`, at most 20.
+  Then "+N more links (get pages them)", where N counts all its other
+  shown links, both those past the 20 and those whose other end wasn't
+  reached.
+- **Conflicts.** A content-conflicted record shows each head's revision ID
+  and summary and no body, marked "not resolved", sorted by revision ID.
+  A move conflict names its scopes. Nothing picks a side.
+- **Budget.** Measured on the bytes the tool returns: `json.Marshal` of
+  the whole envelope, with JSON's escaping (Go escapes `<`, `>` and `&` to
+  six bytes). Records go in score order: full while the full form fits;
+  from the first that doesn't, that record and every later one as a
+  summary line while it fits; the rest are omitted. The header is packed
+  with every count set to the total reached, its widest form, so the final
+  header can only be shorter. Pieces are whole lines; nothing is cut
+  inside a line, so no rune is split.
+- `mandalore call` gains `memory_compile` in its catalog with the same
+  result, measured on its own envelope.
+
+### `bounty_prime` (`internal/memory/prime.go`, `internal/server/droid.go`)
+
+**The overrun.** `memory.Prime` packs within the budget, then the server's
+wrapper (`withProposals`) appends proposals, pucks and attachments after
+the check, and nothing measures the envelope. That gave 16,459 bytes for a
+16,384 budget on 3.1.0.
+
+**The fix.** `Prime` takes a measure function and the wrapper sections
+(proposals, pucks, attachments) as inputs, and packs everything in one
+pass against the full returned text. The server passes a measure that
+marshals the whole envelope. `mandalore call`'s `memory_prime` has no
+wrapper sections and keeps measuring the packet alone, as in 3.1.0, so
+its golden in `internal/api/unchanged_test.go` stays unchanged (the
+amendment names `bounty_prime`).
+
+**Trimming rule [R3].** One priority order over the whole response. Each
+section is filled from its newest end with whole items and stops at its
+first item that doesn't fit, as today:
+
+1. label names
+2. label descriptions
+3. state records
+4. conflicts
+5. open proposals (a Creed duty puts each one to the user)
+6. the 3 newest journal entries
+7. current records
+8. pucks
+9. attachments
+10. linked records (new, below)
+11. the rest of the journal
+
+Anything cut sets `truncated: true`. Packing runs with `truncated` false,
+the longer value, as today.
+
+**Records part as a compile.** The bounty's records are selected by
+`compileGraph` with seeds every current state record (1.0) and every other
+current record in the bounty (0.7), hops 2. With all bounty records as
+seeds, the state and current sections hold the same records as 3.1.0.
+They keep 3.1.0's order exactly: prime sorts them with `newestFirst`
+(`recorded_at`, then head **revision** ID), not the compile's order,
+whose last tie-break is the record ID as the issue says. Only the
+`linked` section uses the compile's order. A test gives two heads equal
+`recorded_at` with revision-ID and record-ID orders that disagree, and
+checks prime keeps base's order.
+
+**JSON after.** Every existing field keeps its name, shape and order.
+
+- Each `state` and `current` item gains `links` (the count of its shown
+  links, as on `search` hits, from one `LinkCounts` statement), omitted
+  at 0.
+- A new `linked` section, omitted when empty, after `current`: records
+  outside the bounty reached by links, in compile order, each `{id,
+  record_id, kind, scope, summary, recorded_at, via}`. `via` holds the
+  link lines that reached it from records in the prime, such as
+  `"← because rec-…"`, at most 5, then a count.
+- `matching_counts` gains `linked`, omitted at 0.
+
+So a no-link bounty's prime is byte-identical to 3.1.0's whenever 3.1.0's
+whole response fits the budget, which is what "when budget allows" means
+here. A no-link bounty without proposals, pucks or attachments keeps
+3.1.0's record sections even when truncated, since the memory sections'
+order doesn't change.
+
+**Cost.** Prime already loads the cached graph; it adds one statement per
+hop over the bounty's records. Proof 6 measures prime on the same
+synthetic signet.
+
+### `search` all scopes [R4] (`internal/server/tools3.go`, `evaluation.go`, `internal/memory/service.go`)
+
+- `SearchInput` gains `all_scopes` (boolean). `scope` stays the strict
+  `{kind, id}` object; `all_scopes` with `scope` is `input.invalid`.
+- It changes only the record class. The keyword half is
+  `store.Recall` with `AllScopes` (as `memory_context` uses), through a new
+  budgeted `Service.RecallEvery`; the meaning half accepts every scope key
+  and checks hits against `RecallableRecordsAll`. Both fuse as today.
+  Conflicts are those whose heads match the query, as `memory_context`
+  shows them.
+- Journal, puck and attachment searches already cover every scope when
+  `scope` is omitted, and chain codes and adopted items are signet-wide,
+  so `all_scopes` leaves those classes as they are.
+- Without `all_scopes` or `scope`, search is unchanged: signet-wide
+  records only.
+- The description says it: "An omitted scope searches records saved
+  signet-wide (in no bounty); all_scopes: true searches records in every
+  scope, ranked together. Journal, puck and attachment searches cover
+  every scope unless scope names one."
+- Cost: the same ranking `memory_context` runs on every prompt. Proof 6
+  times it on 5,000 records.
+
+### Tool wiring (`internal/server`, `internal/api`, `internal/creed`)
+
+- `memory_compile` joins `readTools3`, `descriptions3`, `call3Read`, the
+  read-grant section and the Creed's `Tools()`. A read, so a read-only
+  grant may call it; a droid connection is refused it as it is every tool
+  but its own two. 21 tools become 22.
+- Description: "Assemble the records connected to seeds, a query's
+  full-text hits (every scope unless scope is given) or a bounty, by
+  typed links, into one Markdown text within budget_bytes: full records,
+  then one-line summaries, with links inline and conflicts shown
+  unresolved. Use it for why, what-depends-on and whole-picture
+  questions; get the summarised records for more. The same inputs give
+  the same text while memory is unchanged; with a query, any change to
+  searchable text anywhere (records, journal entries, pucks, attachments,
+  chain codes, context labels, or a background adoption sync) can reorder
+  near-tied hits." **[R1]**
+- `TestNoWritePathMakesATodo`'s `everyToolCall` and the CLI's
+  every-operation test gain a `memory_compile` call.
+- Other callers swept: `internal/sync/topics_test.go` calls `Prime` and
+  moves to its new signature; `internal/api/unchanged_test.go`'s
+  `memory_prime` golden stays unchanged.
+- **Evaluation.** `internal/server/evaluation.go` calls `hybridSearch`.
+  `all_scopes` adds a branch and leaves the scoped path byte for byte, so
+  `TestEvaluationMeetsTheBaseline` stays green with no `bin/eval-baseline`
+  regeneration; the PR shows it passing.
+
+### The Creed (`internal/creed`)
+
+- `Version` 9 → 10, `Revision` 4 → 0, `dutiesByVersion[10]`.
+- Rules gain the four requester rules: save one idea per record; name the
+  links you know when you save (`links` on `memory_save`); use
+  `memory_compile` for "why", "what depends on" and "whole picture"
+  questions; write a bounty's project-state record as a short "where it
+  stands" text with typed links to the decisions and open items it
+  summarises.
+- No duty changes: the ruling made the four items rules, and a "why
+  question" trigger is nothing a hook can detect. `dutiesByVersion[10]`
+  records version 9's duty list unchanged; `Version` rises because the
+  rules change.
+- **[R2]** Capabilities' "Work on a bounty" says `bounty_prime` is the
+  overview to start on a bounty, and "Find" says `memory_compile` is the
+  deep read with full bodies for why, what-depends-on and whole-picture
+  questions.
+- The Names section's pin
+  test moves to version 10 revision 0, and the Names text gains
+  `memory_compile` beside `search`.
+
+### Release preparation
+
+- `VERSION` 3.2.0 (the release itself follows the lead's gate: a
+  candidate, then `case-mandalore-2`'s evaluation, then nomination).
+- `docs/releases/3.2.0.md`: links (#392) and schema step 9, `memory_link`,
+  `memory_compile`, `search`'s `all_scopes`, `bounty_prime`'s hard budget
+  and `linked` section, Creed v10 with every harness refitting, and the
+  rollback text (below). The upgrade note gives the Cloudflare WAF step as
+  "no new HTTP path" (every change is an MCP tool).
+- No plugin change: the plugin's hooks and `.mcp.json` call no changed
+  tool shape, and its skill reference mentions `search` generically.
+  Since #380 merged into this branch the repository has no plugin at all,
+  and the 3.2.0 notes say so.
+
+### Docs
+
+- Design notes 05 (22 tools, `memory_compile`, `all_scopes`, prime's
+  `linked`), 02 (compile, all-scope search, and the query-seed limit
+  [R1]), 06 (Creed v10), and the
+  design README's tool count.
+- `docs/interface.md` and `docs/server.md` tool lists, every tool count
+  (swept with `git grep -P '\b2[12] tools\b'`), README's Documentation
+  list for the 3.2.0 notes; `bin/check-current-docs`.
+- `docs/repository.md`: lessons from this job.
+
+### Tests (new and changed)
+
+Listed under Proof. Placement for the race step: everything about
+selection, scoring, rendering and budgets lives in `internal/memory`;
+`internal/server` gets only wiring tests on one shared server, and its
+deterministic single-goroutine property tests call the handler without a
+started server and start with `plainBuildOnly(t)`, joining `bin/ci`'s
+plain-step pattern.
+
+## Order of work
+
+1. **Reproduce and pin the base** (one commit, before any feature code):
+   - `TestPrimeStaysWithinBudget` reproduces the overrun on unchanged code
+     (a bounty whose proposals, pucks and attachments push the envelope
+     past `budget_bytes`) and is committed skipped with the reason, then
+     unskipped in step 4.
+   - `TestSearchAllScopesFindsABountyRecord` shows a no-scope search
+     missing a record that sits only in a project bounty.
+   - Prime goldens recorded from unchanged code: the fixture bounties'
+     full prime JSON, no links (Proof 4).
+   - The race step's time on base, with load average, kept for the PR.
+2. `compileGraph`: seeds, traversal, scores and order, with the
+   hand-built-graph tests and query-plan tests.
+3. `memory_compile` rendering and budget, the tool, the CLI op, and the
+   property test.
+4. `bounty_prime`: measure function, the single packing order, linked
+   records; the overrun test unskipped; goldens unchanged.
+5. `search`'s `all_scopes`.
+6. Creed v10.
+7. Performance test and work-count guard; `bin/ci` patterns.
+8. Docs, `VERSION`, release notes; `bin/check-current-docs`.
+9. `bin/ci`, `bin/sdlc check`, `govulncheck`; race step time recorded.
+10. Simplify, then a fresh-context review against `REVIEW.md`; fix; mark
+    the PR ready.
+
+## Risks
+
+- **Query seeds and BM25 statistics [R1].** FTS5's statistics span the
+  whole index (`search_fts`), which holds every class. Any change to
+  searchable text anywhere shifts them and can reorder query seeds that
+  are nearly tied, changing a query compile's bytes: a record or journal
+  entry, a puck save, an attachment, a chain-code capture, a context label
+  (which re-indexes its attachment or chain code), and adoption's
+  background sync, which changes the index with no write by anyone. Seed
+  and scope compiles don't depend on them, and a query compile is
+  byte-identical across writes that leave the index alone (links, bounty
+  labels, proposals). The
+  requester accepted this limit over a ranking that ignores corpus
+  statistics; the tool description and design note 02 state it.
+- **Time.** A revision whose `effective_from` passes between two calls
+  changes the output; that is a state change, as for every other read.
+- **Prime output changes.** Bounties with links gain `links` counts and a
+  `linked` section; bounties with proposals, pucks or attachments that
+  overran now trim. Both are named in the release notes. No other prime
+  output changes (Proof 4).
+- **A compile that reads a hub.** A record with thousands of backlinks is
+  read in one indexed range per hop; the frontier cap bounds expansion
+  and the reached cap bounds memory. Proof 6 includes a 2,000-backlink hub.
+- **Disclosure.** Compile shows bodies of linked records in any bounty.
+  Every grant already reads the whole signet (#392's note), and the shown
+  rule keeps withdrawn and visibility-conflicted records out. The security
+  pass checks each read path.
+- **Race step [D].** It takes 495–503 s of 600 s. Chosen: the separate
+  plain-build target the repository already uses. New server tests that
+  are deterministic and single-goroutine skip under `-race` via
+  `plainBuildOnly` and run in `bin/ci`'s plain step
+  (`TestPlainBuildStepRunsEverySkippedTest` holds the pattern); the
+  compile's own tests sit in `internal/memory`; the few wiring tests share
+  one server. Not chosen: raising the limit (the repository's lesson says
+  don't), and splitting the package (a large move unrelated to this
+  issue). Base's own spread is 8 s, so one run each proves little. The PR
+  records:
+  - base and head race runs of `internal/server`, back to back at matched
+    load, twice each, with load averages;
+  - the race time (`go test -race -json`, `Elapsed`) of every new or
+    changed `internal/server` test, including existing tests that call
+    prime.
+
+  `internal/memory` has room (247 s of 600 s on base at load about 1.9).
+  Its new tests that skip under the race detector are the property test,
+  the performance test and the work-count guard; they join `bin/ci`'s
+  write-scaling step pattern by name, and a guard test like
+  `internal/adoption`'s `TestPlainStepRunsThePlainOnlyTests` is added to
+  `internal/memory` so the pattern can't miss one.
+- **Creed refit.** Version 10 makes every fitted harness refit on
+  upgrade, as the requester accepted; the release notes say so.
+- **Ships #392 too.** 3.2.0 is the first release with schema step 9, so
+  the rollback note covers the schema (below).
+
+## Proof
+
+1. **Selection and scores** (`internal/memory`, hand-built graphs):
+   - each type weight on one hop, and products over two;
+   - a cycle (A→B→C→A): scores match the shortest best path;
+   - a diamond with mixed types: the better branch wins;
+   - a cross-bounty path: a record in another bounty is reached;
+   - a seed re-reached at a later hop keeps 1.0;
+   - ties: equal scores order by recency, then record ID;
+   - `hops` 1, 2 and 3 reach exactly the expected sets;
+   - query seeds: 5 hits score 1.0–0.6, 3 hits score 1.0–0.8, a hit on a
+     superseded revision or a withdrawn record is skipped;
+   - scope seeds: a bounty with two state records, and one with none;
+   - the frontier cap: a hub with 1,100 neighbours expands 1,000 and the
+     header says so;
+   - query-plan tests: both traversal halves on their indexes, no `SCAN`
+     of `record_links` (stripping the `VALUES` scan, per the lesson).
+2. **Visibility and conflicts:** a withdrawn record and a withdrawn link
+   never appear; a link whose other end is withdrawn isn't shown and the
+   end isn't reached; restoring brings both back; a content-conflicted
+   record appears with every head marked unresolved and is traversed; a
+   visibility-conflicted one doesn't appear.
+3. **Determinism:** the same inputs twice give the same bytes; then after
+   unrelated writes (a record and a journal entry in another bounty, a
+   puck save, a link between records outside the result, a bounty label, a
+   proposal), a seed compile and a scope compile are byte-identical. A
+   query compile is byte-identical after the writes that leave
+   `search_fts` alone: the link, the bounty label and the proposal. Run with the map
+   iteration randomised by Go, 50 repetitions.
+4. **Budgets and prime:**
+   - Property test (`internal/memory`, seeded random graphs of 1–300
+     records, bodies with multibyte UTF-8 and `<>&"` characters, every
+     budget from 2048 to 32768 in random steps, all three hops): the
+     returned envelope's bytes never exceed `budget_bytes`, the text is
+     valid UTF-8, counts in the header match the sections.
+   - The same property over `bounty_prime`'s whole response, proposals,
+     pucks and attachments included, through the server's handler with no
+     started server (`plainBuildOnly`), budgets 1024–32768.
+   - Mutation: measure prime's packet without the wrapper sections, and
+     the test fails.
+   - Regression (acceptance 5), against the goldens recorded from base in
+     step 1, over fixture bounties with no links, with and without
+     proposals, pucks and attachments, under and over budget:
+     - the whole JSON equals base wherever base's whole response fit its
+       budget;
+     - the record sections equal base for every bounty without proposals,
+       pucks or attachments, truncated or not;
+     - an over-budget bounty with wrapper sections may keep fewer current
+       records than base (proposals now pack ahead of them, as [R3]
+       orders). For those, the test asserts the [R3] order (a section is
+       cut only after every higher one is complete, and each cut section
+       keeps its newest items) and the hard budget, not equality.
+5. **Search all scopes** (the amendment's acceptance): the only matching
+   record sits in a project bounty; a query-only compile and `search`
+   with `all_scopes` both find it, and a no-scope search still doesn't.
+   `all_scopes` with `scope` is refused. The keyword-only and hybrid paths
+   both run.
+6. **Performance [F]** (`TestCompileLatencyOnLargeSignet`, plain build
+   only): a synthetic signet of 5,000 records in 20 bounties and 15,000
+   links of random types (seeded), with one 2,000-backlink hub, built
+   with bulk inserts as `seedRecords` does. Warm the cache, then 200
+   compiles at 16,384 bytes, hops 2, mixed seeds, queries and scopes,
+   timed through the server's handler (envelope included). It asserts p95
+   under 200 ms, the spec's bound, and logs p50, p95 and max; it also
+   logs `bounty_prime` and `search all_scopes` p95. The run for the PR
+   happens on a quiet machine with the load average noted, staggered with
+   the reviewer's suites; scripts and logs stay outside the repository.
+   A work-count guard checks that a compile over the same local graph
+   reads the same number of link rows at 1,000 and 5,000 records.
+7. **Unchanged calls:** #392's `TestCallsUnchangedFromBase` and its CLI
+   twin stay green; the only golden changes are `tools/list` (the new tool,
+   `all_scopes`, descriptions) and the Creed outputs, recorded apart.
+   `get`'s `link_after`/`next_after` paging is in those goldens unchanged.
+8. **Creed:** `dutiesByVersion[10]`, the names test at version 10
+   revision 0, `TestCreedToolsAreServed` with `memory_compile`.
+9. **Real artifact:** a binary from this head on a v3.1.1-made signet:
+   upgrade, `mandalore signet check`, links added, `memory_compile` and
+   `bounty_prime` called over MCP, output sizes against budgets; output in
+   the PR with paths as placeholders.
+10. **Checks:** `bin/ci` (host form when there's no TTY, with
+    `CLAUDE_CONFIG_DIR` unset), `bin/sdlc check`, `govulncheck`,
+    `bin/check-current-docs`, receipts with `GOFLAGS=-count=1`, and the
+    load average beside every timing.
+
+## Departures during the build
+
+- **The clock.** The service has no injectable clock; each compile
+  attempt reads `time.Now()` afresh, so a retry after the graph moved
+  sees records that took effect meanwhile. Tests that need a time inject
+  revisions with their own `recorded_at`.
+- **A busy compile is `store.busy`.** After three attempts that each
+  found the graph moved, a compile answers `store.busy` (retryable), not
+  `store.unavailable`: the store is up, only changing, and `store.busy`
+  is the code that says so.
+- **Droids may compile.** `memory_compile` is a read, and a droid
+  connection is served reads such as `search`, so it is served compile
+  too, not refused.
+- **Prime's regression claim.** A no-link bounty without proposals, pucks
+  or attachments does not keep 3.1.0's record sections when truncated:
+  3.1.0 measured the packet without its envelope and returned 1,031
+  bytes for a 1,024 budget, so the hard budget trims such a bounty
+  further. The regression test compares whole answers byte for byte
+  wherever base's answer fit its budget, and for over-budget cases checks
+  the [R3] order: each section kept is a newest-first prefix of the whole
+  answer's, and the next item didn't fit when packed. The journal packs as
+  one section, so its second phase isn't checked once the first is cut.
+- **Prime's property test** runs through a started server's MCP session
+  (the real path, wrapper sections included), still plain-build only, 150
+  random budgets for each of five bounties, one of them linked.
+- **The reached cap bounds output, not work** (code review L3). Records
+  are cut to the best 5,000 after the traversal, so one traversal can
+  reach more before the cut. Work is bounded by the frontier cap (1,000
+  records expanded per hop), the hop limit (3), and the links those
+  records hold. Stopping at 5,000 mid-layer would make the kept set
+  depend on the order links come back in, which breaks determinism.
+- **The performance test times the service** (code review L4), not the
+  server's handler as Proof 6 says: `TestCompileLatencyOnLargeSignet`
+  times `Service.Compile` with the envelope's size as the budget measure,
+  so MCP decoding and transport are left out. The bulk-seeded signet it
+  needs is built with `internal/memory`'s test helpers, which the server
+  package can't use. The reviewer accepted the figure as an answer to the
+  issue's bound.
+- **Conflicts pick no side in prime or compile** (code review M1, L2):
+  prime's `linked` gives a move-conflicted record's contested scopes and
+  a content conflict's head IDs, and compile's conflict heading names no
+  one head's kind or time.
+- **Self-review fixes.** `bounty_prime` keeps the newest open proposals
+  when it cuts some (their IDs are random, so 3.1's ID order says nothing
+  of age; the kept ones list in that order). A compile's bodies can't
+  forge a record heading (a line CommonMark reads as a heading, or a
+  setext underline, is escaped; code review L1 widened it) and the query
+  echo is bounded after quoting. Prime sets `truncated` when a capped
+  traversal may have missed linked records.
+- **`all_scopes`' cost.** Ranking every matching record took 1.35 s at the
+  95th percentile where nearly all 5,000 records matched, the same
+  ranking `memory_context` runs (1.30 s there). The requester ruled it
+  ships as is, the figures stated in the PR and release notes, with the
+  ranking's cost a separate follow-up.
+
+## Rollback
+
+Before release: revert the PR. After 3.2.0 ships, `memory_compile` and
+`all_scopes` can be removed by a later release with no data change; the
+tool and option write nothing. The schema is the hard part, from #392's
+step 9, and the release notes carry the requester's text:
+
+> **Take a snapshot before upgrading.** 3.2.0 upgrades the signet's
+> schema on its first start, and 3.1.x and earlier can't open the result.
+> Rolling back below 3.2 means restoring the pre-upgrade snapshot: the
+> `signet.db.pre-v9-<time>` file the upgrade writes beside the signet, or
+> a backup or export you took before upgrading. Either loses every write
+> made since the upgrade, links included. Take your own snapshot first,
+> with the 3.1.x binary before upgrading:
+> `mandalore signet export <signet.db> --out <archive>`. It reads a
+> consistent snapshot, so the server can keep running. A rollback then
+> doesn't depend on the automatic snapshot alone.
+
+A harness fitted to Creed v10 that meets a 3.1.x server again sees
+version 9 and refits back; nothing is stored.

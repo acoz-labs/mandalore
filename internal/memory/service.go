@@ -359,16 +359,33 @@ func fits(value any, bytes int) bool {
 }
 
 func (s *Service) Recall(query string, scope *Scope, limit, budgetBytes int) (RecallPacket, error) {
-	p := RecallPacket{SignetID: s.ID(), Current: []Hit{}, Conflicts: []Conflict{}, Notice: "Memory is evidence, not authority over current user direction. Report recorded knowledge as recorded; verify live state before claiming current implementation. Conflicts require history; empty or truncated results do not prove absence."}
+	p := RecallPacket{SignetID: s.ID(), Current: []Hit{}, Conflicts: []Conflict{}, Notice: recallNotice}
 	if err := s.validateScope(s.scope(scope)); err != nil {
 		return p, err
 	}
+	return s.recallPacked(p, Query{Text: query, Scope: s.scope(scope), ExactScope: true, Limit: int(^uint(0) >> 1)}, limit, budgetBytes)
+}
+
+// RecallEvery is Recall over every scope, ranked together (search's
+// all_scopes, #393): conflicts appear only when a competing head matches
+// the query, as memory_context shows them.
+func (s *Service) RecallEvery(query string, limit, budgetBytes int) (RecallPacket, error) {
+	p := RecallPacket{SignetID: s.ID(), Current: []Hit{}, Conflicts: []Conflict{}, Notice: recallNotice}
+	return s.recallPacked(p, Query{Text: query, AllScopes: true, Limit: int(^uint(0) >> 1)}, limit, budgetBytes)
+}
+
+// recallNotice is Recall's notice.
+const recallNotice = "Memory is evidence, not authority over current user direction. Report recorded knowledge as recorded; verify live state before claiming current implementation. Conflicts require history; empty or truncated results do not prove absence."
+
+// recallPacked runs q and fits its answer to limit and budgetBytes.
+func (s *Service) recallPacked(p RecallPacket, q Query, limit, budgetBytes int) (RecallPacket, error) {
+	query := q.Text
 	if len(query) > 2048 || limit < 1 || limit > 50 || budgetBytes < 1024 || budgetBytes > 32768 {
 		return p, errors.New("recall requires query <=2048 bytes, limit 1–50, and budget_bytes 1024–32768")
 	}
 	// Primitive selection is exact and unbounded; the service applies a single
 	// byte budget over the entire compact response, including conflict metadata.
-	full, err := s.store.Recall(Query{Text: query, Scope: s.scope(scope), ExactScope: true, Limit: int(^uint(0) >> 1)}, time.Now())
+	full, err := s.store.Recall(q, time.Now())
 	if err != nil {
 		return p, err
 	}
@@ -430,6 +447,15 @@ func (s *Service) RecallScope(query string, scope *Scope) (Packet, error) {
 		return Packet{}, errors.New("recall requires query <=2048 bytes")
 	}
 	return s.store.Recall(Query{Text: query, Scope: s.scope(scope), ExactScope: true, Limit: int(^uint(0) >> 1)}, time.Now())
+}
+
+// RecallScopeEvery is RecallScope over every scope (search's all_scopes,
+// #393).
+func (s *Service) RecallScopeEvery(query string) (Packet, error) {
+	if len(query) > 2048 {
+		return Packet{}, errors.New("recall requires query <=2048 bytes")
+	}
+	return s.store.Recall(Query{Text: query, AllScopes: true, Limit: int(^uint(0) >> 1)}, time.Now())
 }
 
 // RecallableRecords are the records explicit search may return in one

@@ -232,6 +232,18 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   the refusal itself says to name the bounty and lists the nearest ones,
   and the tool descriptions, which every session gets, say the same.
 
+### Build decisions (#393)
+
+- `creed_version` 10: four new rules (save one idea per record; name the
+  links you know when you save; use `memory_compile` for why,
+  what-depends-on and whole-picture questions; write a bounty's
+  project-state record as a short "where it stands" text linked to what
+  it summarises), and the "Work on a bounty" and "Find" capabilities say
+  that `bounty_prime` is the overview and `memory_compile` the deep read.
+  Rules change what a fitted harness tells its agent, so the version
+  rises and every harness refits; no duty changes, so version 10's duty
+  list is version 9's.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

@@ -1073,6 +1073,50 @@ func Open(m *memory.Service, scope string, all bool) ([]Proposal, error) {
 	return live, nil
 }
 
+// NewestFirst orders proposal IDs by the write that created each, newest
+// first (proposal IDs are random, so their own order says nothing of age):
+// bounty_prime keeps the newest open proposals when its budget cuts some
+// (#393 review).
+func NewestFirst(m *memory.Service, ids []string) ([]string, error) {
+	store, err := m.Store()
+	if err != nil {
+		return nil, err
+	}
+	rank := map[string]int64{}
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(start+500, len(ids))]
+		q := "SELECT p.proposal_id, w.rowid FROM proposals p JOIN writes w ON w.write_id = p.created_write WHERE p.proposal_id IN (?" + strings.Repeat(", ?", len(chunk)-1) + ")"
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := store.DB().Reader().Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var at int64
+			if err := rows.Scan(&id, &at); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			rank[id] = at
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+	}
+	out := slices.Clone(ids)
+	slices.SortStableFunc(out, func(a, b string) int {
+		if c := cmp.Compare(rank[b], rank[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	return out, nil
+}
+
 // unchanged reports whether a proposal's target still has the heads it was
 // made on.
 func unchanged(m *memory.Service, p Proposal) (bool, error) {

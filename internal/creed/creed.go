@@ -15,8 +15,8 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 9
-	Revision = 4
+	Version  = 10
+	Revision = 0
 )
 
 // Duty is one entry of the duties block: when to do what, and why.
@@ -35,7 +35,9 @@ type Duty struct {
 // cite (version 6: #330 PRs 5 and 6, released together), adopted items
 // with derive (version 7: #349 PR 5), and to-dos left out of 3.0 (version
 // 8: #366, todo_save gone), and the first prompt covering session-start,
-// with creed_version on the prompt duty (version 9: #368).
+// with creed_version on the prompt duty (version 9: #368). Version 10
+// (#393) changes rules only: one idea per record, links named on save,
+// memory_compile for why questions, and linked project-state records.
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -92,6 +94,6 @@ func Instructions(write bool) string {
 
 // Tools are the tools the Creed names, which every server must serve.
 func Tools() []string {
-	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "signet_status",
+	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "memory_compile", "signet_status",
 		"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "attachment_save", "chaincode_capture"}
 }

@@ -438,6 +438,21 @@ Document any required deviation in `docs/development.md`.
   (`TestLinkQueriesUseTheirIndexes`). A count may use another index's
   prefix (`record_links_by_pair` for `from_record`); a real scan of the
   table still shows as `SCAN <alias>` (#392).
+- A tool's `budget_bytes` is measured on the text the tool returns, the
+  whole envelope with every section a wrapper adds: 3.1's `bounty_prime`
+  packed its packet, then appended proposals, pucks and attachments, and
+  returned 16,459 bytes for 16,384 (#393). Pass the server's own size
+  function into the packing, and give the budget a property test through
+  the server.
+- `internal/memory` tests that skip under the race detector (`if
+  raceEnabled`) join the pattern of `bin/ci`'s plain-build step for that
+  package; `TestPlainStepRunsTheRaceSkippedTests` fails if one is missing
+  (#393).
+- Keyword recall ranks every record that matches before it cuts to the
+  limit, so its cost grows with the matches, and a synthetic signet with a
+  small vocabulary makes `search` and `memory_context` look slow (1.3 s
+  where nearly all of 5,000 records matched). State
+  how many records a timed query matched beside its figure (#393).
 
 ## Current delivery
 

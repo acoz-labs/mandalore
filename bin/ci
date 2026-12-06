@@ -96,7 +96,9 @@ go test -race ./...
 # A heavy board's render, marked partial within its deadline, outlasts the
 # deadline under the race detector (#351). A trickled push body's cut-off
 # and the heap a 16 MiB push takes are measured here too (#349 PR 2).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestGetPagesManyLinks|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory)$' ./internal/server/
+# bounty_prime's budget property, 750 calls on one server, runs here too
+# (#393).
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestGetPagesManyLinks|TestPrimeStaysWithinBudget|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/
@@ -108,8 +110,11 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # promotion's (#320), nor an attachment's (#330 PR 2):
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
-# here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes)$' ./internal/memory/
+# here on a plain build, with memory_compile's budget property over random
+# graphs, its spec bound (p95 under 200 ms at 16 KiB on 5,000 records and
+# 15,000 links) and its link-row guard (#393). TestPlainStepRunsTheRaceSkippedTests fails if this
+# pattern misses a test that skips under -race.
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileLatencyOnLargeSignet|TestCompileWorkDoesNotGrowWithSignet)$' ./internal/memory/
 # An adoption commit's slice holds the signet's writer under a second, and
 # saves keep working while a 64 MiB first sync commits in slices, and a
 # slice's cost doesn't grow with the signet: wall-clock,
