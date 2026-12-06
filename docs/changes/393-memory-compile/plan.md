@@ -833,22 +833,21 @@ The requester ruled (binding):
    is out, and a record whose contested move scopes include the bounty is
    in.
 3. **The same ranking as search**, if the two differ, for the query seeds
-   and backfill. How far that goes is pending the requester's call on
-   cost (Risks): search's ranker over every matching record takes about
+   and backfill, bounded for cost as ruled below (Risks): search's ranker over every matching record takes about
    1.1 s at the 95th percentile on the 5,000-record synthetic signet when
    one word matches most records, and about 160 ms for one bounty of
    about 200 matches, against compile's 200 ms bound.
 4. Query alone, scope alone and seeds (with or without scope) are
    unchanged.
 
-**Stated assumption for ruling 3**, the lead's direction pending the
-requester's answer: the in-scope group's best 100 records by BM25 are
+**The requester's ruling on 3 and on packing** (binding): the in-scope
+group's best 100 records by BM25 are
 reranked with search's ranker, its term statistics taken over those 100;
 in-scope records below them, and every out-of-scope record, keep BM25
 order. Packing keeps the compile's rule: full bodies until the first
 that doesn't fit, then summaries (search instead skips a hit that doesn't
-fit and tries the next). If the requester answers differently, this
-section and the code change in the same PR.
+fit and tries the next). The worst-case p95 stays under 200 ms,
+asserted, with the figure in the PR.
 
 ### Files that change
 
@@ -863,7 +862,7 @@ section and the code change in the same PR.
     The in-scope read comes first so read limits never drop an in-scope
     hit behind out-of-scope pieces.
   - The rerank of the in-scope group's best 100 with search's ranker
-    (the stated assumption), through a memory-package function that ranks
+    (as ruled), through a memory-package function that ranks
     a given set of current heads as `Store.Recall` does.
   - `CompileInput.Scope`'s schema text: a query searches every scope,
     the bounty's records first.
@@ -884,7 +883,7 @@ section and the code change in the same PR.
 2. A query-only golden (with out-of-scope matches and a backfill) and a
    seeds-and-scope golden, recorded from 189e9af's code.
 3. The two-read ranking with the in-scope partition, and its tests.
-4. The in-scope rerank (the stated assumption).
+4. The in-scope rerank, as ruled.
 5. Tool description, schema text, docs and release notes.
 6. Self-review, including an attacker pass on the ranking, `bin/ci`, and
    the worst-case timing.
@@ -896,9 +895,9 @@ section and the code change in the same PR.
   matches, and for every scope it is over a second. Reranking only the
   top N BM25 records bounds it (about 0.8 ms a record), but search's
   ranker takes its term statistics from its candidate set, so it won't
-  reproduce search's order exactly. The requester chooses; the worst-case
-  p95 with both caps binding is asserted under 200 ms whatever they
-  choose.
+  reproduce search's order exactly. The requester ruled the top-100
+  rerank; the worst-case p95 with both caps binding is asserted under
+  200 ms.
 - **Widening reads more.** Two full-text reads instead of one: at most
   2 × (4,000 text rows + 1,000 identifier rows) for the backfill.
 - **A query compile with a scope now shows other scopes' records** after
