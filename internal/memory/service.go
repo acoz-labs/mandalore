@@ -121,6 +121,9 @@ type Write struct {
 	// DerivedFrom is memory_save's derived_from: the adopted item the
 	// record's evidence comes from, at the hash the agent read.
 	DerivedFrom *DerivedFrom `json:"-"`
+	// Links is memory_save's links (#392): typed links from the record
+	// saved to other records, added in the save's transaction.
+	Links []LinkWrite `json:"-"`
 }
 
 // DerivedFrom names an adopted item and the content hash the agent read
@@ -290,6 +293,15 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	if err := checkCites(input.Cites); err != nil {
 		return Revision{}, Source{}, err
 	}
+	if input.Links != nil {
+		if s.store.db == nil {
+			return Revision{}, Source{}, invalidInput("links need a signet.db signet")
+		}
+		if err := checkLinkInput(input.RecordID, input.Links); err != nil {
+			return Revision{}, Source{}, err
+		}
+		r.link = &linkSpec{links: input.Links}
+	}
 	if err := checkRevisionInput(r); err != nil {
 		return Revision{}, Source{}, err
 	}
@@ -310,6 +322,9 @@ type Hit struct {
 	Confidence string `json:"confidence"`
 	Volatility string `json:"volatility"`
 	DeviceID   string `json:"device_id"`
+	// Links is search's count of the record's shown links, both ways,
+	// capped at MaxLinkCount; other reads leave it out (#392).
+	Links int `json:"links,omitempty"`
 }
 
 // HitOf is a revision as a search hit.

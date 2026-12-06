@@ -618,8 +618,8 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 
 // HistoryTables lists every history table of the current schema: step
 // 1's append-only ones less the to-do tables step 7 drops, the three with
-// one database-enforced exception each, and attachment_text, which step 5
-// adds with its own triggers.
+// one database-enforced exception each, attachment_text, which step 5
+// adds with its own triggers, and step 9's link tables.
 func HistoryTables() []string {
 	var out []string
 	for _, t := range historyTablesV1 {
@@ -627,7 +627,7 @@ func HistoryTables() []string {
 			out = append(out, t)
 		}
 	}
-	return append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text")
+	return append(append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text"), linkTables...)
 }
 
 // guardedTablesV1 refuse an INSERT whose key already exists, whatever the
@@ -749,6 +749,72 @@ func schemaAdoption(ctx context.Context, tx *sql.Tx) error {
 func schemaBoardChangesByElement(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "CREATE INDEX board_changes_by_element ON board_changes(block_id, element_id, seq)")
 	return err
+}
+
+// linkTables are the history tables step 9 adds (#392).
+var linkTables = []string{"record_links", "link_events"}
+
+// schemaRecordLinks (step 9, #392) adds typed links between records, as
+// history: record_links names a link from one record to another, and
+// link_events withdraws or restores it, one chain per link (parent_id
+// names the link's previous event; one server writes, so no link has two
+// heads). A link names records, not revisions, so it outlives corrections
+// of either end. The type has no CHECK: the code and the database check
+// hold the five types, so a sixth is a code change rather than a rebuild
+// of a guarded history table. The first two indexes order a record's
+// outgoing links and backlinks by link_id, for get's cursor; the third
+// finds a link equal to a new one.
+func schemaRecordLinks(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE record_links (
+  link_id     TEXT PRIMARY KEY,
+  from_record TEXT NOT NULL REFERENCES records,
+  to_record   TEXT NOT NULL REFERENCES records,
+  type        TEXT NOT NULL,
+  note        TEXT,
+  write_id    TEXT NOT NULL REFERENCES writes,
+  created_at  INTEGER NOT NULL,
+  CHECK (from_record <> to_record)
+) STRICT;
+CREATE TABLE link_events (
+  event_id  TEXT PRIMARY KEY,
+  link_id   TEXT NOT NULL REFERENCES record_links,
+  parent_id TEXT UNIQUE REFERENCES link_events,
+  action    TEXT NOT NULL CHECK (action IN ('withdraw','restore')),
+  reason    TEXT NOT NULL,
+  write_id  TEXT NOT NULL REFERENCES writes
+) STRICT;
+CREATE INDEX record_links_by_from ON record_links(from_record, link_id);
+CREATE INDEX record_links_by_to ON record_links(to_record, link_id);
+CREATE INDEX record_links_by_pair ON record_links(from_record, to_record, type);
+CREATE INDEX link_events_by_link ON link_events(link_id);
+`); err != nil {
+		return err
+	}
+	for _, t := range linkTables {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;
+CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;`, t)); err != nil {
+			return err
+		}
+		if err := AddKeyGuard(ctx, tx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tablesAddedBy are the tables each schema step after 8 adds, so an
+// import can take an archive from an earlier released schema (#392).
+var tablesAddedBy = map[int][]string{9: linkTables}
+
+// TablesAddedAfter lists the tables the steps after version add: those an
+// archive exported at that version can't carry.
+func TablesAddedAfter(version int) []string {
+	var out []string
+	for n := version + 1; n <= len(Kind.Steps); n++ {
+		out = append(out, tablesAddedBy[n]...)
+	}
+	return out
 }
 
 // droppedTodoTables are the to-do tables step 7 drops, child first.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,7 +126,7 @@ func TestEveryHistoryTableHasBothTriggers(t *testing.T) {
 		revision_visibility_refs record_moves record_move_parents record_move_observed journal_entries blobs attachments
 		attachment_versions attachment_text pucks puck_versions puck_blocks block_versions puck_refs board_changes board_files
 		chaincodes chaincode_text chaincode_captures chaincode_removals citations adoption_source_revisions
-		adoption_source_revision_parents context_labels probe_questions import_files`) {
+		adoption_source_revision_parents context_labels probe_questions import_files record_links link_events`) {
 		if !listed[table] {
 			t.Errorf("history table %s has no triggers", table)
 		}
@@ -143,6 +144,32 @@ func TestHistoryRowsRefuseUpdateAndDelete(t *testing.T) {
 	for _, table := range []string{"signet_meta", "devices", "writes", "scopes", "records", "revisions", "journal_entries"} {
 		refused(t, s, "UPDATE "+table+" SET rowid = rowid", table+" is append-only")
 		refused(t, s, "DELETE FROM "+table, table+" is append-only")
+	}
+}
+
+// Step 9's link tables (#392) are append-only, refuse a self-link, an
+// unknown event action and a replaced row, and are what an archive from
+// a released 3.x (schema 8) lacks.
+func TestLinkTables(t *testing.T) {
+	s := newStore(t, Options{})
+	exec(t, s,
+		"INSERT INTO records (record_id, kind, saved_scope, created_write) SELECT 'rec-one', 'fact', scope, '$W' FROM scopes",
+		"INSERT INTO records (record_id, kind, saved_scope, created_write) SELECT 'rec-two', 'fact', scope, '$W' FROM scopes",
+		"INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at) VALUES ('lnk-one', 'rec-one', 'rec-two', 'refines', '$W', 1)",
+		"INSERT INTO link_events (event_id, link_id, action, reason, write_id) VALUES ('lev-one', 'lnk-one', 'withdraw', '', '$W')")
+	for _, table := range linkTables {
+		refused(t, s, "UPDATE "+table+" SET rowid = rowid", table+" is append-only")
+		refused(t, s, "DELETE FROM "+table, table+" is append-only")
+	}
+	refused(t, s, "INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at) VALUES ('lnk-self', 'rec-one', 'rec-one', 'refines', '$W', 1)", "CHECK constraint failed")
+	refused(t, s, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-two', 'lnk-one', 'lev-one', 'erase', '', '$W')", "CHECK constraint failed")
+	refused(t, s, "REPLACE INTO record_links (link_id, from_record, to_record, type, write_id, created_at) VALUES ('lnk-one', 'rec-two', 'rec-one', 'because', '$W', 1)", "record_links: a stored row is never replaced")
+	refused(t, s, "INSERT OR IGNORE INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-three', 'lnk-one', 'lev-one', 'restore', '', '$W'), ('lev-four', 'lnk-one', 'lev-one', 'restore', '', '$W')", "link_events: a stored row is never replaced")
+	if got := TablesAddedAfter(8); !slices.Equal(got, []string{"record_links", "link_events"}) {
+		t.Errorf("tables added after 8: %v", got)
+	}
+	if got := TablesAddedAfter(len(Kind.Steps)); len(got) != 0 {
+		t.Errorf("tables added after the latest schema: %v", got)
 	}
 }
 

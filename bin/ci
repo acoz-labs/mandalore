@@ -102,7 +102,7 @@ go test -race ./...
 # A heavy board's render, marked partial within its deadline, outlasts the
 # deadline under the race detector (#351). A trickled push body's cut-off
 # and the heap a 16 MiB push takes are measured here too (#349 PR 2).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory)$' ./internal/server/
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestGetPagesManyLinks|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory)$' ./internal/server/
 # The sanitizer's bounds test asserts its 1 s time bound only on a plain
 # build; under -race it checks allocation alone (#312 PR 2).
 go test -count=1 -run '^TestOpenFormattingIsBounded$' ./internal/holotable/sanitize/
@@ -115,7 +115,7 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes)$' ./internal/memory/
 # An adoption commit's slice holds the signet's writer under a second, and
 # saves keep working while a 64 MiB first sync commits in slices, and a
 # slice's cost doesn't grow with the signet: wall-clock,

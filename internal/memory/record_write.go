@@ -23,6 +23,9 @@ import (
 // guard reads it to show a save's work doesn't grow with the signet (#301).
 var work struct {
 	revisions, events, moves, sources, registrations, stateRows, derived, origins, adopted atomic.Int64
+	// linkRows counts the rows a link write's checks read; linkCounts
+	// counts LinkCounts' statements (#392).
+	linkRows, linkCounts atomic.Int64
 }
 
 // recordHistory is one record's stored history in a SQLite signet.
@@ -142,10 +145,22 @@ func (s *Store) putRecordRevision(r *Revision, source *Source, verify func() err
 	if err := prepareContentWrite(r, s.Signet.Version, before); err != nil {
 		return err
 	}
-	if _, err := s.historyStates(append(h.revisions, *r), h.events, h.moves, pending); err != nil {
+	after, err := s.historyStates(append(h.revisions, *r), h.events, h.moves, pending)
+	if err != nil {
 		// The record's history is valid on its own, so the new revision
 		// doesn't fit it.
 		return s.newRevisionFailure(err, nil, resume)
+	}
+	if r.link != nil && len(r.link.links) > 0 && !resume {
+		// Links need the saved record visible and in no conflict as it
+		// stands after this revision, and every target linkable; read
+		// before the write's first insert (#392).
+		if st := after[r.RecordID]; st.State != "visible" || st.Placement.Conflicted() {
+			return invalidInput("links need the saved record visible and in no conflict after the save")
+		}
+		if err := s.db.checkLinkTargets(r.RecordID, r.link.links, false); err != nil {
+			return err
+		}
 	}
 	if _, err := encodeJSON(r); err != nil {
 		return err

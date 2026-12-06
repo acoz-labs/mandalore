@@ -83,7 +83,12 @@ scene) say why they change in place, and the board keeps a change log.
   its schema's tables: one exported by a 3.0 pre-release build before
   schema step 7 carries the to-do tables (#366) and is refused whole, so
   to-dos can't come back that way. Upgrade that signet with a current build,
-  then export it again.
+  then export it again. Since 3.2 (#392), import also takes an archive from schema 8 (every
+  3.0 and 3.1 release), which lacks exactly the tables a later step added
+  (the record-link tables); an archive older than schema 8, or one at
+  schema 8 that carries a later table or misses any other, is refused.
+  Export, backup and the restore drill carry `record_links` and
+  `link_events` like every other history table.
 
 ## Reasons
 

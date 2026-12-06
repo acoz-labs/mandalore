@@ -71,8 +71,8 @@ func TestCreedGetAndResource(t *testing.T) {
 // bounty first (#389), so a harness fitted to version 9 is not told to
 // refit, at session start or on its first prompt.
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 9 || creed.Revision != 3 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 3 of version 9; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 9 || creed.Revision != 4 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 4 of version 9; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -81,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(9) || r["revision"] != float64(3) {
+	if r["creed_version"] != float64(9) || r["revision"] != float64(4) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -676,6 +676,11 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		}, false},
 		{"chaincode_capture", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000015", "content": "IyBCZWRz", "media_type": "text/markdown", "filename": "beds.md"}
+		}, false},
+		// Last, so no earlier answer shows the link.
+		{"memory_link", func() map[string]any {
+			to := okResult(t, session, "memory_save", saveArgs("acc4-request-0000016", "Cedar lasts ten years"))["record_id"]
+			return map[string]any{"request_id": "acc4-request-0000017", "from": rec, "to": to, "type": "because"}
 		}, false},
 		{"puck_render", func() map[string]any {
 			r := okResult(t, session, "puck_save", map[string]any{"request_id": "acc4-request-0000012", "puck": map[string]any{"scope": garden, "title": "Layout",

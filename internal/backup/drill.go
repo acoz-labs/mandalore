@@ -15,6 +15,8 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // governingWrite says, for each signet.db history table, which write a row
@@ -61,6 +63,8 @@ var governingWrite = map[string]string{
 	"adoption_source_revision_parents": "(SELECT write_id FROM adoption_source_revisions x WHERE x.revision_id = T.revision_id)",
 	"context_labels":                   "T.write_id",
 	"probe_questions":                  "T.write_id",
+	"record_links":                     "T.write_id",
+	"link_events":                      "T.write_id",
 }
 
 // stateTables change in place (state and mirror tables); the drill
@@ -209,6 +213,14 @@ func CheckOfflineKey(ctx context.Context, state *serverdb.Store, keys Keys) erro
 // rows up to the restored newest write, derived tables rebuilt from the
 // restored history, and state tables when nothing was written since.
 func (r *DrillResult) compareSignet(ctx context.Context, livePath, restoredPath string) error {
+	// A point shipped before a schema upgrade lacks the tables later steps
+	// add: refuse it by its schema, as the database check would, before
+	// the table comparison reads a table it doesn't have (#392).
+	if db, err := sqlstore.OpenReadOnly(ctx, restoredPath, signetdb.Kind); err != nil {
+		return err
+	} else if err := db.Close(); err != nil {
+		return err
+	}
 	live, err := readOnly(livePath)
 	if err != nil {
 		return err

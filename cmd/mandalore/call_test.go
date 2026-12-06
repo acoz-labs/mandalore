@@ -69,6 +69,12 @@ func TestEveryOperationRunsThroughCallOnASignet(t *testing.T) {
 	decodeResult(t, call("memory_visibility_history", visibilityHistory, "--read-only"), &visibility)
 	restore, _ := json.Marshal(map[string]any{"record_id": saved.RecordID, "expected_content_heads": visibility.State.ContentHeads, "expected_visibility_heads": visibility.State.VisibilityHeads, "reason": "Restored"})
 	call("memory_restore", string(restore))
+	var other struct {
+		RecordID string `json:"record_id"`
+	}
+	decodeResult(t, call("memory_remember", `{"kind":"fact","summary":"Plums ripen in August","body":"Plums ripen in August.","basis":"observation","reason":"Seen"}`), &other)
+	link, _ := json.Marshal(map[string]any{"from": other.RecordID, "to": saved.RecordID, "type": "see-also"})
+	call("memory_link", string(link))
 	call("memory_prime", `{"scope":{"kind":"project","id":"garden"}}`, "--read-only")
 	call("memory_scopes", `{}`, "--read-only")
 	recall := call("memory_recall", `{"query":"prune","scope":{"kind":"project","id":"garden"}}`, "--read-only")

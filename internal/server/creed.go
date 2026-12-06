@@ -370,6 +370,9 @@ type SignetStatusResult struct {
 	AdoptionSources []AdoptionSource     `json:"adoption_sources"`
 	Upkeep          UpkeepBacklog        `json:"upkeep"`
 	Installation    InstallationFit      `json:"installation"`
+	// Links are the signet's current links and its records with none
+	// (#392).
+	Links memory.LinkStatus `json:"links"`
 }
 
 // EmbedderStatus is meaning search's state: up, down, refused or off.
@@ -495,6 +498,12 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 		}
 	}
 	out.Installation = fit
+	// Its own signet read, after server.db's rows above are closed (#392).
+	links, err := s.memory.LinkStatus()
+	if err != nil {
+		return api.Failure("store.unavailable", "Cannot count links.", true)
+	}
+	out.Links = links
 	return api.Success(out)
 }
 

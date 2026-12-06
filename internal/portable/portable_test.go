@@ -716,3 +716,138 @@ func TestValuesRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// asSchema returns archive as an export at schema version would have
+// written it: without the tables later steps add (#392).
+func asSchema(t *testing.T, archive []byte, version int, drop ...string) []byte {
+	t.Helper()
+	f := entries(t, archive)
+	m := manifestOf(t, f)
+	m.SchemaVersion = version
+	for _, table := range drop {
+		name := m.Tables[table].File
+		delete(m.Tables, table)
+		delete(f, name)
+		m.Files = slices.DeleteFunc(m.Files, func(e File) bool { return e.Name == name })
+	}
+	setManifest(t, f, m)
+	return rewrite(t, f, names(f), nil)
+}
+
+// An archive from a released 3.x (schema 8) imports into this build: it
+// lacks exactly the link tables step 9 adds, which stay empty, and every
+// other table loads as exported. Anything else is still refused (#392,
+// requester decision B).
+func TestImportTakesAnArchiveFromSchemaEight(t *testing.T) {
+	archive, exported := export(t, migrated(t))
+	links := signetdb.TablesAddedAfter(8)
+	path, m, err := importInto(t, asSchema(t, archive, 8, links...))
+	if err != nil {
+		t.Fatalf("a schema 8 archive: %v", err)
+	}
+	if m.SchemaVersion != 8 {
+		t.Fatalf("manifest: %+v", m)
+	}
+	db := ro(t, path)
+	for table, want := range exported.Tables {
+		if n := count(t, db, table); n != want.Rows {
+			t.Errorf("%s: %d rows, exported %d", table, n, want.Rows)
+		}
+	}
+	for _, table := range links {
+		if n := count(t, db, table); n != 0 {
+			t.Errorf("%s: %d rows from a schema 8 archive", table, n)
+		}
+	}
+	if check, err := memory.CheckDB(path); err != nil || len(check.RecordState) > 0 || len(check.ItemIDs) > 0 || check.Validation != "" {
+		t.Fatalf("check after a schema 8 import: %+v %v", check, err)
+	}
+	refused := map[string][]byte{
+		"schema 8 carrying the link tables": asSchema(t, archive, 8),
+		"schema 8 missing another table":    asSchema(t, archive, 8, append([]string{"journal_entries"}, links...)...),
+		"the latest schema without links":   asSchema(t, archive, len(signetdb.Kind.Steps), links...),
+		"schema 7":                          asSchema(t, archive, 7, links...),
+		"a newer schema":                    asSchema(t, archive, len(signetdb.Kind.Steps)+1),
+	}
+	for name, a := range refused {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := importInto(t, a); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("imported, or refused other than as invalid: %v", err)
+			}
+		})
+	}
+}
+
+// #392: an export carries links and their events, and an import holds
+// them exactly, with the database check clean and the links shown.
+func TestExportImportCarriesLinks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	created, err := memory.CreateDB(path, memory.CreateDBInput{Name: "Example", DeviceID: "device-test", DeviceLabel: "Test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Close()
+	m, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-test", Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []memory.Revision
+	for _, s := range []string{"Cedar lasts ten years", "Keep the cedar beds"} {
+		r, err := m.Remember(memory.Write{Kind: "fact", Summary: s, Body: s + ".", Basis: "observation", Reason: "Seen"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, r)
+	}
+	l, err := m.Link(memory.LinkAdd{From: recs[1].RecordID, To: recs[0].RecordID, Type: "because", Note: "It lasts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.WithdrawLink(l.LinkID, "Wrong"); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := m.Link(memory.LinkAdd{From: recs[1].RecordID, To: recs[0].RecordID, Type: "depends-on"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	archive, manifest := export(t, path)
+	if manifest.Tables["record_links"].Rows != 2 || manifest.Tables["link_events"].Rows != 1 {
+		t.Fatalf("manifest: %+v %+v", manifest.Tables["record_links"], manifest.Tables["link_events"])
+	}
+	dst, _, err := importInto(t, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"record_links", "link_events"} {
+		if !equal(dump(t, ro(t, path), table), dump(t, ro(t, dst), table)) {
+			t.Errorf("%s differs after the import", table)
+		}
+	}
+	if c, err := memory.CheckDB(dst); err != nil || !c.OK() {
+		t.Fatalf("check: %+v %v", c, err)
+	}
+	imported, err := memory.OpenServiceDB(dst, memory.Authorship{DeviceID: "device-test", Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imported.Close()
+	p, err := imported.RecordLinks(recs[1].RecordID, "", 10)
+	if err != nil || p.OutgoingCount != 1 || p.Outgoing[0].LinkID != kept.LinkID {
+		t.Fatalf("links after the import: %+v %v", p, err)
+	}
+	// An archive carrying a link the write path would refuse is refused.
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at)
+		SELECT 'lnk-planted', ?, ?, 'supports', write_id, at FROM writes ORDER BY rowid DESC LIMIT 1`, recs[0].RecordID, recs[1].RecordID); err != nil {
+		t.Fatal(err)
+	}
+	bad, _ := export(t, path)
+	if _, _, err := importInto(t, bad); err == nil {
+		t.Fatal("an archive with an unknown link type imported")
+	}
+}

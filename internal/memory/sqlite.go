@@ -814,6 +814,13 @@ func (b *sqliteStore) putRevision(r Revision) error {
 		}
 		r.cite.dropped = dropped
 	}
+	if r.link != nil && len(r.link.links) > 0 {
+		ids, err := putLinks(tx, r.RecordID, r.link.links)
+		if err != nil {
+			return err
+		}
+		r.link.ids = ids
+	}
 	return itemID(tx, r.ID, "revision")
 }
 

@@ -425,6 +425,23 @@ Document any required deviation in `docs/development.md`.
   `stepIndexes`: it rolls the latest signet back to step 6 by hand, so a
   later step's index it leaves in place fails the reopen ("index … already
   exists"). `bin/ci` catches it, but only about 10 minutes in (#357).
+- A schema step that adds a table lists it in `tablesAddedBy`
+  (`internal/signetdb/schema.go`): import takes an archive from schema 8
+  on, wanting the importing schema's tables less `TablesAddedAfter` the
+  archive's version, so a missing entry refuses every older archive
+  (#392). The restore drill opens the restored signet with the current
+  schema before comparing tables, so a point from before an upgrade fails
+  with the schema message, not "no such table".
+- IDs are ULIDs: ordered by millisecond, random within one. A test that
+  needs one item to sort after another (a cursor, a "newer" link) waits
+  for the clock to pass the earlier ID's millisecond; items saved in one
+  call have no order between them (#392).
+- `indexed` (`internal/memory/query_plan_test.go`) reads any `SCAN` line
+  as a table scan; a query with a `VALUES` list, a CTE or a `LIMIT`
+  subquery shows `SCAN` lines for those, so its test strips them first
+  (`TestLinkQueriesUseTheirIndexes`). A count may use another index's
+  prefix (`record_links_by_pair` for `from_record`); a real scan of the
+  table still shows as `SCAN <alias>` (#392).
 
 ## Current delivery
 
