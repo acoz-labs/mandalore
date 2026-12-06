@@ -53,36 +53,44 @@ func (c *readCache) index(r Revision) termIndex {
 // graph returns the validated revisions and their visibility states. Callers
 // must not modify them.
 func (s *Store) graph() ([]Revision, map[string]VisibilityState, error) {
+	records, states, _, err := s.graphAt()
+	return records, states, err
+}
+
+// graphAt is graph with signet.db's version read before the graph: the
+// graph holds at least every write up to it (0 on a file signet). A
+// compile compares it with its own read transaction's (#393).
+func (s *Store) graphAt() ([]Revision, map[string]VisibilityState, int64, error) {
 	var version int64
+	if s.db != nil {
+		// Another process (the admin CLI) may have written signet.db.
+		var err error
+		if version, err = s.db.version(); err != nil {
+			return nil, nil, 0, err
+		}
+	}
 	if c := s.reads; c != nil {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if s.db != nil {
-			// Another process (the admin CLI) may have written signet.db.
-			var err error
-			if version, err = s.db.version(); err != nil {
-				return nil, nil, err
-			}
-			if version != c.version {
-				c.records, c.states, c.terms = nil, nil, nil
-			}
+		if version != c.version {
+			c.records, c.states, c.terms = nil, nil, nil
 		}
 		if c.states != nil {
-			return c.records, c.states, nil
+			return c.records, c.states, version, nil
 		}
 	}
 	records, err := s.revisions()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	states, err := s.validateGraphState(records, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if c := s.reads; c != nil {
 		c.records, c.states, c.version = records, states, version
 	}
-	return records, states, nil
+	return records, states, version, nil
 }
 
 // afterCommit runs between a write's commit and its cache advance, in

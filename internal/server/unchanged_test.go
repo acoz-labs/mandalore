@@ -69,8 +69,8 @@ func TestCallsUnchangedFromBase(t *testing.T) {
 		return v.Result
 	}
 	for _, c := range everyToolCall(t, srv, session) {
-		if c.name == "memory_link" {
-			continue // a call that uses links (#392)
+		if c.name == "memory_link" || c.name == "memory_compile" {
+			continue // a call that uses links (#392), and a tool the base lacked (#393)
 		}
 		args := c.args()
 		if c.name == "signet_status" || c.name == "creed_get" {

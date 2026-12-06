@@ -66,13 +66,13 @@ func TestCreedGetAndResource(t *testing.T) {
 }
 
 // The served Creed names Mandalore's themed terms with their tools (#381),
-// and the initialize instructions point at them. The section is wording:
-// revision 2 of version 9, as is revision 3's sentence on naming a new
-// bounty first (#389), so a harness fitted to version 9 is not told to
-// refit, at session start or on its first prompt.
+// and the initialize instructions point at them. A harness fitted to the
+// current version is not told to refit, at session start or on its first
+// prompt; one fitted to version 9 is, since version 10 changed the rules
+// (#393).
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 9 || creed.Revision != 4 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 4 of version 9; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 10 || creed.Revision != 0 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 10; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -81,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(9) || r["revision"] != float64(4) {
+	if r["creed_version"] != float64(10) || r["revision"] != float64(0) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -94,7 +94,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		name  string
 		tools []string
 	}{
-		{"**signet**", []string{"memory_save", "search", "get", "signet_status"}},
+		{"**signet**", []string{"memory_save", "search", "get", "memory_compile", "signet_status"}},
 		{"**mission log**", []string{"journal_add", "search"}},
 		{"**bounty**", []string{"bounty_list", "bounty_prime", "bounty_save", "attachment_save"}},
 		{"**puck**", []string{"puck_save"}},
@@ -119,21 +119,22 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 			t.Errorf("the Names section lacks %s", want)
 		}
 	}
-	fitted := map[string]any{"shape": "text", "creed_version": 9}
+	fitted := map[string]any{"shape": "text", "creed_version": 10}
 	for _, in := range []map[string]any{{"event": "session-start"}, {"event": "prompt", "prompt": "check the mission log", "session": "names-session-1"}} {
 		for k, v := range fitted {
 			in[k] = v
 		}
 		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
-			t.Errorf("%v: a harness fitted to version 9 was told about the Creed:\n%s", in["event"], got)
+			t.Errorf("%v: a harness fitted to version 10 was told about the Creed:\n%s", in["event"], got)
 		}
 	}
 	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
 		t.Errorf("fit: %v", fit)
 	}
-	// The positive control: an older version is still told to refit.
-	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 8}); !strings.Contains(got, "Mandalore's Creed changed (v8 → v9); refit this harness: call creed_get.") {
-		t.Errorf("version 8 wasn't told to refit:\n%s", got)
+	// The positive control: a harness fitted to version 9 refits on
+	// upgrade, as the requester accepted (#393).
+	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 9}); !strings.Contains(got, "Mandalore's Creed changed (v9 → v10); refit this harness: call creed_get.") {
+		t.Errorf("version 9 wasn't told to refit:\n%s", got)
 	}
 }
 
@@ -687,6 +688,8 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "bed1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20}}}}}})
 			return map[string]any{"puck_id": r["puck_id"]}
 		}, false},
+		// After memory_link, so the compile follows the link (#393).
+		{"memory_compile", func() map[string]any { return map[string]any{"seeds": []any{rec}} }, false},
 	}
 }
 

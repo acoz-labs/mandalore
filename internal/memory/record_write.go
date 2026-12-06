@@ -26,6 +26,8 @@ var work struct {
 	// linkRows counts the rows a link write's checks read; linkCounts
 	// counts LinkCounts' statements (#392).
 	linkRows, linkCounts atomic.Int64
+	// compileLinkRows counts the link rows a compile's traversal reads (#393).
+	compileLinkRows atomic.Int64
 }
 
 // recordHistory is one record's stored history in a SQLite signet.

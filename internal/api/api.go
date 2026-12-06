@@ -169,6 +169,13 @@ var operations = []Operation{
 	operation("memory_prime", primeDescription, true, func(_ context.Context, s *memory.Service, in PrimeInput) (memory.PrimePacket, error) {
 		return s.Prime(in.Scope, number(in.BudgetBytes, 8192))
 	}),
+	operation("memory_compile", CompileDescription, true, func(_ context.Context, s *memory.Service, in memory.CompileInput) (memory.CompileResult, error) {
+		// Measured as returned: the whole envelope (#393).
+		return s.Compile(in, func(r memory.CompileResult) int {
+			data, _ := json.Marshal(Success(r))
+			return len(data)
+		})
+	}),
 	operation("memory_history", "Inspect provenance, correction reasons and all competing revisions, including withdrawn evidence. History is not current guidance; inspect memory_visibility_history for visibility decisions. Each revision's scope is where the record was saved; scope at the top is where it is now, and the first page lists its moves, with move_heads for memory_move. Page offsets may shift after concurrent writes.", true, func(_ context.Context, s *memory.Service, in HistoryInput) (memory.RecordHistory, error) {
 		return s.HistoryPage(in.RecordID, in.Offset, number(in.Limit, 5))
 	}),
@@ -278,6 +285,10 @@ func (a *API) failure(op Operation, err error) Envelope {
 		return Failure("binding.invalid", "The signet identity changed; inspect and explicitly rebind.", false)
 	case errors.Is(err, memory.ErrInvalidInput):
 		return Failure("input.invalid", err.Error(), false)
+	case errors.Is(err, memory.ErrCompileBusy):
+		out := Failure("store.busy", memory.ErrCompileBusy.Error()+".", false)
+		out.Error.Retryable = true
+		return out
 	case errors.Is(err, memory.ErrStaleLabels):
 		return Failure("memory.stale_heads", memory.ErrStaleLabels.Error(), false)
 	case errors.Is(err, memory.ErrStaleHeads):

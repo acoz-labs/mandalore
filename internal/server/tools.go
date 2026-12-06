@@ -162,6 +162,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("get", maxLengths(schema(new(GetInput)), map[string]int{"id": 128, "type": 16}), true)
 	add("bounty_list", ops["memory_scopes"].InputSchema, true)
 	add("bounty_prime", ops["memory_prime"].InputSchema, true)
+	add("memory_compile", maxLengths(ops["memory_compile"].InputSchema, map[string]int{"query": 2048}), true)
 	add("puck_render", schema(new(PuckRenderInput)), true)
 	if !c.CanWrite() {
 		return server

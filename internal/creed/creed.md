@@ -14,7 +14,7 @@ The user may call things by Mandalore's own names; the tools keep plain
 ones. Each name, its plain word and the tools that act on it:
 
 - **signet**: the user's memories, as records (`memory_save`, `search`,
-  `get`), and also the store that holds them with the journal, bounties,
+  `get`, `memory_compile`), and also the store that holds them with the journal, bounties,
   pucks, attachments, chain codes and adopted items (`signet_status`).
 - **mission log**: the journal (`journal_add`; `search` with
   `in: ["journal"]`, adding `"record"` to search both).
@@ -42,10 +42,13 @@ Accept either name from the user, and answer in whichever the user uses.
   from the record it saves).
 - **Find**: `search` ranks records, and on request journal entries, puck
   text and attachment text; `get` reads one item by ID with its
-  history and current heads.
+  history and current heads; `memory_compile` is the deep read: it
+  follows typed links from records, a query or a bounty and returns the
+  connected records with full bodies, for why, what-depends-on and
+  whole-picture questions.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
-  accounts and tasks); `bounty_prime` loads what a session needs to start on
-  one; `bounty_save` names one; `journal_add` records a work outcome;
+  accounts and tasks); `bounty_prime` is the overview a session starts on
+  one with, including records linked from it; `bounty_save` names one; `journal_add` records a work outcome;
   `attachment_save` keeps its working files. A new bounty starts with
   `bounty_save`: name it before writing into it, since a write into a
   project, account or task scope that has no name is refused, with the
@@ -97,6 +100,12 @@ Accept either name from the user, and answer in whichever the user uses.
   found in them.
 - Withdrawn stays withdrawn: don't save it again under another record.
 - Conflicts stay visible: don't pick a side silently.
+- Save one idea per record.
+- Name the links you know when you save (`links` on `memory_save`).
+- Use `memory_compile` for "why", "what depends on" and "what's the
+  whole picture" questions.
+- Write a bounty's project-state record as a short "where it stands"
+  text, with typed links to the decisions and open items it summarises.
 - Fail open: when Mandalore doesn't answer, there is no memory this time.
   Never queue a retry or claim a save that didn't return a receipt.
 - Every memory write takes a new `request_id`; retry an ambiguous response
