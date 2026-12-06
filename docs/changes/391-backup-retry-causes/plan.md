@@ -155,9 +155,9 @@ render safely wherever they surface.
   the shipper's own state (not a destination's) logs `upload failing:
   local; retrying`.
 - `internal/server/upkeep.go` (`backupHealth`): the warn and fail
-  messages gain the class, for example `backup to offsite failing for 12m
-  (network: connection closed)`, or `(local: seal failing)` after a seal
-  failure. `backupHealth(stream)` reaches the stream's shipper through a
+  messages gain the class, for example `backup to offsite failing for
+  12m0s: network (connection closed)`, or `local (seal failing)` after a
+  seal failure. `backupHealth(stream)` reaches the stream's shipper through a
   lookup the server builds once: each signet's `g.ship` by slug, and
   `s.serverShip` for `server`. Same thresholds, states and row.
 - Tests: `internal/backup/failure_test.go` (new), `remote_test.go`,
