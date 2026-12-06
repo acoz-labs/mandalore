@@ -777,6 +777,14 @@ previous ordering with no data change, since compile writes nothing.
   every record its query matches, so that link now sits inside the answer
   and changes it, correctly. The two records now hold text the query
   doesn't match; the test's assertions are unchanged.
+- **The bounty's seeds aren't backfill neighbours** (self-review): a
+  scope-tier seed (a state or newest record) linked to a backfill hit
+  stays in the scope tier, so if the backfill leaves it no room it counts
+  as omitted, as the plan check requires.
+- **The 5,000 cap after backfill** (self-review): the cap applies to the
+  assembled list, so a large query tier plus a full backfill (up to about
+  4,200 records) can push scope-tier records past it; they're dropped
+  uncounted, and the header's "Traversal capped" line covers that case.
 - **Performance figures** (`TestCompileLatencyOnLargeSignet`, load average
   about 2.2): p95 51 ms over the mixed compiles, and 47 ms for the worst
   case, one common word matching a mean of about 4,300 of 5,000 records'

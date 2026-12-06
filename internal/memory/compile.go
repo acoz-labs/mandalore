@@ -314,7 +314,7 @@ func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead,
 	}
 	if strings.TrimSpace(in.Query) != "" {
 		// backfill marks what it places itself, as it goes.
-		records, err := s.store.db.backfill(q, g, in, placed, out.edges)
+		records, err := s.store.db.backfill(q, g, in, placed, scope, out.edges)
 		if err != nil {
 			return out, err
 		}
@@ -338,8 +338,11 @@ func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead,
 // fix, #393): in Keyword's order, each distinct record whose indexed text
 // is its effective heads and that isn't placed yet, followed at once by
 // its one-hop neighbours not placed yet (link weight, then compile
-// order; at most compileInlineLinks), until compileBackfill hits.
-func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, placed map[string]bool, edges map[string][]compileEdge) ([]*reached, error) {
+// order; at most compileInlineLinks), until compileBackfill hits. The
+// scope tier's seeds (a bounty's state and newest records) are never
+// taken as neighbours: they stay in their tier, counted as omitted if the
+// backfill leaves them no room.
+func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, placed map[string]bool, scopeSeeds map[string]float64, edges map[string][]compileEdge) ([]*reached, error) {
 	f := searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: in.Scope == nil, Limit: compileBackfillPieces}
 	if in.Scope != nil {
 		f.Scopes = []string{scopeKey(*in.Scope)}
@@ -392,7 +395,7 @@ func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, place
 					other = e.from
 				}
 				hs, ok := g.heads[other]
-				if !ok || placed[other] {
+				if _, seed := scopeSeeds[other]; !ok || placed[other] || seed {
 					continue
 				}
 				n := byID[other]

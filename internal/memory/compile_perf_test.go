@@ -185,8 +185,13 @@ func TestCompileLatencyOnLargeSignet(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if len(pieces) < compileBackfillPieces {
-			t.Fatalf("%q matches %d pieces; the worst case needs at least %d", word, len(pieces), compileBackfillPieces)
+		records := map[string]bool{}
+		for _, p := range pieces {
+			records[p.OwnerID] = true
+		}
+		// Both caps bind: the 1,000-piece read and the 200-hit backfill.
+		if len(pieces) < compileBackfillPieces || len(records) < compileQuerySeeds+compileBackfill {
+			t.Fatalf("%q matches %d pieces of %d records; the worst case needs at least %d pieces and %d records", word, len(pieces), len(records), compileBackfillPieces, compileQuerySeeds+compileBackfill)
 		}
 		matched += len(pieces)
 		in := CompileInput{Query: word, BudgetBytes: &budget, Hops: &hops}

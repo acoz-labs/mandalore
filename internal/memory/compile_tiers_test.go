@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -126,8 +127,9 @@ func TestCompileBackfillLeadsTheScopeState(t *testing.T) {
 
 // Plan check M1 (#393): a later tier traverses through records an
 // earlier tier placed. x is a backfill hit and y its neighbour, both
-// placed by the backfill; the scope tier walks state → x → y → z, so z
-// is placed in the scope tier, after the state record.
+// placed by the backfill; the state record, a scope seed, is never a
+// backfill neighbour, so it leads the scope tier, which walks state → x →
+// y → z and places z after it.
 func TestCompileLaterTierWalksThroughPlacedRecords(t *testing.T) {
 	g := newGraph(t)
 	orchard := heavyBounty(g)
@@ -167,7 +169,7 @@ func TestCompileBackfillStops(t *testing.T) {
 		t.Fatalf("cap of 3:\n%s", text)
 	}
 	compileBackfill = 200
-	budget := 2048
+	budget := 3000
 	r, err := g.Compile(CompileInput{Query: "quince", BudgetBytes: &budget}, envelopeSize)
 	if err != nil {
 		t.Fatal(err)
@@ -175,8 +177,55 @@ func TestCompileBackfillStops(t *testing.T) {
 	if n := envelopeSize(r); n > budget {
 		t.Fatalf("%d bytes for budget %d", n, budget)
 	}
-	if strings.Contains(r.Text, "Further hits: 7.\n") || !strings.Contains(r.Text, " 0 omitted.\n") || at(r.Text, g.ids["h11"]) >= 0 {
-		t.Fatalf("a full budget stops the backfill, unfitted hits not omitted:\n%s", r.Text)
+	further := regexp.MustCompile(`Further hits: (\d+)\.\n`).FindStringSubmatch(r.Text)
+	if further == nil || further[1] == "0" || further[1] == "7" || !strings.Contains(r.Text, " 0 omitted.\n") || at(r.Text, g.ids["h11"]) >= 0 {
+		t.Fatalf("a full budget stops the backfill after some hits, unfitted hits not omitted:\n%s", r.Text)
+	}
+}
+
+// A backfill hit brings at most 20 one-hop neighbours, by link weight then
+// recency: a hub's other links don't flood the answer.
+func TestCompileBackfillNeighbourCap(t *testing.T) {
+	g := newGraph(t)
+	for i := range 6 {
+		g.matching(fmt.Sprintf("h%d", i), nil, "quince", 30-i)
+	}
+	for i := range 23 {
+		g.written(fmt.Sprintf("n%02d", i), nil, "fact", fmt.Sprintf("Neighbour %d", i), "Short.")
+	}
+	// Two because links, then see-also: the because ones come first, then
+	// the newest see-also ones.
+	g.link("h5", "because", "n00")
+	g.link("n01", "because", "h5")
+	for i := 2; i < 23; i++ {
+		g.link("h5", "see-also", fmt.Sprintf("n%02d", i))
+	}
+	text := compileText(t, g.Service, CompileInput{Query: "quince"})
+	var shown []string
+	for i := range 23 {
+		if at(text, g.ids[fmt.Sprintf("n%02d", i)]) >= 0 {
+			shown = append(shown, fmt.Sprintf("n%02d", i))
+		}
+	}
+	// n00, n01, then the 18 newest see-also neighbours, n05 to n22.
+	if len(shown) != 20 || shown[0] != "n00" || shown[1] != "n01" || shown[2] != "n05" {
+		t.Fatalf("%d neighbours shown %v:\n%s", len(shown), shown, text)
+	}
+}
+
+// Scope-tier records that lose the budget to the backfill still count as
+// omitted (#393 plan check); backfill records that don't fit don't.
+func TestCompileScopeRecordsCutByBackfillAreOmitted(t *testing.T) {
+	g := newGraph(t)
+	orchard := heavyBounty(g)
+	for i := range 20 {
+		g.matching(fmt.Sprintf("h%d", i), &orchard, "quince", 30-i)
+	}
+	g.link("h7", "because", "state")
+	budget := 4096
+	text := compileText(t, g.Service, CompileInput{Query: "quince", Scope: &orchard, BudgetBytes: &budget})
+	if at(text, g.ids["state"]) >= 0 || strings.Contains(text, " 0 omitted.\n") {
+		t.Fatalf("the state record lost the budget and must count as omitted:\n%s", text)
 	}
 }
 
