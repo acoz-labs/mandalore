@@ -151,3 +151,62 @@ func TestCompileScopeOnlyUnchanged(t *testing.T) {
 		t.Fatalf("scope-only compile changed:\n%s", got)
 	}
 }
+
+const goldenQuery = "testdata/compile-query-no-scope.golden"
+
+// queryAnswers are the fixture's compiles with a query and no scope (some
+// with seeds too), and with seeds and a scope but no query: evaluation fix
+// 2 (#393) changes only compiles with both a query and a scope, so these
+// stay as recorded from 189e9af. "decision" matches more records than the
+// five query seeds, so its answers include a backfill; "supplier" and
+// "ladder" match records outside the orchard bounty.
+func queryAnswers(t *testing.T) string {
+	g, orchard := scopeFixture(t)
+	var b strings.Builder
+	for _, query := range []string{"decision", "orchard decision", "supplier ladder", "quince"} {
+		for _, hops := range []int{1, 2} {
+			for _, budget := range []int{2048, 16384} {
+				text := compileText(t, g.Service, CompileInput{Query: query, Hops: &hops, BudgetBytes: &budget})
+				fmt.Fprintf(&b, "=== query %q, hops %d, budget %d\n%s\n", query, hops, budget, g.named(text))
+			}
+		}
+	}
+	for _, budget := range []int{2048, 16384} {
+		text := compileText(t, g.Service, CompileInput{Query: "supplier", Seeds: []string{g.ids["d3"]}, BudgetBytes: &budget})
+		fmt.Fprintf(&b, "=== query \"supplier\", seeds [d3], budget %d\n%s\n", budget, g.named(text))
+	}
+	for _, seeds := range [][]string{{"d1"}, {"supplier", "wanderer"}} {
+		var ids []string
+		for _, n := range seeds {
+			ids = append(ids, g.ids[n])
+		}
+		for _, hops := range []int{1, 3} {
+			for _, budget := range []int{2048, 16384} {
+				text := compileText(t, g.Service, CompileInput{Seeds: ids, Scope: &orchard, Hops: &hops, BudgetBytes: &budget})
+				fmt.Fprintf(&b, "=== seeds %v, scope orchard, hops %d, budget %d\n%s\n", seeds, hops, budget, g.named(text))
+			}
+		}
+	}
+	return b.String()
+}
+
+// Compiles without both a query and a scope are unchanged by evaluation
+// fix 2: their answers equal those recorded from 189e9af
+// (MANDALORE_UPDATE_SCOPE_GOLDEN=1 records every golden here, on that
+// commit's code only).
+func TestCompileQueryWithoutScopeUnchanged(t *testing.T) {
+	got := queryAnswers(t)
+	if os.Getenv("MANDALORE_UPDATE_SCOPE_GOLDEN") == "1" {
+		if err := os.WriteFile(goldenQuery, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(goldenQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("a compile without both query and scope changed:\n%s", got)
+	}
+}
