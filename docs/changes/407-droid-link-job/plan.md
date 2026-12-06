@@ -67,10 +67,13 @@ records per job is fine.
    withdrawn link rests 30 days from the withdrawal unless it changes, as
    a checked record does. A run bad enough to roll back would probably
    make the same links again at once; the rest stops that loop, and a
-   corrected record or day 31 brings it back. The withdrawal writes
-   `withdrawn: {at, records: [{record_id, heads}]}` into the job's
-   outcome, which the "checked" rule reads. The job's own checked records keep
-   their rest. The droid docs say this beside `withdraw_job`.
+   corrected record or day 31 brings it back. Each withdrawal that
+   withdraws at least one link appends `{at, records: [{record_id,
+   heads}]}` to the job's outcome list `withdrawn`, which the resting
+   rule reads. The job's own checked records keep their rest. The
+   `memory_link` description, `05-mcp-surface.md`, `docs/server.md` and
+   the droid design note say this beside `withdraw_job` (plan review
+   L3).
 
 ## Files that change
 
@@ -89,8 +92,11 @@ records per job is fine.
     in its outcome's `checked`, with heads equal to the record's
     `record_state.heads` now. A new revision changes the heads, so the
     record is offered again, as it is on the 31st day.
-  - **Rolled back** (decision 8): a link job's outcome `withdrawn` lists
-    it with its current heads, less than 30 days after `withdrawn.at`.
+  - **Rolled back** (decision 8): an entry of a link job's outcome list
+    `withdrawn` lists it with its current heads, less than 30 days after
+    that entry's `at`. Entries are only ever appended, so a later
+    withdrawal never moves or erases an earlier one's rest (plan review
+    M1).
   - **Failing** (decision 7): it appears in the inputs of 2 or more
     `failed` link jobs, the latest of which finished less than 7 days
     ago.
@@ -103,11 +109,26 @@ records per job is fine.
   They go oldest first by `record_id` (a ULID, so creation order and a
   total order), into jobs of up to 20 records within the size cap. Jobs
   are signet-wide (`scope` NULL).
-  - **Reads first, holding no lock.** Inputs are built one record at a
-    time on one reader connection. Before each record's candidate query,
-    building waits while a `memory_context` lookup is in flight (the
-    embedder's `yieldToLookups`, passed in as a function so
-    `internal/droid` doesn't import the server).
+  - **Reads first, holding no lock**, neither the server's signet lock
+    (`s.mu`, which every tool but a few and every `memory_context`
+    answer take) nor the store's writer lock. Inputs are built one record
+    at a time on one reader connection. Before each record's candidate
+    query, building waits while a `memory_context` lookup is in flight
+    (the embedder's `yieldToLookups`, passed in as a function so
+    `internal/droid` doesn't import the server). Because no lock is held,
+    a waiting lookup is never waiting on the builder.
+  - **Per-record reads, not one snapshot** (plan review M3). Each
+    record's part of the input (its row, its candidates and their links)
+    is read in one short read transaction of its own, so no read mark is
+    held across the yields. The input therefore describes each record's
+    state at the moment it was read. Writes landing between two records
+    can make an earlier record's candidates stale; that is harmless,
+    because the report rechecks both ends of every link with
+    `checkLinkTargets`, and the batch rechecks the input records' heads.
+    The droid docs say that candidates may be stale by report time and
+    are rechecked. The byte-identical proof (acceptance 1) builds on a
+    signet with no writes during the build, which is what "the same
+    state" means here.
   - **Then one `Batch`** under the store's writer lock. It re-reads the
     open link jobs' records and each record's heads, and drops a record
     that is now in an open job, linked, resting or changed. It inserts
@@ -118,10 +139,20 @@ records per job is fine.
     - in the hourly `droid` upkeep task. `droidUpkeep` holds the server's
       signet lock (`g.mu`), which `memory_context` also takes, so link
       queueing runs after `g.mu` is released;
-    - in `droid_claim`, when the claim's types include `link` and no
-      link job is queued. That path holds no `g.mu`. A runner that
-      drains the queue then gets the next records without waiting for
-      the hour.
+    - for `droid_claim`, when the claim's types include `link` and no
+      link job is queued, in a step before `dispatch` takes `s.mu` (plan
+      review H1). `dispatch` takes `s.mu` for `droid_claim`, as for every
+      tool except `memory_context`, `puck_render` and the upload tools,
+      so queueing inside the claim would hold up every tool and leave
+      prompt lookups empty. The step runs `QueueLinks` with no server
+      lock, the way `puck_render` draws outside the lock; then `dispatch`
+      takes `s.mu` and the claim runs as today. A runner that drains the
+      queue then gets the next records without waiting for the hour.
+    - One queue run at a time per signet: a per-signet mutex for link
+      queueing. The claim step only tries it; if a run is already going
+      (the upkeep task's), the claim goes ahead without waiting and finds
+      whatever is queued. The batch's recheck keeps two runs correct
+      anyway; the mutex only avoids building the same inputs twice.
   - **When acceptance 5 holds:** at the end of each queue run, for the
     database state its batch read. No record is ever in two open link
     jobs, because the batch's recheck runs under the writer lock. A
@@ -227,7 +258,15 @@ records per job is fine.
     link's current head (`linkHead`), all under one write by the caller.
     Links already withdrawn are listed, not touched; `linkWrite` would
     refuse them.
-  - They write the outcome's `withdrawn` (decision 8).
+  - A job still `queued` or `leased` is refused with `input.invalid`
+    ("the job hasn't reported yet; nothing was withdrawn"), so no report
+    can apply links after the owner's rollback (plan review M2). A
+    `failed` job applied nothing, so the call withdraws nothing.
+  - The link events, the job's outcome update (appending to `withdrawn`,
+    decision 8) and the request receipt are written in one transaction,
+    so a crash can't leave the links withdrawn without their rest (plan
+    review L5). A call that withdraws nothing appends nothing, so it
+    never resets or extends an earlier rest (plan review M1).
   - The receipt is `{signet_id, job_id, withdrawn: [...],
     already_withdrawn: [...]}`. A `request_id` replay returns it
     (`writeIntent` gains `JobLinks`). The new payload has its own
@@ -236,8 +275,14 @@ records per job is fine.
   unlinked rule and omitted when nothing is unlinked. It also gains
   `applied_by_droid_7_days`: the sum of `links` in the outcomes of link
   jobs finished in the last 7 days, read from `droid_jobs`, not by
-  scanning links. `signet_status` already reads `LinkStatus` in its own
-  read after `server.db`'s rows close, without the signet lock.
+  scanning links. It counts links applied, including any withdrawn since,
+  and the docs say so (plan review L4).
+- `signet_status` reads `LinkStatus` in its own read after `server.db`'s
+  rows close, **under the server's signet lock** `s.mu`, as `dispatch`
+  takes it for that tool (plan review L1). The new oldest-unlinked age
+  adds a join from `records.created_write` to `writes` beside today's
+  O(records) unlinked count. The plain-build timing (Proof) includes
+  `signet_status` on the 5,000-record signet, since a runner polls it.
 
 ### Callers of the shared link methods, traced
 
@@ -282,6 +327,9 @@ none of them changes.
   saved records are unlinked, so a link job is queued too. The
   expectation becomes the four existing jobs plus the link job, with the
   link job named, and the PR lists the change.
+- `TestCreedNamesServedWithoutRefit` (`creed_test.go`) pins
+  `creed.Revision == 0`. It moves to 1 with the Creed's revision (plan
+  review L2).
 
 ### Race step split (`bin/ci`, #405)
 
@@ -308,14 +356,18 @@ withdraws them all. `Revision` becomes 1 and `Version` stays 10.
   until their conflict is resolved, and covers the rests and the
   held-back records.
 - `docs/design/3.0/05-mcp-surface.md`, `docs/server.md` and
-  `docs/interface.md`: `withdraw_job`, the new status fields, and the
+  `docs/interface.md`: `withdraw_job` with its 30-day rest and its
+  refusal of an open job, the new status fields (that
+  `applied_by_droid_7_days` includes links withdrawn since), and the
   runner's plain HTTP call. That call is one `POST` of a JSON-RPC
   `tools/call` for `signet_status` with a droid client's bearer token,
   reading `upkeep.droid.open_by_type.link.open`. The example uses a
   placeholder URL and token.
 - `VERSION` 3.3.0, and `docs/releases/3.3.0.md`: what's new, upgrade
   with no schema change, and rollback to 3.2.0 with what it leaves
-  behind. The README and `docs/deployment.md` version pointers change,
+  behind. It says that an existing runner whose `droid_claim` names no
+  `types` starts receiving link jobs after the upgrade, and that a runner
+  which shouldn't take them names its types (plan review L6). The README and `docs/deployment.md` version pointers change,
   and `bin/check-current-docs` must pass.
 - `docs/repository.md`: lessons from this job.
 
@@ -399,6 +451,13 @@ withdraws them all. `Revision` becomes 1 and `Version` stays 10.
   receipt. A tidy job's ID is refused. The same holds through `upkeep
   revert`. The rolled-back records aren't queued again within 30 days
   unless they change.
+- **Repeated and early withdrawals**
+  (`TestWithdrawJobKeepsTheFirstRest`,
+  `TestWithdrawJobRefusesAnOpenJob`): a second `withdraw_job` with a new
+  `request_id` on day 10 withdraws nothing and leaves every record's
+  rest ending on day 30. `withdraw_job` on a
+  queued and on a leased job is refused with nothing written, and that
+  job's later report still applies normally (plan review M1, M2).
 - **Acceptance 4**: `signet_status`'s new fields on a seeded signet, and
   the documented plain HTTP `tools/call` (raw `net/http` with a droid
   token) returning the open-jobs count.
@@ -407,7 +466,8 @@ withdraws them all. `Revision` becomes 1 and `Version` stays 10.
   link jobs, and every linkable, unlinked record that isn't resting is in
   one. A queue run that races a save linking a queued record keeps the
   rule.
-- **Failed jobs** (decision 7): a record in two failed link jobs isn't
+- **Failed jobs** (decision 7,
+  `TestLinkRecordInTwoFailedJobsIsHeldBack`): a record in two failed link jobs isn't
   offered again within 7 days, while the other records of those jobs are
   offered; on day 8 it is offered again. Health names the held-back
   count.
@@ -415,15 +475,20 @@ withdraws them all. `Revision` becomes 1 and `Version` stays 10.
   whole existing suite passes, with the two expectation changes listed
   above.
 - **Prompt priority**: a test hook counts input building's waits while a
-  lookup is held in flight. A prompt `memory_context` answers within its
-  deadline while a backfill of a large synthetic signet is being queued.
+  lookup is held in flight. Through the server, a real `droid_claim` that
+  triggers a backfill of a large synthetic signet races prompt
+  `memory_context` calls, which all answer within their deadline with
+  their records (not the empty answer); the same runs against the
+  upkeep path (`TestClaimQueueingLeavesPromptsAnswered`; plan review
+  H1).
 - **Sizes**: a claim of 20 records with 2 KiB bodies full of characters
   JSON escapes, and heavily linked candidates, stays within 48 KiB as the
   tool returns it. A report of 100 actions with 256-byte notes passes
   over real HTTP; a report over 60 KiB is refused whole with nothing
   applied.
-- A plain-build timing of the 448-record backfill on a 5,000-record
-  signet, reported with how many records each query matched.
+- A plain-build timing of the 448-record backfill and of `signet_status`
+  on a 5,000-record signet, reported with how many records each query
+  matched.
 - Runs: `bin/ci` with both race halves' times, `bin/sdlc check` and
   `govulncheck`. The verifier exercises the candidate binary on a
   synthetic signet: claim, report, status over plain HTTP, and
@@ -440,7 +505,8 @@ Where this plan answers each of the reviewer's 14 questions:
 3. Records in failed jobs: decision 7 and Resting.
 4. The rollback loop: decision 8 (accepted) and Resting.
 5. Where inputs are built, the locks, `yieldToLookups`, the deadline
-   test: Queueing and Proof (Prompt priority).
+   test: Queueing (corrected by plan review H1) and Proof (Prompt
+   priority).
 6. Byte caps, `droid_report`'s limit, the UTF-8 cut: decision 5, Job
    input (Size) and Proof (Sizes).
 7. The shared link write path and every caller: Memory service and the
@@ -462,6 +528,29 @@ Where this plan answers each of the reviewer's 14 questions:
 13. Note rules, quoted FTS phrases, no withdrawn records, `AllScopes`:
     Report, Job input and Linkable.
 14. Schema-step bookkeeping: none needed (decision 1).
+
+## Plan review, answered
+
+Findings from the plan review at `a3b9bd1`, and where each is folded:
+
+- **H1** (claim-time queueing under `s.mu`): Queueing, "When it runs";
+  Proof, Prompt priority. The wrong statement about `signet_status` is
+  corrected under Memory service.
+- **M1** (a second withdrawal resetting the rest): decision 8, Resting
+  ("Rolled back"), Memory service; Proof, Repeated and early
+  withdrawals.
+- **M2** (withdrawal of an open job): Memory service; Proof, Repeated and
+  early withdrawals.
+- **M3** (snapshot or per-record reads): Queueing, "Per-record reads".
+- **L1** (`signet_status` under the lock, its timing): Memory service;
+  Proof, the plain-build timing.
+- **L2** (the Creed revision pin): Existing tests.
+- **L3** (the failed-jobs test name; the rest documented beside
+  `withdraw_job`): Proof, Failed jobs; decision 8; Docs and release.
+- **L4** (the 7-day count and withdrawn links): Memory service; Docs and
+  release.
+- **L5** (one transaction): Memory service.
+- **L6** (existing runners get link jobs): Docs and release.
 
 ## Rollback
 
