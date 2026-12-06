@@ -205,6 +205,7 @@ func TestStartNoticesBeforeScopes(t *testing.T) {
 	for i := range 150 {
 		args := rememberArgs(fmt.Sprintf("scope-request-%05d", i), fmt.Sprintf("Synthetic fact number %d.", i))
 		args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": fmt.Sprintf("synthetic-project-%03d", i)}
+		nameScope(t, g, fmt.Sprintf("scope-label-%05d", i), fmt.Sprintf("synthetic-project-%03d", i))
 		if r := textOf(g.call(ctx, writer, "memory_save", mustJSON(t, args))); !strings.Contains(r, `"ok":true`) {
 			t.Fatalf("save %d: %s", i, r)
 		}
@@ -365,6 +366,7 @@ func TestFirstPromptBudgetsStaySeparate(t *testing.T) {
 		args := rememberArgs(fmt.Sprintf("budget-request-%05d", i),
 			fmt.Sprintf("The zebrafinch build cache number %d rotates on Tuesdays and keeps a long synthetic explanation of why that is.", i))
 		args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": fmt.Sprintf("synthetic-project-with-a-long-name-%02d", i)}
+		nameScope(t, g, fmt.Sprintf("budget-label-%05d", i), fmt.Sprintf("synthetic-project-with-a-long-name-%02d", i))
 		if r := textOf(g.call(ctx, writer, "memory_save", mustJSON(t, args))); !strings.Contains(r, `"ok":true`) {
 			t.Fatalf("save %d: %s", i, r)
 		}
@@ -475,5 +477,16 @@ func TestDutiesObservedWindow(t *testing.T) {
 	fit := env.Result.Installation
 	if _, ok := fit.DutiesLastSeen["pre-compact"]; !ok || slices.Contains(fit.DutiesObserved, "pre-compact") || !slices.Contains(fit.DutiesObserved, "show") {
 		t.Fatalf("observed %v, last seen %v", fit.DutiesObserved, fit.DutiesLastSeen)
+	}
+}
+
+// nameScope names a project scope through bounty_save, as a writer does
+// before its first write there (#389).
+func nameScope(t *testing.T, g *signet, request, id string) {
+	t.Helper()
+	label := map[string]any{"request_id": request + "-name", "label": map[string]any{"scope": map[string]any{"kind": "project", "id": id}, "name": id,
+		"description": "A synthetic bounty.", "reason": "Named in a synthetic test"}}
+	if r := textOf(g.call(context.Background(), writer, "bounty_save", mustJSON(t, label))); !strings.Contains(r, `"ok":true`) {
+		t.Fatalf("name %s: %s", id, r)
 	}
 }

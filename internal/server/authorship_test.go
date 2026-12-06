@@ -171,6 +171,7 @@ func session(a memory.Authorship) string {
 // and reads return the authorship.
 func TestThreeZeroWritesRecordNoTransportSession(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
+	nameBounties(t, a, "example-x", "example-y")
 	_, h, _ := startServer(t, testConfig(t, a))
 	var device string
 	ids := map[string]bool{}

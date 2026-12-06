@@ -273,6 +273,7 @@ func TestTheGoClientSendsNameBeforeArguments(t *testing.T) {
 func TestLargeUploadsSaveExtractAndStayBounded(t *testing.T) {
 	plainBuildOnly(t)
 	sig := testfixture.NewServerSignet(t, "large-uploads")
+	nameBounties(t, sig, "orchard")
 	c := testConfig(t, sig)
 	const secondWriter = "token-w2-second-writer"
 	c.TestClients = append(c.TestClients, TestClient{ID: "w2", Kind: "synthetic-harness", Scope: ScopeReadWrite, Token: secondWriter, Signets: []string{"a"}})

@@ -16,7 +16,7 @@ import (
 // refit.
 const (
 	Version  = 9
-	Revision = 2
+	Revision = 3
 )
 
 // Duty is one entry of the duties block: when to do what, and why.

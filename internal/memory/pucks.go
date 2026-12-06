@@ -41,7 +41,7 @@ var blockTypes = map[string]bool{"html": true, "record": true, "board": true}
 // changes one: its title, its archive state, and its blocks.
 type PuckWrite struct {
 	PuckID   string       `json:"puck_id,omitempty" jsonschema:"The puck to change (puck-…); omit to create one."`
-	Scope    *Scope       `json:"scope,omitempty" jsonschema:"Create only: the bounty (a project, account or task scope) the puck belongs to."`
+	Scope    *Scope       `json:"scope,omitempty" jsonschema:"Create only: the bounty (a project, account or task scope bounty_save named; an unnamed one is refused) the puck belongs to."`
 	Title    *string      `json:"title,omitempty" jsonschema:"1–256 UTF-8 bytes; required to create."`
 	Archived *bool        `json:"archived,omitempty" jsonschema:"Archive (true) or unarchive (false). Pucks are never deleted."`
 	Blocks   []BlockWrite `json:"blocks,omitempty" jsonschema:"Blocks to add, change, move or remove, applied in order; at most 50 per save."`
@@ -211,6 +211,11 @@ func (s *Service) SavePuckIdempotent(key string, in PuckWrite) (PuckReceipt, err
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if in.PuckID == "" && in.Scope != nil {
+			if err := s.store.requireBounty(*in.Scope); err != nil {
+				return err
+			}
 		}
 		if out, err = s.savePuck(in); err != nil {
 			return err

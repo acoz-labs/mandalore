@@ -9,6 +9,11 @@ import (
 const correctionGuidance = " For corrections, keep the original record_id (record-...) and set supersedes to its current revision IDs (revision-...), not record IDs; both fields are required together. Preserve the original kind and scope. Omit both identity fields only for genuinely new knowledge. A moved record is corrected in its current scope (scope in memory_history); to re-home a misfiled record, use memory_move. Obtain IDs from recall/history. After validation errors, inspect memory_history and the input schema; do not guess IDs, create duplicate/test records, or withdraw the original as a correction workaround."
 
 func remember(_ context.Context, s *memory.Service, in memory.Write) (Receipt, error) {
+	if in.Scope != nil {
+		if err := s.RequireBounty(*in.Scope); err != nil {
+			return Receipt{}, err
+		}
+	}
 	r, err := s.Remember(in)
 	if err != nil {
 		return Receipt{}, err
@@ -17,6 +22,11 @@ func remember(_ context.Context, s *memory.Service, in memory.Write) (Receipt, e
 }
 
 func appendJournal(_ context.Context, s *memory.Service, in JournalWrite) (Receipt, error) {
+	if in.Scope != nil {
+		if err := s.RequireBounty(*in.Scope); err != nil {
+			return Receipt{}, err
+		}
+	}
 	r, err := s.AppendJournal(in.Kind, in.Summary, in.Scope)
 	if err != nil {
 		return Receipt{}, err
@@ -39,6 +49,9 @@ type MoveResult struct {
 }
 
 func moveRecord(_ context.Context, s *memory.Service, in memory.MoveWrite) (MoveResult, error) {
+	if err := s.RequireBounty(in.Scope); err != nil {
+		return MoveResult{}, err
+	}
 	r, err := s.Move(in)
 	if err != nil {
 		return MoveResult{}, err

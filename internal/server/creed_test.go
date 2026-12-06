@@ -67,11 +67,12 @@ func TestCreedGetAndResource(t *testing.T) {
 
 // The served Creed names Mandalore's themed terms with their tools (#381),
 // and the initialize instructions point at them. The section is wording:
-// revision 2 of version 9, so a harness fitted to version 9 is not told to
+// revision 2 of version 9, as is revision 3's sentence on naming a new
+// bounty first (#389), so a harness fitted to version 9 is not told to
 // refit, at session start or on its first prompt.
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 9 || creed.Revision != 2 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 2 of version 9; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 9 || creed.Revision != 3 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 3 of version 9; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -80,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(9) || r["revision"] != float64(2) {
+	if r["creed_version"] != float64(9) || r["revision"] != float64(3) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -502,7 +503,9 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 		t.Fatalf("the Creed has no %s duty", id)
 		return "", nil
 	}
-	bounty := map[string]any{"kind": "project", "id": "orchard"}
+	// Not the orchard, which startOAuth names (#389): this bounty is named
+	// below.
+	bounty := map[string]any{"kind": "project", "id": "fruit-trees"}
 
 	// The harness's hooks, wired from the duties.
 	name, args := duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
@@ -568,7 +571,7 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	// Upkeep proposes withdrawing the decision; the next session start on
 	// the bounty raises it, and the harness puts it to the user and
 	// records the answer.
-	proposal := proposeWithdrawal(t, e.server.signets["/mcp"], saved["record_id"].(string), memory.Scope{Kind: "project", ID: "orchard"})
+	proposal := proposeWithdrawal(t, e.server.signets["/mcp"], saved["record_id"].(string), memory.Scope{Kind: "project", ID: "fruit-trees"})
 	name, args = duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
 	if _, text := call(t, session, name, args); !strings.Contains(text, "1 upkeep proposals are open for this bounty") {
 		t.Fatalf("session start with a proposal: %s", text)
@@ -618,6 +621,7 @@ type toolCall struct {
 // everyToolCall is a call of every tool a write client is served, in an
 // order where each succeeds, on the garden bounty; callers check that it
 // covers what the server lists.
+// everyToolCall needs the garden bounty named before it is called (#389).
 func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []toolCall {
 	t.Helper()
 	garden := map[string]any{"kind": "project", "id": "garden"}
@@ -630,7 +634,7 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		return st["content_heads"].([]any), st["visibility_heads"].([]any), r["record"].(map[string]any)["move_heads"].([]any)
 	}
 	label := func(id, project string) map[string]any {
-		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Garden", "description": "The garden.", "reason": "Named in a test"}}
+		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Allotment", "description": "The allotment.", "reason": "Named in a test"}}
 	}
 	return []toolCall{
 		{"creed_get", func() map[string]any { return map[string]any{} }, false},
@@ -640,7 +644,9 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		}, true},
 		{"search", func() map[string]any { return map[string]any{"query": "cedar beds"} }, false},
 		{"get", func() map[string]any { return map[string]any{"id": rec} }, false},
-		{"bounty_save", func() map[string]any { return label("acc4-request-0000003", "garden") }, false},
+		// The move below needs its destination named (#389); the caller
+		// named the garden.
+		{"bounty_save", func() map[string]any { return label("acc4-request-0000003", "allotment") }, false},
 		{"bounty_list", func() map[string]any { return map[string]any{"query": "garden"} }, false},
 		{"bounty_prime", func() map[string]any { return map[string]any{"scope": garden} }, false},
 		{"memory_save", func() map[string]any { return saveArgs("acc4-request-0000004", "A second record") }, false},
@@ -683,6 +689,7 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 // signet_status says search is keyword-only.
 func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "acceptance4")
+	nameBounties(t, sig, "garden")
 	f := newFakeEndpoint(t)
 	f.down.Store(true)
 	srv, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))

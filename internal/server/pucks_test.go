@@ -16,6 +16,7 @@ var orchardScope = map[string]any{"kind": "project", "id": "orchard"}
 // current block; a retry returns the first receipt.
 func TestPuckSaveOverMCP(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pucks")
+	nameBounties(t, sig, "orchard")
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
 	rec := okResult(t, session, "memory_save", map[string]any{"request_id": "puck-record-0000001", "record": map[string]any{
@@ -113,6 +114,7 @@ func TestPuckSaveOverMCP(t *testing.T) {
 // readable over MCP.
 func TestPuckGetPaging(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "paging")
+	nameBounties(t, sig, "orchard")
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
 	// Each & becomes &amp; and then &amp; in JSON: 2,000 of them are

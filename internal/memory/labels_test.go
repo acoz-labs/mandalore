@@ -14,6 +14,7 @@ import (
 // block is unchanged, and is refused when it isn't one line.
 func TestPuckPieceLabels(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	html := "<p>Netting over the brassicas keeps the pigeons off.</p>"
 	r := savePuck(t, s, "labels-puck-00000001", PuckWrite{Scope: &orchard, Title: str("Pests"), Blocks: []BlockWrite{{Type: "html", HTML: &html}}})
 	block := r.Blocks[0].BlockID

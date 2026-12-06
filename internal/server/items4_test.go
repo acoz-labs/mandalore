@@ -13,6 +13,7 @@ import (
 // bounty_prime's attachments, over MCP, with text extracted in the child.
 func TestAttachmentToolsOverMCP(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "attachments")
+	nameBounties(t, sig, "orchard")
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
 	scope := map[string]any{"kind": "project", "id": "orchard"}
@@ -86,6 +87,7 @@ func TestAttachmentSaveExtractsPDF(t *testing.T) {
 		t.Fatal(err)
 	}
 	sig := testfixture.NewServerSignet(t, "pdf-attachment")
+	nameBounties(t, sig, "library")
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
 	r := okResult(t, session, "attachment_save", map[string]any{"request_id": "att-save-pdf-001", "attachment": map[string]any{

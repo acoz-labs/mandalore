@@ -170,9 +170,11 @@ func TestTopicToolSchemasStateLimits(t *testing.T) {
 // memory_context's selection or packing.
 func TestMemoryContextIgnoresTopicData(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
+	// The topic's record predates its name, as one saved before 3.1.0
+	// does (#389); naming it below must not change what context injects.
+	plantInUnnamedScope(t, a, memory.Scope{Kind: "project", ID: "atlas-launch"}, "Atlas checklist lives in the synthetic tracker")
 	_, h, _ := startServer(t, testConfig(t, a))
 	writer := connect(t, h, "/mcp", writeToken)
-	call(t, writer, "memory_save", scopedRemember("context-topic-0001", "fact", "Atlas checklist lives in the synthetic tracker"))
 	call(t, writer, "memory_save", rememberArgs("context-topic-0002", "The zebrafinch build cache rotates on Tuesdays."))
 	events := []map[string]any{
 		// A fitted harness's start: an unversioned one gets the Creed

@@ -79,6 +79,9 @@ unchanged, and unnamed scopes that already hold records stay readable.
       describe action in the same report.
     - Reverting a droid job's move, which puts a record back in the scope
       it came from, stays exempt (the requester's ruling on this plan).
+      In the code a file fix takes only signet-wide records (`placed`),
+      so a revert always returns one to signet-wide scope, which the check
+      never refuses; the revert path needs no exemption written into it.
   Writes that don't name a scope are unchanged: withdraw and restore, puck
   and attachment changes by ID, and the droid's revisions and its
   corrections of an existing state record. So the droid may still revise
@@ -176,11 +179,13 @@ unchanged, and unnamed scopes that already hold records stay readable.
 - A droid report whose fix files a record into its job's unnamed bounty,
   and one whose state action writes a new state record there, are each
   refused as `input.invalid` with every table unchanged; the same report
-  with its describe action listed last applies all of it; reverting a
-  job's move back into an unnamed scope still succeeds; a droid revision
-  of a record in an unnamed scope still applies.
+  with its describe action listed last applies all of it; reverting the
+  job's move still puts the record back (in signet-wide scope, the only
+  place a file fix takes a record from); a droid revision of a record in
+  an unnamed scope still applies.
 - The CLI's `memory_remember`, `memory_move` and `memory_journal_append`
-  each refuse an unnamed scope with nothing written (one test each).
+  each refuse an unnamed scope with nothing written, and succeed once it
+  is named (one test covering the three).
 - A write refused for an unnamed scope, then `bounty_save`, then a retry
   with the same `request_id` succeeds: the refusal left no request row.
 - `bounty_save` on a new scope, then each of the writes above into it,

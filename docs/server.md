@@ -318,7 +318,7 @@ so non-ASCII text can be refused below it. The save errors:
 
 | Code | Written? | What to do |
 | --- | --- | --- |
-| `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. |
+| `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. A scope with no bounty name is refused this way too ([topics](#topics-bounties)): name it with `bounty_save`, then the same retry saves. |
 | `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread them with `get` and supersede those. For `bounty_save`, reread `bounty_list`; for `memory_move`, `memory_withdraw` and `memory_restore`, reread `get` for the head lists. |
 | `item.stale` | No | A `puck_save` block change named a `base_version` that is no longer current; `error.current_block` holds the block as it is now. Merge and retry with its version. |
 | `limit.exceeded` | No | A `puck_save` html block is over 256 KiB, nested deeper than 256 elements, or leaves too many formatting elements open. |
@@ -454,6 +454,19 @@ are corrected as things change.
   both. On format 2 a `supersedes` that isn't exactly the current heads is
   `memory.stale_heads`; on format 1 a revision of an older label is saved and
   the fork stays visible, as for records.
+- From 3.1.0 a write into a project, account or task scope that no label
+  names is refused with `input.invalid`, and nothing is written. The
+  message names the scope and up to three named bounties near it, matched
+  by scope ID and by name; `bounty_save` is how a new scope starts. That
+  covers `memory_save` (a correction too: name the scope or move the
+  record out first), `journal_add`, `memory_move`'s destination, a new
+  puck or attachment, the owner's `chaincode import-bookmarks --bounty`,
+  and an accepted proposal to file a record. A droid report that files a
+  record into its job's unnamed bounty, or writes a new state record
+  there, is refused unless the same report describes the bounty; reverting
+  a droid's move is not. Signet-wide writes, changes by ID, withdraw,
+  restore and the droid's revisions are unchanged, and unnamed scopes that
+  already hold records stay readable.
 - `journal_add`'s `entry` takes an optional `scope`, and `search` in the
   journal (`in: ["journal"]`) an optional `scope` filter; both take only
   project, account or task scopes. Without the filter the journal returns
@@ -1148,7 +1161,10 @@ through its report.
   `probe-questions`: `probe`), each record named once (with its current
   revision IDs where the action changes it or proposes a change, and for a
   probe, one of the job's input records), at most one new state record or
-  name, and the limits. A refused report
+  name, and the limits. A `file` or new `state` action into a bounty with
+  no name refuses the report unless the same report describes the bounty;
+  describe actions apply first, wherever the report lists them (3.1.0,
+  #389). A refused report
   applies nothing. An action whose heads changed, or whose record isn't one
   of the bounty's current records, is dropped and counted.
 - **Applied and proposed.** `tidy` applies only revisions of an older

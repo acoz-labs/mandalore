@@ -100,7 +100,7 @@ type JournalInput struct {
 type JournalWrite struct {
 	Kind    string        `json:"kind"`
 	Summary string        `json:"summary"`
-	Scope   *memory.Scope `json:"scope,omitempty" jsonschema:"The project, account or task scope (topic) this work belongs to. Omit for signet-wide work."`
+	Scope   *memory.Scope `json:"scope,omitempty" jsonschema:"The project, account or task scope (topic) this work belongs to, named first with bounty_save; an unnamed one is refused. Omit for signet-wide work."`
 }
 type PrimeInput struct {
 	Scope       memory.Scope `json:"scope" jsonschema:"The project, account or task scope (topic) to load; find it with bounty_list."`

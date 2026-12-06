@@ -22,7 +22,10 @@ that work across every kind of item.
 - **Errors** keep 2.x's codes (`input.invalid`, `memory.stale_heads`,
   `request.conflict`, `store.busy`, `save.incomplete`) and add `item.stale`
   for a versioned item (attachment, puck block) saved against an old
-  version, and `limit.exceeded` for size and rate limits.
+  version, and `limit.exceeded` for size and rate limits. From 3.1.0 a
+  write into a project, account or task scope that `bounty_save` never
+  named is `input.invalid`, naming the scope and the nearest named
+  bounties (#389).
 - **`get` finds any item by ID.** New IDs carry their type (`rec-`, `att-`,
   `puck-`, `chc-`, …). Migrated 2.x IDs keep their own form, which says
   nothing reliable about type, so the server keeps an index of every ID and

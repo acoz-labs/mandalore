@@ -222,6 +222,16 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   which every session gets at initialize, say where the themed names are
   defined.
 
+### Build decisions (#389)
+
+- Revision 3 of `creed_version` 9: the "Work on a bounty" capability says
+  a new bounty starts with `bounty_save`, because 3.1.0 refuses a write
+  into a project, account or task scope that has no name.
+- The version doesn't rise, as with revision 2: no duty or call changes,
+  and the sentence stays out of Rules. A refit would wire nothing for it:
+  the refusal itself says to name the bounty and lists the nearest ones,
+  and the tool descriptions, which every session gets, say the same.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

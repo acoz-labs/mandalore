@@ -23,6 +23,7 @@ func bookmarkItems(n int) []BookmarkImport {
 // them all; a second import reuses them, and a removed one is replaced.
 func TestImportBookmarks(t *testing.T) {
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	items := bookmarkItems(25)
 	first, err := s.ImportBookmarks(orchard, "bookmarks.html", "2026-12-02", items)
 	if err != nil {
@@ -68,6 +69,7 @@ func TestImportTwentyThousandBookmarks(t *testing.T) {
 		t.Skip("run on a plain build by bin/ci's write-scaling step")
 	}
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	start := time.Now()
 	r, err := s.ImportBookmarks(orchard, "bookmarks.html", "2026-12-02", bookmarkItems(20000))
 	took := time.Since(start)

@@ -20,14 +20,14 @@ import (
 // Attachments (#330 PR 2; docs/design/3.0/05-mcp-surface.md).
 
 const (
-	attachmentSaveDescription = "Keep a bounty's working file: create one (attachment.scope, name, media_type and content as base64), or change its name, note or content, or archive it, with its base_version from get. Text is extracted from HTML, PDF, Markdown, plain text, JSON and XML for search; the receipt says whether it was. A stale base_version is item.stale. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id."
+	attachmentSaveDescription = "Keep a bounty's working file: create one (attachment.scope, a named bounty, name, media_type and content as base64), or change its name, note or content, or archive it, with its base_version from get. Text is extracted from HTML, PDF, Markdown, plain text, JSON and XML for search; the receipt says whether it was. A stale base_version is item.stale. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id."
 )
 
 // AttachmentInput is attachment_save's attachment: memory.AttachmentWrite
 // with the content as standard, padded base64.
 type AttachmentInput struct {
 	AttachmentID string        `json:"attachment_id,omitempty"`
-	Scope        *memory.Scope `json:"scope,omitempty"`
+	Scope        *memory.Scope `json:"scope,omitempty" jsonschema:"Create only: the bounty (a project, account or task scope bounty_save named; an unnamed one is refused) the file belongs to."`
 	BaseVersion  string        `json:"base_version,omitempty"`
 	Name         *string       `json:"name,omitempty" jsonschema:"A relative path, like notes/plan.md."`
 	MediaType    *string       `json:"media_type,omitempty" jsonschema:"The file's media type, like text/markdown or application/pdf."`
