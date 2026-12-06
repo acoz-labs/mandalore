@@ -509,7 +509,9 @@ func (b *sqliteStore) jobLinks(jobID string) ([]jobLink, map[string][]string, er
 		case state == "queued" || state == "leased":
 			return out, invalidInput("the job %s hasn't reported yet; nothing was withdrawn", jobID)
 		}
-		rows, err := q.QueryContext(bg, `SELECT l.link_id, l.from_record, l.to_record FROM json_each(?, '$.links') j
+		// DISTINCT: an ID the outcome repeats is withdrawn once (code
+		// review L2).
+		rows, err := q.QueryContext(bg, `SELECT DISTINCT l.link_id, l.from_record, l.to_record FROM json_each(?, '$.links') j
 			JOIN record_links l ON l.link_id = j.value JOIN writes w ON w.write_id = l.write_id
 			WHERE w.job_id = ? ORDER BY l.link_id`, outcome.String, jobID)
 		if err != nil {

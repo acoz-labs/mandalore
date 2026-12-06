@@ -99,7 +99,12 @@ func (f *fixture) unlinked() []string {
 }
 
 // withdraw withdraws a record as the owner, from its current heads.
-func (f *fixture) withdraw(recordID string) {
+func (f *fixture) withdraw(recordID string) { f.t.Helper(); f.visibility("withdraw", recordID) }
+
+// restore restores a withdrawn record as the owner.
+func (f *fixture) restore(recordID string) { f.t.Helper(); f.visibility("restore", recordID) }
+
+func (f *fixture) visibility(action, recordID string) {
 	f.t.Helper()
 	store, err := f.m.Store()
 	if err != nil {
@@ -114,7 +119,7 @@ func (f *fixture) withdraw(recordID string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := f.m.ChangeVisibility(f.t.Context(), "withdraw", memory.VisibilityWrite{RecordID: recordID, ContentHeads: content, VisibilityHeads: h.State.VisibilityHeads, Reason: "a test"}); err != nil {
+	if _, err := f.m.ChangeVisibility(f.t.Context(), action, memory.VisibilityWrite{RecordID: recordID, ContentHeads: content, VisibilityHeads: h.State.VisibilityHeads, Reason: "a test"}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -440,7 +445,8 @@ func TestWithdrawJobWithdrawsOnlyItsLinks(t *testing.T) {
 	// A forged entry in the job's outcome: the owner's link ID. The
 	// provenance join leaves it alone.
 	if err := f.m.Batch(func(b *memory.Batch) error {
-		_, err := b.Exec("UPDATE droid_jobs SET outcome = json_insert(outcome, '$.links[#]', ?) WHERE job_id = ?", owner, job.ID)
+		// And a repeated ID of the job's own: withdrawn once (review L2).
+		_, err := b.Exec("UPDATE droid_jobs SET outcome = json_insert(outcome, '$.links[#]', ?, '$.links[#]', ?) WHERE job_id = ?", owner, out.Links[0], job.ID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -900,5 +906,120 @@ func TestLinkQueueDropsARecordRevisedMeanwhile(t *testing.T) {
 	f.queueLinks()
 	if open := f.openRecords(); !open[target.RecordID] {
 		t.Fatalf("the revised record wasn't offered next: %v", open)
+	}
+}
+
+// Q4 (#407): a finished link job's stored input keeps each record's ID,
+// heads and candidates' IDs, and no record or candidate text: on a report
+// (done) and on a third lapsed lease (failed). Withdraw-by-job works on the
+// compacted job; the rests and hold-back tests above run on compacted jobs.
+func TestFinishedLinkJobInputIsCompacted(t *testing.T) {
+	f := newFixture(t)
+	stored := func(jobID string) (string, string) {
+		t.Helper()
+		var inputs, state string
+		if err := f.m.Batch(func(b *memory.Batch) error {
+			return b.QueryRow("SELECT inputs, state FROM droid_jobs WHERE job_id = ?", jobID).Scan(&inputs, &state)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return inputs, state
+	}
+	compacted := func(served LinkInput, inputs string) {
+		t.Helper()
+		var got struct {
+			Records []map[string]json.RawMessage `json:"records"`
+		}
+		var keys map[string]json.RawMessage
+		if json.Unmarshal([]byte(inputs), &keys) != nil || len(keys) != 1 || json.Unmarshal([]byte(inputs), &got) != nil || len(got.Records) != len(served.Records) {
+			t.Fatalf("stored input: %s", inputs)
+		}
+		for i, r := range served.Records {
+			want, _ := json.Marshal(map[string]any{"record_id": r.RecordID, "heads": r.Heads, "candidates": r.Candidates})
+			have, _ := json.Marshal(got.Records[i])
+			if string(have) != string(want) {
+				t.Fatalf("record %d stored as %s, want %s", i, have, want)
+			}
+		}
+		for _, r := range served.Records {
+			if strings.Contains(inputs, r.Summary) || strings.Contains(inputs, r.Body) {
+				t.Fatalf("a record's text stayed: %s", inputs)
+			}
+		}
+		for _, c := range served.Candidates {
+			if strings.Contains(inputs, c.Summary) {
+				t.Fatalf("a candidate's text stayed: %s", inputs)
+			}
+		}
+	}
+	f.queueLinks()
+	job, in := f.claimLink("droid-a")
+	r := in.Records[0]
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindLink, From: r.RecordID, To: r.Candidates[0], Type: "see-also", Note: "synthetic"}}, DefaultLimits, f.now)
+	if err != nil || len(out.Links) != 1 {
+		t.Fatalf("report: %+v, %v", out, err)
+	}
+	inputs, state := stored(job.ID)
+	if state != "done" {
+		t.Fatalf("state %s", state)
+	}
+	compacted(in, inputs)
+	w, err := f.m.WithdrawJobLinks(job.ID, "after compaction")
+	if err != nil || !slices.Equal(w.Withdrawn, out.Links) {
+		t.Fatalf("withdraw_job on a compacted job: %+v, %v", w, err)
+	}
+	// A failed job: a new record, leased three times without a report.
+	if _, err := f.m.Remember(memory.Write{Kind: "fact", Summary: "The shed door is green", Body: "Green paint, last spring.", Basis: "observation", Reason: "Synthetic", Scope: &garden}); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(LinkRest + time.Hour)
+	f.queueLinks()
+	queued := f.linkJobs("queued")
+	if len(queued) != 1 {
+		t.Fatalf("%d queued link jobs", len(queued))
+	}
+	var failedJob string
+	for id := range queued {
+		failedJob = id
+	}
+	served := f.failLinkJob()
+	inputs, state = stored(failedJob)
+	if state != "failed" {
+		t.Fatalf("state %s", state)
+	}
+	compacted(served, inputs)
+}
+
+// Code review L1: a record withdrawn after its job was queued, so the
+// claim didn't serve it, and restored before the report is not checked:
+// the droid never judged it. The claim stores what it served.
+func TestRecordNotServedIsNotChecked(t *testing.T) {
+	f := newFixture(t)
+	f.queueLinks()
+	var built LinkInput
+	if err := f.m.Batch(func(b *memory.Batch) error {
+		var raw string
+		if err := b.QueryRow("SELECT inputs FROM droid_jobs WHERE type = 'link'").Scan(&raw); err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(raw), &built)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hidden := built.Records[0].RecordID
+	f.withdraw(hidden)
+	job, in := f.claimLink("droid-a")
+	f.restore(hidden)
+	if slices.ContainsFunc(in.Records, func(r memory.LinkJobRecord) bool { return r.RecordID == hidden }) {
+		t.Fatal("the withdrawn record was served")
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, f.now)
+	if err != nil || len(out.Checked) != len(in.Records) || slices.ContainsFunc(out.Checked, func(c Checked) bool { return c.RecordID == hidden }) {
+		t.Fatalf("report: %+v, %v", out, err)
+	}
+	// It is offered by the next queue run.
+	f.queueLinks()
+	if open := f.openRecords(); !open[hidden] {
+		t.Fatalf("the restored record wasn't queued again: %v", open)
 	}
 }

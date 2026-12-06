@@ -246,7 +246,8 @@ func nullable(s string) any {
 func expire(b *memory.Batch, now time.Time) error {
 	_, err := b.Exec(`UPDATE droid_jobs SET state = CASE WHEN lease_count >= ? THEN 'failed' ELSE 'queued' END,
 		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END, outcome = CASE WHEN lease_count >= ? THEN '{"failed":"not reported in three leases"}' ELSE outcome END,
-		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, nanos(now))
+		inputs = CASE WHEN lease_count >= ? AND type = ? THEN `+compactedInputs+` ELSE inputs END,
+		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, MaxLeases, TypeLink, nanos(now))
 	return err
 }
 
@@ -296,6 +297,9 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 		job = next
 		return servedInputs(b, job, nil)
 	})
+	if err != nil {
+		return nil, err
+	}
 	if job != nil {
 		job.Allowed = Allowed(job.Type)
 		job.Limits.Revisions, job.Limits.Proposals = limits.Revisions, limits.Proposals
@@ -304,13 +308,22 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 }
 
 // servedInputs is what a claim returns of a job's inputs: a link job's
-// without the records withdrawn since it was built (#407).
+// without the records withdrawn since it was built (#407). What it serves
+// is stored back as the job's input, so the report checks, and a failure
+// counts, only records the droid was shown (code review L1).
 func servedInputs(b *memory.Batch, job *Job, err error) error {
 	if err != nil || job == nil || job.Type != TypeLink {
 		return err
 	}
-	job.Inputs, err = visibleOnly(b, job.Inputs)
-	return err
+	served, err := visibleOnly(b, job.Inputs)
+	if err != nil || string(served) == string(job.Inputs) {
+		return err
+	}
+	if _, err := b.Exec("UPDATE droid_jobs SET inputs = ? WHERE job_id = ?", string(served), job.ID); err != nil {
+		return err
+	}
+	job.Inputs = served
+	return nil
 }
 
 // load reads the first job matching where, or nil.
@@ -2039,7 +2052,12 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 	if err != nil {
 		return b, err
 	}
+	// Every type is listed, with zeros when none is open, so a runner
+	// reading one type's count finds 0 rather than nothing (code review L4).
 	b.OpenByType = map[string]OpenJobs{}
+	for _, t := range Types() {
+		b.OpenByType[t] = OpenJobs{}
+	}
 	rows, err := store.DB().Reader().Query("SELECT type, count(*), min(created_at) FROM droid_jobs WHERE state IN ('queued','leased') GROUP BY type ORDER BY type")
 	if err != nil {
 		return b, err

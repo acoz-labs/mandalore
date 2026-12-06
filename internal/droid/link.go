@@ -92,6 +92,19 @@ func linkInput(entries []linkEntry) LinkInput {
 	return in
 }
 
+// compactedInputs is a finished link job's stored input (Q4, #407): each
+// record's ID, heads and candidates' IDs, which the rests, the hold-back
+// and a later grade need, and no record or candidate text. Every history
+// read walks finished jobs' inputs, so they must stay small. It is a SQL
+// expression over the row's inputs, so it runs in the statement that
+// finishes the job: the report's (done) and the lease expiry's (failed).
+//
+// A subquery's result loses SQLite's JSON subtype, so json() restores it,
+// or records would be stored as a string.
+const compactedInputs = `json_object('records', json((SELECT json_group_array(json_object(
+	'record_id', r.value ->> '$.record_id', 'heads', json(r.value -> '$.heads'), 'candidates', json(r.value -> '$.candidates')))
+	FROM json_each(inputs, '$.records') r)))`
+
 // visibleOnly drops from a link job's input the records and candidates
 // withdrawn since it was built, so a claim never serves their text. A
 // record whose candidates are all gone stays, with none.
@@ -499,7 +512,7 @@ func reportLinks(m *memory.Service, droid string, job *Job, actions []Action, no
 			}
 		}
 		outcome, _ := json.Marshal(out)
-		res, err := b.Exec("UPDATE droid_jobs SET state = 'done', finished_at = ?, outcome = ?, leased_by = NULL, lease_until = NULL WHERE job_id = ? AND state = 'leased' AND leased_by = ?",
+		res, err := b.Exec("UPDATE droid_jobs SET state = 'done', finished_at = ?, outcome = ?, inputs = "+compactedInputs+", leased_by = NULL, lease_until = NULL WHERE job_id = ? AND state = 'leased' AND leased_by = ?",
 			nanos(now), string(outcome), job.ID, droid)
 		if err != nil {
 			return err

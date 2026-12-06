@@ -114,6 +114,11 @@ func TestLinkJobOverMCP(t *testing.T) {
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	g := s.signets["/mcp"]
 
+	// Before any link job: the runner's call reads 0, not a missing key
+	// (code review L4).
+	if open := plainStatusCall(t, h.URL+"/mcp", droidToken)["upkeep"].(map[string]any)["droid"].(map[string]any)["open_by_type"].(map[string]any)["link"].(map[string]any); open["open"] != float64(0) {
+		t.Fatalf("open link jobs before any: %v", open)
+	}
 	claim := okResult(t, robot, "droid_claim", map[string]any{"types": []string{"link"}})
 	job := claim["job"].(map[string]any)
 	if job["type"] != "link" || asJSON(job["allowed"]) != `["link"]` || !strings.Contains(claim["instructions"].(string), "up to 5 link actions") {
@@ -380,6 +385,67 @@ func promptSignet(t *testing.T, name string) testfixture.ServerSignet {
 		return strings.Repeat("cedar beds oil spring shed door compost water frost gate pond soil ", 20)
 	})
 	return sig
+}
+
+// Code review L3: droid_report's byte limit, at its edge over real HTTP,
+// with 100 actions: notes of quote characters (two bytes each, escaped)
+// one character short of the limit arrive and apply; one more is refused
+// whole, nothing applied, and the job stays leased.
+func TestLinkReportByteEdge(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "reportedge")
+	nameBounties(t, sig, "garden")
+	seedLinkRecords(t, sig, 8, func(int) string { return "The cedar beds by the shed." })
+	s, h := servedUnstarted(t, droidConfig(t, sig))
+	g := s.signets["/mcp"]
+	robot := connect(t, h, "/mcp", droidToken)
+	var env struct {
+		Result ClaimResult `json:"result"`
+	}
+	_, text := call(t, robot, "droid_claim", map[string]any{"types": []string{"link"}})
+	if err := json.Unmarshal([]byte(text), &env); err != nil || env.Result.Job == nil {
+		t.Fatalf("claim: %s", text)
+	}
+	var in droid.LinkInput
+	if err := json.Unmarshal(env.Result.Job.Inputs, &in); err != nil {
+		t.Fatal(err)
+	}
+	args := func(n int) map[string]any {
+		var actions []any
+		for i := range droid.LinkActions {
+			r := in.Records[i%len(in.Records)]
+			actions = append(actions, map[string]any{"kind": "link", "from": r.RecordID, "to": r.Candidates[(i/len(in.Records))%len(r.Candidates)], "type": memory.LinkTypes[(i/len(in.Records))%5].Name, "note": strings.Repeat(`"`, n)})
+		}
+		return map[string]any{"job_id": env.Result.Job.ID, "actions": actions}
+	}
+	size := func(n int) int { raw, _ := json.Marshal(args(n)); return len(raw) }
+	n := memory.MaxLinkNoteBytes
+	for size(n) > maxReportBytes {
+		n--
+	}
+	if n == memory.MaxLinkNoteBytes || n < 1 {
+		t.Fatalf("no edge within note lengths: %d", n)
+	}
+	t.Logf("notes of %d quotes: %d bytes; of %d: %d bytes; the limit %d", n, size(n), n+1, size(n+1), maxReportBytes)
+	links := func() int {
+		store, err := g.memory.Store()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c int
+		if err := store.DB().Reader().QueryRow("SELECT count(*) FROM record_links").Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	over := rawCallAs(t, h, droidToken, "droid_report", args(n+1), nil)
+	if ok, _, code := envelope(t, over); ok || code != "input.invalid" || !strings.Contains(over, fmt.Sprintf("at most %d bytes", maxReportBytes)) || links() != 0 {
+		t.Fatalf("a report of %d bytes: %.300s", size(n+1), over)
+	}
+	at := rawCallAs(t, h, droidToken, "droid_report", args(n), nil)
+	ok, out, _ := envelope(t, at)
+	if applied, _ := out["links"].([]any); !ok || len(applied) == 0 || links() != len(applied) {
+		t.Fatalf("a report of %d bytes: %.300s", size(n), at)
+	}
 }
 
 // H1 (plan review): a droid_claim that queues a backfill builds the inputs
