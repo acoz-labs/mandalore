@@ -30,6 +30,8 @@ type writeIntent struct {
 	Chaincode *ChaincodeReceipt `json:"chaincode,omitempty"`
 	// Link is memory_link's receipt (#392).
 	Link *LinkReceipt `json:"link,omitempty"`
+	// JobLinks is memory_link's withdraw_job receipt (#407).
+	JobLinks *JobLinksReceipt `json:"job_links,omitempty"`
 }
 
 // ErrRequestMismatch means a key was reused with different input or author.

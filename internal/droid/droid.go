@@ -72,11 +72,12 @@ var allowed = map[string][]string{
 	TypeOrganisationAudit: {KindPropose},
 	TypeProbeQuestions:    {KindProbe},
 	TypeFindability:       {KindLabel},
+	TypeLink:              {KindLink},
 }
 
 // Types are the job types this build runs.
 func Types() []string {
-	return []string{TypeTidy, TypeBountyUpkeep, TypeOrganisationAudit, TypeProbeQuestions, TypeFindability}
+	return []string{TypeTidy, TypeBountyUpkeep, TypeOrganisationAudit, TypeProbeQuestions, TypeFindability, TypeLink}
 }
 
 // Allowed is the action kinds a job type's report may hold.
@@ -168,6 +169,12 @@ type Action struct {
 	// (revise or withdraw) and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
 	Rationale string    `json:"rationale,omitempty"`
+	// From, To, Type and Note make a link action (#407): a link from one
+	// of the job's records to one of its candidates.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+	Type string `json:"type,omitempty"`
+	Note string `json:"note,omitempty"`
 }
 
 // Proposed is the action a propose action proposes: an Action without a
@@ -337,6 +344,11 @@ type Outcome struct {
 	Probes []string `json:"probes"`
 	// Labels are the puck pieces labelled.
 	Labels []string `json:"labels"`
+	// A link job's report (#407): the links applied, the actions rejected
+	// with their reasons, and the records it named in no action.
+	Links    []string   `json:"links,omitempty"`
+	Rejected []Rejected `json:"rejected,omitempty"`
+	Checked  []Checked  `json:"checked,omitempty"`
 }
 
 // target is a record's current state, as the checks need it.
@@ -517,6 +529,8 @@ func validate(job *Job, a Action) error {
 		return fmt.Errorf("%w: a label's item_id must be one of the job's inputs", ErrInvalid)
 	case in.Kind == KindLabel && memory.CheckLabel(in.Label) != nil:
 		return fmt.Errorf("%w: %v", ErrInvalid, memory.CheckLabel(in.Label))
+	case a.From != "" || a.To != "" || a.Type != "" || a.Note != "":
+		return fmt.Errorf("%w: from, to, type and note belong to a link action", ErrInvalid)
 	case in.Kind != KindLabel && (in.ItemID != "" || in.Label != ""):
 		return fmt.Errorf("%w: item_id and label belong to a label action", ErrInvalid)
 	case strings.TrimSpace(in.Reason) == "" && strings.TrimSpace(a.Rationale) == "" && in.Kind != KindProbe && in.Kind != KindLabel:
@@ -559,6 +573,9 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 	})
 	if err != nil {
 		return out, err
+	}
+	if job.Type == TypeLink {
+		return reportLinks(m, droid, job, actions, now)
 	}
 	seen := map[string]bool{}
 	probes, labels := 0, 0
@@ -1424,6 +1441,8 @@ type Reverted struct {
 	Label    string `json:"label_id,omitempty"`
 	// Item is a puck piece whose context label the job wrote.
 	Item string `json:"item_id,omitempty"`
+	// Link is a link a link job applied (#407).
+	Link string `json:"link_id,omitempty"`
 	By   string `json:"reverted_by,omitempty"`
 	// Already marks one an earlier revert undid.
 	Already bool `json:"already_reverted,omitempty"`
@@ -1443,19 +1462,25 @@ func cmpOr(s, def string) string {
 // correction with the content it replaced, and each record it filed is
 // moved back while that move is its only move head. A record changed
 // since, a new record (withdraw it to undo) and a bounty's name are left
-// as they are and listed with a note.
+// as they are and listed with a note. A link job's links are withdrawn
+// as memory_link's withdraw_job withdraws them.
 func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	store, err := m.Store()
 	if err != nil {
 		return nil, err
 	}
 	var outcome sql.NullString
-	err = store.DB().Reader().QueryRow("SELECT outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&outcome)
+	var jobType string
+	err = store.DB().Reader().QueryRow("SELECT type, outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&jobType, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoJob
 	}
 	if err != nil {
 		return nil, err
+	}
+	if jobType == TypeLink {
+		// A link job applied links only: withdraw_job's rules (#407).
+		return revertLinks(m, jobID)
 	}
 	// What the job applied, from its outcome (droid_jobs is small).
 	rows, err := store.DB().Reader().Query(`SELECT r.revision_id, r.record_id FROM json_each(?, '$.applied') a JOIN revisions r ON r.revision_id = a.value
@@ -1974,6 +1999,18 @@ type Backlog struct {
 	// UnlabelledByClass counts every class's (puck, attachment, chaincode).
 	Unlabelled        int            `json:"unlabelled_puck_pieces"`
 	UnlabelledByClass map[string]int `json:"unlabelled_pieces"`
+	// OpenByType counts queued and leased jobs by type, with the oldest's
+	// age; LinkHeldBack counts records held back after failed link jobs
+	// (#407).
+	OpenByType   map[string]OpenJobs `json:"open_by_type"`
+	LinkHeldBack int                 `json:"link_records_held_back"`
+}
+
+// OpenJobs is one job type's queued and leased jobs.
+type OpenJobs struct {
+	Open int `json:"open"`
+	// OldestAge is the oldest open job's age in seconds.
+	OldestAge int64 `json:"oldest_age_seconds"`
 }
 
 // Queue reports the backlog.
@@ -1990,6 +2027,28 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 		(SELECT count(*) FROM droid_jobs WHERE state = 'queued' AND lease_count = 0 AND created_at <= ?),
 		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour)), nanos(now.Add(-UnclaimedFor))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Unclaimed, &b.Open)
 	if err != nil {
+		return b, err
+	}
+	b.OpenByType = map[string]OpenJobs{}
+	rows, err := store.DB().Reader().Query("SELECT type, count(*), min(created_at) FROM droid_jobs WHERE state IN ('queued','leased') GROUP BY type ORDER BY type")
+	if err != nil {
+		return b, err
+	}
+	for rows.Next() {
+		var t string
+		var o OpenJobs
+		var oldest int64
+		if err := rows.Scan(&t, &o.Open, &oldest); err != nil {
+			rows.Close()
+			return b, err
+		}
+		o.OldestAge = max(int64(now.Sub(time.Unix(0, oldest))/time.Second), 0)
+		b.OpenByType[t] = o
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return b, err
+	}
+	if b.LinkHeldBack, err = LinkHeldBack(m, now); err != nil {
 		return b, err
 	}
 	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()

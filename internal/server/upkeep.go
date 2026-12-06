@@ -527,19 +527,31 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 	if err := g.triggers.Scan(g.memory); err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new writes could not be scanned for droid jobs"}
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if err := droid.Expire(g.memory, now); err != nil {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
+	queued, res := func() (droid.Queued, *upkeep.Result) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if err := droid.Expire(g.memory, now); err != nil {
+			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
+		}
+		if _, err := droid.LapseStale(g.memory); err != nil {
+			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
+		}
+		queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), now)
+		if err != nil {
+			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "droid jobs could not be queued"}
+		}
+		return queued, nil
+	}()
+	if res != nil {
+		return res
 	}
-	if _, err := droid.LapseStale(g.memory); err != nil {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
-	}
-	queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), now)
+	// Link jobs build their inputs with no server lock, so prompt lookups
+	// and every other tool go on meanwhile (#407).
+	links, err := g.queueLinks(context.Background(), false)
 	if err != nil {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "droid jobs could not be queued"}
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "link jobs could not be queued"}
 	}
-	fresh := 0
+	fresh := links
 	for _, n := range queued {
 		fresh += n
 	}
@@ -549,6 +561,9 @@ func (s *Server) droidUpkeep(g *signet) *upkeep.Result {
 	}
 	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open, %d puck pieces unlabelled, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
 		b.Queued, fresh, b.Leased, b.Open, b.Unlabelled, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
+	if b.LinkHeldBack > 0 {
+		msg += fmt.Sprintf(", %d records held back from link jobs after two failed jobs", b.LinkHeldBack)
+	}
 	switch {
 	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}

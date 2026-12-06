@@ -124,6 +124,13 @@ withdrawals and any change to a decision, preference or the user's own
 direction become proposals for the user. Each job's instructions come
 with the claim.
 
+The `link` job offers records with no link, each with its best full-text
+candidates; the links the droid reports are applied at once, carrying the
+job's ID. `memory_link`'s `withdraw_job` (or `mandalore upkeep revert`)
+withdraws every link one job applied and no other; the records at their
+ends aren't offered again for 30 days unless they change. Records in a
+conflict wait until it is settled.
+
 ## Fitting
 
 Fitting is the harness's own work, done by its agent with the user's

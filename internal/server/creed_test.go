@@ -71,8 +71,8 @@ func TestCreedGetAndResource(t *testing.T) {
 // prompt; one fitted to version 9 is, since version 10 changed the rules
 // (#393).
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 10 || creed.Revision != 0 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 10; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 10 || creed.Revision != 1 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 1 of version 10; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -81,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(10) || r["revision"] != float64(0) {
+	if r["creed_version"] != float64(10) || r["revision"] != float64(1) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)

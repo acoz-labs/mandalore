@@ -58,10 +58,11 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 	twin := save("tidy-request-0000003", "The beds were rebuilt in cedar, again")
 	// The droid upkeep queues tidy for the bounty with new records.
 	for _, g := range s.signets {
-		// tidy for the bounty, and the signet-wide audit and probe questions.
-		// The total, not how many this run added: the scheduled run at
-		// start may have queued some already.
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.HasPrefix(r.Message, "3 jobs queued") {
+		// tidy for the bounty, the signet-wide audit and probe questions,
+		// and a link job for the three unlinked records (#407). The total,
+		// not how many this run added: the scheduled run at start may have
+		// queued some already.
+		if r := s.droidUpkeep(g); r.State != "ok" || !strings.HasPrefix(r.Message, "4 jobs queued") {
 			t.Fatalf("droid upkeep: %+v", r)
 		}
 	}
@@ -326,8 +327,9 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 	}
 	loose := saved("jobs-request-0000002", "Cedar oil comes from the timber yard", nil)
 	g := s.signets["/mcp"]
-	// The total: the scheduled run at start may have queued some already.
-	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "4 jobs queued") {
+	// The total, a link job for the unlinked records among them (#407):
+	// the scheduled run at start may have queued some already.
+	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "5 jobs queued") {
 		t.Fatalf("droid upkeep: %+v", r)
 	}
 	claim := func(jobType string) (string, map[string]any) {

@@ -222,6 +222,11 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 		// Extracts outside the lock, saves under it.
 		return res
 	}
+	if name == "droid_claim" {
+		// Link jobs are built before the lock: building takes seconds,
+		// and every tool and prompt lookup waits on the lock (#407).
+		s.beforeClaim(ctx, c, raw)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil {

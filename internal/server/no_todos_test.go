@@ -169,6 +169,13 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 		case droid.TypeFindability:
 			item := job["inputs"].(map[string]any)["items"].([]any)[0].(map[string]any)
 			action = map[string]any{"kind": "label", "item_id": item["item_id"], "label": "A synthetic label"}
+		case droid.TypeLink:
+			rec := job["inputs"].(map[string]any)["records"].([]any)[0].(map[string]any)
+			to := rec["record_id"]
+			if c := rec["candidates"].([]any); len(c) > 0 {
+				to = c[0]
+			}
+			action = map[string]any{"kind": "link", "from": rec["record_id"], "to": to, "type": "see-also", "note": "a test"}
 		default:
 			t.Fatalf("job type %s", kind)
 		}

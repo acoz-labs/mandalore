@@ -499,7 +499,7 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 	}
 	out.Installation = fit
 	// Its own signet read, after server.db's rows above are closed (#392).
-	links, err := s.memory.LinkStatus()
+	links, err := s.memory.LinkStatus(srv.now())
 	if err != nil {
 		return api.Failure("store.unavailable", "Cannot count links.", true)
 	}
