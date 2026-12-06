@@ -1005,7 +1005,7 @@ whatever the failures do:
 ```text
 mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying
 mudhorn: backup: upload to offsite (sftp) still failing: auth (key refused) after 601 failed attempts in 10m0s; retrying
-mudhorn: backup: upload to offsite (sftp) shipped again after 2 failed attempts in 3s
+mudhorn: backup: upload to offsite (sftp) shipped again after 734 failed attempts in 12m14s
 mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying (12 more failures since the last line)
 mudhorn: backup: upload to offsite (sftp) reconnected after a dropped connection (3 since start)
 ```
@@ -1022,11 +1022,11 @@ mudhorn: backup: upload to offsite (sftp) reconnected after a dropped connection
   connections, and the retry is covering for it.
 
 The stream comes first: a signet's slug, or `server` for `server.db`. A
-failure shows the most specific class seen since it began: a cause such as
-`auth` isn't replaced by a later `network` or `timeout`. OpenSSH 9.8 and
-later penalise an address after a refused key and drop its next
-connections, so without this a refused key would read as a network
-failure. The classes:
+failure shows its latest class, except that `auth` isn't replaced by
+`network` or `timeout` until 15 minutes after the last attempt refused for
+auth. OpenSSH 9.8 and later penalise an address after a refused key (for
+up to 10 minutes) and drop its connections meanwhile, so without this a
+refused key would read as a network failure. The classes:
 
 | Class | Meaning | Details |
 | --- | --- | --- |
@@ -1125,9 +1125,10 @@ in flight to finish, at most 5 minutes, before they start.
 Each task keeps a health row: `ok`, `warn` or `fail`, since when, its last
 success, and a one-line message that never holds signet content or a path.
 `server status` shows them, and `/healthz` (loopback only) answers with the
-worst state: `ok`, `warn` or `fail`. The `backup` check runs once a minute
-and its clock starts at the first check that sees a destination unshipped,
-so its `warn` and `fail` can come up to two minutes after the threshold. The thresholds can be changed in an
+worst state: `ok`, `warn` or `fail`. The `backup` check runs every one to
+two minutes, and its clock starts at the first check that sees a
+destination unshipped, so its `warn` and `fail` can come a few minutes
+after the threshold. The thresholds can be changed in an
 optional `upkeep` section:
 
 | Field | Default | Meaning |
@@ -1143,7 +1144,7 @@ for the warn threshold warns. The `backup` check's message names the
 destination, how long it has been unshipped and, while it is failing, the
 class of its latest error, as the log does: `backup to offsite failing for
 12m0s: network (connection closed)`. A failure that clears within a minute
-never shows there, since the check runs once a minute; the log shows it. The adoption-sources threshold (3 runs) is
+never shows there, since the check runs every one to two minutes; the log shows it. The adoption-sources threshold (3 runs) is
 fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
 tools](interface.md#the-30-mcp-tools)).

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -539,5 +540,38 @@ func TestRefusedKeyStaysAuthWhilePenalised(t *testing.T) {
 	}
 	if _, failing := r.ship.Failing("offsite"); failing {
 		t.Fatal("still failing after it shipped")
+	}
+}
+
+// Which failure a destination shows: the latest, except that an auth
+// failure holds against network and timeout ones for authSticks after the
+// last auth attempt. A seal failure, or a key fixed before the host went
+// down, doesn't hide the network failure that follows.
+func TestRecordFailureKeepsOnlyRecentAuth(t *testing.T) {
+	d := Destination{Name: "offsite", Kind: "sftp"}
+	cases := []struct {
+		name  string
+		first error
+		gap   time.Duration
+		then  error
+		want  string
+	}{
+		{"auth, then network while penalised", authError{errors.New("x")}, time.Minute, syscall.ECONNRESET, "auth (key refused)"},
+		{"auth, then a timeout", authError{errors.New("x")}, time.Minute, context.DeadlineExceeded, "auth (key refused)"},
+		{"auth, then network much later", authError{errors.New("x")}, authSticks, syscall.ECONNRESET, "network (connection reset)"},
+		{"auth, then a status", authError{errors.New("x")}, time.Second, errRootMissing, "remote status (destination root missing)"},
+		{"a seal failure, then network", errSealFailing, time.Second, syscall.ECONNREFUSED, "network (connection refused)"},
+		{"network, then auth", syscall.ECONNRESET, time.Second, authError{errors.New("x")}, "auth (key refused)"},
+	}
+	for _, c := range cases {
+		now := time.Now()
+		s := &Shipper{now: func() time.Time { return now }}
+		s.recordFailure(newFailure(d, c.first))
+		now = now.Add(c.gap)
+		s.recordFailure(newFailure(d, c.then))
+		got, _ := s.Failing("offsite")
+		if got.Failure.Summary() != c.want || got.Attempts != 2 {
+			t.Errorf("%s: %s after %d attempts, want %s", c.name, got.Failure.Summary(), got.Attempts, c.want)
+		}
 	}
 }

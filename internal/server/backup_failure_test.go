@@ -275,6 +275,22 @@ func TestDestinationLogIsBounded(t *testing.T) {
 			"backup: upload to offsite (sftp) shipped again after 1 failed attempt in 1s",
 		)
 	})
+	t.Run("a failure counted while quiet, then logged", func(t *testing.T) {
+		r := newDestinationLogRig()
+		r.fail(backup.ClassNetwork, "connection closed")
+		r.tick()
+		r.ship()
+		r.tick()
+		for i := 0; i < 11*60; i++ { // one failure, lasting past the quiet window
+			r.fail(backup.ClassNetwork, "connection closed")
+			r.tick()
+		}
+		r.want(t,
+			"backup: upload to offsite (sftp) failing: network (connection closed); retrying",
+			"backup: upload to offsite (sftp) shipped again after 1 failed attempt in 1s",
+			"backup: upload to offsite (sftp) failing: network (connection closed); retrying",
+		)
+	})
 	t.Run("reconnects", func(t *testing.T) {
 		r := newDestinationLogRig()
 		for i := 0; i < 25*60; i++ {

@@ -160,10 +160,13 @@ render safely wherever they surface.
     counted into the next line), a `still failing` line for a class or
     detail change at most every 10 minutes, a shipped-again line only for
     a logged failure, and the reconnect line at most every 10 minutes.
-  - The shipper keeps the most specific class seen since the failure
-    began: `auth`, a status, `local` or `backlog` isn't replaced by
-    `network`, `timeout` or `other`. Backing off after `auth` was not
-    chosen: it would change retry timing, which stays as in 3.1.0.
+  - An `auth` failure isn't replaced by `network` or `timeout` until 15
+    minutes after the last attempt refused for auth (longer than
+    OpenSSH's largest default penalty, 10 minutes); every other class
+    shows as the latest, so a seal failure or a fixed key can't hide a
+    later network failure (the attacker pass on round 2). Backing off
+    after `auth` was not chosen: it would change retry timing, which
+    stays as in 3.1.0.
   The seal, checkpoint and failing-state lines are unchanged. An error of
   the shipper's own state (not a destination's) logs `upload failing:
   local; retrying`.

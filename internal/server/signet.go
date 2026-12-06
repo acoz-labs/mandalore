@@ -356,6 +356,9 @@ func (l *destinationLog) observe() {
 		quiet := !x.failAt.IsZero() && now.Sub(x.failAt) < logEvery
 		switch {
 		case failing && x.shown == "" && !quiet:
+			if x.counted.Equal(f.Since) && x.unshown > 0 {
+				x.unshown-- // this failure, counted while quiet, is the one logged
+			}
 			more := ""
 			if x.unshown > 0 {
 				more = fmt.Sprintf(" (%d more %s since the last line)", x.unshown, plural(x.unshown, "failure", "failures"))

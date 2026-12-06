@@ -690,13 +690,14 @@ func (s *Shipper) MarkFailing(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Failing is a destination's failure since it last shipped: the most
-// specific failure seen since then (see recordFailure), when the first
+// Failing is a destination's failure since it last shipped: the latest
+// failure, or a recent auth one (see recordFailure), when the first
 // began, and how many attempts have failed.
 type Failing struct {
 	Failure  Failure
 	Since    time.Time
 	Attempts int
+	authAt   time.Time // the last attempt that failed for auth
 }
 
 // Destinations lists the stream's destinations, in configuration order.
@@ -736,21 +737,27 @@ func (s *Shipper) recordFailure(f *Failure) {
 		p = &Failing{Since: s.now()}
 		s.failing[f.Destination] = p
 	}
-	// A failure that says why (auth, a status, the backlog) isn't replaced
-	// by one that only says the connection failed: OpenSSH 9.8 and later
-	// penalise an address after a refused key and then drop its
-	// connections, so a refused key would otherwise read as network on
-	// most attempts (#391 code review).
-	if p.Attempts == 0 || specific(f.Class) || !specific(p.Failure.Class) {
+	// An auth failure isn't replaced by a network or timeout one for
+	// authSticks after the last attempt that failed for auth: OpenSSH 9.8
+	// and later penalise an address after a refused key (up to 10 minutes)
+	// and drop its connections meanwhile, so a refused key would otherwise
+	// read as network on most attempts (#391 code review). Any other
+	// class replaces it, and so does a network failure once the auth one
+	// is that old: the key may have been fixed and the host gone down.
+	now := s.now()
+	if f.Class == ClassAuth {
+		p.authAt = now
+	}
+	held := p.Failure.Class == ClassAuth && (f.Class == ClassNetwork || f.Class == ClassTimeout) && now.Sub(p.authAt) < authSticks
+	if !held {
 		p.Failure = *f
 	}
 	p.Attempts++
 }
 
-// specific reports a class that names a cause beyond the connection.
-func specific(class string) bool {
-	return class != ClassNetwork && class != ClassTimeout && class != ClassOther
-}
+// authSticks is how long an auth failure holds against later network or
+// timeout ones: longer than OpenSSH's largest default penalty.
+const authSticks = 15 * time.Minute
 
 func (s *Shipper) recordShipped(dest string) {
 	s.failMu.Lock()
