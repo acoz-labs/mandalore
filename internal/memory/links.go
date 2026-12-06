@@ -158,11 +158,16 @@ func (s linkState) usable() bool { return s.visibility == "visible" && !s.conten
 // record's state is checked as well (memory_link; a save checks the record
 // it saves from its own history).
 func (b *sqliteStore) checkLinkTargets(from string, links []LinkWrite, fromToo bool) error {
+	// Each record once: the state query returns one row per record, and
+	// fewer rows than IDs means a missing target (#392 review: two links
+	// to one target skipped the duplicate check).
 	ids := make([]string, 0, len(links)+1)
 	for _, l := range links {
-		ids = append(ids, l.To)
+		if !slices.Contains(ids, l.To) {
+			ids = append(ids, l.To)
+		}
 	}
-	if fromToo {
+	if fromToo && !slices.Contains(ids, from) {
 		ids = append(ids, from)
 	}
 	type found struct {
@@ -694,6 +699,7 @@ func linkRules() []struct{ name, query string } {
 		{"link dated other than its write", `SELECT l.link_id FROM record_links l JOIN writes w ON w.write_id = l.write_id WHERE w.at <> l.created_at`},
 		{"link event whose parent is another link's", `SELECT e.event_id FROM link_events e JOIN link_events p ON p.event_id = e.parent_id WHERE p.link_id <> e.link_id`},
 		{"link with two first events", `SELECT link_id FROM link_events WHERE parent_id IS NULL GROUP BY link_id HAVING count(*) > 1`},
+		{"link whose events have no first event", `SELECT link_id FROM link_events GROUP BY link_id HAVING sum(parent_id IS NULL) = 0`},
 		{"link event that doesn't follow its parent (a first restore, or two withdrawals or restores in a row)", `SELECT e.event_id FROM link_events e
 			LEFT JOIN link_events p ON p.event_id = e.parent_id
 			WHERE (p.event_id IS NULL AND e.action <> 'withdraw') OR p.action = e.action`},
@@ -713,6 +719,9 @@ func checkLinkText(ctx context.Context, q querier) ([]string, error) {
 	}{
 		{"link note that isn't one line of 1–256 UTF-8 bytes", "SELECT link_id, note FROM record_links WHERE note IS NOT NULL", linkNoteOK},
 		{"link event reason over 4096 bytes, with NUL or not UTF-8", "SELECT event_id, reason FROM link_events", linkReasonOK},
+		// Withdraw and link_after take only identifiers.
+		{"link ID that isn't an identifier", "SELECT link_id, link_id FROM record_links", identifier.MatchString},
+		{"link event ID that isn't an identifier", "SELECT event_id, event_id FROM link_events", identifier.MatchString},
 	} {
 		rows, err := q.QueryContext(ctx, c.query)
 		if err != nil {

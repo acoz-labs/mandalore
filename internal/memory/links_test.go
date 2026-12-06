@@ -185,6 +185,9 @@ func TestLinkRefusalsWriteNothing(t *testing.T) {
 		{"save: self-link", correct(LinkWrite{To: c, Type: "refines"}), "to itself"},
 		{"save: unknown type", save(LinkWrite{To: a, Type: "supports"}), "type must be"},
 		{"save: duplicate of a current link", correctA(LinkWrite{To: c, Type: "see-also"}, LinkWrite{To: b, Type: "refines"}), "links[1] is already a current link"},
+		// Two links to one target, one a duplicate (#392 review high).
+		{"save: duplicate beside another type to its target", correctA(LinkWrite{To: b, Type: "refines"}, LinkWrite{To: b, Type: "because"}), "links[0] is already a current link"},
+		{"save: duplicate after another type to its target", correctA(LinkWrite{To: b, Type: "because"}, LinkWrite{To: b, Type: "refines"}), "links[1] is already a current link"},
 		{"save: repeated in one save", save(LinkWrite{To: a, Type: "refines"}, LinkWrite{To: a, Type: "refines"}), "repeats"},
 		{"save: 17 links", save(many...), "the limit is 16"},
 		{"save: 257-byte note", save(LinkWrite{To: a, Type: "refines", Note: strings.Repeat("n", 257)}), "note must be"},
@@ -536,6 +539,11 @@ func TestDatabaseCheckRefusesBadLinks(t *testing.T) {
 		"two withdrawals in a row": {event("lev-x", "NULL", "withdraw", "''"), event("lev-y", "'lev-x'", "withdraw", "''")},
 		"an event of another link": {link("lnk-x", "because", "NULL", "at"), event("lev-x", "NULL", "withdraw", "''"),
 			"INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) SELECT 'lev-y', 'lnk-x', 'lev-x', 'restore', '', write_id" + latest},
+		"a link ID that isn't an identifier": {link("Lnk Bad", "because", "NULL", "at")},
+		"an event ID that isn't an identifier": {event("Lev Bad", "NULL", "withdraw", "''")},
+		// Two events naming each other, as only a crafted archive (with
+		// deferred foreign keys) could hold (#392 review low).
+		"events with no first event": {"BEGIN; PRAGMA defer_foreign_keys = ON; " + event("lev-x", "'lev-y'", "withdraw", "''") + "; " + event("lev-y", "'lev-x'", "restore", "''") + "; COMMIT"},
 		"two current equal links": {"INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at) SELECT 'lnk-x', '$A', '$B', 'refines', write_id, at" + latest},
 	}
 	for name, stmts := range plants {

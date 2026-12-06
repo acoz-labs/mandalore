@@ -269,7 +269,8 @@ each event names the one before it (`parent_id`, unique), so a link's
 events form one chain, and a link is current while it has no withdrawal.
 Both tables are history: append-only and key-guarded. A link names
 records, not revisions, so a correction or a move keeps it; it is shown
-only while both its records are visible and in no conflict. The database
+only while both its records are visible (a record in a content or move
+conflict is visible; a visibility conflict is not). The database
 check refuses an unknown type, a misdated link, a note or reason the write
 path would refuse, an event chain that forks or repeats an action, and two
 current links with the same records and type.
