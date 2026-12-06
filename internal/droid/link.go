@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -189,67 +190,9 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 // in an open job, linked, resting or changed, and inserts the jobs, so no
 // record is ever in two open link jobs. It returns how many it queued.
 func QueueLinks(m *memory.Service, q LinkQueue, now time.Time) (int, error) {
-	store, err := m.Store()
-	if err != nil {
+	jobs, err := buildLinkJobs(m, q, now)
+	if err != nil || len(jobs) == 0 {
 		return 0, err
-	}
-	unlinked, err := m.LinkableUnlinked()
-	if err != nil || len(unlinked) == 0 {
-		return 0, err
-	}
-	st, err := readLinkState(store.DB().Reader().Query, now)
-	if err != nil {
-		return 0, err
-	}
-	size := func(raw []byte) int {
-		if q.ClaimBytes != nil {
-			return q.ClaimBytes(raw)
-		}
-		return len(raw)
-	}
-	bounds := memory.LinkJobBounds{BodyBytes: LinkBodyBytes, SummaryBytes: LinkSummaryBytes, Candidates: LinkCandidates, CandidateLinks: LinkCandidateLinks}
-	var jobs [][]linkEntry
-	var current []linkEntry
-	for _, u := range unlinked {
-		heads, err := memory.ParseHeads(u.Heads)
-		if err != nil {
-			return 0, err
-		}
-		if st.waiting(u.RecordID, heads) {
-			continue
-		}
-		if q.Yield != nil {
-			if err := q.Yield(); err != nil {
-				return 0, err
-			}
-		}
-		rec, cands, ok, err := m.LinkJobRecord(u.RecordID, bounds)
-		if err != nil {
-			return 0, err
-		}
-		if !ok {
-			continue
-		}
-		e := linkEntry{rec, cands}
-		if len(current) > 0 {
-			raw, err := json.Marshal(linkInput(append(slices.Clip(current), e)))
-			if err != nil {
-				return 0, err
-			}
-			if size(raw) > LinkClaimBytes {
-				jobs, current = append(jobs, current), nil
-			}
-		}
-		current = append(current, e)
-		if len(current) == LinkBatch {
-			jobs, current = append(jobs, current), nil
-		}
-	}
-	if len(current) > 0 {
-		jobs = append(jobs, current)
-	}
-	if len(jobs) == 0 {
-		return 0, nil
 	}
 	queued := 0
 	err = m.Batch(func(b *memory.Batch) error {
@@ -304,6 +247,71 @@ func QueueLinks(m *memory.Service, q LinkQueue, now time.Time) (int, error) {
 	return queued, nil
 }
 
+// buildLinkJobs reads the records QueueLinks would queue now and groups
+// them into jobs, writing nothing.
+func buildLinkJobs(m *memory.Service, q LinkQueue, now time.Time) ([][]linkEntry, error) {
+	store, err := m.Store()
+	if err != nil {
+		return nil, err
+	}
+	unlinked, err := m.LinkableUnlinked()
+	if err != nil || len(unlinked) == 0 {
+		return nil, err
+	}
+	st, err := readLinkState(store.DB().Reader().Query, now)
+	if err != nil {
+		return nil, err
+	}
+	size := func(raw []byte) int {
+		if q.ClaimBytes != nil {
+			return q.ClaimBytes(raw)
+		}
+		return len(raw)
+	}
+	bounds := memory.LinkJobBounds{BodyBytes: LinkBodyBytes, SummaryBytes: LinkSummaryBytes, Candidates: LinkCandidates, CandidateLinks: LinkCandidateLinks}
+	var jobs [][]linkEntry
+	var current []linkEntry
+	for _, u := range unlinked {
+		heads, err := memory.ParseHeads(u.Heads)
+		if err != nil {
+			return nil, err
+		}
+		if st.waiting(u.RecordID, heads) {
+			continue
+		}
+		if q.Yield != nil {
+			if err := q.Yield(); err != nil {
+				return nil, err
+			}
+		}
+		rec, cands, ok, err := m.LinkJobRecord(u.RecordID, bounds)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		e := linkEntry{rec, cands}
+		if len(current) > 0 {
+			raw, err := json.Marshal(linkInput(append(slices.Clip(current), e)))
+			if err != nil {
+				return nil, err
+			}
+			if size(raw) > LinkClaimBytes {
+				jobs, current = append(jobs, current), nil
+			}
+		}
+		current = append(current, e)
+		if len(current) == LinkBatch {
+			jobs, current = append(jobs, current), nil
+		}
+	}
+	if len(current) > 0 {
+		jobs = append(jobs, current)
+	}
+	return jobs, nil
+}
+
 // LinkQueued reports whether a link job is waiting to be claimed.
 func LinkQueued(m *memory.Service) (bool, error) {
 	store, err := m.Store()
@@ -342,10 +350,7 @@ type Checked struct {
 
 // onlyLink reports whether a has nothing but a link action's fields.
 func onlyLink(a Action) bool {
-	b := a
-	b.Kind, b.From, b.To, b.Type, b.Note = "", "", "", "", ""
-	raw, _ := json.Marshal(b)
-	return string(raw) == "{}"
+	return reflect.DeepEqual(a, Action{Kind: a.Kind, From: a.From, To: a.To, Type: a.Type, Note: a.Note})
 }
 
 // reportLinks applies a link job's report. The report as a whole is only
