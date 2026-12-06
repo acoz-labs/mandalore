@@ -84,9 +84,8 @@ look like an empty answer.
   counts only when its revision is the record's current effective head
   and the record is visible, otherwise it's skipped. The filter's limit
   is `KeywordLimit` (50 pieces), in `Keyword`'s own order: pieces with
-  more exact identifier matches first, then BM25 (an identifier-only hit
-  has BM25 0 and sorts by its identifier count like any other), then item
-  ID. A record split into several pieces counts once, at its best piece.
+  more exact identifier matches first; among equal counts, text matches
+  ahead of identifier-only hits (BM25 0), then BM25, then item ID. A record split into several pieces counts once, at its best piece.
   The first 5 distinct records score 1.0, 0.9, 0.8, 0.7 and 0.6 by rank.
   Fewer than 5 seeds come back when fewer distinct visible records match
   within those 50 pieces; they take the first scores in that list. A query
