@@ -712,7 +712,7 @@ func (s *Shipper) Failing(dest string) (f Failing, ok bool) {
 	return Failing{}, false
 }
 
-// Retries counts a destination's operations retried on a fresh
+// Retries counts a destination's operations that succeeded on a fresh
 // connection after its kept one was found closed (SFTP only).
 func (s *Shipper) Retries(dest string) uint64 {
 	s.storesMu.Lock()

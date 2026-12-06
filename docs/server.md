@@ -1000,7 +1000,7 @@ for the bound.
 The server logs each stream's destinations by name, kind and the class of
 error, never the error's own text (which can carry a URL, a server's
 message or a response body). One line when a destination starts failing,
-another only if the class changes, and one when it ships again:
+another only if its class or detail changes, and one when it ships again:
 
 ```text
 mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying
@@ -1010,7 +1010,8 @@ mudhorn: backup: upload to offsite (sftp) reconnected after a dropped connection
 
 The stream comes first: a signet's slug, or `server` for `server.db`. The
 reconnect line is logged the first time and then at most every 10 minutes
-per destination, with the count since the server started; it means a hop
+per destination, with the count of successful reconnects since the server
+started; it means a hop
 (a NAT, firewall or the provider) drops idle connections. The classes:
 
 | Class | Meaning | Details |

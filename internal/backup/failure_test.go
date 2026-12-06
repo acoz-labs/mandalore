@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -193,7 +194,10 @@ func TestSFTPRetryBounds(t *testing.T) {
 					return
 				}
 				accepts.Add(1)
-				c.Close() // before the SSH banner
+				// Read the client's version line first: closing with it
+				// unread makes the kernel reset instead of closing.
+				bufio.NewReader(c).ReadString('\n')
+				c.Close() // before the server's banner
 			}
 		}()
 		t.Cleanup(func() { l.Close() })
@@ -262,8 +266,10 @@ func TestSFTPRetryBounds(t *testing.T) {
 		f.refuseKey.Store(true)
 		f.dropAll()
 		mustClass(t, st.d, st.Put(ctx, "a/2", []byte("two")), ClassAuth, "key refused")
-		if n := f.accepts.Load(); n != 2 || st.Retries() != 1 {
-			t.Fatalf("%d connections and %d retries, want 2 and 1", n, st.Retries())
+		// One reconnect, refused, and no third attempt; a failed retry
+		// isn't counted as a reconnect.
+		if n := f.accepts.Load(); n != 2 || st.Retries() != 0 {
+			t.Fatalf("%d connections and %d retries, want 2 and 0", n, st.Retries())
 		}
 	})
 	t.Run("a missing root on a live connection", func(t *testing.T) {
@@ -478,8 +484,8 @@ func TestFailuresCarryNoSecrets(t *testing.T) {
 	g.refuseKey.Store(true)
 	g.dropAll()
 	render(kept.d, kept.Put(ctx, "a/2", []byte("x")))
-	if kept.Retries() != 1 {
-		t.Fatalf("%d retries", kept.Retries())
+	if g.accepts.Load() != 2 {
+		t.Fatalf("%d connections: the retry didn't reconnect", g.accepts.Load())
 	}
 	keyBody := strings.Join(strings.Split(strings.TrimSpace(string(g.clientPEM)), "\n")[1:2], "")
 	for _, r := range rendered {

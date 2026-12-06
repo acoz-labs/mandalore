@@ -157,11 +157,11 @@ render safely wherever they surface.
 - `internal/server/upkeep.go` (`backupHealth`): the warn and fail
   messages gain the class, for example `backup to offsite failing for
   12m0s: network (connection closed)`, or `local (seal failing)` after a
-  seal failure. `backupHealth(stream)` reaches the stream's shipper through a
-  lookup the server builds once: each signet's `g.ship` by slug, and
-  `s.serverShip` for `server`. Same thresholds, states and row.
+  seal failure. `backupHealth(stream)` reaches the stream's shipper through
+  `shipperOf`: each signet's `g.ship` by slug, and `s.serverShip` for
+  `server` (both set once, at construction). Same thresholds, states and row.
 - Tests: `internal/backup/failure_test.go` (new), `remote_test.go`,
-  `internal/server/backup_server_test.go`; see Proof.
+  `internal/server/backup_failure_test.go` (new); see Proof.
 - Docs: `docs/server.md` (the log lines and the health message, beside
   the thresholds table); `docs/runbook.md` (what each class means and
   what to check); `docs/repository.md` (the lesson: a deadline set on a

@@ -472,8 +472,9 @@ func (s *sftpStore) connect() error {
 		return fmt.Errorf("sftp connect: %w", err)
 	}
 	raw.SetDeadline(time.Now().Add(remoteDialTimeout)) // the handshake
-	// A handshake that fails after the pinned host key was accepted, for a
-	// reason other than the network, is the server refusing the key.
+	// A handshake that fails after the pinned host key was accepted with
+	// x/crypto's authentication failure is the server refusing the key; a
+	// disconnect for another reason (too many connections) is not.
 	var accepted bool
 	pinned := ssh.FixedHostKey(s.hostKey)
 	hostKey := func(host string, remote net.Addr, key ssh.PublicKey) error {
@@ -487,7 +488,7 @@ func (s *sftpStore) connect() error {
 		HostKeyCallback: hostKey, HostKeyAlgorithms: hostKeyAlgorithms(s.hostKey)})
 	if err != nil {
 		raw.Close()
-		if class, _ := classify(err); accepted && class != ClassNetwork && class != ClassTimeout {
+		if accepted && strings.Contains(err.Error(), "ssh: unable to authenticate") {
 			err = authError{err}
 		}
 		return fmt.Errorf("sftp connect: %w", err)
@@ -526,8 +527,9 @@ func (s *sftpStore) with(ctx context.Context, size int, fn func(c *sftp.Client) 
 	kept := s.client != nil
 	err := s.attempt(ctx, size, fn)
 	if class, _ := classify(err); kept && class == ClassNetwork && ctx.Err() == nil {
-		s.retries.Add(1)
-		err = s.attempt(ctx, size, fn)
+		if err = s.attempt(ctx, size, fn); err == nil {
+			s.retries.Add(1)
+		}
 	}
 	return err
 }
@@ -568,8 +570,8 @@ func (s *sftpStore) setDeadline(t time.Time) {
 	s.raw.SetDeadline(t)
 }
 
-// Retries counts operations retried on a fresh connection after a kept
-// one was found closed.
+// Retries counts operations that succeeded on a fresh connection after a
+// kept one was found closed.
 func (s *sftpStore) Retries() uint64 { return s.retries.Load() }
 
 func (s *sftpStore) drop() {
