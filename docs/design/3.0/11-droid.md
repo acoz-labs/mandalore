@@ -290,17 +290,20 @@ evaluation.
   hits for its summary and the first 2 KiB of its body, over every
   scope, visible and unconflicted, each with its kind, summary and up to
   5 of its links.
-- **When.** The hourly `droid` task queues them, and so does a droid's
-  claim that asks for link jobs when none is queued, so a runner that
-  drains the queue doesn't wait an hour. Building reads with no server
-  lock and waits while any prompt lookup is in flight, then one short
-  write inserts the jobs, rechecking each record. A record already in an
-  open link job isn't queued again.
+- **When.** The hourly `droid` task queues them all. A droid's claim
+  that asks for link jobs when none is queued builds just the one job it
+  takes, so a runner that drains the queue doesn't wait an hour and its
+  claim stays short; it doesn't wait for a build already running.
+  Building reads with no server lock and waits while any prompt lookup
+  is in flight, then one short write inserts the jobs, rechecking each
+  record. A record already in an open link job isn't queued again.
 - **Candidates may be stale.** Each record's part of the input is read
   on its own, so writes during a build can change what a candidate
-  looked like. A report checks every link again as it applies it.
+  looked like. A claim drops records and candidates withdrawn since the
+  job was built, and a report checks every link again as it applies it.
 - **Reports apply per action.** A link job's report is refused whole
-  only above 100 actions. Each action is otherwise checked alone and
+  as any report is (not leased to this droid, malformed, or over
+  60 KiB), and above 100 actions. Each action is otherwise checked alone and
   applied or rejected with a reason: it must be a `link` with only
   `from`, `to`, `type` and `note`, from a job record to one of that
   record's candidates, at most 5 per record and none repeated, and pass
@@ -311,7 +314,9 @@ evaluation.
   rests 30 days unless it changes (its heads differ). After
   `withdraw_job`, records at either end of a withdrawn link rest 30 days
   from the withdrawal unless they change, so a rolled-back run doesn't
-  make the same links again at once. A record that has been in 2 failed
+  make the same links again at once; withdrawing one of a job's links by
+  its link ID rests its two ends the same way. A record withdrawn since
+  the claim isn't checked. A record that has been in 2 failed
   link jobs is held back for 7 days after the later failure, and the
   `droid` health check names the count.
 - **No schema step.** Rests and rollbacks live in the job's outcome,

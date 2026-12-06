@@ -137,8 +137,9 @@ func claimBytes(inputs []byte) int {
 // search while a prompt lookup is in flight, then takes the signet's
 // lock only for the insert. The caller must not hold s.mu. One run goes
 // at a time. A claim's run (fromClaim) doesn't wait for another: it
-// returns at once if a run is going or a link job is queued, and the
-// claim takes whatever is queued.
+// returns at once if a run is going or a link job is queued, and builds
+// at most one job, so the claim's call stays short; the claim takes
+// whatever is queued.
 func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
 	if !fromClaim {
 		s.linkQueueMu.Lock()
@@ -146,11 +147,6 @@ func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
 		return 0, nil
 	}
 	defer s.linkQueueMu.Unlock()
-	if fromClaim {
-		if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
-			return 0, err
-		}
-	}
 	q := droid.LinkQueue{ClaimBytes: claimBytes, Locked: func(fn func() error) error {
 		// Writes in the process are serialised by the signet's lock; the
 		// insert holds it for milliseconds.
@@ -163,6 +159,13 @@ func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
 			return err
 		}
 		return s.server.yieldToLookups(ctx)
+	}
+	if fromClaim {
+		if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
+			return 0, err
+		}
+		// Only the job this claim takes: the backlog is the upkeep's.
+		q.MaxJobs = 1
 	}
 	return droid.QueueLinks(s.memory, q, s.now())
 }

@@ -276,7 +276,7 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 		held, err := load(b, "leased_by = ? AND state = 'leased'", droid)
 		if err != nil || held != nil {
 			job = held
-			return err
+			return servedInputs(b, job, err)
 		}
 		for _, t := range types {
 			if _, ok := allowed[t]; !ok {
@@ -294,13 +294,23 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 		}
 		next.State, next.LeaseUntil = "leased", until
 		job = next
-		return nil
+		return servedInputs(b, job, nil)
 	})
 	if job != nil {
 		job.Allowed = Allowed(job.Type)
 		job.Limits.Revisions, job.Limits.Proposals = limits.Revisions, limits.Proposals
 	}
 	return job, err
+}
+
+// servedInputs is what a claim returns of a job's inputs: a link job's
+// without the records withdrawn since it was built (#407).
+func servedInputs(b *memory.Batch, job *Job, err error) error {
+	if err != nil || job == nil || job.Type != TypeLink {
+		return err
+	}
+	job.Inputs, err = visibleOnly(b, job.Inputs)
+	return err
 }
 
 // load reads the first job matching where, or nil.

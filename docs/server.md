@@ -529,7 +529,8 @@ every link that job applied and no other; the receipt lists them as
 `withdrawn` and `already_withdrawn`. A job still queued or leased, or of
 another type, is refused. The records at either end of a link it
 withdraws aren't offered to link jobs again for 30 days unless they
-change. `signet_status`'s `links` adds `oldest_unlinked_age_seconds` and
+change; withdrawing one link a link job applied, by its link ID, rests
+its two ends the same way. `signet_status`'s `links` adds `oldest_unlinked_age_seconds` and
 `applied_by_droid_7_days` (links droid jobs applied in 7 days, any
 withdrawn since included).
 
@@ -1388,16 +1389,20 @@ reports up to 5 `{kind: "link", from, to, type, note}` actions per record
 and 100 in all, and `droid_report` takes up to 60 KiB from 3.3.
 
 - **Checked one by one.** Each action is applied with the job's ID or
-  rejected with its reason (`rejected`, by index); a link to a record
-  withdrawn or changed since the claim is rejected, as candidates may be
-  stale. Records named by no action are `checked` and aren't offered
-  again for 30 days unless they change.
+  rejected with its reason (`rejected`, by index); a link to or from a
+  record withdrawn, conflicted or already linked that way since the
+  claim is rejected, as candidates may be stale. Records named by no
+  action are `checked` and aren't offered again for 30 days unless they
+  change. A claim leaves out records withdrawn since its job was built.
 - **Left out.** Records in a content or move conflict wait until it is
   resolved. A record that has been in 2 failed link jobs is held back 7
   days after the later failure; the `droid` check names how many.
 - **Undo.** `memory_link` with `withdraw_job`
   ([linking records](#linking-records)) or `mandalore upkeep revert JOB`
-  withdraws every link the job applied.
+  withdraws every link the job applied. Withdrawing one of them by its
+  link ID rests its two ends for 30 days in the same way.
+- **When.** The hourly `droid` task queues every waiting record. A claim
+  for link jobs with none queued builds only the job it takes.
 - **Runners that name no types** in `droid_claim` receive link jobs
   from 3.3; a runner that shouldn't names the types it handles.
 - **The backlog.** `signet_status`'s `upkeep.droid.open_by_type.link`

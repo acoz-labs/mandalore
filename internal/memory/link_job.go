@@ -75,6 +75,36 @@ func (b *Batch) Unlinked(ids []string) (map[string]string, error) {
 	return out, err
 }
 
+// Visible returns which of ids name records that are visible now, read
+// under the batch's writer lock.
+func (b *Batch) Visible(ids []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	tx, err := b.s.store.db.writing()
+	if err != nil {
+		return nil, err
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := tx.QueryContext(bg, "SELECT record_id FROM record_state WHERE visibility = 'visible' AND record_id IN ("+placeholders(len(ids))+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 func unlinkedRows(q querier, query string, args ...any) ([]UnlinkedRecord, error) {
 	rows, err := q.QueryContext(bg, query, args...)
 	if err != nil {
@@ -369,11 +399,7 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 			if err := b.record(tx, s.author, s.writeTime()); err != nil {
 				return err
 			}
-			type rest struct {
-				RecordID string   `json:"record_id"`
-				Heads    []string `json:"heads"`
-			}
-			var rests []rest
+			var rests []linkRest
 			seen := map[string]bool{}
 			for _, l := range current {
 				if _, err := tx.ExecContext(bg, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES (?, ?, ?, 'withdraw', ?, ?)",
@@ -384,18 +410,11 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 				for _, id := range []string{l.from, l.to} {
 					if !seen[id] {
 						seen[id] = true
-						rests = append(rests, rest{id, ends[id]})
+						rests = append(rests, linkRest{id, ends[id]})
 					}
 				}
 			}
-			entry, err := json.Marshal(rests)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(bg, `UPDATE droid_jobs SET outcome = json_set(outcome, '$.withdrawn',
-				json_insert(COALESCE(json_extract(outcome, '$.withdrawn'), json('[]')), '$[#]',
-				  json_object('at', (SELECT at FROM writes WHERE write_id = ?), 'records', json(?))))
-				WHERE job_id = ?`, tx.WriteID, string(entry), jobID); err != nil {
+			if err := appendLinkRest(tx, jobID, rests); err != nil {
 				return err
 			}
 		}
@@ -409,6 +428,62 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 		return JobLinksReceipt{SignetID: s.ID(), JobID: jobID, Withdrawn: []string{}, AlreadyWithdrawn: []string{}}, err
 	}
 	return out, nil
+}
+
+// linkRest is a record at an end of a withdrawn job link, with its heads
+// then: it rests 30 days unless they change.
+type linkRest struct {
+	RecordID string   `json:"record_id"`
+	Heads    []string `json:"heads"`
+}
+
+// appendLinkRest appends {at, records} to the job's outcome list
+// withdrawn, at the write's time. Entries are only ever appended.
+func appendLinkRest(tx *signetdb.Tx, jobID string, rests []linkRest) error {
+	entry, err := json.Marshal(rests)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(bg, `UPDATE droid_jobs SET outcome = json_set(outcome, '$.withdrawn',
+		json_insert(COALESCE(json_extract(outcome, '$.withdrawn'), json('[]')), '$[#]',
+		  json_object('at', (SELECT at FROM writes WHERE write_id = ?), 'records', json(?))))
+		WHERE job_id = ?`, tx.WriteID, string(entry), jobID)
+	return err
+}
+
+// linkJobRests reads, for a link a link job applied, the job's ID and its
+// ends with their heads now; for any other link, no job.
+func (b *sqliteStore) linkJobRests(linkID string) (string, []linkRest, error) {
+	type read struct {
+		job   string
+		rests []linkRest
+	}
+	r, err := readTx(b, func(q querier) (read, error) {
+		var out read
+		var from, to string
+		err := q.QueryRowContext(bg, `SELECT j.job_id, l.from_record, l.to_record FROM record_links l
+			JOIN writes w ON w.write_id = l.write_id JOIN droid_jobs j ON j.job_id = w.job_id
+			WHERE l.link_id = ? AND j.type = ?`, linkID, LinkJobType).Scan(&out.job, &from, &to)
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		for _, id := range []string{from, to} {
+			var heads string
+			if err := q.QueryRowContext(bg, "SELECT heads FROM record_state WHERE record_id = ?", id).Scan(&heads); err != nil {
+				return out, err
+			}
+			h, err := ParseHeads(heads)
+			if err != nil {
+				return out, err
+			}
+			out.rests = append(out.rests, linkRest{id, h})
+		}
+		return out, nil
+	})
+	return r.job, r.rests, err
 }
 
 // jobLinks reads a reported link job's links, by link_id, each with its

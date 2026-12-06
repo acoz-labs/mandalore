@@ -369,8 +369,21 @@ func TestLinkReportAppliesOnlyValidActions(t *testing.T) {
 			t.Errorf("%s was named but is checked", c.RecordID)
 		}
 	}
-	if len(out.Checked) != len(in.Records)-len(named) {
-		t.Errorf("%d checked of %d records", len(out.Checked), len(in.Records))
+	// Nor is a record withdrawn since the claim (gone, when it is one of
+	// the job's records).
+	want := len(in.Records) - len(named)
+	for _, r := range in.Records {
+		if r.RecordID == gone {
+			want--
+		}
+	}
+	for _, c := range out.Checked {
+		if c.RecordID == gone {
+			t.Error("the withdrawn record is checked")
+		}
+	}
+	if len(out.Checked) != want {
+		t.Errorf("%d checked of %d records, want %d", len(out.Checked), len(in.Records), want)
 	}
 	check, err := memory.CheckDB(f.m.Root())
 	if err != nil || !check.OK() {
@@ -424,18 +437,34 @@ func TestWithdrawJobWithdrawsOnlyItsLinks(t *testing.T) {
 	if compile() == before {
 		t.Fatal("the job's links didn't change compile")
 	}
-	if _, err := f.m.WithdrawLink(same.LinkID, "the owner's own, gone"); err != nil {
+	// A forged entry in the job's outcome: the owner's link ID. The
+	// provenance join leaves it alone.
+	if err := f.m.Batch(func(b *memory.Batch) error {
+		_, err := b.Exec("UPDATE droid_jobs SET outcome = json_insert(outcome, '$.links[#]', ?) WHERE job_id = ?", owner, job.ID)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "a bad run")
 	if err != nil || !slices.Equal(r.Withdrawn, sorted(out.Links)) || len(r.AlreadyWithdrawn) != 0 {
 		t.Fatalf("withdraw_job: %+v, %v (applied %v)", r, err, out.Links)
 	}
+	// The owner's link with the same ends as a job link is still current.
+	page, err := f.m.RecordLinks(same.From, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(page.Outgoing, func(l memory.LinkView) bool { return l.LinkID == same.LinkID }) {
+		t.Fatalf("withdraw_job withdrew the owner's same-ends link: %+v", page.Outgoing)
+	}
+	if _, err := f.m.WithdrawLink(same.LinkID, "the owner's own, gone"); err != nil {
+		t.Fatal(err)
+	}
 	if got := compile(); got != before {
 		t.Fatalf("compile after withdraw_job differs:\n%s\n---- before\n%s", got, before)
 	}
 	// The owner's earlier link stands; a replay returns the receipt.
-	page, err := f.m.RecordLinks(fact, "", 20)
+	page, err = f.m.RecordLinks(fact, "", 20)
 	if err != nil || page.OutgoingCount != 1 || page.Outgoing[0].LinkID != owner {
 		t.Fatalf("the owner's link: %+v, %v", page, err)
 	}
@@ -746,5 +775,130 @@ func TestLinkQueueDropsARecordLinkedMeanwhile(t *testing.T) {
 	open := f.openRecords()
 	if open[target] || open[f.records["fact"].RecordID] || len(open) != 4 {
 		t.Fatalf("open %v", open)
+	}
+}
+
+// Attacker review: withdrawing one link a link job applied, by its own
+// link ID, rests its ends as withdraw_job does; withdrawing an agent's
+// link rests nothing.
+func TestWithdrawingOneJobLinkRestsItsEnds(t *testing.T) {
+	f := newFixture(t)
+	f.queueLinks()
+	job, in := f.claimLink("droid-a")
+	r := in.Records[0]
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindLink, From: r.RecordID, To: r.Candidates[0], Type: "see-also", Note: "synthetic"}}, DefaultLimits, f.now)
+	if err != nil || len(out.Links) != 1 {
+		t.Fatalf("report: %+v, %v", out, err)
+	}
+	if _, err := f.m.WithdrawLink(out.Links[0], "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	f.queueLinks()
+	if open := f.openRecords(); open[r.RecordID] || open[r.Candidates[0]] {
+		t.Fatalf("an end of the withdrawn job link was queued again: %v", open)
+	}
+	// An agent's link, withdrawn, leaves its ends to the next queue run.
+	agentFrom, agentTo := f.records["howto"].RecordID, f.records["decision"].RecordID
+	l := f.link(agentFrom, agentTo, "see-also")
+	if _, err := f.m.WithdrawLink(l, "an agent's"); err != nil {
+		t.Fatal(err)
+	}
+	var withdrawn int
+	if err := f.m.Batch(func(b *memory.Batch) error {
+		return b.QueryRow("SELECT COALESCE(sum(json_array_length(outcome, '$.withdrawn')), 0) FROM droid_jobs").Scan(&withdrawn)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if withdrawn != 1 {
+		t.Fatalf("%d rest entries, want the job link's one", withdrawn)
+	}
+	// Day 31: the job link's ends are offered again.
+	f.now = f.now.Add(LinkRest + time.Hour)
+	f.queueLinks()
+	if open := f.openRecords(); !open[r.RecordID] {
+		t.Fatalf("after 30 days: %v", open)
+	}
+}
+
+// Attacker review: a claim serves no text of a record withdrawn since its
+// job was built, neither as a job record nor as a candidate, and the
+// report doesn't check it.
+func TestClaimLeavesOutRecordsWithdrawnSinceQueueing(t *testing.T) {
+	f := newFixture(t)
+	f.queueLinks()
+	var built LinkInput
+	if err := f.m.Batch(func(b *memory.Batch) error {
+		var raw string
+		if err := b.QueryRow("SELECT inputs FROM droid_jobs WHERE type = 'link'").Scan(&raw); err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(raw), &built)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gone := built.Records[0]
+	f.withdraw(gone.RecordID)
+	job, in := f.claimLink("droid-a")
+	raw, _ := json.Marshal(in)
+	if strings.Contains(string(raw), gone.RecordID) || strings.Contains(string(raw), gone.Body) {
+		t.Fatalf("the claim served the withdrawn record: %s", raw)
+	}
+	if len(in.Records) != len(built.Records)-1 {
+		t.Fatalf("%d records served of %d", len(in.Records), len(built.Records))
+	}
+	// The same lease claimed again serves the same filtered input.
+	again, err := Claim(f.m, "droid-a", []string{TypeLink}, DefaultLimits, f.now)
+	if err != nil || string(again.Inputs) != string(job.Inputs) {
+		t.Fatalf("the held job: %v", err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, f.now)
+	if err != nil || slices.ContainsFunc(out.Checked, func(c Checked) bool { return c.RecordID == gone.RecordID }) || len(out.Checked) != len(in.Records) {
+		t.Fatalf("report: %+v, %v", out, err)
+	}
+}
+
+// Review: a rejected action may be corrected later in the same report,
+// and a rejection quotes at most 32 bytes of an unknown kind.
+func TestLinkReportCorrectionsAndShortReasons(t *testing.T) {
+	f := newFixture(t)
+	f.queueLinks()
+	job, in := f.claimLink("droid-a")
+	r := in.Records[0]
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
+		{Kind: KindLink, From: r.RecordID, To: r.Candidates[0], Type: "see-also", Note: "two\nlines"},
+		{Kind: KindLink, From: r.RecordID, To: r.Candidates[0], Type: "see-also", Note: "one line"},
+		{Kind: strings.Repeat("k", 50000)},
+		{Kind: KindLink, From: r.RecordID, To: r.Candidates[0], Type: "see-also", Note: "a repeat"},
+	}, DefaultLimits, f.now)
+	if err != nil || len(out.Links) != 1 || len(out.Rejected) != 3 {
+		t.Fatalf("report: %+v, %v", out, err)
+	}
+	if out.Rejected[0].Index != 0 || out.Rejected[1].Index != 2 || out.Rejected[2].Index != 3 || len(out.Rejected[1].Reason) > 80 || !strings.Contains(out.Rejected[2].Reason, "repeats") {
+		t.Fatalf("rejected: %+v", out.Rejected)
+	}
+}
+
+// Review L3: a queue run whose batch finds a record revised since its
+// reads leaves that record out.
+func TestLinkQueueDropsARecordRevisedMeanwhile(t *testing.T) {
+	f := newFixture(t)
+	target := f.records["howto"]
+	// After every read, just before the insert.
+	q := LinkQueue{Locked: func(insert func() error) error {
+		if _, err := f.m.Remember(memory.Write{RecordID: target.RecordID, Kind: target.Kind, Summary: target.Summary + ", revised", Body: target.Body, Basis: "observation", Reason: "corrected", Supersedes: []string{target.ID}, Scope: &garden}); err != nil {
+			t.Fatal(err)
+		}
+		return insert()
+	}}
+	if _, err := QueueLinks(f.m, q, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if open := f.openRecords(); open[target.RecordID] || len(open) != 5 {
+		t.Fatalf("open %v", open)
+	}
+	// The next run offers it with its new heads.
+	f.queueLinks()
+	if open := f.openRecords(); !open[target.RecordID] {
+		t.Fatalf("the revised record wasn't offered next: %v", open)
 	}
 }

@@ -103,10 +103,14 @@ func plainStatusCall(t *testing.T, url, token string) map[string]any {
 func TestLinkJobOverMCP(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "linkjob")
 	nameBounties(t, sig, "garden")
+	seeded := time.Now()
 	seedLinkRecords(t, sig, 8, func(i int) string { return "The cedar beds by the shed." })
 	// Not started: a start-time upkeep run building the same jobs would
 	// leave the claim to find none yet, as designed.
 	s, h := servedUnstarted(t, droidConfig(t, sig))
+	// The server's clock runs two hours after the seeding, set before
+	// any request.
+	s.clock = func() time.Time { return seeded.Add(2 * time.Hour) }
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	g := s.signets["/mcp"]
 
@@ -145,7 +149,8 @@ func TestLinkJobOverMCP(t *testing.T) {
 	}
 	status = okResult(t, agent, "signet_status", map[string]any{})
 	ls := status["links"].(map[string]any)
-	if ls["current"] != float64(1) || ls["applied_by_droid_7_days"] != float64(1) || ls["oldest_unlinked_age_seconds"] == nil {
+	age, _ := ls["oldest_unlinked_age_seconds"].(float64)
+	if ls["current"] != float64(1) || ls["applied_by_droid_7_days"] != float64(1) || age > 7200 || age < 7140 {
 		t.Fatalf("status links: %v", ls)
 	}
 
@@ -293,8 +298,8 @@ func TestLinkClaimAndReportSizes(t *testing.T) {
 	if !ok || len(applied) == 0 || len(applied)+len(rejected) != droid.LinkActions || links() != before+len(applied) {
 		t.Fatalf("the 100-action report (%d bytes): %.300s", len(body), full)
 	}
-	if n := linkJobCount(t, g); n < 2 {
-		t.Fatalf("%d link jobs for 28 unlinked records", n)
+	if n := linkJobCount(t, g); n != 1 {
+		t.Fatalf("%d link jobs for 28 unlinked records: a claim builds only the job it takes", n)
 	}
 }
 
@@ -390,8 +395,8 @@ func TestClaimQueueingLeavesPromptsAnswered(t *testing.T) {
 			t.Errorf("claim: %v", c)
 		}
 	})
-	if n != 16 {
-		t.Fatalf("%d link jobs for 301 records", n)
+	if n != 1 {
+		t.Fatalf("%d link jobs from one claim: a claim builds only the job it takes", n)
 	}
 }
 

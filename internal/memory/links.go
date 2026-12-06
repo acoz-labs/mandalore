@@ -405,10 +405,21 @@ func (s *Service) linkWrite(key string, in LinkAdd, withdraw, reason string) (Li
 				return invalidInput("the link %s is already withdrawn", withdraw)
 			}
 			out.LinkID, out.From, out.To, out.Type, out.Note, out.State = withdraw, link.From, link.To, link.Type, link.Note, "withdrawn"
-			publish = func(tx *signetdb.Tx) error {
-				_, err := tx.ExecContext(bg, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES (?, ?, ?, 'withdraw', ?, ?)",
-					signetdb.NewID("lev"), withdraw, text(head.eventID), reason, tx.WriteID)
+			// A link a droid link job applied rests its ends as
+			// withdraw_job does, so the droid doesn't offer it again (#407).
+			job, rests, err := b.linkJobRests(withdraw)
+			if err != nil {
 				return err
+			}
+			publish = func(tx *signetdb.Tx) error {
+				if _, err := tx.ExecContext(bg, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES (?, ?, ?, 'withdraw', ?, ?)",
+					signetdb.NewID("lev"), withdraw, text(head.eventID), reason, tx.WriteID); err != nil {
+					return err
+				}
+				if job == "" {
+					return nil
+				}
+				return appendLinkRest(tx, job, rests)
 			}
 		} else {
 			if err := b.checkLinkTargets(in.From, []LinkWrite{{To: in.To, Type: in.Type, Note: in.Note}}, true); err != nil {

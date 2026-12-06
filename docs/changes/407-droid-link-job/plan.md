@@ -579,6 +579,18 @@ Findings from the plan review at `a3b9bd1`, and where each is folded:
   write-scaling tables: in `bin/ci` its seeding and worst-case backfill
   would add about a minute. Its figures go in the PR and the release
   notes.
+- **After the code review passes** (the attacker and `REVIEW.md` passes
+  before review):
+  - a claim builds at most the one job it takes (`LinkQueue.MaxJobs`),
+    leaving the backlog to the upkeep task: on a mostly unlinked signet
+    a claim built every record's candidates inside one tool call;
+  - withdrawing one link a link job applied, by its link ID, rests its
+    ends as `withdraw_job` does, so the droid doesn't make it again;
+  - a claim drops records and candidates withdrawn since the job was
+    built (so their text isn't served), and such a record isn't checked;
+  - a rejected action may be corrected later in the same report: only
+    an action that passes counts toward a repeat;
+  - a rejection quotes at most 32 bytes of an unknown `kind`.
 - **Two existing count checks** (`TestDroidTidyEndToEnd`,
   `TestDroidJobsEndToEnd`) now count link jobs apart from the others:
   the start-time upkeep run can queue a link job between the test's

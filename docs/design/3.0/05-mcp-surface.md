@@ -462,7 +462,8 @@ that work across every kind of item.
   call it: `memory_link` is an ordinary write. The records at either end
   of a link it withdraws aren't offered to link jobs again for 30 days
   unless they change; a later withdrawal never shortens an earlier
-  rest. A new tool would have raised the Creed's version for one write.
+  rest. Withdrawing one of a job's links with `withdraw` rests its two
+  ends the same way. A new tool would have raised the Creed's version for one write.
 - **`signet_status` gains backlog fields**, all additive:
   `links.oldest_unlinked_age_seconds` (absent when no record waits),
   `links.applied_by_droid_7_days` (links droid jobs applied in the last
