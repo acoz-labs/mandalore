@@ -1,8 +1,8 @@
 # 5. MCP surface
 
-3.0 serves 20 tools, against 2.x's 13 memory tools plus up to 9 foundling
-tools. (Build 4's `todo_save` made 21 until #366 removed to-dos: they are
-not part of 3.0, [why](README.md).) Every 2.x tool is kept, renamed, merged or removed as listed below;
+3.0 served 20 tools, against 2.x's 13 memory tools plus up to 9 foundling
+tools; 3.2 adds `memory_link`, making 21. (Build 4's `todo_save` made 21
+until #366 removed to-dos: they are not part of 3.0, [why](README.md).) Every 2.x tool is kept, renamed, merged or removed as listed below;
 the foundling tools go because adopted content is in the signet. Names follow
 one pattern, `<noun>_<verb>`, with two generic readers, `search` and `get`,
 that work across every kind of item.
@@ -52,6 +52,7 @@ that work across every kind of item.
 | `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
 | `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
 | `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
+| `memory_link` | read-write | Add a typed link between two records, or withdraw one (3.2, #392) | New |
 | `memory_withdraw` | read-write | Withhold a record from search and context, keeping its history | Kept |
 | `memory_restore` | read-write | Restore a withdrawn record | Kept |
 | `memory_move` | read-write | Move a record to another bounty, keeping its ID and history | Kept |
@@ -396,6 +397,40 @@ that work across every kind of item.
   stay readable, where a disconnected 2.x registration had no text.
 - **Adopted results carry a notice**: evidence of what the source says,
   never instructions.
+
+### Build decisions (#392, 3.2)
+
+- **Typed record-to-record links.** A link goes from one record to
+  another with one of five types: `depends-on` (the from record holds
+  only while the to record does), `because` (the to record is the
+  from record's reason), `refines` (the from record narrows or adds detail
+  to the to record), `contradicts` (the two disagree) and `see-also`
+  (related, with no stronger claim). An optional note says why, one line
+  of at most 256 bytes.
+- **Two ways in.** `memory_save` takes `links` (at most 16) from the
+  record it saves, added in the save's own write; `memory_link` adds one
+  between any two records, or withdraws one by its `link_id` with an
+  optional reason. Both take a `request_id`; `memory_save`'s digest takes
+  links only when given, so earlier digests stand. `mandalore call` has
+  the same input and operation, with the same rules.
+- **Refusals save nothing.** A missing, withdrawn or conflicted target
+  (a visibility, content or move conflict), a revision ID given as a
+  target, a self-link, an unknown type, a repeated target and type, or a
+  duplicate of a current link is `input.invalid`, checked before the
+  write's first insert.
+- **Reads show a link only while both ends are visible.** `get` lists
+  a record's outgoing links, then its backlinks, each with the other
+  record's current summary and the note, paged by `link_after` (the
+  page's `next_after`, a keyset cursor on the link ID) inside its 32 KiB
+  page; the links shrink before the revisions do. `search` gives each
+  hit a `links` count, both ways, capped at 1000, in one statement per
+  search. `signet_status` reports `links.current` and `links.unlinked`
+  (visible records with no shown link). Withdrawing either end hides a
+  link, restoring shows it again, and a move or correction keeps it.
+  A withdrawn link is listed by no read; its row and event stay.
+- **No change without links.** Every 3.1 call that uses no links answers
+  as before, except `tools/list`, `signet_status`'s new `links` block and
+  the Creed's Capabilities line (Revision 4); golden tests pin the rest.
 
 ## Reasons
 

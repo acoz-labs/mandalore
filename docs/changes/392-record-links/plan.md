@@ -441,8 +441,11 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
      - a 50-hit `search`;
      - `signet_status`.
    - Mutations, each shown failing in the PR: the duplicate check removed,
-     the target-state check removed, the links inserted outside the save's
-     transaction (a refused save then leaves a link).
+     and the target-state check removed. As built, a write holds one
+     transaction for its whole lock and rolls it back on any error, so
+     "links inserted outside the save's transaction" has no one-line
+     mutation; the byte-unchanged check on a save with one bad link among
+     good ones covers it.
 2. **Reads.**
    - `get` shows outgoing links and backlinks with summaries and notes.
    - Withdrawing either end hides the link from `get` (both records),
@@ -461,8 +464,9 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
 
      Mutation: without the links' shrink step, a page exceeds the budget
      and the test fails.
-   - **Changes between pages** (`TestGetLinkCursorAcrossChanges`, plan
-     review medium 1). Between two pages the test does three things:
+   - **Changes between pages** (`TestLinkCursorAcrossChanges`, in
+     `internal/memory`, on the cursor `get` passes through; plan review
+     medium 1). Between two pages the test does three things:
      - withdraws a link already shown;
      - withdraws the far end of a link not yet shown, which hides it;
      - adds a new backlink, in a later millisecond than the last link shown
@@ -471,15 +475,15 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
 
      It checks that every link shown at the end and not yet seen still
      appears exactly once, that the hidden one doesn't, that the new
-     backlink appears, and that nothing repeats. Mutation: page by
-     position instead of the cursor and the test fails, because a link is
-     skipped.
+     backlink appears, and that nothing repeats.
    - A malformed `link_after`, or one naming another record's link, is
      `input.invalid`.
-   - Search counts (`TestSearchLinkCountsBounded`):
-     - a page of 50 hits issues one link-count statement (counted with
-       the existing work counters);
-     - a hit with 1,200 backlinks shows 1000;
+   - Search counts (`TestSearchLinkCountsBounded`, in `internal/memory`,
+     where the work counters are):
+     - a page of 50 hits issues one link-count statement (a new counter
+       beside the existing ones);
+     - a hit with over 1,000 shown backlinks shows 1000 (the cap is on
+       the total, both ways);
      - a query-plan test shows both index ranges used and no scan of
        `record_links`.
 3. **Upgrade, export, backup, restore.**

@@ -259,7 +259,7 @@ list](interface.md#the-30-mcp-tools)); 2.x's
 memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
 documented at its tag. Read scope gets `creed_get`, `signet_status`,
 `search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
-Read-write adds `memory_save`, `journal_add`, `bounty_save`, `memory_move`,
+Read-write adds `memory_save`, `memory_link`, `journal_add`, `bounty_save`, `memory_move`,
 `memory_withdraw`, `memory_restore`, `puck_save`, `attachment_save` and
 `chaincode_capture`. Read clients never see write tools,
 and the call path refuses writes by scope as well. A signet with foundlings
@@ -313,7 +313,8 @@ receipt even though its decision changed the heads it names.
 Text limits are in UTF-8 bytes: `memory_save`'s summary 1–256, body
 1–8192 and reason 1–1024; `journal_add`'s kind 1–64 and summary
 1–4096; `bounty_save`'s name 1–256, description 1–1024 and reason
-1–1024; `memory_move`'s reason 1–1024. The tool schemas state them as `maxLength`, which counts characters,
+1–1024; `memory_move`'s reason 1–1024; a link's note 1–256, one line, and
+`memory_link`'s withdrawal reason up to 4096. The tool schemas state them as `maxLength`, which counts characters,
 so non-ASCII text can be refused below it. The save errors:
 
 | Code | Written? | What to do |
@@ -485,6 +486,32 @@ are corrected as things change.
   out. Fetch a body with `search` in the scope or `get`.
 
 `memory_context` doesn't use names or scoped journal entries.
+
+### Linking records
+
+From 3.2 (#392) a record can link to another with a type: `depends-on`,
+`because`, `refines`, `contradicts` or `see-also`, and an optional
+one-line note. `memory_save` takes `links` (at most 16) from the record it
+saves, and its receipt lists their `link_ids`; `memory_link` adds one
+between two existing records (`from`, `to`, `type`, `note`) or withdraws
+one (`withdraw`, the link ID, and an optional `reason`), each with a
+`request_id`. `mandalore call` has the same `links` on `memory_remember`
+and a `memory_link` operation, without `request_id`.
+
+A link to a missing, withdrawn or conflicted record, a self-link, an
+unknown type or a duplicate of a current link is `input.invalid`, and
+nothing is saved. `get` lists a record's links (outgoing, then backlinks,
+with the other record's summary and the note), paged by `link_after`
+from the page's `links.next_after`; `search` gives each hit a `links`
+count (1000 at most); `signet_status`'s `links` gives the current links
+and the visible records with none. A link shows only while both its
+records are visible: withdrawing either hides it, restoring shows it
+again, and a move or correction keeps it.
+
+Upgrading to 3.2 adds two tables (schema 9) after taking a `pre-v9`
+snapshot beside the signet. A 3.1 binary refuses the upgraded signet, so
+rolling back means restoring that snapshot, which loses every write since
+the upgrade; take a backup before upgrading.
 
 ### Moving a record
 
