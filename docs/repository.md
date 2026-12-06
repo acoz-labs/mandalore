@@ -76,6 +76,10 @@ Document any required deviation in `docs/development.md`.
 - The publisher needs `RELEASE_POLICY_READ_TOKEN` (`docs/deployment.md`).
   Without it, it refuses before any write: check that no draft or tag
   exists, then rerun with the token.
+- Give the release secrets wrapper a longer `--timeout` for
+  `bin/promote-local-candidate`: on 3.2.0 the wrapper reached its default
+  limit mid-upload. The publisher finished on its own; inspect the
+  release's live state before any other step, and don't retry blindly.
 - A release script run through the release secrets wrapper writes the
   publisher's receipt to a file, because the release secrets wrapper
   swallows the wrapped command's stdout. On 2.1.2 the receipt was lost that
@@ -168,7 +172,10 @@ Document any required deviation in `docs/development.md`.
   `plainBuildOnly(t)`, skips under the race detector, and joins the
   pattern of `bin/ci`'s plain-build step; `TestPlainBuildStepRunsEvery-
   SkippedTest` fails if the pattern misses one. Since #296 PR 3 the race
-  run takes about 160 s on a quiet machine (381 s before).
+  run took about 160 s on a quiet machine (381 s before); by 3.2.0 it is
+  back at 514–523 s of the 600 s (#393's receipts). The next change that
+  adds tests to `internal/server` splits the package's race step or moves
+  its tests to the plain-build step; it doesn't add to the race run.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -438,6 +445,18 @@ Document any required deviation in `docs/development.md`.
   (`TestLinkQueriesUseTheirIndexes`). A count may use another index's
   prefix (`record_links_by_pair` for `from_record`); a real scan of the
   table still shows as `SCAN <alias>` (#392).
+- A compile's query path ranks like `search`'s keyword half
+  (`Store.Recall`'s ranker), not by the full-text index's BM25 alone: the
+  two orders agree on only about two pairs in three in a 70- or 300-record
+  bounty, so a BM25-ordered compile fell below a plain in-scope `search`
+  on single-bounty questions (#393's second evaluation fix). The keyword
+  ranker costs about 0.8 ms a matching record, so the compile reranks
+  only the bounty's best 100; the meaning half stays out, as it depends on
+  the embedder.
+- A scoped full-text read (`searchindex.Filter.Scopes`) never returns a
+  move-conflicted record: the index holds its scope as NULL. Read by
+  graph placement (`Placement.In`) and add `Filter.Unscoped`, as
+  `memory_compile` does (#393).
 - A tool's `budget_bytes` is measured on the text the tool returns, the
   whole envelope with every section a wrapper adds: 3.1's `bounty_prime`
   packed its packet, then appended proposals, pucks and attachments, and
