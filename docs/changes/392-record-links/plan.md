@@ -18,7 +18,9 @@ They are marked **[A]** to **[D]** where they apply below.
 - **[A] Output changes for calls without links.** Only three outputs
   change: `tools/list`, `signet_status` (the issue's own `links` block),
   and `creed_get` with the Creed resource (`memory_link` named, Revision
-  4). Everything else stays byte for byte.
+  4). Everything else stays byte for byte. `get`'s new paging input is
+  `link_after`, a cursor, not the `link_offset` first proposed (plan
+  review medium 1). It is part of the same `tools/list` change.
 - **[B] Older archives import.** A 3.1.x export imports into this build.
   This goes beyond the issue's text, so it is its own item, with its own
   code, test and doc, and dropping it would remove only that item.
@@ -67,8 +69,9 @@ CREATE TABLE link_events (             -- history: withdraw and restore
   write_id  TEXT NOT NULL REFERENCES writes
 ) STRICT;
 
-CREATE INDEX record_links_by_from ON record_links(from_record, to_record, type);
-CREATE INDEX record_links_by_to   ON record_links(to_record);
+CREATE INDEX record_links_by_from ON record_links(from_record, link_id);
+CREATE INDEX record_links_by_to   ON record_links(to_record, link_id);
+CREATE INDEX record_links_by_pair ON record_links(from_record, to_record, type);
 CREATE INDEX link_events_by_link  ON link_events(link_id);
 ```
 
@@ -84,7 +87,15 @@ CREATE INDEX link_events_by_link  ON link_events(link_id);
   a key-guarded history table (the reason #366 kept its CHECKs).
 - `created_at` is in the issue's column list. It equals the write's `at`,
   and the database check verifies that.
-- New ID prefixes: `lnk` (link) and `lev` (link event).
+- The first two indexes order each record's outgoing links and backlinks
+  by `link_id`, for get's cursor. The third serves the duplicate check. A
+  query-plan test pins each.
+- New ID prefixes: `lnk` (link) and `lev` (link event). These IDs stay
+  **out of `item_ids`**, so `RebuildDerived` and the item-ID check don't
+  change, and `get` on a link ID answers "not found", as for any unknown
+  ID. A new link ID can't clash with another item: the prefix differs from
+  every other type's, and the primary key and key guard refuse a repeat
+  within the table.
 - **Versions.** `PRAGMA user_version` goes from 8 to 9. The manifest's and
   `mandalore version`'s `signet_read_versions` and `signet_write_versions`
   stay `[1, 2]`: the 3.0.0 notes record them as the installer's
@@ -103,26 +114,54 @@ live here, so every caller gets them.
   list; no link to the record being saved. The revision carries the
   checked links to `putRevision` the way it carries citations, so links are
   inserted in the save's transaction, after the revision.
-- Before any insert, `putRecordRevision` checks each target with the
-  record's history read under the writer lock (`recordState`, as moves and
-  withdrawals do). A target that is missing (or a revision ID: the message
-  says to give its `record_id`), withdrawn, or in a visibility, content or
-  move conflict is refused. The saved record is checked as it will stand
-  after the revision: a save that leaves it in a conflict can't add links.
-  A link equal to a current link (same from, to and type) is refused too.
+- Before any insert, `putRecordRevision` checks the targets under the
+  writer lock with two statements, whatever the number of links:
+  - one reads every target's `record_state` row (`record_id IN (…)`,
+    by primary key);
+  - one finds current links equal to any requested (from, to, type)
+    through `record_links_by_pair`.
+
+  `record_state` is kept in each write's transaction and is what every
+  write already compares heads against, so no target's whole history is
+  loaded. Refusals:
+  - a target that is missing (or a revision ID: the message says to give
+    its `record_id`);
+  - a withdrawn target, or one in a visibility, content or move conflict;
+  - the saved record itself left in a conflict by the save. It is checked
+    as it will stand after the revision, from the history
+    `putRecordRevision` already validates.
+  - a link equal to a current link (same from, to and type).
+
   Every refusal is `input.invalid` with the offending entry's index, and
   the save writes nothing.
+- **Connections** (the signet's reader pool holds 4; plan review medium 4):
+  - (a) Every statement's rows are read to the end and closed before any
+    other read or connection is taken (another `readTx`, `recordState`,
+    `ItemTypes`), as `upkeep.go` does.
+  - (b) `RecordLinks` and `LinkCounts` fetch the other end's
+    `record_state` and current summary in the same statement as the links
+    (a join on `record_state` and the head revision), so nothing queries
+    once per link.
+  - (c) A write's link reads all happen before its first insert, through
+    the reader the write already uses for its pre-insert reads (the reader
+    doesn't see the transaction's own rows after that). The inserts and
+    anything after them use the transaction.
+  - `LinkStatus` is its own signet `readTx`, run after `signet_status`'s
+    `server.db` reads have closed their rows.
 - `Service.Link(LinkWrite with From)` and `Service.WithdrawLink(linkID,
   reason)`, each with an idempotent variant on the existing `requests`
   receipts, as `ChangeVisibilityIdempotent`. `Link` applies the same rules
   to both ends. `WithdrawLink` refuses an unknown link or one already
   withdrawn. It does not check the ends' state: a link to a withdrawn
   record can still be withdrawn.
-- `RememberIdempotent`'s request digest gains `Links`, so a retry with
-  different links is refused like any changed retry.
+- `RememberIdempotent`'s request digest includes `Links` **only when
+  links are given**, as it does for `Puck`, `Cites` and `DerivedFrom`
+  (`idempotency.go`). Every digest stored before this change still
+  matches a retry without links, and a retry with different links is
+  refused like any changed retry.
 - Reads, one `readTx` each:
-  - `RecordLinks(recordID, offset, n)`: outgoing links and backlinks for
-    `get`.
+  - `RecordLinks(recordID, after, n)`: outgoing links and backlinks for
+    `get`, from a cursor.
   - `LinkCounts(recordIDs)`: per-record counts for `search`.
   - `LinkStatus()`: current links and unlinked records.
 
@@ -131,12 +170,28 @@ live here, so every caller gets them.
   visible, as in search. Withdrawing either end hides the link from every
   read; restoring the end shows it again. Moves don't touch links, which
   name records.
-- **Database check** (`item_checks.go`'s `itemRules`, so `CheckDB`, import
-  and `migrate verify` run them): an unknown type; a note over 256 bytes; a
-  `created_at` different from its write's `at`; a link event whose parent
-  belongs to another link, or a link with two first events; two current
-  links with the same from, to and type. Ends that exist, and no
-  self-link, are already enforced by foreign keys and the CHECK.
+- **Database check** (`CheckDB`, import and `migrate verify` run it).
+  Import runs no tool's input check, so the check applies the write path's
+  own predicates to every link row, and a crafted archive can't plant text
+  the tools would refuse (plan review medium 2). The text rules are one Go
+  function each, shared by the write path and the check: `oneLine` and
+  `textWithin` (`internal/memory`) and `utf8.ValidString`. Rows are read in
+  one statement, closed, and then checked in Go. The check refuses:
+  - an unknown type;
+  - a note that is empty, over 256 bytes, not valid UTF-8, or not one line
+    (control characters, ANSI escapes, U+2028 or U+2029);
+  - a `link_events.reason` that isn't valid UTF-8, is over 4096 bytes (the
+    bound withdraw and restore reasons have), or holds a NUL. An omitted
+    reason is stored as "" and allowed, so the rule is `reasonOK`, used by
+    both paths.
+  - a `created_at` different from its write's `at`;
+  - a link event whose parent belongs to another link, or a link with two
+    first events;
+  - two current links with the same from, to and type.
+
+  Ends that exist, and no self-link, are already enforced by foreign keys
+  and the CHECK. The SQL rules join `itemRules`; the text rules sit beside
+  them in a Go pass that `checkItems` calls.
 
 **MCP server** (`internal/server`).
 
@@ -153,7 +208,7 @@ live here, so every caller gets them.
   shown link **[D]**:
 
   ```
-  links: {outgoing_count, backlink_count, offset, outgoing: [...], backlinks: [...], next_offset?}
+  links: {outgoing_count, backlink_count, outgoing: [...], backlinks: [...], next_after?}
   ```
 
   Each entry holds `link_id`, `type`, the other record's `record_id` and
@@ -165,9 +220,19 @@ live here, so every caller gets them.
   - *Order.* The shown links are one sequence: outgoing first, then
     backlinks, each by `link_id`. IDs are ULIDs, so this is creation order
     and a new link lands at the end of its half.
-  - *Offset.* A new `link_offset` input (default 0) is a position in that
-    sequence. A page takes up to 20 links from it, split into `outgoing`
-    and `backlinks` by where they fall.
+  - *Cursor* (plan review medium 1). A new `link_after` input names where
+    the last page ended: `outgoing:<link_id>` or `backlinks:<link_id>`, and
+    omitted to start. A page reads `link_id > ?` within that half on
+    `record_links_by_from` or `record_links_by_to`, then the next half from
+    its start. It holds up to 20 links, split into `outgoing` and
+    `backlinks` by half. A link withdrawn (or whose end is withdrawn)
+    between pages therefore moves no other link's position, so no shown
+    link is skipped and none repeats. A link added between pages appears
+    on a later page if it sorts after the cursor in its half, which every
+    new backlink does, and a new outgoing link does while the reader is
+    still in the outgoing half. A malformed cursor, or one naming a link
+    that isn't the record's in that half, is `input.invalid`. The cursor
+    needn't name a shown link: a withdrawn one still marks a position.
   - *Shrinking.* The links page shrinks through 20, 10, 5, 2 and 1 before
     the revisions page does, in the loop that already shrinks citations
     and revisions to fit `getPageBytes`. One link always fits: a summary
@@ -175,11 +240,12 @@ live here, so every caller gets them.
     escaped. A migrated 2.x summary can be longer, but the revisions page
     already holds such summaries.
   - *Cut off.* The two counts always give the full totals. When links
-    remain past the page, `next_offset` names the next position;
+    remain past the page, `next_after` is the cursor for the next page;
     otherwise it is omitted. The description says to page with
-    `link_offset` until `next_offset` is absent.
+    `link_after` until `next_after` is absent.
   - *Reads.* Counting walks the two index ranges for the record, and the
-    page reads at most 20 rows past the offset. Both run in one `readTx`.
+    page reads at most 21 rows past the cursor (one more, to know whether
+    more remain). Both run in one `readTx`.
 - **`search`** record hits gain `links` (the count of shown links in both
   directions), omitted at 0. Only search's hits get it; `memory_context`
   and `bounty_prime` don't change.
@@ -196,7 +262,7 @@ live here, so every caller gets them.
   shown links. `unlinked` counts visible records with no shown link in
   either direction.
 - Descriptions: `memory_save` and `memory_link` explain each type in one
-  line (acceptance 4). `get` mentions links and `link_offset`.
+  line (acceptance 4). `get` mentions links and `link_after`.
 
 **`mandalore call` CLI** (`internal/api`). It doesn't go through the MCP
 handlers: it runs the 2.x-style catalog. `memory_remember` gains the same
@@ -258,6 +324,10 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
   guards count link rows.
 - `query_plan_test.go`: the new index plans.
 - `TestNoWritePathMakesATodo`'s `everyToolCall`: a `memory_link` call.
+- `signetdb_test.go`: `TestEveryHistoryTableHasBothTriggers`'s hand-kept
+  list of the design note's history tables gains `record_links` and
+  `link_events`, so dropping them from `HistoryTables()` later fails a
+  test (plan review low 2).
 
 **Docs.**
 
@@ -277,7 +347,7 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
 ## Order of work
 
 1. **Golden outputs first.** Before any link code, one commit adds
-   `TestCallsUnchangedSince310` (server) and its CLI twin (api), with their
+   `TestCallsUnchangedFromBase` (server) and its CLI twin (api), with their
    outputs recorded from unchanged code into `testdata` (Proof 5). Later
    commits may not change those files except for the listed exceptions.
 2. Step 9, the ID prefixes, `TablesAddedAfter`, the upgrade test and the
@@ -315,9 +385,13 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
   Proof 2 tests it for both ends. Mandalore has no per-connection scope or
   sensitivity filter (every grant reads the whole signet), so links reveal
   nothing a `get` on the other ID wouldn't.
-- **Write cost grows with the signet.** Each link check reads one
-  record's state and one index range. The work-count and ratio guards
-  cover a save with 16 links, and query-plan tests pin the three indexes.
+- **Write cost grows with the signet.** A save's link checks are two
+  statements whatever the link count: one primary-key read of the
+  targets' `record_state` rows, and one `record_links_by_pair` probe per
+  requested link inside one statement. Neither loads a target's history;
+  only the saved record's own history is loaded, as today. The work-count
+  and ratio guards cover a save with 16 links, and query-plan tests pin
+  the four indexes.
 - **Unbounded output.** A record can have any number of backlinks. `get`
   pages them inside its 32 KiB budget, search shows only a count, and
   status shows only two counts.
@@ -340,12 +414,28 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
      a visibility, content or move conflict, self-link, unknown type,
      duplicate of a current link, a repeated pair in one save, 17 links,
      a 257-byte note, withdrawing an unknown or already-withdrawn link.
+   - A read-only grant calling `memory_link` is refused (plan review
+     low 3), as is a droid connection.
    - For one refusal per path (a save with one bad link among good ones,
      and a refused `memory_link`), `dumpTables` before and after are equal
      (byte-unchanged).
    - The same table runs through `mandalore call` (`api` tests).
    - An idempotent retry returns the stored receipt, and a changed retry
      with the same `request_id` is refused.
+   - **Digest unchanged without links** (plan review medium 3). A
+     `memory_save` digest computed by the base code is pinned as a
+     constant for a fixed input. The same input, without links, still
+     yields it. A request stored before the change, then retried after it
+     with the same `request_id` and no links, returns the stored receipt.
+     Mutation: fold `Links` in unconditionally and the test fails.
+   - **Held readers** (plan review medium 4), modelled on #368's test
+     (`creed_test.go`). With 3 of the signet's 4 reader connections held
+     by the test, each of these answers within 5 s:
+     - a save with 16 links;
+     - a `memory_link` add and a withdraw;
+     - `get` on a record with links;
+     - a 50-hit `search`;
+     - `signet_status`.
    - Mutations, each shown failing in the PR: the duplicate check removed,
      the target-state check removed, the links inserted outside the save's
      transaction (a refused save then leaves a link).
@@ -358,15 +448,28 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
    - Paging (`TestGetPagesManyLinks`): a record with 5 outgoing links
      and 120 backlinks, every other record's summary and every note at
      256 bytes of characters JSON escapes six-fold, and 5 revisions at the
-     body limit. Walking `link_offset` from 0 by `next_offset`:
+     body limit. Walking from no cursor by `next_after`:
      - every page is within 32 KiB;
      - every link appears exactly once, in order (outgoing then
        backlinks, by `link_id`);
      - the counts are 5 and 120 on every page;
-     - the last page has no `next_offset`.
+     - the last page has no `next_after`.
 
-     A link added between pages appears at the end. Mutation: without
-     the links' shrink step, a page exceeds the budget and the test fails.
+     Mutation: without the links' shrink step, a page exceeds the budget
+     and the test fails.
+   - **Changes between pages** (`TestGetLinkCursorAcrossChanges`, plan
+     review medium 1). Between two pages the test does three things:
+     - withdraws a link already shown;
+     - withdraws the far end of a link not yet shown, which hides it;
+     - adds a new backlink.
+
+     It checks that every link shown at the end and not yet seen still
+     appears exactly once, that the hidden one doesn't, that the new
+     backlink appears, and that nothing repeats. Mutation: page by
+     position instead of the cursor and the test fails, because a link is
+     skipped.
+   - A malformed `link_after`, or one naming another record's link, is
+     `input.invalid`.
    - Search counts (`TestSearchLinkCountsBounded`):
      - a page of 50 hits issues one link-count statement (counted with
        the existing work counters);
@@ -387,11 +490,23 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
    - Mutation: drop a table from `governingWrite` and the drill test
      fails.
 4. **Database check.** One planted row per new rule fails `CheckDB` and
-   import. Query-plan tests pin the three indexes. The work-count guards
+   an import of an archive carrying it. Plan review medium 2's text rules
+   get a planted row each:
+   - an empty note, a 257-byte note;
+   - a note with a C0 control, with an ANSI escape, with U+2028, with
+     U+2029, and with invalid UTF-8;
+   - a reason over 4096 bytes, a reason with a NUL, a reason with invalid
+     UTF-8.
+
+   The same inputs through `memory_link` and `memory_save` are refused, so
+   the two paths agree. Query-plan tests pin the four indexes. The work-count guards
    count link rows, and the cost guard covers a save with 16 links. The
    `signet_status` time at 5,000 records goes in the PR.
-5. **No change for 3.1.0 calls without links** (acceptance 5).
-   - `TestCallsUnchangedSince310` drives every served tool through
+5. **No change for calls without links** (acceptance 5). The baseline is
+   this branch's base on `main` (3.1.1 plus later merges), which is what
+   the golden files record. The reviewer diffs a binary built from
+   v3.1.0 against the code head separately.
+   - `TestCallsUnchangedFromBase` drives every served tool through
      `everyToolCall`, with no links, on a seeded signet. That includes
      `get` and `search` on records with no links, `memory_context`,
      `bounty_prime`, and each write's receipt and refusal.
@@ -405,7 +520,7 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
      test fails.
    - **[A] Exceptions**, the only outputs that change for calls without
      links: `tools/list` (the new tool, `memory_save`'s `links`, `get`'s
-     `link_offset` and the descriptions); `signet_status` (the issue's own
+     `link_after` and the descriptions); `signet_status` (the issue's own
      `links` block); `creed_get` and the Creed resource (`memory_link` in
      the Capabilities text, Revision 4).
 6. **Real artifacts.**
