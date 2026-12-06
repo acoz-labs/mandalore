@@ -96,7 +96,7 @@ type reached struct {
 	id     string
 	heads  []Revision // sorted by revision ID
 	newest Revision   // the newest head: recency, kind, scope
-	at     time.Time // newest.RecordedAt
+	at     time.Time  // newest.RecordedAt
 	place  Placement
 	score  float64
 	via    []compileEdge
