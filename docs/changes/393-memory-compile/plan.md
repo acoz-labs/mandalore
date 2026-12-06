@@ -639,7 +639,10 @@ The requester ruled the shape of the fix (binding):
   its one-hop linked records, at most 200 further hits.
 - **Scope tier**: the bounty's project-state records and five newest
   records and every record their traversal reaches, by score.
-- A record placed in an earlier tier isn't repeated in a later one.
+- A record placed in an earlier tier isn't repeated in a later one. A
+  later tier still traverses through it (the lead's decision on plan
+  check M1): placement isn't repeated, traversal is unaffected. So scope
+  state → X (placed in the query tier) → Y reaches Y in the scope tier.
 - Full bodies pack in tier order while they fit, then one-line summaries
   in the same order while they fit, as today.
 - `scope` alone (no query, no seeds): unchanged, byte for byte.
@@ -648,11 +651,18 @@ The requester ruled the shape of the fix (binding):
 ### Files that change
 
 - `internal/memory/compile.go`:
-  - `compileGraph` takes ordered tiers of seeds instead of one seed map.
-    It traverses each tier in turn in the same read transaction, sharing
-    the edge cache; a record keeps the first tier that reaches it and its
-    score from that tier's traversal. The frontier cap applies per tier
-    and hop, and the 5,000 reached cap to the tiers together.
+  - The traversal loop moves out of `compileGraph` into a walk that a
+    compile runs once per tier, in one read transaction, sharing the edge
+    cache. Each tier walks on its own, through every record including
+    ones an earlier tier placed; a record is then placed in the first
+    tier that reached it, with that tier's score. The frontier cap
+    applies per tier and hop. The 5,000 reached cap applies to the
+    assembled list (query tier, backfill, scope tier), so backfill
+    records count toward it.
+  - `compileGraph` keeps its one-seed-map form for `bounty_prime`
+    (`internal/memory/prime.go`), which passes a single tier and doesn't
+    change: `TestPrimeFromBase`, the prime linked tests and
+    `TestPrimeStaysWithinBudget` pass unchanged.
   - `compileSeeds` returns the query tier (explicit seeds at 1.0, query
     seeds at 1.0 down to 0.6) and the scope tier (state records at 1.0,
     newest at 0.7) separately.
@@ -663,13 +673,26 @@ The requester ruled the shape of the fix (binding):
     yet placed (link weight, then recency, then record ID; at most 20 per
     hit, the inline-link limit, so a hub can't flood it), stopping after
     200 further hits.
+  - **What the 200 counts**: distinct visible records taken as hits. A
+    hit whose record is already placed (by the query tier or as an earlier
+    hit's neighbour), withdrawn, or whose indexed text isn't its effective
+    heads is skipped and not counted; neighbours don't count.
+  - **What the read costs**: `Keyword` reads up to 4 × 1,000 text rows
+    plus up to 1,000 identifier rows. A record can hold several pieces, so
+    1,000 pieces can hold fewer than 205 distinct records; backfill then
+    stops at the hits it found.
   - `renderCompile` packs the three tiers in order. The header keeps its
-    counts; a query compile adds `Further hits: N.` (shown backfill hits)
-    so the reader can tell traversal from backfill. Backfill records that
-    don't fit aren't counted as omitted: they were never part of the
-    traversal.
+    counts; a query compile adds `Further hits: N.` (backfill hits shown,
+    in full or as summaries) so the reader can tell traversal from
+    backfill. Backfill records that don't fit aren't counted as omitted:
+    nobody selected them. Scope-tier records that lose the budget to the
+    backfill still count as omitted. The header is sized before packing
+    at its widest: every count at the total of all tiers, backfill
+    included, and `Further hits: 200.`, so the final one can only be
+    shorter.
 - `internal/api/remember.go`: the description says how a query compile
-  orders and fills its answer.
+  orders and fills its answer, and that its backfill, like its seeds,
+  depends on the full-text index (the R1 limit covers the whole answer).
 - `internal/memory/compile_test.go`, `compile_perf_test.go`: the tests
   below; the perf test's queries now exercise backfill.
 - Docs: the server guide's "Compiling records", design note 02, the 3.2.0
@@ -724,14 +747,22 @@ mutation:
 - backfill stops when the budget is full and after 200 further hits;
 - no backfill without a query;
 - explicit seeds with `scope` lead over the scope tier;
-- `scope` alone is byte-identical to main (golden recorded from main);
+- a later tier traverses through a record an earlier tier placed: scope
+  state → X (in the query tier) → Y places Y in the scope tier;
+- `scope` alone and `seeds` alone are byte-identical to main (goldens
+  recorded from main);
 - a no-link query compile at 16 KiB carries at least the full bodies of
-  the records plain search's top hits would show at that budget.
+  the records keyword-only `search` (no embedder; compile is full-text
+  only) shows at that budget.
 
 `TestCompileIsDeterministic` and `TestCompileStaysWithinBudget` run
 unchanged and pass. `TestCompileLatencyOnLargeSignet` re-measures p95 on
 5,000 records and 15,000 links (bound 200 ms), with the load average
-checked first and the figure in the PR.
+checked first and the figure in the PR. It includes the worst case (plan
+check M2): query compiles whose terms match most of the 5,000 records (at
+least 1,000 pieces, so the 1,000-piece read and the 200-hit cap both
+bind), with the match count asserted and logged, their own p95 logged
+beside the overall figure, and the 200 ms bound asserted on them.
 
 ### Rollback
 
