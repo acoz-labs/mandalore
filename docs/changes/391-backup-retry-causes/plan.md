@@ -181,12 +181,11 @@ render safely wherever they surface.
 
 0. **Measure the cause, before product code** (done). A server built
    from this branch with a local, uncommitted diagnostic, and both
-   destination types in containers on the factory Colima profile
-   (`DOCKER_HOST=unix:///Users/alfred/.colima/factory/docker.sock`; the
-   global context untouched): OpenSSH (`linuxserver/openssh-server`) and
-   SeaweedFS's S3 gateway (MinIO's images are no longer pullable).
-   Scripts, logs and results are under
-   `/Users/alfred/factory/retained/mandalore-391/`.
+   destination types in containers on a dedicated Colima profile (the
+   global Docker context untouched): OpenSSH
+   (`linuxserver/openssh-server`) and SeaweedFS's S3 gateway (MinIO's
+   images are no longer pullable). Scripts, logs and results are kept on
+   the build machine, outside the repository.
 
    **Result.**
    - A real server with production timing, shipping to both containers,
