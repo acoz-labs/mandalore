@@ -1,0 +1,115 @@
+package memory
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+	"strings"
+	"testing"
+)
+
+// bounty_prime follows links (#393, R2): state and current items carry
+// their link counts, records outside the bounty that links reach are
+// listed under linked with the link lines that reached them, a
+// content-conflicted one without a summary, and a withdrawn one not at
+// all. A bounty with no links has no linked section and no counts.
+func TestPrimeShowsLinkedRecords(t *testing.T) {
+	g := newGraph(t)
+	orchard := Scope{Kind: "project", ID: "orchard"}
+	shed := Scope{Kind: "project", ID: "shed"}
+	g.add("state", &orchard, "project-state")
+	g.add("decision", &orchard, "decision")
+	g.add("lone", &shed, "decision")
+	plain, err := g.Prime(shed, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(plain); strings.Contains(string(data), `"linked"`) || strings.Contains(string(data), `"links"`) {
+		t.Fatalf("a bounty with no links: %s", data)
+	}
+	g.add("supplier", &Scope{Kind: "account", ID: "supplier"}, "fact")
+	g.add("far", nil, "")
+	g.add("gone", nil, "")
+	g.add("forked", nil, "")
+	g.link("state", "because", "decision")
+	g.link("decision", "depends-on", "supplier")
+	g.link("far", "see-also", "supplier")
+	g.link("state", "refines", "gone")
+	g.link("forked", "contradicts", "state")
+	gone := g.rev["gone"]
+	if _, err := g.ChangeVisibility(t.Context(), "withdraw", VisibilityWrite{RecordID: gone.RecordID, ContentHeads: []string{gone.ID}, VisibilityHeads: visibilityHeads(t, g.Service, gone.RecordID), Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	fork(t, g.Service, g.rev["forked"], "One side")
+	fork(t, g.Service, g.rev["forked"], "Other side")
+	p, err := g.Prime(orchard, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.State) != 1 || p.State[0].Links != 2 || len(p.Current) != 1 || p.Current[0].Links != 2 {
+		t.Fatalf("counts: state %+v current %+v", p.State, p.Current)
+	}
+	byID := map[string]PrimeLinked{}
+	var order []string
+	for _, l := range p.Linked {
+		byID[l.RecordID] = l
+		order = append(order, l.RecordID)
+	}
+	// supplier 0.7×0.5 = 0.35 and forked 1.0×0.5×0.9 = 0.45 at one hop;
+	// far 0.35×0.5×0.5 at two.
+	if !slices.Equal(order, []string{g.ids["forked"], g.ids["supplier"], g.ids["far"]}) || p.MatchingCounts.Linked != 3 {
+		t.Fatalf("linked %+v", p.Linked)
+	}
+	// via lists the links a record was reached by.
+	if s := byID[g.ids["supplier"]]; s.Summary != "Record supplier" || s.Scope.ID != "supplier" || !slices.Equal(s.Via, []string{"← depends-on " + g.ids["decision"]}) {
+		t.Fatalf("supplier %+v", s)
+	}
+	if f := byID[g.ids["far"]]; !slices.Equal(f.Via, []string{"→ see-also " + g.ids["supplier"]}) {
+		t.Fatalf("far %+v", f)
+	}
+	if f := byID[g.ids["forked"]]; !f.Conflict || f.Summary != "" {
+		t.Fatalf("a content conflict picked a side: %+v", f)
+	}
+}
+
+// Plan review M3 (#393): prime keeps 3.1.0's order for state and current
+// items, newest first, then by revision ID, even where revision-ID and
+// record-ID orders disagree.
+func TestPrimeKeepsTheBaseTieBreak(t *testing.T) {
+	g := newGraph(t)
+	orchard := Scope{Kind: "project", ID: "orchard"}
+	g.add("a", &orchard, "fact")
+	g.add("b", &orchard, "fact")
+	first, second := g.rev["a"], g.rev["b"]
+	if first.RecordID > second.RecordID {
+		first, second = second, first
+	}
+	// Corrections at one time, the record that sorts first getting the
+	// revision ID that sorts last.
+	low, high := NewID("revision"), NewID("revision")
+	if low > high {
+		low, high = high, low
+	}
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	correct := func(prev Revision, id string) {
+		r := prev
+		r.ID, r.Summary, r.Supersedes, r.RecordedAt, r.EffectiveFrom = id, "Corrected", []string{prev.ID}, at, at
+		r.Evidence.SourceRefs = []string{}
+		refs := []string{}
+		r.VisibilityRefs = &refs
+		inject(t, g.Service, func() error { return g.store.db.putRevision(r) })
+	}
+	correct(first, high)
+	correct(second, low)
+	p, err := g.Prime(orchard, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range p.Current {
+		got = append(got, c.ID)
+	}
+	if !slices.Equal(got, []string{low, high}) {
+		t.Fatalf("equal times ordered %v, want by revision ID %v", got, []string{low, high})
+	}
+}

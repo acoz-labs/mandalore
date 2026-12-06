@@ -2,10 +2,14 @@ package server
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
@@ -16,18 +20,18 @@ import (
 const goldenPrime = "testdata/prime-from-base.golden"
 
 // primeCase is one fixture bounty's prime call; over marks a call whose
-// base answer overran its budget (proposals, pucks and attachments were
-// appended after the budget check).
+// base answer overran its budget: the base never counted the envelope,
+// and appended proposals, pucks and attachments after its budget check.
 type primeCase struct {
 	name, bounty string
 	budget       int
-	wrapper      bool
+	over         bool
 }
 
 var primeCases = []primeCase{
 	{"plain, fits", "plain", 16384, false},
-	{"plain, truncated", "crowded", 1024, false},
-	{"busy, fits", "busy", 16384, true},
+	{"plain, truncated", "crowded", 1024, true},
+	{"busy, fits", "busy", 16384, false},
 	{"busy, over budget", "busier", 2048, true},
 }
 
@@ -77,40 +81,211 @@ func primeFixture(t *testing.T) (*signet, func(name string, args map[string]any)
 	return g, func(name string, args map[string]any) string { return mustCall(t, session, name, args) }
 }
 
-// Proof 4 (#393): bounty_prime's answers for the fixture bounties, as the
-// base gave them. MANDALORE_UPDATE_GOLDEN=1 records them.
-func TestPrimeFromBase(t *testing.T) {
-	_, callTool := primeFixture(t)
+// placeholder is a normalised ID, renumbered per case by canon.
+var placeholder = regexp.MustCompile(`<([a-z]+)-\d+>`)
+
+// canon renumbers a normalised answer's placeholders in first-seen order,
+// so one case compares alone.
+func canon(text string) string {
 	seen := map[string]string{}
-	var out strings.Builder
-	for _, c := range primeCases {
-		text := callTool("bounty_prime", map[string]any{"scope": map[string]any{"kind": "project", "id": c.bounty}, "budget_bytes": c.budget})
-		fmt.Fprintf(&out, "== %s (budget %d)\n%s\n", c.name, c.budget, normalise(text, seen))
-	}
-	if os.Getenv("MANDALORE_UPDATE_GOLDEN") == "1" {
-		if err := os.WriteFile(goldenPrime, []byte(out.String()), 0o644); err != nil {
-			t.Fatal(err)
+	return placeholder.ReplaceAllStringFunc(text, func(p string) string {
+		if c, ok := seen[p]; ok {
+			return c
 		}
-	}
-	want, err := os.ReadFile(goldenPrime)
+		c := fmt.Sprintf("<%s-%d>", placeholder.FindStringSubmatch(p)[1], len(seen)+1)
+		seen[p] = c
+		return c
+	})
+}
+
+// baseCases splits the base golden into its cases' answers.
+func baseCases(t *testing.T) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(goldenPrime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != string(want) {
-		t.Fatalf("bounty_prime changed from base:\n%s", out.String())
+	out := map[string]string{}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	for i := 0; i+1 < len(lines); i += 2 {
+		out[strings.TrimPrefix(lines[i], "== ")] = canon(lines[i+1])
+	}
+	return out
+}
+
+// primeOrder is bounty_prime's packing order (plan.md, R3) over the
+// sections the fixture fills: the first journal entries pack before
+// current records, the rest of the journal last.
+var primeOrder = []string{"state", "proposals", "journal:first", "current", "pucks", "attachments", "journal:rest"}
+
+// Proof 4 (#393): a bounty_prime answer that fit its budget on the base
+// is unchanged, byte for byte; one that overran it now keeps to the
+// budget, each section a newest-first prefix of the whole, cut only where
+// its next item would not have fit when the section was packed (R3). The
+// golden holds the base's answers, recorded before any #393 code.
+func TestPrimeFromBase(t *testing.T) {
+	_, callTool := primeFixture(t)
+	base := baseCases(t)
+	for _, c := range primeCases {
+		scope := map[string]any{"kind": "project", "id": c.bounty}
+		text := callTool("bounty_prime", map[string]any{"scope": scope, "budget_bytes": c.budget})
+		key := fmt.Sprintf("%s (budget %d)", c.name, c.budget)
+		want, ok := base[key]
+		if !ok {
+			t.Fatalf("no base answer for %s", key)
+		}
+		if len(text) > c.budget {
+			t.Errorf("%s: %d bytes for budget %d", c.name, len(text), c.budget)
+		}
+		if !c.over {
+			if got := canon(normalise(text, map[string]string{})); got != want {
+				t.Errorf("%s changed from base:\n%s\nbase:\n%s", c.name, got, want)
+			}
+			continue
+		}
+		whole := callTool("bounty_prime", map[string]any{"scope": scope, "budget_bytes": 32768})
+		checkPrimeOrder(t, c, text, whole)
+	}
+}
+
+// checkPrimeOrder checks a trimmed answer against the whole one: each
+// section is a prefix of the whole section, and a cut section's next
+// item didn't fit with every later-packed section empty.
+func checkPrimeOrder(t *testing.T, c primeCase, text, whole string) {
+	t.Helper()
+	var got, all struct {
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(whole), &all); err != nil {
+		t.Fatal(err)
+	}
+	list := func(m map[string]any, key string) []any { v, _ := m[key].([]any); return v }
+	firstJournal := min(3, len(list(all.Result, "journal")))
+	// section is a section's items in an answer.
+	section := func(m map[string]any, name string) []any {
+		switch name {
+		case "journal:first":
+			j := list(m, "journal")
+			return j[:min(len(j), firstJournal)]
+		case "journal:rest":
+			j := list(m, "journal")
+			return j[min(len(j), firstJournal):]
+		}
+		return list(m, name)
+	}
+	cut := false
+	for i, name := range primeOrder {
+		have, wantAll := section(got.Result, name), section(all.Result, name)
+		if len(have) > len(wantAll) || asJSON(have) != asJSON(wantAll[:len(have)]) {
+			t.Errorf("%s: %s isn't a newest-first prefix of the whole section", c.name, name)
+			continue
+		}
+		if len(have) == len(wantAll) {
+			continue
+		}
+		if name == "journal:rest" && len(section(got.Result, "journal:first")) < firstJournal {
+			// The journal packs as one section: cut in its first phase, it
+			// gets no second.
+			continue
+		}
+		cut = true
+		// The answer as it stood when this section was packed: every
+		// later section empty, this one with its next item.
+		trial := map[string]any{}
+		for k, v := range got.Result {
+			trial[k] = v
+		}
+		journal := list(got.Result, "journal")
+		for _, later := range primeOrder[i+1:] {
+			switch later {
+			case "journal:rest":
+				journal = journal[:min(len(journal), firstJournal)]
+			case "journal:first":
+				journal = nil
+			default:
+				trial[later] = []any{}
+			}
+		}
+		next := append(append([]any{}, have...), wantAll[len(have)])
+		switch name {
+		case "journal:first":
+			journal = next
+		case "journal:rest":
+			journal = append(append([]any{}, journal[:firstJournal]...), next...)
+		default:
+			trial[name] = next
+		}
+		trial["journal"] = journal
+		if n := len(asJSON(map[string]any{"protocol_version": 1, "ok": true, "result": trial})); n <= c.budget {
+			t.Errorf("%s: %s was cut, but its next item fit (%d bytes of %d)", c.name, name, n, c.budget)
+		}
+	}
+	if !cut || got.Result["truncated"] != true {
+		t.Errorf("%s: an over-budget answer that cut nothing, or isn't marked truncated", c.name)
 	}
 }
 
 // The amendment to #393, item 2: bounty_prime's returned text never
-// exceeds budget_bytes. On the base the wrapper appends proposals, pucks
-// and attachments after the budget check, so the busier bounty overruns.
+// exceeds budget_bytes, whatever its proposals, pucks, attachments and
+// linked records: a property over random budgets from 1024 to 32768, with
+// a bounty whose records link out and whose text JSON escapes or holds
+// multibyte runes. Single-goroutine calls on one server: a plain build
+// only (bin/ci's plain step).
 func TestPrimeStaysWithinBudget(t *testing.T) {
-	t.Skip("reproduces the overrun on the base; enabled with the fix (#393 plan, order of work 4)")
+	plainBuildOnly(t)
 	_, callTool := primeFixture(t)
-	for _, c := range primeCases {
-		text := callTool("bounty_prime", map[string]any{"scope": map[string]any{"kind": "project", "id": c.bounty}, "budget_bytes": c.budget})
-		if len(text) > c.budget {
-			t.Errorf("%s: %d bytes for budget %d", c.name, len(text), c.budget)
+	mustOK := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		text := callTool(name, args)
+		var v struct {
+			OK     bool           `json:"ok"`
+			Result map[string]any `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(text), &v); err != nil || !v.OK {
+			t.Fatalf("%s: %s", name, text)
+		}
+		return v.Result
+	}
+	tangled := map[string]any{"kind": "project", "id": "tangled"}
+	mustOK("bounty_save", map[string]any{"request_id": "tangled-label-00001", "label": map[string]any{"scope": tangled, "name": "Tangled <&> café", "description": "Links everywhere: 日本語 😀", "reason": "Named in a synthetic test"}})
+	others := map[string]any{"kind": "project", "id": "plain"}
+	var targets []string
+	for i := range 12 {
+		args := saveArgs(fmt.Sprintf("tangled-target-%05d", i), fmt.Sprintf("Target %d <beds> & \"hedge\" naïve 日本語 😀", i))
+		args["record"].(map[string]any)["scope"] = others
+		targets = append(targets, mustOK("memory_save", args)["record_id"].(string))
+	}
+	types := []string{"because", "depends-on", "refines", "contradicts", "see-also"}
+	for i := range 20 {
+		args := saveArgs(fmt.Sprintf("tangled-record-%05d", i), fmt.Sprintf("Tangled %d: <R&D> café 😀", i))
+		r := args["record"].(map[string]any)
+		r["scope"] = tangled
+		if i == 0 {
+			r["kind"] = "project-state"
+		}
+		var links []any
+		for j := range i % 4 {
+			links = append(links, map[string]any{"to": targets[(i+j)%len(targets)], "type": types[(i+j)%len(types)]})
+		}
+		if links != nil {
+			args["links"] = links
+		}
+		mustOK("memory_save", args)
+	}
+	if prime := mustOK("bounty_prime", map[string]any{"scope": tangled, "budget_bytes": 32768}); len(prime["linked"].([]any)) == 0 {
+		t.Fatalf("no linked records: %v", prime)
+	}
+	rng := rand.New(rand.NewPCG(393, 7))
+	for _, bounty := range []string{"plain", "crowded", "busy", "busier", "tangled"} {
+		for range 150 {
+			budget := 1024 + rng.IntN(32768-1024+1)
+			text := callTool("bounty_prime", map[string]any{"scope": map[string]any{"kind": "project", "id": bounty}, "budget_bytes": budget})
+			if len(text) > budget || !utf8.ValidString(text) {
+				t.Fatalf("%s: %d bytes for budget %d", bounty, len(text), budget)
+			}
 		}
 	}
 }

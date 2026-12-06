@@ -439,7 +439,7 @@ func (s *signet) call3Read(ctx context.Context, name string, raw []byte) (api.En
 	case "bounty_list":
 		return api.New(s.memory, true).Call(ctx, "memory_scopes", raw), true
 	case "bounty_prime":
-		return s.withProposals(api.New(s.memory, true).Call(ctx, "memory_prime", raw), raw), true
+		return s.bountyPrime(raw), true
 	case "memory_compile":
 		return api.New(s.memory, true).Call(ctx, "memory_compile", raw), true
 	}

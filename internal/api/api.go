@@ -243,6 +243,18 @@ func (a *API) Call(ctx context.Context, name string, data []byte) Envelope {
 	return Failure("operation.unknown", "Unknown operation; inspect the operation catalog.", false)
 }
 
+// Fail is name's failure envelope for err, as Call gives it: for a
+// server tool that runs an operation's service call itself (#393's
+// bounty_prime).
+func (a *API) Fail(name string, err error) Envelope {
+	for _, op := range Catalog() {
+		if op.Name == name {
+			return a.failure(op, err)
+		}
+	}
+	return Failure("operation.unknown", "Unknown operation; inspect the operation catalog.", false)
+}
+
 // failure is shared by standalone operations and delivery after a durable save.
 func (a *API) failure(op Operation, err error) Envelope {
 	var visibility *visibilityFailure

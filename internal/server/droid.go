@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -230,25 +231,19 @@ func (s *signet) proposalLines(bounty *memory.Scope) []string {
 // primeAttachments bounds bounty_prime's attachments, newest first.
 const primeAttachments = 20
 
-// withProposals adds a bounty's open proposals, pucks and attachments to
-// bounty_prime's result.
-func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
-	if !v.OK {
-		return v
-	}
-	var in struct {
-		Scope memory.Scope `json:"scope"`
-	}
-	if json.Unmarshal(raw, &in) != nil {
-		return v
-	}
-	packet, ok := v.Result.(memory.PrimePacket)
-	if !ok {
-		return v
+// bountyPrime serves bounty_prime: memory_prime's sections with the
+// bounty's open proposals, pucks and attachments, all packed in one
+// priority order so the returned text stays within budget_bytes (#393:
+// the wrapper sections used to be added after the budget check).
+func (s *signet) bountyPrime(raw []byte) api.Envelope {
+	a := api.New(s.memory, true)
+	var in api.PrimeInput
+	if err := strictjson.Decode(raw, &in, api.MaxInputBytes); err != nil {
+		return a.Fail("memory_prime", err)
 	}
 	open, err := droid.Open(s.memory, memory.ScopeKey(in.Scope), false)
 	if err != nil {
-		return v
+		return api.Failure("store.unavailable", "Cannot read the bounty's proposals; retry.", true)
 	}
 	if open == nil {
 		open = []droid.Proposal{}
@@ -257,14 +252,32 @@ func (s *signet) withProposals(v api.Envelope, raw []byte) api.Envelope {
 	if err != nil {
 		return api.Failure("store.unavailable", "Cannot read the bounty's attachments; retry.", true)
 	}
-	// Embedded, so the packet's own fields keep their order.
-	v.Result = struct {
-		memory.PrimePacket
-		Proposals   []droid.Proposal           `json:"proposals"`
-		Pucks       []PuckSummaryView          `json:"pucks"`
-		Attachments []memory.AttachmentReceipt `json:"attachments"`
-	}{packet, open, s.bountyPucks(in.Scope), attachments}
-	return v
+	pucks := s.bountyPucks(in.Scope)
+	answer := func(p memory.PrimePacket, k memory.PrimeExtras) api.Envelope {
+		// Embedded, so the packet's own fields keep their order.
+		return api.Success(struct {
+			memory.PrimePacket
+			Proposals   []droid.Proposal           `json:"proposals"`
+			Pucks       []PuckSummaryView          `json:"pucks"`
+			Attachments []memory.AttachmentReceipt `json:"attachments"`
+		}{p, open[:k.Proposals], pucks[:k.Pucks], attachments[:k.Attachments]})
+	}
+	budget := 8192
+	if in.BudgetBytes != nil {
+		budget = *in.BudgetBytes
+	}
+	p, kept, err := s.memory.PrimeSized(in.Scope, budget, memory.PrimeExtras{Proposals: len(open), Pucks: len(pucks), Attachments: len(attachments)},
+		func(p memory.PrimePacket, k memory.PrimeExtras) int {
+			data, err := json.Marshal(answer(p, k))
+			if err != nil {
+				return math.MaxInt
+			}
+			return len(data)
+		})
+	if err != nil {
+		return a.Fail("memory_prime", err)
+	}
+	return answer(p, kept)
 }
 
 // refusedToDroid reports whether the call path refuses name to c: a droid
