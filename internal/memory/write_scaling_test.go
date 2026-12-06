@@ -60,7 +60,7 @@ func seededRegistration(t testing.TB, s *Service) FoundlingRegistration {
 // revision.
 //
 // The signet has every row kind withdraw, restore, move and promotion read
-// (#320):
+// (#320), and syntheticWrite's fifty scopes are named bounties (#389):
 //   - every tenth record is withdrawn, restored and moved;
 //   - every tenth record from the fifth is left withdrawn;
 //   - every tenth record from the seventh has a second revision;
@@ -70,6 +70,9 @@ func seededRegistration(t testing.TB, s *Service) FoundlingRegistration {
 //     is withdrawn and restored, 4 and 8 are withdrawn.
 func seedRecords(t testing.TB, s *Service, n int) []Revision {
 	t.Helper()
+	for i := 0; i < 50; i++ {
+		nameBounty(t, s, Scope{Kind: "project", ID: fmt.Sprintf("project-%02d", i)})
+	}
 	for i := 0; i < seededRegistrations; i++ {
 		if _, err := s.WriteFoundling(FoundlingWrite{Name: fmt.Sprintf("Synthetic notes %d", i), Description: "Synthetic notes.", Source: FoundlingSource{Kind: "local", Locator: fmt.Sprintf("synthetic-source-%d", i)},
 			Pin: SourcePin{Algorithm: "sha256", Value: strings.Repeat("a", 64)}, State: "active", Reason: "Synthetic"}); err != nil {
@@ -156,11 +159,15 @@ func seedRecords(t testing.TB, s *Service, n int) []Revision {
 	return seeded
 }
 
-// seedItems stores n attachments (with text) across ten bounties, so
-// every row kind a write might read is present (#330 PR 2).
+// seedItems names ten bounties and stores n attachments (with text) across
+// them, so every row kind a write might read is present (#330 PR 2) and
+// the named-scope check (#389) reads a label table at both sizes.
 func seedItems(t testing.TB, s *Service, n int) {
 	t.Helper()
 	typed := s.Typed()
+	for i := 0; i < min(n, 10); i++ {
+		nameBounty(t, s, Scope{Kind: "project", ID: fmt.Sprintf("project-seed-%d", i)})
+	}
 	for i := 0; i < n; i++ {
 		scope := Scope{Kind: "project", ID: fmt.Sprintf("project-seed-%d", i%10)}
 		name, mt := fmt.Sprintf("notes/seed-%d.md", i), "text/markdown"

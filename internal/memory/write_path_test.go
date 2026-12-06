@@ -59,6 +59,7 @@ func recordHeads(t *testing.T, s *Service, recordID string) VisibilityState {
 // history after them all (#301, #320).
 func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 	s := scalingService(t)
+	nameBounty(t, s, Scope{Kind: "project", ID: "project-elsewhere"})
 	seedRecords(t, s, 40)
 	ctx := context.Background()
 	if _, _, err := s.store.graph(); err != nil { // fill it once
@@ -139,7 +140,7 @@ func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCurrentCache("journal")
-	if _, err := s.NameScope(ScopeLabelWrite{Scope: elsewhere, Name: "Elsewhere", Description: "A synthetic project.", Reason: "Synthetic name"}); err != nil {
+	if _, err := s.NameScope(ScopeLabelWrite{Scope: Scope{Kind: "project", ID: "project-named-later"}, Name: "Named later", Description: "A synthetic project.", Reason: "Synthetic name"}); err != nil {
 		t.Fatal(err)
 	}
 	requireCurrentCache("label")
@@ -230,6 +231,7 @@ func TestSaveWorkDoesNotGrowWithSignet(t *testing.T) {
 	var fresh, corrected []saveWork
 	for _, n := range []int{500, 5000} {
 		s := scalingService(t)
+		nameBounty(t, s, Scope{Kind: "project", ID: "project-moved"})
 		seeded := seedRecords(t, s, n)
 		if _, _, err := s.store.graph(); err != nil {
 			t.Fatal(err)

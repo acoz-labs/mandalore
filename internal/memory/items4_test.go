@@ -37,6 +37,7 @@ func extracted(s string) Extracted { return Extracted{Text: &s} }
 // renames and returns to earlier bytes, archive and restore, stale, names.
 func TestAttachmentSave(t *testing.T) {
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	md := "text/markdown"
 	first := []byte("# Plan\nPlant the hedge in March.")
 	a := saveAttachment(t, s, "att-1", AttachmentWrite{Scope: &orchard, Name: str("notes/plan.md"), MediaType: &md, Content: first}, extracted("# Plan\nPlant the hedge in March."))
@@ -136,6 +137,7 @@ func TestTextPage(t *testing.T) {
 // can make but an import or a damaged file could.
 func TestItemRulesFindBrokenRows(t *testing.T) {
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	p, err := s.SavePuckIdempotent("puck-1", PuckWrite{Scope: &orchard, Title: str("Page"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}})
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +189,7 @@ func TestItemSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	md := "text/markdown"
 	for i, n := range sizes {
 		s := scalingService(t).Typed()
+		nameBounty(t, s, orchard)
 		services[i] = s
 		seedRecords(t, s, n/10)
 		seedItems(t, s, n)
@@ -233,6 +236,7 @@ func TestItemSaveCostDoesNotGrowWithSignet(t *testing.T) {
 // extract, under a new version; with nothing to add it changes nothing.
 func TestSavingTheSameBytesAgainAddsText(t *testing.T) {
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	md := "text/markdown"
 	body := []byte("# Notes\nGrafting wax")
 	a := saveAttachment(t, s, "retry-1", AttachmentWrite{Scope: &orchard, Name: str("n.md"), MediaType: &md, Content: body}, Extracted{Reason: "extract: busy"})

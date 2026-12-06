@@ -34,6 +34,7 @@ func inScope(id, summary string, scope map[string]any, recordID string, supersed
 // #250 acceptance 1, 2, 3 and 5 against a running server.
 func TestMoveOverMCP(t *testing.T) {
 	a := testfixture.NewServerSignet(t, "alpha")
+	nameBounties(t, a, "example-x", "example-y")
 	s, h, _ := startServer(t, testConfig(t, a))
 	writer, reader := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", readToken)
 

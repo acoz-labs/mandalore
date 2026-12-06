@@ -50,6 +50,7 @@ func agentBoard(t *testing.T, s *Service, key, puck, block string, baseSeq int64
 // Every merge rule of the note, one at a time.
 func TestBoardMergeRules(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false))
 	r, err := s.Typed().SavePuckIdempotent("board-create-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 	if err != nil {
@@ -134,6 +135,7 @@ func boardSeq(t *testing.T, s *Service, puck string) int64 {
 // Board writes refused before anything is stored.
 func TestBoardRefusals(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	r, err := s.Typed().SavePuckIdempotent("board-refuse-0000", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board"}, {Type: "html", HTML: str("<p>x</p>")}}})
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +171,7 @@ func TestBoardRefusals(t *testing.T) {
 // MaxBoardBytes of element JSON.
 func TestBoardBounds(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	r, _ := s.Typed().SavePuckIdempotent("board-bounds-0000", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board"}}})
 	puck, block := r.PuckID, r.Blocks[0].BlockID
 	many := make([]BoardElement, MaxBoardElements+1)
@@ -196,6 +199,7 @@ func TestBoardBounds(t *testing.T) {
 // good.
 func TestBoardFiles(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	r, _ := s.Typed().SavePuckIdempotent("board-files-0000", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board"}}})
 	puck, block := r.PuckID, r.Blocks[0].BlockID
 	png := []byte("\x89PNG\r\n\x1a\nimage-one")
@@ -221,6 +225,7 @@ func TestBoardFiles(t *testing.T) {
 // and an element sent with isDeleted is.
 func TestBoardPartialWrite(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false))
 	r, err := s.Typed().SavePuckIdempotent("board-partial-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 	if err != nil {
@@ -245,6 +250,7 @@ func TestBoardPartialWrite(t *testing.T) {
 // nothing.
 func TestBoardReviewFixes(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false))
 	r, err := s.Typed().SavePuckIdempotent("board-fixes-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 	if err != nil {
@@ -311,6 +317,7 @@ func TestBoardReviewFixes(t *testing.T) {
 // does. The other change stands either way.
 func TestBoardNoFalseConflict(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false))
 	r, err := s.Typed().SavePuckIdempotent("board-noconflict-01", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 	if err != nil {
@@ -341,6 +348,7 @@ func TestBoardNoFalseConflict(t *testing.T) {
 // that isn't ASCII included), and only by the board's primary key.
 func TestBoardLosersMatchTheWrite(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	wide := bel("w", 1, 0, 0, false)
 	wide.JSON = strings.Replace(wide.JSON, `"type"`, `"text":"`+strings.Repeat("é", 300)+`","type"`, 1)
 	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false), wide)
@@ -398,6 +406,7 @@ func TestBoardLosersMatchTheWrite(t *testing.T) {
 // never one added or changed since, whether left out or sent deleted.
 func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	n := 0
 	// board makes a board of a, b, c, d and f, and z, deleted, that the
 	// agent reads; then the owner's page changes a, b and f, adds g and h,
@@ -481,6 +490,7 @@ func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 // without the guard the refused saves empty the board.
 func TestBoardDeleteAllCountsDeletesSent(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	n := 0
 	// board makes a board of a, b and c that the agent reads at seq 1; the
 	// owner's page then makes the page edits given. It returns the agent's
@@ -578,6 +588,7 @@ func TestBoardDeleteAllCountsDeletesSent(t *testing.T) {
 // elementsAt runs, for several elements.
 func TestElementsAtUsesTheElementIndex(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false))
 	r, err := s.Typed().SavePuckIdempotent("board-atindex-0001", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 	if err != nil {

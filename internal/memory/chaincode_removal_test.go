@@ -13,6 +13,7 @@ import (
 // version cites, a younger one, and a removed one aren't.
 func TestRemovalCandidates(t *testing.T) {
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	doc := func(key string) string {
 		return capture(t, s, key, fetchedPage("https://example.com/"+key, "<p>"+key+"</p>", "Text of "+key)).ChaincodeID
 	}
@@ -93,6 +94,7 @@ func ptrTo[T any](v T) *T { return &v }
 // capturing a page again restarts its 7 days.
 func TestRemovalCandidatesFollowState(t *testing.T) {
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	restored := capture(t, s, "follow-restored", fetchedPage("https://example.com/r", "<p>r</p>", "Restored text")).ChaincodeID
 	puck := capture(t, s, "follow-puck", fetchedPage("https://example.com/u", "<p>u</p>", "Puck text")).ChaincodeID
 	again := capture(t, s, "follow-again", fetchedPage("https://example.com/a", "<p>a</p>", "Again text")).ChaincodeID
@@ -148,6 +150,7 @@ func TestRemovalScanOverManyCitedChaincodes(t *testing.T) {
 		t.Skip("run on a plain build by bin/ci's write-scaling step")
 	}
 	s := sqliteService(t).Typed()
+	nameBounty(t, s, orchard)
 	if _, err := s.ImportBookmarks(orchard, "bookmarks.html", "2026-12-02", bookmarkItems(20000)); err != nil {
 		t.Fatal(err)
 	}

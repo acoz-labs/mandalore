@@ -325,7 +325,11 @@ where `topic.json` is
 `{"scope":{"kind":"project","id":"copper-finch"},"name":"Copper Finch","description":"The fictional Copper Finch project.","reason":"The user named this topic."}`.
 A journal entry joins a topic with `"scope"` in its `memory journal-append`
 input (`memory_journal_append`). The CLI forms have no `request_id`; only the
-server's tools do.
+server's tools do. From 3.1.0 a topic is named before anything is written
+into it: `memory_remember`, `memory_journal_append` and `memory_move` into a
+project, account or task scope with no name are refused with
+`input.invalid`, naming the scope and the nearest named topics, as the
+server's tools are ([server guide](server.md#topics-bounties)).
 
 A misfiled record moves to another scope with `memory_move` (2.3.0), which
 keeps its `record_id`, kind, content and history; the
@@ -447,7 +451,7 @@ reachable from the CLI through `mandalore call`:
 | `attachment_save` | read-write | Add a bounty's working file (`content` as standard base64), or change its name, note or content, or archive it, with its `base_version`; text is extracted from HTML, PDF and text types for search, and the receipt says whether it was; a stale one is `item.stale` |
 | `chaincode_capture` | read-write | Keep a snapshot an answer relies on as a chain code: fetch a public URL, or store a supplied file (`content` as base64, `media_type`, and the `url` it came from, shown as claimed); an image takes an agent-written `description` as its text. The same bytes join the existing chain code. 30 an hour per installation; `capture.failed` (retryable) when a fetch or extraction fails |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
-| `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`) |
+| `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`); from 3.1.0 the only way a new bounty starts, since writes into an unnamed project, account or task scope are refused |
 | `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |
 | `proposal_decide` | read-write, agents | Record the user's answer to an upkeep proposal: `accept` applies its action as the agent's write (the proposal ID in the change reason), `decline` closes it. Deciding again the same way returns the decision; a proposal whose record changed lapses |
 | `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job, and report its actions at once ([the droid](server.md#the-droid)) |

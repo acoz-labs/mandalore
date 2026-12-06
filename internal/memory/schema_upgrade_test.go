@@ -296,6 +296,7 @@ func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 // refuses it, so rollback is the snapshot (the plan's Rollback).
 func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	if _, err := s.Typed().SavePuckIdempotent("schema-three-puck", PuckWrite{Scope: &Scope{Kind: "project", ID: "orchard"}, Title: str("Pucks"),
 		Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}}); err != nil {
 		t.Fatal(err)

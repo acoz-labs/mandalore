@@ -151,6 +151,10 @@ func oauthConfig(t *testing.T, signets ...testfixture.ServerSignet) Config {
 
 func startOAuth(t *testing.T, signets ...testfixture.ServerSignet) *oauthEnv {
 	t.Helper()
+	// The page tests' puck and records go in the orchard bounty (#389).
+	for _, sig := range signets {
+		nameBounties(t, sig, "orchard")
+	}
 	return startOAuthConfig(t, oauthConfig(t, signets...))
 }
 

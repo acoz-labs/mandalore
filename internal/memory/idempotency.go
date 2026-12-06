@@ -128,6 +128,11 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if input.Scope != nil {
+			if err := s.store.requireBounty(*input.Scope); err != nil {
+				return err
+			}
+		}
 		var source Source
 		result, source, err = s.prepareRemember(input)
 		if err != nil {
@@ -168,6 +173,11 @@ func (s *Service) AppendJournalIdempotent(key, kind, summary string, scope *Scop
 		} else {
 			if !errors.Is(err, os.ErrNotExist) {
 				return err
+			}
+			if scope != nil {
+				if err := s.store.requireBounty(*scope); err != nil {
+					return err
+				}
 			}
 			entry = newJournalEntry(kind, summary, scope, s.author)
 			if err = validateJournalEntry(entry, s.store.deviceExists); err != nil {

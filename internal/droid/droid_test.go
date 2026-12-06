@@ -56,6 +56,15 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// nameGarden names the garden bounty, for a test whose fixes or accepted
+// proposals write into it (#389: an unnamed bounty refuses them).
+func (f *fixture) nameGarden() {
+	f.t.Helper()
+	if _, err := f.m.NameScope(memory.ScopeLabelWrite{Scope: garden, Name: "Garden", Description: "The vegetable garden.", Reason: "Synthetic fixture"}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // as is the droid's service for a job: its writes carry the job's ID.
 func (f *fixture) as(job string) *memory.Service {
 	f.t.Helper()
@@ -554,7 +563,8 @@ func TestBountyUpkeep(t *testing.T) {
 	job = f.claimType(TypeBountyUpkeep, key, nil)
 	var stateRecord string
 	store, _ := f.m.Store()
-	store.DB().Reader().QueryRow("SELECT record_id FROM revisions WHERE revision_id = ?", out.Applied[0]).Scan(&stateRecord)
+	// The describe applied first, wherever the report listed it (#389).
+	store.DB().Reader().QueryRow("SELECT record_id FROM revisions WHERE revision_id = ?", out.Applied[1]).Scan(&stateRecord)
 	state, heads := f.head(stateRecord)
 	another := f.loose("Bean poles")
 	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{
@@ -586,6 +596,7 @@ func TestBountyUpkeep(t *testing.T) {
 // note accepted closes it, and a filing accepted moves the record.
 func TestOrganisationAuditAppliesNothing(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	loose := f.loose("Ladder rental")
 	job := f.claimType(TypeOrganisationAudit, "", nil)
 	fact := f.records["fact"]
@@ -764,6 +775,7 @@ func TestProposalsLapseOnWithdrawalAndMove(t *testing.T) {
 // probe's record must be one of the job's inputs.
 func TestJobGuards(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	key := memory.ScopeKey(garden)
 	pref, err := f.m.Remember(memory.Write{Kind: "preference", Summary: "Prefers cedar", Body: "The user prefers cedar.", Basis: "user-direction", Reason: "r"})
 	if err != nil {
@@ -952,6 +964,7 @@ func TestNotesAndFilingScopes(t *testing.T) {
 // Round 1 of #311: revert leaves a filed record the user corrected since.
 func TestRevertLeavesACorrectedFiling(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	loose := f.loose("Ladder rental")
 	job := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
 	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Reason: "garden"}}, DefaultLimits, f.now); err != nil {
@@ -1052,6 +1065,7 @@ func (f *fixture) puck(key, title, html string) (string, string) {
 // counting and its pieces are queued again; revert withdraws them.
 func TestFindability(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	long := "<p>" + strings.Repeat("Cedar planks for the raised beds. ", 200) + "</p><p>Irrigation drip lines along the north side.</p>"
 	_, block := f.puck("findability-puck-0001", "Bed plan", long)
 	_, other := f.puck("findability-puck-0002", "Shed", "<p>The shed door sticks in wet weather.</p>")
@@ -1174,6 +1188,7 @@ func pieceOwnerPuck(t *testing.T, f *fixture, block string) string {
 // refused.
 func TestFindabilityLimits(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	var items []memory.Piece
 	var actions []Action
 	for i := range FindabilityBatch {
@@ -1206,6 +1221,7 @@ func TestFindabilityLimits(t *testing.T) {
 // left unlabelled rests a day while the others go first.
 func TestFindabilityRevertAndRest(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	puck, block := f.puck("findability-rev-0001", "Frogs", "<p>Amphibians in the pond.</p>")
 	label := func(jobID, droid, text string) {
 		t.Helper()
@@ -1304,6 +1320,7 @@ func fixtureChaincode(t *testing.T, f *fixture, key, text string) string {
 // labels, health counts each class, and revert withdraws them.
 func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	f := newFixture(t)
+	f.nameGarden()
 	_, block := f.puck("findability-class-01", "Beds", "<p>Cedar planks for the raised beds.</p>")
 	garden := memory.Scope{Kind: "project", ID: "garden"}
 	text, name, media := "Compost turns in six weeks.", "compost.txt", "text/plain"

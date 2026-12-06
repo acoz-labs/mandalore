@@ -106,7 +106,7 @@ type Write struct {
 	Body           string          `json:"body"`
 	Basis          string          `json:"basis" jsonschema:"Allowed values: user-direction, observation, inference, import. Use user-direction for a convention or correction confirmed by the user; put explanatory prose in reason, not basis."`
 	Reason         string          `json:"reason"`
-	Scope          *Scope          `json:"scope,omitempty" jsonschema:"For a correction, preserve the original scope from recall/history. Omission selects signet-wide scope, not the original project/account scope automatically."`
+	Scope          *Scope          `json:"scope,omitempty" jsonschema:"For a correction, preserve the original scope from recall/history. Omission selects signet-wide scope, not the original project/account scope automatically. A project, account or task scope must be a named bounty (bounty_save names a new one); an unnamed one is refused."`
 	RecordID       string          `json:"record_id,omitempty" jsonschema:"For a correction, the original record_id (record-...) from recall/history; supply together with supersedes. Omit both only for genuinely new knowledge, never to bypass validation with a duplicate/test record."`
 	Supersedes     []string        `json:"supersedes,omitempty" jsonschema:"For a correction, current revision IDs (revision-...) belonging to record_id, not record IDs. Supply record_id too. Inspect the record's history (get over MCP) after validation errors rather than guessing IDs or creating another record."`
 	Sensitivity    string          `json:"sensitivity,omitempty" jsonschema:"Allowed values: public, private, sensitive, restricted. Defaults to private. Do not use low or high (those are confidence values)."`
@@ -168,6 +168,7 @@ func textWithin(value string, maxBytes int) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= maxBytes && !strings.ContainsRune(value, '\x00')
 }
 
+// Remember saves or corrects a record, without idempotency; the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) Remember(input Write) (Revision, error) {
 	return s.remember(input, nil)
 }
@@ -176,6 +177,7 @@ func (s *Service) Remember(input Write) (Revision, error) {
 // fresh source verification under the same lock as publication. The callback
 // must be read-only and must not invoke another locking memory mutation.
 // Ordinary Remember keeps accepting historical citations without this guarantee.
+// As with Remember, the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) RememberFromFoundling(input Write, verify func() error) (Revision, error) {
 	if input.ExternalOrigin == nil || verify == nil {
 		return Revision{}, errors.New("foundling promotion requires origin and source verification")
@@ -463,7 +465,8 @@ func (s *Service) History(recordID string) ([]Revision, error) {
 	return s.store.History(recordID)
 }
 
-// AppendJournal records an entry; a scope must be a project, account or task.
+// AppendJournal records an entry; a scope must be a project, account or task,
+// and the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) AppendJournal(kind, summary string, scope *Scope) (JournalEntry, error) {
 	if err := checkJournal(kind, summary, scope); err != nil {
 		return JournalEntry{}, err

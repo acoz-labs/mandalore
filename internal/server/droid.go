@@ -89,7 +89,7 @@ type DecideInput struct {
 var droidInstructions = map[string]string{
 	droid.TypeBountyUpkeep: "Keep one bounty's state current from its journal, reading with bounty_prime, search and get. Report a state action that writes the bounty's project-state record " +
 		"(or corrects it, naming its current revision IDs) from the journal entries since it last changed; a file action for each signet-wide record that clearly belongs in this bounty " +
-		"(its current revision and move IDs); and a describe action if the bounty has no name. Where several bounties could fit a record, propose a file with the bounty and a rationale instead.",
+		"(its current revision and move IDs); and a describe action if the bounty has no name: a file or state action into an unnamed bounty is refused, with the whole report, unless the same report describes it. Where several bounties could fit a record, propose a file with the bounty and a rationale instead.",
 	droid.TypeOrganisationAudit: "Audit how the signet is organised, reading with bounty_list, bounty_prime, search and get. Report propose actions only: a note for each catch-all bounty, " +
 		"near-duplicate bounty names, or other finding (with the record it concerns, if one), and a file for each signet-wide record that belongs in a bounty. " +
 		"For each chain code in the inputs' removal_candidates (nothing current cites them), propose remove_chaincode with its chaincode_id and a rationale, unless get shows a reason to keep it. Nothing is applied; the user decides each.",

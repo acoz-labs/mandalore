@@ -394,3 +394,186 @@ func (s *Service) NameScope(in ScopeLabelWrite) (ScopeLabel, error) {
 
 // CanonicalLabelPath is a label's slash-separated path in a signet.
 func CanonicalLabelPath(l ScopeLabel) string { return filepath.ToSlash(labelPath(l)) }
+
+// maxNearBounties is how many near bounties a refusal lists.
+const maxNearBounties = 3
+
+// RequireBounty refuses a project, account or task scope that no bounty
+// label names (#389): a new scope starts with bounty_save. Signet-wide
+// scope and scopes outside the topic pattern pass, for the write's own
+// checks to settle.
+func (s *Service) RequireBounty(scope Scope) error {
+	return s.store.withLock(func() error { return s.store.requireBounty(scope) })
+}
+
+// RequireBounty is Service.RequireBounty inside a batch: a describe that
+// named the scope earlier in the batch counts.
+func (b *Batch) RequireBounty(scope Scope) error { return b.s.store.requireBounty(scope) }
+
+// requireBounty is RequireBounty under the writer lock. Labels are never
+// deleted, so a scope that passes stays named until the write commits.
+func (s *Store) requireBounty(scope Scope) error {
+	if !topicScope(scope) {
+		return nil
+	}
+	if ok, err := s.hasLabel(scope); ok || err != nil {
+		return err
+	}
+	named, err := s.named()
+	if err != nil {
+		return err
+	}
+	msg := fmt.Sprintf("scope %s/%s has no bounty name; name it with bounty_save first, or write into an existing bounty", scope.Kind, scope.ID)
+	if near := nearBounties(scope, named); len(near) > 0 {
+		msg += "; nearest bounties: " + strings.Join(near, ", ")
+	} else {
+		msg += "; no bounty is close (bounty_list lists them)"
+	}
+	return inputError(msg)
+}
+
+// hasLabel reports whether any label names a scope, in the writer's
+// transaction so a batch sees its own labels. bounty_labels has no index
+// on scope; it grows with bounties named, not with records (#389 plan).
+func (s *Store) hasLabel(scope Scope) (bool, error) {
+	if s.db == nil {
+		labels, err := s.ScopeLabels()
+		return slices.ContainsFunc(labels, func(l ScopeLabel) bool { return l.Scope == scope }), err
+	}
+	tx, err := s.db.writing()
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	err = tx.QueryRowContext(bg, "SELECT EXISTS (SELECT 1 FROM bounty_labels WHERE scope = ?)", scopeKey(scope)).Scan(&ok)
+	return ok, err
+}
+
+// named maps each named scope to its label names, for a refusal's near
+// matches.
+func (s *Store) named() (map[Scope][]string, error) {
+	out := map[Scope][]string{}
+	if s.db == nil {
+		labels, err := s.ScopeLabels()
+		for _, l := range labels {
+			out[l.Scope] = append(out[l.Scope], l.Name)
+		}
+		return out, err
+	}
+	tx, err := s.db.writing()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(bg, "SELECT scope, name FROM bounty_labels")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, name string
+		if err := rows.Scan(&key, &name); err != nil {
+			return nil, err
+		}
+		scope, err := parseScope(key)
+		if err != nil {
+			return nil, err
+		}
+		out[scope] = append(out[scope], name)
+	}
+	return out, rows.Err()
+}
+
+// nearBounties lists up to three named scopes like the refused one, by
+// scope ID and label name, as kind/id: one that contains the other first,
+// then by edit distance, the same kind first, then by ID. Unnamed scopes
+// aren't offered: a write into one would be refused too.
+func nearBounties(scope Scope, named map[Scope][]string) []string {
+	type match struct {
+		scope    Scope
+		contains bool
+		distance int
+	}
+	var found []match
+	for candidate, names := range named {
+		best := match{scope: candidate, distance: -1}
+		for _, text := range append([]string{candidate.ID}, names...) {
+			text = slug(text)
+			if text == "" {
+				continue
+			}
+			// Containment counts from three characters, a scope ID's least.
+			contains := len(text) >= 3 && strings.Contains(scope.ID, text) || strings.Contains(text, scope.ID)
+			d := editDistance(text, scope.ID)
+			if !contains && d > max(2, max(len(text), len(scope.ID))/3) {
+				continue
+			}
+			if best.distance < 0 || contains && !best.contains || contains == best.contains && d < best.distance {
+				best.contains, best.distance = contains, d
+			}
+		}
+		if best.distance >= 0 {
+			found = append(found, best)
+		}
+	}
+	slices.SortFunc(found, func(a, b match) int {
+		switch {
+		case a.contains != b.contains:
+			if a.contains {
+				return -1
+			}
+			return 1
+		case a.distance != b.distance:
+			return a.distance - b.distance
+		case (a.scope.Kind == scope.Kind) != (b.scope.Kind == scope.Kind):
+			if a.scope.Kind == scope.Kind {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.scope.Kind+"/"+a.scope.ID, b.scope.Kind+"/"+b.scope.ID)
+	})
+	out := []string{}
+	for _, m := range found[:min(len(found), maxNearBounties)] {
+		out = append(out, m.scope.Kind+"/"+m.scope.ID)
+	}
+	return out
+}
+
+// slug lowercases a name and turns each run of other characters into one
+// hyphen, so "Atlas Launch" compares with atlas-launch.
+func slug(name string) string {
+	var b strings.Builder
+	hyphen := false
+	for _, r := range strings.ToLower(name) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			hyphen = false
+		} else if !hyphen && b.Len() > 0 {
+			b.WriteByte('-')
+			hyphen = true
+		}
+	}
+	return strings.TrimSuffix(b.String(), "-")
+}
+
+// editDistance is the Levenshtein distance between two strings, by bytes.
+func editDistance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		prev := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			cur := row[j]
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			row[j] = min(row[j]+1, row[j-1]+1, prev+cost)
+			prev = cur
+		}
+	}
+	return row[len(b)]
+}

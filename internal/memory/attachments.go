@@ -256,6 +256,11 @@ func (s *Service) SaveAttachmentIdempotent(key string, in AttachmentWrite, text 
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if in.AttachmentID == "" && in.Scope != nil {
+			if err := s.store.requireBounty(*in.Scope); err != nil {
+				return err
+			}
+		}
 		if out, err = s.saveAttachment(in, text); err != nil {
 			return err
 		}

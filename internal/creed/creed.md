@@ -44,7 +44,10 @@ Accept either name from the user, and answer in whichever the user uses.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
   accounts and tasks); `bounty_prime` loads what a session needs to start on
   one; `bounty_save` names one; `journal_add` records a work outcome;
-  `attachment_save` keeps its working files.
+  `attachment_save` keeps its working files. A new bounty starts with
+  `bounty_save`: name it before writing into it, since a write into a
+  project, account or task scope that has no name is refused, with the
+  nearest named bounties.
 - **Keep sources**: `chaincode_capture` keeps a snapshot of a page or file
   an answer relies on (a chain code); `memory_save` and `puck_save` cite it
   with `cites`, a quote checked against its text; `search` finds chain

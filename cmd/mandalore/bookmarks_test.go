@@ -68,6 +68,7 @@ func TestImportBookmarksCommand(t *testing.T) {
 	if err := os.WriteFile(export, []byte(bookmarkExport), 0600); err != nil {
 		t.Fatal(err)
 	}
+	nameOrchard(t, s.Database, s.DeviceID)
 	trapNetwork(t)
 	cli := func(args ...string) (int, map[string]any) {
 		var out, errout bytes.Buffer
@@ -126,4 +127,18 @@ func TestImportBookmarksCommand(t *testing.T) {
 func asJSON(v any) string {
 	raw, _ := json.Marshal(v)
 	return string(raw)
+}
+
+// nameOrchard names the bounty the import goes into (#389: an unnamed
+// bounty refuses it).
+func nameOrchard(t *testing.T, database, device string) {
+	t.Helper()
+	m, err := memory.OpenServiceDB(database, memory.Authorship{DeviceID: device, Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.NameScope(memory.ScopeLabelWrite{Scope: memory.Scope{Kind: "project", ID: "orchard"}, Name: "Orchard", Description: "Fruit trees.", Reason: "Named in a synthetic test"}); err != nil {
+		t.Fatal(err)
+	}
 }

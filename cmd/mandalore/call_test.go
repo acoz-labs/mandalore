@@ -44,9 +44,11 @@ func TestEveryOperationRunsThroughCallOnASignet(t *testing.T) {
 		ID       string `json:"id"`
 		RecordID string `json:"record_id"`
 	}
+	// A scope is named before anything is written into it (#389).
+	call("memory_name_scope", `{"scope":{"kind":"project","id":"orchard"},"name":"Orchard","description":"Fruit trees","reason":"Named"}`)
+	call("memory_name_scope", `{"scope":{"kind":"project","id":"garden"},"name":"Garden","description":"Vegetable beds","reason":"Named"}`)
 	decodeResult(t, call("memory_remember", `{"kind":"fact","summary":"Orchard","body":"Prune in winter","basis":"user-direction","reason":"Confirmed","scope":{"kind":"project","id":"orchard"}}`), &saved)
 	call("memory_journal_append", `{"kind":"work","summary":"Pruned the orchard","scope":{"kind":"project","id":"orchard"}}`)
-	call("memory_name_scope", `{"scope":{"kind":"project","id":"orchard"},"name":"Orchard","description":"Fruit trees","reason":"Named"}`)
 	var history struct {
 		MoveHeads []string `json:"move_heads"`
 	}

@@ -143,6 +143,7 @@ func TestScopeTreeRefusesNoncanonicalFiles(t *testing.T) {
 
 func TestScopedJournalLeavesUnscopedEntriesUnchanged(t *testing.T) {
 	s := fixture(t)
+	nameBounty(t, s, atlas)
 	plain, err := s.AppendJournalIdempotent("request-plain-entry-0001", "outcome", "Unscoped synthetic outcome", nil)
 	if err != nil {
 		t.Fatal(err)
