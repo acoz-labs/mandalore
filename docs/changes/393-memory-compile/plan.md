@@ -345,8 +345,8 @@ synthetic signet.
   "no new HTTP path" (every change is an MCP tool).
 - No plugin change: the plugin's hooks and `.mcp.json` call no changed
   tool shape, and its skill reference mentions `search` generically.
-  Checked again before the PR; if a plugin file must change, it waits for
-  the owner's confirmation per #229.
+  Since #380 merged into this branch the repository has no plugin at all,
+  and the 3.2.0 notes say so.
 
 ### Docs
 

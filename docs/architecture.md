@@ -21,8 +21,9 @@ catalog](interface.md); `mandalore call` runs it on a configured `signet.db`.
 3.0 removed the local 2.x checkout commands; `internal/binding`, `internal/sync`,
 `internal/foundlings` and `internal/formatupgrade` remain only for what still
 reads 2.x checkouts and 1.x clones (`migrate from-2x`, the 1.x retirement and
-their test fixtures). The 2.x Claude plugin, an HTTP MCP server URL, a
-`memory_context` hook and two skills, is retired after the 3.0.0 release.
+their test fixtures). The 2.x Claude plugin (an HTTP MCP server URL, a
+`memory_context` hook and two skills) was removed after the 3.0.0 release
+(#229); harnesses connect by MCP URL and fit from the Creed.
 `internal/console` supplies presentation-only terminal prompts and reports for
 the [guided CLI installation](setup.md).
 `internal/distribution` supplies strict release identity, pinned builds, candidate
