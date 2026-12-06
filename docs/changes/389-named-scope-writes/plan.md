@@ -15,7 +15,8 @@ unchanged, and unnamed scopes that already hold records stay readable.
 ## Files that change
 
 - `internal/memory/scope_labels.go`: one check, `requireBounty(scope)`,
-  for a project, account or task scope with a valid ID. It asks the store
+  exported as `Service.RequireBounty` and `Batch.RequireBounty`, for a
+  project, account or task scope with a valid ID. It asks the store
   whether the scope has any label: in `signet.db`, `SELECT EXISTS (SELECT
   1 FROM bounty_labels WHERE scope = ?)`; in a file signet, its labels. A
   scope without one gets an `ErrInvalidInput` error: "scope project/x has
@@ -23,37 +24,67 @@ unchanged, and unnamed scopes that already hold records stay readable.
   existing bounty; nearest bounties: project/a, project/b" (or "none is
   close; bounty_list lists them").
   Near matches are computed only on refusal, from the named scopes: each
-  scope ID and each label name (lowercased, other characters as `-`) is
-  compared with the requested ID. A candidate counts when one contains the
-  other or its edit distance is at most a third of the longer ID (at
-  least 2). The closest three are listed: containment first, then
-  distance, same kind first, then ID.
-- The scoped write paths call it after the idempotency lookup, so a retry
-  of a request that already succeeded still returns its first receipt:
-  - `idempotency.go`: `RememberIdempotent` (`memory_save`, a new record
-    or a correction whose `record.scope` names a scope) and
-    `AppendJournalIdempotent` (`journal_add`).
-  - `moves.go`: `MoveIdempotent` (`memory_move`'s destination).
-  - `pucks.go`: `SavePuckIdempotent`, only when a write creates a puck
-    (`puck_save` with `scope`).
-  - `attachments.go`: `SaveAttachmentIdempotent`, only when a write
-    creates an attachment (`attachment_save` with `scope`).
-  - `bookmark_import.go`: the owner's `mandalore chaincode
-    import-bookmarks --bounty`, the one other write that takes a scope.
-  - `batch.go` gains `Batch.RequireBounty`, and `internal/droid` calls it
-    before two moves: when the owner accepts a droid's proposal to file a
-    record in a bounty (`proposal_decide`), and when a droid's report
-    files a record into its job's bounty as a fix (`droid_report`'s file
-    action). Either is refused like any other `memory_move` into an
-    unnamed scope: the accept with `input.invalid`, the report as a
-    whole with `input.invalid`, since a report applies all or nothing.
-    The check reads inside the report's batch, so a describe action
-    earlier in the same report that names the bounty lets the file
-    through. Reverting a droid job's move, which puts a record back in
-    the scope it came from, stays exempt (the requester's ruling on
-    this plan).
-  Updates that don't name a scope are unchanged: withdraw and restore,
-  puck and attachment changes by ID, and the droid's revisions.
+  named scope's ID and each of its label names (lowercased, other
+  characters as `-`) is compared with the requested ID. The issue says
+  "bounty labels and scope IDs"; unnamed scopes are left out on purpose,
+  because writing into one would only be refused again. A candidate
+  counts when one contains the other or its edit distance is at most a
+  third of the longer ID (at least 2). The closest three are listed:
+  containment first, then distance, same kind first, then ID.
+  Labels are insert-only (nothing deletes one), so once the check passes
+  it can't turn false before the write.
+- Every write that names a scope calls it:
+  - The MCP tools, in the `*Idempotent` methods, after the idempotency
+    lookup and before `prepareRemember` (or the move, puck or attachment
+    preparation) and the intent write. A refused request therefore
+    writes no `requests` row, so after `bounty_save` a retry with the
+    same `request_id` succeeds, and a request accepted on 3.0.1 and
+    retried on 3.1.0 still returns its first receipt.
+    - `idempotency.go`: `RememberIdempotent` (`memory_save`, a new record
+      or a correction whose `record.scope` names a scope) and
+      `AppendJournalIdempotent` (`journal_add`).
+    - `moves.go`: `MoveIdempotent` (`memory_move`'s destination).
+    - `pucks.go`: `SavePuckIdempotent`, only when a write creates a puck
+      (`puck_save` with `scope`).
+    - `attachments.go`: `SaveAttachmentIdempotent`, only when a write
+      creates an attachment (`attachment_save` with `scope`).
+  - The owner's CLI writes: `mandalore call memory_remember`,
+    `memory_move` and `memory_journal_append` (`internal/api/remember.go`,
+    which call `Service.Remember`, `Move` and `AppendJournal` directly),
+    and `mandalore chaincode import-bookmarks --bounty`
+    (`bookmark_import.go`). The check goes in those operations, not in
+    the shared `Service` methods, so the droid's exemptions below stay
+    explicit; with labels insert-only, checking before the write's lock
+    is safe.
+  - The droid (`internal/droid`), through `Batch.RequireBounty`:
+    - When the owner accepts a droid's proposal to file a record in a
+      bounty (`proposal_decide`): refused with `input.invalid` while
+      the bounty is unnamed. A file proposal can still be made into an
+      unnamed bounty (a file fix on the user's own record becomes one,
+      and the organisation audit proposes files); it can be accepted
+      once the bounty is named, and the refusal says so.
+    - When a droid's report files a record into its job's bounty (a file
+      fix) or writes a new `project-state` record there (a state action
+      with no record ID): refused while the bounty is unnamed (the
+      requester's ruling on the file fix; the state action is the same
+      pattern). A refused action refuses the whole report with
+      `input.invalid` naming the action, as every other invalid action
+      does; the job stays leased, so the droid can resend a corrected
+      report.
+    - Describe actions apply before the report's other fixes, whatever
+      order the report lists them in, so a report that names its bounty
+      anywhere in it can file into it and write its state. The
+      bounty-upkeep instructions (`internal/server/droid.go`) gain one
+      sentence: a file or state action into an unnamed bounty needs the
+      describe action in the same report.
+    - Reverting a droid job's move, which puts a record back in the scope
+      it came from, stays exempt (the requester's ruling on this plan).
+  Writes that don't name a scope are unchanged: withdraw and restore, puck
+  and attachment changes by ID, and the droid's revisions and its
+  corrections of an existing state record. So the droid may still revise
+  a record in an unnamed scope while an agent's `memory_save` correction
+  of the same record is refused: the droid creates no scope, and the
+  agent's correction names one. The release notes state this.
 - Tool text, so agents name a bounty first: the `memory_save`,
   `journal_add`, `memory_move`, `puck_save` and `attachment_save`
   descriptions (`internal/server/tools.go`, `tools3.go`, `items4.go`) and
@@ -66,12 +97,17 @@ unchanged, and unnamed scopes that already hold records stay readable.
   before writing into it; writes into an unnamed scope are refused.
   `Revision` goes from 2 to 3 and `Version` stays 9 (measured below), so
   no harness refits.
+  `docs/design/3.0/06-creed-and-armorer.md` gets a build-decisions line,
+  as #381 did, saying why this is revision 3 and not version 10.
 - Durable docs: `docs/interface.md` and `docs/server.md`, where they
   describe scoped writes and `bounty_save`; `docs/design/3.0/05-mcp-surface.md`
   where it lists the writes' refusals.
 - Release preparation: `VERSION` 3.1.0, `docs/releases/3.1.0.md` (the
   behaviour change first, with what an agent sees and how to recover:
-  `bounty_save`, or `memory_move` a stray record into a named bounty),
+  `bounty_save`, or `memory_move` a stray record into a named bounty;
+  corrections in an unnamed scope are refused while the droid's
+  revisions there aren't; and a droid's file proposal into an unnamed
+  bounty can be accepted only once it is named),
   `README.md` and `docs/deployment.md` pointers, and whatever
   `bin/check-current-docs` and `bin/ci` need for the new notes, as
   3.0.1 did.
@@ -137,10 +173,16 @@ unchanged, and unnamed scopes that already hold records stay readable.
   of every table in `signet.db` byte-identical before and after.
 - `proposal_decide` accepting a droid file proposal into an unnamed scope
   is refused the same way; into a named bounty it moves the record.
-- A droid report whose fix files a record into its job's unnamed bounty
-  is refused as `input.invalid` with every table unchanged; the same
-  report with a describe action first applies; reverting a job's move
-  back into an unnamed scope still succeeds.
+- A droid report whose fix files a record into its job's unnamed bounty,
+  and one whose state action writes a new state record there, are each
+  refused as `input.invalid` with every table unchanged; the same report
+  with its describe action listed last applies all of it; reverting a
+  job's move back into an unnamed scope still succeeds; a droid revision
+  of a record in an unnamed scope still applies.
+- The CLI's `memory_remember`, `memory_move` and `memory_journal_append`
+  each refuse an unnamed scope with nothing written (one test each).
+- A write refused for an unnamed scope, then `bounty_save`, then a retry
+  with the same `request_id` succeeds: the refusal left no request row.
 - `bounty_save` on a new scope, then each of the writes above into it,
   succeeds.
 - Signet-wide writes, writes into named bounties, reads of an unnamed
