@@ -228,9 +228,12 @@ live here, so every caller gets them.
     `backlinks` by half. A link withdrawn (or whose end is withdrawn)
     between pages therefore moves no other link's position, so no shown
     link is skipped and none repeats. A link added between pages appears
-    on a later page if it sorts after the cursor in its half, which every
-    new backlink does, and a new outgoing link does while the reader is
-    still in the outgoing half. A malformed cursor, or one naming a link
+    on a later page only if its `link_id` sorts after the cursor in its
+    half. A link ID is 48 bits of milliseconds then 80 random bits, so IDs
+    minted in a later millisecond sort after earlier ones, but two minted
+    in the same millisecond sort at random. A link added in a later
+    millisecond than the cursor's link therefore appears, if its half is
+    still ahead; one added in the same millisecond may not. A malformed cursor, or one naming a link
     that isn't the record's in that half, is `input.invalid`. The cursor
     needn't name a shown link: a withdrawn one still marks a position.
   - *Shrinking.* The links page shrinks through 20, 10, 5, 2 and 1 before
@@ -402,8 +405,9 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
   fails the drill (older schema) until the first upload after the
   upgrade. A test pins it (Proof 3).
 - **Race-run time in `internal/server`.** New server tests share one
-  server per test, and the deterministic golden test starts with
-  `plainBuildOnly(t)` and joins `bin/ci`'s plain step.
+  server per test. The golden test starts one server and makes about 30
+  calls (under a second), so it runs under the race detector like the
+  other server tests, not in the plain step.
 - **Step number.** Checked against `main` before review and at merge.
 
 ## Proof
@@ -461,7 +465,9 @@ is a wording-only edit: `Revision` goes from 3 to 4 and `Version` stays 9
      review medium 1). Between two pages the test does three things:
      - withdraws a link already shown;
      - withdraws the far end of a link not yet shown, which hides it;
-     - adds a new backlink.
+     - adds a new backlink, in a later millisecond than the last link shown
+       (the test waits for the clock to pass it), so its ID sorts after the
+       cursor and the test can't flake on ULID order within a millisecond.
 
      It checks that every link shown at the end and not yet seen still
      appears exactly once, that the hidden one doesn't, that the new
