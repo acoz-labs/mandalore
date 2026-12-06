@@ -105,6 +105,9 @@ func TestMemoryLinkTool(t *testing.T) {
 // by link_id), the counts stand on every page and the last page has no
 // next_after.
 func TestGetPagesManyLinks(t *testing.T) {
+	// About 7 s plain, 120 s under the race detector, which took the
+	// package past Go's 10-minute timeout in bin/ci (docs/repository.md).
+	plainBuildOnly(t)
 	sig := testfixture.NewServerSignet(t, "manylinks")
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
