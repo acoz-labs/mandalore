@@ -90,6 +90,48 @@ func scopeOnlyAnswers(t *testing.T) string {
 	return b.String()
 }
 
+// seedsOnlyAnswers are the fixture's seeds-only compiles: one tier, no
+// backfill, so unchanged too (#393 plan check L4).
+func seedsOnlyAnswers(t *testing.T) string {
+	g, _ := scopeFixture(t)
+	var b strings.Builder
+	for _, seeds := range [][]string{{"d1"}, {"state", "supplier"}, {"wanderer", "d3"}} {
+		var ids []string
+		for _, n := range seeds {
+			ids = append(ids, g.ids[n])
+		}
+		for _, hops := range []int{1, 3} {
+			for _, budget := range []int{2048, 16384} {
+				text := compileText(t, g.Service, CompileInput{Seeds: ids, Hops: &hops, BudgetBytes: &budget})
+				fmt.Fprintf(&b, "=== seeds %v, hops %d, budget %d\n%s\n", seeds, hops, budget, g.named(text))
+			}
+		}
+	}
+	return b.String()
+}
+
+const goldenSeeds = "testdata/compile-seeds-only.golden"
+
+// A seeds-only compile is unchanged by the evaluation fix: its answers
+// equal those recorded from main (MANDALORE_UPDATE_SCOPE_GOLDEN=1 records
+// both goldens, on main's code only).
+func TestCompileSeedsOnlyUnchanged(t *testing.T) {
+	got := seedsOnlyAnswers(t)
+	if os.Getenv("MANDALORE_UPDATE_SCOPE_GOLDEN") == "1" {
+		if err := os.WriteFile(goldenSeeds, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(goldenSeeds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("seeds-only compile changed:\n%s", got)
+	}
+}
+
 // A scope-only compile is unchanged by the evaluation fix (#393): its
 // answers equal those recorded from main. MANDALORE_UPDATE_SCOPE_GOLDEN=1
 // records them, on main's code only.
