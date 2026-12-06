@@ -300,7 +300,7 @@ func placeCorrectionWith(r *Revision, records []Revision, placements map[string]
 // as for withdrawal: the record's current revision IDs and move IDs.
 type MoveWrite struct {
 	RecordID     string   `json:"record_id" jsonschema:"The record to move (record-...)."`
-	Scope        Scope    `json:"scope" jsonschema:"The destination: a project, account or task scope, or signet-wide scope with this signet's ID."`
+	Scope        Scope    `json:"scope" jsonschema:"The destination: a named bounty (a project, account or task scope bounty_save named; an unnamed one is refused), or signet-wide scope with this signet's ID."`
 	ContentHeads []string `json:"expected_content_heads" jsonschema:"The record's current revision IDs (revision-...) from the record's history (get over MCP); 1–32."`
 	MoveHeads    []string `json:"expected_move_heads" jsonschema:"The record's current move IDs (move_heads from the record's history, get over MCP); an explicit [] for a record never moved; at most 32."`
 	Reason       string   `json:"reason" jsonschema:"Why the record belongs in the destination."`
@@ -434,7 +434,7 @@ func (s *Store) publishMove(m RecordMove) error {
 	return writeNewJSON(path, m)
 }
 
-// Move moves a record to another scope, without idempotency.
+// Move moves a record to another scope, without idempotency; the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) Move(in MoveWrite) (MoveReceipt, error) {
 	var out MoveReceipt
 	err := s.store.withLock(func() error {
@@ -471,6 +471,9 @@ func (s *Service) MoveIdempotent(key string, in MoveWrite) (MoveReceipt, error) 
 			return publishOnce(s.store, movePath(*intent.Move.Move), *intent.Move.Move, s.store.publishMove)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := s.store.requireBounty(in.Scope); err != nil {
 			return err
 		}
 		m, receipt, err := s.prepareMove(in)

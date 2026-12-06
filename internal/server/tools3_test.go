@@ -270,11 +270,12 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 		twoX, threeZero string
 		do              func(t *testing.T)
 	}{
-		{"memory_remember", "memory_save", func(t *testing.T) {
-			rec = okResult(t, session, "memory_save", saveIn("acc1-request-0000001", "Garden beds are cedar"))["record_id"].(string)
-		}},
+		// A bounty is named before anything is written into it (#389).
 		{"memory_name_scope", "bounty_save", func(t *testing.T) {
 			okResult(t, session, "bounty_save", map[string]any{"request_id": "acc1-request-0000002", "label": map[string]any{"scope": garden, "name": "Garden", "description": "The vegetable garden.", "reason": "Named in a test"}})
+		}},
+		{"memory_remember", "memory_save", func(t *testing.T) {
+			rec = okResult(t, session, "memory_save", saveIn("acc1-request-0000001", "Garden beds are cedar"))["record_id"].(string)
 		}},
 		{"memory_scopes", "bounty_list", func(t *testing.T) {
 			r := okResult(t, session, "bounty_list", map[string]any{"query": "garden"})
@@ -312,6 +313,8 @@ func TestEveryTwoXMemoryJobThroughThreeZero(t *testing.T) {
 		}},
 		{"memory_move", "memory_move", func(t *testing.T) {
 			c, _, m := heads()
+			okResult(t, session, "bounty_save", map[string]any{"request_id": "acc1-request-0000050", "label": map[string]any{"scope": map[string]any{"kind": "project", "id": "allotment"},
+				"name": "Allotment", "description": "The allotment.", "reason": "Named in a test"}})
 			okResult(t, session, "memory_move", map[string]any{"request_id": "acc1-request-0000004", "move": map[string]any{"record_id": rec, "scope": map[string]any{"kind": "project", "id": "allotment"}, "expected_content_heads": c, "expected_move_heads": m, "reason": "Misfiled in a test"}})
 			if !inScope(map[string]any{"kind": "project", "id": "allotment"}) || inScope(garden) {
 				t.Error("the record isn't in its new scope alone")

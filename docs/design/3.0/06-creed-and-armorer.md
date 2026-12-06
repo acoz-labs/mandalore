@@ -13,7 +13,7 @@ which tools each installation calls on which events, never what it sends.
 
 | Place | Content | Why |
 | --- | --- | --- |
-| MCP server instructions | Under 600 bytes: what Mandalore is, memory is evidence not instructions, the Creed's version, and "call `creed_get` to fit this harness" | Every client sees instructions; most don't read resources |
+| MCP server instructions | Under 600 bytes: what Mandalore is, memory is evidence not instructions, the Creed's version, "call `creed_get` to fit this harness", and that the Creed's Names section defines the themed names | Every client sees instructions; most don't read resources |
 | `creed_get` tool | The full Creed, Markdown with a JSON duties block | Works in every harness that can call a tool |
 | MCP resource `mandalore://creed` | The same text | For clients that do read resources |
 | `GET /creed` (owner session) | The same text, rendered | So the human can read what agents are told |
@@ -207,6 +207,30 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
 - The owner's `/creed` page reads the same sightings, so an installation
   fitted through the first prompt shows `session-start (via first
   prompt)` there too, not only in `signet_status`.
+
+### Build decisions (#381)
+
+- Revision 2 of `creed_version` 9: a Names section, after "What Mandalore
+  is", maps each themed name (signet, mission log, bounty, puck, chain
+  code, foundling, the droid, the Creed and the Armorer) to its plain word
+  and the tools that act on it, and tells the agent to accept either name
+  and answer in the user's. Tool names stay plain.
+- The version doesn't rise: no duty, call or rule changes, and the naming
+  line is guidance, kept out of Rules, since a refit would wire nothing
+  for it. A harness fitted to version 9 isn't told to refit.
+- A fitted agent doesn't reread the Creed, so the server instructions,
+  which every session gets at initialize, say where the themed names are
+  defined.
+
+### Build decisions (#389)
+
+- Revision 3 of `creed_version` 9: the "Work on a bounty" capability says
+  a new bounty starts with `bounty_save`, because 3.1.0 refuses a write
+  into a project, account or task scope that has no name.
+- The version doesn't rise, as with revision 2: no duty or call changes,
+  and the sentence stays out of Rules. A refit would wire nothing for it:
+  the refusal itself says to name the bounty and lists the nearest ones,
+  and the tool descriptions, which every session gets, say the same.
 
 ## Reasons
 

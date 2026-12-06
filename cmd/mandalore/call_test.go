@@ -44,9 +44,11 @@ func TestEveryOperationRunsThroughCallOnASignet(t *testing.T) {
 		ID       string `json:"id"`
 		RecordID string `json:"record_id"`
 	}
+	// A scope is named before anything is written into it (#389).
+	call("memory_name_scope", `{"scope":{"kind":"project","id":"orchard"},"name":"Orchard","description":"Fruit trees","reason":"Named"}`)
+	call("memory_name_scope", `{"scope":{"kind":"project","id":"garden"},"name":"Garden","description":"Vegetable beds","reason":"Named"}`)
 	decodeResult(t, call("memory_remember", `{"kind":"fact","summary":"Orchard","body":"Prune in winter","basis":"user-direction","reason":"Confirmed","scope":{"kind":"project","id":"orchard"}}`), &saved)
 	call("memory_journal_append", `{"kind":"work","summary":"Pruned the orchard","scope":{"kind":"project","id":"orchard"}}`)
-	call("memory_name_scope", `{"scope":{"kind":"project","id":"orchard"},"name":"Orchard","description":"Fruit trees","reason":"Named"}`)
 	var history struct {
 		MoveHeads []string `json:"move_heads"`
 	}
@@ -67,6 +69,12 @@ func TestEveryOperationRunsThroughCallOnASignet(t *testing.T) {
 	decodeResult(t, call("memory_visibility_history", visibilityHistory, "--read-only"), &visibility)
 	restore, _ := json.Marshal(map[string]any{"record_id": saved.RecordID, "expected_content_heads": visibility.State.ContentHeads, "expected_visibility_heads": visibility.State.VisibilityHeads, "reason": "Restored"})
 	call("memory_restore", string(restore))
+	var other struct {
+		RecordID string `json:"record_id"`
+	}
+	decodeResult(t, call("memory_remember", `{"kind":"fact","summary":"Plums ripen in August","body":"Plums ripen in August.","basis":"observation","reason":"Seen"}`), &other)
+	link, _ := json.Marshal(map[string]any{"from": other.RecordID, "to": saved.RecordID, "type": "see-also"})
+	call("memory_link", string(link))
 	call("memory_prime", `{"scope":{"kind":"project","id":"garden"}}`, "--read-only")
 	call("memory_scopes", `{}`, "--read-only")
 	recall := call("memory_recall", `{"query":"prune","scope":{"kind":"project","id":"garden"}}`, "--read-only")

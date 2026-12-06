@@ -259,7 +259,7 @@ list](interface.md#the-30-mcp-tools)); 2.x's
 memory tools are gone from MCP (#296 PR 6b), and 2.5.1's behaviour is
 documented at its tag. Read scope gets `creed_get`, `signet_status`,
 `search`, `get`, `bounty_list`, `bounty_prime` and `memory_context`.
-Read-write adds `memory_save`, `journal_add`, `bounty_save`, `memory_move`,
+Read-write adds `memory_save`, `memory_link`, `journal_add`, `bounty_save`, `memory_move`,
 `memory_withdraw`, `memory_restore`, `puck_save`, `attachment_save` and
 `chaincode_capture`. Read clients never see write tools,
 and the call path refuses writes by scope as well. A signet with foundlings
@@ -287,7 +287,8 @@ that upload slot: 4 large slots and 16 small places (the
 `/p/<puck-id>/edits` row below). A large body declares its `Content-Length` and must arrive
 within 30 s plus 1 s per 256 KiB (74 s for 11 MiB); the first 64 KiB of
 any body within 30 s. Each device has at most 8 bodies being sent at once.
-A refusal of a request whose body nobody read closes the connection, so a
+A refusal of a request whose body wasn't read to its end is sent whole,
+with a `Content-Length`, and then closes the connection, so the rest of a
 refused body is never read; other responses keep it. The server speaks
 HTTP/1.1 only.
 
@@ -312,12 +313,13 @@ receipt even though its decision changed the heads it names.
 Text limits are in UTF-8 bytes: `memory_save`'s summary 1–256, body
 1–8192 and reason 1–1024; `journal_add`'s kind 1–64 and summary
 1–4096; `bounty_save`'s name 1–256, description 1–1024 and reason
-1–1024; `memory_move`'s reason 1–1024. The tool schemas state them as `maxLength`, which counts characters,
+1–1024; `memory_move`'s reason 1–1024; a link's note 1–256, one line, and
+`memory_link`'s withdrawal reason up to 4096. The tool schemas state them as `maxLength`, which counts characters,
 so non-ASCII text can be refused below it. The save errors:
 
 | Code | Written? | What to do |
 | --- | --- | --- |
-| `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. |
+| `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. A scope with no bounty name is refused this way too ([topics](#topics-bounties)): name it with `bounty_save`, then the same retry saves. |
 | `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread them with `get` and supersede those. For `bounty_save`, reread `bounty_list`; for `memory_move`, `memory_withdraw` and `memory_restore`, reread `get` for the head lists. |
 | `item.stale` | No | A `puck_save` block change named a `base_version` that is no longer current; `error.current_block` holds the block as it is now. Merge and retry with its version. |
 | `limit.exceeded` | No | A `puck_save` html block is over 256 KiB, nested deeper than 256 elements, or leaves too many formatting elements open. |
@@ -453,6 +455,19 @@ are corrected as things change.
   both. On format 2 a `supersedes` that isn't exactly the current heads is
   `memory.stale_heads`; on format 1 a revision of an older label is saved and
   the fork stays visible, as for records.
+- From 3.1.0 a write into a project, account or task scope that no label
+  names is refused with `input.invalid`, and nothing is written. The
+  message names the scope and up to three named bounties near it, matched
+  by scope ID and by name; `bounty_save` is how a new scope starts. That
+  covers `memory_save` (a correction too: name the scope or move the
+  record out first), `journal_add`, `memory_move`'s destination, a new
+  puck or attachment, the owner's `chaincode import-bookmarks --bounty`,
+  and an accepted proposal to file a record. A droid report that files a
+  record into its job's unnamed bounty, or writes a new state record
+  there, is refused unless the same report describes the bounty; reverting
+  a droid's move is not. Signet-wide writes, changes by ID, withdraw,
+  restore and the droid's revisions are unchanged, and unnamed scopes that
+  already hold records stay readable.
 - `journal_add`'s `entry` takes an optional `scope`, and `search` in the
   journal (`in: ["journal"]`) an optional `scope` filter; both take only
   project, account or task scopes. Without the filter the journal returns
@@ -471,6 +486,32 @@ are corrected as things change.
   out. Fetch a body with `search` in the scope or `get`.
 
 `memory_context` doesn't use names or scoped journal entries.
+
+### Linking records
+
+From 3.2 (#392) a record can link to another with a type: `depends-on`,
+`because`, `refines`, `contradicts` or `see-also`, and an optional
+one-line note. `memory_save` takes `links` (at most 16) from the record it
+saves, and its receipt lists their `link_ids`; `memory_link` adds one
+between two existing records (`from`, `to`, `type`, `note`) or withdraws
+one (`withdraw`, the link ID, and an optional `reason`), each with a
+`request_id`. `mandalore call` has the same `links` on `memory_remember`
+and a `memory_link` operation, without `request_id`.
+
+A link to a missing, withdrawn or conflicted record, a self-link, an
+unknown type or a duplicate of a current link is `input.invalid`, and
+nothing is saved. `get` lists a record's links (outgoing, then backlinks,
+with the other record's summary and the note), paged by `link_after`
+from the page's `links.next_after`; `search` gives each hit a `links`
+count (1000 at most); `signet_status`'s `links` gives the current links
+and the visible records with none. A link shows only while both its
+records are visible: withdrawing either hides it, restoring shows it
+again, and a move or correction keeps it.
+
+Upgrading to 3.2 adds two tables (schema 9) after taking a `pre-v9`
+snapshot beside the signet. A 3.1 binary refuses the upgraded signet, so
+rolling back means restoring that snapshot, which loses every write since
+the upgrade; take a backup before upgrading.
 
 ### Moving a record
 
@@ -616,11 +657,11 @@ a 2.x binary still runs them.
 ## Adoption
 
 Adoption brings outside sources into the signet as read-only items
-(docs/design/3.0/08-adopting-foundlings.md). It is being built in #349; this
-section grows with it. The signet stores sources, their runs and their
-items, the admin commands below manage sources, the server pulls `folder`,
-`git` and `signet2` sources and accepts pushes, and agents read the items
-through the tools ([Reading adopted items](#reading-adopted-items)).
+(docs/design/3.0/08-adopting-foundlings.md), shipped in 3.0.0 (#349). The
+signet stores sources, their runs and their items, the admin commands below
+manage sources, the server pulls `folder`, `git` and `signet2` sources and
+accepts pushes, and agents read the items through the tools
+([Reading adopted items](#reading-adopted-items)).
 
 - **Sources.** A source has an ID, a name, a description, an adapter
   (`signet2`, `git`, `folder` or `push`) and a mode: `canon` stays in sync,
@@ -953,7 +994,11 @@ The destination kinds:
   The server must offer OpenSSH's `posix-rename` SFTP extension, as
   OpenSSH's own server does: each object is written to a temporary file and renamed
   over its name. A temporary file a dropped connection left behind is
-  removed after a day.
+  removed after a day. The server keeps one SSH connection per stream open
+  between uploads. If something on the path has closed it while idle, the
+  operation is tried once more on a new connection, and the log says so
+  (below); a timeout, a refusal or a status from the server is never
+  retried that way.
 
 ```json
 "destinations": [
@@ -979,10 +1024,57 @@ bound, so a snapshot with an object above it fails that drill; drill it by
 hand with `--max-object`. Restore holds an object in memory, so size the host
 for the bound.
 
+The server logs each stream's destinations by name, kind and the class of
+error, never the error's own text (which can carry a URL, a server's
+message or a response body). The lines per destination are bounded,
+whatever the failures do:
+
+```text
+mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying
+mudhorn: backup: upload to offsite (sftp) still failing: auth (key refused) after 601 failed attempts in 10m0s; retrying
+mudhorn: backup: upload to offsite (sftp) shipped again after 734 failed attempts in 12m14s
+mudhorn: backup: upload to offsite (sftp) failing: network (connection closed); retrying (12 more failures since the last line)
+mudhorn: backup: upload to offsite (sftp) reconnected after a dropped connection (3 since start)
+```
+
+- A destination that starts failing is logged at once, unless a failing
+  line was logged for it in the last 10 minutes; then the failure is only
+  counted, and the next failing line says how many there were.
+- While it keeps failing, a change of class or detail is logged at most
+  every 10 minutes (`still failing`), with the attempts so far.
+- It shipping again is logged once for each failure that was logged.
+- The reconnect line is logged the first time and then at most every 10
+  minutes, with the count of successful reconnects since the server
+  started. It means a hop (a NAT, firewall or the provider) drops idle
+  connections, and the retry is covering for it.
+
+The stream comes first: a signet's slug, or `server` for `server.db`. A
+failure shows its latest class, except that `auth` isn't replaced by
+`network` or `timeout` until 15 minutes after the last attempt refused for
+auth. OpenSSH 9.8 and later penalise an address after a refused key (for
+up to 10 minutes) and drop its connections meanwhile, so without this a
+refused key would read as a network failure. The classes:
+
+| Class | Meaning | Details |
+| --- | --- | --- |
+| `timeout` | No answer within the operation's deadline | `no answer within the deadline` |
+| `network` | The connection failed | `connection refused`, `connection reset`, `connection closed`, `broken pipe`, `name not resolved`, `unreachable` |
+| `auth` | Credentials or keys refused or missing | an S3 status and code such as `403 AccessDenied`; `key refused`, `host key mismatch`; `credentials missing or invalid` |
+| `remote status` | The destination answered with an error | another S3 status and code, such as `503 SlowDown`; an SFTP status such as `permission denied` or `no space`; `destination root missing`; `sftp unavailable`; `unreadable listing` |
+| `local` | Mandalore's own side | `seal failing` (the stream's commits couldn't be sealed), `invalid destination`, `invalid object name`, `object over the limit` |
+| `backlog` | The destination's backlog went over its cap | `backlog dropped`, `waiting for a new generation` |
+| `other` | Anything else | none |
+
+An S3 detail names the error code only when it is one S3 defines; any
+other code is the server's own text and shows as the status alone.
+
+A failure of the shipper's own state (the spool or `upkeep.db`) logs
+`<stream>: backup: upload failing; retrying`, as before.
+
 The configuration names the secrets' variables, never their values. Give the
 values to the server's process environment from a secret store, and never write
 them to a file in the repository or the configuration
-([backup secrets](deployment.md#30-backup-secrets-in-progress-on-main-not-released)).
+([backup secrets](deployment.md#30-backup-secrets)).
 The server refuses to start when either is missing or invalid, when its
 identity isn't among `recipients`, or when the signing key's public key isn't
 among `verification_keys`. Keep the owner's offline identity off the server:
@@ -1060,7 +1152,10 @@ in flight to finish, at most 5 minutes, before they start.
 Each task keeps a health row: `ok`, `warn` or `fail`, since when, its last
 success, and a one-line message that never holds signet content or a path.
 `server status` shows them, and `/healthz` (loopback only) answers with the
-worst state: `ok`, `warn` or `fail`. The thresholds can be changed in an
+worst state: `ok`, `warn` or `fail`. The `backup` check runs every one to
+two minutes, and its clock starts at the first check that sees a
+destination unshipped, so its `warn` and `fail` can come a few minutes
+after the threshold. The thresholds can be changed in an
 optional `upkeep` section:
 
 | Field | Default | Meaning |
@@ -1072,7 +1167,11 @@ optional `upkeep` section:
 | `disk_fail_percent` | 2 | Less free than this fails |
 
 A failed drill or database check fails; a destination nothing has reached
-for the warn threshold warns. The adoption-sources threshold (3 runs) is
+for the warn threshold warns. The `backup` check's message names the
+destination, how long it has been unshipped and, while it is failing, the
+class of its latest error, as the log does: `backup to offsite failing for
+12m0s: network (connection closed)`. A failure that clears within a minute
+never shows there, since the check runs every one to two minutes; the log shows it. The adoption-sources threshold (3 runs) is
 fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
 tools](interface.md#the-30-mcp-tools)).
@@ -1147,7 +1246,10 @@ through its report.
   `probe-questions`: `probe`), each record named once (with its current
   revision IDs where the action changes it or proposes a change, and for a
   probe, one of the job's input records), at most one new state record or
-  name, and the limits. A refused report
+  name, and the limits. A `file` or new `state` action into a bounty with
+  no name refuses the report unless the same report describes the bounty;
+  describe actions apply first, wherever the report lists them (3.1.0,
+  #389). A refused report
   applies nothing. An action whose heads changed, or whose record isn't one
   of the bounty's current records, is dropped and counted.
 - **Applied and proposed.** `tidy` applies only revisions of an older

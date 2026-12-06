@@ -196,6 +196,7 @@ func TestCitationsCarryForward(t *testing.T) {
 // nothing, and refusals name the block.
 func TestBlockCitations(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	m := s.Typed()
 	doc := capture(t, m, "block-doc-1", fetchedPage("https://example.com/quince", "<p>q</p>", "Prune the quince after flowering."))
 	cites := &[]CiteWrite{{ChaincodeID: doc.ChaincodeID, Quote: str("after flowering")}}
@@ -329,6 +330,7 @@ func TestCitedSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	pucks := make([]PuckReceipt, len(sizes))
 	for i, n := range sizes {
 		s := scalingService(t).Typed()
+		nameBounty(t, s, orchard)
 		services[i] = s
 		seedRecords(t, s, n/10)
 		seedItems(t, s, n/10)

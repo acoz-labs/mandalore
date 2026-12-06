@@ -51,6 +51,9 @@ func (s *Service) ImportBookmarks(scope Scope, file, date string, items []Bookma
 		Body:   fmt.Sprintf("%d bookmarks from %s, imported without fetching; each is a bookmark chain code this record cites. Capture a page when an answer relies on it.", len(items), file),
 		Reason: "Bookmark import", Scope: &scope}
 	err := s.store.withLock(func() error {
+		if err := s.store.requireBounty(scope); err != nil {
+			return err
+		}
 		r, source, err := s.prepareRemember(w)
 		if err != nil {
 			return err

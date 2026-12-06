@@ -4,7 +4,8 @@
 and released once as 3.0.0 after the fifth. Each issue is a reviewed merge
 with its own plan; none releases on its own. Sizes are rough: **M** is about
 a week and one or two PRs, **L** two to three weeks and several PRs, **XL**
-a month or more, split into sub-issues.
+a month or more, split into sub-issues. 3.0.0 released all five (#383); the
+plan below is kept as it was decided.
 
 ## Decision
 

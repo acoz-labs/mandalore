@@ -342,63 +342,133 @@ func (s *Server) readBody(c Client, w http.ResponseWriter, r *http.Request) (bod
 }
 
 // closeOnRefusal closes the connection after a refusal (4xx or 5xx) of a
-// request whose body nobody read, so net/http never drains that body to
-// reuse the connection: an unauthenticated client's body is read by no one
-// (acceptance 8), and a slow one can't hold the connection while it's
-// drained. A refusal after the body was read, or of a request with no
-// body, keeps the connection (#336 review L2).
+// request whose body nobody read to its end, so net/http never drains that
+// body to reuse the connection: an unauthenticated client's body is read
+// by no one (acceptance 8), a slow one can't hold the connection while
+// it's drained, and the rest of a body refused part-read (too large, too
+// slow) stays unread (#387). A refusal after the whole body was read, or
+// of a request with no body, keeps the connection (#336 review L2).
+//
+// The refusal's reply is held until the handler returns and then sent
+// whole, framed by Content-Length: net/http writes a chunked reply's last
+// chunk only after the handler, too late for a connection taken over to
+// close it, and a proxy turns that cut-off reply into a 502, so a client
+// never saw its 401 (#387).
 type closeOnRefusal struct {
 	http.ResponseWriter
 	body    *readMark
 	hasBody bool
 	refused bool
+	started bool // the reply's header went out
+	code    int
+	reply   bytes.Buffer
 }
 
+// maxRefusalBytes bounds a held refusal's body; the server's own refusals
+// are a line or a small JSON envelope. More is dropped, the reply still
+// framed.
+const maxRefusalBytes = 64 << 10
+
+// refusalWriteDeadline bounds sending a refusal to a peer that doesn't
+// read it, and refusalLinger how long its connection stays half-closed
+// for the peer to read the reply before it is closed.
+const (
+	refusalWriteDeadline = 10 * time.Second
+	refusalLinger        = 500 * time.Millisecond
+)
+
 func (c *closeOnRefusal) WriteHeader(code int) {
-	if code >= 400 && c.hasBody && !c.body.read.Load() {
-		c.refused = true
+	if c.refused {
+		return
+	}
+	if code >= 400 && !c.started && c.hasBody && !c.body.ended.Load() {
+		c.refused, c.code = true, code
 		c.Header().Set("Connection", "close")
 		// net/http otherwise reads up to 256 KiB of an unread body after
 		// the reply to keep the connection, Connection: close or not;
 		// full duplex skips that read.
 		_ = http.NewResponseController(c.ResponseWriter).EnableFullDuplex()
+		return
+	}
+	if code >= 200 {
+		c.started = true
 	}
 	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *closeOnRefusal) Write(p []byte) (int, error) {
+	if !c.refused {
+		c.started = true
+		return c.ResponseWriter.Write(p)
+	}
+	n := min(len(p), maxRefusalBytes-c.reply.Len())
+	c.reply.Write(p[:n])
+	if n < len(p) {
+		return n, io.ErrShortWrite
+	}
+	return n, nil
 }
 
 // Unwrap lets http.ResponseController reach the server's writer.
 func (c *closeOnRefusal) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
-// finish runs after the handler. A refusal whose body nobody read takes
-// the connection over and closes it once the reply is flushed: net/http
-// would otherwise close the request body, which reads up to 256 KiB of it
-// to keep the connection.
+// finish runs after the handler and sends a held refusal. If the body
+// still isn't read to its end, it then takes the connection over and
+// closes it: net/http would otherwise close the request body, which reads
+// up to 256 KiB of it to keep the connection. It closes as net/http does:
+// the write side first, so the peer reads the whole reply rather than a
+// reset caused by the unread body, and the connection after
+// refusalLinger, with no wait here and nothing read.
 func (c *closeOnRefusal) finish() {
-	if !c.refused || c.body.read.Load() {
+	if !c.refused {
 		return
 	}
+	// The handler has returned, so the body can't be read further now.
+	closing := !c.body.ended.Load()
 	rc := http.NewResponseController(c.ResponseWriter)
-	if rc.Flush() != nil {
+	if closing {
+		// Before the first write: past net/http's buffers, a write to a
+		// peer that doesn't read would otherwise block for good.
+		_ = rc.SetWriteDeadline(time.Now().Add(refusalWriteDeadline))
+	}
+	c.Header().Set("Content-Length", strconv.Itoa(c.reply.Len()))
+	c.Header().Del("Transfer-Encoding")
+	c.ResponseWriter.WriteHeader(c.code)
+	_, _ = c.ResponseWriter.Write(c.reply.Bytes())
+	if !closing {
 		return
 	}
-	if conn, _, err := rc.Hijack(); err == nil {
-		_ = conn.Close()
+	sent := rc.Flush() == nil
+	conn, _, err := rc.Hijack()
+	if err != nil {
+		return
 	}
+	if cw, ok := conn.(interface{ CloseWrite() error }); sent && ok && cw.CloseWrite() == nil {
+		time.AfterFunc(refusalLinger, func() { _ = conn.Close() })
+		return
+	}
+	_ = conn.Close()
 }
 
-// readMark notes whether anything read a request's body.
+// readMark notes whether a request's body was read to its end.
 type readMark struct {
 	io.ReadCloser
-	read atomic.Bool
+	ended atomic.Bool
 }
 
 func (m *readMark) Read(p []byte) (int, error) {
-	m.read.Store(true)
-	return m.ReadCloser.Read(p)
+	n, err := m.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		m.ended.Store(true)
+	}
+	return n, err
 }
 
 // Flush passes through for event streams.
 func (c *closeOnRefusal) Flush() {
+	if c.refused {
+		return
+	}
 	if f, ok := c.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}

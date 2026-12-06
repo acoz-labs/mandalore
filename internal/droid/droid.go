@@ -717,6 +717,15 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			}
 			return err
 		}
+		// A describe names the bounty before the fixes that need a name
+		// (#389), wherever the report lists it.
+		rank := func(a Action) int {
+			if a.Kind == KindDescribe {
+				return 0
+			}
+			return 1
+		}
+		slices.SortStableFunc(fixes, func(a, b Action) int { return cmp.Compare(rank(a), rank(b)) })
 		for _, f := range fixes {
 			t := ts[f.RecordID]
 			switch {
@@ -731,12 +740,18 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				out.Applied = append(out.Applied, r.ID)
 			case f.Kind == KindState:
 				scope := bounty
+				if err := b.RequireBounty(scope); err != nil {
+					return inputError("writing the state record", err)
+				}
 				r, err := b.Remember(memory.Write{Kind: "project-state", Scope: &scope, Summary: f.Summary, Body: f.Body, Basis: "inference", Reason: reason(f.Reason)})
 				if err != nil {
 					return inputError("writing the state record", err)
 				}
 				out.Applied = append(out.Applied, r.ID)
 			case f.Kind == KindFile:
+				if err := b.RequireBounty(bounty); err != nil {
+					return inputError("filing "+f.RecordID, err)
+				}
 				mv, err := b.Move(memory.MoveWrite{RecordID: f.RecordID, Scope: bounty, ContentHeads: f.ContentHeads, MoveHeads: f.MoveHeads, Reason: reason(f.Reason)})
 				if errors.Is(err, memory.ErrStaleHeads) {
 					out.Stale++ // its moves changed
@@ -1170,6 +1185,9 @@ func Decide(ctx context.Context, m *memory.Service, proposalID string, accept bo
 				}
 				out.ID = r.EventID
 			case KindFile:
+				if err := b.RequireBounty(*p.Action.Scope); err != nil {
+					return err
+				}
 				mv, err := b.Move(memory.MoveWrite{RecordID: p.Action.RecordID, Scope: *p.Action.Scope, ContentHeads: p.Action.ContentHeads,
 					MoveHeads: append([]string{}, p.Action.MoveHeads...), Reason: reason})
 				if errors.Is(err, memory.ErrStaleHeads) {

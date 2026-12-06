@@ -106,7 +106,7 @@ type Write struct {
 	Body           string          `json:"body"`
 	Basis          string          `json:"basis" jsonschema:"Allowed values: user-direction, observation, inference, import. Use user-direction for a convention or correction confirmed by the user; put explanatory prose in reason, not basis."`
 	Reason         string          `json:"reason"`
-	Scope          *Scope          `json:"scope,omitempty" jsonschema:"For a correction, preserve the original scope from recall/history. Omission selects signet-wide scope, not the original project/account scope automatically."`
+	Scope          *Scope          `json:"scope,omitempty" jsonschema:"For a correction, preserve the original scope from recall/history. Omission selects signet-wide scope, not the original project/account scope automatically. A project, account or task scope must be a named bounty (bounty_save names a new one); an unnamed one is refused."`
 	RecordID       string          `json:"record_id,omitempty" jsonschema:"For a correction, the original record_id (record-...) from recall/history; supply together with supersedes. Omit both only for genuinely new knowledge, never to bypass validation with a duplicate/test record."`
 	Supersedes     []string        `json:"supersedes,omitempty" jsonschema:"For a correction, current revision IDs (revision-...) belonging to record_id, not record IDs. Supply record_id too. Inspect the record's history (get over MCP) after validation errors rather than guessing IDs or creating another record."`
 	Sensitivity    string          `json:"sensitivity,omitempty" jsonschema:"Allowed values: public, private, sensitive, restricted. Defaults to private. Do not use low or high (those are confidence values)."`
@@ -121,6 +121,9 @@ type Write struct {
 	// DerivedFrom is memory_save's derived_from: the adopted item the
 	// record's evidence comes from, at the hash the agent read.
 	DerivedFrom *DerivedFrom `json:"-"`
+	// Links is memory_save's links (#392): typed links from the record
+	// saved to other records, added in the save's transaction.
+	Links []LinkWrite `json:"-"`
 }
 
 // DerivedFrom names an adopted item and the content hash the agent read
@@ -168,6 +171,7 @@ func textWithin(value string, maxBytes int) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= maxBytes && !strings.ContainsRune(value, '\x00')
 }
 
+// Remember saves or corrects a record, without idempotency; the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) Remember(input Write) (Revision, error) {
 	return s.remember(input, nil)
 }
@@ -176,6 +180,7 @@ func (s *Service) Remember(input Write) (Revision, error) {
 // fresh source verification under the same lock as publication. The callback
 // must be read-only and must not invoke another locking memory mutation.
 // Ordinary Remember keeps accepting historical citations without this guarantee.
+// As with Remember, the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) RememberFromFoundling(input Write, verify func() error) (Revision, error) {
 	if input.ExternalOrigin == nil || verify == nil {
 		return Revision{}, errors.New("foundling promotion requires origin and source verification")
@@ -288,6 +293,15 @@ func (s *Service) prepareRemember(input Write) (Revision, Source, error) {
 	if err := checkCites(input.Cites); err != nil {
 		return Revision{}, Source{}, err
 	}
+	if input.Links != nil {
+		if s.store.db == nil {
+			return Revision{}, Source{}, invalidInput("links need a signet.db signet")
+		}
+		if err := checkLinkInput(input.RecordID, input.Links); err != nil {
+			return Revision{}, Source{}, err
+		}
+		r.link = &linkSpec{links: input.Links}
+	}
 	if err := checkRevisionInput(r); err != nil {
 		return Revision{}, Source{}, err
 	}
@@ -308,6 +322,9 @@ type Hit struct {
 	Confidence string `json:"confidence"`
 	Volatility string `json:"volatility"`
 	DeviceID   string `json:"device_id"`
+	// Links is search's count of the record's shown links, both ways,
+	// capped at MaxLinkCount; other reads leave it out (#392).
+	Links int `json:"links,omitempty"`
 }
 
 // HitOf is a revision as a search hit.
@@ -463,7 +480,8 @@ func (s *Service) History(recordID string) ([]Revision, error) {
 	return s.store.History(recordID)
 }
 
-// AppendJournal records an entry; a scope must be a project, account or task.
+// AppendJournal records an entry; a scope must be a project, account or task,
+// and the named-scope check (RequireBounty, #389) is the caller's to run.
 func (s *Service) AppendJournal(kind, summary string, scope *Scope) (JournalEntry, error) {
 	if err := checkJournal(kind, summary, scope); err != nil {
 		return JournalEntry{}, err

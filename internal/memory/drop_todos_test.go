@@ -122,6 +122,7 @@ func TestStepSevenDropsTodos(t *testing.T) {
 	for _, withBlocks := range []bool{true, false} {
 		t.Run(fmt.Sprintf("todos blocks %v", withBlocks), func(t *testing.T) {
 			s := sqliteService(t)
+			nameBounty(t, s, orchard)
 			typed := s.Typed()
 			seedRecords(t, typed, 20)
 			seedItems(t, typed, 3)

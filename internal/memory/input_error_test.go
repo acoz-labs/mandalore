@@ -210,6 +210,8 @@ func TestCorrectionErrorsByFormat(t *testing.T) {
 			refused(t, s, "other record", correct(func(w *Write) { w.Supersedes = []string{other.ID} }), format.missing)
 			refused(t, s, "unknown record", correct(func(w *Write) { w.RecordID = "record-unknown" }), format.missing)
 			refused(t, s, "changed kind", correct(func(w *Write) { w.Kind = "decision" }), ErrInvalidInput, "check the record's history")
+			// Named, so the refusal is the correction's, not the scope's (#389).
+			nameBounty(t, s, Scope{Kind: "project", ID: "project-example"})
 			refused(t, s, "changed scope", correct(func(w *Write) { w.Scope = &Scope{Kind: "project", ID: "project-example"} }), ErrInvalidInput, "check the record's history")
 			if _, err := s.RememberIdempotent("correct", correct(func(*Write) {})); err != nil {
 				t.Fatal(err)

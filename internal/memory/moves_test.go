@@ -232,6 +232,7 @@ func TestMoveKeepsTheRecordAndReadsFollowIt(t *testing.T) {
 // #250 requirement 4: guards, in order, and nothing written on refusal.
 func TestMoveGuards(t *testing.T) {
 	bothFormats(t, func(t *testing.T, s *Service) {
+		nameBounty(t, s, scopeY)
 		r := saved(t, s, scopeX, "Copper Finch")
 		ok := MoveWrite{RecordID: r.RecordID, Scope: scopeY, ContentHeads: []string{r.ID}, MoveHeads: []string{}, Reason: "Misfiled"}
 		heads := func(n int) []string {
@@ -315,6 +316,7 @@ func TestMoveRefusesAContentConflictAndAWithdrawnRecord(t *testing.T) {
 // move and for a no-op, even after a later move.
 func TestMoveIdempotency(t *testing.T) {
 	s := fixture(t)
+	nameBounty(t, s, scopeY)
 	r := saved(t, s, scopeX, "Copper Finch")
 	in := MoveWrite{RecordID: r.RecordID, Scope: scopeY, ContentHeads: []string{r.ID}, MoveHeads: []string{}, Reason: "Misfiled"}
 	first, err := s.MoveIdempotent("key-move-first", in)

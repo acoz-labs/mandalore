@@ -65,6 +65,78 @@ func TestCreedGetAndResource(t *testing.T) {
 	}
 }
 
+// The served Creed names Mandalore's themed terms with their tools (#381),
+// and the initialize instructions point at them. The section is wording:
+// revision 2 of version 9, as is revision 3's sentence on naming a new
+// bounty first (#389), so a harness fitted to version 9 is not told to
+// refit, at session start or on its first prompt.
+func TestCreedNamesServedWithoutRefit(t *testing.T) {
+	if creed.Version != 9 || creed.Revision != 4 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 4 of version 9; update it with the Creed", creed.Version, creed.Revision)
+	}
+	sig := testfixture.NewServerSignet(t, "creednames")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	if got := session.InitializeResult().Instructions; got != creed.Instructions(true) || !strings.Contains(got, "Themed names (signet, mission log, bounty, puck, …) are defined in the Creed's Names section.") {
+		t.Errorf("instructions: %s", got)
+	}
+	r := okResult(t, session, "creed_get", map[string]any{})
+	if r["creed_version"] != float64(9) || r["revision"] != float64(4) {
+		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
+	}
+	text := r["text"].(string)
+	start, end := strings.Index(text, "\n## Names\n"), strings.Index(text, "\n## Capabilities\n")
+	if what := strings.Index(text, "\n## What Mandalore is\n"); what < 0 || start < what || end < start {
+		t.Fatalf("no Names section between \"What Mandalore is\" and \"Capabilities\":\n%s", text)
+	}
+	bullets := strings.Split(text[start:end], "\n- ")
+	for _, n := range []struct {
+		name  string
+		tools []string
+	}{
+		{"**signet**", []string{"memory_save", "search", "get", "signet_status"}},
+		{"**mission log**", []string{"journal_add", "search"}},
+		{"**bounty**", []string{"bounty_list", "bounty_prime", "bounty_save", "attachment_save"}},
+		{"**puck**", []string{"puck_save"}},
+		{"**chain code**", []string{"chaincode_capture"}},
+		{"**foundling**", []string{"search", "get", "signet_status"}},
+		{"**the droid**", nil},
+		{"**the Creed** and **the Armorer**", []string{"creed_get"}},
+	} {
+		i := slices.IndexFunc(bullets, func(b string) bool { return strings.HasPrefix(b, n.name+":") })
+		if i < 0 {
+			t.Errorf("the Names section has no %s", n.name)
+			continue
+		}
+		for _, tool := range n.tools {
+			if !strings.Contains(bullets[i], "`"+tool+"`") {
+				t.Errorf("%s doesn't name %s:\n%s", n.name, tool, bullets[i])
+			}
+		}
+	}
+	for _, want := range []string{"**holotable**", `in: ["journal"]`, "Accept either name from the user, and answer in whichever the user uses."} {
+		if !strings.Contains(text[start:end], want) {
+			t.Errorf("the Names section lacks %s", want)
+		}
+	}
+	fitted := map[string]any{"shape": "text", "creed_version": 9}
+	for _, in := range []map[string]any{{"event": "session-start"}, {"event": "prompt", "prompt": "check the mission log", "session": "names-session-1"}} {
+		for k, v := range fitted {
+			in[k] = v
+		}
+		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
+			t.Errorf("%v: a harness fitted to version 9 was told about the Creed:\n%s", in["event"], got)
+		}
+	}
+	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
+		t.Errorf("fit: %v", fit)
+	}
+	// The positive control: an older version is still told to refit.
+	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 8}); !strings.Contains(got, "Mandalore's Creed changed (v8 → v9); refit this harness: call creed_get.") {
+		t.Errorf("version 8 wasn't told to refit:\n%s", got)
+	}
+}
+
 // Calls are counted per installation, signet, day, tool and event, with
 // errors, and flushed to server.db; nothing a client sent is stored, and an
 // unknown tool name counts as "other".
@@ -431,7 +503,9 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 		t.Fatalf("the Creed has no %s duty", id)
 		return "", nil
 	}
-	bounty := map[string]any{"kind": "project", "id": "orchard"}
+	// Not the orchard, which startOAuth names (#389): this bounty is named
+	// below.
+	bounty := map[string]any{"kind": "project", "id": "fruit-trees"}
 
 	// The harness's hooks, wired from the duties.
 	name, args := duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
@@ -497,7 +571,7 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	// Upkeep proposes withdrawing the decision; the next session start on
 	// the bounty raises it, and the harness puts it to the user and
 	// records the answer.
-	proposal := proposeWithdrawal(t, e.server.signets["/mcp"], saved["record_id"].(string), memory.Scope{Kind: "project", ID: "orchard"})
+	proposal := proposeWithdrawal(t, e.server.signets["/mcp"], saved["record_id"].(string), memory.Scope{Kind: "project", ID: "fruit-trees"})
 	name, args = duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
 	if _, text := call(t, session, name, args); !strings.Contains(text, "1 upkeep proposals are open for this bounty") {
 		t.Fatalf("session start with a proposal: %s", text)
@@ -547,6 +621,7 @@ type toolCall struct {
 // everyToolCall is a call of every tool a write client is served, in an
 // order where each succeeds, on the garden bounty; callers check that it
 // covers what the server lists.
+// everyToolCall needs the garden bounty named before it is called (#389).
 func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []toolCall {
 	t.Helper()
 	garden := map[string]any{"kind": "project", "id": "garden"}
@@ -559,7 +634,7 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		return st["content_heads"].([]any), st["visibility_heads"].([]any), r["record"].(map[string]any)["move_heads"].([]any)
 	}
 	label := func(id, project string) map[string]any {
-		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Garden", "description": "The garden.", "reason": "Named in a test"}}
+		return map[string]any{"request_id": id, "label": map[string]any{"scope": map[string]any{"kind": "project", "id": project}, "name": "Allotment", "description": "The allotment.", "reason": "Named in a test"}}
 	}
 	return []toolCall{
 		{"creed_get", func() map[string]any { return map[string]any{} }, false},
@@ -569,7 +644,9 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		}, true},
 		{"search", func() map[string]any { return map[string]any{"query": "cedar beds"} }, false},
 		{"get", func() map[string]any { return map[string]any{"id": rec} }, false},
-		{"bounty_save", func() map[string]any { return label("acc4-request-0000003", "garden") }, false},
+		// The move below needs its destination named (#389); the caller
+		// named the garden.
+		{"bounty_save", func() map[string]any { return label("acc4-request-0000003", "allotment") }, false},
 		{"bounty_list", func() map[string]any { return map[string]any{"query": "garden"} }, false},
 		{"bounty_prime", func() map[string]any { return map[string]any{"scope": garden} }, false},
 		{"memory_save", func() map[string]any { return saveArgs("acc4-request-0000004", "A second record") }, false},
@@ -600,6 +677,11 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		{"chaincode_capture", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000015", "content": "IyBCZWRz", "media_type": "text/markdown", "filename": "beds.md"}
 		}, false},
+		// Last, so no earlier answer shows the link.
+		{"memory_link", func() map[string]any {
+			to := okResult(t, session, "memory_save", saveArgs("acc4-request-0000016", "Cedar lasts ten years"))["record_id"]
+			return map[string]any{"request_id": "acc4-request-0000017", "from": rec, "to": to, "type": "because"}
+		}, false},
 		{"puck_render", func() map[string]any {
 			r := okResult(t, session, "puck_save", map[string]any{"request_id": "acc4-request-0000012", "puck": map[string]any{"scope": garden, "title": "Layout",
 				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "bed1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20}}}}}})
@@ -612,6 +694,7 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 // signet_status says search is keyword-only.
 func TestEveryToolAnswersWithTheEmbedderDown(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "acceptance4")
+	nameBounties(t, sig, "garden")
 	f := newFakeEndpoint(t)
 	f.down.Store(true)
 	srv, h, _ := startServer(t, embedConfig(t, f, "synthetic-v1", sig))

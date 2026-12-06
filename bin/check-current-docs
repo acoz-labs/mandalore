@@ -2,8 +2,9 @@
 """Check that the current docs present no to-do, plugin install or 2.x
 checkout command as current behaviour (#376 acceptance 2).
 
-It reads the README, the 3.0.0 release notes and every repository page the
-README's Documentation list links, except a page marked 2.x: its entry ends
+It reads the README, the 3.0.0 release notes, the current version's
+release notes (docs/releases/<VERSION>.md, when VERSION is past 3.0.0)
+and every repository page the README's Documentation list links, except a page marked 2.x: its entry ends
 in "(2.x)" and its first paragraph after the title starts with
 "> This page describes 2.x". Each paragraph is matched with whitespace
 collapsed and case ignored, so a command wrapped across lines is caught.
@@ -12,12 +13,23 @@ A region between <!-- removed-behaviour --> and <!-- /removed-behaviour -->
 is skipped only directly under an allowed heading, at most one region per
 heading; the check prints every skipped span.
 
+A README that describes an unreleased version may carry a
+not-yet-released note (<!-- unreleased-note -->); 3.0.0's release commit
+removed the last one. Any such note must be gone when a release candidate
+is accepted: the acceptance receipt runs bin/ci with RELEASE_ARTIFACT set
+to the candidate's identity (bin/sdlc-evidence sets it whenever a receipt
+names an artifact; the documented validation receipt names none, so it is
+empty there), so the release stops there, before publication. As a
+backstop it must also be gone once v<VERSION> is a tag in the repository
+at the root. Remove it in the release commit.
+
 Usage: bin/check-current-docs [--root DIR]
        bin/check-current-docs --controls   (plant one fault per copy; each must fail)
 """
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -47,6 +59,7 @@ ALLOWED = {
 }
 OPEN, CLOSE = "<!-- removed-behaviour -->", "<!-- /removed-behaviour -->"
 BANNER = "> This page describes 2.x"
+NOTE = "<!-- unreleased-note -->"
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)(\s*\(2\.x\))?")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 
@@ -58,6 +71,12 @@ def pages(root):
     if not match:
         raise SystemExit("check-current-docs: the README has no Documentation section")
     current, old = ["README.md", NOTES], []
+    version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
+    notes = f"docs/releases/{version}.md"
+    if notes != NOTES:
+        if not os.path.isfile(os.path.join(root, notes)):
+            raise SystemExit(f"check-current-docs: VERSION is {version} but {notes} is missing")
+        current.append(notes)
     for target, marked in LINK.findall(match.group(1)):
         path = target.split("#")[0]
         if "://" in target or not path.endswith(".md"):
@@ -75,9 +94,50 @@ def banner(root, path):
     return bool(rest) and rest[0].startswith(BANNER)
 
 
-def check(root):
+def git_env(ceiling=None):
+    """The environment for this script's git: no inherited GIT_* variable
+    (a hook's GIT_DIR would point git at another repository), no system or
+    global configuration, and optionally a ceiling git won't search above."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    if ceiling:
+        env["GIT_CEILING_DIRECTORIES"] = ceiling
+    return env
+
+
+def tagged(root, version, ceiling=None):
+    """Whether v<version> is a tag in the Git repository at root."""
+    try:
+        result = subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/tags/v{version}"],
+                                capture_output=True, text=True, timeout=30, env=git_env(ceiling))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def released_note(root, ceiling=None, artifact=None):
+    """A failure when the README keeps its not-yet-released note while a
+    candidate is being accepted (RELEASE_ARTIFACT) or its version is tagged."""
+    if artifact is None:
+        artifact = os.environ.get("RELEASE_ARTIFACT", "")
+    readme = open(os.path.join(root, "README.md"), encoding="utf-8").read()
+    try:
+        version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
+    except OSError:
+        return []
+    if NOTE not in readme:
+        return []
+    if artifact:
+        return [f"README.md: the not-yet-released note is still there, but a release candidate ({artifact}) is being accepted; remove it in the release commit"]
+    if tagged(root, version, ceiling):
+        return [f"README.md: the not-yet-released note is still there, but v{version} is tagged; remove it"]
+    return []
+
+
+def check(root, ceiling=None, artifact=None):
     failures, skipped = [], []
     current, old = pages(root)
+    failures += released_note(root, ceiling, artifact)
     for path in old:
         if not banner(root, path):
             failures.append(f"{path}: listed as 2.x but its first paragraph isn't '{BANNER} …'")
@@ -165,6 +225,7 @@ CONTROLS = [
     ("a checkout command wrapped across lines", "README.md", append("First run `mandalore signet\nbind --repository DIR`."), "signet bind"),
     ("a capitalised To-dos as a feature", "README.md", append("To-Dos track what is left."), "to-?dos?"),
     ("a checkout command in the notes outside a region", NOTES, append("Check it with mandalore memory recall."), "mandalore memory"),
+    ("a plugin install in the current version's notes", "CURRENT_NOTES", append("Install it with /plugin install mandalore."), "plugin install"),
     ("a marker in the README", "README.md", append(f"{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
     ("an unclosed marker in the notes", NOTES, lambda s: s[:s.rindex(CLOSE)] + s[s.rindex(CLOSE) + len(CLOSE):], "never closed"),
     ("a region under a heading not allowed", NOTES, append(f"## Other\n\n{OPEN}\nNothing.\n{CLOSE}"), "outside an allowed heading"),
@@ -178,14 +239,84 @@ CONTROLS = [
 ]
 
 
+def copy_tree(root, copy):
+    for page in os.listdir(root):
+        if (page.endswith(".md") or page == "VERSION") and os.path.isfile(os.path.join(root, page)):
+            shutil.copy(os.path.join(root, page), copy)
+    shutil.copytree(os.path.join(root, "docs"), os.path.join(copy, "docs"))
+
+
+def tag_copy(copy, version):
+    """Make the copy a Git repository whose only commit is tagged v<version>."""
+    git = ["git", "-C", copy, "-c", "user.name=check", "-c", "user.email=check@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "control"], ["tag", f"v{version}"]):
+        subprocess.run(git + args, check=True, capture_output=True, timeout=30, env=git_env(os.path.dirname(copy)))
+
+
+def without_note(s):
+    start, end = s.index(NOTE), s.index("<!-- /unreleased-note -->") + len("<!-- /unreleased-note -->")
+    return s[:start] + s[end:].lstrip("\n")
+
+
+# Controls for the note, both ways: (name, change to the README, tag the
+# version, RELEASE_ARTIFACT, must fail).
+ARTIFACT = "mandalore:" + "0" * 40 + ":sha256:" + "0" * 64
+NOTE_CONTROLS = [
+    ("the note kept while a candidate is accepted", None, False, ARTIFACT, True),
+    ("the note kept after the version is tagged", None, True, "", True),
+    ("the note in a validation receipt (RELEASE_ARTIFACT empty), untagged", None, False, "", False),
+    ("the note removed while a candidate is accepted", without_note, False, ARTIFACT, False),
+    ("the note removed and the version tagged", without_note, True, "", False),
+]
+
+
 def controls(root):
     bad = 0
-    for name, path, plant, reason in CONTROLS:
+    version = open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip()
+    for name, plant, tag, artifact, must_fail in NOTE_CONTROLS:
         with tempfile.TemporaryDirectory() as copy:
-            for page in os.listdir(root):
-                if page.endswith(".md") and os.path.isfile(os.path.join(root, page)):
-                    shutil.copy(os.path.join(root, page), copy)
-            shutil.copytree(os.path.join(root, "docs"), os.path.join(copy, "docs"))
+            copy_tree(root, copy)
+            readme = os.path.join(copy, "README.md")
+            text = open(readme, encoding="utf-8").read()
+            if NOTE not in text:  # after the release removed it, plant one
+                title, _, rest = text.partition("\n")
+                text = f"{title}\n\n{NOTE}\n> Not released yet.\n<!-- /unreleased-note -->\n{rest}"
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write(plant(text) if plant else text)
+            if tag:
+                tag_copy(copy, version)
+            failed = any("not-yet-released note" in failure for failure in check(copy, os.path.dirname(copy), artifact)[0])
+            if failed != must_fail:
+                print(f"check-current-docs control '{name}': {'passed' if not failed else 'failed'}, but must {'fail' if must_fail else 'pass'}", file=sys.stderr)
+                bad += 1
+            else:
+                print(f"check-current-docs control '{name}': {'fails' if must_fail else 'passes'} as planned")
+    # A GIT_DIR in the environment (as in a Git hook) must not redirect the
+    # controls' git into another repository.
+    with tempfile.TemporaryDirectory() as decoy:
+        subprocess.run(["git", "init", "-q", decoy], check=True, capture_output=True, timeout=30, env=git_env())
+        saved = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = os.path.join(decoy, ".git")
+        try:
+            with tempfile.TemporaryDirectory() as copy:
+                copy_tree(root, copy)
+                tag_copy(copy, version)
+        finally:
+            if saved is None:
+                del os.environ["GIT_DIR"]
+            else:
+                os.environ["GIT_DIR"] = saved
+        refs = subprocess.run(["git", "-C", decoy, "for-each-ref"], capture_output=True, text=True, timeout=30, env=git_env()).stdout
+        if refs.strip():
+            print(f"check-current-docs control 'a GIT_DIR in the environment': the controls wrote to it: {refs.strip()}", file=sys.stderr)
+            bad += 1
+        else:
+            print("check-current-docs control 'a GIT_DIR in the environment': left untouched as planned")
+    for name, path, plant, reason in CONTROLS:
+        if path == "CURRENT_NOTES":
+            path = f"docs/releases/{version}.md"
+        with tempfile.TemporaryDirectory() as copy:
+            copy_tree(root, copy)
             target = os.path.join(copy, path)
             before = open(target, encoding="utf-8").read()
             after = plant(before)
@@ -195,7 +326,7 @@ def controls(root):
                 continue
             with open(target, "w", encoding="utf-8") as f:
                 f.write(after)
-            failures, _, _, _ = check(copy)
+            failures, _, _, _ = check(copy, os.path.dirname(copy), "")
             if not any(reason in failure for failure in failures):
                 print(f"check-current-docs control '{name}' passed or failed for another reason: {failures}", file=sys.stderr)
                 bad += 1

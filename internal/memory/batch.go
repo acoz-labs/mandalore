@@ -26,7 +26,7 @@ func (s *Service) Batch(fn func(b *Batch) error) error {
 	return s.store.withLock(func() error { return fn(&Batch{s: &c}) })
 }
 
-// Remember saves or corrects a record, as Service.Remember does.
+// Remember saves or corrects a record, as Service.Remember does; the named-scope check (RequireBounty, #389) is the caller's to run.
 func (b *Batch) Remember(in Write) (Revision, error) {
 	r, source, err := b.s.prepareRemember(in)
 	if err != nil {
@@ -38,7 +38,7 @@ func (b *Batch) Remember(in Write) (Revision, error) {
 	return r, nil
 }
 
-// Move moves a record, as Service.Move does.
+// Move moves a record, as Service.Move does; the named-scope check (RequireBounty, #389) is the caller's to run.
 func (b *Batch) Move(in MoveWrite) (MoveReceipt, error) {
 	m, receipt, err := b.s.prepareMove(in)
 	if err != nil || m == nil {

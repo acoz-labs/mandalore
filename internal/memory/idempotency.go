@@ -28,6 +28,8 @@ type writeIntent struct {
 	Attachment *AttachmentReceipt `json:"attachment,omitempty"`
 	// Chaincode is chaincode_capture's receipt.
 	Chaincode *ChaincodeReceipt `json:"chaincode,omitempty"`
+	// Link is memory_link's receipt (#392).
+	Link *LinkReceipt `json:"link,omitempty"`
 }
 
 // ErrRequestMismatch means a key was reused with different input or author.
@@ -67,10 +69,10 @@ func (s *Service) intent(key, operation string, payload any) (string, string, er
 func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) {
 	var result Revision
 	err := s.store.withLock(func() error {
-		// A takeaway's puck joins the digest only when given, so every
-		// earlier digest stays the same.
+		// A takeaway's puck, cites, derived_from and links (#392) join the
+		// digest only when given, so every earlier digest stays the same.
 		var payload any = input
-		if input.Puck != nil || input.Cites != nil || input.DerivedFrom != nil {
+		if input.Puck != nil || input.Cites != nil || input.DerivedFrom != nil || input.Links != nil {
 			parts := []any{input}
 			if input.Puck != nil {
 				parts = append(parts, *input.Puck)
@@ -80,6 +82,9 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 			}
 			if input.DerivedFrom != nil {
 				parts = append(parts, map[string]any{"derived_from": *input.DerivedFrom})
+			}
+			if input.Links != nil {
+				parts = append(parts, map[string]any{"links": input.Links})
 			}
 			payload = parts
 		}
@@ -112,6 +117,11 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 				if input.Cites == nil && s.store.db != nil {
 					result.cite.dropped, err = readTx(s.store.db, func(q querier) ([]string, error) { return droppedCitations(q, result) })
 				}
+				if err == nil && input.Links != nil {
+					// and the links it added.
+					result.link = &linkSpec{links: input.Links}
+					result.link.ids, err = readTx(s.store.db, func(q querier) ([]string, error) { return savedLinkIDs(q, result.ID) })
+				}
 				return err
 			}
 			if !errors.Is(err, os.ErrNotExist) {
@@ -120,6 +130,9 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 			// The intent is already written, so a resumed save never reports
 			// invalid input or stale heads; break the error chain.
 			result.cite = &citeSpec{cites: input.Cites}
+			if input.Links != nil {
+				result.link = &linkSpec{links: input.Links}
+			}
 			if err := s.store.putSourcedLocked(&result, *intent.Source, nil, true); err != nil {
 				return fmt.Errorf("resume save: %v", err)
 			}
@@ -127,6 +140,11 @@ func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) 
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if input.Scope != nil {
+			if err := s.store.requireBounty(*input.Scope); err != nil {
+				return err
+			}
 		}
 		var source Source
 		result, source, err = s.prepareRemember(input)
@@ -168,6 +186,11 @@ func (s *Service) AppendJournalIdempotent(key, kind, summary string, scope *Scop
 		} else {
 			if !errors.Is(err, os.ErrNotExist) {
 				return err
+			}
+			if scope != nil {
+				if err := s.store.requireBounty(*scope); err != nil {
+					return err
+				}
 			}
 			entry = newJournalEntry(kind, summary, scope, s.author)
 			if err = validateJournalEntry(entry, s.store.deviceExists); err != nil {

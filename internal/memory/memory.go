@@ -113,7 +113,10 @@ type Revision struct {
 	Puck *PuckLink `json:"-"`
 	// cite is a save's citations, applied in the revision's transaction;
 	// nil for writes that don't make citations (imports, migration).
-	cite           *citeSpec
+	cite *citeSpec
+	// link is a save's links (#392), applied in the revision's
+	// transaction after the revision.
+	link           *linkSpec
 	VisibilityRefs *[]string      `json:"visibility_refs,omitempty"`
 	Version        int            `json:"schema_version"`
 	ID             string         `json:"id"`

@@ -54,8 +54,9 @@ entries.
 }
 ```
 
-- **`schema_version`** is the source database's schema version, for
-  reference. An import maps rows by column name onto its own schema.
+- **`schema_version`** is the source database's schema version. An import
+  maps rows by column name onto its own schema, and takes an archive from
+  schema 8 (every 3.0 and 3.1 release) or later; see the tables rule below.
 - **`tables`** names every exported table, with its file, row count and its
   columns in order.
 - **`files`** lists every entry after the manifest, in archive order, with
@@ -106,8 +107,11 @@ An import writes nothing unless every check passes:
   of the declared size, and, as it streams, the declared SHA-256 (a blob's
   is its name);
 - no entry the manifest doesn't declare;
-- the tables: exactly the importing schema's exported tables, each with
-  exactly its columns and types;
+- the tables: exactly the exported tables of the importing schema, less
+  those a later schema step added (an archive from schema 8 has no
+  `record_links` or `link_events`, which schema 9 added in 3.2), each with
+  exactly its columns and types. An archive older than schema 8, or newer
+  than the importing build, is refused;
 - each blob at most 100 MiB, the blob ceiling, in the manifest and in its
   row, its file's size against the row before it is read, and one blob file
   per row;
@@ -117,7 +121,8 @@ An import writes nothing unless every check passes:
   foreign key;
 - after rebuilding the derived tables, the whole revision graph by the 2.x
   rules: every revision, its device and sources, and every record's
-  visibility events and moves. An archive of a signet with a graph fault,
+  visibility events and moves, and every record link and its events by the
+  rules `memory_link` applies. An archive of a signet with a graph fault,
   such as a parent in another record, is refused (#301).
 
 It builds the new `signet.db` in one transaction, rebuilds the derived tables,

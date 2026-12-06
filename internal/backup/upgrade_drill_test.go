@@ -13,7 +13,7 @@ import (
 // stepSixTodos turns the rig's latest signet into one at schema step 6
 // holding a to-do: step 7 drops the to-do tables (#366), so they come
 // back as step 1 made them, with step 3's indexes, and step 8's board
-// index (#357) goes.
+// index (#357) and step 9's link tables (#392) go.
 func stepSixTodos(t *testing.T, raw *sql.DB) {
 	t.Helper()
 	tx, err := raw.Begin()
@@ -39,7 +39,9 @@ CREATE TABLE todo_versions (
 ) STRICT;
 CREATE INDEX todos_by_scope ON todos(scope);
 CREATE INDEX todo_versions_by_todo ON todo_versions(todo_id);
-DROP INDEX board_changes_by_element;`); err != nil {
+DROP INDEX board_changes_by_element;
+DROP TABLE link_events;
+DROP TABLE record_links;`); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"todos", "todo_versions"} {

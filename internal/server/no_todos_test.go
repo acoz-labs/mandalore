@@ -113,6 +113,7 @@ func todoRows(t *testing.T, g *signet) (blocks, search int) {
 // TestNoMigrationOrImportMakesATodo.
 func TestNoWritePathMakesATodo(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "notodowrites")
+	nameBounties(t, sig, "garden")
 	s, h, _ := startServer(t, droidConfig(t, sig))
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	g := s.signets["/mcp"]

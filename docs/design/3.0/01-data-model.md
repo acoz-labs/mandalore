@@ -259,6 +259,22 @@ The rules are 2.x's, unchanged, only stored differently:
 `record_state` is a cache: `mandalore signet check` rebuilds it from history
 and compares.
 
+**Record links** (schema 9, #392, 3.2). `record_links (link_id, from_record,
+to_record, type, note, write_id, created_at)` holds a typed link between two
+records (`depends-on`, `because`, `refines`, `contradicts`, `see-also`),
+with an optional one-line note of at most 256 bytes; `from_record` can't
+equal `to_record`, and `created_at` is its write's time. `link_events
+(event_id, link_id, parent_id, action, reason, write_id)` withdraws a link:
+each event names the one before it (`parent_id`, unique), so a link's
+events form one chain, and a link is current while it has no withdrawal.
+Both tables are history: append-only and key-guarded. A link names
+records, not revisions, so a correction or a move keeps it; it is shown
+only while both its records are visible (a record in a content or move
+conflict is visible; a visibility conflict is not). The database
+check refuses an unknown type, a misdated link, a note or reason the write
+path would refuse, an event chain that forks or repeats an action, and two
+current links with the same records and type.
+
 #### Journal
 
 ```sql
@@ -710,6 +726,16 @@ the table, which for `puck_blocks` (history, key-guarded, referenced by
 behaviour, and a retired block's row still needs its type. No write makes
 either value, and the database check refuses a `todos` block that isn't
 removed, so import and `migrate verify` refuse one too.
+
+Schema 9 (#392, 3.2) adds the record-link tables above, with indexes
+`record_links_by_from (from_record, link_id)` and `record_links_by_to
+(to_record, link_id)` for a record's paged links and counts,
+`record_links_by_pair (from_record, to_record, type)` for the duplicate
+check, and `link_events_by_link (link_id)`. Every released 3.0 and 3.1
+signet is at schema 8 and upgrades by adding them; no stored row
+changes. A 3.1 binary refuses a schema-9 signet, so rolling back means
+restoring the `pre-v9` snapshot the upgrade took, which loses every link
+and every other write made since.
 
 ### Mapping from every 2.x signet object
 

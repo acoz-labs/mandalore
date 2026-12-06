@@ -37,6 +37,7 @@ func indexExact(t *testing.T, s *Service) {
 // sequence number, and get shows live blocks in page order.
 func TestPuckCreateChangeAndRead(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	rec, err := s.Typed().Remember(Write{Kind: "decision", Summary: "Prune in late winter", Body: "Before bud break.", Basis: "user-direction", Reason: "test", Scope: &orchard})
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +111,7 @@ func TestPuckCreateChangeAndRead(t *testing.T) {
 // Idempotent retry, request conflicts and the refusals.
 func TestPuckSaveRules(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	in := PuckWrite{Scope: &orchard, Title: str("Notes"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>a</p>"), Sanitized: []Removal{{What: "script", Count: 1}}}}}
 	first := savePuck(t, s, "puck-retry-00001", in)
 	again := savePuck(t, s, "puck-retry-00001", in)
@@ -176,6 +178,7 @@ func TestPuckSaveRules(t *testing.T) {
 // A puck holds at most MaxPuckBlocks live blocks.
 func TestPuckBlockLimit(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	r := savePuck(t, s, "puck-limit-00000", PuckWrite{Scope: &orchard, Title: str("Many")})
 	for i := 0; i < MaxPuckBlocks/MaxBlocksPerSave; i++ {
 		blocks := make([]BlockWrite, MaxBlocksPerSave)
@@ -213,6 +216,7 @@ func TestBetween(t *testing.T) {
 // puck isn't archived; the index always equals one rebuilt from history.
 func TestPuckTextInSearch(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	r := savePuck(t, s, "puck-search-0001", PuckWrite{Scope: &orchard, Title: str("Irrigation"), Blocks: []BlockWrite{
 		{Type: "html", HTML: str("<p>The drip line runs at dawn for <strong>twenty</strong> minutes.</p><ul><li>quince</li><li>medlar</li></ul>")},
 	}})
@@ -287,6 +291,7 @@ func TestPuckTextInSearch(t *testing.T) {
 // from; get on the puck lists it. A bad link saves nothing.
 func TestTakeawaysLinkBack(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	r := savePuck(t, s, "puck-takeaway-01", PuckWrite{Scope: &orchard, Title: str("Session"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>Notes</p>")}}})
 	block := r.Blocks[0].BlockID
 	w := Write{Kind: "decision", Summary: "Net the cherries", Body: "Before they colour.", Basis: "user-direction", Reason: "test", Scope: &orchard,
@@ -323,6 +328,7 @@ func TestTakeawaysLinkBack(t *testing.T) {
 // A bounty lists its unarchived pucks, most recently changed first.
 func TestBountyPucks(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard, Scope{Kind: "project", ID: "elsewhere"})
 	a := savePuck(t, s, "puck-bounty-0001", PuckWrite{Scope: &orchard, Title: str("A")})
 	b := savePuck(t, s, "puck-bounty-0002", PuckWrite{Scope: &orchard, Title: str("B")})
 	savePuck(t, s, "puck-bounty-0003", PuckWrite{Scope: &Scope{Kind: "project", ID: "elsewhere"}, Title: str("C")})
@@ -361,6 +367,7 @@ func TestPuckSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	targets := make([]target, len(sizes))
 	for i, n := range sizes {
 		s := scalingService(t).Typed()
+		nameBounty(t, s, orchard)
 		services[i] = s
 		for k := range n {
 			r, err := s.SavePuckIdempotent(fmt.Sprintf("seed-puck-%06d", k), PuckWrite{Scope: &orchard, Title: str(fmt.Sprintf("Puck %d", k)), Blocks: []BlockWrite{
@@ -416,6 +423,7 @@ func TestPuckSaveCostDoesNotGrowWithSignet(t *testing.T) {
 // conflict; the same input replays.
 func TestPuckDigestCoversRawHTML(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	save := func(raw string) error {
 		clean := "<p>x</p>"
 		_, err := s.Typed().SavePuckIdempotent("puck-raw-digest-01", PuckWrite{Scope: &orchard, Title: str("Raw"), Blocks: []BlockWrite{{Type: "html", HTML: &clean, RawHTML: &raw}}})

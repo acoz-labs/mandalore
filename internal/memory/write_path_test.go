@@ -59,6 +59,7 @@ func recordHeads(t *testing.T, s *Service, recordID string) VisibilityState {
 // history after them all (#301, #320).
 func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 	s := scalingService(t)
+	nameBounty(t, s, Scope{Kind: "project", ID: "project-elsewhere"})
 	seedRecords(t, s, 40)
 	ctx := context.Background()
 	if _, _, err := s.store.graph(); err != nil { // fill it once
@@ -139,7 +140,7 @@ func TestAdvancedCacheMatchesFreshValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCurrentCache("journal")
-	if _, err := s.NameScope(ScopeLabelWrite{Scope: elsewhere, Name: "Elsewhere", Description: "A synthetic project.", Reason: "Synthetic name"}); err != nil {
+	if _, err := s.NameScope(ScopeLabelWrite{Scope: Scope{Kind: "project", ID: "project-named-later"}, Name: "Named later", Description: "A synthetic project.", Reason: "Synthetic name"}); err != nil {
 		t.Fatal(err)
 	}
 	requireCurrentCache("label")
@@ -230,6 +231,7 @@ func TestSaveWorkDoesNotGrowWithSignet(t *testing.T) {
 	var fresh, corrected []saveWork
 	for _, n := range []int{500, 5000} {
 		s := scalingService(t)
+		nameBounty(t, s, Scope{Kind: "project", ID: "project-moved"})
 		seeded := seedRecords(t, s, n)
 		if _, _, err := s.store.graph(); err != nil {
 			t.Fatal(err)
@@ -268,9 +270,10 @@ func TestSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	}
 	sizes := []int{500, 5000}
 	services := make([]*Service, len(sizes))
+	targets := make([][]LinkWrite, len(sizes))
 	for i, n := range sizes {
 		services[i] = scalingService(t)
-		seedRecords(t, services[i], n)
+		targets[i] = sixteenLinks(seedRecords(t, services[i], n))
 		timeWrites(t, services[i], n, 3) // warm the cache and connections
 	}
 	const rounds, per = 7, 5
@@ -280,7 +283,12 @@ func TestSaveCostDoesNotGrowWithSignet(t *testing.T) {
 		for i, s := range services {
 			start := time.Now()
 			for k := 0; k < per; k++ {
-				if _, err := s.RememberIdempotent(NewID("request"), syntheticWrite(100000+r*per+k)); err != nil {
+				w := syntheticWrite(100000 + r*per + k)
+				if k == 0 {
+					// One save a round carries the most links a save may (#392).
+					w.Links = targets[i]
+				}
+				if _, err := s.RememberIdempotent(NewID("request"), w); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -296,5 +304,50 @@ func TestSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	t.Logf("a save at 5,000 records costs %.2f× one at 500 (%s vs %s)", ratio, medians[1], medians[0])
 	if ratio > 2 {
 		t.Fatalf("a save at 5,000 records costs %.1f× one at 500 (%s vs %s)", ratio, medians[1], medians[0])
+	}
+}
+
+// sixteenLinks links to sixteen seeded records that stay visible and
+// unconflicted, the most links a save may carry.
+func sixteenLinks(seeded []Revision) []LinkWrite {
+	var out []LinkWrite
+	for i := 11; len(out) < MaxLinks; i++ {
+		if d := i % 10; d == 1 || d == 2 || d == 6 || d == 9 {
+			out = append(out, LinkWrite{To: seeded[i].RecordID, Type: "depends-on"})
+		}
+	}
+	return out
+}
+
+// A link write reads the same rows at any signet size: its targets'
+// state rows and the current links between its records (#392).
+func TestLinkWorkDoesNotGrowWithSignet(t *testing.T) {
+	if raceEnabled {
+		t.Skip("run on a plain build by bin/ci's write-scaling step")
+	}
+	var saves, adds []int64
+	var saveWorks []saveWork
+	for _, n := range []int{500, 5000} {
+		s := scalingService(t)
+		seeded := seedRecords(t, s, n)
+		w := syntheticWrite(n)
+		w.Links = sixteenLinks(seeded)
+		before := work.linkRows.Load()
+		saveWorks = append(saveWorks, countSave(t, s, w))
+		saves = append(saves, work.linkRows.Load()-before)
+		before = work.linkRows.Load()
+		if _, err := s.Link(LinkAdd{From: seeded[1].RecordID, To: seeded[6].RecordID, Type: "refines"}); err != nil {
+			t.Fatal(err)
+		}
+		adds = append(adds, work.linkRows.Load()-before)
+	}
+	t.Logf("link rows: a 16-link save %d, a memory_link add %d; the save's work %+v", saves[0], adds[0], saveWorks[0])
+	if saves[0] != saves[1] || adds[0] != adds[1] || saveWorks[0] != saveWorks[1] {
+		t.Fatalf("a link write's work grows with the signet: saves %v, adds %v, %+v vs %+v", saves, adds, saveWorks[0], saveWorks[1])
+	}
+	// Each counter counts something: the save's 16 targets' state rows,
+	// and the add's two ends' (no current link stands between them).
+	if saves[0] != MaxLinks || adds[0] != 2 {
+		t.Fatalf("link rows read: save %d, add %d", saves[0], adds[0])
 	}
 }

@@ -383,6 +383,20 @@ type unshipped struct {
 	since map[string]time.Time
 }
 
+// shipperOf is a stream's shipper: a signet's by slug, server.db's as
+// "server"; nil without a backup.
+func (s *Server) shipperOf(stream string) *backup.Shipper {
+	if stream == serverdb.HealthScopeServer {
+		return s.serverShip
+	}
+	for _, g := range s.signets {
+		if g.config.Slug == stream {
+			return g.ship
+		}
+	}
+	return nil
+}
+
 // backupHealth checks a stream against the thresholds: something unshipped
 // for backupWarn warns and for backupFail fails, and no shipped snapshot for
 // snapshotFail fails.
@@ -426,11 +440,18 @@ func (s *Server) backupHealth(ctx context.Context, stream string) *upkeep.Result
 			s.pending.since[k] = now
 		}
 		if since, ok := s.pending.since[k]; ok {
+			msg := fmt.Sprintf("backup to %s %s for %s", dest, state, now.Sub(since).Round(time.Minute))
+			// The destination's latest failure, by class: never its text.
+			if ship := s.shipperOf(stream); ship != nil {
+				if f, failing := ship.Failing(dest); failing {
+					msg += ": " + f.Failure.Summary()
+				}
+			}
 			switch age := now.Sub(since); {
 			case age >= t.backupFail:
-				set(serverdb.HealthFail, fmt.Sprintf("backup to %s %s for %s", dest, state, age.Round(time.Minute)))
+				set(serverdb.HealthFail, msg)
 			case age >= t.backupWarn:
-				set(serverdb.HealthWarn, fmt.Sprintf("backup to %s %s for %s", dest, state, age.Round(time.Minute)))
+				set(serverdb.HealthWarn, msg)
 			}
 		}
 		last := s.started

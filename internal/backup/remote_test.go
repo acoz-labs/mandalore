@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -177,6 +179,12 @@ type fakeSFTP struct {
 	addr      string
 	hostKey   ssh.PublicKey
 	clientPEM []byte
+	// handshakes counts completed SSH handshakes, accepts TCP connections.
+	handshakes, accepts *atomic.Int64
+	// refuseKey makes the server refuse the client's key from now on.
+	refuseKey *atomic.Bool
+	// dropAll closes every open connection, as a hop dropping idle flows.
+	dropAll func()
 }
 
 // sftpOptions vary the fake: a server that also holds an ECDSA host key
@@ -184,6 +192,15 @@ type fakeSFTP struct {
 // an in-memory file system rooted at /, as a chrooted account sees.
 type sftpOptions struct {
 	ecdsaToo, inMemory bool
+	// refuseWrites serves an in-memory file system whose writes fail with
+	// this status message (permission denied).
+	refuseWrites string
+	// noSubsystem refuses the SFTP subsystem.
+	noSubsystem bool
+	// penalty drops every new connection for this long after a refused
+	// key, alternating a reset and a close, as OpenSSH 9.8 and later do
+	// (PerSourcePenalties).
+	penalty time.Duration
 }
 
 func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
@@ -203,10 +220,13 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 	if err != nil {
 		t.Fatal(err)
 	}
+	handshakes, accepts, refuseKey := &atomic.Int64{}, &atomic.Int64{}, &atomic.Bool{}
+	var penalisedUntil atomic.Int64
 	cfg := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-		if string(key.Marshal()) == string(allowed.Marshal()) {
+		if string(key.Marshal()) == string(allowed.Marshal()) && !refuseKey.Load() {
 			return nil, nil
 		}
+		penalisedUntil.Store(time.Now().Add(o.penalty).UnixNano())
 		return nil, os.ErrPermission
 	}}
 	cfg.AddHostKey(hostSigner)
@@ -222,8 +242,12 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 		cfg.AddHostKey(ecSigner)
 	}
 	var mem sftp.Handlers
-	if o.inMemory {
+	if o.inMemory || o.refuseWrites != "" {
 		mem = sftp.InMemHandler()
+	}
+	if o.refuseWrites != "" {
+		mem.FilePut = refusingWriter{o.refuseWrites}
+		mem.FileCmd = refusingCmd{mem.FileCmd, o.refuseWrites}
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -232,15 +256,19 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var open []net.Conn
-	// Cleanup closes any connection a client left open, so a leak can't
-	// hang the test, then waits for every server goroutine.
-	t.Cleanup(func() {
-		l.Close()
+	dropAll := func() {
 		mu.Lock()
 		for _, c := range open {
 			c.Close()
 		}
+		open = nil
 		mu.Unlock()
+	}
+	// Cleanup closes any connection a client left open, so a leak can't
+	// hang the test, then waits for every server goroutine.
+	t.Cleanup(func() {
+		l.Close()
+		dropAll()
 		wg.Wait()
 	})
 	wg.Add(1)
@@ -250,6 +278,14 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 			c, err := l.Accept()
 			if err != nil {
 				return
+			}
+			n := accepts.Add(1)
+			if time.Now().UnixNano() < penalisedUntil.Load() {
+				if n%2 == 0 {
+					c.(*net.TCPConn).SetLinger(0) // a reset
+				}
+				c.Close()
+				continue
 			}
 			mu.Lock()
 			open = append(open, c)
@@ -262,6 +298,7 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 				if err != nil {
 					return
 				}
+				handshakes.Add(1)
 				defer conn.Close()
 				go ssh.DiscardRequests(reqs)
 				for nc := range chans {
@@ -275,10 +312,10 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 					}
 					go func() {
 						for req := range in {
-							ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp"
+							ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" && !o.noSubsystem
 							req.Reply(ok, nil)
 							if ok {
-								if o.inMemory {
+								if o.inMemory || o.refuseWrites != "" {
 									sftp.NewRequestServer(ch, mem).Serve()
 								} else if s, err := sftp.NewServer(ch); err == nil {
 									s.Serve()
@@ -291,7 +328,28 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 			}()
 		}
 	}()
-	return fakeSFTP{addr: l.Addr().String(), hostKey: hostSigner.PublicKey(), clientPEM: pem.EncodeToMemory(block)}
+	return fakeSFTP{addr: l.Addr().String(), hostKey: hostSigner.PublicKey(), clientPEM: pem.EncodeToMemory(block),
+		handshakes: handshakes, accepts: accepts, refuseKey: refuseKey, dropAll: dropAll}
+}
+
+// refusingWriter and refusingCmd fail every write with a status whose
+// message the test chooses, as a server's own text.
+type refusingWriter struct{ msg string }
+
+func (r refusingWriter) Filewrite(*sftp.Request) (io.WriterAt, error) {
+	return nil, &os.PathError{Op: "open", Path: r.msg, Err: syscall.EACCES}
+}
+
+type refusingCmd struct {
+	sftp.FileCmder
+	msg string
+}
+
+func (r refusingCmd) Filecmd(req *sftp.Request) error {
+	if req.Method == "Mkdir" {
+		return r.FileCmder.Filecmd(req)
+	}
+	return &os.PathError{Op: req.Method, Path: r.msg, Err: syscall.EACCES}
 }
 
 // fakeSFTPDestination serves dir over a fake SFTP server.

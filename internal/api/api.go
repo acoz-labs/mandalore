@@ -71,6 +71,8 @@ type Receipt struct {
 	RecordID        string `json:"record_id,omitempty"`
 	DurableLocally  bool   `json:"durable_locally"`
 	Synchronization string `json:"synchronization"`
+	// LinkIDs are the links a memory_remember added (#392).
+	LinkIDs []string `json:"link_ids,omitempty"`
 }
 type RecallInput struct {
 	Query       string        `json:"query,omitempty" jsonschema:"Words or identifiers; empty lists current memory in the selected scope (maximum 2048 bytes)."`
@@ -100,7 +102,7 @@ type JournalInput struct {
 type JournalWrite struct {
 	Kind    string        `json:"kind"`
 	Summary string        `json:"summary"`
-	Scope   *memory.Scope `json:"scope,omitempty" jsonschema:"The project, account or task scope (topic) this work belongs to. Omit for signet-wide work."`
+	Scope   *memory.Scope `json:"scope,omitempty" jsonschema:"The project, account or task scope (topic) this work belongs to, named first with bounty_save; an unnamed one is refused. Omit for signet-wide work."`
 }
 type PrimeInput struct {
 	Scope       memory.Scope `json:"scope" jsonschema:"The project, account or task scope (topic) to load; find it with bounty_list."`
@@ -173,7 +175,8 @@ var operations = []Operation{
 	operation("memory_journal", "Search recent semantic journal entries, not authoritative current facts or raw transcripts.", true, func(_ context.Context, s *memory.Service, in JournalInput) (memory.Page[memory.JournalEntry], error) {
 		return s.JournalPage(in.Query, in.Scope, number(in.Limit, 5))
 	}),
-	operation("memory_remember", "Save to the selected signet; does not attempt Git delivery. Store a confirmed fact, preference, decision, procedure, project-state, entity, commitment or research-claim. Basis: user-direction, observation, inference or import. Recall before adding duplicates. Never store secrets."+correctionGuidance, false, remember),
+	operation("memory_remember", "Save to the selected signet; does not attempt Git delivery. Store a confirmed fact, preference, decision, procedure, project-state, entity, commitment or research-claim. Basis: user-direction, observation, inference or import. Recall before adding duplicates. Never store secrets."+correctionGuidance+" links adds typed links from this record to other existing records (direction from this record → to): "+memory.LinkTypesText()+".", false, remember),
+	operation("memory_link", LinkDescription, false, link),
 	operation("memory_name_scope", nameScopeDescription, false, nameScope),
 	operation("memory_move", moveDescription, false, moveRecord),
 	operation("memory_journal_append", "Journal to the selected signet; does not attempt Git delivery. Append a concise account of actual work and decisions, not transcripts or secrets. Do not journal a read-only task.", false, appendJournal),

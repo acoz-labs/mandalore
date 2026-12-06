@@ -163,7 +163,9 @@ evaluation.
   user-directed one, or one of another kind, is proposed or dropped);
   `file` moves only a signet-wide record into the job's own bounty;
   `describe` only names a bounty that has no name. A filing where several
-  bounties fit is a proposed `file` naming the bounty.
+  bounties fit is a proposed `file` naming the bounty. From 3.1.0 a `file`
+  or new `state` record needs the bounty named: by an earlier name, or by
+  a `describe` in the same report, which applies first (#389).
 - **`organisation-audit` proposes `file` and `note`**: a `note` is a
   finding with no action (a catch-all bounty, near-duplicate names); accepting
   it records the user's answer and applies nothing. Merging or renaming

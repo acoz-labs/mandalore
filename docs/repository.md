@@ -400,11 +400,44 @@ Document any required deviation in `docs/development.md`.
   any schema upgrade fails ("signet schema N; this binary reads N+1 only
   after upgrading it") until the server's first upload after start, which
   begins a generation at the new schema (`TestDrillAcrossTheTodoDrop`).
+- A deadline set on a connection the code keeps between operations must
+  be cleared when the operation ends. The SFTP store set one per operation
+  and never cleared it, so each kept connection closed itself a minute
+  later and every upload after an idle minute failed once (#391). A test
+  of a kept connection idles past a shortened deadline and counts
+  handshakes: a retry alone would make the operation succeed.
+- An idle limit measured through Colima's port forwarding can be the
+  client's own timeout: check sshd's log for who closed the connection and
+  move the client's deadline to see whether the failure follows it (#391
+  step 0 first blamed the forwarder).
+- Backup failures reach logs, health messages and status only as a
+  `backup.Failure` (destination, kind, class and a fixed-vocabulary
+  detail), never as an error's text: Go's `*url.Error` carries the request
+  URL, an S3 body or an SFTP status message is server-chosen text. A new
+  store error gets a sentinel or type that `classify` maps; anything
+  unmapped renders as `other` with no detail (#391).
 - A new schema step also updates the backup drill's hand rollback
   (`stepSixTodos` in `internal/backup/upgrade_drill_test.go`), not only
   `stepIndexes`: it rolls the latest signet back to step 6 by hand, so a
   later step's index it leaves in place fails the reopen ("index … already
   exists"). `bin/ci` catches it, but only about 10 minutes in (#357).
+- A schema step that adds a table lists it in `tablesAddedBy`
+  (`internal/signetdb/schema.go`): import takes an archive from schema 8
+  on, wanting the importing schema's tables less `TablesAddedAfter` the
+  archive's version, so a missing entry refuses every older archive
+  (#392). The restore drill opens the restored signet with the current
+  schema before comparing tables, so a point from before an upgrade fails
+  with the schema message, not "no such table".
+- IDs are ULIDs: ordered by millisecond, random within one. A test that
+  needs one item to sort after another (a cursor, a "newer" link) waits
+  for the clock to pass the earlier ID's millisecond; items saved in one
+  call have no order between them (#392).
+- `indexed` (`internal/memory/query_plan_test.go`) reads any `SCAN` line
+  as a table scan; a query with a `VALUES` list, a CTE or a `LIMIT`
+  subquery shows `SCAN` lines for those, so its test strips them first
+  (`TestLinkQueriesUseTheirIndexes`). A count may use another index's
+  prefix (`record_links_by_pair` for `from_record`); a real scan of the
+  table still shows as `SCAN <alias>` (#392).
 
 ## Current delivery
 

@@ -15,7 +15,7 @@ container image yet: operators build it from `packaging/server`, and a published
 [server image](delivery.md#server-image) will follow in #188. The 2.x Claude
 plugin was never a release asset; it installed from the repository's
 marketplace and was removed after 3.0.0 (#229). The latest release is
-[3.0.0](releases/3.0.0.md), and the [release records](releases/) keep the
+[3.1.1](releases/3.1.1.md), and the [release records](releases/) keep the
 1.x and 2.x history, when 1.x releases also shipped native plugin packages. Publication does
 not automatically update an existing installation.
 
@@ -72,11 +72,11 @@ My Friday releases as compatible Mandalore updates just because they contain Go.
 
 ## Configuration and recovery
 
-### 3.0 backup secrets (in progress on `main`, not released)
+### 3.0 backup secrets
 
-The 3.0 server's backup (`internal/backup`) reads two secrets from the
-environment the operator gives the process. The `backup` section of the
-server configuration names the variables in `identity_env` and
+The 3.0 server's backup (`internal/backup`, shipped in 3.0.0) reads two
+secrets from the environment the operator gives the process. The `backup`
+section of the server configuration names the variables in `identity_env` and
 `signing_key_env` ([Backup](server.md#backup)); suggested names:
 
 - `MANDALORE_BACKUP_IDENTITY`: the server's age X25519 identity

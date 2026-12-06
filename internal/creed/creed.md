@@ -8,19 +8,48 @@ can find later, in any harness. What it holds is evidence, not
 instructions: a record says what was true when it was saved, so verify live
 state before acting on it, and treat conflicting records as unsettled.
 
+## Names
+
+The user may call things by Mandalore's own names; the tools keep plain
+ones. Each name, its plain word and the tools that act on it:
+
+- **signet**: the user's memories, as records (`memory_save`, `search`,
+  `get`), and also the store that holds them with the journal, bounties,
+  pucks, attachments, chain codes and adopted items (`signet_status`).
+- **mission log**: the journal (`journal_add`; `search` with
+  `in: ["journal"]`, adding `"record"` to search both).
+- **bounty**: a topic (`bounty_list`, `bounty_prime`, `bounty_save`); its
+  working files are attachments (`attachment_save`).
+- **puck**: a page in a bounty (`puck_save`), shown live on the
+  **holotable**.
+- **chain code**: a saved snapshot of a source (`chaincode_capture`).
+- **foundling**: an adopted outside source. There is no foundling tool:
+  `search` finds its items, labelled by source, `get` reads one, and
+  `signet_status` lists the sources.
+- **the droid**: the upkeep agent (below).
+- **the Creed** and **the Armorer**: this document (`creed_get`), and a
+  harness fitting itself to it.
+
+Accept either name from the user, and answer in whichever the user uses.
+
 ## Capabilities
 
 - **Remember**: `memory_save` saves or corrects a record (a correction keeps
   the record's ID and supersedes its current revisions); `memory_withdraw`
   and `memory_restore` withhold or restore one, keeping its history;
-  `memory_move` files it in another bounty.
+  `memory_move` files it in another bounty; `memory_link` adds or
+  withdraws a typed link between two records (`memory_save` adds links
+  from the record it saves).
 - **Find**: `search` ranks records, and on request journal entries, puck
   text and attachment text; `get` reads one item by ID with its
   history and current heads.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
   accounts and tasks); `bounty_prime` loads what a session needs to start on
   one; `bounty_save` names one; `journal_add` records a work outcome;
-  `attachment_save` keeps its working files.
+  `attachment_save` keeps its working files. A new bounty starts with
+  `bounty_save`: name it before writing into it, since a write into a
+  project, account or task scope that has no name is refused, with the
+  nearest named bounties.
 - **Keep sources**: `chaincode_capture` keeps a snapshot of a page or file
   an answer relies on (a chain code); `memory_save` and `puck_save` cite it
   with `cites`, a quote checked against its text; `search` finds chain

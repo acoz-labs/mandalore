@@ -38,7 +38,7 @@ var itemRules = []struct{ name, query string }{
 // checkItems lists every broken item rule as "<rule>: <id>".
 func checkItems(ctx context.Context, q querier) ([]string, error) {
 	out := []string{}
-	for _, r := range itemRules {
+	for _, r := range append(append([]struct{ name, query string }{}, itemRules...), linkRules()...) {
 		rows, err := q.QueryContext(ctx, r.query)
 		if err != nil {
 			return nil, err
@@ -57,6 +57,12 @@ func checkItems(ctx context.Context, q querier) ([]string, error) {
 	}
 	// Each citation of a chain code with text matches its range and quote.
 	broken, err := checkCitations(q)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, broken...)
+	// Link notes and reasons meet the write path's rules (#392).
+	broken, err = checkLinkText(ctx, q)
 	if err != nil {
 		return nil, err
 	}

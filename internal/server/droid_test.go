@@ -13,6 +13,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,7 +32,7 @@ func droidConfig(t *testing.T, sig testfixture.ServerSignet) Config {
 // ordinaryWrites are the writes a droid is refused, with arguments that
 // would succeed for an agent where that's easy to build.
 func ordinaryWrites() []string {
-	return []string{"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save"}
+	return []string{"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save"}
 }
 
 // Acceptance 5, the tidy part: a droid installation claims tidy, reads with
@@ -41,6 +42,7 @@ func ordinaryWrites() []string {
 // another with proposal_decide.
 func TestDroidTidyEndToEnd(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "tidy")
+	nameBounties(t, sig, "garden")
 	s, h, _ := startServer(t, droidConfig(t, sig))
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	garden := map[string]any{"kind": "project", "id": "garden"}
@@ -142,6 +144,7 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 // sees nor can call the droid tools; a read-only droid can't claim.
 func TestDroidRefusals(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "droidrefusals")
+	nameBounties(t, sig, "refusals")
 	s, h, _ := startServer(t, droidConfig(t, sig))
 	robot, agent := connect(t, h, "/mcp", droidToken), connect(t, h, "/mcp", writeToken)
 	listed := toolNamesOf(t, robot)
@@ -292,6 +295,24 @@ func TestDroidLimitsConfig(t *testing.T) {
 // with the read tools and reports it; the audit applies nothing.
 func TestDroidJobsEndToEnd(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "jobs")
+	// The garden holds a record and journal entries but has no name, as a
+	// scope written before 3.1.0 can (#389): the droid names it.
+	gardenScope := memory.Scope{Kind: "project", ID: "garden"}
+	m, err := memory.OpenServiceDB(sig.Database, memory.Authorship{DeviceID: sig.DeviceID, Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted, err := m.Typed().Remember(memory.Write{Kind: "fact", Summary: "The beds are cedar", Body: "Synthetic.", Basis: "observation", Reason: "Planted", Scope: &gardenScope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := m.AppendJournal("outcome", fmt.Sprintf("Oiled bed %d", i), &gardenScope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Close()
+	beds := planted.RecordID
 	s, h, _ := startServer(t, droidConfig(t, sig))
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	garden := map[string]any{"kind": "project", "id": "garden"}
@@ -303,11 +324,7 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 		}
 		return okResult(t, agent, "memory_save", a)["record_id"].(string)
 	}
-	beds := saved("jobs-request-0000001", "The beds are cedar", garden)
 	loose := saved("jobs-request-0000002", "Cedar oil comes from the timber yard", nil)
-	for i := 0; i < 5; i++ {
-		okResult(t, agent, "journal_add", map[string]any{"request_id": fmt.Sprintf("jobs-journal-%07d", i), "entry": map[string]any{"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": garden}})
-	}
 	g := s.signets["/mcp"]
 	// The total: the scheduled run at start may have queued some already.
 	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "4 jobs queued") {
@@ -438,6 +455,7 @@ func TestUnclaimedJobsWarnOnlyWithADroid(t *testing.T) {
 // upkeep's line and signet_status count what still waits.
 func TestDroidFindabilityEndToEnd(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "findability")
+	nameBounties(t, sig, "garden")
 	s, h, _ := startServer(t, droidConfig(t, sig))
 	agent, robot := connect(t, h, "/mcp", writeToken), connect(t, h, "/mcp", droidToken)
 	saved := okResult(t, agent, "puck_save", map[string]any{"request_id": "findability-e2e-000001", "puck": map[string]any{

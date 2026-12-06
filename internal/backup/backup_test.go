@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -1433,4 +1434,90 @@ func TestDrillSweepsOnlyStaleLeftovers(t *testing.T) {
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatal("a crashed drill's leftover stayed")
 	}
+}
+
+// #392: link rows and their events back up, restore identically, and the
+// drill passes with them present; a link changed since the shipped point
+// is a mismatch.
+func TestDrillCarriesLinks(t *testing.T) {
+	r := newRig(t, true)
+	m, err := memory.OpenServiceDB(r.path, memory.Authorship{DeviceID: "device-server", Actor: "Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []memory.Revision
+	for _, s := range []string{"Cedar lasts ten years", "Keep the cedar beds"} {
+		rev, err := m.Remember(memory.Write{Kind: "fact", Summary: s, Body: s + ".", Basis: "observation", Reason: "Seen"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, rev)
+	}
+	l, err := m.Link(memory.LinkAdd{From: recs[1].RecordID, To: recs[0].RecordID, Type: "because", Note: "It lasts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.WithdrawLink(l.LinkID, "Wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Link(memory.LinkAdd{From: recs[1].RecordID, To: recs[0].RecordID, Type: "depends-on"}); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	r.poll()
+	r.upload()
+	res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0)
+	if !res.OK {
+		t.Fatalf("drill with links: %+v", res)
+	}
+	restored := filepath.Join(t.TempDir(), "restored.db")
+	if _, err := Restore(ctx, r.store(), "primary", r.keys, Target{}, restored); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"record_links", "link_events"} {
+		a, b := rowsOf(t, r.path, table), rowsOf(t, restored, table)
+		if len(a) == 0 || strings.Join(a, "\n") != strings.Join(b, "\n") {
+			t.Fatalf("%s: restored %d rows, stored %d, or they differ", table, len(b), len(a))
+		}
+	}
+	raw, err := sql.Open("sqlite", "file:"+r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("DROP TRIGGER record_links_no_update; UPDATE record_links SET note = 'changed since' WHERE link_id = ?", l.LinkID); err != nil {
+		t.Fatal(err)
+	}
+	if res := Drill(ctx, r.cfg, r.keys, r.state, r.cfg.Destinations[0], "primary", r.path, true, 0); res.OK || !strings.Contains(strings.Join(res.Mismatches, " "), "record_links") {
+		t.Fatalf("the drill missed a changed link: %+v", res)
+	}
+}
+
+// rowsOf is a table's rows, in rowid order, as text.
+func rowsOf(t *testing.T, path, table string) []string {
+	t.Helper()
+	db, err := readOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(fmt.Sprintf("SELECT * FROM %q ORDER BY rowid", table))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var out []string
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprint(vals...))
+	}
+	return out
 }

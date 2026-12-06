@@ -501,3 +501,41 @@ removed checkout commands uses a 2.x binary.
 PR B: until it merges, nothing has happened. After it merges, reverting it
 restores the marketplace entry, and installs that kept the plugin update
 back to it.
+
+## Addendum: the README's not-yet-released note (PR A2)
+
+The requester asked for this after PR A merged; it has no separate plan
+review.
+
+- **README:** a short note at the top, between `<!-- unreleased-note -->`
+  markers, says 3.0.0 isn't released yet and links 2.5.1's README (at
+  `ccf89e8`, which points the docs at 2.5.1; the `v2.5.1` tag's README
+  still names 2.5.0) and the 2.5.1 record's install steps. The rest of
+  the README is unchanged.
+- **Release notes:** they gain a "Release checklist" section (they had
+  none) with one step: remove the note in the release commit.
+- **The check:** `bin/check-current-docs` fails while the note is there
+  and a release candidate is being accepted: the acceptance receipt
+  (`bin/sdlc-evidence`) runs `bin/ci` with `RELEASE_ARTIFACT` set to the
+  candidate's identity; it is set whenever a receipt names an artifact,
+  and the documented validation receipt names none, so it is empty there
+  (code review of PR A2, round 1). A release that kept the note stops at
+  acceptance, before publication, with no change to the SDLC-managed
+  release tooling. As a backstop it also fails once `v<VERSION>` is a
+  tag in the repository; a clone without tags fetched misses that one.
+- **Controls, both ways:** the note while a candidate is accepted fails;
+  the note with the version tagged fails; the note in a validation run,
+  untagged, passes; the note removed passes, both while a candidate is
+  accepted and with the version tagged. They
+  run on copies made Git repositories with one tagged commit, and plant
+  a note when the README has none, so they keep working after the
+  release removes it.
+- **Git isolation** (fresh-context review): every git call the script
+  makes drops inherited `GIT_*` variables and system and global
+  configuration, and the controls' calls stop at their temporary
+  copy (`GIT_CEILING_DIRECTORIES`). A control runs them with a `GIT_DIR`
+  pointing at a decoy repository and fails if anything lands there.
+- **Effect on open branches:** once `v3.0.0` is fetched, `bin/ci` fails
+  on any branch that still has the note, such as one based on `main`
+  before the release commit; merging `main` in after the release clears
+  it.

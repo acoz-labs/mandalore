@@ -110,7 +110,7 @@ const originIndexStep = 4
 var originIndexes = []string{"evidence_sources_by_origin_content", "revision_sources_by_source"}
 
 // stepIndexes are the indexes each schema step after the first adds.
-var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}}
+var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}, linksStep: linkIndexes}
 
 // attachmentStep is the step that adds attachment_text and the attachment,
 // chain-code and citation indexes (#330 PR 2).
@@ -128,7 +128,12 @@ const boardChangesStep = 8
 
 // stepTables are the tables each schema step after the first adds;
 // dropping one drops its triggers with it.
-var stepTables = map[int][]string{attachmentStep: {"attachment_text"}}
+var stepTables = map[int][]string{attachmentStep: {"attachment_text"}, linksStep: {"link_events", "record_links"}}
+
+// linksStep is the step that adds record_links and link_events (#392).
+const linksStep = 9
+
+var linkIndexes = []string{"record_links_by_from", "record_links_by_to", "record_links_by_pair", "link_events_by_link"}
 
 // tablesAfter are the tables the steps after step add.
 func tablesAfter(step int) []string {
@@ -296,6 +301,7 @@ func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 // refuses it, so rollback is the snapshot (the plan's Rollback).
 func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	s := sqliteService(t)
+	nameBounty(t, s, orchard)
 	if _, err := s.Typed().SavePuckIdempotent("schema-three-puck", PuckWrite{Scope: &Scope{Kind: "project", ID: "orchard"}, Title: str("Pucks"),
 		Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}}); err != nil {
 		t.Fatal(err)
@@ -417,4 +423,59 @@ func TestSchemaUpgradesToAttachmentText(t *testing.T) {
 	if _, err := sqlstore.Open(context.Background(), path, older); !errors.Is(err, sqlstore.ErrNewerSchema) {
 		t.Fatalf("a schema %d binary opened schema %d: %v", attachmentStep-1, attachmentStep, err)
 	}
+}
+
+// Step 9 (#392) upgrades a signet at step 8, the schema of every released
+// 3.x, in place: it adds the link tables, each append-only and key-guarded,
+// and their indexes, and changes no stored row. The upgrade snapshots the
+// file first, and a step-8 binary refuses the result, so rollback is the
+// snapshot.
+func TestSchemaUpgradesToRecordLinks(t *testing.T) {
+	s := sqliteService(t)
+	if _, err := s.Remember(syntheticWrite(1)); err != nil {
+		t.Fatal(err)
+	}
+	path := s.Root()
+	s.store.Close()
+	before := rollBack(t, path, linksStep-1)
+	upgraded, err := OpenDB(path, DBOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded.Close()
+	snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", path, latestSchema))
+	if len(snaps) != 1 {
+		t.Fatalf("no snapshot before step %d: %v", linksStep, snaps)
+	}
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	have := indexes(t, raw)
+	for _, name := range linkIndexes {
+		if !have[name] {
+			t.Errorf("index %s missing after step %d", name, linksStep)
+		}
+	}
+	if dumpTables(t, raw) != before {
+		t.Fatalf("step %d changed stored rows", linksStep)
+	}
+	for _, table := range []string{"record_links", "link_events"} {
+		var triggers int
+		if err := raw.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ?", table).Scan(&triggers); err != nil || triggers != 3 {
+			t.Fatalf("%s has %d triggers (want no-update, no-delete and the key guard): %v", table, triggers, err)
+		}
+	}
+	older := signetdb.Kind
+	older.Steps = older.Steps[:linksStep-1]
+	if _, err := sqlstore.Open(context.Background(), path, older); !errors.Is(err, sqlstore.ErrNewerSchema) {
+		t.Fatalf("a schema %d binary opened schema %d: %v", linksStep-1, linksStep, err)
+	}
+	// The snapshot is the step-8 signet, as a step-8 binary opens it.
+	old, err := sqlstore.Open(context.Background(), snaps[0], older)
+	if err != nil {
+		t.Fatalf("a schema %d binary can't open the snapshot: %v", linksStep-1, err)
+	}
+	old.Close()
 }

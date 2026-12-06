@@ -263,9 +263,9 @@ func (s *Server) readIngestBody(w http.ResponseWriter, r *http.Request) ([]byte,
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxIngestBody+1))
 	switch {
 	case err != nil:
-		// The deadline stays: net/http drains what's left of the body
-		// after the reply, and the deadline ends that drain, so a sender
-		// still trickling is cut off and its connection closed.
+		// The body isn't read to its end, so the refusal closes the
+		// connection without reading the rest (closeOnRefusal): a sender
+		// still trickling is cut off.
 		ingestFailure(w, http.StatusRequestTimeout, "input.invalid", "The body didn't arrive in time.")
 		return nil, false
 	case len(raw) > maxIngestBody:
