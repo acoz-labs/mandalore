@@ -26,6 +26,12 @@ var compileWords = strings.Fields("quince hedge cedar beds orchard pruning compo
 // of hubBacklinks of them. Rows go in directly, in one write, as
 // seedRecords writes them. It returns the record IDs and the bounties.
 func linkedSignet(t testing.TB, s *Service, n, links, hubBacklinks int, seed uint64) ([]string, []Scope) {
+	return seededSignet(t, s, n, links, hubBacklinks, seed, func(i int) int { return i % 21 })
+}
+
+// seededSignet is linkedSignet with record i placed in bounty bounty(i)
+// (0–19), or signet-wide for any other value.
+func seededSignet(t testing.TB, s *Service, n, links, hubBacklinks int, seed uint64, bounty func(int) int) ([]string, []Scope) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, 393))
 	var scopes []Scope
@@ -52,7 +58,7 @@ func linkedSignet(t testing.TB, s *Service, n, links, hubBacklinks int, seed uin
 			if i%10 == 0 {
 				w.Kind = "project-state"
 			}
-			if k := i % 21; k < 20 {
+			if k := bounty(i); k >= 0 && k < 20 {
 				w.Scope = &scopes[k]
 			}
 			r, src, err := c.prepareRemember(w)
@@ -291,4 +297,70 @@ func loadAverage() string {
 		return strings.Trim(strings.TrimSpace(string(out)), "{ }")
 	}
 	return "unknown"
+}
+
+// Performance, evaluation fix 2 (#393): the worst case of a compile with
+// a query and a scope is a big bounty where one common word matches
+// thousands of in-scope records, so both full-text reads fill their
+// 1,000-piece limits, the rerank takes its 100 records and the backfill
+// its 200 hits. 4,000 of the 5,000 records are in one bounty, the rest
+// signet-wide or in another; 15,000 links. Plain build only (bin/ci's
+// write-scaling step).
+func TestCompileLatencyOnABigBounty(t *testing.T) {
+	if raceEnabled {
+		t.Skip("run on a plain build by bin/ci's write-scaling step")
+	}
+	s := scalingService(t).Typed()
+	_, scopes := seededSignet(t, s, 5000, 15000, 0, 3, func(i int) int {
+		switch {
+		case i%5 != 4:
+			return 0
+		case i%10 == 4:
+			return 1
+		}
+		return -1
+	})
+	big := scopes[0]
+	budget, hops := 16384, 2
+	t.Logf("load average before the timed compiles: %s", loadAverage())
+	var times []time.Duration
+	inScope, pieces := 0, 0
+	for i := range 60 {
+		word := compileWords[i%len(compileWords)]
+		var all []searchindex.Hit
+		if _, err := readTx(s.store.db, func(q querier) (struct{}, error) {
+			var err error
+			all, err = searchindex.Keyword(bg, q, word, searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, Limit: 100000})
+			return struct{}{}, err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		mine := map[string]bool{}
+		for _, p := range all {
+			if p.Scope == scopeKey(big) {
+				mine[p.OwnerID] = true
+			}
+		}
+		// Every limit binds: both reads' 1,000 pieces, the rerank's 100
+		// in-scope records and the backfill's 200 hits.
+		if len(all) < 2*compileBackfillPieces || len(mine) < compileBackfillPieces {
+			t.Fatalf("%q matches %d pieces, %d in-scope records; the worst case needs %d and %d", word, len(all), len(mine), 2*compileBackfillPieces, compileBackfillPieces)
+		}
+		pieces += len(all)
+		inScope += len(mine)
+		began := time.Now()
+		r, err := s.Compile(CompileInput{Query: word, Scope: &big, BudgetBytes: &budget, Hops: &hops}, envelopeSize)
+		times = append(times, time.Since(began))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(r.Text, "Further hits: ") || envelopeSize(r) > budget {
+			t.Fatalf("%q: no backfill, or over budget:\n%.400s", word, r.Text)
+		}
+	}
+	t.Logf("query and scope, one common word in a 4,000-record bounty (mean %d matching pieces, %d matching in-scope records): p95 %v, max %v; load average %s",
+		pieces/60, inScope/60, p95(times).Round(time.Microsecond), slices.Max(times).Round(time.Microsecond), loadAverage())
+	if got := p95(times); got >= 200*time.Millisecond {
+		t.Errorf("memory_compile's big-bounty p95 %v, want under 200 ms", got)
+	}
 }

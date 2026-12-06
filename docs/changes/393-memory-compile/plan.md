@@ -863,6 +863,27 @@ review):
   ranker doesn't place among its current matches (a content or move
   conflict, or no match by its own terms) follows the reranked ones in
   BM25 order, still ahead of the in-scope records below the 100.
+- **One ranking per compile** (plan check M2): one ranked list at the
+  backfill's read limit (1,000 pieces for each read), reranked once. The
+  query seeds are its first five, with scores 1.0 down to 0.6, given
+  after the partition and the rerank (L5); the backfill walks the rest.
+  There is no separate seed read or rerank, which would disagree with the
+  backfill and double the cost. Without a scope, the seeds and backfill
+  read as on 189e9af.
+- **"Best 100 by BM25"** (L1) means Keyword's order: more of the query's
+  terms exact among the identifiers first, then a text match, then BM25,
+  then the item ID.
+- **Ties in the rerank** (L2) go by revision ID, as search's ranker breaks
+  them.
+- **Conflicts in the rerank's statistics** (L3): the ranker is called as
+  a scoped search calls it (the scope, exact), so a content- or
+  move-conflicted record among the 100 counts toward the term statistics
+  as in search, and, since search lists it as a conflict rather than a
+  match, follows the ranker's matches in BM25 order.
+- **Move-conflicted in-scope records** (L4) come from the in-scope read
+  itself: it asks for the scope's pieces and the pieces with no scope
+  (`searchindex.Filter.Unscoped`), keeping those whose placement names
+  the scope, so it doesn't depend on the all-scope read's limit.
 - **Packing is unchanged across the boundary**: the first record that
   doesn't fit in full switches the rest to summaries, whether it falls
   among the reranked 100 or after them.
@@ -884,8 +905,8 @@ review):
     a given set of current heads as `Store.Recall` does.
   - `CompileInput.Scope`'s schema text: a query searches every scope,
     the bounty's records first.
-- `internal/searchindex`: an exported comparator for Keyword's order, if
-  merging two reads needs one.
+- `internal/searchindex`: Keyword's order as an exported comparator, to
+  merge the two reads' in-scope pieces, and `Filter.Unscoped` (L4).
 - `internal/api/remember.go`: the tool description.
 - Tests: `compile_tiers_test.go` and a new golden file for query-only
   compiles, plus a seeds-and-scope golden, both recorded from 189e9af
@@ -932,7 +953,9 @@ review):
   identifiers, which builds the case cheaply).
 - No in-scope match: the all-scope order applies unchanged, with the same
   header shape.
-- All matches in scope: the same answer as 189e9af.
+- All matches in scope (plan check M1): the same records as 189e9af, in
+  the reranked order, so identical to 189e9af only where the two rankers
+  agree.
 - A record moved into the bounty counts as in, one moved out as out, and
   a move-conflicted record naming the bounty as in.
 - Ties keep Keyword's order, ending on item ID; a record with several
@@ -962,3 +985,16 @@ review):
 
 Before release: revert the PR. After release: a later release can restore
 the previous ordering with no data change, since compile writes nothing.
+
+### Departures during the build
+
+- **The determinism and budget property tests** gained query-and-scope
+  inputs with matches in other scopes, as the checklist asks; the budget
+  test now draws among four input shapes instead of three, so its random
+  inputs differ from 189e9af's.
+- **A big-bounty timing** (`TestCompileLatencyOnABigBounty`, in `bin/ci`'s
+  write-scaling step): 4,000 of 5,000 records in one bounty. At load
+  average about 1.5, one common word matching a mean of about 3,500
+  in-scope records (4,366 pieces in all) took p95 99 ms; the large-signet
+  worst case, half its compiles with a scope, rose from 47 ms to 84 ms.
+  Both against the 200 ms bound.
