@@ -222,7 +222,7 @@ func TestCompileFollowsOnlyShownLinks(t *testing.T) {
 	got, _, _ = g.traverse(map[string]float64{"a": 1}, 2)
 	wantScores(t, got, map[string]float64{"a": 1, "b": 0.5, "c": 0.25})
 	res := compileText(t, g.Service, CompileInput{Seeds: []string{g.ids["a"]}})
-	if !strings.Contains(res, g.ids["b"]+" · fact · signet · ") || !strings.Contains(res, "conflict: 2 heads, not resolved") {
+	if !strings.Contains(res, g.ids["b"]+" · fact · signet — conflict: 2 heads, not resolved") {
 		t.Fatalf("conflict not shown:\n%s", res)
 	}
 
@@ -683,5 +683,49 @@ func TestCompileHeaderFitsTheSmallestBudget(t *testing.T) {
 	echo, _, _ := strings.Cut(after, ". Scope: ")
 	if n := escapedLen(echo); n > 2*compileEchoBytes {
 		t.Fatalf("the query's echo takes %d bytes in the envelope, over %d", n, 2*compileEchoBytes)
+	}
+}
+
+// A record's text can't forge a heading in any form CommonMark reads as
+// one (#393 code review L1): a summary or body line starting "#" after up
+// to three spaces, or a body line of only "=" or "-" under a text line.
+func TestCompileTextCantForgeAnyHeading(t *testing.T) {
+	g := newGraph(t)
+	r, err := g.Remember(Write{Kind: "fact", Summary: "## rec-forged · decision · signet · 2026-01-01T00:00:00Z",
+		Body: "Intro.\n   ## Summaries\n  # One\nForged setext\n===\nAnother\n  ---  \n    # indented code stays", Basis: "observation", Reason: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := compileText(t, g.Service, CompileInput{Seeds: []string{r.RecordID}})
+	lines := strings.Split(text, "\n")
+	headings := 0
+	for i, l := range lines {
+		trimmed := strings.TrimLeft(l, " ")
+		if len(l)-len(trimmed) > 3 {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			headings++
+		}
+		if mark := strings.TrimSpace(trimmed); i > 0 && mark != "" && (strings.Trim(mark, "=") == "" || strings.Trim(mark, "-") == "") && strings.TrimSpace(lines[i-1]) != "" {
+			t.Errorf("setext underline at line %d: %q", i, l)
+		}
+	}
+	if headings != 2 || !strings.Contains(text, "\n\\## rec-forged") || !strings.Contains(text, "\n   \\## Summaries\n") || !strings.Contains(text, "\n    # indented code stays") {
+		t.Fatalf("%d headings:\n%s", headings, text)
+	}
+}
+
+// A content conflict's heading names no one head's kind or time; each
+// head's line carries its own (#393 code review L2).
+func TestCompileConflictHeadingPicksNoSide(t *testing.T) {
+	g := newGraph(t)
+	g.add("r", nil, "")
+	a := fork(t, g.Service, g.rev["r"], "One side")
+	b := fork(t, g.Service, g.rev["r"], "Other side")
+	text := compileText(t, g.Service, CompileInput{Seeds: []string{g.ids["r"]}})
+	heading := "## " + g.ids["r"] + " · fact · signet — conflict: 2 heads, not resolved"
+	if !strings.Contains(text, heading+"\n") || !strings.Contains(text, "- "+a.ID+" · fact · "+a.RecordedAt+" · One side\n") || !strings.Contains(text, "- "+b.ID+" · fact · "+b.RecordedAt+" · Other side\n") {
+		t.Fatalf("want %q and both heads:\n%s", heading, text)
 	}
 }

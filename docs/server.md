@@ -486,8 +486,11 @@ are corrected as things change.
   `links` count, and `linked` lists the records outside the bounty that
   its records' links reach within two hops, best first, each with the
   link lines that reached it (`→ type rec-…` outgoing, `← type rec-…`
-  incoming, at most five); a record in a content conflict is listed
-  without a summary. A bounty without links gets no counts and no `linked`
+  incoming, at most five). A conflicted record is marked `conflict` and
+  shows no side: a content conflict lists its `head_ids` instead of an
+  `id` and summary, and its `kind` only when every head has it; a move
+  conflict gives the contested `move_scopes` instead of a `scope`. A
+  bounty without links gets no counts and no `linked`
   section. A bounty of over a thousand records follows links from its
   first thousand and, if its records have links, sets `truncated`. The
   budget is a hard limit on the whole returned text, and
@@ -543,9 +546,12 @@ The answer fits `budget_bytes` (2,048–32,768, default 16,384), measured
 on the returned text. It opens with a header (the inputs and how many
 records came in full, as summaries and omitted), then the best records in
 full with their links inline, then one line each for the rest that fit.
-A record in a content conflict shows every head's summary, marked `not
-resolved`. Traversal is capped at 1,000 records expanded per hop and
-5,000 kept, and the header says when the cap was hit. A seed that isn't
+A record in a content conflict is marked `not resolved` and lists every
+head with its own kind, time and summary; a move conflict shows the
+contested scopes. A record's text can't make a Markdown heading: a line
+that would be one is escaped. Traversal expands at most 1,000 records per
+hop, and the answer keeps at most the best 5,000 reached; the header says
+when either cap applied. A seed that isn't
 a visible record is `input.invalid`.
 
 The same seeds or scope give the same bytes while memory is unchanged. A

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -419,7 +420,7 @@ func (s *Service) compileSeeds(g compileState, in CompileInput) (map[string]floa
 				continue
 			}
 			r := newReached(id, hs, st)
-			if r.newest.Kind == "project-state" {
+			if slices.ContainsFunc(r.heads, func(h Revision) bool { return h.Kind == "project-state" }) {
 				add(id, 1.0)
 				continue
 			}
@@ -475,6 +476,33 @@ func scopeText(s Scope) string {
 }
 
 // placeText is a record's scope, or its conflicting moves' scopes.
+// kind is the record's kind, or "" when its conflicting heads disagree
+// (#393 code review L2: nothing picks a side).
+func (r *reached) kind() string {
+	for _, h := range r.heads {
+		if h.Kind != r.heads[0].Kind {
+			return ""
+		}
+	}
+	return r.heads[0].Kind
+}
+
+// kindText is kind for a heading: the heads' kinds, sorted and joined,
+// when they disagree.
+func (r *reached) kindText() string {
+	if k := r.kind(); k != "" {
+		return k
+	}
+	var kinds []string
+	for _, h := range r.heads {
+		if !slices.Contains(kinds, h.Kind) {
+			kinds = append(kinds, h.Kind)
+		}
+	}
+	slices.Sort(kinds)
+	return strings.Join(kinds, " | ")
+}
+
 func (r *reached) placeText() string {
 	if r.place.Conflicted() {
 		var parts []string
@@ -531,12 +559,13 @@ func compileHeader(in CompileInput, hops, budget, full, summaries, omitted int, 
 func fullBlock(r *reached, edges []compileEdge, inSet map[string]bool) string {
 	var b strings.Builder
 	if len(r.heads) > 1 {
-		fmt.Fprintf(&b, "\n## %s · %s · %s · %s — conflict: %d heads, not resolved\n", r.id, r.newest.Kind, r.placeText(), r.newest.RecordedAt, len(r.heads))
+		// Each head with its own kind and time (#393 code review L2).
+		fmt.Fprintf(&b, "\n## %s · %s · %s — conflict: %d heads, not resolved\n", r.id, r.kindText(), r.placeText(), len(r.heads))
 		for _, h := range r.heads {
-			fmt.Fprintf(&b, "- %s %s\n", h.ID, oneLineText(h.Summary))
+			fmt.Fprintf(&b, "- %s · %s · %s · %s\n", h.ID, h.Kind, h.RecordedAt, oneLineText(h.Summary))
 		}
 	} else {
-		fmt.Fprintf(&b, "\n## %s · %s · %s · %s\n%s\n%s\n", r.id, r.newest.Kind, r.placeText(), r.newest.RecordedAt, oneLineText(r.newest.Summary), bodyText(r.newest.Body))
+		fmt.Fprintf(&b, "\n## %s · %s · %s · %s\n%s\n%s\n", r.id, r.newest.Kind, r.placeText(), r.newest.RecordedAt, plainLine(oneLineText(r.newest.Summary)), bodyText(r.newest.Body))
 	}
 	listed := 0
 	for _, e := range edges {
@@ -559,7 +588,7 @@ func fullBlock(r *reached, edges []compileEdge, inSet map[string]bool) string {
 // summaryLine is a record as one line.
 func summaryLine(r *reached) string {
 	if len(r.heads) > 1 {
-		return fmt.Sprintf("- %s · %s · %s · conflict: %d heads, not resolved\n", r.id, r.newest.Kind, r.placeText(), len(r.heads))
+		return fmt.Sprintf("- %s · %s · %s · conflict: %d heads, not resolved\n", r.id, r.kindText(), r.placeText(), len(r.heads))
 	}
 	return fmt.Sprintf("- %s · %s · %s · %s\n", r.id, r.newest.Kind, r.placeText(), oneLineText(r.newest.Summary))
 }
@@ -570,17 +599,33 @@ func oneLineText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// bodyText is a record's body inside a compile: a line that starts with
-// "#" is escaped ("\\#"), so a body can't make a heading that reads as
-// another record or the summaries (#393 review).
+// bodyText is a record's body inside a compile, every line through
+// plainLine, so a body can't make a heading that reads as another record
+// or the summaries (#393 review, code review L1).
 func bodyText(body string) string {
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
 	for i, l := range lines {
-		if strings.HasPrefix(l, "#") {
-			lines[i] = "\\" + l
-		}
+		lines[i] = plainLine(l)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// plainLine escapes a line of record text that CommonMark would read as a
+// heading: an ATX heading ("#" after at most three spaces) or a setext
+// underline (only "=" or only "-", after at most three spaces), which
+// would make the line above it a heading. A backslash before the first
+// mark makes either plain text.
+func plainLine(l string) string {
+	text := strings.TrimLeft(l, " ")
+	indent := len(l) - len(text)
+	if indent > 3 || text == "" {
+		return l
+	}
+	mark := strings.TrimRight(text, " \t")
+	if text[0] == '#' || strings.Trim(mark, "=") == "" || strings.Trim(mark, "-") == "" {
+		return l[:indent] + "\\" + text
+	}
+	return l
 }
 
 // echoQuery is the header's echo of a query: one line, clipped so its

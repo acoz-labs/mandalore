@@ -139,3 +139,57 @@ func TestPrimeSaysWhenTheTraversalWasCapped(t *testing.T) {
 		t.Fatalf("not capped: %+v, %v", p, err)
 	}
 }
+
+// moveConflict moves a record to two scopes at once, as two clones would.
+func moveConflict(t *testing.T, g *graphService, name string, to ...Scope) {
+	t.Helper()
+	r := g.rev[name]
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, scope := range to {
+		nameBounty(t, g.Service, scope)
+		m := RecordMove{Version: 1, ID: NewID("move"), RecordID: r.RecordID, Scope: scope, Observed: []string{r.ID}, Parents: []string{},
+			Reason: "Synthetic move", RecordedAt: now, Authorship: g.author}
+		inject(t, g.Service, func() error { return g.store.db.putMove(m) })
+	}
+}
+
+// A linked record nothing has settled shows as a conflict, never as one
+// side (#393 code review M1, L2): a move conflict gives the contested
+// scopes and no scope; a content conflict gives its head IDs and no
+// revision ID or summary.
+func TestPrimeLinkedShowsConflicts(t *testing.T) {
+	g := newGraph(t)
+	orchard := Scope{Kind: "project", ID: "orchard"}
+	x, y, z := Scope{Kind: "project", ID: "example-x"}, Scope{Kind: "project", ID: "example-y"}, Scope{Kind: "project", ID: "example-z"}
+	g.add("state", &orchard, "project-state")
+	g.add("moved", &x, "")
+	g.add("forked", nil, "")
+	g.link("moved", "because", "state")
+	g.link("forked", "because", "state")
+	moveConflict(t, g, "moved", y, z)
+	a, b := fork(t, g.Service, g.rev["forked"], "One side"), fork(t, g.Service, g.rev["forked"], "Other side")
+	p, err := g.Prime(orchard, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]PrimeLinked{}
+	for _, l := range p.Linked {
+		byID[l.RecordID] = l
+	}
+	m := byID[g.ids["moved"]]
+	if !m.Conflict || m.Scope != nil || !slices.Equal(m.MoveScopes, []Scope{y, z}) || m.Summary != "Record moved" {
+		t.Fatalf("move conflict: %+v", m)
+	}
+	f := byID[g.ids["forked"]]
+	heads := []string{a.ID, b.ID}
+	slices.Sort(heads)
+	got := slices.Clone(f.HeadIDs)
+	slices.Sort(got)
+	if !f.Conflict || f.ID != "" || f.Summary != "" || !slices.Equal(got, heads) || f.Scope == nil || f.Kind != "fact" {
+		t.Fatalf("content conflict: %+v", f)
+	}
+	data, _ := json.Marshal(m)
+	if strings.Contains(string(data), `"scope"`) || !strings.Contains(string(data), `"move_scopes"`) {
+		t.Fatalf("move conflict JSON: %s", data)
+	}
+}

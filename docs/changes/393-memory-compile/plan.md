@@ -147,8 +147,9 @@ SELECT … ON l.to_record = f.id …
 - **Bound.** Each hop expands at most 1,000 frontier records, the best by
   score, then recency, then ID; records past that are still reached and
   scored but not expanded. The reached set stops at 5,000 records. The
-  32 KiB budget shows a few hundred at most, so the caps only bound work.
-  When a cap applies, the header says so.
+  32 KiB budget shows a few hundred at most. When a cap applies, the
+  header says so. (Build: the 5,000 cap bounds what is kept, not work;
+  see Departures.)
 
 **Order.** Score descending, then recency (newest first), then record ID.
 Nothing in the output comes from map iteration order; every list is
@@ -557,10 +558,28 @@ plain-step pattern.
 - **Prime's property test** runs through a started server's MCP session
   (the real path, wrapper sections included), still plain-build only, 150
   random budgets for each of five bounties, one of them linked.
+- **The reached cap bounds output, not work** (code review L3). Records
+  are cut to the best 5,000 after the traversal, so one traversal can
+  reach more before the cut. Work is bounded by the frontier cap (1,000
+  records expanded per hop), the hop limit (3), and the links those
+  records hold. Stopping at 5,000 mid-layer would make the kept set
+  depend on the order links come back in, which breaks determinism.
+- **The performance test times the service** (code review L4), not the
+  server's handler as Proof 6 says: `TestCompileLatencyOnLargeSignet`
+  times `Service.Compile` with the envelope's size as the budget measure,
+  so MCP decoding and transport are left out. The bulk-seeded signet it
+  needs is built with `internal/memory`'s test helpers, which the server
+  package can't use. The reviewer accepted the figure as an answer to the
+  issue's bound.
+- **Conflicts pick no side in prime or compile** (code review M1, L2):
+  prime's `linked` gives a move-conflicted record's contested scopes and
+  a content conflict's head IDs, and compile's conflict heading names no
+  one head's kind or time.
 - **Self-review fixes.** `bounty_prime` keeps the newest open proposals
   when it cuts some (their IDs are random, so 3.1's ID order says nothing
   of age; the kept ones list in that order). A compile's bodies can't
-  forge a record heading (a line starting `#` is escaped) and the query
+  forge a record heading (a line CommonMark reads as a heading, or a
+  setext underline, is escaped; code review L1 widened it) and the query
   echo is bounded after quoting. Prime sets `truncated` when a capped
   traversal may have missed linked records.
 - **`all_scopes`' cost.** Ranking every matching record took 1.35 s at the

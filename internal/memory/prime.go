@@ -34,13 +34,18 @@ type PrimeItem struct {
 
 // PrimeLinked is a record outside the bounty that links reach from it
 // (#393), with the link lines that reached it, as memory_compile writes
-// them ("← because rec-…"). A record in a content conflict shows no
-// summary: nothing picks a side.
+// them ("← because rec-…"). Nothing picks a side of a conflict (#393 code
+// review M1, L2): a content conflict lists its head IDs instead of one
+// revision ID and summary, and its kind only when every head has it; a
+// move conflict gives the contested scopes instead of a scope. Either
+// sets conflict. recorded_at is the newest head's.
 type PrimeLinked struct {
-	ID         string   `json:"id"`
+	ID         string   `json:"id,omitempty"`
+	HeadIDs    []string `json:"head_ids,omitempty"`
 	RecordID   string   `json:"record_id"`
-	Kind       string   `json:"kind"`
-	Scope      Scope    `json:"scope"`
+	Kind       string   `json:"kind,omitempty"`
+	Scope      *Scope   `json:"scope,omitempty"`
+	MoveScopes []Scope  `json:"move_scopes,omitempty"`
 	Summary    string   `json:"summary,omitempty"`
 	Conflict   bool     `json:"conflict,omitempty"`
 	RecordedAt string   `json:"recorded_at"`
@@ -172,9 +177,16 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 			if r.place.In(scope) {
 				continue
 			}
-			l := PrimeLinked{ID: r.newest.ID, RecordID: r.id, Kind: r.newest.Kind, Scope: r.newest.Scope, Summary: r.newest.Summary, RecordedAt: r.newest.RecordedAt, Via: []string{}}
+			scope := r.newest.Scope
+			l := PrimeLinked{ID: r.newest.ID, RecordID: r.id, Kind: r.kind(), Scope: &scope, Summary: r.newest.Summary, RecordedAt: r.newest.RecordedAt, Via: []string{}}
 			if len(r.heads) > 1 {
-				l.Summary, l.Conflict = "", true
+				l.ID, l.Summary, l.Conflict = "", "", true
+				for _, h := range r.heads {
+					l.HeadIDs = append(l.HeadIDs, h.ID)
+				}
+			}
+			if r.place.Conflicted() {
+				l.Scope, l.MoveScopes, l.Conflict = nil, r.place.Conflict, true
 			}
 			for i, e := range r.via {
 				if i == primeVia {
