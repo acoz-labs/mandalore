@@ -849,6 +849,24 @@ that doesn't fit, then summaries (search instead skips a hit that doesn't
 fit and tries the next). The worst-case p95 stays under 200 ms,
 asserted, with the figure in the PR.
 
+What that means in the code (the reviewer's three points before code
+review):
+
+- **Search's ranker is its keyword half only**: the ordering
+  `Store.Recall` gives (`recallHeads`), which is `search`'s order without
+  an embedder. Never the fused hybrid ranking, which depends on the
+  embedder and the vector index and would break determinism and the R1
+  wording.
+- **The rerank's cost is bounded by the 100 records**: the ranker runs on
+  those 100 records' heads only, never a recall over the whole bounty, so
+  its term statistics cover those 100. A record among them the keyword
+  ranker doesn't place among its current matches (a content or move
+  conflict, or no match by its own terms) follows the reranked ones in
+  BM25 order, still ahead of the in-scope records below the 100.
+- **Packing is unchanged across the boundary**: the first record that
+  doesn't fit in full switches the rest to summaries, whether it falls
+  among the reranked 100 or after them.
+
 ### Files that change
 
 - `internal/memory/compile.go`:
@@ -923,9 +941,15 @@ asserted, with the figure in the PR.
   unchanged (links still reach other bounties), the bounty's state and
   newest records never neighbours, the scope tier last, each record
   placed once.
-- The in-scope rerank: a test where BM25 and search's ranker disagree
-  shows the compile in search's order within the best 100, and BM25
-  order below them and for out-of-scope records.
+- The in-scope rerank: in a bounty whose records all match (so the 100
+  are the bounty), where BM25 and search's ranker disagree, the compile's
+  in-scope order equals keyword-only `search`'s order on the same
+  records; below the 100, and for out-of-scope records, BM25 order.
+- First-misfit packing across the boundary between the reranked 100 and
+  the rest.
+- The worst case also covers a big bounty with thousands of in-scope
+  matches for one common word, so the rerank and both caps bind, with
+  the match counts stated and 200 ms asserted.
 - Query-only, scope-only, seeds-only and seeds-and-scope goldens pass;
   `TestPrimeFromBase` and the search tests pass unchanged.
 - Determinism and hard-budget property tests with query-and-scope inputs
