@@ -37,22 +37,57 @@ type LinkInput struct {
 	Type     string `json:"type,omitempty" jsonschema:"To add a link: depends-on, because, refines, contradicts or see-also."`
 	Note     string `json:"note,omitempty" jsonschema:"To add a link: why it holds, one line, at most 256 bytes."`
 	Withdraw string `json:"withdraw,omitempty" jsonschema:"To withdraw a link: its link_id. Its history is kept."`
-	Reason   string `json:"reason,omitempty" jsonschema:"With withdraw: why, at most 4096 bytes."`
+	// WithdrawJob withdraws every link one droid link job applied (#407).
+	WithdrawJob string `json:"withdraw_job,omitempty" jsonschema:"To withdraw every link a droid link job applied: its job_id. Links it didn't apply are never touched; the records at their ends aren't offered to link jobs again for 30 days unless they change."`
+	Reason      string `json:"reason,omitempty" jsonschema:"With withdraw or withdraw_job: why, at most 4096 bytes."`
+}
+
+// LinkResult is memory_link's result: the link as it now stands, or, for
+// withdraw_job, the job's links withdrawn now and before.
+type LinkResult struct {
+	SignetID         string    `json:"signet_id"`
+	LinkID           string    `json:"link_id,omitempty"`
+	From             string    `json:"from,omitempty"`
+	To               string    `json:"to,omitempty"`
+	Type             string    `json:"type,omitempty"`
+	Note             string    `json:"note,omitempty"`
+	State            string    `json:"state,omitempty"`
+	JobID            string    `json:"job_id,omitempty"`
+	Withdrawn        *[]string `json:"withdrawn,omitempty"`
+	AlreadyWithdrawn *[]string `json:"already_withdrawn,omitempty"`
 }
 
 // LinkDescription is memory_link's description, with each type's line.
 var LinkDescription = "Add a typed link between two existing records ({from, to, type, note?}), or withdraw one ({withdraw: link_id, reason?}), to record how records relate or to correct a link; a save adds links from the record it saves. Types (direction from → to): " +
-	memory.LinkTypesText() + ". A link to a missing, withdrawn or conflicted record, a self-link, an unknown type or a duplicate of a current link is refused, and nothing is saved."
+	memory.LinkTypesText() + ". A link to a missing, withdrawn or conflicted record, a self-link, an unknown type or a duplicate of a current link is refused, and nothing is saved. " +
+	WithdrawJobText
 
-func link(_ context.Context, s *memory.Service, in LinkInput) (memory.LinkReceipt, error) {
+// WithdrawJobText describes withdraw_job, for memory_link's descriptions.
+const WithdrawJobText = "{withdraw_job: job_id, reason?} withdraws every link one droid link job applied, and no other link; a job not yet reported is refused. The records at either end of a link it withdraws aren't offered to link jobs again for 30 days unless they change."
+
+func link(_ context.Context, s *memory.Service, in LinkInput) (LinkResult, error) {
 	adding := in.From != "" || in.To != "" || in.Type != "" || in.Note != ""
-	if adding == (in.Withdraw != "") || (adding && in.Reason != "") {
-		return memory.LinkReceipt{}, fmt.Errorf("%w: memory_link takes {from, to, type, note?} to add a link or {withdraw, reason?} to withdraw one", memory.ErrInvalidInput)
+	forms := 0
+	for _, used := range []bool{adding, in.Withdraw != "", in.WithdrawJob != ""} {
+		if used {
+			forms++
+		}
 	}
+	if forms != 1 || (adding && in.Reason != "") {
+		return LinkResult{}, fmt.Errorf("%w: memory_link takes {from, to, type, note?} to add a link, {withdraw, reason?} to withdraw one, or {withdraw_job, reason?} to withdraw a link job's links", memory.ErrInvalidInput)
+	}
+	if in.WithdrawJob != "" {
+		r, err := s.WithdrawJobLinks(in.WithdrawJob, in.Reason)
+		return LinkResult{SignetID: r.SignetID, JobID: r.JobID, Withdrawn: &r.Withdrawn, AlreadyWithdrawn: &r.AlreadyWithdrawn}, err
+	}
+	var r memory.LinkReceipt
+	var err error
 	if adding {
-		return s.Link(memory.LinkAdd{From: in.From, To: in.To, Type: in.Type, Note: in.Note})
+		r, err = s.Link(memory.LinkAdd{From: in.From, To: in.To, Type: in.Type, Note: in.Note})
+	} else {
+		r, err = s.WithdrawLink(in.Withdraw, in.Reason)
 	}
-	return s.WithdrawLink(in.Withdraw, in.Reason)
+	return LinkResult{SignetID: r.SignetID, LinkID: r.LinkID, From: r.From, To: r.To, Type: r.Type, Note: r.Note, State: r.State}, err
 }
 
 func appendJournal(_ context.Context, s *memory.Service, in JournalWrite) (Receipt, error) {

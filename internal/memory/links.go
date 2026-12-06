@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -404,10 +405,21 @@ func (s *Service) linkWrite(key string, in LinkAdd, withdraw, reason string) (Li
 				return invalidInput("the link %s is already withdrawn", withdraw)
 			}
 			out.LinkID, out.From, out.To, out.Type, out.Note, out.State = withdraw, link.From, link.To, link.Type, link.Note, "withdrawn"
-			publish = func(tx *signetdb.Tx) error {
-				_, err := tx.ExecContext(bg, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES (?, ?, ?, 'withdraw', ?, ?)",
-					signetdb.NewID("lev"), withdraw, text(head.eventID), reason, tx.WriteID)
+			// A link a droid link job applied rests its ends as
+			// withdraw_job does, so the droid doesn't offer it again (#407).
+			job, rests, err := b.linkJobRests(withdraw)
+			if err != nil {
 				return err
+			}
+			publish = func(tx *signetdb.Tx) error {
+				if _, err := tx.ExecContext(bg, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES (?, ?, ?, 'withdraw', ?, ?)",
+					signetdb.NewID("lev"), withdraw, text(head.eventID), reason, tx.WriteID); err != nil {
+					return err
+				}
+				if job == "" {
+					return nil
+				}
+				return appendLinkRest(tx, job, rests)
 			}
 		} else {
 			if err := b.checkLinkTargets(in.From, []LinkWrite{{To: in.To, Type: in.Type, Note: in.Note}}, true); err != nil {
@@ -663,26 +675,41 @@ func sqlLinkCounts(n int) string {
 	FROM ids`, strings.TrimSuffix(strings.Repeat("(?),", n), ","), linkEnds, shownLink, MaxLinkCount)
 }
 
-// LinkStatus is signet_status's links: current links shown, and visible
-// records with no shown link either way.
+// LinkStatus is signet_status's links: current links shown, visible
+// records with no shown link either way, how old the oldest of those is,
+// and how many links link jobs applied in the last 7 days, withdrawn
+// since or not (#407).
 type LinkStatus struct {
 	Current  int `json:"current"`
 	Unlinked int `json:"unlinked"`
+	// OldestUnlinkedAge is in seconds, omitted with nothing unlinked.
+	OldestUnlinkedAge *int64 `json:"oldest_unlinked_age_seconds,omitempty"`
+	AppliedByDroid    int    `json:"applied_by_droid_7_days"`
 }
 
 // LinkStatus counts the signet's shown links and unlinked records in one
-// statement.
-func (s *Service) LinkStatus() (LinkStatus, error) {
+// statement, and the links link jobs applied since now less 7 days.
+func (s *Service) LinkStatus(now time.Time) (LinkStatus, error) {
 	var out LinkStatus
 	if s.store.db == nil {
 		return out, nil
 	}
 	return readTx(s.store.db, func(q querier) (LinkStatus, error) {
-		err := q.QueryRowContext(bg, `SELECT
-			(SELECT count(*)`+linkEnds+`WHERE `+shownLink+`),
-			(SELECT count(*) FROM record_state s WHERE s.visibility = 'visible'
+		var oldest sql.NullInt64
+		err := q.QueryRowContext(bg, `WITH unlinked AS (SELECT s.record_id FROM record_state s WHERE s.visibility = 'visible'
 			  AND NOT EXISTS (SELECT 1`+linkEnds+`WHERE l.from_record = s.record_id AND `+shownLink+`)
-			  AND NOT EXISTS (SELECT 1`+linkEnds+`WHERE l.to_record = s.record_id AND `+shownLink+`))`).Scan(&out.Current, &out.Unlinked)
+			  AND NOT EXISTS (SELECT 1`+linkEnds+`WHERE l.to_record = s.record_id AND `+shownLink+`))
+			SELECT (SELECT count(*)`+linkEnds+`WHERE `+shownLink+`),
+			(SELECT count(*) FROM unlinked),
+			(SELECT min(w.at) FROM unlinked u JOIN records r ON r.record_id = u.record_id JOIN writes w ON w.write_id = r.created_write)`).Scan(&out.Current, &out.Unlinked, &oldest)
+		if err != nil {
+			return out, err
+		}
+		if oldest.Valid {
+			age := max(int64(now.Sub(time.Unix(0, oldest.Int64))/time.Second), 0)
+			out.OldestUnlinkedAge = &age
+		}
+		out.AppliedByDroid, err = linkJobsApplied(q, now.Add(-7*24*time.Hour).UnixNano())
 		return out, err
 	})
 }

@@ -523,6 +523,17 @@ and the visible records with none. A link shows only while both its
 records are visible: withdrawing either hides it, restoring shows it
 again, and a move or correction keeps it.
 
+From 3.3 (#407) `memory_link` also takes `withdraw_job` (a droid `link`
+job's ID) with a `request_id` and an optional `reason`, which withdraws
+every link that job applied and no other; the receipt lists them as
+`withdrawn` and `already_withdrawn`. A job still queued or leased, or of
+another type, is refused. The records at either end of a link it
+withdraws aren't offered to link jobs again for 30 days unless they
+change; withdrawing one link a link job applied, by its link ID, rests
+its two ends the same way. `signet_status`'s `links` adds `oldest_unlinked_age_seconds` and
+`applied_by_droid_7_days` (links droid jobs applied in 7 days, any
+withdrawn since included).
+
 Upgrading to 3.2 adds two tables (schema 9) after taking a `pre-v9`
 snapshot beside the signet. A 3.1 binary refuses the upgraded signet, so
 rolling back means restoring that snapshot, which loses every write since
@@ -1310,7 +1321,9 @@ through its report.
   - `bounty-upkeep` for each bounty with five journal entries since its
     `project-state` record last changed, at most once a day;
   - `organisation-audit` weekly, signet-wide;
-  - `probe-questions` daily for up to 20 new or revised records.
+  - `probe-questions` daily for up to 20 new or revised records;
+  - from 3.3, `link` for visible records with no shown link, up to 20 a
+    job ([below](#link-jobs)).
 
   It returns a lease that lapsed to the queue. A job is leased for 20
   minutes, one at a time per droid; one leased three times without a report
@@ -1363,6 +1376,50 @@ through its report.
   moves each record it filed back where it was, as the owner. A record
   changed or moved since, a new state record (withdraw it to undo it) and a
   bounty's name (rename it) are left as they are and listed with a note.
+  For a link job it withdraws the job's links, as `withdraw_job` does.
+
+#### Link jobs
+
+From 3.3 (#407) the droid links records. A `link` job's inputs list up
+to 20 records with no shown link (`records`, each with its text and its
+candidates' IDs), their candidates once (`candidates`: full-text hits
+across every scope, with kind, summary and up to 5 of their links), and
+the five link types. The claim's text is at most 48 KiB. The droid
+reports up to 5 `{kind: "link", from, to, type, note}` actions per record
+and 100 in all, and `droid_report` takes up to 60 KiB from 3.3.
+
+- **Checked one by one.** Each action is applied with the job's ID or
+  rejected with its reason (`rejected`, by index); a link to or from a
+  record withdrawn, conflicted or already linked that way since the
+  claim is rejected, as candidates may be stale. Records named by no
+  action are `checked` and aren't offered again for 30 days unless they
+  change. A claim leaves out records withdrawn since its job was built.
+- **Left out.** Records in a content or move conflict wait until it is
+  resolved. A record that has been in 2 failed link jobs is held back 7
+  days after the later failure; the `droid` check names how many.
+- **Undo.** `memory_link` with `withdraw_job`
+  ([linking records](#linking-records)) or `mandalore upkeep revert JOB`
+  withdraws every link the job applied. Withdrawing one of them by its
+  link ID rests its two ends for 30 days in the same way.
+- **When.** The hourly `droid` task queues every waiting record. A claim
+  for link jobs with none queued builds only the job it takes.
+- **Runners that name no types** in `droid_claim` receive link jobs
+  from 3.3; a runner that shouldn't names the types it handles.
+- **The backlog.** `signet_status`'s `upkeep.droid.open_by_type.link`
+  gives the open link jobs (`open`) and the oldest one's age, and
+  `upkeep.droid.link_records_held_back` the held-back records. A runner
+  can read it without an MCP session, with the droid's token:
+
+  ```sh
+  curl -s https://memory.example.com/mcp \
+    -H "Authorization: Bearer $DROID_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"signet_status","arguments":{}}}'
+  ```
+
+  The result's text is the usual envelope; read
+  `result.upkeep.droid.open_by_type.link.open` from it.
 
 ## Embedder
 
@@ -1528,11 +1585,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.2.0 tag below builds
-the 3.2.0 server.
+from that source; `VERSION` stamps its version. The v3.3.0 tag below builds
+the 3.3.0 server.
 
 ```sh
-git clone --branch v3.2.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.3.0 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \

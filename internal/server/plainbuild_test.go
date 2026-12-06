@@ -68,3 +68,46 @@ func TestPlainBuildStepRunsEverySkippedTest(t *testing.T) {
 		t.Errorf("found only %d plain-build tests", found)
 	}
 }
+
+// bin/ci runs this package's race tests in two halves that split on one
+// pattern, -run and -skip, so together they run every test once, and
+// runs every other package under -race in its own step (#405, #407).
+// Each half then stays well under Go's 600 s package limit.
+func TestRaceStepSplitsThisPackage(t *testing.T) {
+	ci, err := os.ReadFile(filepath.Join("..", "..", "bin", "ci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := regexp.MustCompile(`(?m)^go test -race -run '([^']+)' \./internal/server/$`).FindAllSubmatch(ci, -1)
+	skip := regexp.MustCompile(`(?m)^go test -race -skip '([^']+)' \./internal/server/$`).FindAllSubmatch(ci, -1)
+	if len(run) != 1 || len(skip) != 1 || string(run[0][1]) != string(skip[0][1]) {
+		t.Fatalf("bin/ci needs one -run and one -skip race step for internal/server on the same pattern: %q, %q", run, skip)
+	}
+	split := regexp.MustCompile(string(run[0][1]))
+	// Both halves hold tests: the pattern isn't empty on either side.
+	files, _ := filepath.Glob("*_test.go")
+	names := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
+	first, second := 0, 0
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range names.FindAllSubmatch(src, -1) {
+			if split.Match(x[1]) {
+				first++
+			} else {
+				second++
+			}
+		}
+	}
+	if first < 100 || second < 100 {
+		t.Errorf("the split puts %d tests in the first half and %d in the second", first, second)
+	}
+	// Every other package still runs under -race, and only this one is
+	// left out of that step.
+	all := regexp.MustCompile(`(?m)^packages=\$\(go list \./\.\.\. \| grep -vx 'github\.com/acoz-labs/mandalore/internal/server'\)\ngo test -race \$packages$`)
+	if !all.Match(ci) || regexp.MustCompile(`(?m)^go test -race \./\.\.\.`).Match(ci) {
+		t.Error("bin/ci must run every package but internal/server in one -race step")
+	}
+}

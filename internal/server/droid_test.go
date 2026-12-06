@@ -58,11 +58,14 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 	twin := save("tidy-request-0000003", "The beds were rebuilt in cedar, again")
 	// The droid upkeep queues tidy for the bounty with new records.
 	for _, g := range s.signets {
-		// tidy for the bounty, and the signet-wide audit and probe questions.
-		// The total, not how many this run added: the scheduled run at
-		// start may have queued some already.
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.HasPrefix(r.Message, "3 jobs queued") {
+		// tidy for the bounty, the signet-wide audit and probe questions,
+		// and link jobs for the unlinked records (#407): one, or more if
+		// the scheduled run at start queued one between the saves.
+		if r := s.droidUpkeep(context.Background(), g); r.State != "ok" {
 			t.Fatalf("droid upkeep: %+v", r)
+		}
+		if b, err := droid.Queue(g.memory, s.now()); err != nil || b.Queued-b.OpenByType[droid.TypeLink].Open != 3 || b.OpenByType[droid.TypeLink].Open == 0 {
+			t.Fatalf("queue: %+v, %v", b, err)
 		}
 	}
 	claimed := okResult(t, robot, "droid_claim", map[string]any{"types": []string{"tidy"}})
@@ -326,9 +329,14 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 	}
 	loose := saved("jobs-request-0000002", "Cedar oil comes from the timber yard", nil)
 	g := s.signets["/mcp"]
-	// The total: the scheduled run at start may have queued some already.
-	if r := s.droidUpkeep(g); !strings.HasPrefix(r.Message, "4 jobs queued") {
+	// The four jobs as before, and link jobs for the unlinked records
+	// (#407): one or two, as the scheduled run at start may have queued
+	// one before the second save.
+	if r := s.droidUpkeep(context.Background(), g); r.State != "ok" {
 		t.Fatalf("droid upkeep: %+v", r)
+	}
+	if b, err := droid.Queue(g.memory, s.now()); err != nil || b.Queued-b.OpenByType[droid.TypeLink].Open != 4 || b.OpenByType[droid.TypeLink].Open == 0 {
+		t.Fatalf("queue: %+v, %v", b, err)
 	}
 	claim := func(jobType string) (string, map[string]any) {
 		t.Helper()
@@ -440,7 +448,7 @@ func TestUnclaimedJobsWarnOnlyWithADroid(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := s.droidUpkeep(g)
+		r := s.droidUpkeep(context.Background(), g)
 		warned := r.State == "warn" && strings.Contains(r.Message, "unclaimed for 3 days")
 		if warned != withDroid {
 			t.Errorf("with a droid %v: %+v", withDroid, r)
@@ -463,7 +471,7 @@ func TestDroidFindabilityEndToEnd(t *testing.T) {
 		"blocks": []any{map[string]any{"type": "html", "html": "<p>Run the drip line for twenty minutes at dawn.</p>"}}}})
 	block := saved["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
 	for _, g := range s.signets {
-		if r := s.droidUpkeep(g); r.State != "ok" || !strings.Contains(r.Message, "1 puck pieces unlabelled") {
+		if r := s.droidUpkeep(context.Background(), g); r.State != "ok" || !strings.Contains(r.Message, "1 puck pieces unlabelled") {
 			t.Fatalf("droid upkeep: %+v", r)
 		}
 	}

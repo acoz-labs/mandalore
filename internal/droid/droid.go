@@ -72,11 +72,12 @@ var allowed = map[string][]string{
 	TypeOrganisationAudit: {KindPropose},
 	TypeProbeQuestions:    {KindProbe},
 	TypeFindability:       {KindLabel},
+	TypeLink:              {KindLink},
 }
 
 // Types are the job types this build runs.
 func Types() []string {
-	return []string{TypeTidy, TypeBountyUpkeep, TypeOrganisationAudit, TypeProbeQuestions, TypeFindability}
+	return []string{TypeTidy, TypeBountyUpkeep, TypeOrganisationAudit, TypeProbeQuestions, TypeFindability, TypeLink}
 }
 
 // Allowed is the action kinds a job type's report may hold.
@@ -168,6 +169,12 @@ type Action struct {
 	// (revise or withdraw) and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
 	Rationale string    `json:"rationale,omitempty"`
+	// From, To, Type and Note make a link action (#407): a link from one
+	// of the job's records to one of its candidates.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+	Type string `json:"type,omitempty"`
+	Note string `json:"note,omitempty"`
 }
 
 // Proposed is the action a propose action proposes: an Action without a
@@ -238,8 +245,12 @@ func nullable(s string) any {
 // its third lease. The caller holds the batch.
 func expire(b *memory.Batch, now time.Time) error {
 	_, err := b.Exec(`UPDATE droid_jobs SET state = CASE WHEN lease_count >= ? THEN 'failed' ELSE 'queued' END,
-		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END, outcome = CASE WHEN lease_count >= ? THEN '{"failed":"not reported in three leases"}' ELSE outcome END,
-		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, nanos(now))
+		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END,
+		outcome = CASE WHEN lease_count < ? THEN outcome
+		  WHEN type = ? THEN json_set('{"failed":"not reported in three leases"}', '$.served', `+servedRecords+`)
+		  ELSE '{"failed":"not reported in three leases"}' END,
+		inputs = CASE WHEN lease_count >= ? AND type = ? THEN '{}' ELSE inputs END,
+		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, TypeLink, MaxLeases, TypeLink, nanos(now))
 	return err
 }
 
@@ -269,7 +280,7 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 		held, err := load(b, "leased_by = ? AND state = 'leased'", droid)
 		if err != nil || held != nil {
 			job = held
-			return err
+			return servedInputs(b, job, err)
 		}
 		for _, t := range types {
 			if _, ok := allowed[t]; !ok {
@@ -287,13 +298,35 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 		}
 		next.State, next.LeaseUntil = "leased", until
 		job = next
-		return nil
+		return servedInputs(b, job, nil)
 	})
+	if err != nil {
+		return nil, err
+	}
 	if job != nil {
 		job.Allowed = Allowed(job.Type)
 		job.Limits.Revisions, job.Limits.Proposals = limits.Revisions, limits.Proposals
 	}
 	return job, err
+}
+
+// servedInputs is what a claim returns of a job's inputs: a link job's
+// without the records withdrawn since it was built (#407). What it serves
+// is stored back as the job's input, so the report checks, and a failure
+// counts, only records the droid was shown (code review L1).
+func servedInputs(b *memory.Batch, job *Job, err error) error {
+	if err != nil || job == nil || job.Type != TypeLink {
+		return err
+	}
+	served, err := visibleOnly(b, job.Inputs)
+	if err != nil || string(served) == string(job.Inputs) {
+		return err
+	}
+	if _, err := b.Exec("UPDATE droid_jobs SET inputs = ? WHERE job_id = ?", string(served), job.ID); err != nil {
+		return err
+	}
+	job.Inputs = served
+	return nil
 }
 
 // load reads the first job matching where, or nil.
@@ -337,6 +370,11 @@ type Outcome struct {
 	Probes []string `json:"probes"`
 	// Labels are the puck pieces labelled.
 	Labels []string `json:"labels"`
+	// A link job's report (#407): the links applied, the actions rejected
+	// with their reasons, and the records it named in no action.
+	Links    []string   `json:"links,omitempty"`
+	Rejected []Rejected `json:"rejected,omitempty"`
+	Checked  []Checked  `json:"checked,omitempty"`
 }
 
 // target is a record's current state, as the checks need it.
@@ -517,6 +555,8 @@ func validate(job *Job, a Action) error {
 		return fmt.Errorf("%w: a label's item_id must be one of the job's inputs", ErrInvalid)
 	case in.Kind == KindLabel && memory.CheckLabel(in.Label) != nil:
 		return fmt.Errorf("%w: %v", ErrInvalid, memory.CheckLabel(in.Label))
+	case a.From != "" || a.To != "" || a.Type != "" || a.Note != "":
+		return fmt.Errorf("%w: from, to, type and note belong to a link action", ErrInvalid)
 	case in.Kind != KindLabel && (in.ItemID != "" || in.Label != ""):
 		return fmt.Errorf("%w: item_id and label belong to a label action", ErrInvalid)
 	case strings.TrimSpace(in.Reason) == "" && strings.TrimSpace(a.Rationale) == "" && in.Kind != KindProbe && in.Kind != KindLabel:
@@ -559,6 +599,9 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 	})
 	if err != nil {
 		return out, err
+	}
+	if job.Type == TypeLink {
+		return reportLinks(m, droid, job, actions, now)
 	}
 	seen := map[string]bool{}
 	probes, labels := 0, 0
@@ -1424,6 +1467,8 @@ type Reverted struct {
 	Label    string `json:"label_id,omitempty"`
 	// Item is a puck piece whose context label the job wrote.
 	Item string `json:"item_id,omitempty"`
+	// Link is a link a link job applied (#407).
+	Link string `json:"link_id,omitempty"`
 	By   string `json:"reverted_by,omitempty"`
 	// Already marks one an earlier revert undid.
 	Already bool `json:"already_reverted,omitempty"`
@@ -1443,19 +1488,25 @@ func cmpOr(s, def string) string {
 // correction with the content it replaced, and each record it filed is
 // moved back while that move is its only move head. A record changed
 // since, a new record (withdraw it to undo) and a bounty's name are left
-// as they are and listed with a note.
+// as they are and listed with a note. A link job's links are withdrawn
+// as memory_link's withdraw_job withdraws them.
 func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	store, err := m.Store()
 	if err != nil {
 		return nil, err
 	}
 	var outcome sql.NullString
-	err = store.DB().Reader().QueryRow("SELECT outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&outcome)
+	var jobType string
+	err = store.DB().Reader().QueryRow("SELECT type, outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&jobType, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoJob
 	}
 	if err != nil {
 		return nil, err
+	}
+	if jobType == TypeLink {
+		// A link job applied links only: withdraw_job's rules (#407).
+		return revertLinks(m, jobID)
 	}
 	// What the job applied, from its outcome (droid_jobs is small).
 	rows, err := store.DB().Reader().Query(`SELECT r.revision_id, r.record_id FROM json_each(?, '$.applied') a JOIN revisions r ON r.revision_id = a.value
@@ -1974,6 +2025,18 @@ type Backlog struct {
 	// UnlabelledByClass counts every class's (puck, attachment, chaincode).
 	Unlabelled        int            `json:"unlabelled_puck_pieces"`
 	UnlabelledByClass map[string]int `json:"unlabelled_pieces"`
+	// OpenByType counts queued and leased jobs by type, with the oldest's
+	// age; LinkHeldBack counts records held back after failed link jobs
+	// (#407).
+	OpenByType   map[string]OpenJobs `json:"open_by_type"`
+	LinkHeldBack int                 `json:"link_records_held_back"`
+}
+
+// OpenJobs is one job type's queued and leased jobs.
+type OpenJobs struct {
+	Open int `json:"open"`
+	// OldestAge is the oldest open job's age in seconds.
+	OldestAge int64 `json:"oldest_age_seconds"`
 }
 
 // Queue reports the backlog.
@@ -1990,6 +2053,33 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 		(SELECT count(*) FROM droid_jobs WHERE state = 'queued' AND lease_count = 0 AND created_at <= ?),
 		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour)), nanos(now.Add(-UnclaimedFor))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Unclaimed, &b.Open)
 	if err != nil {
+		return b, err
+	}
+	// Every type is listed, with zeros when none is open, so a runner
+	// reading one type's count finds 0 rather than nothing (code review L4).
+	b.OpenByType = map[string]OpenJobs{}
+	for _, t := range Types() {
+		b.OpenByType[t] = OpenJobs{}
+	}
+	rows, err := store.DB().Reader().Query("SELECT type, count(*), min(created_at) FROM droid_jobs WHERE state IN ('queued','leased') GROUP BY type ORDER BY type")
+	if err != nil {
+		return b, err
+	}
+	for rows.Next() {
+		var t string
+		var o OpenJobs
+		var oldest int64
+		if err := rows.Scan(&t, &o.Open, &oldest); err != nil {
+			rows.Close()
+			return b, err
+		}
+		o.OldestAge = max(int64(now.Sub(time.Unix(0, oldest))/time.Second), 0)
+		b.OpenByType[t] = o
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return b, err
+	}
+	if b.LinkHeldBack, err = LinkHeldBack(m, now); err != nil {
 		return b, err
 	}
 	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()

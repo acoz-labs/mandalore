@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
@@ -101,6 +102,89 @@ var droidInstructions = map[string]string{
 	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
 		"Report revise actions only for an older fact or project-state record, saying which newer record replaces it; everything else (withdrawing a duplicate or replaced record, " +
 		"resolving a contradiction, anything touching a decision or preference) as a propose action with a rationale. Name each record's current revision IDs. Write nothing else.",
+	droid.TypeLink: droid.LinkInstructions(),
+}
+
+// maxReportBytes bounds droid_report's input: below the 64 KiB MCP body
+// bound less the JSON-RPC envelope, so a report at the limit still
+// arrives (#407: a link report holds up to 100 actions).
+const maxReportBytes = 60 << 10
+
+// claimSizeJob is a link job as large as a claim can show one: a job ID,
+// a lease time at its longest, and the largest limits, so a job's inputs
+// measured in it give the claim's whole result size.
+var claimSizeJob = func() droid.Job {
+	j := droid.Job{ID: "job-" + strings.Repeat("0", 32), Type: droid.TypeLink, Allowed: droid.Allowed(droid.TypeLink),
+		LeaseUntil: time.Date(2999, 12, 31, 23, 59, 59, 999999999, time.FixedZone("", -(9*3600+30*60)))}
+	j.Limits.Revisions, j.Limits.Proposals = droid.MaxLimits.Revisions, droid.MaxLimits.Proposals
+	return j
+}()
+
+// claimBytes is the size of droid_claim's result text for a link job with
+// these inputs, as result() writes it.
+func claimBytes(inputs []byte) int {
+	j := claimSizeJob
+	j.Inputs = inputs
+	b, err := json.Marshal(api.Success(ClaimResult{Job: &j, Instructions: droidInstructions[droid.TypeLink]}))
+	if err != nil {
+		return math.MaxInt
+	}
+	return len(b)
+}
+
+// queueLinks queues link jobs for the signet (droid.QueueLinks): it reads
+// with no server lock held, waiting before each record's candidate
+// search while a prompt lookup is in flight, then takes the signet's
+// lock only for the insert. The caller must not hold s.mu. One run goes
+// at a time. A claim's run (fromClaim) doesn't wait for another: it
+// returns at once if a run is going or a link job is queued, and builds
+// at most one job, so the claim's call stays short; the claim takes
+// whatever is queued.
+func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
+	if !fromClaim {
+		s.linkQueueMu.Lock()
+	} else if !s.linkQueueMu.TryLock() {
+		return 0, nil
+	}
+	defer s.linkQueueMu.Unlock()
+	q := droid.LinkQueue{ClaimBytes: claimBytes, Locked: func(fn func() error) error {
+		// Writes in the process are serialised by the signet's lock; the
+		// insert holds it for milliseconds.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return fn()
+	}}
+	q.Yield = func() error {
+		if err := ctx.Err(); err != nil || s.server == nil {
+			return err
+		}
+		return s.server.yieldToLookups(ctx)
+	}
+	if fromClaim {
+		if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
+			return 0, err
+		}
+		// Only the job this claim takes: the backlog is the upkeep's.
+		q.MaxJobs = 1
+	}
+	return droid.QueueLinks(s.memory, q, s.now())
+}
+
+// beforeClaim runs before dispatch takes the signet's lock, for a droid
+// that may write (L7: never for another client): when its claim takes
+// link jobs and none is queued, it queues the next ones, so a runner that
+// drains the queue doesn't wait for the hourly upkeep. It holds no server
+// lock while it reads, and never waits for another queue run. A failure
+// leaves the claim to find what is queued.
+func (s *signet) beforeClaim(ctx context.Context, c Client, raw []byte) {
+	if !c.Droid() || !c.CanWrite() {
+		return
+	}
+	var in ClaimInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || len(in.Types) > 0 && !slices.Contains(in.Types, droid.TypeLink) {
+		return
+	}
+	_, _ = s.queueLinks(ctx, true)
 }
 
 func (s *signet) droidLimits() droid.Limits {
@@ -146,7 +230,10 @@ func (s *signet) droidClaim(c Client, raw []byte) api.Envelope {
 // write's provenance.
 func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
 	var in ReportInput
-	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || in.JobID == "" {
+	if len(raw) > maxReportBytes {
+		return api.Failure("input.invalid", fmt.Sprintf("A droid_report is at most %d bytes; shorten the notes or reasons. Nothing was applied; the job stays leased.", maxReportBytes), false)
+	}
+	if strictjson.Decode(raw, &in, maxReportBytes) != nil || in.JobID == "" {
 		return api.Failure("input.invalid", "Invalid droid_report input.", false)
 	}
 	author, err := s.author(c, nil)
@@ -167,7 +254,7 @@ func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
 	case err != nil:
 		return saveFailure(err)
 	}
-	if len(out.Applied)+len(out.Proposals) > 0 {
+	if len(out.Applied)+len(out.Proposals)+len(out.Links) > 0 {
 		s.wrote()
 	}
 	return api.Success(out)

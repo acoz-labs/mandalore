@@ -450,6 +450,36 @@ that work across every kind of item.
   `all_scopes`, a boolean, rather than a scope wildcard: a scope names
   one place, and a wildcard there would be read as one more.
 
+### Build decisions (#407, 3.3)
+
+- **Withdraw-by-job is a third form of `memory_link`**:
+  `{request_id, withdraw_job, reason?}`, beside adding and withdrawing
+  one link; exactly one form per call. It withdraws every current link
+  the droid `link` job applied (links whose write names the job) and no
+  other, in one write, and lists them as `withdrawn` and
+  `already_withdrawn`. A job that is still queued or leased is refused
+  with `input.invalid`, and so is a job of another type. A droid can't
+  call it: `memory_link` is an ordinary write. The records at either end
+  of a link it withdraws aren't offered to link jobs again for 30 days
+  unless they change; a later withdrawal never shortens an earlier
+  rest. Withdrawing one of a job's links with `withdraw` rests its two
+  ends the same way. A new tool would have raised the Creed's version for one write.
+- **`signet_status` gains backlog fields**, all additive:
+  `links.oldest_unlinked_age_seconds` (absent when no record waits),
+  `links.applied_by_droid_7_days` (links droid jobs applied in the last
+  7 days, including any withdrawn since), `upkeep.droid.open_by_type`
+  (open jobs and the oldest one's age, per job type) and
+  `upkeep.droid.link_records_held_back` (records left out after two
+  failed link jobs). `links.unlinked` keeps its 3.2 count, conflicted
+  visible records included.
+- **A runner reads the backlog over plain HTTP**: one `POST` to the MCP
+  URL of a JSON-RPC `tools/call` for `signet_status` with the droid's
+  bearer token, and no session, as
+  [the droid](../../server.md#the-droid) shows.
+- **`droid_report` takes up to 60 KiB** (32 KiB before), below the 64 KiB
+  body bound less the JSON-RPC envelope; it stays off the large-call
+  route.
+
 ## Reasons
 
 - Fewer, more general tools cost less context in every session and are

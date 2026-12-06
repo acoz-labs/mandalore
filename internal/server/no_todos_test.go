@@ -144,7 +144,7 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 		okResult(t, agent, "journal_add", map[string]any{"request_id": fmt.Sprintf("no-todo-journal-%04d", i), "entry": map[string]any{
 			"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": map[string]any{"kind": "project", "id": "garden"}}})
 	}
-	s.droidUpkeep(g)
+	s.droidUpkeep(context.Background(), g)
 	g.mu.Lock()
 	_, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:garden", map[string]any{}, time.Now())
 	g.mu.Unlock()
@@ -169,6 +169,13 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 		case droid.TypeFindability:
 			item := job["inputs"].(map[string]any)["items"].([]any)[0].(map[string]any)
 			action = map[string]any{"kind": "label", "item_id": item["item_id"], "label": "A synthetic label"}
+		case droid.TypeLink:
+			rec := job["inputs"].(map[string]any)["records"].([]any)[0].(map[string]any)
+			to := rec["record_id"]
+			if c := rec["candidates"].([]any); len(c) > 0 {
+				to = c[0]
+			}
+			action = map[string]any{"kind": "link", "from": rec["record_id"], "to": to, "type": "see-also", "note": "a test"}
 		default:
 			t.Fatalf("job type %s", kind)
 		}

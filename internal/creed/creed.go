@@ -16,7 +16,7 @@ import (
 // refit.
 const (
 	Version  = 10
-	Revision = 0
+	Revision = 1
 )
 
 // Duty is one entry of the duties block: when to do what, and why.
@@ -38,6 +38,8 @@ type Duty struct {
 // with creed_version on the prompt duty (version 9: #368). Version 10
 // (#393) changes rules only: one idea per record, links named on save,
 // memory_compile for why questions, and linked project-state records.
+// Revision 1 (#407) describes the droid's link job and withdraw_job, a
+// wording change: no duty, call or rule changes.
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},

@@ -262,7 +262,7 @@ func TestLinksFollowTheirRecordsVisibility(t *testing.T) {
 		if (counts[a.RecordID] == 1 && counts[b.RecordID] == 1) != want {
 			t.Fatalf("counts %v, want shown %v", counts, want)
 		}
-		st, err := s.LinkStatus()
+		st, err := s.LinkStatus(time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,7 +306,7 @@ func TestLinksFollowTheirRecordsVisibility(t *testing.T) {
 	if p := linkPage(t, s, b.RecordID); p.BacklinkCount != 1 || p.Backlinks[0].LinkID != m.LinkID || p.Backlinks[0].Summary != "Synthetic codename" {
 		t.Fatalf("after a move and a correction: %+v", p)
 	}
-	st, err := s.LinkStatus()
+	st, err := s.LinkStatus(time.Now())
 	if err != nil || st.Current != 1 || st.Unlinked != 1 {
 		t.Fatalf("status: %+v %v", st, err)
 	}

@@ -17,12 +17,15 @@ type LinkInput struct {
 	Type      string `json:"type,omitempty" jsonschema:"To add a link: depends-on, because, refines, contradicts or see-also."`
 	Note      string `json:"note,omitempty" jsonschema:"To add a link: why it holds, one line, at most 256 bytes."`
 	Withdraw  string `json:"withdraw,omitempty" jsonschema:"To withdraw a link: its link_id (get lists a record's links). Its history is kept."`
-	Reason    string `json:"reason,omitempty" jsonschema:"With withdraw: why, at most 4096 bytes."`
+	// WithdrawJob withdraws every link one droid link job applied (#407).
+	WithdrawJob string `json:"withdraw_job,omitempty" jsonschema:"To withdraw every link a droid link job applied: its job_id. Links it didn't apply are never touched; the records at their ends aren't offered to link jobs again for 30 days unless they change."`
+	Reason      string `json:"reason,omitempty" jsonschema:"With withdraw or withdraw_job: why, at most 4096 bytes."`
 }
 
 // linkDescription is memory_link's description, with each type's line.
 var linkDescription = "Add a typed link between two existing records ({from, to, type, note?}), or withdraw one ({withdraw: link_id, reason?}), to record how records relate or to correct a link; memory_save adds links from a record it saves. Types (direction from → to): " +
-	memory.LinkTypesText() + ". A link to a missing, withdrawn or conflicted record, a self-link, an unknown type or a duplicate of a current link is refused, and nothing is saved. Use one new request_id per change; retry an ambiguous response with identical input and the same request_id."
+	memory.LinkTypesText() + ". A link to a missing, withdrawn or conflicted record, a self-link, an unknown type or a duplicate of a current link is refused, and nothing is saved. " +
+	api.WithdrawJobText + " Use one new request_id per change; retry an ambiguous response with identical input and the same request_id."
 
 // link serves memory_link.
 func (s *signet) link(c Client, m *memory.Service, raw []byte) api.Envelope {
@@ -35,8 +38,21 @@ func (s *signet) link(c Client, m *memory.Service, raw []byte) api.Envelope {
 		return api.Failure("input.invalid", err.Error(), false)
 	}
 	adding := in.From != "" || in.To != "" || in.Type != "" || in.Note != ""
-	if adding == (in.Withdraw != "") || (adding && in.Reason != "") {
-		return api.Failure("input.invalid", "memory_link takes {from, to, type, note?} to add a link or {withdraw, reason?} to withdraw one; nothing was saved.", false)
+	forms := 0
+	for _, used := range []bool{adding, in.Withdraw != "", in.WithdrawJob != ""} {
+		if used {
+			forms++
+		}
+	}
+	if in.WithdrawJob != "" && forms == 1 {
+		r, err := m.WithdrawJobLinksIdempotent(key, in.WithdrawJob, in.Reason)
+		if err != nil {
+			return saveFailure(err)
+		}
+		return api.Success(JobLinksReceipt{JobLinksReceipt: r, Durable: true, Backup: s.wrote()})
+	}
+	if forms != 1 || (adding && in.Reason != "") {
+		return api.Failure("input.invalid", "memory_link takes {from, to, type, note?} to add a link, {withdraw, reason?} to withdraw one, or {withdraw_job, reason?} to withdraw a link job's links; nothing was saved.", false)
 	}
 	var r memory.LinkReceipt
 	if adding {
@@ -48,6 +64,13 @@ func (s *signet) link(c Client, m *memory.Service, raw []byte) api.Envelope {
 		return saveFailure(err)
 	}
 	return api.Success(LinkReceipt{LinkReceipt: r, Durable: true, Backup: s.wrote()})
+}
+
+// JobLinksReceipt is memory_link's withdraw_job result.
+type JobLinksReceipt struct {
+	memory.JobLinksReceipt
+	Durable bool   `json:"durable"`
+	Backup  string `json:"backup"`
 }
 
 // LinkReceipt is memory_link's result: the link as it now stands.
