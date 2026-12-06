@@ -3,9 +3,9 @@ package memory
 import (
 	"encoding/json"
 	"slices"
-	"time"
 	"strings"
 	"testing"
+	"time"
 )
 
 // bounty_prime follows links (#393, R2): state and current items carry

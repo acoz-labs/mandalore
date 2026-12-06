@@ -7,8 +7,10 @@ import (
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -292,17 +294,50 @@ func TestPrimeStaysWithinBudget(t *testing.T) {
 
 // The amendment to #393, item 1: a record that sits only in a project
 // bounty isn't found by a search with no scope, which covers signet-wide
-// records only.
+// records only, but is by search's all_scopes and by a query-only
+// memory_compile; both on keyword search alone and with meaning search.
 func TestSearchAllScopesFindsABountyRecord(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "allscopes")
-	nameBounties(t, sig, "orchard")
-	_, h, _ := startServer(t, testConfig(t, sig))
-	session := connect(t, h, "/mcp", writeToken)
-	args := saveArgs("all-scopes-0000001", "Quince trees need a sheltered corner")
-	args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "orchard"}
-	id := okResult(t, session, "memory_save", args)["record_id"].(string)
-	if hits := okResult(t, session, "search", map[string]any{"query": "quince sheltered"})["records"].([]any); len(hits) != 0 {
-		t.Fatalf("a no-scope search found a bounty record: %v", hits)
+	for _, embed := range []bool{false, true} {
+		sig := testfixture.NewServerSignet(t, fmt.Sprintf("allscopes-%v", embed))
+		nameBounties(t, sig, "orchard")
+		c := testConfig(t, sig)
+		var f *fakeEndpoint
+		if embed {
+			f = newFakeEndpoint(t)
+			c = embedConfig(t, f, "synthetic-v1", sig)
+		}
+		srv, h, _ := startServer(t, c)
+		session := connect(t, h, "/mcp", writeToken)
+		args := saveArgs("all-scopes-0000001", "Quince trees need a sheltered corner")
+		args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "orchard"}
+		id := okResult(t, session, "memory_save", args)["record_id"].(string)
+		okResult(t, session, "memory_save", saveArgs("all-scopes-0000002", "Pears are picked in September"))
+		if embed {
+			eventually(t, 10*time.Second, "the records' vectors", func() bool { n, _ := vectorCount(t, srv, "synthetic-v1"); return n >= 2 })
+		}
+		before := int64(0)
+		if f != nil {
+			before = f.requests.Load()
+		}
+		found := func(hits []any) bool {
+			return slices.ContainsFunc(hits, func(h any) bool { return h.(map[string]any)["record_id"] == id })
+		}
+		if hits := okResult(t, session, "search", map[string]any{"query": "quince sheltered"})["records"].([]any); found(hits) {
+			t.Fatalf("embed %v: a no-scope search found a bounty record: %v", embed, hits)
+		}
+		if hits := okResult(t, session, "search", map[string]any{"query": "quince sheltered", "all_scopes": true})["records"].([]any); !found(hits) {
+			t.Fatalf("embed %v: all_scopes: %v", embed, hits)
+		}
+		if f != nil && f.requests.Load() == before {
+			t.Fatalf("meaning search never ran")
+		}
+		text := okResult(t, session, "memory_compile", map[string]any{"query": "quince sheltered"})["text"].(string)
+		if !strings.Contains(text, "## "+id+" · decision · project:orchard") || !strings.Contains(text, "Records: 1 in full") {
+			t.Fatalf("embed %v: compile:\n%s", embed, text)
+		}
+		_, refused := call(t, session, "search", map[string]any{"query": "quince", "all_scopes": true, "scope": map[string]any{"kind": "project", "id": "orchard"}})
+		if ok, _, code := envelope(t, refused); ok || code != "input.invalid" {
+			t.Fatalf("all_scopes with scope: %s", refused)
+		}
 	}
-	_ = id
 }
