@@ -32,7 +32,7 @@ func droidConfig(t *testing.T, sig testfixture.ServerSignet) Config {
 // ordinaryWrites are the writes a droid is refused, with arguments that
 // would succeed for an agent where that's easy to build.
 func ordinaryWrites() []string {
-	return []string{"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save"}
+	return []string{"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save"}
 }
 
 // Acceptance 5, the tidy part: a droid installation claims tidy, reads with

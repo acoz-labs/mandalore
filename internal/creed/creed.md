@@ -37,7 +37,9 @@ Accept either name from the user, and answer in whichever the user uses.
 - **Remember**: `memory_save` saves or corrects a record (a correction keeps
   the record's ID and supersedes its current revisions); `memory_withdraw`
   and `memory_restore` withhold or restore one, keeping its history;
-  `memory_move` files it in another bounty.
+  `memory_move` files it in another bounty; `memory_link` adds or
+  withdraws a typed link between two records (`memory_save` adds links
+  from the record it saves).
 - **Find**: `search` ranks records, and on request journal entries, puck
   text and attachment text; `get` reads one item by ID with its
   history and current heads.

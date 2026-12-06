@@ -39,6 +39,8 @@ type RememberInput struct {
 	Cites     *[]memory.CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes (chaincode_capture) this revision relies on, at most 20. Omitted: a correction keeps its parents' citations; [] clears them."`
 	// DerivedFrom names the adopted item a takeaway comes from.
 	DerivedFrom *memory.DerivedFrom `json:"derived_from,omitempty" jsonschema:"The adopted item (search or get) this record's takeaway comes from, with the content_sha256 you read; a changed item is item.stale. The record keeps its own copy if the source changes or goes."`
+	// Links are typed links from this record to others (#392).
+	Links []memory.LinkWrite `json:"links,omitempty" jsonschema:"Typed links from this record to other existing records, at most 16, added with the save (memory_link adds or withdraws them later)."`
 }
 
 type NameScopeInput struct {
@@ -80,6 +82,8 @@ type Receipt struct {
 	// DroppedCitations names chain codes whose citations a correction
 	// didn't carry forward because they were removed since.
 	DroppedCitations []string `json:"dropped_citations,omitempty"`
+	// LinkIDs are the links a save added, in the order given (#392).
+	LinkIDs []string `json:"link_ids,omitempty"`
 }
 
 // requestKey namespaces a request_id by client and installation, so no two
@@ -126,6 +130,9 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	ops := catalog()
 	add := func(name string, schema any, readOnly bool) {
 		description := descriptions[name]
+		if name == "memory_link" {
+			description = linkDescription
+		}
 		if d, ok := descriptions3[name]; ok {
 			description = d
 		}
@@ -169,7 +176,8 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("memory_withdraw", maxLengths(schema(new(VisibilityInput)), map[string]int{"reason": 4096}), false)
 	add("memory_restore", maxLengths(schema(new(VisibilityInput)), map[string]int{"reason": 4096}), false)
 	add("memory_move", limit(schema(new(MoveInput)), "move", map[string]int{"reason": memory.MaxReasonBytes}), false)
-	add("memory_save", limit(schema(new(RememberInput)), "record", map[string]int{"summary": memory.MaxSummaryBytes, "body": memory.MaxBodyBytes, "reason": memory.MaxReasonBytes}), false)
+	add("memory_save", linkLimits(limit(schema(new(RememberInput)), "record", map[string]int{"summary": memory.MaxSummaryBytes, "body": memory.MaxBodyBytes, "reason": memory.MaxReasonBytes})), false)
+	add("memory_link", maxLengths(schema(new(LinkInput)), map[string]int{"note": memory.MaxLinkNoteBytes, "reason": memory.MaxLinkReasonBytes}), false)
 	add("journal_add", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
 	add("bounty_save", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
 	add("puck_save", schema(new(PuckSaveInput)), false)
@@ -181,7 +189,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 func isWrite(name string) bool {
 	switch name {
 	case "memory_move", "memory_withdraw", "memory_restore",
-		"memory_save", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "attachment_save", "chaincode_capture":
+		"memory_save", "memory_link", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "attachment_save", "chaincode_capture":
 		return true
 	}
 	return false
@@ -275,12 +283,12 @@ func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) 
 	if in.Record.ExternalOrigin != nil {
 		return api.Failure("input.invalid", "memory_save takes no external_origin; name an adopted item with derived_from.", false)
 	}
-	in.Record.Puck, in.Record.Cites, in.Record.DerivedFrom = in.Puck, in.Cites, in.DerivedFrom
+	in.Record.Puck, in.Record.Cites, in.Record.DerivedFrom, in.Record.Links = in.Puck, in.Cites, in.DerivedFrom, in.Links
 	r, err := m.RememberIdempotent(key, in.Record)
 	if err != nil {
 		return saveFailure(err)
 	}
-	return api.Success(Receipt{SignetID: m.ID(), ID: r.ID, RecordID: r.RecordID, Durable: true, Backup: s.wrote(), DroppedCitations: r.DroppedCitations()})
+	return api.Success(Receipt{SignetID: m.ID(), ID: r.ID, RecordID: r.RecordID, Durable: true, Backup: s.wrote(), DroppedCitations: r.DroppedCitations(), LinkIDs: r.LinkIDs()})
 }
 
 func (s *signet) journal(tool string, c Client, m *memory.Service, raw []byte) api.Envelope {

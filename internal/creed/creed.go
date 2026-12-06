@@ -16,7 +16,7 @@ import (
 // refit.
 const (
 	Version  = 9
-	Revision = 3
+	Revision = 4
 )
 
 // Duty is one entry of the duties block: when to do what, and why.
@@ -93,5 +93,5 @@ func Instructions(write bool) string {
 // Tools are the tools the Creed names, which every server must serve.
 func Tools() []string {
 	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "signet_status",
-		"memory_save", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "attachment_save", "chaincode_capture"}
+		"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "attachment_save", "chaincode_capture"}
 }

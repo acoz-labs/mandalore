@@ -625,3 +625,44 @@ func TestLinkQueriesUseTheirIndexes(t *testing.T) {
 		}
 	}
 }
+
+// Plan, Proof 2: search's link counts are one statement for a page of 50
+// hits, and a hit with more than MaxLinkCount backlinks shows the cap.
+func TestSearchLinkCountsBounded(t *testing.T) {
+	s := scalingService(t)
+	seeded := seedRecords(t, s, 1300)
+	hub := seeded[11].RecordID
+	raw := rawDB(t, s)
+	// Every other seeded record links to the hub, planted in one statement.
+	if _, err := raw.Exec(`INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at)
+		SELECT 'lnk-' || printf('%026d', r.rowid), r.record_id, ?1, 'refines', w.write_id, w.at
+		FROM record_state r, (SELECT write_id, at FROM writes ORDER BY rowid DESC LIMIT 1) w
+		WHERE r.record_id <> ?1`, hub); err != nil {
+		t.Fatal(err)
+	}
+	var shown int
+	if err := raw.QueryRow(`SELECT count(*) FROM record_links l JOIN record_state f ON f.record_id = l.from_record
+		WHERE l.to_record = ? AND f.visibility = 'visible' AND NOT f.content_conflict AND NOT f.move_conflict`, hub).Scan(&shown); err != nil || shown <= MaxLinkCount {
+		t.Fatalf("planted %d shown backlinks, want over %d: %v", shown, MaxLinkCount, err)
+	}
+	ids := []string{hub}
+	for _, r := range seeded[20:69] {
+		ids = append(ids, r.RecordID)
+	}
+	before := work.linkCounts.Load()
+	counts, err := s.LinkCounts(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := work.linkCounts.Load() - before; n != 1 {
+		t.Fatalf("%d statements for 50 hits", n)
+	}
+	// Over a thousand backlinks and its own see-also link: the cap.
+	if counts[hub] != MaxLinkCount {
+		t.Fatalf("hub count %d, want %d", counts[hub], MaxLinkCount)
+	}
+	// Record 21's seeded see-also link and its planted link to the hub.
+	if counts[seeded[21].RecordID] != 2 {
+		t.Fatalf("a seeded record's count: %d", counts[seeded[21].RecordID])
+	}
+}

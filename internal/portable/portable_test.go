@@ -777,3 +777,77 @@ func TestImportTakesAnArchiveFromSchemaEight(t *testing.T) {
 		})
 	}
 }
+
+// #392: an export carries links and their events, and an import holds
+// them exactly, with the database check clean and the links shown.
+func TestExportImportCarriesLinks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	created, err := memory.CreateDB(path, memory.CreateDBInput{Name: "Example", DeviceID: "device-test", DeviceLabel: "Test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.Close()
+	m, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-test", Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []memory.Revision
+	for _, s := range []string{"Cedar lasts ten years", "Keep the cedar beds"} {
+		r, err := m.Remember(memory.Write{Kind: "fact", Summary: s, Body: s + ".", Basis: "observation", Reason: "Seen"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, r)
+	}
+	l, err := m.Link(memory.LinkAdd{From: recs[1].RecordID, To: recs[0].RecordID, Type: "because", Note: "It lasts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.WithdrawLink(l.LinkID, "Wrong"); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := m.Link(memory.LinkAdd{From: recs[1].RecordID, To: recs[0].RecordID, Type: "depends-on"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	archive, manifest := export(t, path)
+	if manifest.Tables["record_links"].Rows != 2 || manifest.Tables["link_events"].Rows != 1 {
+		t.Fatalf("manifest: %+v %+v", manifest.Tables["record_links"], manifest.Tables["link_events"])
+	}
+	dst, _, err := importInto(t, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"record_links", "link_events"} {
+		if !equal(dump(t, ro(t, path), table), dump(t, ro(t, dst), table)) {
+			t.Errorf("%s differs after the import", table)
+		}
+	}
+	if c, err := memory.CheckDB(dst); err != nil || !c.OK() {
+		t.Fatalf("check: %+v %v", c, err)
+	}
+	imported, err := memory.OpenServiceDB(dst, memory.Authorship{DeviceID: "device-test", Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imported.Close()
+	p, err := imported.RecordLinks(recs[1].RecordID, "", 10)
+	if err != nil || p.OutgoingCount != 1 || p.Outgoing[0].LinkID != kept.LinkID {
+		t.Fatalf("links after the import: %+v %v", p, err)
+	}
+	// An archive carrying a link the write path would refuse is refused.
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`INSERT INTO record_links (link_id, from_record, to_record, type, write_id, created_at)
+		SELECT 'lnk-planted', ?, ?, 'supports', write_id, at FROM writes ORDER BY rowid DESC LIMIT 1`, recs[0].RecordID, recs[1].RecordID); err != nil {
+		t.Fatal(err)
+	}
+	bad, _ := export(t, path)
+	if _, _, err := importInto(t, bad); err == nil {
+		t.Fatal("an archive with an unknown link type imported")
+	}
+}
