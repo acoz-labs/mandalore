@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -111,5 +112,30 @@ func TestPrimeKeepsTheBaseTieBreak(t *testing.T) {
 	}
 	if !slices.Equal(got, []string{low, high}) {
 		t.Fatalf("equal times ordered %v, want by revision ID %v", got, []string{low, high})
+	}
+}
+
+// A bounty too large for the traversal's caps says its linked section may
+// be incomplete with truncated, but only when its records have links
+// (#393 review).
+func TestPrimeSaysWhenTheTraversalWasCapped(t *testing.T) {
+	g := newGraph(t)
+	defer func(n int) { compileFrontier = n }(compileFrontier)
+	compileFrontier = 2
+	orchard := Scope{Kind: "project", ID: "orchard"}
+	for i := range 4 {
+		g.add(fmt.Sprint(i), &orchard, "")
+	}
+	if p, err := g.Prime(orchard, 32768); err != nil || p.Truncated {
+		t.Fatalf("capped with no links: truncated %v, %v", p.Truncated, err)
+	}
+	g.add("outside", nil, "")
+	g.link("0", "because", "outside")
+	if p, err := g.Prime(orchard, 32768); err != nil || !p.Truncated {
+		t.Fatalf("capped with links: truncated %v, %v", p.Truncated, err)
+	}
+	compileFrontier = 1000
+	if p, err := g.Prime(orchard, 32768); err != nil || p.Truncated || len(p.Linked) != 1 {
+		t.Fatalf("not capped: %+v, %v", p, err)
 	}
 }

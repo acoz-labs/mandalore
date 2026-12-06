@@ -62,21 +62,33 @@ func (s *Store) graph() ([]Revision, map[string]VisibilityState, error) {
 // compile compares it with its own read transaction's (#393).
 func (s *Store) graphAt() ([]Revision, map[string]VisibilityState, int64, error) {
 	var version int64
-	if s.db != nil {
+	readVersion := func() error {
+		if s.db == nil {
+			return nil
+		}
 		// Another process (the admin CLI) may have written signet.db.
 		var err error
-		if version, err = s.db.version(); err != nil {
-			return nil, nil, 0, err
-		}
+		version, err = s.db.version()
+		return err
 	}
 	if c := s.reads; c != nil {
+		// Read under the cache's lock, as before #393, so a read racing a
+		// write can't stamp a fresher graph with an older version.
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if version != c.version {
+		if err := readVersion(); err != nil {
+			return nil, nil, 0, err
+		}
+		if s.db != nil && version != c.version {
 			c.records, c.states, c.terms = nil, nil, nil
 		}
 		if c.states != nil {
 			return c.records, c.states, version, nil
+		}
+	}
+	if s.reads == nil {
+		if err := readVersion(); err != nil {
+			return nil, nil, 0, err
 		}
 	}
 	records, err := s.revisions()

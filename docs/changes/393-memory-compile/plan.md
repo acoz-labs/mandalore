@@ -538,6 +538,10 @@ plain-step pattern.
   attempt reads `time.Now()` afresh, so a retry after the graph moved
   sees records that took effect meanwhile. Tests that need a time inject
   revisions with their own `recorded_at`.
+- **A busy compile is `store.busy`.** After three attempts that each
+  found the graph moved, a compile answers `store.busy` (retryable), not
+  `store.unavailable`: the store is up, only changing, and `store.busy`
+  is the code that says so.
 - **Droids may compile.** `memory_compile` is a read, and a droid
   connection is served reads such as `search`, so it is served compile
   too, not refused.
@@ -553,6 +557,12 @@ plain-step pattern.
 - **Prime's property test** runs through a started server's MCP session
   (the real path, wrapper sections included), still plain-build only, 150
   random budgets for each of five bounties, one of them linked.
+- **Self-review fixes.** `bounty_prime` keeps the newest open proposals
+  when it cuts some (their IDs are random, so 3.1's ID order says nothing
+  of age; the kept ones list in that order). A compile's bodies can't
+  forge a record heading (a line starting `#` is escaped) and the query
+  echo is bounded after quoting. Prime sets `truncated` when a capped
+  traversal may have missed linked records.
 - **`all_scopes`' cost.** Ranking every matching record took 1.35 s at the
   95th percentile where nearly all 5,000 records matched, the same
   ranking `memory_context` runs (1.30 s there). The requester ruled it

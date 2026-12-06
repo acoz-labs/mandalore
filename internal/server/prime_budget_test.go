@@ -341,3 +341,86 @@ func TestSearchAllScopesFindsABountyRecord(t *testing.T) {
 		}
 	}
 }
+
+// When bounty_prime's budget cuts open proposals, the newest stay:
+// proposal IDs are random, so 3.1's listing order says nothing of age
+// (#393 review). Listed in 3.1's order whenever all fit.
+func TestPrimeKeepsTheNewestProposals(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "primeproposals")
+	nameBounties(t, sig, "props")
+	srv, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	g := srv.signets["/mcp"]
+	scope := memory.Scope{Kind: "project", ID: "props"}
+	var made []string
+	for i := range 6 {
+		args := saveArgs(fmt.Sprintf("prime-props-%07d", i), fmt.Sprintf("Decision %d about the props bounty", i))
+		args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "props"}
+		made = append(made, proposeWithdrawal(t, g, okResult(t, session, "memory_save", args)["record_id"].(string), scope))
+	}
+	ids := func(budget int) []string {
+		var v struct {
+			Result struct {
+				Proposals []struct {
+					ID string `json:"proposal_id"`
+				} `json:"proposals"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(mustCall(t, session, "bounty_prime", map[string]any{"scope": map[string]any{"kind": "project", "id": "props"}, "budget_bytes": budget})), &v); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range v.Result.Proposals {
+			out = append(out, p.ID)
+		}
+		return out
+	}
+	all := ids(32768)
+	sorted := slices.Sorted(slices.Values(made))
+	if !slices.Equal(all, sorted) {
+		t.Fatalf("all fit: %v, want 3.1's order %v", all, sorted)
+	}
+	cut := false
+	for budget := 8192; budget >= 1024; budget -= 128 {
+		got := ids(budget)
+		if len(got) == len(made) {
+			continue
+		}
+		cut = true
+		want := slices.Sorted(slices.Values(made[len(made)-len(got):]))
+		if !slices.Equal(got, want) {
+			t.Fatalf("budget %d kept %v, want the newest %d: %v", budget, got, len(got), want)
+		}
+	}
+	if !cut {
+		t.Fatal("no budget cut a proposal")
+	}
+}
+
+// search all_scopes' meaning half on its own: a bounty record that only
+// meaning search finds (no keyword match) is ranked when every scope is
+// allowed, and a scoped search's filter still keeps it out (#393 review).
+func TestAllScopesMeaningHalf(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "allscopesmeaning")
+	nameBounties(t, sig, "orchard")
+	srv, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	args := saveArgs("all-scopes-meaning-1", "Quince trees need a sheltered corner")
+	args["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "orchard"}
+	id := okResult(t, session, "memory_save", args)["record_id"].(string)
+	m := srv.signets["/mcp"].memory
+	vectors := func(_ string, allow func(string) bool) []string {
+		if allow("project:orchard") {
+			return []string{id}
+		}
+		return nil
+	}
+	got, err := hybridSearchIn(m, vectors, "pome windbreak hawthorn", nil, 5, 8192)
+	if err != nil || !slices.Contains(got, id) {
+		t.Fatalf("all scopes: %v %v", got, err)
+	}
+	got, err = hybridSearchIn(m, vectors, "pome windbreak hawthorn", &memory.Scope{Kind: "signet", ID: m.ID()}, 5, 8192)
+	if err != nil || slices.Contains(got, id) {
+		t.Fatalf("signet-wide: %v %v", got, err)
+	}
+}

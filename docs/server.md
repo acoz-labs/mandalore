@@ -488,7 +488,9 @@ are corrected as things change.
   link lines that reached it (`→ type rec-…` outgoing, `← type rec-…`
   incoming, at most five); a record in a content conflict is listed
   without a summary. A bounty without links gets no counts and no `linked`
-  section. The budget is a hard limit on the whole returned text, and
+  section. A bounty of over a thousand records follows links from its
+  first thousand and, if its records have links, sets `truncated`. The
+  budget is a hard limit on the whole returned text, and
   whole items are dropped, never clipped, in this order of priority:
   names, descriptions, state, conflicts, proposals, the newest three
   journal entries, current, pucks, attachments, linked, the rest of the
@@ -532,9 +534,9 @@ in every scope unless `scope` is given) or a `scope` (the bounty's
 project-state records and its five newest others), and follows shown
 links both ways for `hops` (1–3, default 2). Each record scores its
 entry weight (1.0 for a seed, a bounty's state record or the best hit,
-0.1 less for each lower hit, 0.7 for a bounty's newest records) times each link's weight per hop:
-`because` and `depends-on` 1.0, `refines` and `contradicts` 0.9,
-`see-also` 0.5. A record reached several ways keeps its best score; ties
+0.1 less for each lower hit, 0.7 for a bounty's newest records),
+multiplied at each hop by 0.5 and the link's weight: `because` and
+`depends-on` 1.0, `refines` and `contradicts` 0.9, `see-also` 0.5. A record reached several ways keeps its best score; ties
 go to the newer record, then the lower ID.
 
 The answer fits `budget_bytes` (2,048–32,768, default 16,384), measured
@@ -550,7 +552,8 @@ The same seeds or scope give the same bytes while memory is unchanged. A
 query's hits come from the full-text index, which any change to
 searchable text anywhere can reorder among near-ties, so a query compile
 is stable only while that index is. `mandalore call memory_compile` takes
-the same input.
+the same input and prints the same envelope, with a closing newline
+beyond the budget.
 
 `search` with `all_scopes: true` (3.2) searches records in every scope,
 signet-wide and every bounty, ranked together; it is refused beside

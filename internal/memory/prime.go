@@ -86,8 +86,8 @@ const (
 )
 
 // PrimeExtras is how many items each section a caller adds to the prime
-// holds, each listed newest first: bounty_prime's open proposals, pucks
-// and attachments.
+// holds: bounty_prime's open proposals, pucks and attachments. Packing
+// keeps a count of each, and the caller keeps that many of the newest.
 type PrimeExtras struct {
 	Proposals, Pucks, Attachments int
 }
@@ -113,8 +113,8 @@ func (s *Service) Prime(scope Scope, budgetBytes int) (PrimePacket, error) {
 // ID, as 3.1.0; linked records in compile order. Packing priority (plan
 // R3): names, descriptions, state, conflicts, proposals, the newest
 // journal entries, current, pucks, attachments, linked, the rest of the
-// journal. Whole items are omitted, never clipped, and always from the
-// oldest end of a section.
+// journal. Whole items are omitted, never clipped, and always the oldest
+// of a section.
 func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, size func(PrimePacket, PrimeExtras) int) (PrimePacket, PrimeExtras, error) {
 	p := PrimePacket{SignetID: s.ID(), Scope: scope, Labels: []PrimeLabel{}, State: []Hit{}, Conflicts: []Conflict{}, Current: []PrimeItem{}, Journal: []JournalEntry{}, Notice: primeNotice}
 	var kept PrimeExtras
@@ -135,6 +135,7 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 	var state, current []Revision
 	var conflicts []Conflict
 	var linked []PrimeLinked
+	var capped bool
 	links := map[string]int{}
 	// seedsOf sorts the bounty's records into sections and seeds the
 	// traversal with them: state records at 1.0, the rest at 0.7.
@@ -166,7 +167,7 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 		return seeds, nil
 	}
 	finish := func(q querier, _ compileState, t compileTraversal) error {
-		linked = nil
+		linked, capped = nil, t.capped
 		for _, r := range t.records {
 			if r.place.In(scope) {
 				continue
@@ -261,8 +262,22 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 	// Packing ran with truncated false, the longer JSON value, so setting it
 	// true can only shrink the response.
 	p.Truncated = len(p.Labels) < len(heads) || len(described(p.Labels)) < len(heads) || len(p.State) < len(state) || len(p.Conflicts) < len(conflicts) ||
-		len(p.Current) < len(current) || len(p.Linked) < len(linked) || len(p.Journal) < len(journal) || kept != extras
+		len(p.Current) < len(current) || len(p.Linked) < len(linked) || len(p.Journal) < len(journal) || kept != extras ||
+		capped && linkedFrom(links)
 	return p, kept, nil
+}
+
+// linkedFrom reports whether any of the bounty's records has a shown
+// link: when the traversal was capped (a bounty of over a thousand
+// records), linked may then miss some, and truncated says so (#393
+// review). A capped bounty with no links misses nothing.
+func linkedFrom(counts map[string]int) bool {
+	for _, n := range counts {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // linkCountsIn counts records' shown links into counts, in the caller's

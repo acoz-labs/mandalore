@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -512,7 +513,7 @@ func compileHeader(in CompileInput, hops, budget, full, summaries, omitted int, 
 		parts = append(parts, "Seeds: "+strings.Join(in.Seeds, ", ")+".")
 	}
 	if strings.TrimSpace(in.Query) != "" {
-		parts = append(parts, fmt.Sprintf("Query: %q.", clipRunes(in.Query, compileEchoBytes)))
+		parts = append(parts, "Query: "+echoQuery(in.Query)+".")
 	}
 	if in.Scope != nil {
 		parts = append(parts, "Scope: "+scopeText(*in.Scope)+".")
@@ -535,7 +536,7 @@ func fullBlock(r *reached, edges []compileEdge, inSet map[string]bool) string {
 			fmt.Fprintf(&b, "- %s %s\n", h.ID, oneLineText(h.Summary))
 		}
 	} else {
-		fmt.Fprintf(&b, "\n## %s · %s · %s · %s\n%s\n%s\n", r.id, r.newest.Kind, r.placeText(), r.newest.RecordedAt, r.newest.Summary, strings.TrimRight(r.newest.Body, "\n"))
+		fmt.Fprintf(&b, "\n## %s · %s · %s · %s\n%s\n%s\n", r.id, r.newest.Kind, r.placeText(), r.newest.RecordedAt, oneLineText(r.newest.Summary), bodyText(r.newest.Body))
 	}
 	listed := 0
 	for _, e := range edges {
@@ -567,6 +568,33 @@ func summaryLine(r *reached) string {
 // hold some) so a line stays one line.
 func oneLineText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// bodyText is a record's body inside a compile: a line that starts with
+// "#" is escaped ("\\#"), so a body can't make a heading that reads as
+// another record or the summaries (#393 review).
+func bodyText(body string) string {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "#") {
+			lines[i] = "\\" + l
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// echoQuery is the header's echo of a query: one line, clipped so its
+// quoted form takes at most twice compileEchoBytes, however many bytes
+// quoting adds (a control character takes six), so the header always fits
+// the smallest budget (#393 review).
+func echoQuery(q string) string {
+	q = oneLineText(q)
+	for n := compileEchoBytes; ; n -= 16 {
+		e := strconv.Quote(clipRunes(q, max(n, 0)))
+		if escapedLen(e) <= 2*compileEchoBytes || n <= 0 {
+			return e
+		}
+	}
 }
 
 const summariesHeading = "\n## Summaries\n"

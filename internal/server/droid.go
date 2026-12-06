@@ -248,6 +248,31 @@ func (s *signet) bountyPrime(raw []byte) api.Envelope {
 	if open == nil {
 		open = []droid.Proposal{}
 	}
+	ids := make([]string, len(open))
+	for i, o := range open {
+		ids[i] = o.ID
+	}
+	newest, err := droid.NewestFirst(s.memory, ids)
+	if err != nil {
+		return api.Failure("store.unavailable", "Cannot read the bounty's proposals; retry.", true)
+	}
+	// The k newest proposals, listed in Open's order as 3.1 listed them.
+	proposals := func(k int) []droid.Proposal {
+		if k == len(open) {
+			return open
+		}
+		keep := map[string]bool{}
+		for _, id := range newest[:k] {
+			keep[id] = true
+		}
+		out := []droid.Proposal{}
+		for _, o := range open {
+			if keep[o.ID] {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
 	attachments, err := s.memory.BountyAttachments(in.Scope, primeAttachments)
 	if err != nil {
 		return api.Failure("store.unavailable", "Cannot read the bounty's attachments; retry.", true)
@@ -260,7 +285,7 @@ func (s *signet) bountyPrime(raw []byte) api.Envelope {
 			Proposals   []droid.Proposal           `json:"proposals"`
 			Pucks       []PuckSummaryView          `json:"pucks"`
 			Attachments []memory.AttachmentReceipt `json:"attachments"`
-		}{p, open[:k.Proposals], pucks[:k.Pucks], attachments[:k.Attachments]})
+		}{p, proposals(k.Proposals), pucks[:k.Pucks], attachments[:k.Attachments]})
 	}
 	budget := 8192
 	if in.BudgetBytes != nil {
