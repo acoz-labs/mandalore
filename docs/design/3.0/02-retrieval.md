@@ -445,6 +445,27 @@ about 1.4 s p95) are not part of 3.0.
   newest first on an empty query; adopted items don't, so a bare `search`
   can't page through a whole source.
 
+### Build decisions (#393, 3.2)
+
+- **Compile's query seeds are keyword hits, in every scope.** A
+  `memory_compile` query takes its best five hits from the full-text
+  index (`searchindex.Keyword`) over current visible records in every
+  scope, or in `scope` when given; meaning search is left out so the
+  answer doesn't depend on the embedder being up.
+- **Byte stability has one limit.** Seed and scope compiles give the same
+  bytes while memory is unchanged. A query compile does only while the
+  full-text index is unchanged: BM25 statistics cover every class, so any
+  change to searchable text (records, journal entries, pucks,
+  attachments, chain codes, context labels, or an adoption sync) can
+  reorder near-tied hits. The tool description says so.
+- **`all_scopes` reuses the scoped ranking.** Its keyword half is the same
+  ranking with every scope allowed, and its meaning half allows every
+  scope's vectors, fused as a scoped search is. Every matching record is
+  ranked, as `memory_context` already ranks them: where nearly every one
+  of 5,000 records matched, it took 1.35 s at the 95th percentile, close
+  to `memory_context`'s 1.30 s on the same signet. Making that shared
+  ranking cheaper is a separate follow-up.
+
 ## Reasons
 
 - Keyword search alone misses answers phrased differently from the question;

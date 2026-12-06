@@ -532,6 +532,33 @@ plain-step pattern.
     `bin/check-current-docs`, receipts with `GOFLAGS=-count=1`, and the
     load average beside every timing.
 
+## Departures during the build
+
+- **The clock.** The service has no injectable clock; each compile
+  attempt reads `time.Now()` afresh, so a retry after the graph moved
+  sees records that took effect meanwhile. Tests that need a time inject
+  revisions with their own `recorded_at`.
+- **Droids may compile.** `memory_compile` is a read, and a droid
+  connection is served reads such as `search`, so it is served compile
+  too, not refused.
+- **Prime's regression claim.** A no-link bounty without proposals, pucks
+  or attachments does not keep 3.1.0's record sections when truncated:
+  3.1.0 measured the packet without its envelope and returned 1,031
+  bytes for a 1,024 budget, so the hard budget trims such a bounty
+  further. The regression test compares whole answers byte for byte
+  wherever base's answer fit its budget, and for over-budget cases checks
+  the [R3] order: each section kept is a newest-first prefix of the whole
+  answer's, and the next item didn't fit when packed. The journal packs as
+  one section, so its second phase isn't checked once the first is cut.
+- **Prime's property test** runs through a started server's MCP session
+  (the real path, wrapper sections included), still plain-build only, 150
+  random budgets for each of five bounties, one of them linked.
+- **`all_scopes`' cost.** Ranking every matching record took 1.35 s at the
+  95th percentile where nearly all 5,000 records matched, the same
+  ranking `memory_context` runs (1.30 s there). The requester ruled it
+  ships as is, the figures stated in the PR and release notes, with the
+  ranking's cost a separate follow-up.
+
 ## Rollback
 
 Before release: revert the PR. After 3.2.0 ships, `memory_compile` and
