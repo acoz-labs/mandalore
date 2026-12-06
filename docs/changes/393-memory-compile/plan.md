@@ -841,6 +841,15 @@ The requester ruled (binding):
 4. Query alone, scope alone and seeds (with or without scope) are
    unchanged.
 
+**Stated assumption for ruling 3**, the lead's direction pending the
+requester's answer: the in-scope group's best 100 records by BM25 are
+reranked with search's ranker, its term statistics taken over those 100;
+in-scope records below them, and every out-of-scope record, keep BM25
+order. Packing keeps the compile's rule: full bodies until the first
+that doesn't fit, then summaries (search instead skips a hit that doesn't
+fit and tries the next). If the requester answers differently, this
+section and the code change in the same PR.
+
 ### Files that change
 
 - `internal/memory/compile.go`:
@@ -853,7 +862,9 @@ The requester ruled (binding):
     each group in its ranking's order; a record ranks by its best piece.
     The in-scope read comes first so read limits never drop an in-scope
     hit behind out-of-scope pieces.
-  - The ranking within groups, per the requester's answer to ruling 3.
+  - The rerank of the in-scope group's best 100 with search's ranker
+    (the stated assumption), through a memory-package function that ranks
+    a given set of current heads as `Store.Recall` does.
   - `CompileInput.Scope`'s schema text: a query searches every scope,
     the bounty's records first.
 - `internal/searchindex`: an exported comparator for Keyword's order, if
@@ -873,7 +884,7 @@ The requester ruled (binding):
 2. A query-only golden (with out-of-scope matches and a backfill) and a
    seeds-and-scope golden, recorded from 189e9af's code.
 3. The two-read ranking with the in-scope partition, and its tests.
-4. The ranking within groups, once the requester rules on ruling 3.
+4. The in-scope rerank (the stated assumption).
 5. Tool description, schema text, docs and release notes.
 6. Self-review, including an attacker pass on the ranking, `bin/ci`, and
    the worst-case timing.
@@ -913,8 +924,9 @@ The requester ruled (binding):
   unchanged (links still reach other bounties), the bounty's state and
   newest records never neighbours, the scope tier last, each record
   placed once.
-- The ranking within groups matches the requester's answer to ruling 3,
-  with a test where the two rankings disagree.
+- The in-scope rerank: a test where BM25 and search's ranker disagree
+  shows the compile in search's order within the best 100, and BM25
+  order below them and for out-of-scope records.
 - Query-only, scope-only, seeds-only and seeds-and-scope goldens pass;
   `TestPrimeFromBase` and the search tests pass unchanged.
 - Determinism and hard-budget property tests with query-and-scope inputs
