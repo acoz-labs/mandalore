@@ -300,22 +300,38 @@ func destinationNames(dests []backup.Destination) string {
 	return string(raw)
 }
 
-// destinationLog logs each destination of a stream (#391): once when it
-// starts failing, again only when its failure's class or detail changes,
-// and once when it ships again. A reconnect after a dropped connection
-// that then shipped is logged the first time and then at most every
-// reconnectLogEvery per destination, with the running count.
+// destinationLog logs each destination of a stream (#391). Its lines are
+// bounded whatever the failures do: per destination, at most one failing
+// line every logEvery (the first at once), one shipped-again line for each
+// failing line, and one reconnect line every logEvery.
+//   - A destination that starts failing is logged at once unless a
+//     failing line was logged for it within logEvery; such a failure is
+//     counted, and the next failing line says how many there were.
+//   - While it fails, a change of class or detail is logged at most every
+//     logEvery, with the attempts so far.
+//   - It shipping again is logged only if its failure was.
+//   - A reconnect after a dropped connection that then shipped is logged
+//     the first time and then at most every logEvery, with the count.
 type destinationLog struct {
-	ship    destinations
-	logf    func(string, ...any)
-	now     func() time.Time
-	shown   map[string]string // the failure last logged
-	last    map[string]backup.Failing
-	retries map[string]uint64
-	retryAt map[string]time.Time
+	ship destinations
+	logf func(string, ...any)
+	now  func() time.Time
+	dest map[string]*destinationLines
 }
 
-const reconnectLogEvery = 10 * time.Minute
+// destinationLines is what destinationLog remembers of one destination.
+type destinationLines struct {
+	shown    string    // the failure last logged; empty when none is
+	failAt   time.Time // the last failing line
+	last     backup.Failing
+	unshown  int       // failures not logged since the last failing line
+	counted  time.Time // the Since of the failure last counted in unshown
+	retries  uint64
+	retryAt  time.Time
+	loggedAt bool // a reconnect line was logged
+}
+
+const logEvery = 10 * time.Minute
 
 // destinations is what destinationLog reads of a shipper.
 type destinations interface {
@@ -325,31 +341,49 @@ type destinations interface {
 }
 
 func newDestinationLog(ship destinations, logf func(string, ...any), now func() time.Time) *destinationLog {
-	return &destinationLog{ship: ship, logf: logf, now: now, shown: map[string]string{}, last: map[string]backup.Failing{},
-		retries: map[string]uint64{}, retryAt: map[string]time.Time{}}
+	return &destinationLog{ship: ship, logf: logf, now: now, dest: map[string]*destinationLines{}}
 }
 
 func (l *destinationLog) observe() {
+	now := l.now()
 	for _, d := range l.ship.Destinations() {
+		x := l.dest[d.Name]
+		if x == nil {
+			x = &destinationLines{}
+			l.dest[d.Name] = x
+		}
 		f, failing := l.ship.Failing(d.Name)
+		quiet := !x.failAt.IsZero() && now.Sub(x.failAt) < logEvery
 		switch {
-		case failing && l.shown[d.Name] != f.Failure.Summary():
-			l.logf("backup: upload to %s (%s) failing: %s; retrying", d.Name, d.Kind, f.Failure.Summary())
-			l.shown[d.Name] = f.Failure.Summary()
-		case !failing && l.shown[d.Name] != "":
-			prev := l.last[d.Name]
-			l.logf("backup: upload to %s (%s) shipped again after %d failed %s in %s", d.Name, d.Kind, prev.Attempts,
-				plural(prev.Attempts, "attempt", "attempts"), l.now().Sub(prev.Since).Round(time.Second))
-			delete(l.shown, d.Name)
+		case failing && x.shown == "" && !quiet:
+			more := ""
+			if x.unshown > 0 {
+				more = fmt.Sprintf(" (%d more %s since the last line)", x.unshown, plural(x.unshown, "failure", "failures"))
+			}
+			l.logf("backup: upload to %s (%s) failing: %s; retrying%s", d.Name, d.Kind, f.Failure.Summary(), more)
+			x.shown, x.failAt, x.unshown = f.Failure.Summary(), now, 0
+		case failing && x.shown == "":
+			if !x.counted.Equal(f.Since) {
+				x.unshown++
+				x.counted = f.Since
+			}
+		case failing && x.shown != f.Failure.Summary() && !quiet:
+			l.logf("backup: upload to %s (%s) still failing: %s after %d failed %s in %s; retrying", d.Name, d.Kind, f.Failure.Summary(),
+				f.Attempts, plural(f.Attempts, "attempt", "attempts"), now.Sub(f.Since).Round(time.Second))
+			x.shown, x.failAt = f.Failure.Summary(), now
+		case !failing && x.shown != "":
+			l.logf("backup: upload to %s (%s) shipped again after %d failed %s in %s", d.Name, d.Kind, x.last.Attempts,
+				plural(x.last.Attempts, "attempt", "attempts"), now.Sub(x.last.Since).Round(time.Second))
+			x.shown = ""
 		}
 		if failing {
-			l.last[d.Name] = f
+			x.last = f
 		}
-		if r := l.ship.Retries(d.Name); r > l.retries[d.Name] {
-			l.retries[d.Name] = r
-			if at, ok := l.retryAt[d.Name]; !failing && (!ok || l.now().Sub(at) >= reconnectLogEvery) {
+		if r := l.ship.Retries(d.Name); r > x.retries {
+			x.retries = r
+			if !failing && (!x.loggedAt || now.Sub(x.retryAt) >= logEvery) {
 				l.logf("backup: upload to %s (%s) reconnected after a dropped connection (%d since start)", d.Name, d.Kind, r)
-				l.retryAt[d.Name] = l.now()
+				x.retryAt, x.loggedAt = now, true
 			}
 		}
 	}

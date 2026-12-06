@@ -142,8 +142,8 @@ render safely wherever they surface.
   records `local` (`seal failing`) for every destination. Nothing new is
   stored.
 - `internal/server/signet.go` (`deliver`): logs per destination instead
-  of per stream, once when a destination starts failing and again only
-  when its class changes, then one line when it ships again:
+  of per stream, when a destination starts failing, when its class
+  changes, and when it ships again (bounded; see below):
   - `mudhorn: backup: upload to offsite (sftp) failing: network
     (connection closed); retrying`
   - `mudhorn: backup: upload to offsite (sftp) shipped again after 2
@@ -151,6 +151,19 @@ render safely wherever they surface.
   - and, when a store's retry count rose during an upload that shipped:
     `mudhorn: backup: upload to offsite (sftp) reconnected after a
     dropped connection (3 since start)`, so a lossy hop stays visible.
+  **Code review round 1** found a refused SFTP key logging about a line a
+  second: OpenSSH 9.8 and later penalise the address after a refused key
+  and drop its connections, so the class alternated between `auth` and
+  `network`. Two changes since:
+  - The lines are bounded per destination: a failing line at most every
+    10 minutes (the first at once; failures within that window are
+    counted into the next line), a `still failing` line for a class or
+    detail change at most every 10 minutes, a shipped-again line only for
+    a logged failure, and the reconnect line at most every 10 minutes.
+  - The shipper keeps the most specific class seen since the failure
+    began: `auth`, a status, `local` or `backlog` isn't replaced by
+    `network`, `timeout` or `other`. Backing off after `auth` was not
+    chosen: it would change retry timing, which stays as in 3.1.0.
   The seal, checkpoint and failing-state lines are unchanged. An error of
   the shipper's own state (not a destination's) logs `upload failing:
   local; retrying`.

@@ -195,42 +195,96 @@ func (f *fakeDestinations) Failing(dest string) (backup.Failing, bool) {
 
 func (f *fakeDestinations) Retries(dest string) uint64 { return f.retries[dest] }
 
-// The destination log: one line when a destination starts failing and
-// one per change of class; one when it ships again, with its attempts and
-// time; and a reconnect after a dropped connection logged the first time,
-// then at most every reconnectLogEvery with the running count.
-func TestDestinationLog(t *testing.T) {
-	var lines []string
-	start := time.Now()
-	now := start
-	f := &fakeDestinations{failing: map[string]backup.Failing{}, retries: map[string]uint64{}}
-	l := newDestinationLog(f, func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }, func() time.Time { return now })
-	fail := func(class, detail string, attempts int) {
-		f.failing["offsite"] = backup.Failing{Failure: backup.Failure{Destination: "offsite", Kind: "sftp", Class: class, Detail: detail}, Since: start, Attempts: attempts}
+// destinationLogRig drives a destinationLog over simulated time.
+type destinationLogRig struct {
+	f     *fakeDestinations
+	l     *destinationLog
+	now   time.Time
+	lines []string
+}
+
+func newDestinationLogRig() *destinationLogRig {
+	r := &destinationLogRig{f: &fakeDestinations{failing: map[string]backup.Failing{}, retries: map[string]uint64{}}, now: time.Now()}
+	r.l = newDestinationLog(r.f, func(format string, a ...any) { r.lines = append(r.lines, fmt.Sprintf(format, a...)) }, func() time.Time { return r.now })
+	return r
+}
+
+// fail records a failed attempt as the shipper does, starting a new
+// failure when the destination isn't failing.
+func (r *destinationLogRig) fail(class, detail string) {
+	x, ok := r.f.failing["offsite"]
+	if !ok {
+		x = backup.Failing{Since: r.now}
 	}
-	fail(backup.ClassNetwork, "connection refused", 1)
-	l.observe()
-	fail(backup.ClassNetwork, "connection refused", 2)
-	l.observe()
-	fail(backup.ClassAuth, "key refused", 3)
-	l.observe()
-	now = start.Add(4 * time.Second)
-	delete(f.failing, "offsite")
-	l.observe()
-	l.observe()
-	for i, step := range []time.Duration{0, time.Minute, 9 * time.Minute, time.Minute} {
-		now = now.Add(step)
-		f.retries["offsite"] = uint64(i + 1)
-		l.observe()
+	x.Failure = backup.Failure{Destination: "offsite", Kind: "sftp", Class: class, Detail: detail}
+	x.Attempts++
+	r.f.failing["offsite"] = x
+}
+
+func (r *destinationLogRig) ship() { delete(r.f.failing, "offsite") }
+
+// tick observes, then moves the clock on a second, as the loop does.
+func (r *destinationLogRig) tick() {
+	r.l.observe()
+	r.now = r.now.Add(time.Second)
+}
+
+func (r *destinationLogRig) want(t *testing.T, want ...string) {
+	t.Helper()
+	if strings.Join(r.lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(r.lines, "\n"), strings.Join(want, "\n"))
 	}
-	want := []string{
-		"backup: upload to offsite (sftp) failing: network (connection refused); retrying",
-		"backup: upload to offsite (sftp) failing: auth (key refused); retrying",
-		"backup: upload to offsite (sftp) shipped again after 3 failed attempts in 4s",
-		"backup: upload to offsite (sftp) reconnected after a dropped connection (1 since start)",
-		"backup: upload to offsite (sftp) reconnected after a dropped connection (3 since start)",
-	}
-	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
-	}
+}
+
+// The destination log's lines are bounded per destination whatever the
+// failures do (#391 code review: a penalised sshd alternated a refused
+// key's class on every attempt and logged about a line a second).
+func TestDestinationLogIsBounded(t *testing.T) {
+	t.Run("classes that change on every attempt", func(t *testing.T) {
+		r := newDestinationLogRig()
+		details := []string{"connection reset", "connection closed", "connection refused"}
+		for i := 0; i < 30*60; i++ {
+			r.fail(backup.ClassNetwork, details[i%3])
+			r.tick()
+		}
+		r.ship()
+		r.tick()
+		r.want(t,
+			"backup: upload to offsite (sftp) failing: network (connection reset); retrying",
+			"backup: upload to offsite (sftp) still failing: network (connection closed) after 602 failed attempts in 10m1s; retrying",
+			"backup: upload to offsite (sftp) still failing: network (connection refused) after 1203 failed attempts in 20m2s; retrying",
+			"backup: upload to offsite (sftp) shipped again after 1800 failed attempts in 30m0s",
+		)
+	})
+	t.Run("a destination that fails and ships every other second", func(t *testing.T) {
+		r := newDestinationLogRig()
+		for i := 0; i < 25*60; i++ {
+			if i%2 == 0 {
+				r.fail(backup.ClassNetwork, "connection closed")
+			} else {
+				r.ship()
+			}
+			r.tick()
+		}
+		r.want(t,
+			"backup: upload to offsite (sftp) failing: network (connection closed); retrying",
+			"backup: upload to offsite (sftp) shipped again after 1 failed attempt in 1s",
+			"backup: upload to offsite (sftp) failing: network (connection closed); retrying (299 more failures since the last line)",
+			"backup: upload to offsite (sftp) shipped again after 1 failed attempt in 1s",
+			"backup: upload to offsite (sftp) failing: network (connection closed); retrying (299 more failures since the last line)",
+			"backup: upload to offsite (sftp) shipped again after 1 failed attempt in 1s",
+		)
+	})
+	t.Run("reconnects", func(t *testing.T) {
+		r := newDestinationLogRig()
+		for i := 0; i < 25*60; i++ {
+			r.f.retries["offsite"] = uint64(i + 1)
+			r.tick()
+		}
+		r.want(t,
+			"backup: upload to offsite (sftp) reconnected after a dropped connection (1 since start)",
+			"backup: upload to offsite (sftp) reconnected after a dropped connection (601 since start)",
+			"backup: upload to offsite (sftp) reconnected after a dropped connection (1201 since start)",
+		)
+	})
 }

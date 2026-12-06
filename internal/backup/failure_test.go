@@ -496,3 +496,48 @@ func TestFailuresCarryNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A refused key stays auth while the server penalises the address and
+// drops its connections (#391 code review): each attempt's own class
+// alternates between auth and network, but the destination's failure,
+// which the log and the health message show, stays auth.
+func TestRefusedKeyStaysAuthWhilePenalised(t *testing.T) {
+	r := newRig(t, true)
+	f := newFakeSFTP(t, sftpOptions{penalty: 250 * time.Millisecond})
+	f.refuseKey.Store(true)
+	t.Setenv("TEST_SFTP_KEY", string(f.clientPEM))
+	r.cfg.Destinations = append(r.cfg.Destinations, sftpDest(f, f.addr, t.TempDir()))
+	var err error
+	if r.keys, err = r.cfg.LoadKeys(true); err != nil {
+		t.Fatal(err)
+	}
+	r.startShipper()
+	write(t, r.signet, "shipped while the key is refused")
+	r.poll()
+	seen := map[string]bool{}
+	for i := 0; i < 40; i++ {
+		for _, fl := range Failures(r.ship.Upload(ctx)) {
+			seen[fl.Summary()] = true
+		}
+		got, failing := r.ship.Failing("offsite")
+		if !failing || got.Failure.Summary() != "auth (key refused)" {
+			t.Fatalf("attempt %d: the destination's failure is %+v %v", i, got.Failure, failing)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !seen["auth (key refused)"] || !seen["network (connection reset)"] && !seen["network (connection closed)"] {
+		t.Fatalf("the attempts didn't alternate classes: %v", seen)
+	}
+	if got, _ := r.ship.Failing("offsite"); got.Attempts != 40 {
+		t.Fatalf("%d attempts counted", got.Attempts)
+	}
+	// Once the key is accepted, the destination ships and the failure ends.
+	f.refuseKey.Store(false)
+	time.Sleep(300 * time.Millisecond) // past the penalty
+	if err := r.ship.Upload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, failing := r.ship.Failing("offsite"); failing {
+		t.Fatal("still failing after it shipped")
+	}
+}

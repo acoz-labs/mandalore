@@ -197,6 +197,10 @@ type sftpOptions struct {
 	refuseWrites string
 	// noSubsystem refuses the SFTP subsystem.
 	noSubsystem bool
+	// penalty drops every new connection for this long after a refused
+	// key, alternating a reset and a close, as OpenSSH 9.8 and later do
+	// (PerSourcePenalties).
+	penalty time.Duration
 }
 
 func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
@@ -217,10 +221,12 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 		t.Fatal(err)
 	}
 	handshakes, accepts, refuseKey := &atomic.Int64{}, &atomic.Int64{}, &atomic.Bool{}
+	var penalisedUntil atomic.Int64
 	cfg := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		if string(key.Marshal()) == string(allowed.Marshal()) && !refuseKey.Load() {
 			return nil, nil
 		}
+		penalisedUntil.Store(time.Now().Add(o.penalty).UnixNano())
 		return nil, os.ErrPermission
 	}}
 	cfg.AddHostKey(hostSigner)
@@ -273,7 +279,14 @@ func newFakeSFTP(t *testing.T, opts ...sftpOptions) fakeSFTP {
 			if err != nil {
 				return
 			}
-			accepts.Add(1)
+			n := accepts.Add(1)
+			if time.Now().UnixNano() < penalisedUntil.Load() {
+				if n%2 == 0 {
+					c.(*net.TCPConn).SetLinger(0) // a reset
+				}
+				c.Close()
+				continue
+			}
 			mu.Lock()
 			open = append(open, c)
 			mu.Unlock()

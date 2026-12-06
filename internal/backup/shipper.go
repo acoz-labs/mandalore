@@ -690,8 +690,9 @@ func (s *Shipper) MarkFailing(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Failing is a destination's failure since it last shipped: the latest
-// failure, when the first began, and how many attempts have failed.
+// Failing is a destination's failure since it last shipped: the most
+// specific failure seen since then (see recordFailure), when the first
+// began, and how many attempts have failed.
 type Failing struct {
 	Failure  Failure
 	Since    time.Time
@@ -735,8 +736,20 @@ func (s *Shipper) recordFailure(f *Failure) {
 		p = &Failing{Since: s.now()}
 		s.failing[f.Destination] = p
 	}
-	p.Failure = *f
+	// A failure that says why (auth, a status, the backlog) isn't replaced
+	// by one that only says the connection failed: OpenSSH 9.8 and later
+	// penalise an address after a refused key and then drop its
+	// connections, so a refused key would otherwise read as network on
+	// most attempts (#391 code review).
+	if p.Attempts == 0 || specific(f.Class) || !specific(p.Failure.Class) {
+		p.Failure = *f
+	}
 	p.Attempts++
+}
+
+// specific reports a class that names a cause beyond the connection.
+func specific(class string) bool {
+	return class != ClassNetwork && class != ClassTimeout && class != ClassOther
 }
 
 func (s *Shipper) recordShipped(dest string) {
