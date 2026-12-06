@@ -277,7 +277,7 @@ func (d Destination) OpenWith(lookup func(string) string) (Store, error) {
 	case "sftp":
 		return openSFTP(d, lookup)
 	}
-	return nil, fmt.Errorf("destination kind %q isn't supported", d.Kind)
+	return nil, configError{fmt.Errorf("destination kind %q isn't supported", d.Kind)}
 }
 
 // SecretVariables names every environment variable the configuration reads
@@ -302,7 +302,7 @@ type dirStore struct{ root string }
 
 func (d dirStore) path(name string) (string, error) {
 	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, "/") {
-		return "", errors.New("invalid object name")
+		return "", errInvalidName
 	}
 	return filepath.Join(d.root, filepath.FromSlash(name)), nil
 }
@@ -315,7 +315,7 @@ func (d dirStore) Put(_ context.Context, name string, data []byte) error {
 	// The root must already exist: an unmounted volume must fail, not
 	// quietly receive backups on the local disk.
 	if info, err := os.Stat(d.root); err != nil || !info.IsDir() {
-		return errors.New("destination root missing")
+		return errRootMissing
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		return err
@@ -361,7 +361,7 @@ func (d dirStore) Get(_ context.Context, name string, limit int64) ([]byte, erro
 
 func (d dirStore) List(_ context.Context, prefix string) ([]string, error) {
 	if info, err := os.Stat(d.root); err != nil || !info.IsDir() {
-		return nil, errors.New("destination root missing")
+		return nil, errRootMissing
 	}
 	var out []string
 	root := filepath.Join(d.root, filepath.FromSlash(prefix))

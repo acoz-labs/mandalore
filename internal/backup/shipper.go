@@ -74,6 +74,9 @@ type Shipper struct {
 	storesMu sync.Mutex
 	stores   map[string]Store // each destination's, kept open between uploads
 
+	failMu  sync.Mutex
+	failing map[string]*Failing // by destination, in memory only (#391)
+
 	mu         sync.Mutex
 	generation string
 	nextSeq    uint64
@@ -681,9 +684,65 @@ func (s *Shipper) setState(ctx context.Context, dest, state string, seq *uint64,
 func (s *Shipper) MarkFailing(ctx context.Context) error {
 	var errs []error
 	for _, d := range s.cfg.Destinations {
+		s.recordFailure(newFailure(d, errSealFailing))
 		errs = append(errs, s.setState(ctx, d.Name, "failing", nil, false))
 	}
 	return errors.Join(errs...)
+}
+
+// Failing is a destination's failure since it last shipped: the latest
+// failure, when the first began, and how many attempts have failed.
+type Failing struct {
+	Failure  Failure
+	Since    time.Time
+	Attempts int
+}
+
+// Destinations lists the stream's destinations, in configuration order.
+func (s *Shipper) Destinations() []Destination { return s.cfg.Destinations }
+
+// Failing reports a destination's failure since it last shipped; ok is
+// false once it ships again. It is kept in memory only.
+func (s *Shipper) Failing(dest string) (f Failing, ok bool) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	if p := s.failing[dest]; p != nil {
+		return *p, true
+	}
+	return Failing{}, false
+}
+
+// Retries counts a destination's operations retried on a fresh
+// connection after its kept one was found closed (SFTP only).
+func (s *Shipper) Retries(dest string) uint64 {
+	s.storesMu.Lock()
+	st := s.stores[dest]
+	s.storesMu.Unlock()
+	if r, ok := st.(interface{ Retries() uint64 }); ok {
+		return r.Retries()
+	}
+	return 0
+}
+
+func (s *Shipper) recordFailure(f *Failure) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	if s.failing == nil {
+		s.failing = map[string]*Failing{}
+	}
+	p := s.failing[f.Destination]
+	if p == nil {
+		p = &Failing{Since: s.now()}
+		s.failing[f.Destination] = p
+	}
+	p.Failure = *f
+	p.Attempts++
+}
+
+func (s *Shipper) recordShipped(dest string) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	delete(s.failing, dest)
 }
 
 // needs reports whether a destination still needs a spooled object.
@@ -769,7 +828,7 @@ func (s *Shipper) uploadTo(ctx context.Context, d Destination, objects []spooled
 		if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
 			return false, nil, err
 		}
-		return false, fmt.Errorf("destination %s: %w", d.Name, err), nil
+		return false, s.failed(d, err), nil
 	}
 	p, err := s.progressOf(ctx, d.Name)
 	if err != nil {
@@ -803,7 +862,7 @@ func (s *Shipper) uploadTo(ctx context.Context, d Destination, objects []spooled
 		if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
 			return false, nil, err
 		}
-		return newGeneration, fmt.Errorf("destination %s: waiting for a new generation after its backlog was dropped", d.Name), nil
+		return newGeneration, s.failed(d, errWaitingNewGen), nil
 	}
 	// The current generation's snapshot isn't backlog: a destination
 	// that answers always gets the chance to upload it, so a database
@@ -822,7 +881,7 @@ func (s *Shipper) uploadTo(ctx context.Context, d Destination, objects []spooled
 		if err := s.setState(ctx, d.Name, "failing", nil, false); err != nil {
 			return false, nil, err
 		}
-		return false, fmt.Errorf("destination %s: backlog over its cap, dropped", d.Name), nil
+		return false, s.failed(d, errBacklogDropped), nil
 	}
 	state := "shipped"
 	for _, o := range objects {
@@ -838,7 +897,7 @@ func (s *Shipper) uploadTo(ctx context.Context, d Destination, objects []spooled
 		}
 		if err := store.Put(ctx, o.name, data); err != nil {
 			state = "failing"
-			failure = fmt.Errorf("destination %s: %w", d.Name, err)
+			failure = s.failed(d, err)
 			break
 		}
 		p = progress{o.generation, int64(o.seq)}
@@ -853,7 +912,17 @@ func (s *Shipper) uploadTo(ctx context.Context, d Destination, objects []spooled
 	if err := s.setState(ctx, d.Name, state, nil, false); err != nil {
 		return false, nil, err
 	}
+	if failure == nil {
+		s.recordShipped(d.Name)
+	}
 	return newGeneration, failure, nil
+}
+
+// failed records a destination's failure and returns it.
+func (s *Shipper) failed(d Destination, err error) *Failure {
+	f := newFailure(d, err)
+	s.recordFailure(f)
+	return f
 }
 
 // trimSpool removes objects no destination still needs.

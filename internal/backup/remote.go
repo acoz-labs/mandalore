@@ -124,7 +124,7 @@ type s3Store struct {
 
 func openS3(d Destination, lookup func(string) string) (Store, error) {
 	if err := d.validate(); err != nil {
-		return nil, err
+		return nil, configError{err}
 	}
 	u, _ := url.Parse(d.Endpoint)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -134,14 +134,14 @@ func openS3(d Destination, lookup func(string) string) (Store, error) {
 		s.session = lookup(d.SessionTokenEnv)
 	}
 	if s.access == "" || s.secret == "" {
-		return nil, fmt.Errorf("the s3 credentials in %s and %s are missing", d.AccessKeyEnv, d.SecretKeyEnv)
+		return nil, credentialsError{fmt.Sprintf("the s3 credentials in %s and %s are missing", d.AccessKeyEnv, d.SecretKeyEnv)}
 	}
 	return s, nil
 }
 
 func (s *s3Store) key(name string) (string, error) {
 	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, "/") {
-		return "", errors.New("invalid object name")
+		return "", errInvalidName
 	}
 	return s.d.Prefix + name, nil
 }
@@ -204,10 +204,7 @@ func (s *s3Store) send(ctx context.Context, deadline *time.Timer, method, key st
 // s3Failure reports a status and S3's error code, never the response body,
 // which can echo request details.
 func s3Failure(op string, status int, body []byte) error {
-	if code := s3Code(body); code != "" {
-		return fmt.Errorf("s3 %s: %d %s", op, status, code)
-	}
-	return fmt.Errorf("s3 %s: status %d", op, status)
+	return &s3StatusError{op: op, status: status, code: s3Code(body)}
 }
 
 var s3CodePattern = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
@@ -279,7 +276,7 @@ func (s *s3Store) List(ctx context.Context, prefix string) ([]string, error) {
 	token := ""
 	for page := 0; ; page++ {
 		if page > 100000 {
-			return nil, errors.New("s3 list: too many pages")
+			return nil, fmt.Errorf("%w: too many pages", errUnreadableList)
 		}
 		q := url.Values{"list-type": {"2"}, "prefix": {s.d.Prefix + prefix}}
 		if token != "" {
@@ -300,7 +297,7 @@ func (s *s3Store) List(ctx context.Context, prefix string) ([]string, error) {
 			NextContinuationToken string `xml:"NextContinuationToken"`
 		}
 		if err := xml.Unmarshal(body, &r); err != nil {
-			return nil, errors.New("s3 list: unreadable response")
+			return nil, errUnreadableList
 		}
 		for _, c := range r.Contents {
 			if name, ok := strings.CutPrefix(c.Key, s.d.Prefix); ok {
@@ -311,7 +308,7 @@ func (s *s3Store) List(ctx context.Context, prefix string) ([]string, error) {
 			break
 		}
 		if r.NextContinuationToken == "" {
-			return nil, errors.New("s3 list: truncated without a continuation token (the service needs ListObjectsV2)")
+			return nil, fmt.Errorf("%w: truncated without a continuation token (the service needs ListObjectsV2)", errUnreadableList)
 		}
 		token = r.NextContinuationToken
 	}
@@ -439,20 +436,23 @@ type sftpStore struct {
 	signer  ssh.Signer
 	hostKey ssh.PublicKey
 
-	mu     sync.Mutex
-	raw    net.Conn
-	conn   *ssh.Client
-	client *sftp.Client
+	mu       sync.Mutex
+	raw      net.Conn
+	conn     *ssh.Client
+	client   *sftp.Client
+	deadline time.Time // the running operation's
+
+	retries atomic.Uint64
 }
 
 func openSFTP(d Destination, lookup func(string) string) (Store, error) {
 	if err := d.validate(); err != nil {
-		return nil, err
+		return nil, configError{err}
 	}
 	hostKey, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(d.HostKey))
 	signer, err := ssh.ParsePrivateKey([]byte(lookup(d.PrivateKeyEnv)))
 	if err != nil {
-		return nil, fmt.Errorf("the sftp private key in %s is missing or invalid", d.PrivateKeyEnv)
+		return nil, credentialsError{fmt.Sprintf("the sftp private key in %s is missing or invalid", d.PrivateKeyEnv)}
 	}
 	return &sftpStore{d: d, signer: signer, hostKey: hostKey}, nil
 }
@@ -472,10 +472,24 @@ func (s *sftpStore) connect() error {
 		return fmt.Errorf("sftp connect: %w", err)
 	}
 	raw.SetDeadline(time.Now().Add(remoteDialTimeout)) // the handshake
+	// A handshake that fails after the pinned host key was accepted, for a
+	// reason other than the network, is the server refusing the key.
+	var accepted bool
+	pinned := ssh.FixedHostKey(s.hostKey)
+	hostKey := func(host string, remote net.Addr, key ssh.PublicKey) error {
+		if err := pinned(host, remote, key); err != nil {
+			return errHostKeyMismatch
+		}
+		accepted = true
+		return nil
+	}
 	cc, chans, reqs, err := ssh.NewClientConn(raw, s.d.Address, &ssh.ClientConfig{User: s.d.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(s.signer)},
-		HostKeyCallback: ssh.FixedHostKey(s.hostKey), HostKeyAlgorithms: hostKeyAlgorithms(s.hostKey)})
+		HostKeyCallback: hostKey, HostKeyAlgorithms: hostKeyAlgorithms(s.hostKey)})
 	if err != nil {
 		raw.Close()
+		if class, _ := classify(err); accepted && class != ClassNetwork && class != ClassTimeout {
+			err = authError{err}
+		}
 		return fmt.Errorf("sftp connect: %w", err)
 	}
 	conn := ssh.NewClient(cc, chans, reqs)
@@ -484,38 +498,76 @@ func (s *sftpStore) connect() error {
 		conn.Close()
 		return fmt.Errorf("sftp session: %w", err)
 	}
+	raw.SetDeadline(time.Time{})
 	s.raw, s.conn, s.client = raw, conn, client
 	return nil
 }
 
 // with runs fn on a connected client, within ctx and a deadline of
-// opTimeout(size). An error other than a missing file drops the
-// connection, so the next call reconnects.
+// opTimeout(size). The connection is kept between calls with no deadline
+// on it: a deadline left set after a success closed it about a minute
+// later, and the next upload failed (#391). An error other than a missing
+// file drops the connection, so the next call reconnects.
+//
+// A connection kept from an earlier call can have been closed meanwhile
+// by a hop that drops idle flows. When fn fails on one for a network
+// reason, with runs it exactly once more on a fresh connection; never after
+// a timeout (a stalled destination would hold twice as long), a status,
+// a cancellation, or a failure on a connection this call made.
 func (s *sftpStore) with(ctx context.Context, size int, fn func(c *sftp.Client) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	kept := s.client != nil
+	err := s.attempt(ctx, size, fn)
+	if class, _ := classify(err); kept && class == ClassNetwork && ctx.Err() == nil {
+		s.retries.Add(1)
+		err = s.attempt(ctx, size, fn)
+	}
+	return err
+}
+
+func (s *sftpStore) attempt(ctx context.Context, size int, fn func(c *sftp.Client) error) error {
 	if s.client == nil {
 		if err := s.connect(); err != nil {
 			return err
 		}
 	}
-	s.raw.SetDeadline(time.Now().Add(opTimeout(size)))
+	// fn may move the deadline (Get does, by the object's size); deadline
+	// tells when a failure means the deadline cut the connection.
+	s.deadline = time.Now().Add(opTimeout(size))
+	s.raw.SetDeadline(s.deadline)
 	stop := context.AfterFunc(ctx, func() { s.raw.Close() })
 	err := fn(s.client)
 	if !stop() && err == nil {
 		err = ctx.Err() // cancelled as fn finished: the connection is gone
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) || ctx.Err() != nil {
-		s.drop()
-	}
 	if err != nil && ctx.Err() != nil {
+		s.drop()
 		return ctx.Err()
 	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if !time.Now().Before(s.deadline) {
+			err = deadlineError{err}
+		}
+		s.drop()
+		return err
+	}
+	s.raw.SetDeadline(time.Time{})
 	return err
 }
+
+// setDeadline moves the running operation's deadline.
+func (s *sftpStore) setDeadline(t time.Time) {
+	s.deadline = t
+	s.raw.SetDeadline(t)
+}
+
+// Retries counts operations retried on a fresh connection after a kept
+// one was found closed.
+func (s *sftpStore) Retries() uint64 { return s.retries.Load() }
 
 func (s *sftpStore) drop() {
 	if s.client != nil {
@@ -527,19 +579,20 @@ func (s *sftpStore) drop() {
 
 func (s *sftpStore) path(name string) (string, error) {
 	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, "/") {
-		return "", errors.New("invalid object name")
+		return "", errInvalidName
 	}
 	return path.Join(s.d.Path, name), nil
 }
 
 // rootExists refuses a missing remote root, as a directory destination
-// refuses an unmounted volume.
+// refuses an unmounted volume. Any other failure, such as a lost
+// connection, is returned as it is.
 func (s *sftpStore) rootExists(c *sftp.Client) error {
 	info, err := c.Stat(s.d.Path)
-	if err != nil || !info.IsDir() {
-		return errors.New("destination root missing")
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+		return errRootMissing
 	}
-	return nil
+	return err
 }
 
 // Put writes a temporary file and renames it over the name (the server
@@ -614,7 +667,7 @@ func (s *sftpStore) Get(ctx context.Context, name string, limit int64) ([]byte, 
 		if info.Size() > limit {
 			return errTooLarge
 		}
-		s.raw.SetDeadline(time.Now().Add(opTimeout(int(info.Size()))))
+		s.setDeadline(time.Now().Add(opTimeout(int(info.Size()))))
 		f, err := c.Open(p)
 		if err != nil {
 			return err
@@ -622,7 +675,7 @@ func (s *sftpStore) Get(ctx context.Context, name string, limit int64) ([]byte, 
 		defer f.Close()
 		out, err = io.ReadAll(io.LimitReader(f, info.Size()+1))
 		if err == nil && int64(len(out)) != info.Size() {
-			err = errors.New("sftp: object changed while read")
+			err = errChangedWhileRead
 		}
 		return err
 	})
