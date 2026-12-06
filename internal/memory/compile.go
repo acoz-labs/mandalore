@@ -57,6 +57,18 @@ const (
 var (
 	compileFrontier = 1000
 	compileReach    = 5000
+	// compileBackfill is how many further full-text hits a query compile
+	// adds after its query tier (the requester's ruling on the evaluation
+	// fix): distinct visible records not already placed, each followed by
+	// at most compileInlineLinks one-hop neighbours, which don't count.
+	compileBackfill = 200
+)
+
+// compileBackfillPieces is how many full-text pieces the backfill reads;
+// compileBackfillChunk how many hits' links it reads at once.
+const (
+	compileBackfillPieces = 1000
+	compileBackfillChunk  = 50
 )
 
 // afterCompileGraph runs between a compile's graph load and its
@@ -102,6 +114,9 @@ type reached struct {
 	place  Placement
 	score  float64
 	via    []compileEdge
+	// backfill marks a record the backfill placed; hit a backfill hit
+	// (not one of its neighbours).
+	backfill, hit bool
 }
 
 // before is compile order: score descending, then recency, then record
@@ -153,11 +168,26 @@ var errGraphMoved = errors.New("signet changed during the compile")
 // compileGraph follows shown links from seeds (record ID → score) up to
 // hops, in one read transaction whose signet version must equal the
 // graph's (#393 plan review M2), then runs finish in the same
-// transaction. A path scores its seed's score × 0.5 per link × each
-// link's type weight; a record keeps its best path.
+// transaction: bounty_prime's single tier.
 func (b *sqliteStore) compileGraph(g compileState, seeds map[string]float64, hops int, finish func(querier, compileTraversal) error) error {
-	_, err := readTx(b, func(q querier) (struct{}, error) {
+	return b.inGraph(g, func(q querier) error {
 		out := compileTraversal{edges: map[string][]compileEdge{}}
+		records, capped, err := walk(q, g, seeds, hops, out.edges)
+		if err != nil {
+			return err
+		}
+		out.records, out.capped = records, capped
+		if len(out.records) > compileReach {
+			out.records, out.capped = out.records[:compileReach], true
+		}
+		return finish(q, out)
+	})
+}
+
+// inGraph runs fn in one read transaction whose signet version equals
+// the graph's, or returns errGraphMoved.
+func (b *sqliteStore) inGraph(g compileState, fn func(querier) error) error {
+	_, err := readTx(b, func(q querier) (struct{}, error) {
 		var version sql.NullInt64
 		if err := q.QueryRowContext(bg, "SELECT max(rowid) FROM writes").Scan(&version); err != nil {
 			return struct{}{}, err
@@ -165,92 +195,231 @@ func (b *sqliteStore) compileGraph(g compileState, seeds map[string]float64, hop
 		if version.Int64 != g.version {
 			return struct{}{}, errGraphMoved
 		}
-		all := map[string]*reached{}
-		get := func(id string) *reached {
-			if r, ok := all[id]; ok {
-				return r
-			}
-			hs, ok := g.heads[id]
-			if !ok {
-				// SQL reached a record the graph doesn't hold: not reached.
-				return nil
-			}
-			r := newReached(id, hs, g.states[id])
-			all[id] = r
-			return r
-		}
-		layer := map[string]float64{}
-		for id, s := range seeds {
-			if r := get(id); r != nil {
-				r.score = max(r.score, s)
-				layer[id] = max(layer[id], s)
-			}
-		}
-		// best is each record's best score over earlier layers: a layer
-		// expands only records it improves, since an earlier layer with a
-		// score as good has more hops left.
-		best := map[string]float64{}
-		for k := 1; k <= hops && len(layer) > 0; k++ {
-			frontier := make([]*reached, 0, len(layer))
-			for id, s := range layer {
-				if s > best[id] {
-					frontier = append(frontier, all[id])
-				}
-			}
-			for _, r := range frontier {
-				best[r.id] = layer[r.id]
-			}
-			sort.Slice(frontier, func(i, j int) bool {
-				a, b := frontier[i], frontier[j]
-				if layer[a.id] != layer[b.id] {
-					return layer[a.id] > layer[b.id]
-				}
-				return a.before(b)
-			})
-			if len(frontier) > compileFrontier {
-				frontier, out.capped = frontier[:compileFrontier], true
-			}
-			var unread []string
-			for _, r := range frontier {
-				if _, ok := out.edges[r.id]; !ok {
-					unread = append(unread, r.id)
-				}
-			}
-			if err := readEdges(q, unread, out.edges); err != nil {
-				return struct{}{}, err
-			}
-			next := map[string]float64{}
-			for _, r := range frontier {
-				for _, e := range out.edges[r.id] {
-					other := e.to
-					if other == r.id {
-						other = e.from
-					}
-					o := get(other)
-					if o == nil {
-						continue
-					}
-					s := layer[r.id] * 0.5 * linkWeights[e.typ]
-					o.via = append(o.via, e)
-					next[other] = max(next[other], s)
-					o.score = max(o.score, s)
-				}
-			}
-			layer = next
-		}
-		for _, r := range all {
-			out.records = append(out.records, r)
-		}
-		sort.Slice(out.records, func(i, j int) bool { return out.records[i].before(out.records[j]) })
-		if len(out.records) > compileReach {
-			out.records, out.capped = out.records[:compileReach], true
-		}
-		for _, r := range out.records {
-			r.via = uniqueEdges(r.via)
-		}
-		return struct{}{}, finish(q, out)
+		return struct{}{}, fn(q)
 	})
 	return err
+}
+
+// walk follows shown links from seeds up to hops: a path scores its
+// seed's score × 0.5 per link × each link's type weight, and a record
+// keeps its best path. It returns every record reached in compile order,
+// and whether the frontier cap applied. edges caches the links read.
+func walk(q querier, g compileState, seeds map[string]float64, hops int, edges map[string][]compileEdge) ([]*reached, bool, error) {
+	capped := false
+	all := map[string]*reached{}
+	get := func(id string) *reached {
+		if r, ok := all[id]; ok {
+			return r
+		}
+		hs, ok := g.heads[id]
+		if !ok {
+			// SQL reached a record the graph doesn't hold: not reached.
+			return nil
+		}
+		r := newReached(id, hs, g.states[id])
+		all[id] = r
+		return r
+	}
+	layer := map[string]float64{}
+	for id, s := range seeds {
+		if r := get(id); r != nil {
+			r.score = max(r.score, s)
+			layer[id] = max(layer[id], s)
+		}
+	}
+	// best is each record's best score over earlier layers: a layer
+	// expands only records it improves, since an earlier layer with a
+	// score as good has more hops left.
+	best := map[string]float64{}
+	for k := 1; k <= hops && len(layer) > 0; k++ {
+		frontier := make([]*reached, 0, len(layer))
+		for id, s := range layer {
+			if s > best[id] {
+				frontier = append(frontier, all[id])
+			}
+		}
+		for _, r := range frontier {
+			best[r.id] = layer[r.id]
+		}
+		sort.Slice(frontier, func(i, j int) bool {
+			a, b := frontier[i], frontier[j]
+			if layer[a.id] != layer[b.id] {
+				return layer[a.id] > layer[b.id]
+			}
+			return a.before(b)
+		})
+		if len(frontier) > compileFrontier {
+			frontier, capped = frontier[:compileFrontier], true
+		}
+		var unread []string
+		for _, r := range frontier {
+			if _, ok := edges[r.id]; !ok {
+				unread = append(unread, r.id)
+			}
+		}
+		if err := readEdges(q, unread, edges); err != nil {
+			return nil, false, err
+		}
+		next := map[string]float64{}
+		for _, r := range frontier {
+			for _, e := range edges[r.id] {
+				other := e.to
+				if other == r.id {
+					other = e.from
+				}
+				o := get(other)
+				if o == nil {
+					continue
+				}
+				s := layer[r.id] * 0.5 * linkWeights[e.typ]
+				o.via = append(o.via, e)
+				next[other] = max(next[other], s)
+				o.score = max(o.score, s)
+			}
+		}
+		layer = next
+	}
+	records := make([]*reached, 0, len(all))
+	for _, r := range all {
+		r.via = uniqueEdges(r.via)
+		records = append(records, r)
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].before(records[j]) })
+	return records, capped, nil
+}
+
+// compileTiers is a compile's selection (the evaluation fix, #393): the
+// query tier (explicit seeds, query seeds and what they reach), then, with
+// a query, the backfill, then the scope tier (a bounty's state and newest
+// records and what they reach). Each tier walks on its own, through every
+// record; a record is placed in the first tier that reached it, once.
+func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead, scope map[string]float64, hops int) (compileTraversal, error) {
+	out := compileTraversal{edges: map[string][]compileEdge{}}
+	placed := map[string]bool{}
+	place := func(records []*reached) {
+		for _, r := range records {
+			if !placed[r.id] {
+				placed[r.id] = true
+				out.records = append(out.records, r)
+			}
+		}
+	}
+	if len(lead) > 0 {
+		records, capped, err := walk(q, g, lead, hops, out.edges)
+		if err != nil {
+			return out, err
+		}
+		out.capped = out.capped || capped
+		place(records)
+	}
+	if strings.TrimSpace(in.Query) != "" {
+		// backfill marks what it places itself, as it goes.
+		records, err := s.store.db.backfill(q, g, in, placed, scope, out.edges)
+		if err != nil {
+			return out, err
+		}
+		out.records = append(out.records, records...)
+	}
+	if len(scope) > 0 {
+		records, capped, err := walk(q, g, scope, hops, out.edges)
+		if err != nil {
+			return out, err
+		}
+		out.capped = out.capped || capped
+		place(records)
+	}
+	if len(out.records) > compileReach {
+		out.records, out.capped = out.records[:compileReach], true
+	}
+	return out, nil
+}
+
+// backfill is a query compile's further full-text hits (the evaluation
+// fix, #393): in Keyword's order, each distinct record whose indexed text
+// is its effective heads and that isn't placed yet, followed at once by
+// its one-hop neighbours not placed yet (link weight, then compile
+// order; at most compileInlineLinks), until compileBackfill hits. The
+// scope tier's seeds (a bounty's state and newest records) are never
+// taken as neighbours: they stay in their tier, counted as omitted if the
+// backfill leaves them no room.
+func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, placed map[string]bool, scopeSeeds map[string]float64, edges map[string][]compileEdge) ([]*reached, error) {
+	f := searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: in.Scope == nil, Limit: compileBackfillPieces}
+	if in.Scope != nil {
+		f.Scopes = []string{scopeKey(*in.Scope)}
+	}
+	pieces, err := searchindex.Keyword(bg, q, in.Query, f)
+	if err != nil {
+		return nil, err
+	}
+	var hits []string
+	seen := map[string]bool{}
+	for _, p := range pieces {
+		id := p.OwnerID
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if hs, ok := g.heads[id]; ok && sameHeads(revisionIDs(hs), g.states[id].ContentHeads) {
+			hits = append(hits, id)
+		}
+	}
+	var out []*reached
+	taken := 0
+	for start := 0; start < len(hits) && taken < compileBackfill; start += compileBackfillChunk {
+		chunk := hits[start:min(start+compileBackfillChunk, len(hits))]
+		var unread []string
+		for _, id := range chunk {
+			if _, ok := edges[id]; !ok && !placed[id] {
+				unread = append(unread, id)
+			}
+		}
+		if err := readEdges(q, unread, edges); err != nil {
+			return nil, err
+		}
+		for _, id := range chunk {
+			if taken == compileBackfill {
+				break
+			}
+			if placed[id] {
+				continue
+			}
+			placed[id] = true
+			hit := newReached(id, g.heads[id], g.states[id])
+			hit.backfill, hit.hit = true, true
+			out = append(out, hit)
+			taken++
+			byID := map[string]*reached{}
+			for _, e := range edges[id] {
+				other := e.to
+				if other == id {
+					other = e.from
+				}
+				hs, ok := g.heads[other]
+				if _, seed := scopeSeeds[other]; !ok || placed[other] || seed {
+					continue
+				}
+				n := byID[other]
+				if n == nil {
+					n = newReached(other, hs, g.states[other])
+					n.backfill = true
+					byID[other] = n
+				}
+				n.score = max(n.score, linkWeights[e.typ])
+				n.via = append(n.via, e)
+			}
+			neighbours := make([]*reached, 0, len(byID))
+			for _, n := range byID {
+				neighbours = append(neighbours, n)
+			}
+			sort.Slice(neighbours, func(i, j int) bool { return neighbours[i].before(neighbours[j]) })
+			for _, n := range neighbours[:min(len(neighbours), compileInlineLinks)] {
+				placed[n.id] = true
+				n.via = uniqueEdges(n.via)
+				out = append(out, n)
+			}
+		}
+	}
+	return out, nil
 }
 
 // uniqueEdges sorts edges by link_id and drops repeats.
@@ -326,11 +495,7 @@ func (s *Store) compileGraphState(now time.Time) (compileState, error) {
 // traverse runs compileGraph with seeds from seedsOf, loading the graph
 // again when a write lands between it and the traversal.
 func (s *Store) traverse(seedsOf func(compileState) (map[string]float64, error), hops int, finish func(querier, compileState, compileTraversal) error) error {
-	for range compileVersionTries {
-		g, err := s.compileGraphState(time.Now())
-		if err != nil {
-			return err
-		}
+	return s.withGraph(func(g compileState) error {
 		seeds, err := seedsOf(g)
 		if err != nil {
 			return err
@@ -338,8 +503,20 @@ func (s *Store) traverse(seedsOf func(compileState) (map[string]float64, error),
 		if afterCompileGraph != nil {
 			afterCompileGraph()
 		}
-		err = s.db.compileGraph(g, seeds, hops, func(q querier, t compileTraversal) error { return finish(q, g, t) })
-		if !errors.Is(err, errGraphMoved) {
+		return s.db.compileGraph(g, seeds, hops, func(q querier, t compileTraversal) error { return finish(q, g, t) })
+	})
+}
+
+// withGraph runs fn on a freshly loaded graph, again when a write lands
+// between the load and fn's read transaction (errGraphMoved), at most
+// compileVersionTries times.
+func (s *Store) withGraph(fn func(compileState) error) error {
+	for range compileVersionTries {
+		g, err := s.compileGraphState(time.Now())
+		if err != nil {
+			return err
+		}
+		if err := fn(g); !errors.Is(err, errGraphMoved) {
 			return err
 		}
 	}
@@ -378,41 +555,56 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 	if s.store.db == nil {
 		return out, errors.New("memory_compile needs a SQLite signet")
 	}
-	err := s.store.traverse(func(g compileState) (map[string]float64, error) { return s.compileSeeds(g, in) }, hops,
-		func(q querier, _ compileState, t compileTraversal) error {
+	err := s.store.withGraph(func(g compileState) error {
+		lead, scope, err := s.compileSeeds(g, in)
+		if err != nil {
+			return err
+		}
+		if afterCompileGraph != nil {
+			afterCompileGraph()
+		}
+		return s.store.db.inGraph(g, func(q querier) error {
+			t, err := s.compileTiers(q, g, in, lead, scope, hops)
+			if err != nil {
+				return err
+			}
 			text, err := s.renderCompile(q, in, hops, budget, t, size)
 			out.Text = text
 			return err
 		})
+	})
 	return out, err
 }
 
-// compileSeeds are the compile's entry points: given IDs at 1.0, a
-// query's best records at 1.0 down to 0.6 by rank, and a bounty's
-// project-state records at 1.0 and its 5 newest other records at 0.7; a
-// record from several keeps its best.
-func (s *Service) compileSeeds(g compileState, in CompileInput) (map[string]float64, error) {
-	seeds := map[string]float64{}
+// compileSeeds are the compile's entry points, in two tiers (the
+// evaluation fix, #393). The lead tier: given IDs at 1.0 and a query's
+// best records at 1.0 down to 0.6 by rank. The scope tier: a bounty's
+// project-state records at 1.0 and its 5 newest other records at 0.7. A
+// record from several in one tier keeps its best.
+func (s *Service) compileSeeds(g compileState, in CompileInput) (lead, scope map[string]float64, err error) {
+	lead, scope = map[string]float64{}, map[string]float64{}
+	seeds := lead
 	add := func(id string, score float64) { seeds[id] = max(seeds[id], score) }
 	for _, id := range in.Seeds {
 		if _, ok := g.states[id]; !ok {
-			return nil, invalidInput("seed %q isn't a record ID (get gives a revision's record_id)", id)
+			return nil, nil, invalidInput("seed %q isn't a record ID (get gives a revision's record_id)", id)
 		}
 		if _, ok := g.heads[id]; !ok {
-			return nil, invalidInput("seed %s is withdrawn, in a visibility conflict or not yet in effect", id)
+			return nil, nil, invalidInput("seed %s is withdrawn, in a visibility conflict or not yet in effect", id)
 		}
 		add(id, 1.0)
 	}
 	if strings.TrimSpace(in.Query) != "" {
 		ids, err := s.store.db.querySeeds(g, in.Query, in.Scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for i, id := range ids {
 			add(id, 1.0-0.1*float64(i))
 		}
 	}
 	if in.Scope != nil {
+		seeds = scope
 		var others []*reached
 		for id, hs := range g.heads {
 			st := g.states[id]
@@ -431,7 +623,7 @@ func (s *Service) compileSeeds(g compileState, in CompileInput) (map[string]floa
 			add(r.id, 0.7)
 		}
 	}
-	return seeds, nil
+	return lead, scope, nil
 }
 
 // querySeeds are the records of a query's best full-text pieces (#393):
@@ -535,7 +727,7 @@ func escapedLen(text string) int {
 }
 
 // compileHeader is the header with the given counts.
-func compileHeader(in CompileInput, hops, budget, full, summaries, omitted int, capped bool) string {
+func compileHeader(in CompileInput, hops, budget, full, summaries, omitted, further int, capped bool) string {
 	var parts []string
 	if len(in.Seeds) > 0 {
 		parts = append(parts, "Seeds: "+strings.Join(in.Seeds, ", ")+".")
@@ -549,6 +741,10 @@ func compileHeader(in CompileInput, hops, budget, full, summaries, omitted int, 
 	parts = append(parts, fmt.Sprintf("Hops: %d. Budget: %d bytes.", hops, budget))
 	h := "# Compile\n" + strings.Join(parts, " ") + "\n" +
 		fmt.Sprintf("Records: %d in full, %d as summaries, %d omitted.\n", full, summaries, omitted)
+	if strings.TrimSpace(in.Query) != "" {
+		// Backfill hits shown (the evaluation fix, #393).
+		h += fmt.Sprintf("Further hits: %d.\n", further)
+	}
 	if capped {
 		h += fmt.Sprintf("Traversal capped: at most %d records expanded per hop and %d kept.\n", compileFrontier, compileReach)
 	}
@@ -644,14 +840,15 @@ func echoQuery(q string) string {
 
 const summariesHeading = "\n## Summaries\n"
 
-// renderCompile packs the compile's text: records in compile order in
-// full while that fits, then from the first that doesn't, as summary
-// lines while they fit; the rest are omitted. The header is sized with
-// every count at the total, its widest form, so the final header is
-// never longer.
+// renderCompile packs the compile's text: records in tier order in full
+// while that fits, then from the first that doesn't, as summary lines
+// while they fit. The rest are omitted, except backfill records, which
+// nobody selected and so aren't counted. The header is sized with every
+// count at the total and the further hits at compileBackfill, its widest
+// form, so the final header is never longer.
 func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t compileTraversal, size func(CompileResult) int) (string, error) {
 	total := len(t.records)
-	room := budget - size(CompileResult{SignetID: s.ID()}) - escapedLen(compileHeader(in, hops, budget, total, total, total, t.capped))
+	room := budget - size(CompileResult{SignetID: s.ID()}) - escapedLen(compileHeader(in, hops, budget, total, total, total, max(total, compileBackfill), t.capped))
 	if room < 0 {
 		return "", errors.New("memory_compile's header doesn't fit the budget")
 	}
@@ -660,7 +857,15 @@ func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t 
 		inSet[r.id] = true
 	}
 	var body strings.Builder
-	full, summaries := 0, 0
+	full, summaries, shownTraversal, further := 0, 0, 0, 0
+	shown := func(r *reached) {
+		if !r.backfill {
+			shownTraversal++
+		}
+		if r.hit {
+			further++
+		}
+	}
 	summarising := false
 	for _, r := range t.records {
 		if !summarising {
@@ -676,6 +881,7 @@ func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t 
 				body.WriteString(block)
 				room -= n
 				full++
+				shown(r)
 				continue
 			}
 			summarising = true
@@ -691,8 +897,15 @@ func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t 
 		body.WriteString(line)
 		room -= n
 		summaries++
+		shown(r)
 	}
-	text := compileHeader(in, hops, budget, full, summaries, total-full-summaries, t.capped) + body.String()
+	traversal := 0
+	for _, r := range t.records {
+		if !r.backfill {
+			traversal++
+		}
+	}
+	text := compileHeader(in, hops, budget, full, summaries, traversal-shownTraversal, further, t.capped) + body.String()
 	if size(CompileResult{SignetID: s.ID(), Text: text}) > budget {
 		return "", errors.New("memory_compile's answer exceeds its budget")
 	}

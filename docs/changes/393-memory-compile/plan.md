@@ -608,3 +608,184 @@ step 9, and the release notes carry the requester's text:
 
 A harness fitted to Creed v10 that meets a 3.1.x server again sees
 version 9 and refits back; nothing is stored.
+
+## Evaluation fix
+
+### Issue
+
+Refs #393. The requester's evaluation of the 3.2.0 candidate (merge
+75d7e10) found two problems with query compiles, so nothing was
+nominated. This section is the plan for the fix, a new PR from that
+merge; everything above stands except where this section changes it.
+
+1. **Bounty records crowd out the answer.** With `query` and `scope`
+   together, the bounty's project-state record (1.0, often 4–8 KiB) and
+   its five newest records (0.7) pack ahead of the query's hits and the
+   records linked to them, so the question's records lose the budget.
+2. **Unused budget.** A query compile on records without links stops
+   after its five query seeds and leaves much of the budget unused, which
+   gives less than a plain `search` at the same size.
+
+The requester ruled the shape of the fix (binding):
+
+- Records come in tiers, packed in this order: the **query tier**, then
+  the **backfill tier**, then the **scope tier**. Question-relevant
+  records outrank the bounty's general records whenever a query is given.
+- **Query tier**: the query's seeds and explicit seed IDs, and every
+  record their traversal reaches, by score. Explicit seeds given with
+  `scope` lead like a query, with or without one.
+- **Backfill tier** (only with a query): further full-text hits in rank
+  order from the first one not already placed, each followed at once by
+  its one-hop linked records, at most 200 further hits.
+- **Scope tier**: the bounty's project-state records and five newest
+  records and every record their traversal reaches, by score.
+- A record placed in an earlier tier isn't repeated in a later one. A
+  later tier still traverses through it (the lead's decision on plan
+  check M1): placement isn't repeated, traversal is unaffected. So scope
+  state → X (placed in the query tier) → Y reaches Y in the scope tier.
+- Full bodies pack in tier order while they fit, then one-line summaries
+  in the same order while they fit, as today.
+- `scope` alone (no query, no seeds): unchanged, byte for byte.
+- The query-compile stability limit (R1) applies unchanged.
+
+### Files that change
+
+- `internal/memory/compile.go`:
+  - The traversal loop moves out of `compileGraph` into a walk that a
+    compile runs once per tier, in one read transaction, sharing the edge
+    cache. Each tier walks on its own, through every record including
+    ones an earlier tier placed; a record is then placed in the first
+    tier that reached it, with that tier's score. The frontier cap
+    applies per tier and hop. The 5,000 reached cap applies to the
+    assembled list (query tier, backfill, scope tier), so backfill
+    records count toward it.
+  - `compileGraph` keeps its one-seed-map form for `bounty_prime`
+    (`internal/memory/prime.go`), which passes a single tier and doesn't
+    change: `TestPrimeFromBase`, the prime linked tests and
+    `TestPrimeStaysWithinBudget` pass unchanged.
+  - `compileSeeds` returns the query tier (explicit seeds at 1.0, query
+    seeds at 1.0 down to 0.6) and the scope tier (state records at 1.0,
+    newest at 0.7) separately.
+  - A new `backfill` step, run inside the same read transaction when a
+    query is given: full-text hits (`searchindex.Keyword`, the same filter
+    as the query seeds, a limit of 1,000 pieces) past the records already
+    placed, in rank order, each hit followed by its one-hop neighbours not
+    yet placed (link weight, then recency, then record ID; at most 20 per
+    hit, the inline-link limit, so a hub can't flood it), stopping after
+    200 further hits.
+  - **What the 200 counts**: distinct visible records taken as hits. A
+    hit whose record is already placed (by the query tier or as an earlier
+    hit's neighbour), withdrawn, or whose indexed text isn't its effective
+    heads is skipped and not counted; neighbours don't count.
+  - **What the read costs**: `Keyword` reads up to 4 × 1,000 text rows
+    plus up to 1,000 identifier rows. A record can hold several pieces, so
+    1,000 pieces can hold fewer than 205 distinct records; backfill then
+    stops at the hits it found.
+  - `renderCompile` packs the three tiers in order. The header keeps its
+    counts; a query compile adds `Further hits: N.` (backfill hits shown,
+    in full or as summaries) so the reader can tell traversal from
+    backfill. Backfill records that don't fit aren't counted as omitted:
+    nobody selected them. Scope-tier records that lose the budget to the
+    backfill still count as omitted. The header is sized before packing
+    at its widest: every count at the total of all tiers, backfill
+    included, and `Further hits: 200.`, so the final one can only be
+    shorter.
+- `internal/api/remember.go`: the description says how a query compile
+  orders and fills its answer, and that its backfill, like its seeds,
+  depends on the full-text index (the R1 limit covers the whole answer).
+- `internal/memory/compile_test.go`, `compile_perf_test.go`: the tests
+  below; the perf test's queries now exercise backfill.
+- Docs: the server guide's "Compiling records", design note 02, the 3.2.0
+  release notes. No evaluation prompts, questions or figures anywhere.
+
+### Order of work
+
+1. This plan section alone, in a draft PR.
+2. The tier split in `compileGraph` and `compileSeeds`, with the
+   scope-only golden recorded from main before any code changes, and the
+   tier tests.
+3. Backfill and its tests.
+4. Rendering, header and description; the property and determinism tests
+   rerun unchanged.
+5. Docs and release notes.
+6. Re-measure p95 on 5,000 records and 15,000 links (load checked
+   first); `bin/ci` with `CLAUDE_CONFIG_DIR` unset; self-review; ready.
+
+### Risks
+
+- **Latency.** Backfill adds a wider full-text read (up to 1,000 pieces)
+  and the edges of up to 200 hits, and query compiles with backfill now
+  fill the budget, so more rendering. Bounded by the 200-hit cap and 20
+  neighbours per hit; the edges are read in batched, indexed queries.
+  The p95 bound (200 ms at 16 KiB) is re-measured.
+- **Determinism.** Every tier and the backfill are ordered by total
+  orders (score, recency, record ID; full-text rank then record ID), so
+  the determinism test's seed and scope cases stay byte-identical, and
+  query compiles keep the R1 limit.
+- **Budget.** Packing is unchanged in kind (whole blocks, measured on the
+  escaped envelope, header sized at its widest), so the hard limit and
+  its property test hold; the property test gains query inputs with
+  backfill.
+- **Scope-only output.** Must stay byte-identical; a golden recorded from
+  main guards it.
+- **Behaviour change for query compiles.** Bounty records now come after
+  the question's records and backfill when both are given. The release
+  notes describe the final behaviour.
+
+### Proof
+
+Unit tests on hand-built graphs, each failing on main or on a deliberate
+mutation:
+
+- the query tier packs ahead of a heavy state record when `query` and
+  `scope` are both given;
+- a record reached from both the query and the scope tier appears once,
+  in the query tier;
+- backfill order: further hits in rank order, each followed by its
+  one-hop links;
+- backfill hits pack ahead of a scope state record (the ruled order);
+- backfill stops when the budget is full and after 200 further hits;
+- no backfill without a query;
+- explicit seeds with `scope` lead over the scope tier;
+- a later tier traverses through a record an earlier tier placed: scope
+  state → X (in the query tier) → Y places Y in the scope tier;
+- `scope` alone and `seeds` alone are byte-identical to main (goldens
+  recorded from main);
+- a no-link query compile at 16 KiB carries at least the full bodies of
+  the records keyword-only `search` (no embedder; compile is full-text
+  only) shows at that budget.
+
+`TestCompileIsDeterministic` and `TestCompileStaysWithinBudget` run
+unchanged and pass. `TestCompileLatencyOnLargeSignet` re-measures p95 on
+5,000 records and 15,000 links (bound 200 ms), with the load average
+checked first and the figure in the PR. It includes the worst case (plan
+check M2): query compiles whose terms match most of the 5,000 records (at
+least 1,000 pieces, so the 1,000-piece read and the 200-hit cap both
+bind), with the match count asserted and logged, their own p95 logged
+beside the overall figure, and the 200 ms bound asserted on them.
+
+### Rollback
+
+Before release: revert the PR; 3.2.0 isn't published, and nothing is
+stored differently. After release: a later release can restore the
+previous ordering with no data change, since compile writes nothing.
+
+### Departures during the build
+
+- **The determinism test's fixture.** Its "unrelated write" linked two
+  records the query input matched. With backfill a query compile shows
+  every record its query matches, so that link now sits inside the answer
+  and changes it, correctly. The two records now hold text the query
+  doesn't match; the test's assertions are unchanged.
+- **The bounty's seeds aren't backfill neighbours** (self-review): a
+  scope-tier seed (a state or newest record) linked to a backfill hit
+  stays in the scope tier, so if the backfill leaves it no room it counts
+  as omitted, as the plan check requires.
+- **The 5,000 cap after backfill** (self-review): the cap applies to the
+  assembled list, so a large query tier plus a full backfill (up to about
+  4,200 records) can push scope-tier records past it; they're dropped
+  uncounted, and the header's "Traversal capped" line covers that case.
+- **Performance figures** (`TestCompileLatencyOnLargeSignet`, load average
+  about 2.2): p95 51 ms over the mixed compiles, and 47 ms for the worst
+  case, one common word matching a mean of about 4,300 of 5,000 records'
+  pieces, both against the 200 ms bound.

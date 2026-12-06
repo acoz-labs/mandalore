@@ -305,8 +305,12 @@ func TestCompileSeeds(t *testing.T) {
 		t.Helper()
 		var seeds map[string]float64
 		err := g.store.traverse(func(st compileState) (map[string]float64, error) {
-			var err error
-			seeds, err = g.compileSeeds(st, in)
+			// Both tiers, merged as one map: this test is about who seeds.
+			lead, scope, err := g.compileSeeds(st, in)
+			seeds = lead
+			for id, sc := range scope {
+				seeds[id] = max(seeds[id], sc)
+			}
 			return seeds, err
 		}, 1, func(querier, compileState, compileTraversal) error { return nil })
 		if err != nil {
@@ -484,8 +488,11 @@ func TestCompileIsDeterministic(t *testing.T) {
 		g.add(n, &orchard, "decision")
 	}
 	g.add("x", nil, "")
-	g.add("y", &shed, "")
-	g.add("z", &shed, "")
+	// y and z match no input's query: with the evaluation fix's backfill
+	// a query compile shows every record its query matches, so a link
+	// outside every result must join records it doesn't.
+	g.written("y", &shed, "fact", "Shelving", "Pine shelves.")
+	g.written("z", &shed, "fact", "Hooks", "Brass hooks.")
 	g.link("state", "because", "a")
 	g.link("a", "depends-on", "x")
 	g.link("b", "refines", "a")

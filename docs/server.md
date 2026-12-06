@@ -535,7 +535,23 @@ and "what's the whole picture" with one Markdown text. It starts from
 `seeds` (up to 16 record IDs), a `query` (full-text hits, the best five,
 in every scope unless `scope` is given) or a `scope` (the bounty's
 project-state records and its five newest others), and follows shown
-links both ways for `hops` (1–3, default 2). Each record scores its
+links both ways for `hops` (1–3, default 2).
+
+Records come in tiers, packed in order:
+
+1. **The lead tier**: the seeds and the query's hits, and every record
+   their links reach.
+2. **Further hits**, with a query only: the next full-text hits in rank
+   order, each followed at once by up to 20 records it links to or from
+   (by link weight, then recency), until 200 further hits or the budget
+   is full. The header counts them as `Further hits: N.`; ones that
+   don't fit aren't counted as omitted.
+3. **The scope tier**, with `scope`: the bounty's state and newest
+   records, and every record their links reach.
+
+A record appears once, in the first tier that reaches it; a later tier
+still follows links through it. With `scope` alone the bounty's records
+are the only tier. Each record scores its
 entry weight (1.0 for a seed, a bounty's state record or the best hit,
 0.1 less for each lower hit, 0.7 for a bounty's newest records),
 multiplied at each hop by 0.5 and the link's weight: `because` and
@@ -544,8 +560,9 @@ go to the newer record, then the lower ID.
 
 The answer fits `budget_bytes` (2,048–32,768, default 16,384), measured
 on the returned text. It opens with a header (the inputs and how many
-records came in full, as summaries and omitted), then the best records in
-full with their links inline, then one line each for the rest that fit.
+records came in full, as summaries and omitted), then records in tier
+order in full with their links inline while they fit, then one line each
+for the rest that fit.
 A record in a content conflict is marked `not resolved` and lists every
 head with its own kind, time and summary; a move conflict shows the
 contested scopes. A record's text can't make a Markdown heading: a line
@@ -555,9 +572,9 @@ when either cap applied. A seed that isn't
 a visible record is `input.invalid`.
 
 The same seeds or scope give the same bytes while memory is unchanged. A
-query's hits come from the full-text index, which any change to
-searchable text anywhere can reorder among near-ties, so a query compile
-is stable only while that index is. `mandalore call memory_compile` takes
+query's hits and further hits come from the full-text index, which any
+change to searchable text anywhere can reorder among near-ties, so a
+query compile is stable only while that index is. `mandalore call memory_compile` takes
 the same input and prints the same envelope, with a closing newline
 beyond the budget.
 

@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // compileWords are the synthetic signet's vocabulary: queries draw from
@@ -158,10 +162,56 @@ func TestCompileLatencyOnLargeSignet(t *testing.T) {
 		}
 	}
 	slices.Sort(times)
+	t.Logf("load average before the timed compiles: %s", loadAverage())
 	t.Logf("memory_compile at 16 KiB, hops 2: p50 %v, p95 %v, max %v; mean answer %d bytes; %d of 200 filled their budget",
 		times[len(times)/2].Round(time.Microsecond), p95(times).Round(time.Microsecond), times[len(times)-1].Round(time.Microsecond), sizes/200, full)
 	if got := p95(times); got >= 200*time.Millisecond {
 		t.Errorf("memory_compile p95 %v, want under 200 ms", got)
+	}
+
+	// The worst case for the evaluation fix's backfill (#393 plan check
+	// M2): one common word, which matches most of the 5,000 records, so
+	// the 1,000-piece read and the 200-hit cap both bind. Half with a
+	// bounty, half signet-wide.
+	var worst []time.Duration
+	matched := 0
+	for i := range 60 {
+		word := compileWords[i%len(compileWords)]
+		var pieces []searchindex.Hit
+		if _, err := readTx(s.store.db, func(q querier) (struct{}, error) {
+			var err error
+			pieces, err = searchindex.Keyword(bg, q, word, searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, Limit: 100000})
+			return struct{}{}, err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		records := map[string]bool{}
+		for _, p := range pieces {
+			records[p.OwnerID] = true
+		}
+		// Both caps bind: the 1,000-piece read and the 200-hit backfill.
+		if len(pieces) < compileBackfillPieces || len(records) < compileQuerySeeds+compileBackfill {
+			t.Fatalf("%q matches %d pieces of %d records; the worst case needs at least %d pieces and %d records", word, len(pieces), len(records), compileBackfillPieces, compileQuerySeeds+compileBackfill)
+		}
+		matched += len(pieces)
+		in := CompileInput{Query: word, BudgetBytes: &budget, Hops: &hops}
+		if i%2 == 1 {
+			in.Scope = &scopes[i%len(scopes)]
+		}
+		began := time.Now()
+		r, err := s.Compile(in, envelopeSize)
+		worst = append(worst, time.Since(began))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(r.Text, "Further hits: ") || envelopeSize(r) > budget {
+			t.Fatalf("%q: no backfill, or over budget:\n%.400s", word, r.Text)
+		}
+	}
+	t.Logf("worst case, one common word (mean %d matching pieces of 5,000 records): p95 %v, max %v; load average %s",
+		matched/60, p95(worst).Round(time.Microsecond), slices.Max(worst).Round(time.Microsecond), loadAverage())
+	if got := p95(worst); got >= 200*time.Millisecond {
+		t.Errorf("memory_compile's worst-case p95 %v, want under 200 ms", got)
 	}
 
 	// Search's all_scopes keyword half ranks every record that matches,
@@ -230,4 +280,15 @@ func TestCompileWorkDoesNotGrowWithSignet(t *testing.T) {
 	if small == 0 || small != large {
 		t.Fatalf("link rows read: %d beside 1,000 records, %d beside 5,000", small, large)
 	}
+}
+
+// loadAverage is the machine's load average, for the log beside a timing.
+func loadAverage() string {
+	if data, err := os.ReadFile("/proc/loadavg"); err == nil {
+		return strings.Join(strings.Fields(string(data))[:3], " ")
+	}
+	if out, err := exec.Command("sysctl", "-n", "vm.loadavg").Output(); err == nil {
+		return strings.Trim(strings.TrimSpace(string(out)), "{ }")
+	}
+	return "unknown"
 }
