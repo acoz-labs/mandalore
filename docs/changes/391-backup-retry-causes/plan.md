@@ -162,6 +162,35 @@ types this PR adds render safely wherever they surface (step 1).
    Either way the PR states whether the live cause is confirmed or only
    reproduced: I can't read the live server, so its first hour of 3.1.1
    logs confirms it.
+
+   **Result (measured 2026-12-06).** The cause is in Mandalore, with an
+   environmental trigger, and the fix is the shape above, for SFTP only:
+   - A real server with production timing, shipping to both containers,
+     logs exactly the live lines for both streams (`a: backup: upload
+     failing; retrying`, `server: …`) each time a stream uploads after
+     more than a minute idle. The error every time is `destination sftp:
+     destination root missing`.
+   - Store by store: an SFTP put after 30 s idle succeeds; after 65 s or
+     100 s the first put fails within a millisecond and the retry
+     succeeds. sshd's own log shows the test path's port forwarder
+     closing each connection 60 s after its last traffic. Through a proxy
+     that ends idle connections with a FIN, a reset, or by forgetting the
+     flow, SFTP fails the same way; S3 never failed, because Go's HTTP
+     client discards keep-alive connections the peer has closed.
+   - So: the SFTP store keeps one SSH connection across idle periods and
+     fails the operation when a hop has closed it, instead of
+     reconnecting once; and `rootExists` reports any `Stat` error,
+     "connection lost" included, as "destination root missing", which
+     would have made even a classified log line wrong. On the live server
+     some hop (a NAT, firewall or the provider) drops idle connections the
+     same way; about 15 cycles an hour over two streams fits the idle
+     gaps between writes.
+   - The fix: `sftpStore.with` retries the operation once on a fresh
+     connection when it failed with a `network`-class error on a
+     connection that was already open (one it didn't just make), and
+     `rootExists` calls the root missing only for a real not-exist or
+     not-a-directory, passing every other error through. No operator
+     action is needed; the release notes say what triggered it.
 1. Error classes and the typed S3 and SSH errors, with unit tests per
    class and the secret tests below.
 2. Per-destination logging in `deliver`, with tests.
