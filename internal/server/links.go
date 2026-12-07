@@ -20,6 +20,8 @@ type LinkInput struct {
 	// WithdrawJob withdraws every link one droid link job applied (#407).
 	WithdrawJob string `json:"withdraw_job,omitempty" jsonschema:"To withdraw every link a droid link job applied: its job_id. Links it didn't apply are never touched; the records at their ends aren't offered to link jobs again for 30 days unless they change."`
 	Reason      string `json:"reason,omitempty" jsonschema:"With withdraw or withdraw_job: why, at most 4096 bytes."`
+	// Requeue (#410), with withdraw_job only.
+	Requeue *bool `json:"requeue,omitempty" jsonschema:"With withdraw_job only: true offers the job's records and the records at both ends of its links to link jobs again at once, ignoring every earlier rest and failed job for them; default false."`
 }
 
 // linkDescription is memory_link's description, with each type's line.
@@ -45,14 +47,14 @@ func (s *signet) link(c Client, m *memory.Service, raw []byte) api.Envelope {
 		}
 	}
 	if in.WithdrawJob != "" && forms == 1 {
-		r, err := m.WithdrawJobLinksIdempotent(key, in.WithdrawJob, in.Reason)
+		r, err := m.WithdrawJobLinksIdempotent(key, in.WithdrawJob, in.Reason, in.Requeue != nil && *in.Requeue)
 		if err != nil {
 			return saveFailure(err)
 		}
 		return api.Success(JobLinksReceipt{JobLinksReceipt: r, Durable: true, Backup: s.wrote()})
 	}
-	if forms != 1 || (adding && in.Reason != "") {
-		return api.Failure("input.invalid", "memory_link takes {from, to, type, note?} to add a link, {withdraw, reason?} to withdraw one, or {withdraw_job, reason?} to withdraw a link job's links; nothing was saved.", false)
+	if forms != 1 || (adding && in.Reason != "") || in.Requeue != nil {
+		return api.Failure("input.invalid", "memory_link takes {from, to, type, note?} to add a link, {withdraw, reason?} to withdraw one, or {withdraw_job, reason?, requeue?} to withdraw a link job's links; nothing was saved.", false)
 	}
 	var r memory.LinkReceipt
 	if adding {

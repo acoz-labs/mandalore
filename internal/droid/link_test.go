@@ -451,7 +451,7 @@ func TestWithdrawJobWithdrawsOnlyItsLinks(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "a bad run")
+	r, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "a bad run", false)
 	if err != nil || !slices.Equal(r.Withdrawn, sorted(out.Links)) || len(r.AlreadyWithdrawn) != 0 {
 		t.Fatalf("withdraw_job: %+v, %v (applied %v)", r, err, out.Links)
 	}
@@ -474,14 +474,14 @@ func TestWithdrawJobWithdrawsOnlyItsLinks(t *testing.T) {
 	if err != nil || page.OutgoingCount != 1 || page.Outgoing[0].LinkID != owner {
 		t.Fatalf("the owner's link: %+v, %v", page, err)
 	}
-	again, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "a bad run")
+	again, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "a bad run", false)
 	if err != nil || !slices.Equal(again.Withdrawn, r.Withdrawn) {
 		t.Fatalf("replay: %+v, %v", again, err)
 	}
-	if _, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "another reason"); !errors.Is(err, memory.ErrRequestMismatch) {
+	if _, err := f.m.WithdrawJobLinksIdempotent("withdraw-job-request-1", job.ID, "another reason", false); !errors.Is(err, memory.ErrRequestMismatch) {
 		t.Fatalf("a changed retry: %v", err)
 	}
-	second, err := f.m.WithdrawJobLinks(job.ID, "again")
+	second, err := f.m.WithdrawJobLinks(job.ID, "again", false)
 	if err != nil || len(second.Withdrawn) != 0 || !slices.Equal(second.AlreadyWithdrawn, r.Withdrawn) {
 		t.Fatalf("a second withdraw_job: %+v, %v", second, err)
 	}
@@ -491,10 +491,10 @@ func TestWithdrawJobWithdrawsOnlyItsLinks(t *testing.T) {
 	}
 	// Not a link job; no job.
 	tidy := f.claim("droid-b")
-	if _, err := f.m.WithdrawJobLinks(tidy.ID, ""); !errors.Is(err, memory.ErrInvalidInput) {
+	if _, err := f.m.WithdrawJobLinks(tidy.ID, "", false); !errors.Is(err, memory.ErrInvalidInput) {
 		t.Fatalf("a tidy job: %v", err)
 	}
-	if _, err := f.m.WithdrawJobLinks("job-00000000000000000000000000000000", ""); !errors.Is(err, memory.ErrInvalidInput) {
+	if _, err := f.m.WithdrawJobLinks("job-00000000000000000000000000000000", "", false); !errors.Is(err, memory.ErrInvalidInput) {
 		t.Fatalf("no job: %v", err)
 	}
 	// The rolled-back records rest: none is queued.
@@ -537,7 +537,7 @@ func TestWithdrawJobKeepsTheFirstRest(t *testing.T) {
 	if _, err := Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.m.WithdrawJobLinks(job.ID, "a bad run"); err != nil {
+	if _, err := f.m.WithdrawJobLinks(job.ID, "a bad run", false); err != nil {
 		t.Fatal(err)
 	}
 	store, _ := f.m.Store()
@@ -551,7 +551,7 @@ func TestWithdrawJobKeepsTheFirstRest(t *testing.T) {
 	}
 	first := read()
 	f.now = f.now.Add(10 * 24 * time.Hour)
-	if r, err := f.m.WithdrawJobLinks(job.ID, "again, ten days on"); err != nil || len(r.Withdrawn) != 0 {
+	if r, err := f.m.WithdrawJobLinks(job.ID, "again, ten days on", false); err != nil || len(r.Withdrawn) != 0 {
 		t.Fatalf("second: %+v, %v", r, err)
 	}
 	if read() != first {
@@ -585,11 +585,11 @@ func TestWithdrawJobRefusesAnOpenJob(t *testing.T) {
 	for id := range f.linkJobs("queued") {
 		queued = id
 	}
-	if _, err := f.m.WithdrawJobLinks(queued, ""); !errors.Is(err, memory.ErrInvalidInput) || !strings.Contains(err.Error(), "hasn't reported yet") {
+	if _, err := f.m.WithdrawJobLinks(queued, "", false); !errors.Is(err, memory.ErrInvalidInput) || !strings.Contains(err.Error(), "hasn't reported yet") {
 		t.Fatalf("a queued job: %v", err)
 	}
 	job, in := f.claimLink("droid-a")
-	if _, err := f.m.WithdrawJobLinks(job.ID, ""); !errors.Is(err, memory.ErrInvalidInput) {
+	if _, err := f.m.WithdrawJobLinks(job.ID, "", false); !errors.Is(err, memory.ErrInvalidInput) {
 		t.Fatalf("a leased job: %v", err)
 	}
 	r := in.Records[0]
@@ -969,7 +969,7 @@ func TestFinishedLinkJobInputIsCompacted(t *testing.T) {
 		t.Fatalf("state %s", state)
 	}
 	compacted(in, inputs, outcome)
-	w, err := f.m.WithdrawJobLinks(job.ID, "after compaction")
+	w, err := f.m.WithdrawJobLinks(job.ID, "after compaction", false)
 	if err != nil || !slices.Equal(w.Withdrawn, out.Links) {
 		t.Fatalf("withdraw_job on a finished job: %+v, %v", w, err)
 	}

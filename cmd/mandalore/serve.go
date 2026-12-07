@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/api"
+	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/server"
 )
 
@@ -19,8 +21,9 @@ type serverFlags struct {
 	signet, client, scope, role string
 	installation, format        string
 	label                       string // the one argument of server clients label
+	labels                      []string
 	bounty                      string
-	replace                     bool
+	replace, requeue            bool
 }
 
 // serverConfig parses --config and the extra flags a command allows.
@@ -37,6 +40,7 @@ func serverConfig(name string, args []string, out io.Writer, allowed ...string) 
 	f.StringVar(&v.format, "format", "json", "json or text")
 	f.BoolVar(&v.replace, "replace", false, "Make the new passkey the only one")
 	f.StringVar(&v.bounty, "bounty", "", "KIND:ID of a bounty")
+	f.BoolVar(&v.requeue, "requeue", false, "Offer a link job's records again at once")
 	// Arguments may sit between flags; only a command that allows "label"
 	// takes one, the label.
 	var rest []string
@@ -49,10 +53,14 @@ func serverConfig(name string, args []string, out io.Writer, allowed ...string) 
 	if slices.Contains(allowed, "label") {
 		want = 1
 	}
-	ok := err == nil && *path != "" && len(rest) == want && (v.format == "json" || v.format == "text")
+	// "labels" takes one or more, only with --requeue (upkeep revert
+	// --requeue, #410); otherwise "label" takes exactly one, as before.
+	many := slices.Contains(allowed, "labels") && v.requeue && len(rest) > 0
+	ok := err == nil && *path != "" && (len(rest) == want || many) && (v.format == "json" || v.format == "text")
 	if len(rest) == 1 {
 		v.label = rest[0]
 	}
+	v.labels = rest
 	f.Visit(func(fl *flag.Flag) {
 		if fl.Name != "config" && !slices.Contains(allowed, fl.Name) {
 			ok = false
@@ -276,7 +284,7 @@ func orUsage(out io.Writer, code int, parsed bool, usage string) int {
 	return bad(out, usage)
 }
 
-const upkeepUsage = "Use upkeep revert --config FILE [--signet SLUG] JOB: undo a droid job's fixes."
+const upkeepUsage = "Use upkeep revert --config FILE [--signet SLUG] JOB: undo a droid job's fixes; or upkeep revert --requeue --config FILE [--signet SLUG] JOB...: withdraw link jobs' links and offer their records again at once."
 
 const chaincodeUsage = "Use chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID FILE: import a Netscape-format bookmark export without fetching."
 
@@ -301,12 +309,60 @@ func runChaincode(args []string, out io.Writer) int {
 	return emit(out, api.Success(r))
 }
 
+// runRequeue serves `mandalore upkeep revert --requeue JOB...` (#410).
+// A job that fails stops the run; the failure names the jobs done, the
+// one that failed and the command for the rest.
+func runRequeue(c server.Config, f serverFlags, out io.Writer) int {
+	jobs, err := server.RequeueJobs(c, f.signet, f.labels)
+	var stopped *droid.RequeueError
+	if errors.As(err, &stopped) {
+		var done []string
+		for _, j := range stopped.Done {
+			done = append(done, j.JobID)
+		}
+		msg := fmt.Sprintf("Job %s failed and was left as it was: %v.", stopped.Failed, stopped.Err)
+		if len(done) > 0 {
+			msg = fmt.Sprintf("Reverted and requeued %d job(s) (%s); job %s failed and was left as it was: %v.", len(done), strings.Join(done, ", "), stopped.Failed, stopped.Err)
+		}
+		if len(stopped.NotStarted) > 0 {
+			msg += " Not attempted: " + strings.Join(stopped.NotStarted, " ") + ". Rerun with only the failed and not-attempted IDs: mandalore upkeep revert --requeue --config FILE " + signetFlag(f.signet) + stopped.Failed + " " + strings.Join(stopped.NotStarted, " ") + "."
+		} else {
+			msg += " Rerun with only that ID: mandalore upkeep revert --requeue --config FILE " + signetFlag(f.signet) + stopped.Failed + "."
+		}
+		return emit(out, api.Failure("upkeep.revert_failed", msg, false))
+	}
+	if err != nil {
+		return emit(out, api.Failure("upkeep.revert_failed", err.Error(), false))
+	}
+	links := 0
+	for _, j := range jobs {
+		for _, r := range j.Fixes {
+			if !r.Already {
+				links++
+			}
+		}
+	}
+	return emit(out, api.Success(map[string]any{"jobs": jobs,
+		"notice": fmt.Sprintf("Withdrew %d link(s) from %d job(s); their records are offered to link jobs again at once.", links, len(jobs))}))
+}
+
+// signetFlag is --signet SLUG and a space, when one was given.
+func signetFlag(slug string) string {
+	if slug == "" {
+		return ""
+	}
+	return "--signet " + slug + " "
+}
+
 // runUpkeep serves `mandalore upkeep revert`.
 func runUpkeep(args []string, out io.Writer) int {
 	if len(args) == 0 || args[0] != "revert" {
 		return bad(out, upkeepUsage)
 	}
-	c, f, code, ok := serverConfig("upkeep revert", args[1:], out, "signet", "label")
+	c, f, code, ok := serverConfig("upkeep revert", args[1:], out, "signet", "label", "labels", "requeue")
+	if ok && f.requeue {
+		return runRequeue(c, f, out)
+	}
 	if !ok || f.label == "" {
 		return orUsage(out, code, ok, upkeepUsage)
 	}

@@ -177,6 +177,23 @@ func TestLinkJobOverMCP(t *testing.T) {
 	if n := linkJobCount(t, g); n != 1 {
 		t.Fatalf("%d link jobs: the rolled-back and checked records rest", n)
 	}
+	// #410: requeue reaches the store with withdraw_job, under a new key
+	// (the old key's digest has no requeue), and nowhere else. The rule
+	// itself is tested in internal/droid; this server's clock runs ahead
+	// of the requeue's write time.
+	if _, text := call(t, agent, "memory_link", map[string]any{"request_id": "link-job-request-0002", "withdraw_job": jobID, "reason": "a bad run", "requeue": true}); !strings.Contains(text, "request.conflict") {
+		t.Fatalf("requeue under the old key: %s", text)
+	}
+	rq := okResult(t, agent, "memory_link", map[string]any{"request_id": "link-job-request-0005", "withdraw_job": jobID, "requeue": true})
+	if rq["requeued"] != true || len(rq["withdrawn"].([]any)) != 0 || asJSON(rq["already_withdrawn"]) != asJSON(links) {
+		t.Fatalf("requeue: %v", rq)
+	}
+	for i, extra := range []map[string]any{{"withdraw": links[0], "requeue": true}, {"withdraw": links[0], "requeue": false}} {
+		extra["request_id"] = fmt.Sprintf("link-job-request-%04d", 6+i)
+		if _, text := call(t, agent, "memory_link", extra); !strings.Contains(text, "input.invalid") {
+			t.Fatalf("requeue with withdraw: %s", text)
+		}
+	}
 }
 
 // L7 (plan review): the claim's pre-lock step queues link jobs only for a

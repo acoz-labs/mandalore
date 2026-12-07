@@ -1506,7 +1506,7 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	}
 	if jobType == TypeLink {
 		// A link job applied links only: withdraw_job's rules (#407).
-		return revertLinks(m, jobID)
+		return revertLinks(m, jobID, false)
 	}
 	// What the job applied, from its outcome (droid_jobs is small).
 	rows, err := store.DB().Reader().Query(`SELECT r.revision_id, r.record_id FROM json_each(?, '$.applied') a JOIN revisions r ON r.revision_id = a.value

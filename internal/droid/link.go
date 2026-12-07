@@ -177,7 +177,8 @@ func (s linkState) waiting(id string, heads []string) bool {
 
 type queryFunc func(query string, args ...any) (*sql.Rows, error)
 
-// readLinkState reads the link jobs' records, from droid_jobs alone.
+// readLinkState reads the link jobs' records, from droid_jobs and, for a
+// requeued job's links, record_links and writes.
 func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 	st := linkState{open: map[string]bool{}, rests: map[string][][]string{}, heldBack: map[string]bool{}}
 	each := func(sqlText string, scan func(rows *sql.Rows) error, args ...any) error {
@@ -203,10 +204,34 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 	if err != nil {
 		return st, err
 	}
+	// A requeue (#410) frees a job's served records and both ends of the
+	// links its own write applied: every rest and failure dated at or
+	// before its time stops counting for them, whichever job made it.
+	// Only requeued rows have their outcome read.
+	reset := map[string]int64{}
+	err = each(`WITH r AS MATERIALIZED (SELECT job_id, outcome, inputs ->> '$.requeued' AS at FROM droid_jobs
+			WHERE type = ? AND state IN ('done','failed') AND inputs ->> '$.requeued' IS NOT NULL)
+		SELECT s.value ->> '$.record_id', r.at FROM r, json_each(r.outcome, '$.served') s
+		UNION ALL
+		SELECT e.value, r.at FROM r, json_each(r.outcome, '$.links') x JOIN record_links l ON l.link_id = x.value
+			JOIN writes w ON w.write_id = l.write_id AND w.job_id = r.job_id, json_each(json_array(l.from_record, l.to_record)) e`, func(rows *sql.Rows) error {
+		var id sql.NullString
+		var at sql.NullInt64
+		err := rows.Scan(&id, &at)
+		reset[id.String] = max(reset[id.String], at.Int64)
+		return err
+	}, TypeLink)
+	if err != nil {
+		return st, err
+	}
 	rest := func(rows *sql.Rows) error {
 		var id, heads sql.NullString
-		if err := rows.Scan(&id, &heads); err != nil {
+		var at sql.NullInt64
+		if err := rows.Scan(&id, &heads, &at); err != nil {
 			return err
+		}
+		if r, ok := reset[id.String]; ok && at.Int64 <= r {
+			return nil
 		}
 		var h []string
 		if json.Unmarshal([]byte(heads.String), &h) == nil {
@@ -216,25 +241,39 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 		return nil
 	}
 	since := nanos(now.Add(-LinkRest))
-	if err := each(`SELECT c.value ->> '$.record_id', c.value -> '$.heads' FROM droid_jobs j, json_each(j.outcome, '$.checked') c
+	if err := each(`SELECT c.value ->> '$.record_id', c.value -> '$.heads', j.finished_at FROM droid_jobs j, json_each(j.outcome, '$.checked') c
 		WHERE j.type = ? AND j.state = 'done' AND j.finished_at > ?`, rest, TypeLink, since); err != nil {
 		return st, err
 	}
-	if err := each(`SELECT r.value ->> '$.record_id', r.value -> '$.heads' FROM droid_jobs j, json_each(j.inputs, '$.withdrawn') w, json_each(w.value, '$.records') r
+	if err := each(`SELECT r.value ->> '$.record_id', r.value -> '$.heads', w.value ->> '$.at' FROM droid_jobs j, json_each(j.inputs, '$.withdrawn') w, json_each(w.value, '$.records') r
 		WHERE j.type = ? AND j.state = 'done' AND (w.value ->> '$.at') > ?`, rest, TypeLink, since); err != nil {
 		return st, err
 	}
-	err = each(`SELECT r.value ->> '$.record_id', count(*), max(j.finished_at) FROM droid_jobs j, json_each(j.outcome, '$.served') r
-		WHERE j.type = ? AND j.state = 'failed' GROUP BY 1`, func(rows *sql.Rows) error {
+	// Failures count per record; a requeue's cutoff drops the earlier ones.
+	type failures struct {
+		n    int
+		last int64
+	}
+	failed := map[string]failures{}
+	err = each(`SELECT r.value ->> '$.record_id', j.finished_at FROM droid_jobs j, json_each(j.outcome, '$.served') r
+		WHERE j.type = ? AND j.state = 'failed'`, func(rows *sql.Rows) error {
 		var id sql.NullString
-		var n int
-		var last sql.NullInt64
-		err := rows.Scan(&id, &n, &last)
-		if n >= LinkFailures && last.Int64 > nanos(now.Add(-LinkFailedRest)) {
-			st.heldBack[id.String] = true
+		var at sql.NullInt64
+		if err := rows.Scan(&id, &at); err != nil {
+			return err
 		}
-		return err
+		if r, ok := reset[id.String]; ok && at.Int64 <= r {
+			return nil
+		}
+		f := failed[id.String]
+		failed[id.String] = failures{f.n + 1, max(f.last, at.Int64)}
+		return nil
 	}, TypeLink)
+	for id, f := range failed {
+		if f.n >= LinkFailures && f.last > nanos(now.Add(-LinkFailedRest)) {
+			st.heldBack[id] = true
+		}
+	}
 	return st, err
 }
 
@@ -533,8 +572,8 @@ func reportLinks(m *memory.Service, droid string, job *Job, actions []Action, no
 }
 
 // revertLinks withdraws what a link job applied, as withdraw_job does.
-func revertLinks(m *memory.Service, jobID string) ([]Reverted, error) {
-	r, err := m.WithdrawJobLinks(jobID, "upkeep revert")
+func revertLinks(m *memory.Service, jobID string, requeue bool) ([]Reverted, error) {
+	r, err := m.WithdrawJobLinks(jobID, "upkeep revert", requeue)
 	if err != nil {
 		return nil, err
 	}
@@ -544,6 +583,68 @@ func revertLinks(m *memory.Service, jobID string) ([]Reverted, error) {
 	}
 	for _, id := range r.AlreadyWithdrawn {
 		out = append(out, Reverted{Kind: "link", Link: id, Already: true, Note: "already withdrawn"})
+	}
+	return out, nil
+}
+
+// Requeued is one job of RevertRequeue: the links it withdrew.
+type Requeued struct {
+	JobID    string     `json:"job_id"`
+	Fixes    []Reverted `json:"fixes"`
+	Requeued bool       `json:"requeued"`
+}
+
+// RequeueError is a RevertRequeue that stopped at a job: the jobs before
+// it are reverted and requeued, the jobs after it untouched.
+type RequeueError struct {
+	Done       []Requeued
+	Failed     string
+	NotStarted []string
+	Err        error
+}
+
+func (e *RequeueError) Error() string {
+	return fmt.Sprintf("job %s: %v", e.Failed, e.Err)
+}
+
+func (e *RequeueError) Unwrap() error { return e.Err }
+
+// RevertRequeue reverts link jobs with requeue (`mandalore upkeep revert
+// --requeue`, #410), in the order given and each ID once. Every ID must
+// name a reported link job, or nothing is written. Then each job is
+// withdrawn and requeued in a transaction of its own; a failure stops
+// there with a *RequeueError.
+func RevertRequeue(m *memory.Service, jobIDs []string) ([]Requeued, error) {
+	store, err := m.Store()
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, id := range jobIDs {
+		if slices.Contains(ids, id) {
+			continue
+		}
+		ids = append(ids, id)
+		var jobType, state string
+		err := store.DB().Reader().QueryRow("SELECT type, state FROM droid_jobs WHERE job_id = ?", id).Scan(&jobType, &state)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil, fmt.Errorf("%w: %s; nothing was reverted", ErrNoJob, id)
+		case err != nil:
+			return nil, err
+		case jobType != TypeLink:
+			return nil, fmt.Errorf("the job %s is a %s job; --requeue takes link jobs only; nothing was reverted", id, jobType)
+		case state == "queued" || state == "leased":
+			return nil, fmt.Errorf("the job %s hasn't reported yet; nothing was reverted", id)
+		}
+	}
+	out := []Requeued{}
+	for i, id := range ids {
+		fixes, err := revertLinks(m, id, true)
+		if err != nil {
+			return out, &RequeueError{Done: out, Failed: id, NotStarted: ids[i+1:], Err: err}
+		}
+		out = append(out, Requeued{JobID: id, Fixes: fixes, Requeued: true})
 	}
 	return out, nil
 }

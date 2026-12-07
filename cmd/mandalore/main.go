@@ -36,6 +36,7 @@ const help = `Mandalore — durable memory across tools
   mandalore server clients set-scope --config FILE --client ID|--installation ID --scope read|read-write [--signet SLUG]
   mandalore server clients role --config FILE --installation ID --role agent|droid
   mandalore upkeep revert --config FILE [--signet SLUG] JOB
+  mandalore upkeep revert --requeue --config FILE [--signet SLUG] JOB...
   mandalore chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID FILE
                                                  Import a bookmark export (Netscape HTML) as bookmark chain codes
                                                  and one record citing them; nothing is fetched

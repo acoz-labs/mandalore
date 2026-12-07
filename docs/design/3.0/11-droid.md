@@ -319,6 +319,23 @@ evaluation.
   the claim isn't checked. A record that has been in 2 failed
   link jobs is held back for 7 days after the later failure, and the
   `droid` health check names the count.
+- **Requeue (3.3.1, #410).** `withdraw_job` with `requeue: true` (or
+  `mandalore upkeep revert --requeue JOB...`) writes no withdrawal rest
+  and sets the job row's `inputs.requeued` to the call's time T, once:
+  a later requeue of the job writes nothing. It frees the job's served records (each record its
+  input offered, checked or not) and both ends of every link the job
+  applied, withdrawn then or earlier: for those records, every rest and
+  every failed link job dated at or before T stops counting, whichever job
+  made it, so they are offered in the next queue run, oldest first, if
+  they are still visible, unlinked and out of conflict. Candidates the job
+  showed but didn't link to are not freed. Rests and failures after T
+  count as usual, and nothing is deleted.
+  The rule reads each requeued row's outcome (`served` and the links
+  whose write names the job), so its added cost grows with requeued jobs
+  (about 60 µs each beside 400 jobs, 110–170 µs beside 8,000, measured
+  in #410); nothing expires, since the
+  failure count has no window. 3.3.0 ignores the marker, so after a rollback the earlier
+  rests and failures hold the records again.
 - **No schema step.** Open-job membership lives in the job's inputs,
   checked records and applied links in its outcome, provenance in
   `writes.job_id`.
