@@ -504,6 +504,10 @@ Document any required deviation in `docs/development.md`.
   claim's own queueing uses a server that isn't started, serving
   `s.Handler()` from `httptest` (`servedUnstarted`); counts on a started
   server vary with when that run lands (#407).
+- `install.sh VERSION` is interactive: the release journey asks for the
+  installation prefix, then "Apply these changes?", whose default is No.
+  A scripted public-install check pipes `"\n2\n"` into it (the default
+  prefix, then 2, Yes) (#410's publication).
 - A link job's rests and failures are dated by the droid code's `now`
   (a report's `finished_at`), a requeue by its write's wall clock. In
   production both read one clock; droid tests inject `now`, so a test
