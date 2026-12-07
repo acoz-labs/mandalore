@@ -543,7 +543,10 @@ showed but didn't link to are not freed. Rests and failures after T
 count as usual, and nothing is deleted. A job's first requeue sets T;
 requeueing it again changes nothing, so a retry never frees records
 checked or failed since. `requeue` with any other
-form of `memory_link`, even `false`, is `input.invalid`.
+form of `memory_link`, even `false`, is `input.invalid`. Like
+`withdraw_job` itself, requeue is open to any read-write agent and
+refused to droids; requeueing each job as it finishes would keep
+offering the same records, past the 2-failure hold-back.
 `signet_status`'s `links` adds `oldest_unlinked_age_seconds` and
 `applied_by_droid_7_days` (links droid jobs applied in 7 days, any
 withdrawn since included).

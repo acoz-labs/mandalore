@@ -53,8 +53,9 @@ func serverConfig(name string, args []string, out io.Writer, allowed ...string) 
 	if slices.Contains(allowed, "label") {
 		want = 1
 	}
-	// "labels" takes one or more (upkeep revert --requeue, #410).
-	many := slices.Contains(allowed, "labels") && len(rest) > 0
+	// "labels" takes one or more, only with --requeue (upkeep revert
+	// --requeue, #410); otherwise "label" takes exactly one, as before.
+	many := slices.Contains(allowed, "labels") && v.requeue && len(rest) > 0
 	ok := err == nil && *path != "" && (len(rest) == want || many) && (v.format == "json" || v.format == "text")
 	if len(rest) == 1 {
 		v.label = rest[0]
@@ -319,7 +320,10 @@ func runRequeue(c server.Config, f serverFlags, out io.Writer) int {
 		for _, j := range stopped.Done {
 			done = append(done, j.JobID)
 		}
-		msg := fmt.Sprintf("Reverted and requeued %d job(s) (%s); job %s failed and was left as it was: %v.", len(done), strings.Join(done, ", "), stopped.Failed, stopped.Err)
+		msg := fmt.Sprintf("Job %s failed and was left as it was: %v.", stopped.Failed, stopped.Err)
+		if len(done) > 0 {
+			msg = fmt.Sprintf("Reverted and requeued %d job(s) (%s); job %s failed and was left as it was: %v.", len(done), strings.Join(done, ", "), stopped.Failed, stopped.Err)
+		}
 		if len(stopped.NotStarted) > 0 {
 			msg += " Not attempted: " + strings.Join(stopped.NotStarted, " ") + ". Rerun with only the failed and not-attempted IDs: mandalore upkeep revert --requeue --config FILE " + signetFlag(f.signet) + stopped.Failed + " " + strings.Join(stopped.NotStarted, " ") + "."
 		} else {
@@ -359,7 +363,7 @@ func runUpkeep(args []string, out io.Writer) int {
 	if ok && f.requeue {
 		return runRequeue(c, f, out)
 	}
-	if !ok || f.label == "" || len(f.labels) != 1 {
+	if !ok || f.label == "" {
 		return orUsage(out, code, ok, upkeepUsage)
 	}
 	reverted, err := server.RevertJob(c, f.signet, f.label)

@@ -177,7 +177,8 @@ func (s linkState) waiting(id string, heads []string) bool {
 
 type queryFunc func(query string, args ...any) (*sql.Rows, error)
 
-// readLinkState reads the link jobs' records, from droid_jobs alone.
+// readLinkState reads the link jobs' records, from droid_jobs and, for a
+// requeued job's links, record_links and writes.
 func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 	st := linkState{open: map[string]bool{}, rests: map[string][][]string{}, heldBack: map[string]bool{}}
 	each := func(sqlText string, scan func(rows *sql.Rows) error, args ...any) error {
@@ -215,9 +216,9 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 		SELECT e.value, r.at FROM r, json_each(r.outcome, '$.links') x JOIN record_links l ON l.link_id = x.value
 			JOIN writes w ON w.write_id = l.write_id AND w.job_id = r.job_id, json_each(json_array(l.from_record, l.to_record)) e`, func(rows *sql.Rows) error {
 		var id sql.NullString
-		var at int64
+		var at sql.NullInt64
 		err := rows.Scan(&id, &at)
-		reset[id.String] = max(reset[id.String], at)
+		reset[id.String] = max(reset[id.String], at.Int64)
 		return err
 	}, TypeLink)
 	if err != nil {
@@ -225,11 +226,11 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 	}
 	rest := func(rows *sql.Rows) error {
 		var id, heads sql.NullString
-		var at int64
+		var at sql.NullInt64
 		if err := rows.Scan(&id, &heads, &at); err != nil {
 			return err
 		}
-		if r, ok := reset[id.String]; ok && at <= r {
+		if r, ok := reset[id.String]; ok && at.Int64 <= r {
 			return nil
 		}
 		var h []string
@@ -257,15 +258,15 @@ func readLinkState(query queryFunc, now time.Time) (linkState, error) {
 	err = each(`SELECT r.value ->> '$.record_id', j.finished_at FROM droid_jobs j, json_each(j.outcome, '$.served') r
 		WHERE j.type = ? AND j.state = 'failed'`, func(rows *sql.Rows) error {
 		var id sql.NullString
-		var at int64
+		var at sql.NullInt64
 		if err := rows.Scan(&id, &at); err != nil {
 			return err
 		}
-		if r, ok := reset[id.String]; ok && at <= r {
+		if r, ok := reset[id.String]; ok && at.Int64 <= r {
 			return nil
 		}
 		f := failed[id.String]
-		failed[id.String] = failures{f.n + 1, max(f.last, at)}
+		failed[id.String] = failures{f.n + 1, max(f.last, at.Int64)}
 		return nil
 	}, TypeLink)
 	for id, f := range failed {

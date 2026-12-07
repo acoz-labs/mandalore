@@ -332,8 +332,9 @@ evaluation.
   count as usual, and nothing is deleted.
   The rule reads each requeued row's outcome (`served` and the links
   whose write names the job), so its added cost grows with requeued jobs
-  (about 30–60 µs each, measured in #410); nothing expires, since the failure count has no
-  window. 3.3.0 ignores the marker, so after a rollback the earlier
+  (about 60 µs each beside 400 jobs, 110–170 µs beside 8,000, measured
+  in #410); nothing expires, since the
+  failure count has no window. 3.3.0 ignores the marker, so after a rollback the earlier
   rests and failures hold the records again.
 - **No schema step.** Open-job membership lives in the job's inputs,
   checked records and applied links in its outcome, provenance in

@@ -219,6 +219,14 @@ func TestRequeueAfterARevert(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A link of K's, planted in J's outcome: its write doesn't name J, so
+	// the requeue doesn't free its ends, which K's revert rested.
+	if err := f.m.Batch(func(b *memory.Batch) error {
+		_, err := b.Exec("UPDATE droid_jobs SET outcome = json_insert(outcome, '$.links[#]', ?) WHERE job_id = ?", out.Links[0], j.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	writes := f.count("SELECT count(*) FROM writes")
 	r, err := f.m.WithdrawJobLinks(j.ID, "", true)
 	if err != nil || len(r.Withdrawn) != 0 || len(r.AlreadyWithdrawn) != 2 || f.requeued(j.ID) == 0 {
@@ -242,7 +250,9 @@ func TestRequeueAfterARevert(t *testing.T) {
 }
 
 // Ruling 2 (#410): a requeue of a failed job frees its records from the
-// earlier failure of a different, non-requeued job too.
+// earlier failure of a different, non-requeued job too; failures after
+// the requeue count again, one alone holding nothing back and two
+// holding the records back.
 func TestRequeueOfAFailedJob(t *testing.T) {
 	f := newFixture(t)
 	f.behind(3)
@@ -265,6 +275,19 @@ func TestRequeueOfAFailedJob(t *testing.T) {
 	f.queueLinks()
 	if open := f.openRecords(); len(open) != 6 {
 		t.Fatalf("%d records open", len(open))
+	}
+	// One failure after the requeue: the two before it don't count.
+	f.failLinkJob()
+	if n, err := LinkHeldBack(f.m, f.now); err != nil || n != 0 {
+		t.Fatalf("held back after one later failure: %d, %v", n, err)
+	}
+	f.queueLinks()
+	f.failLinkJob()
+	if n, err := LinkHeldBack(f.m, f.now); err != nil || n != 6 {
+		t.Fatalf("held back after two later failures: %d, %v", n, err)
+	}
+	if n := f.queueLinks(); n != 0 {
+		t.Fatalf("records failed twice after the requeue were queued: %d jobs", n)
 	}
 }
 

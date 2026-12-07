@@ -209,3 +209,25 @@ passed with eight lows, folded as follows.
 Departures from the plan above: the marker is one time, not a list (L1
 makes a second entry impossible); the CLI's success output is `{jobs:
 [{job_id, fixes, requeued}], notice}`; the guard's sizes follow L3.
+
+## Self-review (folded before code review)
+
+A fresh-context review of the diff against `REVIEW.md` (every pass, with
+the security pass for stored data) found two mediums and five lows, all
+fixed in this push:
+
+- A failure after the cutoff wasn't tested: `TestRequeueOfAFailedJob`
+  now fails the freed records once after the requeue (not held back:
+  the earlier failures don't count) and again (held back).
+- The cost helper picked jobs already requeued, so the guard measured 75
+  where it said 100; it now skips marked jobs and asserts the count, and
+  the figures were remeasured.
+- `upkeep revert A B` without `--requeue` again gives 3.3.0's usage
+  message before loading the configuration.
+- The rule's scans read times as nullable, as 3.3.0's did.
+- A planted link of another job in a requeued job's outcome keeps its
+  ends rested (`TestRequeueAfterARevert`), which fails without the
+  `writes.job_id` join.
+- `internal/api`'s `memory_link` refuses `requeue` with every other form.
+- The docs say any read-write agent can requeue, as it can
+  `withdraw_job`, and that repeated requeues pass the hold-back.

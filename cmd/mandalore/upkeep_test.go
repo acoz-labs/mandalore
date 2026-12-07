@@ -89,7 +89,8 @@ func TestUpkeepRevertRequeue(t *testing.T) {
 		}
 		return code, v
 	}
-	if code, v := cli(first, second); code == 0 || v.OK {
+	// Without --requeue, two IDs get 3.3.0's usage message.
+	if code, v := cli(first, second); code == 0 || v.OK || !strings.Contains(v.Error.Message, "with only its documented flags") {
 		t.Fatalf("two IDs without --requeue: %+v", v)
 	}
 	if code, v := cli("--requeue"); code == 0 || v.OK {

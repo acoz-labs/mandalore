@@ -104,16 +104,28 @@ func requeueJobs(t *testing.T, g *signet, jobs []string, want int) int {
 	if err := store.DB().Reader().QueryRow("SELECT count(*) FROM droid_jobs WHERE inputs ->> '$.requeued' IS NOT NULL").Scan(&have); err != nil {
 		t.Fatal(err)
 	}
-	k := len(jobs) / want
+	// Spread over the history, skipping jobs requeued already.
+	k := max(len(jobs)/want, 1)
 	var ids []string
-	for i := 0; i < len(jobs) && len(ids) < want-have; i += k {
-		ids = append(ids, jobs[i])
+	for start := 0; start < k && len(ids) < want-have; start++ {
+		for i := start; i < len(jobs) && len(ids) < want-have; i += k {
+			var marked bool
+			if err := store.DB().Reader().QueryRow("SELECT inputs ->> '$.requeued' IS NOT NULL FROM droid_jobs WHERE job_id = ?", jobs[i]).Scan(&marked); err != nil {
+				t.Fatal(err)
+			}
+			if !marked {
+				ids = append(ids, jobs[i])
+			}
+		}
 	}
 	if _, err := droid.RevertRequeue(g.memory, ids); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.DB().Reader().QueryRow("SELECT count(*) FROM droid_jobs WHERE inputs ->> '$.requeued' IS NOT NULL").Scan(&have); err != nil {
 		t.Fatal(err)
+	}
+	if have != want {
+		t.Fatalf("%d jobs requeued, want %d", have, want)
 	}
 	return have
 }
