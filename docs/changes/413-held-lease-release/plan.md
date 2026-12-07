@@ -37,6 +37,14 @@ refused, are out of scope.
      could hold only one lease, so "the first to end" picks that one.
    - Expiry runs first in the claim's transaction, as today, so a lapsed
      lease never comes back as held.
+   - `types` is validated before the held lookup: on 3.3.1 a claim of
+     `["no-such-type"]` returned the held job; now it is `input.invalid`
+     whatever the droid holds (the requester accepted this).
+   - A droid is an installation, not a process: a runner's upkeep and
+     link processes share one installation key, which is why the held
+     lookup caught the link process. Reports are unchanged: each already
+     checks the named job's own lease.
+   - The requester ruled for this option.
 2. **Release is a flag on `droid_report`: `{job_id, release: true}`.**
    A new tool would change the tool list and the Creed's calls, raising
    `creed.Version` and making every fitted harness refit (#407's
@@ -52,7 +60,11 @@ refused, are out of scope.
    - The job goes back to `queued` with its place (its `created_at`), so
      it can be claimed again at once, by this droid or another. A runner
      that can't do it and keeps releasing burns its leases in seconds
-     rather than at one per 20 minutes.
+     rather than at one per 20 minutes. The requester ruled for this:
+     no skip window for the releasing droid.
+   - The state stays one of the existing values (`queued`, `failed`):
+     `droid_jobs.state` has a CHECK constraint, so a new state such as
+     `released` would be a schema change that blocks rollback.
    - The result is `{job_id, released: true, state}`, where `state` is
      `queued` or `failed`.
    - The Creed is unchanged: no duty or call changes, and each tool's
@@ -78,11 +90,20 @@ refused, are out of scope.
      loop the same bound as a droid that never reports: after 2 failed
      jobs a record is held back for 7 days, and `link_records_held_back`
      counts it. A release before the third lease fails nothing and holds
-     nothing back.
+     nothing back. A runner that releases on shutdown spends a lease, as
+     the same shutdown without a release spends one when the lease
+     lapses on 3.3.1, so releasing is never costlier than not; it only
+     frees the job sooner. Because the failure writes `served`, #410's
+     requeue frees a job failed by release as it frees a lapsed one. The
+     requester ruled for both.
+   - **A failed job and upkeep's next job of its type:** decision 6.
    - A released-but-queued link job keeps its full input (it isn't
      finished, so it isn't compacted), as a lapsed one does today.
    - Health's failed-jobs message becomes "not reported in three leases,
-     or released on the third".
+     or released on the third". No code matches either `failed` text
+     (`failed_last_week` and the unclaimed count read `state`,
+     `lease_count` and times), so 3.3.1 reads the new text without
+     effect.
 4. **Who may release; errors.** Only the droid holding the job's current
    lease. Every refusal changes nothing.
 
@@ -93,7 +114,12 @@ refused, are out of scope.
    | Another droid's lease | `droid.not_leased` | `droid.Release`, as a report |
    | This droid's lease has ended, or the job lapsed and went back to the queue or to another droid | `droid.not_leased` | the same; expiry runs first, so a lease past `lease_until` is never released |
    | The job is queued, done or failed, or unknown | `droid.not_leased` | the same |
+   | This droid's lease is past `lease_until` but not yet swept | `droid.not_leased` | the same: `Release` runs `expire` first in its transaction, and the job goes back to the queue or fails as today |
    | `release: true` with actions, or no `job_id` | `input.invalid` | input decoding |
+
+   The check and the update are one `Batch` under the store's writer
+   lock, inside `dispatch`'s signet lock, so a release is serialised
+   with every claim, report and sweep.
 
    A retried release after a lost response gets `droid.not_leased`; the
    tool description says that means the job is no longer this droid's.
@@ -105,17 +131,20 @@ refused, are out of scope.
    - `droid_claim`: "Claim one upkeep job (the droid only) of the types
      named, or of every type when `types` is omitted: its type, bounty,
      inputs, instructions, allowed actions and limits, leased for 20
-     minutes. If you already hold a lease on one of those types, that
-     job comes back with its lease unchanged; a lease on a type not
-     named is left alone and doesn't stop this claim. Do the job by
+     minutes. Leases belong to this installation, not to one process:
+     every process using its token shares them. If the installation
+     already holds a lease on one of those types, that job comes back
+     with its lease unchanged; a lease on a type not named is left alone
+     and doesn't stop this claim. Do the job by
      reading with get, search and bounty_prime, then report it with
      droid_report, or give it back with droid_report's release; write
      nothing else. No job queued returns job null."
    - `droid_report`: the current text, plus "With release: true and no
      actions, it gives the job back instead: the lease ends at once,
      nothing is applied, and the job returns to the queue for any droid
-     to claim. Each lease counts, released or lapsed; a job released on
-     its third lease fails. A job no longer leased to you returns
+     to claim. Any process of this installation may release its job.
+     Each lease counts, released or lapsed; a job released on its third
+     lease fails. A job no longer leased to this installation returns
      droid.not_leased."
    - `ClaimInput.types`: "The job types this droid handles; omitted
      means every type this server runs. A claim returns only these
@@ -123,24 +152,97 @@ refused, are out of scope.
    - `ReportInput.release`: "Give the job back unfinished, with no
      actions."
 
+6. **A failed job re-arms its trigger, at most once a day (plan review
+   M1; the requester ruled for option (a)).** Today `tidy`,
+   `bounty-upkeep` and `probe-questions` give up their trigger as soon
+   as they queue a job, whatever becomes of it: a failed tidy is queued
+   again only after a new write to its bounty, a failed bounty-upkeep
+   only after 5 more journal entries, a failed probe-questions job's
+   records only when they change. Lapse failures do this already;
+   release makes failures fast and frequent. The `organisation-audit`
+   and `findability` jobs already follow the clock and need nothing
+   (their cadence reads the newest job's `created_at` whatever its
+   state, and `Enqueue` declines only while a job is open). Link records
+   follow the hold-back of decision 3.
+   - **The rule.** A trigger stays armed until a job queued from it
+     finishes `done`. A job that fails, by release or by lapse alike,
+     gives its trigger back, but no sooner than 24 hours after it
+     failed. A job that always fails is so tried at most once a day
+     per bounty (tidy, bounty-upkeep) or once a day signet-wide
+     (probe-questions), not on every upkeep pass. A `done` job drops
+     its trigger as today, whatever it reported.
+   - **The failure time** is the job's existing `finished_at`, which
+     both the lapse and the release failure set in the statement that
+     fails it. No new column, state or table: no schema change. The
+     schema's unused `expired` state stays unused.
+   - **tidy** is read from the database: "tidied since" counts only the
+     bounty's tidy jobs that aren't `failed` (done or still open), so a
+     failed one no longer clears the trigger. The 24-hour guard reads
+     `max(finished_at)` of the bounty's failed tidy jobs. A restart
+     rescans every write and comes to the same answer.
+   - **bounty-upkeep and probe-questions** keep, in memory beside the
+     triggers, what each queued job took (a bounty's journal entry
+     times; probe records with their revision row and time), keyed by
+     job ID. Each upkeep pass reads those jobs' `state` and
+     `finished_at` by primary key: `done` drops the entry, `failed`
+     hands its entries or records back to the trigger once
+     `finished_at` is 24 hours old, and an open job waits. Given back,
+     they pass the existing checks again: entries older than the
+     bounty's newest state record drop out, and a record whose current
+     probes are newer than its change is skipped. These two triggers
+     were already rebuilt from scratch at every restart (the scan reads
+     every write again), so a restart already re-armed them on 3.3.1.
+     The 24-hour guard therefore also reads `max(finished_at)` of the
+     type's failed jobs for that scope from the database, so a restart
+     inside the 24 hours doesn't skip it.
+   - The guard holds the type and scope, not only the given-back part:
+     new writes within 24 hours of a failure also wait out the rest of
+     those hours. Their own cadence (24 hours from the newest job's
+     creation) already holds them for nearly as long, since a job fails
+     at most an hour after it was created.
+   - Each pass reads only the jobs it holds in memory and one
+     `max(finished_at)` per due type and scope, both by `droid_jobs`'
+     key or the small set of jobs of that type; `droid_jobs` has no
+     other index, and history reads stay on each row's first page
+     because the columns read come before `inputs`' bulk or are small.
+     (Measured in the PR if the read shows in the upkeep pass.)
+   - **The lapse change goes in the release notes:** on 3.3.1 a tidy,
+     bounty-upkeep or probe-questions job that failed after three lapsed
+     leases was not tried again until new writes; on 3.3.2 it is tried
+     again 24 hours after it failed.
+
 ## Files that change
 
 - `internal/droid/droid.go`: `Claim` (held lease filtered by the listed
   types, first to end; type check moved before the held lookup so an
   unknown type is refused either way); new `Release(m, droid, jobID,
   now) (Released, error)`; the finishing expression shared by `expire`
-  and `Release`; the `failed` texts.
+  and `Release`; the `failed` texts; `Triggers.Queue` and its state
+  (decision 6), the only change outside the claim and release path,
+  ruled by the requester; the comment on `Backlog.Failed`.
 - `internal/server/droid.go`, `internal/server/tools.go`: `release` on
   `ReportInput`, `droidReport` sends it to `droid.Release`, the
   descriptions above.
 - `internal/server/upkeep.go`: the failed-jobs message.
 - Tests (below), and `bin/ci`'s plain step pattern for the one server
-  test.
-- Docs: `docs/server.md` (droid section: leases per type, release),
+  test. `TestQueueAndLeases` gains the per-type cases; none of its
+  assertions contradicts them (it never claims across types). The 3.2
+  golden (`unchanged-from-3.2.golden`) stays byte-identical: its claims
+  name their type while holding nothing else, and no report it records
+  sends `release`.
+- Docs: `docs/design/3.0/01-data-model.md` (the `lease_count` comment:
+  failed after three leases, lapsed or released), `docs/server.md`
+  (droid section: leases per installation and type, release, failed
+  jobs tried again after 24 hours),
   `docs/interface.md` (the `droid_report` row and `droid.not_leased`),
-  `docs/design/3.0/11-droid.md` (lease rule; build decisions for #413),
+  `docs/design/3.0/11-droid.md` (lease rule, the first-jobs triggers
+  after a failure; build decisions for #413),
   `docs/design/3.0/05-mcp-surface.md` if it describes the lease, release
-  notes `docs/releases/3.3.2.md`, `VERSION` 3.3.2, and the version
+  notes `docs/releases/3.3.2.md` (in plain words: claims keep to their
+  types, release, failed jobs tried again after 24 hours, which changes
+  lapse failures too, and that a claim naming an unknown type is now
+  refused while a lease is held, where 3.3.1 returned the held job),
+  `VERSION` 3.3.2, and the version
   pointers 3.3.1 changed (README, `docs/deployment.md`, `docs/setup.md`);
   `bin/check-current-docs` must pass. Lessons go in
   `docs/repository.md`.
@@ -156,8 +258,10 @@ Nothing outside the droid claim and release path changes.
    job queued and gets the audit job (3.3.1's code).
 3. `Claim`'s held-lease filter; the test passes.
 4. `Release`, its shared failing expression, and droid tests.
-5. The server flag, descriptions, the server test, the health message.
-6. Docs, release notes, `VERSION`; `bin/ci`, `bin/sdlc check`,
+5. Failed jobs re-arm their triggers (decision 6), tests first: a
+   failed tidy is not queued again on 3.3.1's code.
+6. The server flag, descriptions, the server test, the health message.
+7. Docs, release notes, `VERSION`; `bin/ci`, `bin/sdlc check`,
    `govulncheck`; simplify; a fresh-context `REVIEW.md` pass; ready.
 
 ## Risks
@@ -203,18 +307,47 @@ claim, report, release and expiry code, with an injected clock.
   A link job released to failure is compacted exactly as a lapsed one
   (same `served`, `inputs` `{}`), and a record in two such jobs is held
   back for 7 days and counted in `link_records_held_back`; a link job
-  released once and then reported normally leaves its records checked.
-  `CheckDB` is clean after each.
+  released once and then reported normally leaves its records checked;
+  `RevertRequeue` (`upkeep revert --requeue`) of a link job failed by
+  release frees its served records: they are offered in the next queue
+  run, and the hold-back no longer counts that failure.
+- **Failed jobs re-arm (decision 6),** through the real `Scan`,
+  `Queue`, `Claim`, `Release` and expiry code, for each of `tidy`,
+  `bounty-upkeep` and `probe-questions`:
+  - a job failed by release, and one failed by three lapses, is not
+    queued again 23 h 59 min after it failed and is queued at 24 h,
+    with the same bounty (tidy, bounty-upkeep) or records
+    (probe-questions), with no new writes;
+  - a `done` job drops its trigger as today: nothing is queued at 25 h
+    or 49 h with no new writes;
+  - a fresh `Triggers` (a restart) one hour after the failure queues
+    nothing until 24 h;
+  - given-back bounty-upkeep entries older than a state record written
+    meanwhile drop out, and given-back probe records that got probes
+    meanwhile are skipped.
+  An `organisation-audit` job failed by release is followed by a fresh
+  audit `AuditEvery` after the failed one's creation, not before; and a
+  link job failed by release counts in `link_records_held_back` (ruling
+  3).
 - **Refusals.** Another droid's lease, a lease past `lease_until`, a
   queued, done, failed or unknown job: `ErrNotLeased`, with the row
   unchanged.
 - **Through the server** (`TestDroidReleaseThroughTheCallPath`, plain
   step): the codes in decision 4's table for an agent, a read-only droid,
   another droid, `release` with actions; a release's result; and the
-  incident's claim through `droid_claim`.
+  incident through `droid_claim`. Its link job is built by the claim's
+  own pre-claim build (`beforeClaim`, which `call` runs before the
+  signet lock), not seeded into `droid_jobs`: no link job queued,
+  unlinked records saved, the installation holds an
+  `organisation-audit` lease, and `{"types": ["link"]}` builds and
+  returns a link job. That build runs on a server that isn't started:
+  it needs only a droid client with write access, and its yield to
+  prompt lookups returns at once with none in flight.
 - **Unchanged for 3.3.1 runners (acceptance 3).** The existing droid and
-  server droid tests pass untouched; a claim without `types` while
-  holding a lease returns it with its lease unchanged.
+  server droid tests and the 3.2 golden pass untouched; a claim without
+  `types` while holding a lease returns it with its lease unchanged; a
+  runner that never releases sees its jobs lapse and fail after three
+  leases, as on 3.3.1.
 - **No schema change (acceptance 4).** No step is added; the schema
   tests are untouched.
 - `bin/ci` with the race halves' times, `bin/sdlc check`, `govulncheck`,
@@ -234,8 +367,80 @@ with what 3.3.2 left:
   hold-back on 3.3.1 too, since it reads every failed link job's
   `served`.
 - **A droid holding several leases:** 3.3.1's claim returns one of them
-  (any) as held, and the others lapse within 20 minutes and go back to
-  the queue, each lease counted. That is at most one lease of delay per
-  job, the same as 3.3.1's own behaviour.
+  (any, whatever the types) as held, so the incident itself can recur:
+  until the extra leases lapse, within 20 minutes, a claim may return a
+  job of a type it didn't name, which that process can't report. Each
+  of those lapses uses one of the job's 3 leases, so a job already on
+  its third lease fails at that lapse. The release notes' rollback
+  section says both.
+- **Re-armed triggers:** they live only in memory, so nothing is left
+  behind. 3.3.1 rebuilds its triggers at start from every write: a
+  bounty whose newest tidy job failed is not tidied again until a new
+  write (3.3.1's own rule), while bounty-upkeep entries and probe
+  records come back on 3.3.1's cadence, as at any 3.3.1 restart.
+  Failures go back to 3.3.1's behaviour.
 - **A runner that sends `release`** gets `input.invalid` from 3.3.1 (an
   unknown field), with nothing changed, and its job lapses as on 3.3.1.
+
+## Requester rulings
+
+Relayed by the lead, final:
+
+1. A held lease of another type is left alone; the claim goes ahead from
+   the listed types (decision 1). Refusing an unknown type while a lease
+   is held is fine.
+2. Release is `droid_report {job_id, release: true}`, sharing
+   `lease_count` with limit 3; a release on the third lease fails the
+   job; no skip window (decisions 2 and 3). Condition: a job failed by
+   release must not stop upkeep queueing a fresh job of its type on the
+   normal schedule. It held only for the audit and findability jobs
+   (plan review M1), hence ruling 4.
+3. A release failure counts toward the 2-failure, 7-day hold-back, and
+   #410's requeue can free it (decision 3).
+4. Re-arm the tidy, bounty-upkeep and probe-questions triggers until a
+   job finishes `done`, for release and lapse failures alike, no sooner
+   than 24 hours after the failure; the lapse change goes in the release
+   notes (decision 6).
+
+## Reviewer prep, answered
+
+1. Point 1's option, and whether it frees an unchanged 3.3.1 runner:
+   decision 1.
+2. The lease bound, which held job returns, no `types` unchanged, the
+   design note and `TestQueueAndLeases`, reports unchanged: decision 1;
+   Files that change.
+3. `types` validated before the held lookup: decision 1.
+4. The shared count and the release-then-claim loop: decisions 2 and 3.
+5. A link job failed by release (`served`, compaction, hold-back,
+   requeue, a release on shutdown): decision 3; Proof, Release.
+6. The failure wording and what reads it: decision 3.
+7. Who may release, in one transaction, each refusal tested: decision 4;
+   Proof, Refusals and Through the server.
+8. A flag on `droid_report`, refused with actions; the golden file and
+   3.3.1's strict input: decision 2; Files that change; Rollback.
+9. The Creed is unchanged, as no duty or call changes; the descriptions:
+   decisions 2 and 5.
+10. Rollback, including a droid holding several leases on 3.3.1:
+    Rollback.
+11. A lapsed lease not yet swept, and serialisation: decision 4.
+12. Server tests, the claim-time link build, a runner that never
+    releases, the plain step: Risks; Proof.
+
+## Plan review, folded
+
+The [plan review](https://github.com/acoz-labs/mandalore/pull/414#issuecomment-7499544584)
+found one medium and six lows; no second round.
+
+- **M1** (failed tidy, bounty-upkeep and probe-questions jobs drop their
+  trigger): the requester ruled for re-arming with a 24-hour guard;
+  decision 6, Files that change, Proof (Failed jobs re-arm), Rollback.
+- **L1** (requeue of a job failed by release): Proof, Release.
+- **L2** (rollback: the incident can recur, a job on its third lease
+  fails): Rollback.
+- **L3** (the `lease_count` comment, `Backlog.Failed`): Files that
+  change.
+- **L4** (leases belong to the installation): decision 5.
+- **L5** (the server test's link job built by the claim itself): Proof,
+  Through the server.
+- **L6** (the unknown-type refusal in the release notes): Files that
+  change.
