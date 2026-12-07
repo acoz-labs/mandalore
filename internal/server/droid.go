@@ -406,6 +406,28 @@ func refusedToDroid(c Client, name string) bool {
 // job applied that is still its record's current head is corrected back
 // to the content it replaced.
 func RevertJob(c Config, slug, jobID string) ([]droid.Reverted, error) {
+	m, err := ownerService(c, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer m.Close()
+	return droid.Revert(m.Typed(), jobID)
+}
+
+// RequeueJobs reverts link jobs with requeue (`mandalore upkeep revert
+// --requeue`, #410), as RevertJob does.
+func RequeueJobs(c Config, slug string, jobIDs []string) ([]droid.Requeued, error) {
+	m, err := ownerService(c, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer m.Close()
+	return droid.RevertRequeue(m.Typed(), jobIDs)
+}
+
+// ownerService opens a signet as the owner on its server device, for the
+// upkeep commands.
+func ownerService(c Config, slug string) (*memory.Service, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -427,10 +449,5 @@ func RevertJob(c Config, slug, jobID string) ([]droid.Reverted, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: "mandalore upkeep revert"}, memory.DBOptions{Via: signetdb.ViaCLI})
-	if err != nil {
-		return nil, err
-	}
-	defer m.Close()
-	return droid.Revert(m.Typed(), jobID)
+	return memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: "mandalore upkeep revert"}, memory.DBOptions{Via: signetdb.ViaCLI})
 }

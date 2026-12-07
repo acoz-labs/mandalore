@@ -40,6 +40,8 @@ type LinkInput struct {
 	// WithdrawJob withdraws every link one droid link job applied (#407).
 	WithdrawJob string `json:"withdraw_job,omitempty" jsonschema:"To withdraw every link a droid link job applied: its job_id. Links it didn't apply are never touched; the records at their ends aren't offered to link jobs again for 30 days unless they change."`
 	Reason      string `json:"reason,omitempty" jsonschema:"With withdraw or withdraw_job: why, at most 4096 bytes."`
+	// Requeue (#410), with withdraw_job only.
+	Requeue *bool `json:"requeue,omitempty" jsonschema:"With withdraw_job only: true offers the job's records and the records at both ends of its links to link jobs again at once, ignoring every earlier rest and failed job for them; default false."`
 }
 
 // LinkResult is memory_link's result: the link as it now stands, or, for
@@ -55,6 +57,7 @@ type LinkResult struct {
 	JobID            string    `json:"job_id,omitempty"`
 	Withdrawn        *[]string `json:"withdrawn,omitempty"`
 	AlreadyWithdrawn *[]string `json:"already_withdrawn,omitempty"`
+	Requeued         bool      `json:"requeued,omitempty"`
 }
 
 // LinkDescription is memory_link's description, with each type's line.
@@ -63,7 +66,7 @@ var LinkDescription = "Add a typed link between two existing records ({from, to,
 	WithdrawJobText
 
 // WithdrawJobText describes withdraw_job, for memory_link's descriptions.
-const WithdrawJobText = "{withdraw_job: job_id, reason?} withdraws every link one droid link job applied, and no other link; a job not yet reported is refused. The records at either end of a link it withdraws aren't offered to link jobs again for 30 days unless they change."
+const WithdrawJobText = "{withdraw_job: job_id, reason?, requeue?} withdraws every link one droid link job applied, and no other link; a job not yet reported is refused. The records at either end of a link it withdraws aren't offered to link jobs again for 30 days unless they change. With requeue: true they aren't rested: the job's records and both ends of its links are offered again at once, and no rest or failed job dated before the call holds them back."
 
 func link(_ context.Context, s *memory.Service, in LinkInput) (LinkResult, error) {
 	adding := in.From != "" || in.To != "" || in.Type != "" || in.Note != ""
@@ -73,12 +76,12 @@ func link(_ context.Context, s *memory.Service, in LinkInput) (LinkResult, error
 			forms++
 		}
 	}
-	if forms != 1 || (adding && in.Reason != "") {
-		return LinkResult{}, fmt.Errorf("%w: memory_link takes {from, to, type, note?} to add a link, {withdraw, reason?} to withdraw one, or {withdraw_job, reason?} to withdraw a link job's links", memory.ErrInvalidInput)
+	if forms != 1 || (adding && in.Reason != "") || (in.Requeue != nil && in.WithdrawJob == "") {
+		return LinkResult{}, fmt.Errorf("%w: memory_link takes {from, to, type, note?} to add a link, {withdraw, reason?} to withdraw one, or {withdraw_job, reason?, requeue?} to withdraw a link job's links", memory.ErrInvalidInput)
 	}
 	if in.WithdrawJob != "" {
-		r, err := s.WithdrawJobLinks(in.WithdrawJob, in.Reason)
-		return LinkResult{SignetID: r.SignetID, JobID: r.JobID, Withdrawn: &r.Withdrawn, AlreadyWithdrawn: &r.AlreadyWithdrawn}, err
+		r, err := s.WithdrawJobLinks(in.WithdrawJob, in.Reason, in.Requeue != nil && *in.Requeue)
+		return LinkResult{SignetID: r.SignetID, JobID: r.JobID, Withdrawn: &r.Withdrawn, AlreadyWithdrawn: &r.AlreadyWithdrawn, Requeued: r.Requeued}, err
 	}
 	var r memory.LinkReceipt
 	var err error

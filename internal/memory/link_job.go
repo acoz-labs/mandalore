@@ -317,21 +317,25 @@ type JobLinksReceipt struct {
 	JobID            string   `json:"job_id"`
 	Withdrawn        []string `json:"withdrawn"`
 	AlreadyWithdrawn []string `json:"already_withdrawn"`
+	// Requeued says the call asked for requeue (#410): the job's records
+	// are offered to link jobs again without their earlier rests.
+	Requeued bool `json:"requeued,omitempty"`
 }
 
 // LinkJobType is the link job's type in droid_jobs.
 const LinkJobType = "link"
 
 // WithdrawJobLinks withdraws every current link a link job applied,
-// without idempotency.
-func (s *Service) WithdrawJobLinks(jobID, reason string) (JobLinksReceipt, error) {
-	return s.withdrawJobLinks("", jobID, reason)
+// without idempotency; with requeue, its records are offered again at
+// once (#410).
+func (s *Service) WithdrawJobLinks(jobID, reason string, requeue bool) (JobLinksReceipt, error) {
+	return s.withdrawJobLinks("", jobID, reason, requeue)
 }
 
 // WithdrawJobLinksIdempotent withdraws a job's links at most once for a
 // key.
-func (s *Service) WithdrawJobLinksIdempotent(key, jobID, reason string) (JobLinksReceipt, error) {
-	return s.withdrawJobLinks(key, jobID, reason)
+func (s *Service) WithdrawJobLinksIdempotent(key, jobID, reason string, requeue bool) (JobLinksReceipt, error) {
+	return s.withdrawJobLinks(key, jobID, reason, requeue)
 }
 
 // jobLink is a link a job applied, with its last event.
@@ -347,8 +351,15 @@ type jobLink struct {
 // record at either end of a link withdrawn now, with its heads, under the
 // write's time) and the receipt go in one transaction; a call that
 // withdraws nothing writes nothing, so an earlier rest is never moved.
-func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, error) {
-	out := JobLinksReceipt{SignetID: s.ID(), JobID: jobID, Withdrawn: []string{}, AlreadyWithdrawn: []string{}}
+//
+// With requeue (#410) the call writes no rest entry. Instead, unless the
+// job has one already, it sets the row's inputs.requeued to the call's
+// time, with or without links left to withdraw: the link rule then
+// ignores, for the job's served records and both ends of its links, every
+// rest and failure dated at or before that time. A later requeue of the
+// same job writes nothing, so its cutoff never moves.
+func (s *Service) withdrawJobLinks(key, jobID, reason string, requeue bool) (JobLinksReceipt, error) {
+	out := JobLinksReceipt{SignetID: s.ID(), JobID: jobID, Withdrawn: []string{}, AlreadyWithdrawn: []string{}, Requeued: requeue}
 	if s.store.db == nil {
 		return out, invalidInput("links need a signet.db signet")
 	}
@@ -363,7 +374,12 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 		var request, digest string
 		if key != "" {
 			var err error
-			if request, digest, err = s.intent(key, "link", []string{"withdraw_job", jobID, reason}); err != nil {
+			args := []string{"withdraw_job", jobID, reason}
+			if requeue {
+				// Only then, so every 3.3.0 key keeps its digest.
+				args = append(args, "requeue")
+			}
+			if request, digest, err = s.intent(key, "link", args); err != nil {
 				return err
 			}
 			var intent writeIntent
@@ -379,10 +395,11 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 				return err
 			}
 		}
-		links, ends, err := b.jobLinks(jobID)
+		links, ends, requeued, err := b.jobLinks(jobID)
 		if err != nil {
 			return err
 		}
+		at := s.writeTime()
 		var current []jobLink
 		for _, l := range links {
 			if l.head.action == "withdraw" {
@@ -396,7 +413,7 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 			if err != nil {
 				return err
 			}
-			if err := b.record(tx, s.author, s.writeTime()); err != nil {
+			if err := b.record(tx, s.author, at); err != nil {
 				return err
 			}
 			var rests []linkRest
@@ -414,7 +431,24 @@ func (s *Service) withdrawJobLinks(key, jobID, reason string) (JobLinksReceipt, 
 					}
 				}
 			}
-			if err := appendLinkRest(tx, jobID, rests); err != nil {
+			if !requeue {
+				if err := appendLinkRest(tx, jobID, rests); err != nil {
+					return err
+				}
+			}
+		}
+		if requeue && !requeued {
+			tx, err := b.writing()
+			if err != nil {
+				return err
+			}
+			ns, err := nanos(at)
+			if err != nil {
+				return err
+			}
+			// Straight on the row, like a report's update: a requeue with
+			// nothing to withdraw records no writes row.
+			if _, err := tx.ExecContext(bg, "UPDATE droid_jobs SET inputs = json_set(inputs, '$.requeued', ?) WHERE job_id = ?", ns, jobID); err != nil {
 				return err
 			}
 		}
@@ -490,17 +524,18 @@ func (b *sqliteStore) linkJobRests(linkID string) (string, []linkRest, error) {
 
 // jobLinks reads a reported link job's links, by link_id, each with its
 // last event, and the current heads of every record at their ends, before
-// the write's first insert.
-func (b *sqliteStore) jobLinks(jobID string) ([]jobLink, map[string][]string, error) {
+// the write's first insert, and whether the job was requeued already.
+func (b *sqliteStore) jobLinks(jobID string) ([]jobLink, map[string][]string, bool, error) {
 	type read struct {
-		links []jobLink
-		ends  map[string][]string
+		links    []jobLink
+		ends     map[string][]string
+		requeued bool
 	}
 	r, err := readTx(b, func(q querier) (read, error) {
 		out := read{ends: map[string][]string{}}
 		var jobType, state string
 		var outcome sql.NullString
-		err := q.QueryRowContext(bg, "SELECT type, state, outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&jobType, &state, &outcome)
+		err := q.QueryRowContext(bg, "SELECT type, state, outcome, inputs ->> '$.requeued' IS NOT NULL FROM droid_jobs WHERE job_id = ?", jobID).Scan(&jobType, &state, &outcome, &out.requeued)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return out, invalidInput("no droid job has the ID %s", jobID)
@@ -553,7 +588,7 @@ func (b *sqliteStore) jobLinks(jobID string) ([]jobLink, map[string][]string, er
 		}
 		return out, nil
 	})
-	return r.links, r.ends, err
+	return r.links, r.ends, r.requeued, err
 }
 
 // linkJobsApplied sums the links link jobs finished at or after since

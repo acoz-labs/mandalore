@@ -504,6 +504,22 @@ Document any required deviation in `docs/development.md`.
   claim's own queueing uses a server that isn't started, serving
   `s.Handler()` from `httptest` (`servedUnstarted`); counts on a started
   server vary with when that run lands (#407).
+- A link job's rests and failures are dated by the droid code's `now`
+  (a report's `finished_at`), a requeue by its write's wall clock. In
+  production both read one clock; droid tests inject `now`, so a test
+  comparing the two runs the droid's clock behind the wall clock before
+  the requeue and after it once the requeue is written (`behind` and
+  `ahead` in `internal/droid/requeue_test.go`), never a fixed `now`
+  (#410).
+- A link job history built through the real claim, report, expiry and
+  withdraw code costs a disk sync per commit: about 90 s for 1,000 jobs
+  on macOS (#410). Size a `bin/ci` guard's history for that, and keep the
+  8,000-job figures in a `MANDALORE_LINK_TIMING=1` measurement.
+- A raw `INSERT` of a forked revision doesn't update `record_state`, so
+  the link queue doesn't see the conflict. A droid test that needs a
+  conflicted record sets `record_state.content_conflict` as memory's
+  link tests do, and clears it before `CheckDB`, which reports the
+  planted flag (#410).
 
 ## Current delivery
 

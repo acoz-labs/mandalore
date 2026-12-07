@@ -31,17 +31,19 @@ failure hold-back; released as 3.3.1.
 
 - `internal/memory/link_job.go`: `withdrawJobLinks` takes `requeue`.
   With it, the call withdraws the job's current links as today, writes
-  no withdrawal rest, and appends the write's time to the row's
-  `inputs.requeued` list, in the same transaction, even when nothing is
-  left to withdraw (an already-reverted or a failed job). The receipt
+  no withdrawal rest, and sets the row's `inputs.requeued` to the
+  call's time (Unix nanoseconds), in the same transaction, even when
+  nothing is left to withdraw (an already-reverted or a failed job). A
+  job that has a marker keeps it: a later requeue writes nothing. The receipt
   gains `requeued: true` (omitted when false). The idempotency digest's
   arguments gain `"requeue"` only when it is true, so every 3.3.0 key
   keeps its digest. `WithdrawJobLinks` and its idempotent twin gain the
   flag; callers pass `false` except the new paths.
 - `internal/droid/link.go`: `readLinkState` first reads a reset time per
-  record: for each link job row whose `inputs.requeued` is set, its
-  latest entry applied to its `outcome.served[].record_id` and to both
-  ends (from `record_links`) of every ID in `outcome.links`. It then
+  record: for each link job row whose `inputs.requeued` is set, its time
+  applied to its `outcome.served[].record_id` and to both ends (from
+  `record_links`) of every ID in `outcome.links` whose write names the
+  job, as withdrawal's own read does. It then
   skips any checked rest, withdrawal rest or failed job dated at or
   before a record's reset. Hold-back counts only the failures after it
   (the 2-failure count and the 7-day window are otherwise unchanged).
@@ -68,7 +70,7 @@ failure hold-back; released as 3.3.1.
 
 ## Where the requeue marker lives (lead's question c)
 
-In `inputs.requeued`, a list of write times, beside `inputs.withdrawn`.
+In `inputs.requeued`, one time, beside `inputs.withdrawn`.
 3.3.0 keeps a finished job's history in its small `inputs` because
 `state`, `finished_at` and `outcome` sit after it (code review M1 of
 #407); the marker is a few bytes and keeps every row on its first page.
@@ -86,9 +88,11 @@ reset, so the cost grows with requeued jobs, not with all history.
   per job). A failure mid-list (for example `store.busy`) stops there:
   the output is a failure (`upkeep.revert_failed`, exit 1) whose message
   names the jobs already reverted and requeued, the one that failed and
-  the ones not attempted. Rerunning the same command is safe: a done job
-  reports its links as already withdrawn and gets a later marker, which
-  only moves its cutoff later.
+  the ones not attempted, with a command naming only the failed and
+  not-attempted IDs. Rerunning the whole command is still safe: a done
+  job reports its links as already withdrawn and keeps its first
+  marker, so its cutoff never moves.
+- A duplicate ID runs once, at its first place.
 - Success (exit 0) returns `{jobs: [{job_id, fixes, requeued: true}],
   notice}`. The CLI has no request keys, as today; `memory_link` keeps
   its `request_id` idempotency per job.
@@ -152,10 +156,14 @@ reset, so the cost grows with requeued jobs, not with all history.
   `requeue` alone or with `withdraw` is `input.invalid`; a repeated
   `request_id` with and without requeue is `ErrRequestMismatch`.
 - **Cost.** With 8,000 finished link jobs made by the real queue, claim,
-  report, lease expiry and withdraw code (failed jobs among them), time
-  `readLinkState` and `signet_status` with 0 and 100 requeued jobs; the
-  figures go in the PR. A `bin/ci` guard asserts a ratio or a row count,
-  not an absolute time.
+  report, lease expiry and withdraw code (one in ten failed), time
+  `readLinkState` and `signet_status` with 0, 100 and 1,000 requeued
+  jobs (`TestRequeueHistoryTimes`, `MANDALORE_LINK_TIMING=1`); the
+  figures go in the PR. A guard in `internal/server`, `plainBuildOnly`
+  and in `bin/ci`'s plain step beside `TestLinkHistoryKeepsTheLockShort`
+  (`TestRequeueCostGrowsOnlyWithRequeuedJobs`), builds 400 jobs the same
+  way and asserts ratios: 50 requeued at most double the read, and the
+  next 50 cost at most twice the first 50.
 - `bin/ci` with `CLAUDE_CONFIG_DIR` unset; `govulncheck`; `bin/sdlc
   check`.
 
@@ -167,3 +175,37 @@ marker is appended, nothing was deleted), which is the safe direction.
 Requeue's own withdrawals wrote no rest entry, so 3.3.0 doesn't rest
 their ends for that call; a 3.3.0 `withdraw_job` repeats nothing (the
 links are already withdrawn). No schema step and no state-file field.
+
+## Plan review (folded)
+
+The [plan review](https://github.com/acoz-labs/mandalore/pull/411#issuecomment-7494070359)
+passed with eight lows, folded as follows.
+
+- **L1.** A job's first requeue sets its cutoff; a later one writes
+  nothing (the lead's preference). A mid-list failure prints the
+  not-attempted IDs and a command naming only the IDs left.
+- **L2.** A requeue with nothing to withdraw records no writes row: it
+  sets the marker straight on the job row, as a report's update does,
+  with the time a write would have had. When it withdraws links, the
+  marker equals that write's time. Tests run the database check after
+  both kinds.
+- **L3.** The guard compares requeued counts over one history and runs
+  in `bin/ci`'s plain step (Proof, Cost). It holds 400 jobs, not
+  1,000: the real-path build commits on every claim, report and expiry
+  and took 87 s for 1,000 jobs.
+- **L4.** The reset read joins `writes` on the job's ID, as `jobLinks`
+  does.
+- **L5.** The proof's "stay out" case includes a conflicted record.
+- **L6.** `requeue` is a pointer: `false` or `true` with any form other
+  than `withdraw_job` is `input.invalid`; `requeue: false` with
+  `withdraw_job` is the default.
+- **L7.** The cutoff is the requeue write's wall-clock time; checked
+  rests and failures are dated by the droid code's `now`. Production
+  reads one clock. The tests run the droid's clock hours behind the wall
+  clock before the requeue and a minute ahead after it, so every date
+  comes from the real path.
+- **L8.** A duplicate ID runs once.
+
+Departures from the plan above: the marker is one time, not a list (L1
+makes a second entry impossible); the CLI's success output is `{jobs:
+[{job_id, fixes, requeued}], notice}`; the guard's sizes follow L3.

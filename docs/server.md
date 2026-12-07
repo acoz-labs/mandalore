@@ -530,7 +530,21 @@ every link that job applied and no other; the receipt lists them as
 another type, is refused. The records at either end of a link it
 withdraws aren't offered to link jobs again for 30 days unless they
 change; withdrawing one link a link job applied, by its link ID, rests
-its two ends the same way. `signet_status`'s `links` adds `oldest_unlinked_age_seconds` and
+its two ends the same way. From 3.3.1 (#410) `withdraw_job` also takes
+`requeue: true`, for after a change to the droid's model or instructions:
+the job's links are withdrawn as before, no record is rested, and the
+receipt says `requeued: true`. A requeue at time T frees the job's served records (each record its
+input offered, checked or not) and both ends of every link the job
+applied, withdrawn then or earlier: for those records, every rest and
+every failed link job dated at or before T stops counting, whichever job
+made it, so they are offered in the next queue run, oldest first, if
+they are still visible, unlinked and out of conflict. Candidates the job
+showed but didn't link to are not freed. Rests and failures after T
+count as usual, and nothing is deleted. A job's first requeue sets T;
+requeueing it again changes nothing, so a retry never frees records
+checked or failed since. `requeue` with any other
+form of `memory_link`, even `false`, is `input.invalid`.
+`signet_status`'s `links` adds `oldest_unlinked_age_seconds` and
 `applied_by_droid_7_days` (links droid jobs applied in 7 days, any
 withdrawn since included).
 
@@ -1377,6 +1391,16 @@ through its report.
   changed or moved since, a new state record (withdraw it to undo it) and a
   bounty's name (rename it) are left as they are and listed with a note.
   For a link job it withdraws the job's links, as `withdraw_job` does.
+  From 3.3.1 (#410), `mandalore upkeep revert --requeue --config FILE
+  [--signet SLUG] JOB...` takes one or more link job IDs and reverts
+  each with `withdraw_job`'s `requeue` ([linking
+  records](#linking-records)), in the order given and each ID once.
+  Every ID must name a reported link job, or nothing is reverted. Each
+  job is then its own transaction; if one fails, the run stops there,
+  and the failure names the jobs done, the one that failed and a command
+  with only the IDs left. It returns `jobs`, each with `job_id`, `fixes`
+  and `requeued`. Without `--requeue` the command takes one ID, as
+  before.
 
 #### Link jobs
 
@@ -1400,7 +1424,11 @@ and 100 in all, and `droid_report` takes up to 60 KiB from 3.3.
 - **Undo.** `memory_link` with `withdraw_job`
   ([linking records](#linking-records)) or `mandalore upkeep revert JOB`
   withdraws every link the job applied. Withdrawing one of them by its
-  link ID rests its two ends for 30 days in the same way.
+  link ID rests its two ends for 30 days in the same way. With
+  `requeue` (3.3.1), or `upkeep revert --requeue JOB...`, the job's
+  records and both ends of its links are offered again at once instead:
+  every rest and failure dated at or before the requeue stops counting
+  for them, whichever job made it.
 - **When.** The hourly `droid` task queues every waiting record. A claim
   for link jobs with none queued builds only the job it takes.
 - **Runners that name no types** in `droid_claim` receive link jobs
@@ -1585,11 +1613,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.3.0 tag below builds
-the 3.3.0 server.
+from that source; `VERSION` stamps its version. The v3.3.1 tag below builds
+the 3.3.1 server.
 
 ```sh
-git clone --branch v3.3.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.3.1 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \
