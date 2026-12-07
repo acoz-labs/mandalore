@@ -441,6 +441,9 @@ func TestFailedReportRollsBack(t *testing.T) {
 // revisions and signet-wide records don't count.
 func TestTidier(t *testing.T) {
 	f := newFixture(t)
+	// Queue after the fixture's writes, as upkeep does: a done job spends
+	// the writes made before it was created (#413).
+	f.now = time.Now().UTC()
 	var triggers Triggers
 	queue := func() int {
 		t.Helper()
@@ -919,11 +922,22 @@ func TestTriggerReviewFixes(t *testing.T) {
 		t.Fatalf("a batch: %v", q)
 	}
 	nj, _ := Claim(f.m, "droid-c", []string{TypeProbeQuestions}, DefaultLimits, f.now)
-	if got := inputItems(nj); len(got) != ProbeBatch || got[0] != newest.RecordID {
+	got := inputItems(nj)
+	if len(got) != ProbeBatch || got[0] != newest.RecordID {
 		t.Errorf("batch %d, first %v", len(got), got[:1])
 	}
-	if len(restarted.probes) != 4 {
-		t.Errorf("%d records left waiting, want 4", len(restarted.probes))
+	// The batch's records are spent when its job is done, not when it is
+	// queued (#413); the rest come in the next job.
+	if _, err := Report(f.as(nj.ID), "droid-c", nj.ID, nil, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(ProbesEvery)
+	if q := queue(&restarted, DefaultLimits); q[TypeProbeQuestions] != 1 || len(restarted.probes) != 4 {
+		t.Errorf("%v, %d records left waiting, want 4", q, len(restarted.probes))
+	}
+	rest, _ := Claim(f.m, "droid-c", []string{TypeProbeQuestions}, DefaultLimits, f.now)
+	if left := inputItems(rest); len(left) != 4 || slices.ContainsFunc(left, func(id string) bool { return slices.Contains(got, id) }) {
+		t.Errorf("the next job holds %v", left)
 	}
 }
 

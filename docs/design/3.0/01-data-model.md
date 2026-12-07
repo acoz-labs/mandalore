@@ -569,7 +569,7 @@ CREATE TABLE droid_jobs (             -- state: moves forward only
   inputs      TEXT NOT NULL,          -- JSON
   state       TEXT NOT NULL CHECK (state IN ('queued','leased','done','failed','expired')),
   leased_by   TEXT,                   -- installation ID
-  lease_count INTEGER NOT NULL,       -- failed after three leases without a report
+  lease_count INTEGER NOT NULL,       -- failed after three leases without a report, each lapsed or released
   lease_until INTEGER,
   created_at  INTEGER NOT NULL,
   finished_at INTEGER,

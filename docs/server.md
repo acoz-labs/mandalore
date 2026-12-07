@@ -1343,8 +1343,23 @@ through its report.
     job ([below](#link-jobs)).
 
   It returns a lease that lapsed to the queue. A job is leased for 20
-  minutes, one at a time per droid; one leased three times without a report
-  fails, and the `droid` check warns for a week. Once an installation is
+  minutes. Leases belong to the droid installation, shared by every
+  process using its token; from 3.3.2 it holds at most one of each type
+  (one in all before). A claim with `types` returns only those types: a
+  lease the installation holds on one of them comes back unchanged, and
+  a lease on another type is left alone. A claim naming an unknown type
+  is refused. `droid_report` with `release: true` and empty `actions`
+  gives a job back unfinished: its lease ends, nothing is applied, and it
+  returns to the queue in its place for any droid to claim. Only the
+  installation holding the lease may give it back; otherwise it is
+  `droid.not_leased`, with nothing changed. A job leased three times
+  without a report, each lease run out or given back, fails, and the
+  `droid` check warns for a week. A failed `tidy`, `bounty-upkeep` or
+  `probe-questions` job's work (its bounty's writes, journal entries or
+  records from before the job) is queued again 24 hours after it failed,
+  not sooner, whether its leases ran out or were given back; a job that
+  finishes uses its work up. New writes since follow the daily schedule
+  (3.3.2). Once an installation is
   the droid, it also warns while a job has waited 3 days without ever being
   claimed: the droid isn't running. While the signet's open
   proposals are at their limit, only `probe-questions` is queued.

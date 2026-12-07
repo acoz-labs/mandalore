@@ -65,7 +65,7 @@ func (c *DroidConfig) validate() error {
 
 // ClaimInput is droid_claim's input.
 type ClaimInput struct {
-	Types []string `json:"types,omitempty" jsonschema:"The job types this droid handles; omitted means every type this server runs."`
+	Types []string `json:"types,omitempty" jsonschema:"The job types this droid handles; omitted means every type this server runs. A claim returns only these types."`
 }
 
 // ClaimResult is droid_claim's result: a job, or none queued.
@@ -78,6 +78,7 @@ type ClaimResult struct {
 type ReportInput struct {
 	JobID   string         `json:"job_id"`
 	Actions []droid.Action `json:"actions"`
+	Release bool           `json:"release,omitempty" jsonschema:"Give the job back unfinished, with no actions."`
 }
 
 // DecideInput is proposal_decide's input.
@@ -236,6 +237,9 @@ func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
 	if strictjson.Decode(raw, &in, maxReportBytes) != nil || in.JobID == "" {
 		return api.Failure("input.invalid", "Invalid droid_report input.", false)
 	}
+	if in.Release {
+		return s.droidRelease(c, in)
+	}
 	author, err := s.author(c, nil)
 	if err != nil {
 		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
@@ -256,6 +260,22 @@ func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
 	}
 	if len(out.Applied)+len(out.Proposals)+len(out.Links) > 0 {
 		s.wrote()
+	}
+	return api.Success(out)
+}
+
+// droidRelease gives a leased job back unfinished (#413): droid_report
+// with release, and no actions.
+func (s *signet) droidRelease(c Client, in ReportInput) api.Envelope {
+	if len(in.Actions) > 0 {
+		return api.Failure("input.invalid", "A release takes no actions; report them, or release with none. Nothing was changed.", false)
+	}
+	out, err := droid.Release(s.memory, installationKey(c), in.JobID, s.now())
+	switch {
+	case errors.Is(err, droid.ErrNotLeased):
+		return api.Failure("droid.not_leased", err.Error()+"; nothing was changed.", false)
+	case err != nil:
+		return api.Failure("store.unavailable", "Cannot release the job; retry later.", true)
 	}
 	return api.Success(out)
 }

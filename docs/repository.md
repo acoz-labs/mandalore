@@ -519,6 +519,15 @@ Document any required deviation in `docs/development.md`.
   withdraw code costs a disk sync per commit: about 90 s for 1,000 jobs
   on macOS (#410). Size a `bin/ci` guard's history for that, and keep the
   8,000-job figures in a `MANDALORE_LINK_TIMING=1` measurement.
+- An upkeep trigger spent when its job was queued lost a failed job's
+  work: a failed tidy waited for a new write (#413 plan review M1). A
+  trigger is spent by a `done` job, read from `droid_jobs` on each pass,
+  not by queueing. Trigger tests queue after the droid fixture's writes:
+  `newFixture` sets `f.now` before it saves its records, so a job created
+  at `f.now` is older than they are and never spends them.
+- A refusal inside `Batch` rolls back everything the batch did before
+  it, including a lapse sweep run first, so a refused `Release` leaves
+  even a lapsed lease for the next sweep (#413).
 - A raw `INSERT` of a forked revision doesn't update `record_state`, so
   the link queue doesn't see the conflict. A droid test that needs a
   conflicted record sets `record_state.content_conflict` as memory's

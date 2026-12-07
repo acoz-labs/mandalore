@@ -567,7 +567,7 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	}
 	switch {
 	case b.Failed > 0:
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases, or released on the third); %s", b.Failed, msg)}
 	case b.Unclaimed > 0 && s.hasDroid():
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs unclaimed for 3 days: is a droid installation running?; %s", b.Unclaimed, msg)}
 	}

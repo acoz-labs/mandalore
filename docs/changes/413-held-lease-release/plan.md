@@ -444,3 +444,41 @@ found one medium and six lows; no second round.
   Through the server.
 - **L6** (the unknown-type refusal in the release notes): Files that
   change.
+
+## Departures in the code
+
+From the [plan confirmation](https://github.com/acoz-labs/mandalore/pull/414#issuecomment-7499615272)
+and from building it:
+
+- **C1: a trigger is spent only by a done job.** Nothing is deleted when
+  a job is queued, and an open job doesn't spend it either: `Enqueue`
+  already declines a second job while one is open. Tests run an upkeep
+  pass while the job is queued and one at each lease before it fails.
+- **C2: only the failed job's part waits.** Writes made after the failed
+  job was created follow the type's cadence; the 24 hours apply to the
+  writes, entries or records the failed job held. Decision 6's sentence
+  about new writes waiting is withdrawn.
+  `TestNewWritesAfterAFailureKeepTheirCadence` pins it with a job that
+  sat queued 20 hours before it failed.
+- **C3 and decision 6's bookkeeping: everything is read from
+  `droid_jobs`, nothing kept in memory.** One grouped query per pass
+  reads every tidy and bounty-upkeep job's history by type and bounty
+  (newest creation, newest done, newest failure's creation and
+  `finished_at`); probe-questions reads the same per record from the
+  probe jobs created since the oldest waiting record, only when a probe
+  job is due. A trigger's part is spent when a done job was created
+  after it, and waits while a failed one created after it failed less
+  than 24 hours ago. A restart reads the same rows, so there is no
+  in-memory job list to lose. Measured under Proof's figures in the PR.
+- **`actions` stays required in `droid_report`'s schema,** as in 3.3.1,
+  so a release sends `actions: []`; an omitted list is accepted too.
+- **A refused release changes nothing at all.** `Release` runs the
+  lapse sweep first, but a refusal rolls back the whole transaction,
+  sweep included; the next claim or upkeep sweeps the lapsed lease
+  (decision 4's table said the sweep stood).
+- **Two existing tests changed with the rule.** `TestTriggerReviewFixes`
+  counted a probe batch's records as spent once queued; it now reports
+  the job and expects the 4 records left in the next job. `TestTidier`
+  sets its clock after the fixture's writes, as upkeep queues after the
+  writes it scans: the fixture's clock starts before its records are
+  saved, so a job created at that time looked older than them.
