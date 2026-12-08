@@ -179,12 +179,10 @@ Document any required deviation in `docs/development.md`.
   pattern of `bin/ci`'s plain-build step; `TestPlainBuildStepRunsEvery-
   SkippedTest` fails if the pattern misses one. Since #296 PR 3 the race
   run took about 160 s on a quiet machine (381 s before); by 3.2.0 it is
-  back at 514–523 s of the 600 s (#393's receipts). The next change that
-  adds tests to `internal/server` splits the package's race step or moves
-  its tests to the plain-build step; it doesn't add to the race run.
-  Run `bin/ci` after every test added to a package under that 600 s
-  limit and read each race step's time in its log, not only the exit
-  status (#415: 265–267 s a half after the split).
+  back at 514–523 s of the 600 s (#393's receipts). #407 split the
+  package's race step in two. Run `bin/ci` after every test added to a
+  package under that 600 s limit and read each race step's time in its
+  log, not only the exit status (#415: 265–267 s a half).
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -548,8 +546,8 @@ Document any required deviation in `docs/development.md`.
   states that 3.3.2's reports and decisions really leave (#415).
 - A plan rule written for "the user's own" records names the action
   kinds it covers. #415's lapse for proposals that would need evidence
-  was written that loosely and, as first built, also lapsed moves and
-  notes on those records, which need no evidence.
+  was written that loosely and, as built and released in 3.4.0, also
+  lapses moves and notes on those records, which need no evidence.
 - A query-plan test reads through the writer connection after a schema
   step: a reader connection opened before the step keeps the old schema,
   so its plans ignore the new indexes and a dropped index goes unnoticed
