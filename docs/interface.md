@@ -456,7 +456,7 @@ reachable from the CLI through `mandalore call`:
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`); from 3.1.0 the only way a new bounty starts, since writes into an unnamed project, account or task scope are refused |
 | `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |
 | `proposal_decide` | read-write, agents | Record the user's answer to an upkeep proposal: `accept` applies its action as the agent's write (the proposal ID in the change reason), `decline` closes it. Deciding again the same way returns the decision; a proposal whose record changed lapses |
-| `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job, and report its actions at once ([the droid](server.md#the-droid)); from 3.3, `link` jobs too ([link jobs](server.md#link-jobs)) |
+| `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job of the types named, and report its actions at once ([the droid](server.md#the-droid)); from 3.3, `link` jobs too ([link jobs](server.md#link-jobs)); from 3.3.2, a lease of a type not named doesn't stop a claim, and `droid_report` with `release: true` gives a job back unfinished |
 
 A session start that names its `bounty` also gets a line for that
 bounty's open upkeep proposals, and one for the signet-wide ones.
@@ -486,7 +486,7 @@ client's installation and kind instead ([who wrote it](server.md#who-wrote-it)).
 | `request.conflict` | 1 | Server only: the `request_id` was used with different input; nothing new was written |
 | `item.stale` | 1 | Server only: a `puck_save` block change named an old `base_version`; the error carries the current block; nothing was written |
 | `limit.exceeded` | 1 | Server only: a `puck_save` html block over its size, depth or formatting limits; nothing was written |
-| `droid.not_leased` | 1 | Server only: `droid_report` on a job this droid doesn't hold, or whose lease ended; nothing was applied |
+| `droid.not_leased` | 1 | Server only: `droid_report`, or its `release`, on a job this droid installation doesn't hold, or whose lease ended; nothing was applied or changed |
 | `proposal.decided` | 1 | Server only: `proposal_decide` the other way on a proposal already decided; nothing was written |
 | `upkeep.revert_failed` | 1 | `mandalore upkeep revert` couldn't revert the job, or no such job exists |
 | `adopt.failed` | 1 | A `mandalore adopt` command failed: the input, the source's state or the configuration is wrong. It changed nothing, except where the message says what it did (`adopt remove` revokes a source's tokens before removing its items; run it again) |

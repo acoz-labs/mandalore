@@ -38,7 +38,9 @@ operator's; the server only queues work and reports a backlog.
 
 - **Lease.** 20 minutes. A job not reported in time returns to the queue; a
   job leased three times without a report is marked `failed` and shows in
-  health. One droid holds at most one job at a time.
+  health. A droid installation holds at most one job of each type at a
+  time (one in all before 3.3.2), and may give a job back unfinished
+  (#413).
 - **Work.** The droid reads with `get`, `search` and `bounty_prime` as usual.
   It doesn't write through the ordinary write tools while doing a job:
   everything goes in the report, so the server can check it against the
@@ -352,6 +354,38 @@ evaluation.
   every failed link job. The cost still grows with the history; an
   index would bound it.
 
+### Build decisions (#413, 3.3.2)
+
+- **A claim keeps to its types.** A droid installation's held lease is
+  returned only to a claim naming its type (the one whose lease ends
+  first, if several); a lease on another type is left alone and the
+  claim leases from the named types. A runner's processes share one
+  installation key, so a refusal would have left a 3.3.1 runner's link
+  process blocked for the whole lease; leaving the lease alone needs no
+  runner change. One installation now holds at most one lease per type.
+  Unknown types are refused before the held lookup.
+- **Release is `droid_report`'s `release: true`**, not a new tool, so
+  the Creed's calls don't change. It ends the lease in one transaction
+  guarded on the holder and `lease_until`, by the same expression a
+  lapse uses: back to the queue in its place, or failed on the third
+  lease (`lease_count`, limit 3, shared with lapses), a link job
+  compacted with its `served` records. A release failure counts toward
+  the link hold-back, and a requeue frees it (the requester's rulings).
+  A refused release changes nothing, not even the sweep of lapsed
+  leases it ran first; the next claim or upkeep sweeps them.
+- **Failed jobs re-arm their triggers.** A `tidy`, `bounty-upkeep` or
+  `probe-questions` trigger was spent when its job was queued, so a
+  failed job's work waited for new writes. Now it is spent only by a job
+  that finishes `done` (a bounty's tidy and journal entries up to a done
+  job's creation; a probe record in a done job created after its
+  revision), and a failed job's part comes back `RetryAfter` (24 hours)
+  after its `finished_at`. Writes after the failed job's creation follow
+  the usual cadence. All of it is read from `droid_jobs` each pass, one
+  grouped query for the bounty jobs and one for the probe jobs created
+  since the oldest waiting record, so a restart comes to the same
+  answer, and nothing is stored. `organisation-audit` and `findability`
+  already ran by the clock.
+
 ## Reasons
 
 - Keeping models out of the server keeps it small and provider-neutral; any
@@ -379,7 +413,8 @@ evaluation.
   droid to search? Probably yes; measure the droid's cost first. (Build 2:
   the droid searches; no pairs are handed over.)
 - **Several droids.** Settled in build 2 as far as the contract goes: claim
-  takes job types, and each droid holds one job at a time, so a local model
+  takes job types, and each droid holds one job of each type at a time
+  (one in all before 3.3.2), so a local model
   for probes and a stronger harness for tidying can share the queue. What
   remains is whether an owner wants it.
 - **Proposal fatigue.** Partly settled in build 2: while the signet's open

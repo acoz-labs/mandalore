@@ -536,7 +536,10 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		if _, err := droid.LapseStale(g.memory); err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
 		}
-		queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), now)
+		// The queue's time is read after the scan, under the lock tool
+		// writes take, so every write it scanned is older than the jobs
+		// it queues, and a done job spends it (#413 self-review L2).
+		queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), s.now())
 		if err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "droid jobs could not be queued"}
 		}
@@ -567,7 +570,7 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	}
 	switch {
 	case b.Failed > 0:
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases); %s", b.Failed, msg)}
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases, or released on the third); %s", b.Failed, msg)}
 	case b.Unclaimed > 0 && s.hasDroid():
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs unclaimed for 3 days: is a droid installation running?; %s", b.Unclaimed, msg)}
 	}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -33,7 +34,8 @@ const (
 )
 
 // Lease is how long a claimed job is the droid's; MaxLeases is how many
-// leases a job gets without a report before it fails.
+// leases a job gets without a report, each lapsed or released, before it
+// fails.
 const (
 	Lease     = 20 * time.Minute
 	MaxLeases = 3
@@ -241,16 +243,33 @@ func nullable(s string) any {
 	return s
 }
 
+// Why a job failed, in its outcome's failed field.
+const (
+	failedLapsed   = "not reported in three leases"
+	failedReleased = "released on its third lease"
+)
+
+// endLease is the SET clause that ends a lease, lapsed or released: the
+// job goes back to the queue, or fails once it has had MaxLeases leases.
+// A failed link job is compacted in the same statement as a reported one
+// (#407 code review M1), so its served records count toward the
+// hold-back and a requeue frees them, whatever ended it (#413).
+func endLease(failed string, now time.Time) (string, []any) {
+	return `state = CASE WHEN lease_count >= ? THEN 'failed' ELSE 'queued' END,
+		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END,
+		outcome = CASE WHEN lease_count < ? THEN outcome
+		  WHEN type = ? THEN json_set(json_object('failed', ?), '$.served', ` + servedRecords + `)
+		  ELSE json_object('failed', ?) END,
+		inputs = CASE WHEN lease_count >= ? AND type = ? THEN '{}' ELSE inputs END,
+		leased_by = NULL, lease_until = NULL`,
+		[]any{MaxLeases, MaxLeases, nanos(now), MaxLeases, TypeLink, failed, failed, MaxLeases, TypeLink}
+}
+
 // expire returns each lapsed lease's job to the queue, or fails it after
 // its third lease. The caller holds the batch.
 func expire(b *memory.Batch, now time.Time) error {
-	_, err := b.Exec(`UPDATE droid_jobs SET state = CASE WHEN lease_count >= ? THEN 'failed' ELSE 'queued' END,
-		finished_at = CASE WHEN lease_count >= ? THEN ? ELSE NULL END,
-		outcome = CASE WHEN lease_count < ? THEN outcome
-		  WHEN type = ? THEN json_set('{"failed":"not reported in three leases"}', '$.served', `+servedRecords+`)
-		  ELSE '{"failed":"not reported in three leases"}' END,
-		inputs = CASE WHEN lease_count >= ? AND type = ? THEN '{}' ELSE inputs END,
-		leased_by = NULL, lease_until = NULL WHERE state = 'leased' AND lease_until <= ?`, MaxLeases, MaxLeases, nanos(now), MaxLeases, TypeLink, MaxLeases, TypeLink, nanos(now))
+	set, args := endLease(failedLapsed, now)
+	_, err := b.Exec(`UPDATE droid_jobs SET `+set+` WHERE state = 'leased' AND lease_until <= ?`, append(args, nanos(now))...)
 	return err
 }
 
@@ -268,26 +287,33 @@ func Expire(m *memory.Service, now time.Time) error {
 	return m.Batch(func(b *memory.Batch) error { return expire(b, now) })
 }
 
-// Claim leases the oldest queued job of the given types to droid (its
-// installation key) for Lease. A droid that already holds a job gets that
-// job back with its lease unchanged; with nothing queued it gets nil.
+// Claim leases the oldest queued job of the given types (every type when
+// none is given) to droid, its installation key, for Lease. A droid that
+// already holds a job of one of those types gets it back with its lease
+// unchanged, the one whose lease ends first if it holds several. A lease
+// on another type is left alone and doesn't stop the claim (#413), so a
+// droid holds at most one lease per type. With nothing queued it gets
+// nil.
 func Claim(m *memory.Service, droid string, types []string, limits Limits, now time.Time) (*Job, error) {
+	if len(types) == 0 {
+		types = Types()
+	}
+	for _, t := range types {
+		if _, ok := allowed[t]; !ok {
+			return nil, fmt.Errorf("%w: unknown job type %q", ErrInvalid, t)
+		}
+	}
+	raw, _ := json.Marshal(types)
 	var job *Job
 	err := m.Batch(func(b *memory.Batch) error {
 		if err := expire(b, now); err != nil {
 			return err
 		}
-		held, err := load(b, "leased_by = ? AND state = 'leased'", droid)
+		held, err := load(b, "leased_by = ? AND state = 'leased' AND type IN (SELECT value FROM json_each(?)) ORDER BY lease_until, job_id", droid, string(raw))
 		if err != nil || held != nil {
 			job = held
 			return servedInputs(b, job, err)
 		}
-		for _, t := range types {
-			if _, ok := allowed[t]; !ok {
-				return fmt.Errorf("%w: unknown job type %q", ErrInvalid, t)
-			}
-		}
-		raw, _ := json.Marshal(types)
 		next, err := load(b, "state = 'queued' AND type IN (SELECT value FROM json_each(?)) ORDER BY created_at, job_id", string(raw))
 		if err != nil || next == nil {
 			return err
@@ -308,6 +334,44 @@ func Claim(m *memory.Service, droid string, types []string, limits Limits, now t
 		job.Limits.Revisions, job.Limits.Proposals = limits.Revisions, limits.Proposals
 	}
 	return job, err
+}
+
+// Released is what giving a job back did: the job is queued again, or
+// failed when that was its third lease.
+type Released struct {
+	JobID    string `json:"job_id"`
+	Released bool   `json:"released"`
+	State    string `json:"state"`
+}
+
+// Release gives back a job leased to droid, unfinished (#413): its lease
+// ends at once and the job returns to the queue, where any droid may
+// claim it at once, or fails if that was its third lease, as a third
+// lapse fails it. Nothing is applied. A job not leased to droid now
+// (another droid's, lapsed, queued, finished or unknown) is
+// ErrNotLeased, with nothing changed.
+func Release(m *memory.Service, droid, jobID string, now time.Time) (Released, error) {
+	out := Released{JobID: jobID}
+	err := m.Batch(func(b *memory.Batch) error {
+		if err := expire(b, now); err != nil {
+			return err
+		}
+		set, args := endLease(failedReleased, now)
+		res, err := b.Exec(`UPDATE droid_jobs SET `+set+` WHERE job_id = ? AND state = 'leased' AND leased_by = ? AND lease_until > ?`,
+			append(args, jobID, droid, nanos(now))...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return cmp.Or(err, ErrNotLeased)
+		}
+		return b.QueryRow("SELECT state FROM droid_jobs WHERE job_id = ?", jobID).Scan(&out.State)
+	})
+	if err != nil {
+		return Released{}, err
+	}
+	out.Released = true
+	return out, nil
 }
 
 // servedInputs is what a claim returns of a job's inputs: a link job's
@@ -1861,39 +1925,40 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		return out, err
 	}
 	proposing := open < limits.OpenProposals
-	for scope, latest := range t.tidy {
-		at, ok, err := last(TypeTidy, scope)
-		switch {
-		case err != nil:
+	// A bounty's trigger is spent only by a job that finishes done; a
+	// failed job's part of it (the writes before the job was created)
+	// comes back RetryAfter after the failure (#413).
+	var hist map[[2]string]jobHistory
+	if len(t.tidy)+len(t.entries) > 0 {
+		if hist, err = bountyJobs(db); err != nil {
 			return out, err
-		case ok && latest <= at:
+		}
+	}
+	retry := nanos(now.Add(-RetryAfter))
+	for scope, latest := range t.tidy {
+		h := hist[[2]string{TypeTidy, scope}]
+		switch {
+		case latest <= h.done:
 			delete(t.tidy, scope) // tidied since
-		case !proposing || ok && at > nanos(now.Add(-TidyEvery)):
+		case !proposing || h.newest > nanos(now.Add(-TidyEvery)) || h.waiting(latest, retry):
 			// Not due yet.
 		default:
 			if err := enqueue(TypeTidy, scope, map[string]any{}); err != nil {
 				return out, err
 			}
-			delete(t.tidy, scope)
 		}
 	}
 	for scope, times := range t.entries {
-		since := slices.DeleteFunc(times, func(at int64) bool { return at <= t.state[scope] })
+		h := hist[[2]string{TypeBountyUpkeep, scope}]
+		since := slices.DeleteFunc(times, func(at int64) bool { return at <= t.state[scope] || at <= h.done })
 		t.entries[scope] = since
-		if len(since) < UpkeepEntries || !proposing {
-			continue
-		}
-		at, ok, err := last(TypeBountyUpkeep, scope)
-		if err != nil {
-			return out, err
-		}
-		if ok && at > nanos(now.Add(-UpkeepEvery)) {
+		due := slices.DeleteFunc(slices.Clone(since), func(at int64) bool { return h.waiting(at, retry) })
+		if len(due) < UpkeepEntries || !proposing || h.newest > nanos(now.Add(-UpkeepEvery)) {
 			continue
 		}
 		if err := enqueue(TypeBountyUpkeep, scope, map[string]any{"journal_entries": len(since)}); err != nil {
 			return out, err
 		}
-		delete(t.entries, scope)
 	}
 	if proposing {
 		at, ok, err := last(TypeOrganisationAudit, "")
@@ -1979,13 +2044,28 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 				return out, err
 			}
+			// A record is spent only by a probe job that finishes done; a
+			// failed job's records come back RetryAfter after the failure
+			// (#413).
+			oldest := int64(math.MaxInt64)
+			for _, w := range t.probes {
+				oldest = min(oldest, w.at)
+			}
+			jobs, err := probeJobs(db, oldest)
+			if err != nil {
+				return out, err
+			}
+			retry := nanos(now.Add(-RetryAfter))
 			var items []string
 			for id, w := range t.probes {
-				if at, ok := probed[id]; ok && at >= w.at {
+				h := jobs[id]
+				if at, ok := probed[id]; ok && at >= w.at || w.at <= h.done {
 					delete(t.probes, id)
 					continue
 				}
-				items = append(items, id)
+				if !h.waiting(w.at, retry) {
+					items = append(items, id)
+				}
 			}
 			// Newest first, so a new record never waits behind a backlog.
 			slices.SortFunc(items, func(a, b string) int { return cmp.Compare(t.probes[b].rowid, t.probes[a].rowid) })
@@ -1996,14 +2076,80 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 			if err := enqueue(TypeProbeQuestions, "", map[string]any{"items": items}); err != nil {
 				return out, err
 			}
-			if out[TypeProbeQuestions] > 0 {
-				for _, id := range items {
-					delete(t.probes, id)
-				}
-			}
 		}
 	}
 	return out, nil
+}
+
+// RetryAfter is how long a failed tidy, bounty-upkeep or probe-questions
+// job's part of its trigger waits before it is due again (#413): a job
+// that always fails is tried at most once a day, not at every pass.
+const RetryAfter = 24 * time.Hour
+
+// jobHistory is what a trigger reads of earlier jobs: when the newest
+// was created, the newest done one, and the newest failed one's creation
+// and failure (0 for none).
+type jobHistory struct{ newest, done, failedCreated, failed int64 }
+
+// waiting reports whether a write at this time is part of a job that
+// failed less than RetryAfter ago (retry is now less RetryAfter): written
+// before that job was created, and in no later done job.
+func (h jobHistory) waiting(at, retry int64) bool {
+	return at <= h.failedCreated && h.failed > retry
+}
+
+// bountyJobs reads every tidy and bounty-upkeep job's history, by type
+// and bounty, in one grouped query per upkeep pass that has a trigger.
+const bountyJobsQuery = `SELECT type, scope, max(created_at),
+		coalesce(max(CASE WHEN state = 'done' THEN created_at END), 0),
+		coalesce(max(CASE WHEN state = 'failed' THEN created_at END), 0),
+		coalesce(max(CASE WHEN state = 'failed' THEN finished_at END), 0)
+		FROM droid_jobs WHERE type IN (?, ?) GROUP BY type, scope`
+
+// BountyJobsQuery is bountyJobs' query and arguments, for timing.
+func BountyJobsQuery() (string, []any) { return bountyJobsQuery, []any{TypeTidy, TypeBountyUpkeep} }
+
+func bountyJobs(db *sql.DB) (map[[2]string]jobHistory, error) {
+	rows, err := db.Query(bountyJobsQuery, TypeTidy, TypeBountyUpkeep)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]jobHistory{}
+	for rows.Next() {
+		var jobType string
+		var scope sql.NullString
+		var h jobHistory
+		if err := rows.Scan(&jobType, &scope, &h.newest, &h.done, &h.failedCreated, &h.failed); err != nil {
+			return nil, err
+		}
+		out[[2]string{jobType, scope.String}] = h
+	}
+	return out, rows.Err()
+}
+
+// probeJobs reads, for each record in a probe-questions job created at or
+// after since, that record's job history.
+func probeJobs(db *sql.DB, since int64) (map[string]jobHistory, error) {
+	rows, err := db.Query(`SELECT i.value, max(j.created_at),
+		coalesce(max(CASE WHEN j.state = 'done' THEN j.created_at END), 0),
+		coalesce(max(CASE WHEN j.state = 'failed' THEN j.created_at END), 0),
+		coalesce(max(CASE WHEN j.state = 'failed' THEN j.finished_at END), 0)
+		FROM droid_jobs j, json_each(j.inputs, '$.items') i WHERE j.type = ? AND j.created_at >= ? GROUP BY i.value`, TypeProbeQuestions, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]jobHistory{}
+	for rows.Next() {
+		var id string
+		var h jobHistory
+		if err := rows.Scan(&id, &h.newest, &h.done, &h.failedCreated, &h.failed); err != nil {
+			return nil, err
+		}
+		out[id] = h
+	}
+	return out, rows.Err()
 }
 
 // UnclaimedFor is how long a queued job may wait before health warns that
@@ -2014,8 +2160,8 @@ const UnclaimedFor = 3 * 24 * time.Hour
 type Backlog struct {
 	Queued int `json:"queued"`
 	Leased int `json:"leased"`
-	// Failed counts jobs failed in the last week (not reported in three
-	// leases).
+	// Failed counts jobs failed in the last week (three leases, each
+	// lapsed or released, without a report).
 	Failed int `json:"failed_last_week"`
 	// Unclaimed counts jobs queued for longer than UnclaimedFor and never
 	// leased.
