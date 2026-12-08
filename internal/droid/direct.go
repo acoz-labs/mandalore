@@ -29,10 +29,13 @@ const RevertReason = "revert upkeep job "
 const humanVia = "('mcp','page','cli')"
 
 // writeOrder reads a revision's write: its order in the signet, whether a
-// droid job made it, and its surface.
-func writeOrder(b *memory.Batch, revisionID string) (order int64, job bool, via string, err error) {
-	err = b.QueryRow(`SELECT w.rowid, w.job_id IS NOT NULL, w.via FROM revisions v JOIN writes w ON w.write_id = v.write_id WHERE v.revision_id = ?`,
-		revisionID).Scan(&order, &job, &via)
+// droid job made it, its surface, and whether it is a revert's (`upkeep
+// revert`: a cli write with no job ID and the revert reason).
+func writeOrder(b *memory.Batch, revisionID string) (order int64, job bool, via string, revert bool, err error) {
+	var reason string
+	err = b.QueryRow(`SELECT w.rowid, w.job_id IS NOT NULL, w.via, v.change_reason FROM revisions v JOIN writes w ON w.write_id = v.write_id WHERE v.revision_id = ?`,
+		revisionID).Scan(&order, &job, &via, &reason)
+	revert = !job && via == "cli" && strings.HasPrefix(reason, RevertReason)
 	return
 }
 
@@ -50,12 +53,13 @@ var needsEvidence = evidenceError{"revising or withdrawing a record the user sta
 // is head: each evidence record is a different record, recallable now
 // (visible, one head, no placement conflict), one the job can read, and
 // its current head was written after head by a write no droid job made,
-// through mcp, page or cli.
+// through mcp, page or cli, and not by `upkeep revert`: a revert puts
+// back old content, so it shows nothing newer (#415 self-review).
 func checkEvidence(b *memory.Batch, job *Job, target string, head memory.Revision, recallable map[string]memory.Revision, evidence []string) error {
 	if len(evidence) == 0 {
 		return needsEvidence
 	}
-	after, _, _, err := writeOrder(b, head.ID)
+	after, _, _, _, err := writeOrder(b, head.ID)
 	if err != nil {
 		return err
 	}
@@ -69,13 +73,15 @@ func checkEvidence(b *memory.Batch, job *Job, target string, head memory.Revisio
 		case job.Scope != "" && memory.ScopeKey(r.Scope) != job.Scope && r.Scope.Kind != "signet":
 			return evidenceError{"evidence " + id + " is outside the job's bounty"}
 		}
-		order, byJob, via, err := writeOrder(b, r.ID)
+		order, byJob, via, revert, err := writeOrder(b, r.ID)
 		if err != nil {
 			return err
 		}
 		switch {
 		case byJob:
 			return evidenceError{"evidence " + id + " was written by a droid job; name a record the user or an agent wrote"}
+		case revert:
+			return evidenceError{"evidence " + id + " was last written by an upkeep revert, which restores old content; name a record the user or an agent wrote"}
 		case !strings.Contains(humanVia, "'"+via+"'"):
 			return evidenceError{"evidence " + id + " was written by " + via + ", not by the user or an agent"}
 		case order <= after:

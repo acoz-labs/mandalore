@@ -363,3 +363,41 @@ func TestOneTimeStepTakesTheLockPerProposal(t *testing.T) {
 		t.Fatalf("%d locks for %d applied and %d lapsed (held at the end: %v): %v", l.locked, applied, lapsed, l.held, err)
 	}
 }
+
+// A removal the user declined, proposed again on 3.3 once the chain
+// code's citations changed, lapses at the step: the no stands (#415
+// self-review). The open proposal is written as 3.3.2's audit wrote one.
+func TestOneTimeStepKeepsADeclinedRemoval(t *testing.T) {
+	o := openOldSignet(t)
+	chc := o.ids["chaincode:declined"]
+	st, err := o.m.RemovalState(chc)
+	if err != nil || st.Hidden || st.Cited {
+		t.Fatalf("%+v %v", st, err)
+	}
+	action, _ := json.Marshal(Action{Kind: KindRemoveChaincode, ChaincodeID: chc, NewestCitation: st.NewestCitation, LatestCapture: st.LatestCapture})
+	as, err := o.m.As(memory.Authorship{DeviceID: o.ids["device"], Actor: "Synthetic droid", Harness: "droid", JobID: o.ids["job:audit"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := memory.NewID("proposal")
+	if err := as.Batch(func(b *memory.Batch) error {
+		write, err := b.WriteID()
+		if err != nil {
+			return err
+		}
+		_, err = b.Exec("INSERT INTO proposals (proposal_id, job_id, scope, action, rationale, state, created_write) VALUES (?, ?, NULL, ?, 'nothing cites it', 'open', ?)",
+			again, o.ids["job:audit"], string(action), write)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ApplyOpen(o.m, o.when); err != nil {
+		t.Fatal(err)
+	}
+	store, _ := o.m.Store()
+	var state string
+	store.DB().Reader().QueryRow("SELECT state FROM proposals WHERE proposal_id = ?", again).Scan(&state)
+	if st, _ := o.m.RemovalState(chc); state != "lapsed" || st.Hidden {
+		t.Errorf("the declined chain code's new proposal is %s, hidden %v", state, st.Hidden)
+	}
+}

@@ -678,5 +678,18 @@ Where the code differs from the decisions above:
   copied from the revision it restores.
 - **Labels and probes show no `reverted_by`** in the listing: revert
   leaves them, with a note.
-- **The one-time step's decline check** gets the declined chain codes
-  passed in, read once per run, rather than once per proposal.
+- **The one-time step lapses a removal the user declined before**: 3.3
+  proposed a declined removal again once the chain code's citations
+  changed, so the step reads, in each removal's transaction, whether a
+  removal of that chain code was declined (self-review).
+- **Evidence excludes `upkeep revert` writes** (decision 2), as lifting
+  does (L6): a revert puts old content back (self-review).
+- **A chain code is hidden at most once**: a report can't hide one that
+  was hidden and unhidden, matching the scan (self-review).
+- **`journal_add` refuses kind `droid-note`** (decision 1, Not memory).
+- **The one-time step takes the signet's lock per proposal**, not for
+  the whole step, and a failure no longer stops the queueing: 200 open
+  proposals took 17 s (self-review and measurement).
+- **A droid write's change reason is cut to fit**: only the droid's own
+  text, at a character boundary, so evidence and the prefixes stay
+  whole.

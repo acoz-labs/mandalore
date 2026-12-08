@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -68,6 +69,16 @@ func TestRuleTwoEvidence(t *testing.T) {
 	fork(t, f.m, conflicted.ID)
 	good := save(f.m, "Compost moved to Saturdays for good", &garden)
 	signetWide := save(f.m, "Compost is turned on Saturdays now", nil)
+	// A record a tidy job revised and the owner reverted: its head is
+	// the revert's, newer than the target, but old content.
+	reverted := save(f.m, "Compost bins are wooden", &garden)
+	tidyJob := f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+	if out, err := Report(f.as(tidyJob.ID), "droid-a", tidyJob.ID, []Action{revise(reverted, "Compost bins are plastic")}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
+		t.Fatal(out, err)
+	}
+	if _, err := Revert(f.owner(), tidyJob.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	withdraw := func(evidence ...string) Action {
 		return Action{Kind: KindWithdraw, RecordID: user.RecordID, ContentHeads: []string{target.ID}, VisibilityHeads: []string{}, Reason: "contradicted", Evidence: evidence}
@@ -92,6 +103,7 @@ func TestRuleTwoEvidence(t *testing.T) {
 		{"outside the bounty", []string{elsewhere.RecordID}, "outside the job's bounty"},
 		{"a droid job's", []string{byDroid}, "written by a droid job"},
 		{"a system write", []string{bySystem.RecordID}, "written by system"},
+		{"an upkeep revert", []string{reverted.RecordID}, "written by an upkeep revert"},
 		{"older", []string{older.RecordID}, "isn't newer"},
 		{"one good, one older", []string{good.RecordID, older.RecordID}, "isn't newer"},
 	}
@@ -419,6 +431,10 @@ func TestDroidNotesAreNotMemory(t *testing.T) {
 		}
 		return q
 	}
+	// Only the droid writes that kind.
+	if _, err := f.m.AppendJournal("droid-note", "posing as the droid", &garden); !errors.Is(err, memory.ErrInvalidInput) {
+		t.Errorf("an agent's droid-note: %v", err)
+	}
 	f.now = f.now.Add(UpkeepEvery)
 	if q := queue(); q[TypeBountyUpkeep] != 0 {
 		t.Errorf("the droid's notes queued bounty-upkeep: %v", q)
@@ -527,5 +543,44 @@ func TestHiddenChaincodesDontFillTheScan(t *testing.T) {
 	listed := removalCandidates(job)
 	if !listed[real] || len(listed) != 1 {
 		t.Fatalf("the next audit lists %d candidates (the real one: %v)", len(listed), listed[real])
+	}
+}
+
+// A change reason fits however long the droid's text: with five evidence
+// records, and from a wrapped action whose 1,024-byte rationale is its
+// reason. The droid's text is cut at a character boundary; the prefix and
+// the evidence stay whole (#415 self-review).
+func TestChangeReasonsFit(t *testing.T) {
+	ev := []string{"rec-01kzzzzzzzzzzzzzzzzzzzzzzz", "rec-01kzzzzzzzzzzzzzzzzzzzzzz1", "rec-01kzzzzzzzzzzzzzzzzzzzzzz2", "rec-01kzzzzzzzzzzzzzzzzzzzzzz3", "rec-01kzzzzzzzzzzzzzzzzzzzzzz4"}
+	for _, c := range []struct {
+		text     string
+		evidence []string
+	}{
+		{strings.Repeat("é", 472), ev},
+		{strings.Repeat("x", memory.MaxReasonBytes), nil},
+		{"proposal prp-1 applied at upgrade: " + strings.Repeat("ü", 600), nil},
+		{"short", ev},
+	} {
+		r := changeReason(TypeOrganisationAudit, c.text, c.evidence)
+		if len(r) > memory.MaxReasonBytes || !utf8.ValidString(r) || !strings.HasPrefix(r, "upkeep: organisation-audit: ") {
+			t.Errorf("%d bytes: %.60q…", len(r), r)
+		}
+		if len(c.evidence) > 0 && !strings.HasSuffix(r, " (evidence: "+strings.Join(c.evidence, ", ")+")") {
+			t.Errorf("the evidence was cut: %q", r[len(r)-80:])
+		}
+		if c.text == "short" && r != "upkeep: organisation-audit: short (evidence: "+strings.Join(ev, ", ")+")" {
+			t.Errorf("a short reason changed: %q", r)
+		}
+	}
+	// Through a report: a wrapped withdrawal whose rationale is 1,024 bytes
+	// applies.
+	f := newFixture(t)
+	f.nameGarden()
+	job := f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+	dup := f.records["dup"]
+	a := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: []string{}},
+		Rationale: strings.Repeat("r", memory.MaxReasonBytes)}
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{a}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
+		t.Errorf("a long rationale: %+v %v", out, err)
 	}
 }

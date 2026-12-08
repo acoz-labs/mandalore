@@ -113,6 +113,10 @@ func openProposals(db *sql.DB) ([]openProposal, error) {
 	return out, errors.Join(rows.Err(), rows.Close())
 }
 
+// sqlDeclinedRemoval is whether the user declined removing a chain code.
+const sqlDeclinedRemoval = `SELECT EXISTS (SELECT 1 FROM proposals WHERE state = 'declined'
+	AND action ->> '$.kind' = 'remove_chaincode' AND action ->> '$.chaincode_id' = ?)`
+
 // applyOne applies one proposal and marks it accepted in the same
 // transaction, if it can be applied now: its heads unchanged, its job's
 // type makes its kind directly, its record not the user's own, and no
@@ -171,6 +175,17 @@ func applyOne(m *memory.Service, p openProposal, now time.Time) (bool, error) {
 		f.into = *a.Scope
 	}
 	err = as.Batch(func(b *memory.Batch) error {
+		if a.Kind == KindRemoveChaincode {
+			// 3.3 proposed a declined removal again once the chain code's
+			// citations changed; the user's no stands (#415 self-review).
+			var declined bool
+			if err := b.QueryRow(sqlDeclinedRemoval, a.ChaincodeID).Scan(&declined); err != nil {
+				return err
+			}
+			if declined {
+				return errLapse
+			}
+		}
 		if a.RecordID != "" && a.Kind != KindNote {
 			why, err := recordRefusals(b, a.RecordID, a.Kind)
 			if err != nil {

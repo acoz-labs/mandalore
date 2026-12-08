@@ -2,6 +2,7 @@ package droid
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,13 @@ func TestChangesListsEveryKind(t *testing.T) {
 	// A link job.
 	f.queueLinks()
 	lj, in := f.claimLink("droid-a")
-	r := in.Records[0]
+	// Records saved in one millisecond have no order: take one with a
+	// candidate, wherever it is in the job.
+	i := slices.IndexFunc(in.Records, func(r memory.LinkJobRecord) bool { return len(r.Candidates) > 0 })
+	if i < 0 {
+		t.Fatalf("no record with a candidate: %+v", in.Records)
+	}
+	r := in.Records[i]
 	if _, err := Report(f.as(lj.ID), "droid-a", lj.ID, []Action{{Kind: KindLink, From: r.RecordID, To: r.Candidates[0], Type: "see-also", Note: "synthetic"}}, DefaultLimits, f.now); err != nil {
 		t.Fatal(err)
 	}

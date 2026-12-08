@@ -15,8 +15,10 @@ import (
 // revert unhides it exactly. Any write that makes a hidden chain code
 // cited again (a citation, a restored record, an unarchived puck) or
 // captures its bytes again unhides it in the same write, so a hidden
-// chain code is never one a current version relies on. Only a new hide
-// hides it again.
+// chain code is never one a current version relies on. A chain code is
+// hidden at most once: once unhidden (by a revert or by being relied on
+// again) the droid can't hide it again, as the audit's scan never offers
+// it.
 
 // The queries hides run (TestItemQueriesUseTheirIndexes).
 const (
@@ -62,8 +64,9 @@ func putHideEvent(tx *signetdb.Tx, id, parent, action, reason string) (string, e
 }
 
 // HideChaincode hides a chain code in the batch's write, if it exists,
-// isn't removed or hidden, and no current version cites it; otherwise it
-// is ErrStaleHeads and nothing is written. It returns the hide event.
+// isn't removed, was never hidden, and no current version cites it;
+// otherwise it is ErrStaleHeads and nothing is written. It returns the
+// hide event.
 func (b *Batch) HideChaincode(id, reason string) (string, error) {
 	tx, err := b.s.store.db.writing()
 	if err != nil {
@@ -73,7 +76,7 @@ func (b *Batch) HideChaincode(id, reason string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !st.Exists || st.Removed || st.Cited || st.Hidden {
+	if !st.Exists || st.Removed || st.Cited || st.HideEvent != "" {
 		return "", ErrStaleHeads
 	}
 	if _, err := b.WriteID(); err != nil {

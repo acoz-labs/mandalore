@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // ErrInvalidInput marks a write refused because of its input, before anything
@@ -93,6 +95,11 @@ const (
 func checkJournal(kind, summary string, scope *Scope) error {
 	if err := checkText("kind", kind, MaxJournalKindBytes); err != nil {
 		return err
+	}
+	// The droid's notes are its own (#415): an entry of that kind is left
+	// out of search and shown as the droid's finding.
+	if kind == searchindex.KindDroidNote {
+		return invalidInput("kind droid-note is kept for the droid's notes; use another kind")
 	}
 	if err := checkText("summary", summary, MaxJournalSummaryBytes); err != nil {
 		return err

@@ -602,12 +602,26 @@ func TestOrganisationAudit(t *testing.T) {
 	if v, _ := f.m.VisibilityHistory(dup.RecordID, 0, 1); v.State.State != "withdrawn" {
 		t.Errorf("dup is %s", v.State.State)
 	}
-	notes, err := f.m.Journal("", nil, 10)
+	// Search's journal listing leaves droid notes out (#415): read them by
+	// ID, as get does.
+	store, _ := f.m.Store()
+	rows, err := store.DB().Reader().Query("SELECT entry_id FROM journal_entries WHERE kind = 'droid-note'")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	rows.Close()
 	var got []string
-	for _, e := range notes {
+	for _, id := range ids {
+		e, err := f.m.JournalEntry(id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		where := ""
 		if e.Scope != nil {
 			where = memory.ScopeKey(*e.Scope)

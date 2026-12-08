@@ -1388,11 +1388,12 @@ through its report.
   names a bounty that has none. `organisation-audit` withdraws records,
   files signet-wide records into any named bounty, and hides chain codes
   no current version cites (`remove_chaincode`; the text and snapshot are
-  kept, and the chain code leaves search and serving). A `note` is a
+  kept, and the chain code leaves search and serving; one hidden before
+  and unhidden isn't hidden again). A `note` is a
   journal entry of kind `droid-note` in the job's bounty (an audit's in
   the named record's bounty, or signet-wide); search and `memory_context`
   leave notes out and they don't count toward `bounty-upkeep`, while
-  `bounty_prime` and `get` show them. `probe-questions` writes up to five
+  `bounty_prime` and `get` show them; `journal_add` refuses the kind. `probe-questions` writes up to five
   questions a record answers (retiring its earlier ones) and no-answer
   questions, of which the newest 100 stay active. A `propose` action is
   applied as the action it wraps, so a 3.3 runner keeps working.
@@ -1400,8 +1401,8 @@ through its report.
   correcting a decision, a preference or a record whose basis is
   `user-direction` names `evidence`: 1 to 5 other current records in the
   job's bounty or signet-wide, each last written after the target by the
-  user or an agent (through MCP, a page or the CLI), not by a droid job
-  or the system. Without it, a direct action refuses the report
+  user or an agent (through MCP, a page or the CLI), not by a droid job,
+  the system or `upkeep revert`, which only puts old content back. Without it, a direct action refuses the report
   (`input.invalid`, saying why); a wrapped `propose` can't carry evidence
   and is skipped instead.
 - **Skipped.** The outcome's `skipped` lists actions dropped with the
@@ -1424,7 +1425,9 @@ through its report.
   the change reason `upkeep: <type>: proposal <id> applied at upgrade:
   …`, so `upkeep revert` undoes it by its job. The rest lapse: a record
   that changed since, a protected record (no evidence), a chain code
-  cited or captured since, or a filing the job couldn't make. A crash
+  cited or captured since or whose removal the user declined before, or
+  a filing the job couldn't make. Each proposal takes the signet's lock
+  for its own transaction only, so tool writes wait for one at most. A crash
   midway resumes on the next pass. `proposal_decide` still decides any
   left open.
 - **The signet's own gate test.** `mandalore eval --signet SIGNET.DB --out

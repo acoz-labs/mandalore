@@ -943,10 +943,7 @@ type fix struct {
 // a hide) counts as stale.
 func apply(b *memory.Batch, job *Job, f fix, bounty memory.Scope, out *Outcome) error {
 	a, t := f.action, f.target
-	reason := "upkeep: " + job.Type + ": " + a.Reason
-	if len(a.Evidence) > 0 {
-		reason += " (evidence: " + strings.Join(a.Evidence, ", ") + ")"
-	}
+	reason := changeReason(job.Type, a.Reason, a.Evidence)
 	inputError := func(what string, err error) error {
 		if errors.Is(err, memory.ErrInvalidInput) {
 			return fmt.Errorf("%w: %s: %v", ErrInvalid, what, err)
@@ -1151,6 +1148,26 @@ func writeProbes(b *memory.Batch, f Action) ([]string, error) {
 		}
 	}
 	return ids, nil
+}
+
+// changeReason is a droid write's change reason: "upkeep: <type>: ", the
+// droid's text, and the evidence it named. Only the droid's text is cut,
+// at a character boundary, so the reason fits however long a wrapped
+// action's rationale or the one-time step's prefix made it (#415
+// self-review).
+func changeReason(jobType, text string, evidence []string) string {
+	prefix, suffix := "upkeep: "+jobType+": ", ""
+	if len(evidence) > 0 {
+		suffix = " (evidence: " + strings.Join(evidence, ", ") + ")"
+	}
+	room := max(memory.MaxReasonBytes-len(prefix)-len(suffix), 0)
+	if len(text) > room {
+		text = text[:room]
+		for !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	return prefix + text + suffix
 }
 
 // checkText refuses an action whose text a write would refuse later: so a

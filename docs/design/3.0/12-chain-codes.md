@@ -508,7 +508,9 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   new citation from a record or puck block, restoring a withdrawn record
   or unarchiving a puck that cites it, or a capture of the same bytes
   (which reuses the chain code, as before). So a current version never
-  cites a hidden chain code. The audit's candidate scan leaves hidden
+  cites a hidden chain code. A chain code is hidden at most once: the
+  scan never offers one hidden before, and a report can't hide it
+  again. The audit's candidate scan leaves hidden
   chain codes out in SQL, so hidden ones never fill its limit.
 - **Hides are history.** `chaincode_hides` is append-only with a key
   guard, one chain per chain code by `parent_id`; the newest event says

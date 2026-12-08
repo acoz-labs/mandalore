@@ -421,13 +421,15 @@ is `docs/changes/415-droid-direct-changes/plan.md`.
   record's last write by a person or agent is skipped. A revert's own
   writes don't count as that write (plan review L6), so reverting a
   second job doesn't lift the first one's skip, and a system or droid
-  write doesn't either. A reverted revision also skips a withdrawal
+  write doesn't either. Nor are they evidence: a revert puts old
+  content back. A reverted revision also skips a withdrawal
   (L5).
 - **Notes are journal entries of kind `droid-note`**, in the job's
   bounty, or for an audit the named record's bounty or signet-wide.
   They aren't search-indexed, `search` and `memory_context` never serve
   them, and they don't count toward the bounty-upkeep trigger;
-  `bounty_prime`'s journal and `get` show them with their kind.
+  `bounty_prime`'s journal and `get` show them with their kind; other
+  writers can't use that kind.
 - **A chain-code hide keeps everything.** The audit's `remove_chaincode`
   appends a hide to `chaincode_hides` (schema step 10): the chain code
   leaves search and serving, and its text and snapshot stay, so a revert
@@ -450,8 +452,10 @@ is `docs/changes/415-droid-direct-changes/plan.md`.
   checks, in its own transaction under the proposal's job and the
   original author, with `via` system and the reason `upkeep: <type>:
   proposal <id> applied at upgrade: <reason>`; the rest lapse. A crash
-  midway resumes on the next pass. `proposal_decide` still decides one
-  left open.
+  midway resumes on the next pass, and each proposal holds the signet's
+  lock for its own transaction only. A removal of a chain code whose
+  removal the user declined before lapses. `proposal_decide` still
+  decides one left open.
 - **What changed.** `upkeep_changes` (and `mandalore upkeep changes`)
   lists the droid's writes since a time, oldest first, each with its job,
   kind, before and after (cut to 200 bytes), reason, evidence and the

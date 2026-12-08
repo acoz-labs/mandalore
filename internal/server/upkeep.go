@@ -531,12 +531,11 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	// applied or lapse, one transaction each, each under the signet's
 	// lock and releasing it between them, so tool writes wait for one
 	// proposal, not the whole step. With none open it is one count query.
-	applied, _, err := droid.ApplyOpenUnder(g.memory, now, &g.mu)
+	// A failure warns, and jobs are still queued: one proposal that keeps
+	// failing must not stop the droid's work (#415 self-review).
+	applied, _, stepErr := droid.ApplyOpenUnder(g.memory, now, &g.mu)
 	if applied > 0 {
 		g.wrote()
-	}
-	if err != nil {
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "open proposals from before 3.4 could not all be applied; the next upkeep continues"}
 	}
 	queued, res := func() (droid.Queued, *upkeep.Result) {
 		g.mu.Lock()
@@ -582,6 +581,8 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		msg += fmt.Sprintf(", %d records held back from link jobs after two failed jobs", b.LinkHeldBack)
 	}
 	switch {
+	case stepErr != nil:
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "open proposals from before 3.4 could not all be applied; the next upkeep continues; " + msg}
 	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases, or released on the third); %s", b.Failed, msg)}
 	case b.Unclaimed > 0 && s.hasDroid():
