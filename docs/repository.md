@@ -56,6 +56,12 @@ Document any required deviation in `docs/development.md`.
   repository (`docs/development.md`).
 - Run receipt test commands with `GOFLAGS=-count=1` so Go doesn't serve
   results from its cache.
+- `bin/droid-proposals-fixture` regenerates the 3.3.2 proposals fixture
+  (`internal/droid/testdata/v3.3.2-proposals`) from v3.3.2's own code in
+  a temporary worktree. `--many N DIR` instead writes a signet with N
+  open proposals outside the repository, for
+  `MANDALORE_DROID_TIMING=1 MANDALORE_PROPOSALS_SIGNET=DIR go test
+  ./internal/droid -run TestOneTimeStepCost`.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and
   silently misses matches.
 - List ignored or untracked files with the pathspec `':!.mandalore'`, which
@@ -528,6 +534,19 @@ Document any required deviation in `docs/development.md`.
 - A refusal inside `Batch` rolls back everything the batch did before
   it, including a lapse sweep run first, so a refused `Release` leaves
   even a lapsed lease for the next sweep (#413).
+- No 3.4 code path makes a proposal (#415). A test that needs an open
+  one uses the 3.3.2 fixture (`openOldSignet` in `internal/droid`) or
+  writes the row as 3.3.2's report did, every head of the target
+  included (`proposeWithdrawal` in `internal/server`): without its move
+  heads, a moved record's proposal lapses when decided.
+- A query-plan test reads through the writer connection after a schema
+  step: a reader connection opened before the step keeps the old schema,
+  so its plans ignore the new indexes and a dropped index goes unnoticed
+  (`TestDroidQueriesUseTheirIndexes`, #415).
+- Every droid report and revert reads each target's history with
+  `HistoryPage`, which validates the whole record graph: about 0.35 s an
+  action at 2,400 records, on 3.3.2 as on 3.4 (#415's measurements).
+  A change that adds such a read per action multiplies it.
 - A raw `INSERT` of a forked revision doesn't update `record_state`, so
   the link queue doesn't see the conflict. A droid test that needs a
   conflicted record sets `record_state.content_conflict` as memory's

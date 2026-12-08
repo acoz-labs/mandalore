@@ -8,6 +8,7 @@ package droid
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -153,6 +154,50 @@ func TestWriteProposalsFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.MarshalIndent(ids, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "ids.json"), append(raw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWriteManyProposals writes, for the one-time step's cost (#415), a
+// signet with MANDALORE_PROPOSALS_MANY open withdrawal proposals (at most
+// 200, 3.3.2's open limit), 10 a tidy job, made by 3.3.2's own reports,
+// to MANDALORE_PROPOSALS_OUT. Not part of the committed fixture.
+func TestWriteManyProposals(t *testing.T) {
+	dir, n := os.Getenv("MANDALORE_PROPOSALS_OUT"), 0
+	fmt.Sscan(os.Getenv("MANDALORE_PROPOSALS_MANY"), &n)
+	if dir == "" || n < 1 || n > 200 {
+		t.Skip("MANDALORE_PROPOSALS_OUT or MANDALORE_PROPOSALS_MANY (1–200) is unset")
+	}
+	f := newFixture(t)
+	f.nameGarden()
+	limits := DefaultLimits
+	limits.OpenProposals = 200
+	var records []memory.Revision
+	for i := range n {
+		r, err := f.m.Remember(memory.Write{Kind: "fact", Scope: &garden, Summary: fmt.Sprintf("Bed %d is pine", i), Body: "Synthetic.", Basis: "observation", Reason: "Synthetic fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, r)
+	}
+	for start := 0; start < n; start += 10 {
+		f.now = f.now.Add(TidyEvery)
+		job := f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+		var actions []Action
+		for _, r := range records[start:min(start+10, n)] {
+			actions = append(actions, Action{Kind: KindWithdraw, RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: f.visibilityHeads(r), Reason: "a duplicate"})
+		}
+		out, err := Report(f.as(job.ID), "droid-a", job.ID, actions, limits, f.now)
+		if err != nil || len(out.Proposals) != len(actions) {
+			t.Fatalf("report: %+v %v", out, err)
+		}
+	}
+	store, _ := f.m.Store()
+	if _, err := store.DB().Writer().Exec("VACUUM INTO ?", filepath.Join(dir, "signet.db")); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"when": f.now, "device": f.device})
 	if err := os.WriteFile(filepath.Join(dir, "ids.json"), append(raw, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}

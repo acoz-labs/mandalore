@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
@@ -523,7 +525,20 @@ func (s *Service) Journal(query string, scope *Scope, limit int) ([]JournalEntry
 	if scope != nil && !topicScope(*scope) {
 		return nil, invalidInput("journal scope must be a project, account or task scope; omit it for the whole journal")
 	}
-	return s.store.Journal(query, scope, limit)
+	if limit < 1 || limit > 100 {
+		return nil, errors.New("journal limit must be between 1 and 100")
+	}
+	entries, err := s.store.journalEntries(query, scope)
+	if err != nil {
+		return nil, err
+	}
+	// The droid's notes are upkeep findings, not memory (#415): search
+	// doesn't list them; bounty_prime, get and upkeep_changes do.
+	entries = slices.DeleteFunc(entries, func(e JournalEntry) bool { return e.Kind == searchindex.KindDroidNote })
+	if len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
 }
 
 // ItemTypes are the types item_ids holds for an ID (record, journal,

@@ -69,8 +69,8 @@ func TestCallsUnchangedFromBase(t *testing.T) {
 		return v.Result
 	}
 	for _, c := range everyToolCall(t, srv, session) {
-		if c.name == "memory_link" || c.name == "memory_compile" {
-			continue // a call that uses links (#392), and a tool the base lacked (#393)
+		if c.name == "memory_link" || c.name == "memory_compile" || c.name == "upkeep_changes" {
+			continue // a call that uses links (#392), and tools the base lacked (#393, #415)
 		}
 		args := c.args()
 		if c.name == "signet_status" || c.name == "creed_get" {
@@ -102,12 +102,13 @@ func TestCallsUnchangedFromBase(t *testing.T) {
 		}
 		return
 	}
-	want, err := os.ReadFile(filepath.FromSlash(goldenUnchanged))
+	raw, err := os.ReadFile(filepath.FromSlash(goldenUnchanged))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != string(want) {
-		g, w := strings.Split(got, "\n"), strings.Split(string(want), "\n")
+	want := withoutEmptyProposals(string(raw))
+	if got != want {
+		g, w := strings.Split(got, "\n"), strings.Split(want, "\n")
 		for i := range max(len(g), len(w)) {
 			var gl, wl string
 			if i < len(g) {
@@ -121,4 +122,11 @@ func TestCallsUnchangedFromBase(t *testing.T) {
 			}
 		}
 	}
+}
+
+// withoutEmptyProposals is a base answer as 3.4 gives it: bounty_prime
+// lists proposals only while any remain open (#415), the one difference
+// it accepts.
+func withoutEmptyProposals(answer string) string {
+	return strings.ReplaceAll(answer, `"proposals":[],`, "")
 }

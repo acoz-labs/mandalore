@@ -652,3 +652,31 @@ From the [scoped confirmation](https://github.com/acoz-labs/mandalore/pull/417#i
 
 - **L6** (a revert lifting another revert's skip): revert-shaped writes
   don't count as lifting writes; decision 2a, Proof.
+
+## Departures in the build
+
+Where the code differs from the decisions above:
+
+- **Declines and reverts are read per record** (decision 2a): instead of
+  narrowing `knownProposals` and `key`, `recordRefusals` reads one
+  record's revisions, visibility events and moves by their per-record
+  indexes, plus its declined proposals by `action ->> '$.record_id'`.
+  `knownProposals`, `key` and `normalized` are gone.
+- **The listing's cursor is the write's time and rowid** (`at.rowid`),
+  not the rowid alone (decision 7): ordering by `(at, rowid)` lets the
+  query use `writes_by_droid_time`; by rowid alone it scanned.
+- **Filing still moves only records with no bounty** (decision 1): the
+  audit files a signet-wide record into any named bounty, but doesn't
+  move a record out of one bounty into another, as 3.3 didn't.
+- **A direct `remove_chaincode` needs a reason**, like every direct
+  change; a wrapped one may leave it to the rationale.
+- **The history view doesn't mark a hidden chain code** (decision 4's
+  `citations.go` row): citations to it are listed as before; `get` on
+  the chain code says it is hidden.
+- **A reverted revision carries the previous revision's sources**: its
+  citations, evidence sources, puck reference and external origin are
+  copied from the revision it restores.
+- **Labels and probes show no `reverted_by`** in the listing: revert
+  leaves them, with a note.
+- **The one-time step's decline check** gets the declined chain codes
+  passed in, read once per run, rather than once per proposal.

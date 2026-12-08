@@ -471,7 +471,8 @@ are corrected as things change.
   already hold records stay readable.
 - `journal_add`'s `entry` takes an optional `scope`, and `search` in the
   journal (`in: ["journal"]`) an optional `scope` filter; both take only
-  project, account or task scopes. Without the filter the journal returns
+  project, account or task scopes. From 3.4, `search` leaves out the
+  droid's notes (kind `droid-note`). Without the filter the journal returns
   scoped and unscoped entries together; `query` applies alongside `scope`.
 - `bounty_prime` (read) takes a `scope` and `budget_bytes` (1024–32768,
   default 8192) and returns, in order: `labels`; `state`, the current
@@ -481,8 +482,10 @@ are corrected as things change.
   `basis`, `confidence`); and `journal`, the scope's entries. Each section is
   newest first by `recorded_at`, then by revision ID. It is exact-scope:
   signet-wide records and withdrawn records are left out. Over MCP the
-  answer also carries the bounty's open upkeep `proposals`, its `pucks` and
-  its `attachments`. From 3.2 (#393) state and current items carry a
+  answer also carries the bounty's open upkeep `proposals` (from 3.4 only
+  while any from before 3.4 remain open), its `pucks` and its
+  `attachments`; its journal lists the droid's notes with their kind,
+  `droid-note`. From 3.2 (#393) state and current items carry a
   `links` count, and `linked` lists the records outside the bounty that
   its records' links reach within two hops, best first, each with the
   link lines that reached it (`→ type rec-…` outgoing, `← type rec-…`
@@ -1361,53 +1364,89 @@ through its report.
   finishes uses its work up. New writes since follow the daily schedule
   (3.3.2). Once an installation is
   the droid, it also warns while a job has waited 3 days without ever being
-  claimed: the droid isn't running. While the signet's open
-  proposals are at their limit, only `probe-questions` is queued.
+  claimed: the droid isn't running. Before 3.4, while the signet's open
+  proposals were at their limit, only `probe-questions` was queued.
 - **Reports.** `droid_report` is checked as a whole: action kinds the job
-  type allows (`tidy`: `revise`, `withdraw`, `propose`; `bounty-upkeep`:
-  `state`, `file`, `describe`, `propose`; `organisation-audit`: `propose`;
-  `probe-questions`: `probe`), each record named once (with its current
-  revision IDs where the action changes it or proposes a change, and for a
-  probe, one of the job's input records), at most one new state record or
-  name, and the limits. A `file` or new `state` action into a bounty with
-  no name refuses the report unless the same report describes the bounty;
-  describe actions apply first, wherever the report lists them (3.1.0,
-  #389). A refused report
-  applies nothing. An action whose heads changed, or whose record isn't one
-  of the bounty's current records, is dropped and counted.
-- **Applied and proposed.** `tidy` applies only revisions of an older
-  `fact` or `project-state` record, written by the droid with the job's ID
-  in provenance and `upkeep: tidy: …` as the change reason. Withdrawals,
-  and any change to a decision, preference, record the user directed, or
-  other kind, become proposals for the user. An action already open, or
-  declined, on the same record and heads isn't proposed again: for a
-  revision, with the same new text too (a reworded revision is new); for a
-  withdrawal, whatever text or reason comes with it. A proposal lapses
-  when its record's heads change: the user corrects, withdraws, restores or
-  moves it.
-- **Limits** (`"droid": {"limits": {…}}`): per job 10 revisions and 10
-  proposals, per bounty 20 fixes a day, per signet 50 open proposals (no
-  tidy is queued while they are reached; further proposals are dropped).
-  Each may be set from 1 to its maximum: 50, 50, 100 and 200.
-- **What each job applies.** `bounty-upkeep` writes or corrects the
-  bounty's `project-state` record (a user-directed one only by proposal),
-  files a signet-wide record into the bounty, and names a bounty that has
-  none; filing where several bounties fit is a proposal. `organisation-audit`
-  applies nothing: its findings are proposals, as a filing or a `note` that
-  accepting just closes; a note states its finding. `probe-questions`
-  writes up to five questions a record answers (retiring its earlier ones)
-  and no-answer questions, of which the newest 100 stay active.
+  type allows (`tidy`: `revise`, `withdraw`, `note`; `bounty-upkeep`:
+  `state`, `file`, `describe`, `note`; `organisation-audit`: `withdraw`,
+  `file`, `remove_chaincode`, `note`; `probe-questions`: `probe`; each
+  of them also `propose`), each record named once (with its current
+  revision IDs where the action changes it, and for a probe, one of the
+  job's input records), at most one new state record or name, evidence
+  where rule 2 needs it, and the limits. A `file` or new `state` action
+  into a bounty with no name refuses the report unless the same report
+  describes the bounty; describe actions apply first, wherever the report
+  lists them (3.1.0, #389). A refused report applies nothing. An action
+  whose heads changed, or whose record isn't one of the bounty's current
+  records, is dropped and counted.
+- **Applied directly (3.4, #415).** Every action is applied in the
+  report's transaction, written by the droid with the job's ID in
+  provenance and `upkeep: <job type>: …` as the change reason, and none
+  becomes a proposal. `tidy` revises any kind of record in its bounty and
+  withdraws records. `bounty-upkeep` writes or corrects the bounty's
+  `project-state` record, files a signet-wide record into the bounty and
+  names a bounty that has none. `organisation-audit` withdraws records,
+  files signet-wide records into any named bounty, and hides chain codes
+  no current version cites (`remove_chaincode`; the text and snapshot are
+  kept, and the chain code leaves search and serving). A `note` is a
+  journal entry of kind `droid-note` in the job's bounty (an audit's in
+  the named record's bounty, or signet-wide); search and `memory_context`
+  leave notes out and they don't count toward `bounty-upkeep`, while
+  `bounty_prime` and `get` show them. `probe-questions` writes up to five
+  questions a record answers (retiring its earlier ones) and no-answer
+  questions, of which the newest 100 stay active. A `propose` action is
+  applied as the action it wraps, so a 3.3 runner keeps working.
+- **Evidence for the user's own (rule 2).** Revising, withdrawing or
+  correcting a decision, a preference or a record whose basis is
+  `user-direction` names `evidence`: 1 to 5 other current records in the
+  job's bounty or signet-wide, each last written after the target by the
+  user or an agent (through MCP, a page or the CLI), not by a droid job
+  or the system. Without it, a direct action refuses the report
+  (`input.invalid`, saying why); a wrapped `propose` can't carry evidence
+  and is skipped instead.
+- **Skipped.** The outcome's `skipped` lists actions dropped with the
+  reason, while the rest apply: a wrapped action the job can't make or
+  that would need evidence, and a change the owner reverted or the user
+  declined. A change `upkeep revert` undid, or a proposal declined before
+  3.4, isn't made again to that record until the user or an agent writes
+  to it: a revision, state correction, withdrawal or move, but not the
+  owner's other reverts, and not a system or droid write. Reverting a
+  revision also stops a withdrawal of the record.
+- **Limits** (`"droid": {"limits": {…}}`): per job 10 direct revisions and
+  10 wrapped proposals, per bounty 20 changes a day, and from 3.4
+  `signet_daily`, 20 changes a day from signet-wide jobs (the audit).
+  Probes and labels aren't counted. `open_proposals` is still accepted
+  and unused. Each may be set from 1 to its maximum: 50, 50, 100, 200 and
+  100. 3.3 refuses a configuration that sets `signet_daily`.
+- **Proposals from before 3.4.** The droid's first upkeep pass on 3.4
+  applies each open proposal that 3.4's rules would still apply, in its
+  own transaction, with `via` system, the proposal's job and author, and
+  the change reason `upkeep: <type>: proposal <id> applied at upgrade:
+  …`, so `upkeep revert` undoes it by its job. The rest lapse: a record
+  that changed since, a protected record (no evidence), a chain code
+  cited or captured since, or a filing the job couldn't make. A crash
+  midway resumes on the next pass. `proposal_decide` still decides any
+  left open.
 - **The signet's own gate test.** `mandalore eval --signet SIGNET.DB --out
   DIR` runs the signet's current probes, read-only, through retrieval and
   the gate (with `--embedder` and `--gate` as for the public run) and writes
   the same report: sets `signet.probes` and `signet.unanswered`, with probe
   IDs and figures only. It refuses an output directory inside a Git
   worktree, as the public run does, and keeps the report off the signet.
+- **What changed.** `upkeep_changes` (any read grant) and `mandalore
+  upkeep changes --config FILE [--signet SLUG] --since TIME` list the
+  droid's writes since an RFC 3339 time, oldest first: each change's time,
+  job and type, kind, record or chain code, before and after (cut to 200
+  bytes), reason, evidence and `reverted_by`, the revert write that undid
+  it. The tool pages by `cursor`, at least 100 changes a page, never
+  splitting a write; the CLI returns every page.
 - **Undo.** `mandalore upkeep revert --config FILE [--signet SLUG] JOB`
-  corrects each revision a job applied back to the content it replaced, and
-  moves each record it filed back where it was, as the owner. A record
-  changed or moved since, a new state record (withdraw it to undo it) and a
-  bounty's name (rename it) are left as they are and listed with a note.
+  undoes every change a job made, as the owner (3.4): a revision is
+  corrected back to the content it replaced, with its citations, evidence
+  and puck reference; a record the job created is withdrawn; a withdrawal
+  is restored; a filed record is moved back; a hidden chain code is
+  unhidden. A part changed since is left as it is and listed with a note,
+  as are a bounty's name (rename it), notes and probes.
   For a link job it withdraws the job's links, as `withdraw_job` does.
   From 3.3.1 (#410), `mandalore upkeep revert --requeue --config FILE
   [--signet SLUG] JOB...` takes one or more link job IDs and reverts

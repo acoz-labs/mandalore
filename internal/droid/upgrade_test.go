@@ -22,6 +22,7 @@ type oldSignet struct {
 	m    *memory.Service
 	ids  map[string]string
 	when time.Time
+	path string
 }
 
 func openOldSignet(t *testing.T) *oldSignet {
@@ -48,6 +49,7 @@ func openOldSignet(t *testing.T) *oldSignet {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "signet.db")
+	o.path = path
 	out, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +89,11 @@ func (o *oldSignet) state(t *testing.T, proposal string) (state, decided string)
 // write's author, via system; a second pass does nothing.
 func TestOneTimeStepAppliesOrLapsesEveryProposal(t *testing.T) {
 	o := openOldSignet(t)
+	// Opening upgraded it to schema 10, leaving the snapshot rollback
+	// restores.
+	if snaps, _ := filepath.Glob(o.path + ".pre-v10-*"); len(snaps) != 1 {
+		t.Errorf("upgrade snapshots: %v", snaps)
+	}
 	guideBefore := readRecordState(t, o.m, o.ids["record:guide"])
 	looseBefore := readRecordState(t, o.m, o.ids["record:loose"])
 	applied, lapsed, err := ApplyOpen(o.m, o.when)

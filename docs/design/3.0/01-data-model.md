@@ -461,6 +461,19 @@ CREATE TABLE chaincode_removals (     -- history: content removed, metadata kept
   write_id     TEXT NOT NULL REFERENCES writes
 ) STRICT;
 
+CREATE TABLE chaincode_hides (        -- history (schema 10, #415, 3.4): one chain per chain code
+  event_id     TEXT PRIMARY KEY,      -- 'chh-…'
+  chaincode_id TEXT NOT NULL REFERENCES chaincodes,
+  parent_id    TEXT UNIQUE REFERENCES chaincode_hides,
+  action       TEXT NOT NULL CHECK (action IN ('hide','unhide')),
+  reason       TEXT NOT NULL,
+  write_id     TEXT NOT NULL REFERENCES writes
+) STRICT;
+-- The newest event (no child) says whether the chain code is hidden: out of
+-- search and serving, text and snapshot kept. Schema 10 also adds
+-- writes_by_job and writes_by_droid_time (partial, job_id IS NOT NULL) and a
+-- by-write index on each table a droid writes, for revert and upkeep_changes.
+
 CREATE TABLE citations (              -- history
   citation_id      TEXT PRIMARY KEY,  -- 'cit-…'
   chaincode_id     TEXT NOT NULL REFERENCES chaincodes,
@@ -560,6 +573,10 @@ to keep something an adopted item says, it saves its own record with an
 and content hash, and that record survives the source's removal.
 
 #### Upkeep jobs and proposals
+
+From 3.4 (#415) no proposal is made: `proposals` keeps the history, and
+the open ones are applied or lapsed once at upgrade. A note the droid
+reports is a `journal_entries` row of kind `droid-note`.
 
 ```sql
 CREATE TABLE droid_jobs (             -- state: moves forward only

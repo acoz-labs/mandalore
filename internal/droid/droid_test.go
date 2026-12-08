@@ -743,8 +743,19 @@ func TestARevertSticks(t *testing.T) {
 	skipped(out, err, "reverted by the owner")
 	out, err = tidy(withdrawOf(fact.RecordID))
 	skipped(out, err, "reverted by the owner")
-	// The user's own write to the record lifts it.
+	// A system write to the record doesn't lift it.
+	system, err := f.m.As(memory.Authorship{DeviceID: f.device, Actor: "Synthetic system", Harness: "system", Via: signetdb.ViaSystem})
+	if err != nil {
+		t.Fatal(err)
+	}
 	head, heads := f.head(fact.RecordID)
+	if _, err := system.Remember(memory.Write{RecordID: fact.RecordID, Supersedes: heads, Kind: "fact", Scope: &garden, Summary: head.Summary, Body: "Pine, by the system.", Basis: "observation", Reason: "system"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err = tidy(reviseOf(fact.RecordID, "Beds were pine, again"))
+	skipped(out, err, "reverted by the owner")
+	// The user's own write to the record lifts it.
+	head, heads = f.head(fact.RecordID)
 	if _, err := f.m.Remember(memory.Write{RecordID: fact.RecordID, Supersedes: heads, Kind: "fact", Scope: &garden, Summary: head.Summary, Body: "Pine, rechecked.", Basis: "observation", Reason: "rechecked"}); err != nil {
 		t.Fatal(err)
 	}
@@ -790,6 +801,14 @@ func TestARevertSticks(t *testing.T) {
 	out, err = Report(f.as(upkeep.ID), "droid-a", upkeep.ID, []Action{file}, DefaultLimits, f.now)
 	skipped(out, err, "reverted by the owner")
 
+	// An agent's move of the record lifts both.
+	page, _ = f.m.HistoryPage(loose.RecordID, 0, 1)
+	if _, err := f.m.Move(memory.MoveWrite{RecordID: loose.RecordID, Scope: garden, ContentHeads: []string{loose.ID}, MoveHeads: page.MoveHeads, Reason: "the garden's"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := audit(withdrawOf(loose.RecordID)); err != nil || len(out.Applied) != 1 {
+		t.Errorf("after an agent's move: %+v %v", out, err)
+	}
 }
 
 // Review fixes for bounty-upkeep and the audit: filing the user's own

@@ -48,7 +48,7 @@ that work across every kind of item.
 | `search` | read | Ranked search over records and adopted items (by default), and on request journal entries, pucks, attachments and chain codes, with scope, class and source filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
 | `get` | read | One item by ID with its current content, history, visibility, moves, citations and provenance | Merged: `memory_history`, `memory_visibility_history`, `foundling_read`, `foundling_canon_heads` |
 | `bounty_list` | read | List bounties and scopes, optionally matching a query, with names, descriptions and counts | Renamed: `memory_scopes` |
-| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open proposals, pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
+| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open proposals (only while any from before 3.4 remain), pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
 | `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
 | `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
 | `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
@@ -62,9 +62,10 @@ that work across every kind of item.
 | `attachment_save` | read-write | Add or replace a bounty's working file, or archive it | New |
 | `puck_save` | read-write | Create a puck or change its title, blocks or board scene, or archive it; returns the page link | New |
 | `chaincode_capture` | read-write | Fetch and snapshot a URL, or store a supplied file, as a chain code to cite | New |
-| `proposal_decide` | read-write | Accept or decline an upkeep proposal after asking the user | New |
+| `proposal_decide` | read-write | Accept or decline an upkeep proposal after asking the user; from 3.4 only proposals left open from before 3.4 | New |
 | `droid_claim` | droid | Lease the next upkeep job of the types this droid handles | New |
-| `droid_report` | droid | Return a job's results: fixes to apply and proposals to raise, or give the job back (`release`, 3.3.2) | New |
+| `droid_report` | droid | Return a job's results: fixes to apply and proposals to raise (from 3.4 every change applied directly, with evidence for the user's own records), or give the job back (`release`, 3.3.2) | New |
+| `upkeep_changes` | read | What the droid changed since a time, with each change's job, before and after, reason, evidence and revert (3.4, #415) | New |
 
 ### Every 2.x tool
 
@@ -479,6 +480,20 @@ that work across every kind of item.
 - **`droid_report` takes up to 60 KiB** (32 KiB before), below the 64 KiB
   body bound less the JSON-RPC envelope; it stays off the large-call
   route.
+
+### Build decisions (#415, 3.4)
+
+- **`upkeep_changes`** is a read tool for any installation with a read
+  grant: `since` (RFC 3339) and an optional `cursor`, answering pages of
+  at least 100 changes, oldest first, never splitting a write. The owner's
+  CLI has the same listing (`mandalore upkeep changes`).
+- **`droid_report`'s actions** gain `evidence` (1 to 5 record IDs, for
+  a change to the user's own records), and its outcome gains `skipped`
+  (an action dropped with its reason) and `evidence`. `propose` is
+  applied as the action it wraps.
+- **`bounty_prime`** lists `proposals` only while any remain open, and
+  `memory_context`'s open-proposal line follows it; `proposal_decide`
+  stays for those. A 3.3 harness that calls them sees nothing new.
 
 ## Reasons
 

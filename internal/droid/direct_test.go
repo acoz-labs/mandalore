@@ -52,6 +52,8 @@ func TestRuleTwoEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	bySystem := save(system, "Compost on Saturdays, by the system", &garden)
+	// An adoption sync writes adopted items, never records, so no record's
+	// head is an adoption write; a system write takes the same check.
 	// A state record a droid job wrote.
 	upkeep := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
 	out, err := Report(f.as(upkeep.ID), "droid-a", upkeep.ID, []Action{{Kind: KindState, Summary: "Garden: compost on Saturdays", Body: "Saturdays.", Reason: "entries"}}, DefaultLimits, f.now)
@@ -99,6 +101,20 @@ func TestRuleTwoEvidence(t *testing.T) {
 		_, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw(c.evidence...)}, DefaultLimits, f.now)
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	// A decision's revision and a preference's withdrawal need evidence
+	// too, whatever their basis.
+	pref, err := f.m.Remember(memory.Write{Kind: "preference", Scope: &garden, Summary: "Prefers cedar", Body: "Cedar.", Basis: "observation", Reason: "Synthetic fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]Action{
+		"a decision's revision":     revise(f.records["decision"], "Water on dry mornings"),
+		"a preference's withdrawal": {Kind: KindWithdraw, RecordID: pref.RecordID, ContentHeads: []string{pref.ID}, VisibilityHeads: []string{}, Reason: "outdated"},
+	} {
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{a}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "needs evidence") {
+			t.Errorf("%s without evidence: %v", name, err)
 		}
 	}
 	// Wrapped, as a 3.3 runner sends it (a proposal names no evidence):
@@ -371,5 +387,145 @@ func TestWithdrawThenHideRevertedInBothOrders(t *testing.T) {
 				t.Errorf("the chain code:\nbefore %+v\nafter  %+v", chcBefore, after)
 			}
 		})
+	}
+}
+
+// Droid notes (#415 plan review M4) are upkeep findings, not memory: five
+// in a bounty don't queue a bounty-upkeep job, where five of an agent's
+// entries do; search's journal listing and the search index leave them
+// out; bounty_prime's journal and get show them, with kind droid-note.
+func TestDroidNotesAreNotMemory(t *testing.T) {
+	f := newFixture(t)
+	f.nameGarden()
+	key := memory.ScopeKey(garden)
+	job := f.claim("droid-a")
+	var notes []Action
+	for i := range UpkeepEntries {
+		notes = append(notes, Action{Kind: KindNote, Reason: fmt.Sprintf("finding %d about the beds", i)})
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, notes, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != UpkeepEntries {
+		t.Fatal(out, err)
+	}
+	var tr Triggers
+	queue := func() Queued {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		q, err := tr.Queue(f.m, DefaultLimits, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	f.now = f.now.Add(UpkeepEvery)
+	if q := queue(); q[TypeBountyUpkeep] != 0 {
+		t.Errorf("the droid's notes queued bounty-upkeep: %v", q)
+	}
+	for i := range UpkeepEntries {
+		if _, err := f.m.AppendJournal("outcome", fmt.Sprintf("Oiled bed %d", i), &garden); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.now = f.now.Add(time.Minute)
+	if q := queue(); q[TypeBountyUpkeep] != 1 {
+		t.Errorf("an agent's five entries didn't queue bounty-upkeep: %v", q)
+	}
+	upkeep, err := Claim(f.m, "droid-b", []string{TypeBountyUpkeep}, DefaultLimits, f.now)
+	if err != nil || upkeep == nil || upkeep.Scope != key || string(upkeep.Inputs) != `{"journal_entries":5}` {
+		t.Errorf("bounty-upkeep inputs: %+v %v", upkeep, err)
+	}
+	listed, err := f.m.Journal("", nil, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range listed {
+		if e.Kind == "droid-note" {
+			t.Errorf("search's journal listing has a droid note: %+v", e)
+		}
+	}
+	if found, _ := f.m.Journal("finding", nil, 50); len(found) != 0 {
+		t.Errorf("a query found droid notes: %+v", found)
+	}
+	store, _ := f.m.Store()
+	var pieces int
+	store.DB().Reader().QueryRow("SELECT count(*) FROM search_items WHERE class = 'journal' AND kind = 'droid-note'").Scan(&pieces)
+	if pieces != 0 {
+		t.Errorf("%d droid notes in the search index", pieces)
+	}
+	e, err := f.m.JournalEntry(out.Applied[0])
+	if err != nil || e.Kind != "droid-note" || e.Scope == nil || *e.Scope != garden {
+		t.Errorf("get: %+v %v", e, err)
+	}
+	p, err := f.m.Prime(garden, 16384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, e := range p.Journal {
+		kinds[e.Kind]++
+	}
+	if kinds["droid-note"] == 0 || kinds["outcome"] == 0 {
+		t.Errorf("bounty_prime's journal: %v", kinds)
+	}
+}
+
+// The audit's candidates (plan review M2): 250 chain codes hidden by real
+// audit reports, half of them unhidden by revert, all older than one real
+// candidate, never fill the scan's limit: the next audit lists the real
+// one, and none of the 250.
+func TestHiddenChaincodesDontFillTheScan(t *testing.T) {
+	f := newFixture(t)
+	var old []string
+	for i := range 250 {
+		old = append(old, fixtureChaincode(t, f, fmt.Sprintf("scan-old-%03d", i), fmt.Sprintf("Old advice %d.", i)))
+	}
+	real := fixtureChaincode(t, f, "scan-real", "Advice nobody cites.")
+	limits := DefaultLimits
+	limits.Revisions, limits.SignetDaily = MaxLimits.Revisions, MaxLimits.SignetDaily
+	var tr Triggers
+	when := f.now.Add(memory.RemovalAge + time.Hour)
+	audit := func() *Job {
+		t.Helper()
+		if err := tr.Scan(f.m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Queue(f.m, limits, when); err != nil {
+			t.Fatal(err)
+		}
+		job, err := Claim(f.m, "droid-a", []string{TypeOrganisationAudit}, limits, when)
+		if err != nil || job == nil {
+			t.Fatalf("claim %+v %v", job, err)
+		}
+		return job
+	}
+	var jobs []string
+	hidden := 0
+	for hidden < len(old) {
+		job := audit()
+		var actions []Action
+		for id := range removalCandidates(job) {
+			if id != real {
+				actions = append(actions, Action{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "uncited"})
+			}
+		}
+		out, err := Report(f.as(job.ID), "droid-a", job.ID, actions, limits, when)
+		if err != nil || len(out.Applied) != len(actions) || len(actions) == 0 {
+			t.Fatalf("audit %d: %d actions, %+v %v", len(jobs), len(actions), out, err)
+		}
+		hidden += len(actions)
+		jobs = append(jobs, job.ID)
+		when = when.Add(AuditEvery + time.Hour)
+	}
+	for _, j := range jobs[:len(jobs)/2] {
+		if _, err := Revert(f.owner(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := audit()
+	listed := removalCandidates(job)
+	if !listed[real] || len(listed) != 1 {
+		t.Fatalf("the next audit lists %d candidates (the real one: %v)", len(listed), listed[real])
 	}
 }
