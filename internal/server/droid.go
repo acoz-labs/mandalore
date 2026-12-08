@@ -18,8 +18,8 @@ import (
 )
 
 // The droid (docs/design/3.0/11-droid.md): an installation the owner marks
-// with the droid role claims upkeep jobs and reports them; proposals wait
-// for the user.
+// with the droid role claims upkeep jobs and reports them; since 3.4 its
+// changes apply directly, each carrying its job's ID (#415).
 
 // Installation roles (installations.role in server.db).
 const (
@@ -30,10 +30,9 @@ const (
 // Droid reports whether the client is a droid installation.
 func (c Client) Droid() bool { return c.Role == RoleDroid }
 
-// droidTools are a droid's own tools; ordinaryWrites are the writes a droid
-// is refused, listed or not (the plan's deviation: "proposals only" can't
-// be bypassed through an ordinary write, nor by accepting its own
-// proposal).
+// droidTools are a droid's own tools; ordinary writes are refused to a
+// droid, listed or not, so its writes always pass the report's checks and
+// carry its job's ID (and it never decides a proposal).
 var droidTools = []string{"droid_claim", "droid_report"}
 
 // DroidConfig sets the droid's limits within droid.MaxLimits.
@@ -48,7 +47,7 @@ func (c *DroidConfig) limits() droid.Limits {
 		return l
 	}
 	for _, f := range []struct{ set, into *int }{{&c.Limits.Revisions, &l.Revisions}, {&c.Limits.Proposals, &l.Proposals},
-		{&c.Limits.BountyDaily, &l.BountyDaily}, {&c.Limits.OpenProposals, &l.OpenProposals}} {
+		{&c.Limits.BountyDaily, &l.BountyDaily}, {&c.Limits.OpenProposals, &l.OpenProposals}, {&c.Limits.SignetDaily, &l.SignetDaily}} {
 		if *f.set != 0 {
 			*f.into = *f.set
 		}
@@ -78,7 +77,7 @@ type ClaimResult struct {
 type ReportInput struct {
 	JobID   string         `json:"job_id"`
 	Actions []droid.Action `json:"actions"`
-	Release bool           `json:"release,omitempty" jsonschema:"Give the job back unfinished, with no actions."`
+	Release bool           `json:"release,omitempty" jsonschema:"Give the job back unfinished, with actions: []."`
 }
 
 // DecideInput is proposal_decide's input.
@@ -92,17 +91,22 @@ type DecideInput struct {
 var droidInstructions = map[string]string{
 	droid.TypeBountyUpkeep: "Keep one bounty's state current from its journal, reading with bounty_prime, search and get. Report a state action that writes the bounty's project-state record " +
 		"(or corrects it, naming its current revision IDs) from the journal entries since it last changed; a file action for each signet-wide record that clearly belongs in this bounty " +
-		"(its current revision and move IDs); and a describe action if the bounty has no name: a file or state action into an unnamed bounty is refused, with the whole report, unless the same report describes it. Where several bounties could fit a record, propose a file with the bounty and a rationale instead.",
-	droid.TypeOrganisationAudit: "Audit how the signet is organised, reading with bounty_list, bounty_prime, search and get. Report propose actions only: a note for each catch-all bounty, " +
-		"near-duplicate bounty names, or other finding (with the record it concerns, if one), and a file for each signet-wide record that belongs in a bounty. " +
-		"For each chain code in the inputs' removal_candidates (nothing current cites them), propose remove_chaincode with its chaincode_id and a rationale, unless get shows a reason to keep it. Nothing is applied; the user decides each.",
+		"(its current revision and move IDs); and a describe action if the bounty has no name: a file or state action into an unnamed bounty is refused, with the whole report, unless the same report describes it. " +
+		"Where several bounties could fit a record, file nothing and report a note (its reason states the finding). Correcting a state record the user directed needs evidence (droid_report says what). " +
+		"Each action is applied as you report it, carrying this job's ID; the owner can revert the job.",
+	droid.TypeOrganisationAudit: "Audit how the signet is organised, reading with bounty_list, bounty_prime, search and get. Report a note for each catch-all bounty, " +
+		"near-duplicate bounty names, or other finding (with the record it concerns and its current revision IDs, if one); a file action, naming the bounty, for each signet-wide record that clearly belongs in a named bounty; " +
+		"and a withdraw action for a record that is plainly a duplicate or obsolete (withdrawing the user's own needs evidence). " +
+		"For each chain code in the inputs' removal_candidates (nothing current cites them), report remove_chaincode with its chaincode_id and a reason, unless get shows a reason to keep it: it hides the chain code, keeping its text and snapshot. " +
+		"Each action is applied as you report it, carrying this job's ID; the owner can revert the job.",
 	droid.TypeProbeQuestions: "Write probe questions for the records in the job's inputs, reading each with get. For each record, a probe action with 1–5 questions it answers, in other words " +
 		"than the record's own; optionally a probe action without a record holding near-miss questions no record answers. They test this signet's retrieval privately.",
 	droid.TypeFindability: "Label the pieces in the job's inputs (puck, attachment and chain-code text), each given with a title and its text: for each, a label action with its item_id and one line " +
 		"(at most 256 bytes) saying what the piece is about, in words someone searching for it would use that the text itself may not. Labels help search find the piece; they change nothing else.",
 	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
-		"Report revise actions only for an older fact or project-state record, saying which newer record replaces it; everything else (withdrawing a duplicate or replaced record, " +
-		"resolving a contradiction, anything touching a decision or preference) as a propose action with a rationale. Name each record's current revision IDs. Write nothing else.",
+		"Report a revise action for a record a newer one replaces, saying which; a withdraw action for a duplicate or replaced record (with its visibility heads); and a note (its reason states the finding) " +
+		"for anything you can't settle, such as a contradiction. Name each record's current revision IDs. A revise or withdraw of the user's own record (basis user-direction, or a decision or preference) " +
+		"names evidence: newer records the user or an agent wrote that show it outdated or contradicted. Each action is applied as you report it, carrying this job's ID; the owner can revert the job. Write nothing else.",
 	droid.TypeLink: droid.LinkInstructions(),
 }
 
@@ -280,8 +284,8 @@ func (s *signet) droidRelease(c Client, in ReportInput) api.Envelope {
 	return api.Success(out)
 }
 
-// proposalDecide serves proposal_decide: the user's answer, recorded by
-// the agent that asked.
+// proposalDecide serves proposal_decide: the user's answer to a proposal
+// left open from before 3.4, recorded by the agent that asked.
 func (s *signet) proposalDecide(ctx context.Context, c Client, raw []byte) api.Envelope {
 	// Its own check, beside the call path's: a droid never decides, not
 	// even its own proposals.
@@ -308,13 +312,6 @@ func (s *signet) proposalDecide(ctx context.Context, c Client, raw []byte) api.E
 		return api.Failure("proposal.decided", "The proposal was already decided the other way; nothing was saved.", false)
 	case err != nil:
 		return saveFailure(err)
-	}
-	if d.State == "accepted" {
-		// An accepted removal frees its snapshot: the next capture reads
-		// the chain-code storage total afresh.
-		s.storageMu.Lock()
-		s.storageLoaded = false
-		s.storageMu.Unlock()
 	}
 	s.wrote()
 	return api.Success(d)
@@ -389,7 +386,8 @@ func (s *signet) bountyPrime(raw []byte) api.Envelope {
 		// Embedded, so the packet's own fields keep their order.
 		return api.Success(struct {
 			memory.PrimePacket
-			Proposals   []droid.Proposal           `json:"proposals"`
+			// Only while proposals from before 3.4 remain open (#415).
+			Proposals   []droid.Proposal           `json:"proposals,omitempty"`
 			Pucks       []PuckSummaryView          `json:"pucks"`
 			Attachments []memory.AttachmentReceipt `json:"attachments"`
 		}{p, proposals(k.Proposals), pucks[:k.Pucks], attachments[:k.Attachments]})
@@ -421,10 +419,8 @@ func refusedToDroid(c Client, name string) bool {
 	return c.Droid() && (isWrite(name) || name == "proposal_decide")
 }
 
-// RevertJob undoes a droid job's fixes in one signet (`mandalore upkeep
-// revert`), as the owner on the signet's server device: each revision the
-// job applied that is still its record's current head is corrected back
-// to the content it replaced.
+// RevertJob undoes a droid job's changes in one signet (`mandalore upkeep
+// revert`), as the owner on the signet's server device (droid.Revert).
 func RevertJob(c Config, slug, jobID string) ([]droid.Reverted, error) {
 	m, err := ownerService(c, slug)
 	if err != nil {
@@ -432,6 +428,55 @@ func RevertJob(c Config, slug, jobID string) ([]droid.Reverted, error) {
 	}
 	defer m.Close()
 	return droid.Revert(m.Typed(), jobID)
+}
+
+// JobChanges lists the droid's changes in one signet since a time
+// (`mandalore upkeep changes`), every page.
+func JobChanges(c Config, slug string, since time.Time) ([]droid.Change, error) {
+	m, err := ownerService(c, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer m.Close()
+	out := []droid.Change{}
+	cursor := ""
+	for {
+		page, err := droid.Changes(m.Typed(), since, cursor)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, page.Changes...)
+		if page.Cursor == "" {
+			return out, nil
+		}
+		cursor = page.Cursor
+	}
+}
+
+// ChangesInput is upkeep_changes' input.
+type ChangesInput struct {
+	Since  string `json:"since" jsonschema:"An RFC 3339 time: changes at or after it."`
+	Cursor string `json:"cursor,omitempty" jsonschema:"A page's cursor, for the next page."`
+}
+
+// upkeepChanges serves upkeep_changes: what the droid changed.
+func (s *signet) upkeepChanges(raw []byte) api.Envelope {
+	var in ChangesInput
+	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
+		return api.Failure("input.invalid", "upkeep_changes needs since, an RFC 3339 time, and optionally cursor.", false)
+	}
+	since, err := time.Parse(time.RFC3339Nano, in.Since)
+	if err != nil {
+		return api.Failure("input.invalid", "since must be an RFC 3339 time, such as 2026-12-01T00:00:00Z.", false)
+	}
+	out, err := droid.Changes(s.memory, since, in.Cursor)
+	if errors.Is(err, droid.ErrInvalid) {
+		return api.Failure("input.invalid", "Unknown cursor: pass one a page returned, with the same since.", false)
+	}
+	if err != nil {
+		return api.Failure("store.unavailable", "Cannot read the droid's changes; retry.", true)
+	}
+	return api.Success(out)
 }
 
 // RequeueJobs reverts link jobs with requeue (`mandalore upkeep revert

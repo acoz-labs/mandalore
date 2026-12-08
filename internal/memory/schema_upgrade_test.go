@@ -110,7 +110,7 @@ const originIndexStep = 4
 var originIndexes = []string{"evidence_sources_by_origin_content", "revision_sources_by_source"}
 
 // stepIndexes are the indexes each schema step after the first adds.
-var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}, linksStep: linkIndexes}
+var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}, linksStep: linkIndexes, hidesStep: hideIndexes}
 
 // attachmentStep is the step that adds attachment_text and the attachment,
 // chain-code and citation indexes (#330 PR 2).
@@ -128,12 +128,20 @@ const boardChangesStep = 8
 
 // stepTables are the tables each schema step after the first adds;
 // dropping one drops its triggers with it.
-var stepTables = map[int][]string{attachmentStep: {"attachment_text"}, linksStep: {"link_events", "record_links"}}
+var stepTables = map[int][]string{attachmentStep: {"attachment_text"}, linksStep: {"link_events", "record_links"}, hidesStep: {"chaincode_hides"}}
 
 // linksStep is the step that adds record_links and link_events (#392).
 const linksStep = 9
 
 var linkIndexes = []string{"record_links_by_from", "record_links_by_to", "record_links_by_pair", "link_events_by_link"}
+
+// hidesStep is the step that adds chaincode_hides and the droid's write
+// indexes (#415).
+const hidesStep = 10
+
+// hideIndexes are step 10's indexes.
+var hideIndexes = []string{"chaincode_hides_by_chaincode", "chaincode_hides_by_write", "writes_by_job", "writes_by_droid_time", "bounty_labels_by_write", "record_links_by_write", "link_events_by_write",
+	"context_labels_by_write", "probe_questions_by_write", "journal_entries_by_write"}
 
 // tablesAfter are the tables the steps after step add.
 func tablesAfter(step int) []string {

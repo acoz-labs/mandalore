@@ -68,11 +68,11 @@ func TestCreedGetAndResource(t *testing.T) {
 // The served Creed names Mandalore's themed terms with their tools (#381),
 // and the initialize instructions point at them. A harness fitted to the
 // current version is not told to refit, at session start or on its first
-// prompt; one fitted to version 9 is, since version 10 changed the rules
-// (#393).
+// prompt; one fitted to version 10 is, since version 11 dropped the
+// proposals duty (#415).
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 10 || creed.Revision != 1 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 1 of version 10; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 11 || creed.Revision != 0 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 11; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -81,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(10) || r["revision"] != float64(1) {
+	if r["creed_version"] != float64(11) || r["revision"] != float64(0) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -119,22 +119,22 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 			t.Errorf("the Names section lacks %s", want)
 		}
 	}
-	fitted := map[string]any{"shape": "text", "creed_version": 10}
+	fitted := map[string]any{"shape": "text", "creed_version": 11}
 	for _, in := range []map[string]any{{"event": "session-start"}, {"event": "prompt", "prompt": "check the mission log", "session": "names-session-1"}} {
 		for k, v := range fitted {
 			in[k] = v
 		}
 		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
-			t.Errorf("%v: a harness fitted to version 10 was told about the Creed:\n%s", in["event"], got)
+			t.Errorf("%v: a harness fitted to version 11 was told about the Creed:\n%s", in["event"], got)
 		}
 	}
 	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
 		t.Errorf("fit: %v", fit)
 	}
-	// The positive control: a harness fitted to version 9 refits on
-	// upgrade, as the requester accepted (#393).
-	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 9}); !strings.Contains(got, "Mandalore's Creed changed (v9 → v10); refit this harness: call creed_get.") {
-		t.Errorf("version 9 wasn't told to refit:\n%s", got)
+	// The positive control: a harness fitted to version 10 refits on
+	// upgrade (#415), as one fitted to 9 did on 3.2 (#393).
+	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 10}); !strings.Contains(got, "Mandalore's Creed changed (v10 → v11); refit this harness: call creed_get.") {
+		t.Errorf("version 10 wasn't told to refit:\n%s", got)
 	}
 }
 
@@ -274,7 +274,7 @@ func TestSignetStatus(t *testing.T) {
 	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
 		t.Errorf("observed %s", got)
 	}
-	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","proposals","show","derive","cite"]` {
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","show","derive","cite"]` {
 		t.Errorf("missing %s", got)
 	}
 	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
@@ -569,9 +569,9 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 		"derived_from": map[string]any{"item_id": found["item_id"], "content_sha256": found["content_sha256"]}})
 	okResult(t, session, name, args)
 
-	// Upkeep proposes withdrawing the decision; the next session start on
-	// the bounty raises it, and the harness puts it to the user and
-	// records the answer.
+	// A proposal left open from before 3.4 (#415): the next session start
+	// on the bounty still raises it, and proposal_decide records the
+	// user's answer; no duty calls for it any more.
 	proposal := proposeWithdrawal(t, e.server.signets["/mcp"], saved["record_id"].(string), memory.Scope{Kind: "project", ID: "fruit-trees"})
 	name, args = duty("session-start", map[string]any{"shape": "text", "bounty": bounty})
 	if _, text := call(t, session, name, args); !strings.Contains(text, "1 upkeep proposals are open for this bounty") {
@@ -580,8 +580,7 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	if r := okResult(t, session, "bounty_prime", map[string]any{"scope": bounty}); !strings.Contains(asJSON(r["proposals"]), proposal) {
 		t.Fatalf("bounty_prime proposals: %v", r["proposals"])
 	}
-	name, args = duty("proposals", map[string]any{"proposal_id": proposal, "decision": "decline"})
-	if r := okResult(t, session, name, args); r["state"] != "declined" {
+	if r := okResult(t, session, "proposal_decide", map[string]any{"proposal_id": proposal, "decision": "decline"}); r["state"] != "declined" {
 		t.Fatalf("decision: %v", r)
 	}
 
@@ -678,6 +677,7 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		{"chaincode_capture", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000015", "content": "IyBCZWRz", "media_type": "text/markdown", "filename": "beds.md"}
 		}, false},
+		{"upkeep_changes", func() map[string]any { return map[string]any{"since": "2026-01-01T00:00:00Z"} }, false},
 		// Last, so no earlier answer shows the link.
 		{"memory_link", func() map[string]any {
 			to := okResult(t, session, "memory_save", saveArgs("acc4-request-0000016", "Cedar lasts ten years"))["record_id"]
@@ -781,7 +781,10 @@ func rowHas(t *testing.T, s *Server, table, text string) bool {
 // in scope, and returns the proposal's ID.
 func proposeWithdrawal(t *testing.T, g *signet, recordID string, scope memory.Scope) string {
 	t.Helper()
-	// As a tool call writes: under the signet's lock, beside its upkeep.
+	// From 3.4 (#415) the droid makes no proposals; one open from before
+	// is written here as 3.3.2's report wrote it: a proposals row on the
+	// write of a finished tidy job, carrying its ID. As a tool call
+	// writes: under the signet's lock, beside its upkeep.
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
@@ -792,14 +795,36 @@ func proposeWithdrawal(t *testing.T, g *signet, recordID string, scope memory.Sc
 	if err != nil || job == nil {
 		t.Fatalf("claim: %v %v", job, err)
 	}
+	if _, err := droid.Report(g.memory, "test-droid", job.ID, nil, droid.DefaultLimits, now); err != nil {
+		t.Fatal(err)
+	}
 	h, err := g.memory.VisibilityHistory(recordID, 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := droid.Report(g.memory, "test-droid", job.ID, []droid.Action{{Kind: droid.KindWithdraw, RecordID: recordID,
-		ContentHeads: h.State.ContentHeads, VisibilityHeads: h.State.VisibilityHeads, Reason: "a synthetic duplicate"}}, droid.DefaultLimits, now)
-	if err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("report: %+v %v", out, err)
+	page, err := g.memory.HistoryPage(recordID, 0, 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out.Proposals[0]
+	// 3.3.2 stored the target's every head, its moves too.
+	action, _ := json.Marshal(droid.Action{Kind: droid.KindWithdraw, RecordID: recordID, ContentHeads: h.State.ContentHeads,
+		VisibilityHeads: h.State.VisibilityHeads, MoveHeads: page.MoveHeads, Reason: "a synthetic duplicate"})
+	device, _ := signetStore(t, g).DB().Meta(context.Background(), "server_device_id")
+	as, err := g.memory.As(memory.Authorship{DeviceID: device, Actor: "Synthetic droid", Harness: "droid", JobID: job.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := memory.NewID("proposal")
+	if err := as.Batch(func(b *memory.Batch) error {
+		write, err := b.WriteID()
+		if err != nil {
+			return err
+		}
+		_, err = b.Exec("INSERT INTO proposals (proposal_id, job_id, scope, action, rationale, state, created_write) VALUES (?, ?, ?, ?, 'a synthetic duplicate', 'open', ?)",
+			id, job.ID, memory.ScopeKey(scope), string(action), write)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

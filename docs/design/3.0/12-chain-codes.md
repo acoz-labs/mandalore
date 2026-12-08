@@ -5,8 +5,9 @@ on (a web page, a file, a PDF, a screenshot) with its provenance, kept so
 records and pucks can cite it. Agents capture one with `chaincode_capture`,
 which fetches a URL safely or stores a supplied file, and cite a passage or
 section of it. Chain codes are deduplicated by content, searchable on
-request, never injected into prompts, and their content is removed, on the
-user's acceptance of a proposal, when nothing cites them.
+request, never injected into prompts, and hidden by the droid's audit when
+nothing cites them (3.4; before 3.4 their content was removed when the user
+accepted a proposal).
 
 ## Decision
 
@@ -87,7 +88,9 @@ records or archived pucks. Accepting removes its text and snapshot and keeps
 its metadata (title, URL, hash, captures), so history still says what was
 cited and that the content is gone. A chain code captured and never cited
 within 7 days is proposed the same way. Nothing removes a chain code
-without a proposal accepted by the user.
+without a proposal accepted by the user. From 3.4 the audit hides such a
+chain code instead, and no proposal is made
+([Build decisions (#415, 3.4)](#build-decisions-415-34)).
 
 ### One-time bookmark import
 
@@ -488,6 +491,42 @@ bookmark manager's export in the common Netscape bookmark HTML format:
   stay, and the chain-code page says the content was removed. The bytes
   go with the weekly blob sweep, 30 days after it marks them.
 
+### Build decisions (#415, 3.4)
+
+- **The audit hides; it doesn't remove.** `remove_chaincode` in an
+  `organisation-audit` report appends a `hide` event to
+  `chaincode_hides` (schema step 10), on the same rule as before: no
+  current version cites it and it is at least 7 days old. A hidden chain
+  code keeps its text, snapshot, metadata, captures and citations; it
+  leaves the search index and `/b/` and `get` don't serve its snapshot.
+  Nothing removes a chain code any more: accepting a removal proposal
+  left open from before 3.4, with `proposal_decide` or at the one-time
+  upgrade step, hides it too. `get` names the job that hid it.
+- **A hide is undone exactly.** `mandalore upkeep revert` appends an
+  `unhide` to the same chain, and the chain code is indexed again from
+  its kept text, with the same search pieces and labels.
+- **Anything that relies on it again unhides it in the same write**: a
+  new citation from a record or puck block, restoring a withdrawn record
+  or unarchiving a puck that cites it, or a capture of the same bytes
+  (which reuses the chain code, as before). So a current version never
+  cites a hidden chain code. A chain code is hidden at most once: the
+  scan never offers one hidden before, and a report can't hide it
+  again. The unhide errs toward serving: a new version that cites it
+  unhides it even where nothing current relies on it (a revision of a
+  record that stays withdrawn, an edit in an archived puck), and the
+  droid then never hides that chain code again. Its text and snapshot
+  were kept, so nothing is lost; it is only served (code review round 1,
+  L4).
+- **Hide chains are checked like link events.** The database check, and
+  so import, refuses a hide event whose parent is another chain code's,
+  two first events or none for one chain code, a first unhide, and two
+  hides or unhides in a row. The audit's candidate scan leaves hidden
+  chain codes out in SQL, so hidden ones never fill its limit.
+- **Hides are history.** `chaincode_hides` is append-only with a key
+  guard, one chain per chain code by `parent_id`; the newest event says
+  whether it is hidden. A 3.3 binary can't open the upgraded signet;
+  rollback is the pre-upgrade snapshot.
+
 ## Reasons
 
 - Snapshots keep proof that outlives the page; citations to a passage keep
@@ -510,7 +549,7 @@ bookmark manager's export in the common Netscape bookmark HTML format:
 - **Fetching every bookmark at import.** Thousands of requests for pages
   nobody may cite.
 - **Automatic removal** of uncited chain codes. Removal destroys evidence,
-  so it waits for the user.
+  so it waited for the user; from 3.4 a reversible hide takes its place.
 - **Storing only URLs.** Pages change and disappear; the point is the
   snapshot.
 

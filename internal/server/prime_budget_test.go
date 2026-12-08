@@ -110,7 +110,7 @@ func baseCases(t *testing.T) map[string]string {
 	out := map[string]string{}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	for i := 0; i+1 < len(lines); i += 2 {
-		out[strings.TrimPrefix(lines[i], "== ")] = canon(lines[i+1])
+		out[strings.TrimPrefix(lines[i], "== ")] = canon(withoutEmptyProposals(lines[i+1]))
 	}
 	return out
 }

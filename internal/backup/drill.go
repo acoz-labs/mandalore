@@ -65,6 +65,7 @@ var governingWrite = map[string]string{
 	"probe_questions":                  "T.write_id",
 	"record_links":                     "T.write_id",
 	"link_events":                      "T.write_id",
+	"chaincode_hides":                  "T.write_id",
 }
 
 // stateTables change in place (state and mirror tables); the drill

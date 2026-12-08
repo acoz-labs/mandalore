@@ -252,3 +252,37 @@ func TestUnreferencedMarksCantBeMovedOrFutureDated(t *testing.T) {
 		t.Fatal("blob gone")
 	}
 }
+
+// A hidden chain code's snapshot (#415) is live: the sweep never marks
+// it, even 31 days on, and an old mark planted on it is cleared, not acted
+// on. It isn't served while hidden, unless something else live names the
+// same bytes, and is served again once unhidden.
+func TestHiddenChaincodeKeepsItsSnapshot(t *testing.T) {
+	c := &clock{offset: -31 * day}
+	s := newStore(t, Options{Now: c.now})
+	hidden, shared := put(t, s, "hidden"), put(t, s, "shared")
+	exec(t, s,
+		"INSERT INTO chaincodes (chaincode_id, kind, title, origin, blob_sha256, created_write) VALUES ('chc-hidden', 'file', 't', 'supplied', '"+hidden+"', '$W')",
+		"INSERT INTO chaincodes (chaincode_id, kind, title, origin, blob_sha256, created_write) VALUES ('chc-shared-a', 'file', 't', 'supplied', '"+shared+"', '$W')",
+		"INSERT INTO chaincodes (chaincode_id, kind, title, origin, blob_sha256, created_write) VALUES ('chc-shared-b', 'file', 't', 'supplied', '"+shared+"', '$W')",
+		"INSERT INTO chaincode_hides (event_id, chaincode_id, action, reason, write_id) VALUES ('hide-one', 'chc-hidden', 'hide', 'r', '$W')",
+		"INSERT INTO chaincode_hides (event_id, chaincode_id, action, reason, write_id) VALUES ('hide-shared', 'chc-shared-a', 'hide', 'r', '$W')")
+	if r := sweep(t, s); r.Marked != 0 {
+		t.Fatalf("a hidden chain code's blob was marked: %+v", r)
+	}
+	c.offset = 0
+	exec(t, s, "INSERT INTO blob_unreferenced (sha256, since) VALUES ('"+hidden+"', "+itoa(time.Now().Add(-31*day).UnixNano())+")")
+	if r := sweep(t, s); r.Deleted != 0 || r.Cleared != 1 || !present(t, s, hidden) {
+		t.Fatalf("the sweep acted on a hidden chain code's blob: %+v", r)
+	}
+	if _, err := s.ServedBlob(ctx, hidden); !errors.Is(err, ErrSnapshotRemoved) {
+		t.Fatalf("a hidden snapshot was served: %v", err)
+	}
+	if data, err := s.ServedBlob(ctx, shared); err != nil || string(data) != "shared" {
+		t.Fatalf("bytes another live chain code names: %q %v", data, err)
+	}
+	exec(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-two', 'chc-hidden', 'hide-one', 'unhide', 'r', '$W')")
+	if data, err := s.ServedBlob(ctx, hidden); err != nil || string(data) != "hidden" {
+		t.Fatalf("an unhidden snapshot: %q %v", data, err)
+	}
+}

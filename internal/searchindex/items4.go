@@ -149,13 +149,14 @@ func IndexAttachment(ctx context.Context, tx Querier, attachmentID string) error
 }
 
 // chaincodeItems are a chain code's pieces: its text, while it has no
-// removal, split into sections and chunks as an attachment's is, under its
+// removal and isn't hidden, split into sections and chunks as an attachment's is, under its
 // title. Chain codes have no bounty, so their pieces have no scope. Labels
 // are the chain code's own (its text never changes).
 func chaincodeItems(ctx context.Context, q Reader, chaincodeID string) ([]item, error) {
 	var title, text string
 	err := q.QueryRowContext(ctx, `SELECT c.title, t.text FROM chaincodes c JOIN chaincode_text t ON t.chaincode_id = c.chaincode_id
-		WHERE c.chaincode_id = ? AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)`, chaincodeID).Scan(&title, &text)
+		WHERE c.chaincode_id = ? AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)
+		AND NOT `+HiddenChaincode("c.chaincode_id"), chaincodeID).Scan(&title, &text)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -190,4 +191,13 @@ func IndexChaincode(ctx context.Context, tx Querier, chaincodeID string) error {
 		return err
 	}
 	return replace(ctx, tx, ClassChaincode, chaincodeID, items)
+}
+
+// HiddenChaincode is true while the chain code ref names (a parameter or
+// a column) is hidden: its newest chaincode_hides event is a hide (#415).
+// A hidden chain code keeps its text and snapshot but isn't indexed or
+// served. Its aliases are its own, so ref can name an outer column.
+func HiddenChaincode(ref string) string {
+	return `EXISTS (SELECT 1 FROM chaincode_hides hidden_h WHERE hidden_h.chaincode_id = ` + ref + ` AND hidden_h.action = 'hide'
+		AND NOT EXISTS (SELECT 1 FROM chaincode_hides hidden_c WHERE hidden_c.parent_id = hidden_h.event_id))`
 }

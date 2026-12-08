@@ -324,6 +324,10 @@ func resolve(t *citedText, c CiteWrite) (Locator, error) {
 type citeSpec struct {
 	cites   *[]CiteWrite
 	dropped []string
+	// carryFrom, when set, names the revisions whose citations a version
+	// with no cites carries instead of its parents': a revert carries the
+	// citations of the revision it puts back (#415).
+	carryFrom []string
 }
 
 // DroppedCitations names the chain codes whose citations a save didn't
@@ -472,7 +476,14 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 			return nil, err
 		}
 	}
-	return dropped, nil
+	// A hidden chain code cited again is served again (#415).
+	var cited []string
+	for _, r := range rows {
+		if !slices.Contains(cited, r.chaincode) {
+			cited = append(cited, r.chaincode)
+		}
+	}
+	return dropped, unhideAmong(tx, cited)
 }
 
 // The queries citations read by (TestItemQueriesUseTheirIndexes).

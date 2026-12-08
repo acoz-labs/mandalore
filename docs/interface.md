@@ -441,7 +441,7 @@ reachable from the CLI through `mandalore call`:
 | `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted; from 3.2 `all_scopes: true` searches every scope, ranked together), with conflicts apart, each hit with its `links` count from 3.2; `in: ["journal"]` adds journal entries, newest first for an empty query; `"puck"` adds puck text, with each puck's link |
 | `get` | read | A record (revisions, moves, visibility decisions and current heads, and from 3.2 its `links`: outgoing links and backlinks with the other record's summary and the note, paged by `link_after`), a journal entry, a puck (blocks with their versions, takeaways, link) or a puck block (a board's elements, paged, with its `seq`) by ID; an ID two items share needs `type` Each version shows its first 20 citations and their count; `citation_offset` pages the first revision's, or a block's. |
 | `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
-| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals`, its `pucks` and its `attachments`; from 3.2, `links` counts and a `linked` section of records its links reach, all within `budget_bytes` as a hard limit |
+| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` (from 3.4 only while any from before 3.4 remain open), its `pucks` and its `attachments`; from 3.2, `links` counts and a `linked` section of records its links reach, all within `budget_bytes` as a hard limit |
 | `memory_compile` | read | From 3.2: the records connected to seeds, a query's hits or a bounty by typed links, up to 3 hops, as one Markdown text within `budget_bytes`: full records, then summaries, links inline, conflicts shown ([compiling records](server.md#compiling-records)) |
 | `puck_render` | read | A puck's board, freehand marks included, as a PNG image beside its receipt (at most `max_side` pixels a side, default 1,600) or as SVG text if it fits a tool result |
 | `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted. A session start begins with notices: one line per failing check, one for all warnings, a one-time line when a reported check recovers, the Creed-change line while `creed_version` is older than the server's, and once a day a pointer to the Creed for a harness that sends no version. A session's first prompt (with a `session` ID) also carries that session-start block when the session hasn't had a `session-start` answer; a session start's text is at most 4,096 bytes, notices first |
@@ -455,11 +455,13 @@ reachable from the CLI through `mandalore call`:
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
 | `bounty_save` | read-write | Name a bounty or revise its name (2.x's `memory_name_scope`); from 3.1.0 the only way a new bounty starts, since writes into an unnamed project, account or task scope are refused |
 | `memory_move`, `memory_withdraw`, `memory_restore` | read-write | As in 2.x, with heads from `get`; `memory_withdraw` and `memory_restore` now take a `request_id`, and a retry returns the first receipt |
-| `proposal_decide` | read-write, agents | Record the user's answer to an upkeep proposal: `accept` applies its action as the agent's write (the proposal ID in the change reason), `decline` closes it. Deciding again the same way returns the decision; a proposal whose record changed lapses |
+| `proposal_decide` | read-write, agents | Record the user's answer to an upkeep proposal: `accept` applies its action as the agent's write (the proposal ID in the change reason), `decline` closes it. Deciding again the same way returns the decision; a proposal whose record changed lapses; from 3.4 the droid makes no proposals, so only ones left open from before 3.4 remain |
+| `upkeep_changes` | read | From 3.4, what the droid changed since `since` (RFC 3339): each change's time, job, kind, record or chain code, before and after, reason, evidence and `reverted_by`, oldest first, in pages of at least 100 with a `cursor` ([the droid](server.md#the-droid)) |
 | `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job of the types named, and report its actions at once ([the droid](server.md#the-droid)); from 3.3, `link` jobs too ([link jobs](server.md#link-jobs)); from 3.3.2, a lease of a type not named doesn't stop a claim, and `droid_report` with `release: true` gives a job back unfinished |
 
 A session start that names its `bounty` also gets a line for that
-bounty's open upkeep proposals, and one for the signet-wide ones.
+bounty's open upkeep proposals, and one for the signet-wide ones, while
+any from before 3.4 remain open.
 
 The 3.0 writes record no transport session, take a `request_id` and
 return 2.x's receipts and error codes.
@@ -489,6 +491,7 @@ client's installation and kind instead ([who wrote it](server.md#who-wrote-it)).
 | `droid.not_leased` | 1 | Server only: `droid_report`, or its `release`, on a job this droid installation doesn't hold, or whose lease ended; nothing was applied or changed |
 | `proposal.decided` | 1 | Server only: `proposal_decide` the other way on a proposal already decided; nothing was written |
 | `upkeep.revert_failed` | 1 | `mandalore upkeep revert` couldn't revert the job, or no such job exists |
+| `upkeep.changes_failed` | 1 | `mandalore upkeep changes` couldn't read the signet's droid changes; nothing was written |
 | `adopt.failed` | 1 | A `mandalore adopt` command failed: the input, the source's state or the configuration is wrong. It changed nothing, except where the message says what it did (`adopt remove` revokes a source's tokens before removing its items; run it again) |
 | `chaincode.import_failed` | 1 | `mandalore chaincode import-bookmarks` wrote nothing: the file is over its limits, has no http or https bookmarks, or the bounty or signet is wrong |
 | `save.incomplete` | 1 | Server only: a save may have been written; retry only identical input with the same `request_id` |

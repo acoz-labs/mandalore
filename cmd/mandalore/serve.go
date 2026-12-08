@@ -22,7 +22,7 @@ type serverFlags struct {
 	installation, format        string
 	label                       string // the one argument of server clients label
 	labels                      []string
-	bounty                      string
+	bounty, since               string
 	replace, requeue            bool
 }
 
@@ -41,6 +41,7 @@ func serverConfig(name string, args []string, out io.Writer, allowed ...string) 
 	f.BoolVar(&v.replace, "replace", false, "Make the new passkey the only one")
 	f.StringVar(&v.bounty, "bounty", "", "KIND:ID of a bounty")
 	f.BoolVar(&v.requeue, "requeue", false, "Offer a link job's records again at once")
+	f.StringVar(&v.since, "since", "", "An RFC 3339 time")
 	// Arguments may sit between flags; only a command that allows "label"
 	// takes one, the label.
 	var rest []string
@@ -284,7 +285,7 @@ func orUsage(out io.Writer, code int, parsed bool, usage string) int {
 	return bad(out, usage)
 }
 
-const upkeepUsage = "Use upkeep revert --config FILE [--signet SLUG] JOB: undo a droid job's fixes; or upkeep revert --requeue --config FILE [--signet SLUG] JOB...: withdraw link jobs' links and offer their records again at once."
+const upkeepUsage = "Use upkeep revert --config FILE [--signet SLUG] JOB: undo a droid job's changes; upkeep revert --requeue --config FILE [--signet SLUG] JOB...: withdraw link jobs' links and offer their records again at once; or upkeep changes --config FILE [--signet SLUG] --since TIME: list what the droid changed since an RFC 3339 time."
 
 const chaincodeUsage = "Use chaincode import-bookmarks --config FILE [--signet SLUG] --bounty KIND:ID FILE: import a Netscape-format bookmark export without fetching."
 
@@ -356,6 +357,9 @@ func signetFlag(slug string) string {
 
 // runUpkeep serves `mandalore upkeep revert`.
 func runUpkeep(args []string, out io.Writer) int {
+	if len(args) > 0 && args[0] == "changes" {
+		return runUpkeepChanges(args[1:], out)
+	}
 	if len(args) == 0 || args[0] != "revert" {
 		return bad(out, upkeepUsage)
 	}
@@ -377,5 +381,23 @@ func runUpkeep(args []string, out io.Writer) int {
 		}
 	}
 	return emit(out, api.Success(map[string]any{"job_id": f.label, "fixes": reverted,
-		"notice": fmt.Sprintf("Reverted %d of the job's %d fixes; %d were left as they are, each with a note saying why.", len(reverted)-left, len(reverted), left)}))
+		"notice": fmt.Sprintf("Reverted %d of the job's %d changes; %d were left as they are, each with a note saying why.", len(reverted)-left, len(reverted), left)}))
+}
+
+// runUpkeepChanges serves `mandalore upkeep changes` (#415): what the
+// droid changed since a time, every page, as JSON.
+func runUpkeepChanges(args []string, out io.Writer) int {
+	c, f, code, ok := serverConfig("upkeep changes", args, out, "signet", "since")
+	if !ok || f.since == "" {
+		return orUsage(out, code, ok, upkeepUsage)
+	}
+	since, err := time.Parse(time.RFC3339Nano, f.since)
+	if err != nil {
+		return bad(out, "--since must be an RFC 3339 time, such as 2026-12-01T00:00:00Z.")
+	}
+	changes, err := server.JobChanges(c, f.signet, since)
+	if err != nil {
+		return emit(out, api.Failure("upkeep.changes_failed", err.Error(), false))
+	}
+	return emit(out, api.Success(map[string]any{"since": f.since, "changes": changes}))
 }

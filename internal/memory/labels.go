@@ -182,6 +182,11 @@ func (b *Batch) writePieceLabel(p Piece, label string) error {
 		if removed {
 			return fmt.Errorf("%w: the chain code was removed", ErrStaleHeads)
 		}
+		if _, action, err := hideHead(tx, p.OwnerID); err != nil {
+			return err
+		} else if action == "hide" {
+			return fmt.Errorf("%w: the chain code is hidden", ErrStaleHeads)
+		}
 	}
 	if label != "" {
 		var exists int

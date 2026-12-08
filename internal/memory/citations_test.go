@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // A synthetic PDF-like text: two pages, headings on the first.
@@ -23,7 +25,15 @@ func removeChaincode(t *testing.T, s *Service, id string) {
 		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
 			return err
 		}
-		return putChaincodeRemoval(tx, id, "test", nil)
+		// As 3.3's accepted removal did: a removal row, the text deleted and
+		// unindexed. 3.4 writes none; signets keep the ones made before.
+		if _, err := tx.ExecContext(bg, "INSERT INTO chaincode_removals (chaincode_id, reason, write_id) VALUES (?, 'test', ?)", id, tx.WriteID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(bg, "DELETE FROM chaincode_text WHERE chaincode_id = ?", id); err != nil {
+			return err
+		}
+		return searchindex.IndexChaincode(bg, tx, id)
 	})
 	if err != nil {
 		t.Fatal(err)

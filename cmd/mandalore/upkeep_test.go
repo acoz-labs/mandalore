@@ -123,3 +123,50 @@ func TestUpkeepRevertRequeue(t *testing.T) {
 		}
 	}
 }
+
+// #415: upkeep changes lists what the droid changed since a time, every
+// page, and upkeep revert's undo shows as reverted_by.
+func TestUpkeepChanges(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "changes")
+	m, err := memory.OpenServiceDB(sig.Database, memory.Authorship{DeviceID: sig.DeviceID, Actor: "Synthetic Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaMCP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Hour)
+	job := linkJob(t, m, sig.DeviceID, "cedar", now)
+	m.Close()
+	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8731", "public_url": "https://memory.example.com", "state_dir": filepath.Join(t.TempDir(), "state"), "owner": map[string]any{"name": "Example"},
+		"signets": []any{map[string]any{"slug": "primary", "database": sig.Database, "signet_id": sig.SignetID}}})
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	changes := func() []droid.Change {
+		t.Helper()
+		var out, errout bytes.Buffer
+		if code := run(context.Background(), []string{"upkeep", "changes", "--config", path, "--since", now.Add(-time.Minute).Format(time.RFC3339)}, strings.NewReader(""), &out, &errout); code != 0 {
+			t.Fatalf("changes: %d %s", code, out.String())
+		}
+		var v struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				Changes []droid.Change `json:"changes"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &v); err != nil || !v.OK {
+			t.Fatalf("not a result: %s", out.String())
+		}
+		return v.Result.Changes
+	}
+	got := changes()
+	if len(got) != 1 || got[0].Kind != "link" || got[0].JobID != job || got[0].RevertedBy != "" {
+		t.Fatalf("changes: %+v", got)
+	}
+	var out, errout bytes.Buffer
+	if code := run(context.Background(), []string{"upkeep", "revert", "--config", path, job}, strings.NewReader(""), &out, &errout); code != 0 {
+		t.Fatalf("revert: %s", out.String())
+	}
+	if got := changes(); len(got) != 1 || got[0].RevertedBy == "" {
+		t.Fatalf("after the revert: %+v", got)
+	}
+}

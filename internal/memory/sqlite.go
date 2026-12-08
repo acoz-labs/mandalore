@@ -804,8 +804,12 @@ func (b *sqliteStore) putRevision(r Revision) error {
 		}
 	}
 	if r.cite != nil {
-		parents := make([]citeOwner, len(r.Supersedes))
-		for i, p := range r.Supersedes {
+		from := r.Supersedes
+		if r.cite.carryFrom != nil {
+			from = r.cite.carryFrom
+		}
+		parents := make([]citeOwner, len(from))
+		for i, p := range from {
 			parents[i] = citeOwner{revision: p}
 		}
 		dropped, err := putCitations(tx, citeOwner{revision: r.ID}, r.cite.cites, parents)
@@ -904,6 +908,17 @@ func (b *sqliteStore) putVisibility(e VisibilityEvent) error {
 	}
 	if err := link(tx, "visibility_event_observed", "event_id", "revision_id", e.ID, e.Observed); err != nil {
 		return err
+	}
+	if e.Action == "restore" {
+		// The restored heads cite again: a hidden chain code they cite is
+		// served again (#415).
+		heads, err := json.Marshal(e.Observed)
+		if err != nil {
+			return err
+		}
+		if err := unhideQuery(tx, sqlCitedByRevisions, string(heads)); err != nil {
+			return err
+		}
 	}
 	return itemID(tx, e.ID, "visibility")
 }

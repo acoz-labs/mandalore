@@ -165,11 +165,30 @@ func TestLinkTables(t *testing.T) {
 	refused(t, s, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-two', 'lnk-one', 'lev-one', 'erase', '', '$W')", "CHECK constraint failed")
 	refused(t, s, "REPLACE INTO record_links (link_id, from_record, to_record, type, write_id, created_at) VALUES ('lnk-one', 'rec-two', 'rec-one', 'because', '$W', 1)", "record_links: a stored row is never replaced")
 	refused(t, s, "INSERT OR IGNORE INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-three', 'lnk-one', 'lev-one', 'restore', '', '$W'), ('lev-four', 'lnk-one', 'lev-one', 'restore', '', '$W')", "link_events: a stored row is never replaced")
-	if got := TablesAddedAfter(8); !slices.Equal(got, []string{"record_links", "link_events"}) {
+	if got := TablesAddedAfter(8); !slices.Equal(got, []string{"record_links", "link_events", "chaincode_hides"}) {
 		t.Errorf("tables added after 8: %v", got)
 	}
 	if got := TablesAddedAfter(len(Kind.Steps)); len(got) != 0 {
 		t.Errorf("tables added after the latest schema: %v", got)
+	}
+}
+
+// Step 10's hide events (#415) are append-only, refuse an unknown action,
+// a second child of one event and a replaced row, and are what an archive
+// from 3.3 (schema 9) lacks.
+func TestChaincodeHideTable(t *testing.T) {
+	s := newStore(t, Options{})
+	exec(t, s,
+		"INSERT INTO chaincodes (chaincode_id, kind, title, origin, created_write) VALUES ('cc-one', 'bookmark', 'One', 'imported', '$W')",
+		"INSERT INTO chaincode_hides (event_id, chaincode_id, action, reason, write_id) VALUES ('hide-one', 'cc-one', 'hide', 'r', '$W')",
+		"INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-two', 'cc-one', 'hide-one', 'unhide', 'r', '$W')")
+	refused(t, s, "UPDATE chaincode_hides SET rowid = rowid", "chaincode_hides is append-only")
+	refused(t, s, "DELETE FROM chaincode_hides", "chaincode_hides is append-only")
+	refused(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-three', 'cc-one', 'hide-two', 'purge', 'r', '$W')", "CHECK constraint failed")
+	refused(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-four', 'cc-one', 'hide-one', 'hide', 'r', '$W')", "chaincode_hides: a stored row is never replaced")
+	refused(t, s, "REPLACE INTO chaincode_hides (event_id, chaincode_id, action, reason, write_id) VALUES ('hide-one', 'cc-one', 'unhide', 'r', '$W')", "chaincode_hides: a stored row is never replaced")
+	if got := TablesAddedAfter(9); !slices.Equal(got, []string{"chaincode_hides"}) {
+		t.Errorf("tables added after 9: %v", got)
 	}
 }
 

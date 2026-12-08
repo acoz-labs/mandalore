@@ -215,7 +215,7 @@ func TestRequeueAfterARevert(t *testing.T) {
 	}
 	// 3.3.0's revert of both, then a requeue of J alone.
 	for _, id := range []string{k.ID, j.ID} {
-		if _, err := Revert(f.m, id); err != nil {
+		if _, err := Revert(f.owner(), id); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,7 +1,6 @@
 package droid
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -64,7 +63,7 @@ func TestUpkeepIntoAnUnnamedBounty(t *testing.T) {
 		t.Fatal("the record wasn't filed")
 	}
 	// Reverting the job's move puts the record back where it came from.
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,38 +72,35 @@ func TestUpkeepIntoAnUnnamedBounty(t *testing.T) {
 	}
 }
 
-// #389: accepting a proposal to file a record into an unnamed bounty is
-// refused with nothing written and the proposal left open; named, the same
-// proposal is accepted.
-func TestAcceptingAFilingIntoAnUnnamedBounty(t *testing.T) {
+// The audit's filing into an unnamed bounty is refused with nothing
+// written, or dropped with the reason when wrapped; once the bounty is
+// named it applies.
+func TestAuditFilingIntoAnUnnamedBounty(t *testing.T) {
 	f := newFixture(t)
 	allotment := memory.Scope{Kind: "project", ID: "allotment"}
 	loose := f.loose("Ladder rental")
 	job := f.claimType(TypeOrganisationAudit, "", nil)
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
-		{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &allotment}, Rationale: "a record with no bounty"},
-	}, DefaultLimits, f.now)
-	if err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("audit: %+v %v", out, err)
-	}
-	ctx := context.Background()
+	file := Action{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &allotment, Reason: "a record with no bounty"}
 	before := f.dump()
-	if _, err := Decide(ctx, f.m, out.Proposals[0], true, f.now); !errors.Is(err, memory.ErrInvalidInput) || !strings.Contains(err.Error(), "scope project/allotment has no bounty name") {
-		t.Fatalf("accept into an unnamed bounty: %v", err)
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{file}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "scope project/allotment has no bounty name") {
+		t.Fatalf("filing into an unnamed bounty: %v", err)
 	}
 	if f.dump() != before {
-		t.Fatal("a refused accept wrote")
+		t.Fatal("a refused report wrote")
 	}
-	if open, _ := Open(f.m, "", true); len(open) != 1 || open[0].ID != out.Proposals[0] {
-		t.Fatalf("the proposal isn't open: %+v", open)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &allotment}, Rationale: "a record with no bounty"}}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 0 || len(out.Skipped) != 1 || !strings.Contains(out.Skipped[0].Reason, "no bounty name") {
+		t.Fatalf("a wrapped filing: %+v %v", out, err)
 	}
 	if _, err := f.m.NameScope(memory.ScopeLabelWrite{Scope: allotment, Name: "Allotment", Description: "The allotment.", Reason: "Named"}); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := Decide(ctx, f.m, out.Proposals[0], true, f.now); err != nil || d.State != "accepted" {
-		t.Fatalf("accept once named: %+v %v", d, err)
+	f.now = f.now.Add(AuditEvery)
+	job = f.claimType(TypeOrganisationAudit, "", nil)
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{file}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
+		t.Fatalf("once named: %+v %v", out, err)
 	}
 	if f.placement(loose.RecordID) != allotment {
-		t.Fatal("the accepted filing didn't move the record")
+		t.Fatal("the filing didn't move the record")
 	}
 }

@@ -32,7 +32,7 @@ const sqlLiveBookmarkByURL = `SELECT c.chaincode_id FROM chaincode_captures x JO
 // ImportBookmarks writes a bookmark export in one transaction (12-chain-
 // codes.md, One-time bookmark import): each bookmark becomes a bookmark
 // chain code with no snapshot, or reuses an unremoved one from the same
-// URL, and one record in the bounty, "Bookmarks imported from FILE on
+// URL (unhiding it if it is hidden), and one record in the bounty, "Bookmarks imported from FILE on
 // DATE", cites every one of them whole. Nothing is fetched.
 func (s *Service) ImportBookmarks(scope Scope, file, date string, items []BookmarkImport) (BookmarkReceipt, error) {
 	var out BookmarkReceipt
@@ -67,6 +67,7 @@ func (s *Service) ImportBookmarks(scope Scope, file, date string, items []Bookma
 			return err
 		}
 		ids := make([]string, 0, len(items))
+		var reused []string
 		done := map[string]bool{}
 		for _, b := range items {
 			// Each URL once: the record cites each chain code once.
@@ -79,6 +80,7 @@ func (s *Service) ImportBookmarks(scope Scope, file, date string, items []Bookma
 			switch {
 			case err == nil:
 				out.Reused++
+				reused = append(reused, id)
 			case errors.Is(err, sql.ErrNoRows):
 				id = signetdb.NewID("chc")
 				if err := putBookmark(tx, id, b); err != nil {
@@ -105,7 +107,9 @@ func (s *Service) ImportBookmarks(scope Scope, file, date string, items []Bookma
 			}
 		}
 		out.RecordID, out.RevisionID = r.RecordID, r.ID
-		return nil
+		// The record cites them again: a hidden one reused is served
+		// again (#415).
+		return unhideAmong(tx, reused)
 	})
 	return out, err
 }

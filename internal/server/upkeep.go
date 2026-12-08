@@ -527,14 +527,28 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	if err := g.triggers.Scan(g.memory); err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new writes could not be scanned for droid jobs"}
 	}
+	// The one-time step (#415): proposals still open from before 3.4 are
+	// applied or lapse, one transaction each, each under the signet's
+	// lock and releasing it between them, so tool writes wait for one
+	// proposal, not the whole step. With none open it is one count query.
+	// A proposal that fails doesn't stop the others, and jobs are still
+	// queued; one that fails droid.MaxStepAttempts times lapses (#415
+	// code review round 1, M2).
+	if g.stepAttempts == nil {
+		g.stepAttempts = map[string]int{}
+	}
+	step, stepErr := droid.ApplyOpenUnder(g.memory, now, &g.mu, g.stepAttempts)
+	if step.Applied > 0 || step.Lapsed > 0 {
+		g.wrote()
+	}
+	if stepErr != nil {
+		s.log.Printf("droid %s: the one-time step for proposals from before 3.4: %v", g.config.Slug, stepErr)
+	}
 	queued, res := func() (droid.Queued, *upkeep.Result) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if err := droid.Expire(g.memory, now); err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
-		}
-		if _, err := droid.LapseStale(g.memory); err != nil {
-			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
 		}
 		// The queue's time is read after the scan, under the lock tool
 		// writes take, so every write it scanned is older than the jobs
@@ -563,12 +577,20 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be read"}
 	}
-	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open, %d puck pieces unlabelled, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
-		b.Queued, fresh, b.Leased, b.Open, b.Unlabelled, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
+	open := ""
+	if b.Open > 0 {
+		// Only until the one-time step has run (#415).
+		open = fmt.Sprintf(", %d proposals open", b.Open)
+	}
+	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased%s, %d puck pieces unlabelled, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
+		b.Queued, fresh, b.Leased, open, b.Unlabelled, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
 	if b.LinkHeldBack > 0 {
 		msg += fmt.Sprintf(", %d records held back from link jobs after two failed jobs", b.LinkHeldBack)
 	}
 	switch {
+	case stepErr != nil:
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d proposals from before 3.4 failed to apply and stay open, to be tried again at the next upkeep; %d lapsed after %d failed attempts; the server log has the errors; %s",
+			step.Failed, step.GaveUp, droid.MaxStepAttempts, msg)}
 	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases, or released on the third); %s", b.Failed, msg)}
 	case b.Unclaimed > 0 && s.hasDroid():

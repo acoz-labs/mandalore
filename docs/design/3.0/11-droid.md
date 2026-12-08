@@ -6,7 +6,9 @@ schedule, or a local model behind one) claims a job, does it with the
 ordinary tools, and reports results. The server applies small fixes as
 labelled, reversible revisions and turns anything bigger into proposals that
 the next session on the bounty puts to the user. No AI model runs inside the
-server.
+server. From 3.4 (#415) there are no new proposals: every change is applied
+directly, guarded by evidence and undone by job
+([Build decisions (#415, 3.4)](#build-decisions-415-34)).
 
 ## Decision
 
@@ -386,6 +388,82 @@ evaluation.
   answer, and nothing is stored. `organisation-audit` and `findability`
   already ran by the clock.
 
+### Build decisions (#415, 3.4)
+
+These replace the proposal sections above; the plan with every ruling
+is `docs/changes/415-droid-direct-changes/plan.md`.
+
+- **Every allowed change is applied directly**, in the report's
+  transaction, as a write carrying the job's ID. `tidy` may revise any
+  record kind, withdraw and note; `bounty-upkeep` corrects the state
+  record, files, describes and notes; `organisation-audit` withdraws,
+  files into any named bounty, hides chain codes and notes. Filing moves
+  only records with no bounty, as before. Probes, labels and links are
+  unchanged.
+- **`propose` is unwrapped** so 3.3 runners keep working: it is applied
+  as the action it wraps. A wrapped action the job can't make, or one
+  that would need evidence (a proposal can't carry any), is listed in
+  the outcome's `skipped` and the rest applies.
+- **Rule 2: a change to the user's own needs evidence.** Revising,
+  withdrawing or correcting a decision, a preference or a record with
+  basis `user-direction` names 1 to 5 evidence records. Each is a
+  different record, current (visible, one head, no placement conflict),
+  in the job's bounty or signet-wide, and its head was written after the
+  target's head, through `mcp`, `page` or `cli`, by no droid job. A
+  direct action that fails refuses the whole report as `input.invalid`.
+  The evidence is kept in the job's outcome and shown by
+  `upkeep_changes`. A revised user-direction record keeps its basis.
+- **A revert or a decline sticks.** For each record, the server reads
+  the owner's reverts (`cli` writes with no job ID whose reason starts
+  `revert upkeep job `) and the declined proposals from before 3.4, in
+  three groups: content (revise, state), visibility (withdraw) and move
+  (file). An action in a group with a revert or decline newer than the
+  record's last write by a person or agent is skipped. A revert's own
+  writes don't count as that write (plan review L6), so reverting a
+  second job doesn't lift the first one's skip, and a system or droid
+  write doesn't either. Nor are they evidence: a revert puts old
+  content back. A reverted revision also skips a withdrawal
+  (L5).
+- **Notes are journal entries of kind `droid-note`**, in the job's
+  bounty, or for an audit the named record's bounty or signet-wide.
+  They aren't search-indexed, `search` and `memory_context` never serve
+  them, and they don't count toward the bounty-upkeep trigger;
+  `bounty_prime`'s journal and `get` show them with their kind; other
+  writers can't use that kind.
+- **A chain-code hide keeps everything.** The audit's `remove_chaincode`
+  appends a hide to `chaincode_hides` (schema step 10): the chain code
+  leaves search and serving, and its text and snapshot stay, so a revert
+  unhides it exactly. Any write that cites the chain code again,
+  restores or unarchives something that cites it, or captures its bytes
+  again unhides it in the same write ([chain codes](12-chain-codes.md)).
+- **Revert by job undoes every kind**, found by `writes.job_id`: a
+  revision is superseded by a copy of the previous one (citations,
+  evidence sources and puck reference included), a record the job made
+  is withdrawn, a withdrawal is restored, a move is moved back, a hide
+  is unhidden. A part someone changed since is left, with a note why.
+  Bounty names, notes and probes are listed and left.
+- **Caps.** Per job, at most 10 direct revisions and 10 wrapped
+  proposals. `bounty_daily` counts a bounty's applied changes in a day,
+  and the new `signet_daily` (default 20, at most 100) counts
+  signet-wide jobs'. Probes and labels aren't counted. The open-proposal
+  gate on queueing is gone.
+- **Open proposals are applied once, at upgrade.** The droid's first
+  upkeep pass on 3.4 applies each open proposal that still passes 3.4's
+  checks, in its own transaction under the proposal's job and the
+  original author, with `via` system and the reason `upkeep: <type>:
+  proposal <id> applied at upgrade: <reason>`; the rest lapse. A crash
+  midway resumes on the next pass, and each proposal holds the signet's
+  lock for its own transaction only. A removal of a chain code whose
+  removal the user declined before lapses. `proposal_decide` still
+  decides one left open.
+- **What changed.** `upkeep_changes` (and `mandalore upkeep changes`)
+  lists the droid's writes since a time, oldest first, each with its job,
+  kind, before and after (cut to 200 bytes), reason, evidence and the
+  revert that undid it. Pages hold at least 100 changes and never split
+  a write; the cursor is the write's time and order.
+- **The Creed goes to version 11.** The `proposals` duty is removed and
+  `upkeep_changes` joins the calls.
+
 ## Reasons
 
 - Keeping models out of the server keeps it small and provider-neutral; any
@@ -402,9 +480,13 @@ evaluation.
 - **The droid writing through ordinary tools.** Each write would pass on its
   own, and limits per job couldn't be enforced.
 - **Automatic organisation fixes.** Merging or renaming bounties guesses at
-  the user's intent; proposals only.
+  the user's intent; the droid still can't do either.
 - **Proposals delivered outside sessions** (a review page). The user
-  decides where the work is; a page can come later.
+  decides where the work is; a page can come later. From 3.4 there are no
+  new proposals: the owner reads `upkeep_changes` and reverts by job.
+- **Keeping proposals for the user's own records** (3.4). The proposals
+  went unanswered; evidence plus a revert that sticks gives the user the
+  same last word without a queue.
 
 ## Open questions
 
@@ -417,7 +499,4 @@ evaluation.
   (one in all before 3.3.2), so a local model
   for probes and a stronger harness for tidying can share the queue. What
   remains is whether an owner wants it.
-- **Proposal fatigue.** Partly settled in build 2: while the signet's open
-  proposals are at their limit, no proposing job (tidy, bounty-upkeep, the
-  audit) is queued, and a declined or still-open action isn't proposed
-  again. Slowing per bounty is still open.
+- **Proposal fatigue.** Settled in 3.4: no proposals are made.

@@ -71,8 +71,8 @@ func TestRemovalCandidates(t *testing.T) {
 	if cs, _ := s.RemovalCandidates(time.Now().Add(RemovalAge+time.Hour), 2, nil); len(cs) != 2 || cs[0].ChaincodeID != never {
 		t.Fatalf("limit %v", cs)
 	}
-	if cs, _ := s.RemovalCandidates(time.Now().Add(RemovalAge+time.Hour), 20, func(c RemovalCandidate) bool { return c.ChaincodeID == never }); len(cs) != 4 {
-		t.Fatalf("skip %v", cs)
+	if cs, _ := s.RemovalCandidates(time.Now().Add(RemovalAge+time.Hour), 20, []string{never}); len(cs) != 4 {
+		t.Fatalf("excluded %v", cs)
 	}
 	for id, cited := range map[string]bool{current: true, block: true, never: false, superseded: false} {
 		st, err := s.RemovalState(id)

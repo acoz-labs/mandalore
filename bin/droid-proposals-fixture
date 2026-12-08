@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Regenerate internal/droid/testdata/v3.3.2-proposals/{signet.db.gz,ids.json}:
+# open, declined and stale droid proposals made by v3.3.2's own reports and
+# decisions, for the 3.4 one-time step's tests (#415). It checks v3.3.2
+# out in a temporary worktree, copies in only the generator test, edits no
+# v3.3.2 file, and runs it there.
+#
+# bin/droid-proposals-fixture --many N DIR instead writes a signet with N
+# (1-200) open withdrawal proposals to DIR, outside the repository, for
+# measuring the one-time step (TestOneTimeStepCost).
+set -euo pipefail
+
+many= out=
+if [ "${1:-}" = "--many" ]; then
+  [ $# -eq 3 ] || { echo "usage: bin/droid-proposals-fixture [--many N DIR]" >&2; exit 64; }
+  many=$2 out=$(cd "$3" && pwd)
+fi
+
+tag=v3.3.2
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+dir=internal/droid/testdata/v3.3.2-proposals
+git worktree add --quiet --detach "$tree" "$tag"
+cp "$dir/zz_proposals_fixture_test.go" "$tree/internal/droid/"
+if [ -n "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
+  echo "droid-proposals-fixture: v3.3.2 files changed" >&2
+  exit 1
+fi
+if [ -n "$many" ]; then
+  (cd "$tree" && GOFLAGS=-count=1 MANDALORE_PROPOSALS_OUT="$out" MANDALORE_PROPOSALS_MANY="$many" \
+    go test ./internal/droid -run '^TestWriteManyProposals$' >/dev/null)
+  echo "wrote $many open proposals to $out from $tag ($(git -C "$tree" rev-parse HEAD))"
+  exit 0
+fi
+mkdir -p "$work/out"
+(cd "$tree" && GOFLAGS=-count=1 MANDALORE_PROPOSALS_OUT="$work/out" \
+  go test ./internal/droid -run '^TestWriteProposalsFixture$' >/dev/null)
+gzip -9 -n -c "$work/out/signet.db" >"$dir/signet.db.gz"
+cp "$work/out/ids.json" "$dir/"
+echo "wrote $dir from $tag ($(git -C "$tree" rev-parse HEAD))"

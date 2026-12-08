@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // ErrContentRemoved is what reading a swept blob returns: the row that
@@ -50,15 +52,22 @@ func (s *Store) Blob(ctx context.Context, hash string) ([]byte, error) {
 var ErrSnapshotRemoved = errors.New("the snapshot was removed")
 
 // ServedBlob reads a blob to serve it: ErrContentRemoved when it is gone,
-// ErrSnapshotRemoved when only removed chain codes name it (#330 PR 8: a
-// removed snapshot stops being served at once). A blob nothing names, or
-// one an attachment, a live board or an unremoved chain code names, is
-// served as before.
+// ErrSnapshotRemoved when only removed or hidden chain codes name it (#330
+// PR 8: a removed snapshot stops being served at once; #415: so does a
+// hidden one, whose bytes the sweep keeps). A blob nothing names, or one an
+// attachment, a live board or a chain code neither removed nor hidden
+// names, is served as before.
 func (s *Store) ServedBlob(ctx context.Context, hash string) ([]byte, error) {
 	var data []byte
 	var removed bool
-	err := s.db.Reader.QueryRowContext(ctx, `SELECT data, EXISTS (SELECT 1 FROM chaincodes c JOIN chaincode_removals r ON r.chaincode_id = c.chaincode_id
-		WHERE c.blob_sha256 = ?1) AND NOT `+liveBlob("?1")+` FROM blobs WHERE sha256 = ?1`, hash).Scan(&data, &removed)
+	err := s.db.Reader.QueryRowContext(ctx, `SELECT data, EXISTS (SELECT 1 FROM chaincodes c WHERE c.blob_sha256 = ?1
+		AND (EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) OR `+searchindex.HiddenChaincode("c.chaincode_id")+`))
+		AND NOT EXISTS (SELECT 1 FROM chaincodes c WHERE c.blob_sha256 = ?1
+			AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) AND NOT `+searchindex.HiddenChaincode("c.chaincode_id")+`)
+		AND NOT EXISTS (SELECT 1 FROM attachment_versions a WHERE a.blob_sha256 = ?1)
+		AND NOT EXISTS (SELECT 1 FROM board_files f JOIN board_elements e ON e.block_id = f.block_id AND e.is_deleted = 0 AND `+elementFileID("e")+` = f.file_id
+			WHERE f.blob_sha256 = ?1)
+		FROM blobs WHERE sha256 = ?1`, hash).Scan(&data, &removed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrContentRemoved
 	}

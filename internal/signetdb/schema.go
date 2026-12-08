@@ -619,7 +619,7 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 // HistoryTables lists every history table of the current schema: step
 // 1's append-only ones less the to-do tables step 7 drops, the three with
 // one database-enforced exception each, attachment_text, which step 5
-// adds with its own triggers, and step 9's link tables.
+// adds with its own triggers, step 9's link tables and step 10's hides.
 func HistoryTables() []string {
 	var out []string
 	for _, t := range historyTablesV1 {
@@ -627,7 +627,8 @@ func HistoryTables() []string {
 			out = append(out, t)
 		}
 	}
-	return append(append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text"), linkTables...)
+	out = append(append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text"), linkTables...)
+	return append(out, hideTables...)
 }
 
 // guardedTablesV1 refuse an INSERT whose key already exists, whatever the
@@ -803,9 +804,59 @@ CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, 
 	return nil
 }
 
+// hideTables are the history tables step 10 adds (#415).
+var hideTables = []string{"chaincode_hides"}
+
+// schemaChaincodeHides (step 10, #415) adds chain-code hides, as history:
+// the droid's organisation-audit hides an uncited chain code instead of
+// removing it, so its text and snapshot stay and a revert unhides it.
+// chaincode_hides is one chain of events per chain code (parent_id names
+// the previous one); a chain code is hidden while its newest event is a
+// hide. Nothing here deletes text: a hide writes no chaincode_removals
+// row, so the text and blob triggers treat a hidden chain code as live.
+//
+// It also indexes the droid's writes by job and by time (partial: only
+// writes with a job ID), and the write ID of every table a droid job
+// writes to that had no such index, so revert by job and the changes
+// listing read only the job's rows.
+func schemaChaincodeHides(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE chaincode_hides (
+  event_id     TEXT PRIMARY KEY,
+  chaincode_id TEXT NOT NULL REFERENCES chaincodes,
+  parent_id    TEXT UNIQUE REFERENCES chaincode_hides,
+  action       TEXT NOT NULL CHECK (action IN ('hide','unhide')),
+  reason       TEXT NOT NULL,
+  write_id     TEXT NOT NULL REFERENCES writes
+) STRICT;
+CREATE INDEX chaincode_hides_by_chaincode ON chaincode_hides(chaincode_id);
+CREATE INDEX chaincode_hides_by_write ON chaincode_hides(write_id);
+CREATE INDEX writes_by_job ON writes(job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX writes_by_droid_time ON writes(at) WHERE job_id IS NOT NULL;
+CREATE INDEX bounty_labels_by_write ON bounty_labels(write_id);
+CREATE INDEX record_links_by_write ON record_links(write_id);
+CREATE INDEX link_events_by_write ON link_events(write_id);
+CREATE INDEX context_labels_by_write ON context_labels(write_id);
+CREATE INDEX probe_questions_by_write ON probe_questions(write_id);
+CREATE INDEX journal_entries_by_write ON journal_entries(write_id);
+`); err != nil {
+		return err
+	}
+	for _, t := range hideTables {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;
+CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;`, t)); err != nil {
+			return err
+		}
+		if err := AddKeyGuard(ctx, tx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // tablesAddedBy are the tables each schema step after 8 adds, so an
 // import can take an archive from an earlier released schema (#392).
-var tablesAddedBy = map[int][]string{9: linkTables}
+var tablesAddedBy = map[int][]string{9: linkTables, 10: hideTables}
 
 // TablesAddedAfter lists the tables the steps after version add: those an
 // archive exported at that version can't carry.

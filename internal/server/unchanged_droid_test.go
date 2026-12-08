@@ -22,6 +22,11 @@ const goldenUnchanged32 = "testdata/unchanged-from-3.2.golden"
 // and memory_link, get, search and memory_compile on linked records,
 // answer as 3.2.0 did. Claims name their type, as a runner that takes only
 // the existing jobs does. MANDALORE_UPDATE_GOLDEN=1 rewrites the file.
+// Re-recorded for #415, whose changes are the only differences: tidy,
+// bounty-upkeep and organisation-audit claims list their direct kinds
+// and new instructions, tidy's wrapped withdrawal of a user-direction
+// record is skipped for want of evidence, the audit's wrapped note is
+// applied, and no proposal IDs are minted.
 func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "unchanged32")
 	nameBounties(t, sig, "garden")

@@ -485,7 +485,7 @@ func TestWithdrawJobWithdrawsOnlyItsLinks(t *testing.T) {
 	if err != nil || len(second.Withdrawn) != 0 || !slices.Equal(second.AlreadyWithdrawn, r.Withdrawn) {
 		t.Fatalf("a second withdraw_job: %+v, %v", second, err)
 	}
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil || len(reverted) != len(r.Withdrawn) || !reverted[0].Already || reverted[0].Kind != "link" {
 		t.Fatalf("revert after withdraw_job: %+v, %v", reverted, err)
 	}
@@ -513,7 +513,7 @@ func TestRevertWithdrawsALinkJobsLinks(t *testing.T) {
 	if err != nil || len(out.Links) != 1 {
 		t.Fatalf("report: %+v, %v", out, err)
 	}
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil || len(reverted) != 1 || reverted[0].Link != out.Links[0] || reverted[0].Already {
 		t.Fatalf("revert: %+v, %v", reverted, err)
 	}

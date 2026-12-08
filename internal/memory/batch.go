@@ -115,3 +115,15 @@ var canceled = func() context.Context {
 	cancel()
 	return ctx
 }()
+
+// Journal adds a journal entry in the batch's write: the droid's notes
+// (#415, kind droid-note), whose text is a finding of up to a change
+// reason's length. A nil scope is signet-wide.
+func (b *Batch) Journal(kind, summary string, scope *Scope) (JournalEntry, error) {
+	if err := checkText("summary", summary, MaxReasonBytes); err != nil {
+		return JournalEntry{}, err
+	}
+	e := newJournalEntry(kind, summary, scope, b.s.author)
+	e.RecordedAt = b.s.writeTime()
+	return e, b.s.store.db.putJournal(e)
+}

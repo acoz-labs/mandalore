@@ -35,11 +35,12 @@ func ordinaryWrites() []string {
 	return []string{"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save"}
 }
 
-// Acceptance 5, the tidy part: a droid installation claims tidy, reads with
-// get and search, and reports a revision (applied, labelled with the job)
-// and a withdrawal (a proposal, not applied); an agent sees the proposal
-// at session start and in bounty_prime, and accepts one and declines
-// another with proposal_decide.
+// Acceptance 5, the tidy part, as 3.4 applies it (#415): a droid
+// installation claims tidy, reads with get and search, and reports a
+// revision and a withdrawal, both applied with the job's ID; no proposal
+// is made, so a session start and bounty_prime raise none. A proposal
+// left open from before 3.4 is still raised and decided with
+// proposal_decide. Reverting the job undoes both changes.
 func TestDroidTidyEndToEnd(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "tidy")
 	nameBounties(t, sig, "garden")
@@ -70,7 +71,7 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 	}
 	claimed := okResult(t, robot, "droid_claim", map[string]any{"types": []string{"tidy"}})
 	job := claimed["job"].(map[string]any)
-	if job["type"] != "tidy" || job["scope"] != "project:garden" || claimed["instructions"] == "" || asJSON(job["allowed"]) != `["revise","withdraw","propose"]` {
+	if job["type"] != "tidy" || job["scope"] != "project:garden" || claimed["instructions"] == "" || asJSON(job["allowed"]) != `["revise","withdraw","note","propose"]` {
 		t.Fatalf("claim: %v", claimed)
 	}
 	jobID := job["job_id"].(string)
@@ -87,7 +88,7 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 			"body": "Replaced by " + cedar["record_id"].(string) + ".", "reason": "superseded by a newer record"},
 		map[string]any{"kind": "withdraw", "record_id": twin["record_id"], "expected_content_heads": tc, "expected_visibility_heads": tv, "reason": "duplicate of " + cedar["record_id"].(string)},
 	}})
-	if len(report["applied"].([]any)) != 1 || len(report["proposals"].([]any)) != 1 || report["converted"] != float64(1) {
+	if len(report["applied"].([]any)) != 2 || len(report["proposals"].([]any)) != 0 || report["converted"] != float64(0) {
 		t.Fatalf("report: %v", report)
 	}
 	revision := okResult(t, agent, "get", map[string]any{"id": pine["record_id"]})["record"].(map[string]any)
@@ -95,49 +96,60 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 		t.Errorf("the fix isn't labelled: %v", revision)
 	}
 	store, _ := s.signets["/mcp"].memory.Store()
-	var writtenBy string
-	store.DB().Reader().QueryRow("SELECT w.job_id FROM revisions r JOIN writes w ON w.write_id = r.write_id WHERE r.revision_id = ?", report["applied"].([]any)[0]).Scan(&writtenBy)
-	if writtenBy != jobID {
-		t.Errorf("writes.job_id %q, want %q", writtenBy, jobID)
+	for _, id := range report["applied"].([]any) {
+		var writtenBy string
+		store.DB().Reader().QueryRow(`SELECT w.job_id FROM writes w WHERE w.write_id IN (SELECT write_id FROM revisions WHERE revision_id = ?1
+			UNION SELECT write_id FROM visibility_events WHERE event_id = ?1)`, id).Scan(&writtenBy)
+		if writtenBy != jobID {
+			t.Errorf("%s: writes.job_id %q, want %q", id, writtenBy, jobID)
+		}
 	}
-	if _, v := heads(twin["record_id"].(string)); len(v) != 0 {
-		t.Error("the withdrawal was applied")
+	if _, v := heads(twin["record_id"].(string)); len(v) != 1 {
+		t.Error("the withdrawal wasn't applied")
 	}
-	// The agent's next session on the bounty raises it.
+	if r := okResult(t, agent, "search", map[string]any{"query": "cedar again", "scope": garden}); strings.Contains(asJSON(r["records"]), twin["record_id"].(string)) {
+		t.Error("the withdrawn duplicate is still found")
+	}
+	// No proposal: the next session start and bounty_prime raise none.
+	if _, start := call(t, agent, "memory_context", map[string]any{"event": "session-start", "shape": "text", "bounty": garden}); strings.Contains(start, "proposal") {
+		t.Errorf("session start: %s", start)
+	}
+	if prime := okResult(t, agent, "bounty_prime", map[string]any{"scope": garden}); prime["proposals"] != nil {
+		t.Errorf("bounty_prime proposals: %v", prime["proposals"])
+	}
+	// Proposals left open from before 3.4 are raised and decided.
+	first := proposeWithdrawal(t, s.signets["/mcp"], cedar["record_id"].(string), memory.Scope{Kind: "project", ID: "garden"})
 	_, start := call(t, agent, "memory_context", map[string]any{"event": "session-start", "shape": "text", "bounty": garden})
 	if !strings.Contains(start, "1 upkeep proposals are open for this bounty") {
 		t.Errorf("session start: %s", start)
 	}
 	prime := okResult(t, agent, "bounty_prime", map[string]any{"scope": garden})
-	proposals := prime["proposals"].([]any)
-	if len(proposals) != 1 || proposals[0].(map[string]any)["action"].(map[string]any)["kind"] != "withdraw" {
-		t.Fatalf("bounty_prime proposals: %v", proposals)
+	if proposals, _ := prime["proposals"].([]any); len(proposals) != 1 || proposals[0].(map[string]any)["proposal_id"] != first {
+		t.Fatalf("bounty_prime proposals: %v", prime["proposals"])
 	}
-	id := proposals[0].(map[string]any)["proposal_id"].(string)
-	if d := okResult(t, agent, "proposal_decide", map[string]any{"proposal_id": id, "decision": "accept"}); d["state"] != "accepted" || d["id"] == "" {
-		t.Fatalf("accept: %v", d)
-	}
-	if _, v := heads(twin["record_id"].(string)); len(v) != 1 {
-		t.Error("the accepted withdrawal wasn't applied")
-	}
-	if r := okResult(t, agent, "search", map[string]any{"query": "cedar again", "scope": garden}); strings.Contains(asJSON(r["records"]), twin["record_id"].(string)) {
-		t.Error("the withdrawn duplicate is still found")
-	}
-	// A second job's proposal, declined.
-	pid := proposeWithdrawal(t, s.signets["/mcp"], cedar["record_id"].(string), memory.Scope{Kind: "project", ID: "garden"})
-	if d := okResult(t, agent, "proposal_decide", map[string]any{"proposal_id": pid, "decision": "decline"}); d["state"] != "declined" {
+	if d := okResult(t, agent, "proposal_decide", map[string]any{"proposal_id": first, "decision": "decline"}); d["state"] != "declined" {
 		t.Errorf("decline: %v", d)
 	}
-	if code := failCode(t, agent, "proposal_decide", map[string]any{"proposal_id": pid, "decision": "accept"}); code != "proposal.decided" {
+	if code := failCode(t, agent, "proposal_decide", map[string]any{"proposal_id": first, "decision": "accept"}); code != "proposal.decided" {
 		t.Errorf("accepting a declined proposal: %s", code)
 	}
-	// Reverting the job restores the fixed record.
+	second := proposeWithdrawal(t, s.signets["/mcp"], cedar["record_id"].(string), memory.Scope{Kind: "project", ID: "garden"})
+	if d := okResult(t, agent, "proposal_decide", map[string]any{"proposal_id": second, "decision": "accept"}); d["state"] != "accepted" || d["id"] == "" {
+		t.Fatalf("accept: %v", d)
+	}
+	if _, v := heads(cedar["record_id"].(string)); len(v) != 1 {
+		t.Error("the accepted withdrawal wasn't applied")
+	}
+	// Reverting the job undoes the revision and the withdrawal.
 	reverted, err := RevertJob(s.config, "a", jobID)
-	if err != nil || len(reverted) != 1 || reverted[0].By == "" {
+	if err != nil || len(reverted) != 2 || reverted[0].By == "" || reverted[1].By == "" {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
 	if r := okResult(t, agent, "get", map[string]any{"id": pine["record_id"]}); !strings.Contains(asJSON(r), "revert upkeep job "+jobID) {
 		t.Errorf("after revert: %v", r)
+	}
+	if r := okResult(t, agent, "search", map[string]any{"query": "cedar again", "scope": garden}); !strings.Contains(asJSON(r["records"]), twin["record_id"].(string)) {
+		t.Error("the withdrawal wasn't reverted")
 	}
 }
 
@@ -371,14 +383,21 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 		t.Errorf("prime after upkeep: %v", r)
 	}
 
-	// organisation-audit: proposals only.
+	// organisation-audit: a note, direct, and one wrapped as 3.3 sent it,
+	// both journal entries of kind droid-note (#415).
 	jobID, _ = claim("organisation-audit")
 	okResult(t, robot, "bounty_list", map[string]any{})
 	out = okResult(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{
-		map[string]any{"kind": "propose", "proposal": map[string]any{"kind": "note", "reason": "project:garden holds unrelated shed notes"}, "rationale": "a catch-all bounty"},
+		map[string]any{"kind": "note", "reason": "project:garden holds unrelated shed notes"},
+		map[string]any{"kind": "propose", "proposal": map[string]any{"kind": "note", "reason": "the shed has no bounty"}, "rationale": "a 3.3 runner"},
 	}})
-	if len(out["applied"].([]any)) != 0 || len(out["proposals"].([]any)) != 1 {
+	if len(out["applied"].([]any)) != 2 || len(out["proposals"].([]any)) != 0 {
 		t.Fatalf("audit: %v", out)
+	}
+	for _, id := range out["applied"].([]any) {
+		if e := okResult(t, agent, "get", map[string]any{"id": id}); !strings.Contains(asJSON(e), `"droid-note"`) {
+			t.Errorf("note %v: %v", id, e)
+		}
 	}
 	if code := failCode(t, robot, "droid_report", map[string]any{"job_id": jobID, "actions": []any{}}); code != "droid.not_leased" {
 		t.Errorf("reporting a done job: %s", code)
@@ -397,7 +416,7 @@ func TestDroidJobsEndToEnd(t *testing.T) {
 	if len(out["probes"].([]any)) != 2 {
 		t.Fatalf("probes: %v", out)
 	}
-	if b := okResult(t, agent, "signet_status", map[string]any{})["upkeep"].(map[string]any)["droid"].(map[string]any); b["open_proposals"] != float64(1) {
+	if b := okResult(t, agent, "signet_status", map[string]any{})["upkeep"].(map[string]any)["droid"].(map[string]any); b["open_proposals"] != float64(0) {
 		t.Errorf("backlog %v", b)
 	}
 }
