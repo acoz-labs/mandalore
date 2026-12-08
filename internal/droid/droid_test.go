@@ -75,6 +75,17 @@ func (f *fixture) as(job string) *memory.Service {
 	return m
 }
 
+// owner is the owner's service at the command line: `upkeep revert`
+// writes through it.
+func (f *fixture) owner() *memory.Service {
+	f.t.Helper()
+	m, err := f.m.As(memory.Authorship{DeviceID: f.device, Actor: "Synthetic Owner", Harness: "cli", Via: signetdb.ViaCLI})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return m
+}
+
 func (f *fixture) claim(droid string) *Job {
 	f.t.Helper()
 	if _, err := Enqueue(f.m, TypeTidy, memory.ScopeKey(garden), map[string]any{}, f.now); err != nil {
@@ -147,20 +158,21 @@ func TestQueueAndLeases(t *testing.T) {
 	}
 }
 
-// A report: a fact's revision is applied, labelled with the job and
-// reason; a decision's and a user-direction record's revisions and a
-// withdrawal are proposals; stale heads are dropped.
-func TestReportAppliesFixesAndProposesTheRest(t *testing.T) {
+// A report applies every change directly (#415): a fact's and a
+// procedure's revisions and a withdrawal, each labelled with the job and
+// reason; a wrapped change to the user's own without evidence is skipped
+// with its reason; stale heads are dropped. Nothing is proposed.
+func TestReportAppliesEveryChangeDirectly(t *testing.T) {
 	f := newFixture(t)
 	job := f.claim("droid-a")
 	fact, dec, user, dup := f.records["fact"], f.records["decision"], f.records["user"], f.records["dup"]
 	stale := revise(f.records["newer"], "Beds are cedar now")
 	stale.ContentHeads = []string{"revision-gone"}
 	withdraw := Action{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate of the newer record"}
+	wrapped := revise(dec, "Water on dry mornings")
 	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
 		revise(fact, "Beds were pine; replaced"),
-		revise(dec, "Water on dry mornings"),
-		revise(user, "Compost on Saturdays"),
+		{Kind: KindPropose, Proposal: &Proposed{Kind: KindRevise, RecordID: dec.RecordID, ContentHeads: wrapped.ContentHeads, Summary: wrapped.Summary, Body: wrapped.Body, Reason: wrapped.Reason}, Rationale: "the user waters in the morning"},
 		revise(f.records["howto"], "Oil the beds each autumn"),
 		withdraw,
 		stale,
@@ -168,9 +180,8 @@ func TestReportAppliesFixesAndProposesTheRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// tidy applies only to an older fact or project-state record: the
-	// procedure's revision is proposed too.
-	if len(out.Applied) != 1 || len(out.Proposals) != 4 || out.Converted != 4 || out.Stale != 1 {
+	if len(out.Applied) != 3 || len(out.Proposals) != 0 || out.Converted != 0 || out.Stale != 1 || len(out.Skipped) != 1 ||
+		out.Skipped[0].RecordID != dec.RecordID || !strings.Contains(out.Skipped[0].Reason, "needs evidence") {
 		t.Fatalf("outcome %+v", out)
 	}
 	store, _ := f.m.Store()
@@ -181,22 +192,29 @@ func TestReportAppliesFixesAndProposesTheRest(t *testing.T) {
 	if jobID != job.ID || reason != "upkeep: tidy: replaced by a newer record" {
 		t.Errorf("provenance %q %q", jobID, reason)
 	}
-	// Nothing proposed was applied.
-	for _, r := range []memory.Revision{dec, user, dup} {
-		if h := f.visibilityHeads(r); len(h) != 0 {
-			t.Errorf("%s has visibility decisions %v", r.RecordID, h)
-		}
+	if v, _ := f.m.VisibilityHistory(dup.RecordID, 0, 1); v.State.State != "withdrawn" {
+		t.Errorf("dup is %s", v.State.State)
+	}
+	for _, r := range []memory.Revision{dec, user} {
 		v, _ := f.m.VisibilityHistory(r.RecordID, 0, 1)
-		if len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != r.ID {
-			t.Errorf("%s was changed: %v", r.RecordID, v.State.ContentHeads)
+		if len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != r.ID || v.State.State != "visible" {
+			t.Errorf("%s was changed: %+v", r.RecordID, v.State)
 		}
 	}
-	open, err := Open(f.m, memory.ScopeKey(garden), false)
-	if err != nil || len(open) != 4 {
-		t.Fatalf("open proposals: %+v %v", open, err)
+	if open, err := Open(f.m, memory.ScopeKey(garden), true); err != nil || len(open) != 0 {
+		t.Errorf("proposals: %+v %v", open, err)
 	}
 	if _, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, f.now.Add(2*time.Minute)); !errors.Is(err, ErrNotLeased) {
 		t.Errorf("a second report on a done job: %v", err)
+	}
+	// A direct change to the user's own without evidence refuses the
+	// whole report.
+	job = f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(f.records["newer"], "Cedar"), revise(user, "Compost on Saturdays")}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "needs evidence") {
+		t.Errorf("a direct change to the user's own: %v", err)
+	}
+	if v, _ := f.m.VisibilityHistory(f.records["newer"].RecordID, 0, 1); v.State.ContentHeads[0] != f.records["newer"].ID {
+		t.Error("a refused report applied its other action")
 	}
 }
 
@@ -252,75 +270,39 @@ func TestBountyDailyLimit(t *testing.T) {
 	}
 }
 
-// Deciding: accepting a withdrawal withdraws, as the agent, with the
-// proposal in the reason; declining closes and the same action on the same
-// heads isn't proposed again; a changed target lapses; the open limit
-// drops the excess.
-func TestProposalDecisions(t *testing.T) {
-	f := newFixture(t)
-	job := f.claim("droid-a")
-	dup, dec, user := f.records["dup"], f.records["decision"], f.records["user"]
-	withdraw := Action{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate"}
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw, revise(dec, "Water on dry mornings"), revise(user, "Compost on Saturdays")}, DefaultLimits, f.now)
-	if err != nil || len(out.Proposals) != 3 {
-		t.Fatalf("report: %+v %v", out, err)
-	}
+// proposal_decide still decides a proposal left open from before 3.4, as
+// the agent that asks: a withdrawal accepted withdraws with the proposal
+// in its reason, a removal accepted hides, a decline closes, and a second
+// decision the same way returns it.
+func TestDecidingAProposalFromBefore34(t *testing.T) {
+	o := openOldSignet(t)
 	ctx := context.Background()
-	d, err := Decide(ctx, f.m, out.Proposals[0], true, f.now)
+	d, err := Decide(ctx, o.m, o.ids["proposal:withdraw"], true, o.when)
 	if err != nil || d.State != "accepted" || d.ID == "" {
 		t.Fatalf("accept: %+v %v", d, err)
 	}
-	if v, _ := f.m.VisibilityHistory(dup.RecordID, 0, 5); len(v.Events.Items) != 1 || v.Events.Items[0].Action != "withdraw" || v.Events.Items[0].Reason != "proposal "+out.Proposals[0]+": duplicate" {
+	if v, _ := o.m.VisibilityHistory(o.ids["record:dup"], 0, 5); len(v.Events.Items) != 1 || v.Events.Items[0].Action != "withdraw" ||
+		v.Events.Items[0].Reason != "proposal "+o.ids["proposal:withdraw"]+": duplicate of the cedar record" {
 		t.Errorf("withdrawal: %+v", v.Events.Items)
 	}
-	if again, err := Decide(ctx, f.m, out.Proposals[0], true, f.now); err != nil || again.State != "accepted" {
+	if again, err := Decide(ctx, o.m, o.ids["proposal:withdraw"], true, o.when); err != nil || again.State != "accepted" {
 		t.Errorf("deciding again the same way: %+v %v", again, err)
 	}
-	if _, err := Decide(ctx, f.m, out.Proposals[0], false, f.now); !errors.Is(err, ErrDecided) {
+	if _, err := Decide(ctx, o.m, o.ids["proposal:withdraw"], false, o.when); !errors.Is(err, ErrDecided) {
 		t.Errorf("deciding again the other way: %v", err)
 	}
-	if d, err := Decide(ctx, f.m, out.Proposals[1], false, f.now); err != nil || d.State != "declined" {
-		t.Fatalf("decline: %+v %v", d, err)
+	if d, err := Decide(ctx, o.m, o.ids["proposal:remove-fresh"], true, o.when); err != nil || d.State != "accepted" {
+		t.Fatalf("accepting a removal: %+v %v", d, err)
 	}
-	// The user corrects the third record: its proposal lapses.
-	scope := garden
-	if _, err := f.m.Remember(memory.Write{RecordID: user.RecordID, Supersedes: []string{user.ID}, Kind: "fact", Scope: &scope, Summary: "Compost on Mondays", Body: "Mondays.", Basis: "user-direction", Reason: "Changed"}); err != nil {
-		t.Fatal(err)
+	st, _ := o.m.RemovalState(o.ids["chaincode:fresh"])
+	if !st.Hidden || st.Removed {
+		t.Errorf("an accepted removal: %+v", st)
 	}
-	if open, _ := Open(f.m, memory.ScopeKey(garden), false); len(open) != 0 {
-		t.Errorf("a changed target still listed: %+v", open)
+	if d, err := Decide(ctx, o.m, o.ids["proposal:protected"], false, o.when); err != nil || d.State != "declined" {
+		t.Errorf("decline: %+v %v", d, err)
 	}
-	if d, err := Decide(ctx, f.m, out.Proposals[2], true, f.now); err != nil || d.State != "lapsed" {
+	if d, err := Decide(ctx, o.m, o.ids["proposal:stale"], true, o.when); err != nil || d.State != "lapsed" {
 		t.Errorf("a changed target: %+v %v", d, err)
-	}
-	v, _ := f.m.VisibilityHistory(user.RecordID, 0, 1)
-	if len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] == user.ID {
-		t.Error("a lapsed proposal was applied")
-	}
-	// The declined action isn't proposed again; the open limit holds.
-	job = f.claim("droid-a")
-	limits := DefaultLimits
-	limits.OpenProposals = 0 + 1
-	fact := f.records["fact"]
-	factWithdraw := Action{Kind: KindWithdraw, RecordID: fact.RecordID, ContentHeads: []string{fact.ID}, VisibilityHeads: f.visibilityHeads(fact), Reason: "replaced"}
-	newer := f.records["newer"]
-	newerWithdraw := Action{Kind: KindWithdraw, RecordID: newer.RecordID, ContentHeads: []string{newer.ID}, VisibilityHeads: f.visibilityHeads(newer), Reason: "replaced"}
-	// The declined action, reworded by the droid, is still a repeat.
-	reworded := revise(dec, "Water on dry mornings")
-	reworded.Reason = "the user waters in the morning now"
-	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{reworded, factWithdraw, newerWithdraw}, limits, f.now)
-	if err != nil || out.Repeated != 1 || len(out.Proposals) != 1 || out.OverOpen != 1 {
-		t.Errorf("repeat and open limit: %+v %v", out, err)
-	}
-	// The sweep lapses an open proposal whose target changed.
-	if n, err := LapseStale(f.m); err != nil || n != 0 {
-		t.Errorf("lapse sweep with nothing changed: %d %v", n, err)
-	}
-	if _, err := f.m.Remember(memory.Write{RecordID: fact.RecordID, Supersedes: []string{fact.ID}, Kind: "fact", Scope: &scope, Summary: "Beds are pine, still", Body: "Pine.", Basis: "observation", Reason: "Rechecked"}); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := LapseStale(f.m); err != nil || n != 1 {
-		t.Errorf("lapse sweep: %d %v", n, err)
 	}
 }
 
@@ -380,30 +362,16 @@ func TestRevert(t *testing.T) {
 	}
 }
 
-// An action already open is not proposed again either, and a proposed
-// revision's text is checked when it's reported, so an accepted one can
-// always be applied.
-func TestOpenRepeatsAndProposalText(t *testing.T) {
+// An action's text is checked when it's reported, wrapped or not, so a
+// change can always be written.
+func TestActionText(t *testing.T) {
 	f := newFixture(t)
-	dup := f.records["dup"]
-	withdraw := Action{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate"}
 	job := f.claim("droid-a")
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("first: %+v %v", out, err)
-	}
-	f.now = f.now.Add(TidyEvery)
-	job = f.claim("droid-a")
-	withdraw.Reason = "a duplicate, said differently"
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw}, DefaultLimits, f.now); err != nil || out.Repeated != 1 || len(out.Proposals) != 0 {
-		t.Errorf("an open action again: %+v %v", out, err)
-	}
-	f.now = f.now.Add(TidyEvery)
-	job = f.claim("droid-a")
-	empty := revise(f.records["decision"], "")
-	long := revise(f.records["decision"], "x")
+	empty := revise(f.records["fact"], "")
+	long := revise(f.records["fact"], "x")
 	long.Reason = strings.Repeat("r", memory.MaxReasonBytes)
 	for name, a := range map[string]Action{"an empty summary": empty, "a reason with no room for its prefix": long,
-		"a proposed revision without text": {Kind: KindPropose, Proposal: &Proposed{Kind: KindRevise, RecordID: f.records["fact"].RecordID, ContentHeads: []string{f.records["fact"].ID}, Reason: "r"}, Rationale: "why"}} {
+		"a wrapped revision without text": {Kind: KindPropose, Proposal: &Proposed{Kind: KindRevise, RecordID: f.records["fact"].RecordID, ContentHeads: []string{f.records["fact"].ID}, Reason: "r"}, Rationale: "why"}} {
 		if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{a}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -411,13 +379,13 @@ func TestOpenRepeatsAndProposalText(t *testing.T) {
 }
 
 // A report that fails partway applies nothing: its revision rolls back
-// with the failed proposal, and the job stays leased for a retry.
+// with the failed withdrawal, and the job stays leased for a retry.
 func TestFailedReportRollsBack(t *testing.T) {
 	f := newFixture(t)
 	job := f.claim("droid-a")
 	store, _ := f.m.Store()
 	db := store.DB().Writer()
-	if _, err := db.Exec("CREATE TRIGGER fail_proposals BEFORE INSERT ON proposals BEGIN SELECT RAISE(ABORT, 'synthetic late failure'); END"); err != nil {
+	if _, err := db.Exec("CREATE TRIGGER fail_withdrawals BEFORE INSERT ON visibility_events BEGIN SELECT RAISE(ABORT, 'synthetic late failure'); END"); err != nil {
 		t.Fatal(err)
 	}
 	fact, dup := f.records["fact"], f.records["dup"]
@@ -428,10 +396,10 @@ func TestFailedReportRollsBack(t *testing.T) {
 	if v, _ := f.m.VisibilityHistory(fact.RecordID, 0, 1); len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != fact.ID {
 		t.Error("the revision survived the failed report")
 	}
-	if _, err := db.Exec("DROP TRIGGER fail_proposals"); err != nil {
+	if _, err := db.Exec("DROP TRIGGER fail_withdrawals"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 || len(out.Proposals) != 1 {
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now); err != nil || len(out.Applied) != 2 {
 		t.Errorf("the retry: %+v %v", out, err)
 	}
 }
@@ -551,7 +519,7 @@ func TestBountyUpkeep(t *testing.T) {
 		{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: other.RecordID, ContentHeads: []string{other.ID}, MoveHeads: []string{},
 			Scope: &memory.Scope{Kind: "project", ID: "allotment"}}, Rationale: "the garden or the allotment could hold it"},
 	}, DefaultLimits, f.now)
-	if err != nil || len(out.Applied) != 3 || len(out.Proposals) != 1 {
+	if err != nil || len(out.Applied) != 3 || len(out.Skipped) != 1 || out.Skipped[0].RecordID != other.RecordID {
 		t.Fatalf("report: %+v %v", out, err)
 	}
 	if p := f.placement(loose.RecordID); p != garden {
@@ -578,7 +546,8 @@ func TestBountyUpkeep(t *testing.T) {
 	if err != nil || len(out.Applied) != 1 || out.Stale != 2 {
 		t.Fatalf("second report: %+v %v", out, err)
 	}
-	// The user directs the state; the droid's next correction is a proposal.
+	// The user directs the state; the droid's next correction needs
+	// evidence, and keeps the user's basis.
 	scope := garden
 	user, err := f.m.Remember(memory.Write{RecordID: state.RecordID, Supersedes: []string{out.Applied[0]}, Kind: "project-state", Scope: &scope,
 		Summary: "Garden: as the user says", Body: "Paused for winter.", Basis: "user-direction", Reason: "the user"})
@@ -587,44 +556,70 @@ func TestBountyUpkeep(t *testing.T) {
 	}
 	f.now = f.now.Add(UpkeepEvery)
 	job = f.claimType(TypeBountyUpkeep, key, nil)
-	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{
-		{Kind: KindState, RecordID: state.RecordID, ContentHeads: []string{user.ID}, Summary: "Garden: active", Body: "Active.", Reason: "entries"},
-	}, DefaultLimits, f.now)
-	if err != nil || len(out.Applied) != 0 || len(out.Proposals) != 1 || out.Converted != 1 {
-		t.Errorf("a user-directed state: %+v %v", out, err)
+	correct := Action{Kind: KindState, RecordID: state.RecordID, ContentHeads: []string{user.ID}, Summary: "Garden: active", Body: "Active.", Reason: "entries"}
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{correct}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a user-directed state without evidence: %v", err)
+	}
+	resumed, err := f.m.Remember(memory.Write{Kind: "fact", Scope: &scope, Summary: "Garden work resumed", Body: "Work on the garden resumed in spring.", Basis: "user-direction", Reason: "the user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	correct.Evidence = []string{resumed.RecordID}
+	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{correct}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 1 || !slices.Equal(out.Evidence[out.Applied[0]], correct.Evidence) {
+		t.Fatalf("with evidence: %+v %v", out, err)
+	}
+	if head, _ := f.head(state.RecordID); head.Summary != "Garden: active" || head.Evidence.Basis != "user-direction" ||
+		head.ChangeReason != "upkeep: bounty-upkeep: entries (evidence: "+resumed.RecordID+")" {
+		t.Errorf("the corrected state: %+v", head)
 	}
 }
 
-// organisation-audit applies nothing: only proposals, notes among them; a
-// note accepted closes it, and a filing accepted moves the record.
-func TestOrganisationAuditAppliesNothing(t *testing.T) {
+// organisation-audit applies withdrawals, filings and notes directly; it
+// can't revise. A note is a droid-note journal entry: signet-wide without
+// a record, in the record's bounty with one.
+func TestOrganisationAudit(t *testing.T) {
 	f := newFixture(t)
 	f.nameGarden()
 	loose := f.loose("Ladder rental")
 	job := f.claimType(TypeOrganisationAudit, "", nil)
-	fact := f.records["fact"]
+	fact, dup := f.records["fact"], f.records["dup"]
 	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(fact, "x")}, DefaultLimits, f.now); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("a revision in an audit: %v", err)
 	}
 	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
-		{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, Reason: "project:garden and project:allotment look like one bounty"}, Rationale: "near-duplicate names"},
-		{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &garden}, Rationale: "a record with no bounty"},
+		{Kind: KindNote, Reason: "project:garden and project:allotment look like one bounty"},
+		{Kind: KindNote, RecordID: fact.RecordID, ContentHeads: []string{fact.ID}, Reason: "pine and cedar disagree"},
+		{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &garden, Reason: "a record with no bounty"},
+		{Kind: KindPropose, Proposal: &Proposed{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: []string{}}, Rationale: "a duplicate"},
 	}, DefaultLimits, f.now)
-	if err != nil || len(out.Applied) != 0 || len(out.Proposals) != 2 {
+	if err != nil || len(out.Applied) != 4 || len(out.Proposals) != 0 {
 		t.Fatalf("audit: %+v %v", out, err)
 	}
-	if f.placement(loose.RecordID) == garden {
-		t.Error("the audit filed a record")
-	}
-	ctx := context.Background()
-	if d, err := Decide(ctx, f.m, out.Proposals[0], true, f.now); err != nil || d.State != "accepted" || d.ID != "" {
-		t.Errorf("a note: %+v %v", d, err)
-	}
-	if d, err := Decide(ctx, f.m, out.Proposals[1], true, f.now); err != nil || d.State != "accepted" || d.ID == "" {
-		t.Fatalf("a filing: %+v %v", d, err)
-	}
 	if p := f.placement(loose.RecordID); p != garden {
-		t.Errorf("accepted filing left it in %+v", p)
+		t.Errorf("filed into %+v", p)
+	}
+	if v, _ := f.m.VisibilityHistory(dup.RecordID, 0, 1); v.State.State != "withdrawn" {
+		t.Errorf("dup is %s", v.State.State)
+	}
+	notes, err := f.m.Journal("", nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range notes {
+		where := ""
+		if e.Scope != nil {
+			where = memory.ScopeKey(*e.Scope)
+		}
+		got = append(got, where+"|"+e.Kind+"|"+e.Summary)
+	}
+	slices.Sort(got)
+	want := []string{"project:garden|droid-note|pine and cedar disagree (record " + fact.RecordID + ")",
+		"|droid-note|project:garden and project:allotment look like one bounty"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("notes %q", got)
 	}
 }
 
@@ -705,75 +700,100 @@ func TestTriggers(t *testing.T) {
 	}
 }
 
-// A declined withdrawal isn't proposed again with text a withdrawal
-// doesn't use; a reworded revision is a new proposal (the note's "same
-// record, heads and text").
-func TestDeclinedWithdrawalStaysDeclined(t *testing.T) {
+// A revert sticks (#415 decision 2a): after the owner reverts a job's
+// revision, neither a revision nor a withdrawal of that record is applied
+// again (L5) until a person or an agent writes to the record; a revert of
+// another job's move of the record doesn't count as that write (L6),
+// nor does newer evidence elsewhere, nor a droid job's write.
+func TestARevertSticks(t *testing.T) {
 	f := newFixture(t)
-	dup := f.records["dup"]
-	withdraw := Action{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "duplicate"}
-	job := f.claim("droid-a")
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw}, DefaultLimits, f.now)
-	if err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("first: %+v %v", out, err)
+	f.nameGarden()
+	fact := f.records["fact"]
+	tidy := func(actions ...Action) (Outcome, error) {
+		t.Helper()
+		f.now = f.now.Add(TidyEvery)
+		job := f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+		return Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now)
 	}
-	if _, err := Decide(context.Background(), f.m, out.Proposals[0], false, f.now); err != nil {
-		t.Fatal(err)
+	withdrawOf := func(record string) Action {
+		head, heads := f.head(record)
+		v, _ := f.m.VisibilityHistory(record, 0, 1)
+		return Action{Kind: KindWithdraw, RecordID: record, ContentHeads: heads, VisibilityHeads: append([]string{}, v.State.VisibilityHeads...), Reason: "dup of " + head.Summary}
 	}
-	f.now = f.now.Add(TidyEvery)
-	job = f.claim("droid-a")
-	padded := withdraw
-	padded.Summary, padded.Body = "filler", "more filler"
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{padded}, DefaultLimits, f.now); err != nil || out.Repeated != 1 || len(out.Proposals) != 0 {
-		t.Errorf("the declined withdrawal with filler text: %+v %v", out, err)
+	reviseOf := func(record, summary string) Action {
+		head, _ := f.head(record)
+		return revise(head, summary)
 	}
-	f.now = f.now.Add(TidyEvery)
-	job = f.claim("droid-a")
-	dec := f.records["decision"]
-	first := revise(dec, "Water on dry mornings")
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{first}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("a revision: %+v %v", out, err)
-	}
-	f.now = f.now.Add(TidyEvery)
-	job = f.claim("droid-a")
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(dec, "Water at dawn")}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 || out.Repeated != 0 {
-		t.Errorf("a reworded revision: %+v %v", out, err)
-	}
-}
-
-// A proposal lapses when the user withdraws or moves its record, whatever
-// its kind: accepting a revision of a withdrawn record would otherwise put
-// a new head on it.
-func TestProposalsLapseOnWithdrawalAndMove(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	dec, user := f.records["decision"], f.records["user"]
-	job := f.claim("droid-a")
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(dec, "Water on dry mornings"), revise(user, "Compost on Saturdays")}, DefaultLimits, f.now)
-	if err != nil || len(out.Proposals) != 2 {
-		t.Fatalf("report: %+v %v", out, err)
-	}
-	if _, err := f.m.ChangeVisibility(ctx, "withdraw", memory.VisibilityWrite{RecordID: dec.RecordID, ContentHeads: []string{dec.ID}, VisibilityHeads: []string{}, Reason: "the user"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.m.Move(memory.MoveWrite{RecordID: user.RecordID, Scope: memory.Scope{Kind: "project", ID: "allotment"}, ContentHeads: []string{user.ID}, MoveHeads: []string{}, Reason: "the user"}); err != nil {
-		t.Fatal(err)
-	}
-	if open, _ := Open(f.m, memory.ScopeKey(garden), false); len(open) != 0 {
-		t.Errorf("still listed: %+v", open)
-	}
-	for _, id := range out.Proposals {
-		if d, err := Decide(ctx, f.m, id, true, f.now); err != nil || d.State != "lapsed" {
-			t.Errorf("%s: %+v %v", id, d, err)
+	skipped := func(out Outcome, err error, why string) {
+		t.Helper()
+		if err != nil || len(out.Applied) != 0 || len(out.Skipped) != 1 || !strings.Contains(out.Skipped[0].Reason, why) {
+			t.Fatalf("want skipped (%s): %+v %v", why, out, err)
 		}
 	}
-	if v, _ := f.m.VisibilityHistory(dec.RecordID, 0, 1); len(v.State.ContentHeads) != 1 || v.State.ContentHeads[0] != dec.ID {
-		t.Error("the withdrawn record gained a head")
+	// Job A revises the fact; the owner reverts it.
+	out, err := tidy(reviseOf(fact.RecordID, "Beds were pine"))
+	if err != nil || len(out.Applied) != 1 {
+		t.Fatal(out, err)
 	}
+	jobA := out.JobID
+	if _, err := Revert(f.owner(), jobA); err != nil {
+		t.Fatal(err)
+	}
+	out, err = tidy(reviseOf(fact.RecordID, "Beds were pine, again"))
+	skipped(out, err, "reverted by the owner")
+	out, err = tidy(withdrawOf(fact.RecordID))
+	skipped(out, err, "reverted by the owner")
+	// The user's own write to the record lifts it.
+	head, heads := f.head(fact.RecordID)
+	if _, err := f.m.Remember(memory.Write{RecordID: fact.RecordID, Supersedes: heads, Kind: "fact", Scope: &garden, Summary: head.Summary, Body: "Pine, rechecked.", Basis: "observation", Reason: "rechecked"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := tidy(reviseOf(fact.RecordID, "Beds were pine; replaced")); err != nil || len(out.Applied) != 1 {
+		t.Errorf("after the user's write: %+v %v", out, err)
+	}
+	// L6, on a signet-wide record: job A (an audit) withdraws it and the
+	// owner reverts that; job B (bounty-upkeep) files it into the garden
+	// and the owner reverts that too. B's revert is a write to the record,
+	// but a revert's: A's withdrawal stays refused, and so does B's
+	// filing. Newer evidence elsewhere doesn't lift either.
+	loose := f.loose("Ladder rental")
+	audit := func(a Action) (Outcome, error) {
+		t.Helper()
+		f.now = f.now.Add(AuditEvery)
+		job := f.claimType(TypeOrganisationAudit, "", nil)
+		return Report(f.as(job.ID), "droid-a", job.ID, []Action{a}, DefaultLimits, f.now)
+	}
+	out, err = audit(withdrawOf(loose.RecordID))
+	if err != nil || len(out.Applied) != 1 {
+		t.Fatal(out, err)
+	}
+	if _, err := Revert(f.owner(), out.JobID); err != nil {
+		t.Fatal(err)
+	}
+	upkeep := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	file := Action{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Reason: "the garden's"}
+	if out, err := Report(f.as(upkeep.ID), "droid-a", upkeep.ID, []Action{file}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
+		t.Fatal(out, err)
+	}
+	if r, err := Revert(f.owner(), upkeep.ID); err != nil || len(r) != 1 || r[0].By == "" || f.placement(loose.RecordID) == garden {
+		t.Fatalf("revert of the filing: %+v %v", r, err)
+	}
+	if _, err := f.m.Remember(memory.Write{Kind: "fact", Summary: "Ladders are rented weekly", Body: "Weekly.", Basis: "user-direction", Reason: "the user"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err = audit(withdrawOf(loose.RecordID))
+	skipped(out, err, "reverted by the owner")
+	f.now = f.now.Add(UpkeepEvery)
+	upkeep = f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	page, _ := f.m.HistoryPage(loose.RecordID, 0, 1)
+	file.MoveHeads = page.MoveHeads
+	out, err = Report(f.as(upkeep.ID), "droid-a", upkeep.ID, []Action{file}, DefaultLimits, f.now)
+	skipped(out, err, "reverted by the owner")
+
 }
 
 // Review fixes for bounty-upkeep and the audit: filing the user's own
-// record is a proposal; a new state record where one exists is stale, and
+// record needs no evidence; a new state record where one exists is stale, and
 // two in one report are refused; a note naming a record names its heads; a
 // probe's record must be one of the job's inputs.
 func TestJobGuards(t *testing.T) {
@@ -793,11 +813,12 @@ func TestJobGuards(t *testing.T) {
 		newState,
 		{Kind: KindFile, RecordID: pref.RecordID, ContentHeads: []string{pref.ID}, MoveHeads: []string{}, Reason: "belongs to the garden"},
 	}, DefaultLimits, f.now)
-	if err != nil || len(out.Applied) != 1 || len(out.Proposals) != 1 || out.Converted != 1 {
+	if err != nil || len(out.Applied) != 2 {
 		t.Fatalf("report: %+v %v", out, err)
 	}
-	if f.placement(pref.RecordID) == garden {
-		t.Error("the user's preference was filed without a proposal")
+	// Filing moves a record and changes nothing of it: no evidence needed.
+	if f.placement(pref.RecordID) != garden {
+		t.Error("the user's preference wasn't filed")
 	}
 	f.now = f.now.Add(UpkeepEvery)
 	job = f.claimType(TypeBountyUpkeep, key, nil)
@@ -806,17 +827,14 @@ func TestJobGuards(t *testing.T) {
 	}
 	audit := f.claimType(TypeOrganisationAudit, "", nil)
 	fact := f.records["fact"]
-	noHeads := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, RecordID: fact.RecordID, Reason: "odd"}, Rationale: "r"}
+	noHeads := Action{Kind: KindNote, RecordID: fact.RecordID, Reason: "odd"}
 	if _, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{noHeads}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a note without heads: %v", err)
 	}
 	withHeads := noHeads
-	withHeads.Proposal = &Proposed{Kind: KindNote, RecordID: fact.RecordID, ContentHeads: []string{fact.ID}, Reason: "odd"}
-	if out, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{withHeads}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 {
+	withHeads.ContentHeads = []string{fact.ID}
+	if out, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{withHeads}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
 		t.Fatalf("a note with heads: %+v %v", out, err)
-	}
-	if open, _ := Open(f.m, "", true); !slices.ContainsFunc(open, func(p Proposal) bool { return p.Action.Kind == KindNote }) {
-		t.Error("a note on a record lapsed at once")
 	}
 	probes := f.claimType(TypeProbeQuestions, "", map[string]any{"items": []string{fact.RecordID}})
 	other := f.records["newer"]
@@ -826,7 +844,7 @@ func TestJobGuards(t *testing.T) {
 }
 
 // Revert covers what bounty-upkeep applies: a filed record moves back; a
-// new state record and a bounty's name are listed with a note.
+// new state record is withdrawn; a bounty's name is listed with a note.
 func TestRevertBountyUpkeep(t *testing.T) {
 	f := newFixture(t)
 	loose := f.loose("Ladder rental")
@@ -850,23 +868,26 @@ func TestRevertBountyUpkeep(t *testing.T) {
 	if r := kinds["move"]; r.By == "" || f.placement(loose.RecordID) == garden {
 		t.Errorf("the filing wasn't reverted: %+v", r)
 	}
-	if r := kinds["revision"]; r.By != "" || !strings.Contains(r.Note, "new record") {
+	if r := kinds["new-record"]; r.By == "" {
 		t.Errorf("the new state record: %+v", r)
+	}
+	if v, _ := f.m.VisibilityHistory(kinds["new-record"].RecordID, 0, 1); v.State.State != "withdrawn" {
+		t.Errorf("the new state record is %s", v.State.State)
 	}
 	if r := kinds["label"]; r.By != "" || r.Note == "" {
 		t.Errorf("the name: %+v", r)
 	}
 	again, _ := Revert(f.m, job.ID)
 	for _, r := range again {
-		if r.Kind == "move" && !r.Already {
+		if (r.Kind == "move" || r.Kind == "new-record") && !r.Already {
 			t.Errorf("a second revert didn't see the first: %+v", r)
 		}
 	}
 }
 
 // The probe trigger: a restart's rescan doesn't queue records that have
-// probes; more than a batch waits, newest first; the open limit holds back
-// the proposing jobs but not probes.
+// probes; more than a batch waits, newest first; an open proposal holds
+// nothing back.
 func TestTriggerReviewFixes(t *testing.T) {
 	f := newFixture(t)
 	var tr Triggers
@@ -881,17 +902,17 @@ func TestTriggerReviewFixes(t *testing.T) {
 		}
 		return q
 	}
-	closed := DefaultLimits
-	closed.OpenProposals = 0 + 1
-	// One open proposal: at the limit.
-	job := f.claim("droid-a")
-	dup := f.records["dup"]
-	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindWithdraw, RecordID: dup.RecordID, ContentHeads: []string{dup.ID}, VisibilityHeads: f.visibilityHeads(dup), Reason: "dup"}}, DefaultLimits, f.now); err != nil {
+	// No open-proposal gate since 3.4 (#415): a proposal left open from
+	// before doesn't hold the jobs back, even at a limit of one.
+	store, _ := f.m.Store()
+	if _, err := store.DB().Writer().Exec(`INSERT INTO proposals (proposal_id, action, rationale, state, created_write)
+		SELECT 'proposal-synthetic', '{"kind":"note","reason":"x"}', 'r', 'open', write_id FROM writes LIMIT 1`); err != nil {
 		t.Fatal(err)
 	}
-	f.now = f.now.Add(TidyEvery + AuditEvery)
-	if q := queue(&tr, closed); q[TypeTidy] != 0 || q[TypeOrganisationAudit] != 0 || q[TypeProbeQuestions] != 1 {
-		t.Errorf("at the open limit: %v", q)
+	closed := DefaultLimits
+	closed.OpenProposals = 1
+	if q := queue(&tr, closed); q[TypeTidy] != 1 || q[TypeOrganisationAudit] != 1 || q[TypeProbeQuestions] != 1 {
+		t.Errorf("with a proposal open: %v", q)
 	}
 	// Probe the batch's records, then rescan as after a restart.
 	var items []string
@@ -941,37 +962,25 @@ func TestTriggerReviewFixes(t *testing.T) {
 	}
 }
 
-// Round 1 of #311: a note states its finding, so two findings are two
-// proposals and declining one doesn't block the other; a proposed filing
-// names a real bounty.
+// Round 1 of #311, since 3.4: a note states its finding, and two findings
+// are two journal entries; a filing names a real bounty.
 func TestNotesAndFilingScopes(t *testing.T) {
 	f := newFixture(t)
 	job := f.claimType(TypeOrganisationAudit, "", nil)
-	reasonless := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote}, Rationale: "a catch-all bounty"}
-	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{reasonless}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindNote}}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a note without its finding: %v", err)
 	}
 	loose := f.loose("Hose fittings")
 	for name, scope := range map[string]memory.Scope{"signet-wide": {Kind: "signet", ID: f.m.ID()}, "a bogus bounty": {Kind: "project", ID: "X!"}} {
-		file := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &scope}, Rationale: "r"}
+		file := Action{Kind: KindFile, RecordID: loose.RecordID, ContentHeads: []string{loose.ID}, MoveHeads: []string{}, Scope: &scope, Reason: "r"}
 		if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{file}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
 			t.Errorf("a filing to %s: %v", name, err)
 		}
 	}
-	note := func(finding string) Action {
-		return Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindNote, Reason: finding}, Rationale: "the audit"}
-	}
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("garden is a catch-all")}, DefaultLimits, f.now)
-	if err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("first: %+v %v", out, err)
-	}
-	if _, err := Decide(context.Background(), f.m, out.Proposals[0], false, f.now); err != nil {
-		t.Fatal(err)
-	}
-	f.now = f.now.Add(AuditEvery)
-	job = f.claimType(TypeOrganisationAudit, "", nil)
-	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("allotment and garden look like one bounty")}, DefaultLimits, f.now); err != nil || len(out.Proposals) != 1 || out.Repeated != 0 {
-		t.Errorf("a second finding after one was declined: %+v %v", out, err)
+	note := func(finding string) Action { return Action{Kind: KindNote, Reason: finding} }
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{note("garden is a catch-all"), note("allotment and garden look like one bounty")}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 2 {
+		t.Fatalf("two notes: %+v %v", out, err)
 	}
 }
 
@@ -1416,29 +1425,27 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	}
 }
 
-// organisation-audit lists uncited chain codes 7 days old and proposes
-// their removal; only a listed one can be proposed, a cited one never; a
-// decline holds until its citations change; a citation since lapses a
-// proposal; accepting removes text and snapshot and keeps the metadata
-// and citations (acceptance 5).
-func TestChaincodeRemovalProposals(t *testing.T) {
+// Chain-code hides (#415): the audit lists uncited chain codes past the
+// removal age; only a listed one can be hidden, directly or wrapped; a
+// hide keeps text, snapshot and metadata but stops search and serving; a
+// citation unhides in its own write; revert unhides the rest; a chain
+// code once hidden is never offered again.
+func TestChaincodeHides(t *testing.T) {
 	f := newFixture(t)
 	uncited := fixtureChaincode(t, f, "removal-chc-uncited", "Old advice on hedges.")
 	cited := fixtureChaincode(t, f, "removal-chc-cited", "Current advice on hedges.")
-	later := fixtureChaincode(t, f, "removal-chc-later", "Advice cited after the proposal.")
-	cite := func(key, id string, supersede *memory.Revision, cites []memory.CiteWrite) memory.Revision {
+	later := fixtureChaincode(t, f, "removal-chc-later", "Advice cited after the hide.")
+	stale := fixtureChaincode(t, f, "removal-chc-stale", "Advice cited before the report.")
+	cite := func(key, id string) memory.Revision {
 		t.Helper()
-		w := memory.Write{Kind: "fact", Summary: "Hedges " + key, Body: "Synthetic.", Basis: "user-direction", Reason: "Synthetic", Cites: &cites}
-		if supersede != nil {
-			w.RecordID, w.Supersedes = supersede.RecordID, []string{supersede.ID}
-		}
-		r, err := f.m.Typed().RememberIdempotent("removal-save-"+key, w)
+		cites := []memory.CiteWrite{{ChaincodeID: id}}
+		r, err := f.m.Typed().RememberIdempotent("removal-save-"+key, memory.Write{Kind: "fact", Summary: "Hedges " + key, Body: "Synthetic.", Basis: "observation", Reason: "Synthetic", Cites: &cites})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
-	cite("cited", cited, nil, []memory.CiteWrite{{ChaincodeID: cited}})
+	cite("cited", cited)
 	when := f.now.Add(memory.RemovalAge + time.Hour)
 	var tr Triggers
 	audit := func(now time.Time) *Job {
@@ -1457,100 +1464,79 @@ func TestChaincodeRemovalProposals(t *testing.T) {
 	}
 	job := audit(when)
 	listed := removalCandidates(job)
-	if !listed[uncited] || !listed[later] || listed[cited] || len(listed) != 2 {
+	if !listed[uncited] || !listed[later] || !listed[stale] || listed[cited] || len(listed) != 3 {
 		t.Fatalf("candidates %s", job.Inputs)
 	}
-	propose := func(id string) Action {
-		return Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "Nothing cites it."}
-	}
+	hide := func(id string) Action { return Action{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "Nothing cites it."} }
 	m := f.as(job.ID)
 	for name, a := range map[string]Action{
-		"not listed":     propose(cited),
-		"with a record":  {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: uncited, RecordID: f.records["fact"].RecordID}, Rationale: "x"},
-		"not a proposal": {Kind: KindRemoveChaincode, ChaincodeID: uncited},
+		"not listed":    hide(cited),
+		"with a record": {Kind: KindRemoveChaincode, ChaincodeID: uncited, RecordID: f.records["fact"].RecordID, Reason: "x"},
+		"with evidence": {Kind: KindRemoveChaincode, ChaincodeID: uncited, Evidence: []string{f.records["fact"].RecordID}, Reason: "x"},
+		"no reason":     {Kind: KindRemoveChaincode, ChaincodeID: uncited},
 	} {
 		if _, err := Report(m, "droid-a", job.ID, []Action{a}, DefaultLimits, when); !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	out, err := Report(m, "droid-a", job.ID, []Action{propose(uncited), propose(later)}, DefaultLimits, when)
-	if err != nil || len(out.Proposals) != 2 || len(out.Applied) != 0 {
-		t.Fatalf("report %+v %v", out, err)
-	}
-	// Proposed, not removed.
-	if st, _ := f.m.RemovalState(uncited); st.Removed {
-		t.Fatal("a proposal removed the chain code")
-	}
-	// Declined: not listed again while its citations stand.
-	if d, err := Decide(context.Background(), f.m, out.Proposals[0], false, when); err != nil || d.State != "declined" {
-		t.Fatalf("decline %+v %v", d, err)
-	}
-	// Cited since: the other proposal lapses when decided.
-	cite("later", later, nil, []memory.CiteWrite{{ChaincodeID: later}})
-	if d, err := Decide(context.Background(), f.m, out.Proposals[1], true, when); err != nil || d.State != "lapsed" {
-		t.Fatalf("a proposal on a chain code cited since: %+v %v", d, err)
-	}
-	when = when.Add(AuditEvery + time.Hour)
-	if job := audit(when); removalCandidates(job)[uncited] {
-		t.Fatalf("a declined candidate came back: %s", job.Inputs)
-	} else if _, err := Report(f.as(job.ID), "droid-a", job.ID, nil, DefaultLimits, when); err != nil {
-		t.Fatal(err)
-	}
-	// Its citations change (cited, then the citation dropped): listed again.
-	r := cite("uncited", uncited, nil, []memory.CiteWrite{{ChaincodeID: uncited}})
-	cite("uncited-drop", uncited, &r, []memory.CiteWrite{})
-	when = when.Add(AuditEvery + time.Hour)
-	job = audit(when)
-	if !removalCandidates(job)[uncited] {
-		t.Fatalf("citations changed, not listed: %s", job.Inputs)
-	}
-	out, err = Report(f.as(job.ID), "droid-a", job.ID, []Action{propose(uncited)}, DefaultLimits, when)
-	if err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("report %+v %v", out, err)
-	}
-	if d, err := Decide(context.Background(), f.m, out.Proposals[0], true, when); err != nil || d.State != "accepted" {
-		t.Fatalf("accept %+v %v", d, err)
-	}
-	st, _ := f.m.RemovalState(uncited)
-	view, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
-	if !st.Removed || err != nil || !view.Removed || view.Text != nil || view.SHA256 == nil || view.Title == "" || len(view.Captures) != 1 {
-		t.Fatalf("after accepting: %+v %+v %v", st, view, err)
-	}
-	if cs, _ := f.m.RevisionCitations([]string{r.ID}); len(cs[r.ID]) != 1 {
-		t.Fatalf("citations kept: %v", cs)
-	}
-	// The snapshot isn't served from now on; its bytes stay until the
-	// weekly sweep, run once its mark is past 30 days, deletes them.
-	ctx, sha := context.Background(), *view.SHA256
-	if _, err := f.m.Blob(sha); !errors.Is(err, signetdb.ErrSnapshotRemoved) {
-		t.Fatalf("served after removal: %v", err)
-	}
-	store, _ := f.m.Store()
-	if data, err := store.DB().Blob(ctx, sha); err != nil || len(data) == 0 {
-		t.Fatalf("bytes gone before the sweep: %v", err)
-	}
-	// The sweep marks it unreferenced as if 31 days ago (the delete
-	// trigger reads SQLite's own clock, so only the mark can move).
-	past, err := signetdb.Open(ctx, f.m.Root(), signetdb.Options{Now: func() time.Time { return time.Now().Add(-31 * 24 * time.Hour) }})
+	// Cited between the listing and the report: stale.
+	cite("stale", stale)
+	viewBefore, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := past.SweepBlobs(ctx)
-	past.Close()
-	if err != nil || first.Marked != 1 {
-		t.Fatalf("marking: %+v %v", first, err)
+	out, err := Report(m, "droid-a", job.ID, []Action{hide(uncited), hide(stale),
+		{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: later}, Rationale: "Nothing cites it."}}, DefaultLimits, when)
+	if err != nil || len(out.Applied) != 2 || out.Stale != 1 {
+		t.Fatalf("report %+v %v", out, err)
 	}
-	if res, err := store.DB().SweepBlobs(ctx); err != nil || first.Deleted+res.Deleted != 1 {
-		t.Fatalf("the sweep past 30 days: %+v %+v %v", first, res, err)
+	st, _ := f.m.RemovalState(uncited)
+	view, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
+	if !st.Hidden || st.Removed || err != nil || !view.Hidden || view.Text != nil || view.SHA256 == nil || view.Title != viewBefore.Title || len(view.Captures) != 1 {
+		t.Fatalf("after hiding: %+v %+v %v", st, view, err)
 	}
-	if _, err := store.DB().Blob(ctx, sha); !errors.Is(err, signetdb.ErrContentRemoved) {
-		t.Fatalf("bytes after the sweep: %v", err)
+	ctx, sha := context.Background(), *view.SHA256
+	if _, err := f.m.Blob(sha); !errors.Is(err, signetdb.ErrSnapshotRemoved) {
+		t.Fatalf("served while hidden: %v", err)
+	}
+	store, _ := f.m.Store()
+	var text int
+	store.DB().Reader().QueryRow("SELECT count(*) FROM chaincode_text WHERE chaincode_id = ?", uncited).Scan(&text)
+	if data, err := store.DB().Blob(ctx, sha); err != nil || len(data) == 0 || text != 1 {
+		t.Fatalf("bytes or text gone: %v, %d text rows", err, text)
+	}
+	// A citation unhides in its own write.
+	cite("later", later)
+	if st, _ := f.m.RemovalState(later); st.Hidden {
+		t.Fatal("a cited chain code stayed hidden")
+	}
+	// Revert unhides the rest, exactly as it was.
+	reverted, err := Revert(f.owner(), job.ID)
+	if err != nil || len(reverted) != 2 {
+		t.Fatalf("revert %+v %v", reverted, err)
+	}
+	for _, r := range reverted {
+		if r.ChaincodeID == later && (!r.Already || r.By == "") || r.ChaincodeID == uncited && (r.Already || r.By == "") {
+			t.Errorf("reverted %+v", r)
+		}
+	}
+	after, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
+	if err != nil || after.Hidden || after.Text == nil || *after.Text != *viewBefore.Text {
+		t.Fatalf("after the revert: %+v %v", after, err)
+	}
+	if data, err := f.m.Blob(sha); err != nil || len(data) == 0 {
+		t.Fatalf("not served after the revert: %v", err)
+	}
+	// Never offered again.
+	when = when.Add(AuditEvery + time.Hour)
+	if job := audit(when); removalCandidates(job)[uncited] || removalCandidates(job)[later] {
+		t.Fatalf("a hidden candidate came back: %s", job.Inputs)
 	}
 }
 
-// Capturing a chain code's page again lapses an open removal proposal:
-// an agent is about to cite it.
-func TestRecaptureLapsesRemovalProposal(t *testing.T) {
+// Capturing a chain code's page again since the listing makes its hide
+// stale: its age starts again, and an agent is about to cite it.
+func TestRecaptureMakesAHideStale(t *testing.T) {
 	f := newFixture(t)
 	id := fixtureChaincode(t, f, "recapture-chc", "Advice on pruning.")
 	when := f.now.Add(memory.RemovalAge + time.Hour)
@@ -1565,25 +1551,22 @@ func TestRecaptureLapsesRemovalProposal(t *testing.T) {
 	if err != nil || job == nil || !removalCandidates(job)[id] {
 		t.Fatalf("claim %+v %v", job, err)
 	}
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "Uncited."}}, DefaultLimits, when)
-	if err != nil || len(out.Proposals) != 1 {
-		t.Fatalf("report %+v %v", out, err)
-	}
 	u, status, text := "https://example.org/mirror", 200, "Advice on pruning."
 	if _, err := f.m.Typed().SaveChaincodeIdempotent("recapture-chc-2", memory.ChaincodeWrite{Request: "again", Kind: "page", Title: "Again", Origin: "fetched",
 		URL: &u, FinalURL: &u, Status: &status, MediaType: "text/html", Content: []byte("<p>recapture-chc</p>"), Text: &text}); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := Decide(context.Background(), f.m, out.Proposals[0], true, when); err != nil || d.State != "lapsed" {
-		t.Fatalf("accept after a recapture: %+v %v", d, err)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "Uncited."}}, DefaultLimits, f.now.Add(time.Minute))
+	if err != nil || len(out.Applied) != 0 || out.Stale != 1 {
+		t.Fatalf("report %+v %v", out, err)
 	}
-	if st, _ := f.m.RemovalState(id); st.Removed {
-		t.Fatal("removed")
+	if st, _ := f.m.RemovalState(id); st.Hidden || st.Removed {
+		t.Fatal("hidden")
 	}
 }
 
-// A droid can't name a chain code outside a removal proposal, nor dress a
-// removal with anything but its chain code (#330 PR 8 attacker pass).
+// A droid can't name a chain code outside a removal, nor dress a removal
+// with anything but its chain code and reason (#330 PR 8 attacker pass).
 func TestChaincodeIDsStayInRemovals(t *testing.T) {
 	f := newFixture(t)
 	id := fixtureChaincode(t, f, "stray-chc", "Text.")
@@ -1592,7 +1575,7 @@ func TestChaincodeIDsStayInRemovals(t *testing.T) {
 	for name, a := range map[string]Action{
 		"on a withdraw proposal": {Kind: KindPropose, Proposal: &Proposed{Kind: KindWithdraw, RecordID: rec.RecordID, ContentHeads: []string{rec.ID}, ChaincodeID: id}, Rationale: "x"},
 		"with heads":             {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id, ContentHeads: []string{rec.ID}}, Rationale: "x"},
-		"with a reason":          {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "vary the key"}, Rationale: "x"},
+		"with evidence":          {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x", Evidence: []string{rec.RecordID}},
 		"a server field":         {Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x", NewestCitation: "cit-x"},
 	} {
 		if err := validate(job, a); !errors.Is(err, ErrInvalid) {

@@ -1,7 +1,8 @@
 // Package droid is the upkeep job contract (docs/design/3.0/11-droid.md):
 // jobs queued in signet.db for an agent the owner marks as the droid, the
-// checks its reports pass before anything is applied, and the proposals
-// that wait for the user. No model runs here; the droid is any harness.
+// checks its reports pass before anything is applied, the changes it
+// applies directly (since 3.4, #415), their reversal by job, and the
+// proposals made before 3.4. No model runs here; the droid is any harness.
 package droid
 
 import (
@@ -45,7 +46,10 @@ const (
 const (
 	KindRevise   = "revise"
 	KindWithdraw = "withdraw"
-	KindPropose  = "propose"
+	// KindPropose wraps another action: before 3.4 it waited for the
+	// user; since 3.4 the wrapped action is applied as if reported
+	// directly, where the job type may make it (#415).
+	KindPropose = "propose"
 	// KindState writes or corrects the bounty's project-state record.
 	KindState = "state"
 	// KindFile moves a record with no bounty into the job's bounty.
@@ -54,24 +58,25 @@ const (
 	KindDescribe = "describe"
 	// KindProbe writes questions a record answers, or no-answer probes.
 	KindProbe = "probe"
-	// KindNote is a finding with no action to apply, proposals only: the
-	// audit's catch-all bounties, near-duplicate names and the like.
+	// KindNote is a finding with no action to apply: the audit's
+	// catch-all bounties, near-duplicate names and the like. Since 3.4 it
+	// is a journal entry of kind droid-note (#415).
 	KindNote = "note"
-	// KindRemoveChaincode, only proposed and only for one of the audit's
-	// removal candidates, removes an uncited chain code's text and
-	// snapshot (12-chain-codes.md, Removal).
+	// KindRemoveChaincode, only for one of the audit's removal
+	// candidates, hides an uncited chain code (#415): its text and
+	// snapshot stay, and a revert unhides it (12-chain-codes.md, Removal).
 	KindRemoveChaincode = "remove_chaincode"
 	// KindLabel writes a one-line context label for a puck piece.
 	KindLabel = "label"
 )
 
-// allowed lists, per job type, the action kinds a report may hold. A
-// withdrawal is allowed only as a proposal: it is converted, never
-// applied.
+// allowed lists, per job type, the action kinds a report may hold: the
+// kinds it applies directly (direct, in direct.go), and propose, whose
+// wrapped action is applied as one of them (#415).
 var allowed = map[string][]string{
-	TypeTidy:              {KindRevise, KindWithdraw, KindPropose},
-	TypeBountyUpkeep:      {KindState, KindFile, KindDescribe, KindPropose},
-	TypeOrganisationAudit: {KindPropose},
+	TypeTidy:              {KindRevise, KindWithdraw, KindNote, KindPropose},
+	TypeBountyUpkeep:      {KindState, KindFile, KindDescribe, KindNote, KindPropose},
+	TypeOrganisationAudit: {KindWithdraw, KindFile, KindRemoveChaincode, KindNote, KindPropose},
 	TypeProbeQuestions:    {KindProbe},
 	TypeFindability:       {KindLabel},
 	TypeLink:              {KindLink},
@@ -86,20 +91,28 @@ func Types() []string {
 func Allowed(jobType string) []string { return append([]string{}, allowed[jobType]...) }
 
 // Limits bound what one job, one bounty in a day and one signet may hold
-// (11-droid.md, limits). The operator sets them within Max.
+// (11-droid.md, limits). The operator sets them within Max. Revisions
+// bounds a job's direct changes and Proposals its wrapped ones (#415);
+// BountyDaily a bounty's changes in a day, SignetDaily the signet-wide
+// jobs' (the audit's). OpenProposals is unused since 3.4, and still
+// checked so a 3.3 configuration loads.
 type Limits struct {
 	Revisions     int `json:"revisions"`
 	Proposals     int `json:"proposals"`
 	BountyDaily   int `json:"bounty_daily"`
 	OpenProposals int `json:"open_proposals"`
+	SignetDaily   int `json:"signet_daily,omitempty"`
 }
 
 var (
 	// DefaultLimits are the design's.
-	DefaultLimits = Limits{Revisions: 10, Proposals: 10, BountyDaily: 20, OpenProposals: 50}
+	DefaultLimits = Limits{Revisions: 10, Proposals: 10, BountyDaily: 20, OpenProposals: 50, SignetDaily: 20}
 	// MaxLimits are the hard maximums the configuration may not exceed.
-	MaxLimits = Limits{Revisions: 50, Proposals: 50, BountyDaily: 100, OpenProposals: 200}
+	MaxLimits = Limits{Revisions: 50, Proposals: 50, BountyDaily: 100, OpenProposals: 200, SignetDaily: 100}
 )
+
+// signetDaily is the signet-wide day cap, the default when unset.
+func (l Limits) signetDaily() int { return cmp.Or(l.SignetDaily, DefaultLimits.SignetDaily) }
 
 // Validate checks limits are each within 1 and the maximum.
 func (l Limits) Validate() error {
@@ -107,7 +120,8 @@ func (l Limits) Validate() error {
 		name     string
 		got, max int
 	}{{"revisions", l.Revisions, MaxLimits.Revisions}, {"proposals", l.Proposals, MaxLimits.Proposals},
-		{"bounty_daily", l.BountyDaily, MaxLimits.BountyDaily}, {"open_proposals", l.OpenProposals, MaxLimits.OpenProposals}} {
+		{"bounty_daily", l.BountyDaily, MaxLimits.BountyDaily}, {"open_proposals", l.OpenProposals, MaxLimits.OpenProposals},
+		{"signet_daily", l.signetDaily(), MaxLimits.SignetDaily}} {
 		if c.got < 1 || c.got > c.max {
 			return fmt.Errorf("droid limit %s must be 1–%d", c.name, c.max)
 		}
@@ -167,8 +181,12 @@ type Action struct {
 	// LatestCapture, set by the server, is the chain code's newest capture
 	// when proposed: a capture since lapses the proposal.
 	LatestCapture string `json:"latest_capture,omitempty"`
+	// Evidence names, for a revise, withdraw or state correction of a
+	// record the user stated, newer records of the user's that show it
+	// outdated or contradicted (#415, rule 2).
+	Evidence []string `json:"evidence,omitempty"`
 	// Proposal and Rationale make a propose action: the action proposed
-	// (revise or withdraw) and why.
+	// and why.
 	Proposal  *Proposed `json:"proposal,omitempty"`
 	Rationale string    `json:"rationale,omitempty"`
 	// From, To, Type and Note make a link action (#407): a link from one
@@ -416,19 +434,23 @@ func load(b *memory.Batch, where string, args ...any) (*Job, error) {
 
 // Outcome is what a report did.
 type Outcome struct {
-	JobID     string   `json:"job_id"`
-	Applied   []string `json:"applied"`
+	JobID string `json:"job_id"`
+	// Applied lists every write's ID: revisions, visibility events,
+	// moves, bounty names, chain-code hides and journal entries.
+	Applied []string `json:"applied"`
+	// Proposals and Converted stay for 3.3 runners: since 3.4 no proposal
+	// is made, so they are always empty and 0 (#415).
 	Proposals []string `json:"proposals"`
-	// Converted counts actions only a proposal may make, made proposals.
-	Converted int `json:"converted"`
+	Converted int      `json:"converted"`
+	// Skipped lists the actions dropped without refusing the report, with
+	// why; Evidence maps an applied ID to the evidence its action named.
+	Skipped  []Skipped           `json:"skipped,omitempty"`
+	Evidence map[string][]string `json:"evidence,omitempty"`
 	// Stale counts actions whose heads changed, or whose record isn't one
 	// of the job's bounty's current records; dropped.
 	Stale int `json:"stale"`
-	// Repeated counts proposals the user already declined on the same
-	// heads; dropped.
+	// Repeated and OverOpen stay for 3.3 runners; always 0 since 3.4.
 	Repeated int `json:"repeated"`
-	// OverOpen counts proposals over the signet's open-proposal limit;
-	// dropped.
 	OverOpen int `json:"over_open_limit"`
 	// Probes are the probe questions written.
 	Probes []string `json:"probes"`
@@ -448,12 +470,8 @@ type target struct {
 }
 
 // targets reads the current single head of each record the actions name,
-// among the records recall could show; anything else is stale.
-func targets(m *memory.Service, actions []Action) (map[string]target, error) {
-	all, err := m.RecallableRecordsAll()
-	if err != nil {
-		return nil, err
-	}
+// among the records recall could show (all); anything else is stale.
+func targets(m *memory.Service, all map[string]memory.Revision, actions []Action) (map[string]target, error) {
 	out := map[string]target{}
 	for _, a := range actions {
 		id := inner(a).RecordID
@@ -494,13 +512,6 @@ func placed(job *Job, kind string, r memory.Revision, signetID string) bool {
 		return true
 	}
 	return where == job.Scope
-}
-
-// fixable lists, per job type, the record kinds its revisions may be
-// applied to: tidy revises an older fact or project-state record to say
-// which newer record replaces it (11-droid.md, first jobs).
-var fixable = map[string][]string{
-	TypeTidy: {"fact", "project-state"},
 }
 
 // protected reports whether a change to r may only be proposed: the user's
@@ -577,38 +588,47 @@ func validate(job *Job, a Action) error {
 		if a.Proposal == nil || !slices.Contains([]string{KindRevise, KindWithdraw, KindFile, KindNote, KindRemoveChaincode}, a.Proposal.Kind) || strings.TrimSpace(a.Rationale) == "" {
 			return fmt.Errorf("%w: a proposal needs a revise, withdraw, file, note or remove_chaincode action and a rationale", ErrInvalid)
 		}
-		p := a.Proposal
-		if p.Kind == KindRemoveChaincode {
-			// The chain code alone: nothing else would change its key.
-			if !removalCandidates(job)[p.ChaincodeID] || p.RecordID != "" || p.ContentHeads != nil || p.VisibilityHeads != nil || p.MoveHeads != nil ||
-				p.Scope != nil || p.Summary != "" || p.Body != "" || p.Reason != "" {
-				return fmt.Errorf("%w: remove_chaincode names only one of the job's removal candidates", ErrInvalid)
-			}
-		} else if p.ChaincodeID != "" {
-			return fmt.Errorf("%w: only remove_chaincode names a chain code", ErrInvalid)
+		if len(a.Evidence) > 0 {
+			return fmt.Errorf("%w: evidence belongs to a direct revise, withdraw or state action, not a proposal", ErrInvalid)
 		}
 	}
-	if a.NewestCitation != "" || a.LatestCapture != "" || (a.Kind != KindPropose && a.ChaincodeID != "") {
-		return fmt.Errorf("%w: only a proposal names a chain code", ErrInvalid)
+	if in.Kind == KindRemoveChaincode {
+		// The chain code alone: nothing else would change its key.
+		if !removalCandidates(job)[in.ChaincodeID] || in.RecordID != "" || in.ContentHeads != nil || in.VisibilityHeads != nil || in.MoveHeads != nil ||
+			in.Scope != nil || in.Summary != "" || in.Body != "" || len(a.Evidence) > 0 || a.Kind == KindRemoveChaincode && a.Proposal != nil {
+			return fmt.Errorf("%w: remove_chaincode names only one of the job's removal candidates", ErrInvalid)
+		}
+	} else if in.ChaincodeID != "" {
+		return fmt.Errorf("%w: only remove_chaincode names a chain code", ErrInvalid)
+	}
+	if a.NewestCitation != "" || a.LatestCapture != "" || in.NewestCitation != "" || in.LatestCapture != "" {
+		return fmt.Errorf("%w: newest_citation and latest_capture are the server's", ErrInvalid)
 	}
 	needsRecord := in.Kind == KindRevise || in.Kind == KindWithdraw || in.Kind == KindFile
 	switch {
 	case needsRecord && (in.RecordID == "" || len(in.ContentHeads) == 0):
 		return fmt.Errorf("%w: a %s action names a record and its current revision IDs", ErrInvalid, in.Kind)
+	case a.Kind == KindWithdraw && a.VisibilityHeads == nil:
+		return fmt.Errorf("%w: a withdraw action names the record's current visibility heads ([] for none)", ErrInvalid)
 	case in.Kind == KindState && in.RecordID != "" && len(in.ContentHeads) == 0:
 		return fmt.Errorf("%w: a state action correcting a record names its current revision IDs", ErrInvalid)
 	case in.Kind == KindFile && in.MoveHeads == nil:
 		return fmt.Errorf("%w: a file action names the record's move heads ([] for one never moved)", ErrInvalid)
-	case in.Kind == KindFile && a.Kind == KindPropose && in.Scope == nil:
-		return fmt.Errorf("%w: a proposed file names the bounty it would go to", ErrInvalid)
+	case in.Kind == KindFile && job.Type == TypeOrganisationAudit && in.Scope == nil:
+		return fmt.Errorf("%w: the audit's file action names the bounty it goes to", ErrInvalid)
+	case in.Kind == KindFile && in.Scope != nil && !bountyScope(*in.Scope):
+		return fmt.Errorf("%w: a file action names a project, account or task bounty", ErrInvalid)
+	case a.Kind == KindFile && job.Type == TypeBountyUpkeep && in.Scope != nil && memory.ScopeKey(*in.Scope) != job.Scope:
+		return fmt.Errorf("%w: a bounty-upkeep job files only into its own bounty", ErrInvalid)
 	case in.Kind == KindNote && strings.TrimSpace(in.Reason) == "":
-		// The note's text is the finding: without it every note would be
-		// the same proposal, and one declined would block every later one.
+		// The note's text is the finding.
 		return fmt.Errorf("%w: a note states its finding in reason", ErrInvalid)
-	case in.Kind == KindFile && a.Kind == KindPropose && in.Scope != nil && !bountyScope(*in.Scope):
-		return fmt.Errorf("%w: a proposed file names a project, account or task bounty", ErrInvalid)
 	case in.Kind == KindNote && in.RecordID != "" && len(in.ContentHeads) == 0:
 		return fmt.Errorf("%w: a note naming a record names its current revision IDs", ErrInvalid)
+	case len(a.Evidence) > 0 && !(a.Kind == KindRevise || a.Kind == KindWithdraw || a.Kind == KindState && a.RecordID != ""):
+		return fmt.Errorf("%w: evidence belongs to a revise, withdraw or state correction", ErrInvalid)
+	case len(a.Evidence) > MaxEvidence:
+		return fmt.Errorf("%w: at most %d evidence records", ErrInvalid, MaxEvidence)
 	case in.Kind == KindProbe && in.RecordID != "" && !slices.Contains(inputItems(job), in.RecordID):
 		return fmt.Errorf("%w: a probe's record must be one of the job's inputs", ErrInvalid)
 	case in.Kind == KindDescribe && (strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Description) == ""):
@@ -626,6 +646,13 @@ func validate(job *Job, a Action) error {
 	case strings.TrimSpace(in.Reason) == "" && strings.TrimSpace(a.Rationale) == "" && in.Kind != KindProbe && in.Kind != KindLabel:
 		return fmt.Errorf("%w: every action gives a reason", ErrInvalid)
 	}
+	seen := map[string]bool{}
+	for _, id := range a.Evidence {
+		if strings.TrimSpace(id) == "" || seen[id] || id == a.RecordID {
+			return fmt.Errorf("%w: evidence lists other records, each once", ErrInvalid)
+		}
+		seen[id] = true
+	}
 	for _, q := range in.Questions {
 		if !utf8.ValidString(q) || strings.TrimSpace(q) == "" || len(q) > maxQuestionBytes {
 			return fmt.Errorf("%w: a probe question is 1–%d bytes of UTF-8", ErrInvalid, maxQuestionBytes)
@@ -635,13 +662,18 @@ func validate(job *Job, a Action) error {
 }
 
 // Report checks a droid's report against the job's contract as a whole and
-// applies it in one transaction. m writes as the droid, with the job's ID
-// in its authorship. Nothing is applied when the report is refused:
-// another droid's or a lapsed job, a kind the job type doesn't allow, an
-// action naming a record twice, or more fixes or proposals than the job's
-// limits, or more fixes than the bounty's day allows.
+// applies it in one transaction (#415: every allowed action directly). m
+// writes as the droid, with the job's ID in its authorship. Nothing is
+// applied when the report is refused: another droid's or a lapsed job, a
+// kind the job type doesn't allow, an action naming a record twice, a
+// direct change to the user's own record without valid evidence, more
+// changes or wrapped proposals than the job's limits, or more changes than
+// the bounty's (or for a signet-wide job, the signet's) day allows. A
+// wrapped proposal the job can't make directly, or one that fails rule 2,
+// and a change the owner reverted or the user declined are skipped, with
+// a reason, and the rest applies.
 func Report(m *memory.Service, droid, jobID string, actions []Action, limits Limits, now time.Time) (Outcome, error) {
-	out := Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}, Labels: []string{}}
+	out := newOutcome(jobID)
 	var job *Job
 	err := m.Batch(func(b *memory.Batch) error {
 		var err error
@@ -684,6 +716,8 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 			name = in.ItemID
 		case in.Kind == KindRemoveChaincode:
 			name = in.ChaincodeID
+		case in.Kind == KindNote:
+			name = "" // several notes may name one record
 		}
 		if name != "" {
 			if seen[name] {
@@ -705,10 +739,12 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		return out, fmt.Errorf("%w: %d label actions, at most %d", ErrOverLimit, labels, FindabilityBatch)
 	}
 	bounty, hasBounty := bountyOf(job.Scope)
-	now0 := now.UTC()
-	dayStart := time.Date(now0.Year(), now0.Month(), now0.Day(), 0, 0, 0, 0, time.UTC)
 	err = m.Batch(func(b *memory.Batch) error {
-		ts, err := targets(m, actions)
+		recallable, err := m.RecallableRecordsAll()
+		if err != nil {
+			return err
+		}
+		ts, err := targets(m, recallable, actions)
 		if err != nil {
 			return err
 		}
@@ -721,36 +757,38 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				return err
 			}
 		}
-		type proposal struct {
-			action    Action
-			rationale string
-		}
-		var fixes []Action
-		var proposals []proposal
-		propose := func(a Action, rationale string, converted bool) {
-			if converted {
-				out.Converted++
-			}
-			proposals = append(proposals, proposal{a, rationale})
-		}
+		var fixes []fix
+		wrappedCount := 0
 		for _, a := range actions {
-			in, rationale := inner(a), a.Reason
-			if a.Kind == KindPropose {
-				rationale = a.Rationale
+			in, wrapped := inner(a), a.Kind == KindPropose
+			if wrapped && strings.TrimSpace(in.Reason) == "" {
+				in.Reason = a.Rationale
+			}
+			skip := func(reason string) {
+				out.Skipped = append(out.Skipped, Skipped{Kind: in.Kind, RecordID: in.RecordID, ChaincodeID: in.ChaincodeID, Reason: reason})
+			}
+			if wrapped && !slices.Contains(direct[job.Type], in.Kind) {
+				skip("a " + job.Type + " job doesn't " + in.Kind + "; the proposal was dropped")
+				continue
+			}
+			add := func(f fix) {
+				f.wrapped = wrapped
+				if wrapped {
+					wrappedCount++
+				}
+				fixes = append(fixes, f)
 			}
 			if in.Kind == KindRemoveChaincode {
-				// Still uncited, unremoved and old enough now; the key names
-				// its newest citation as the server reads it.
+				// Still uncited, unremoved, unhidden and old enough now.
 				st, err := m.RemovalState(in.ChaincodeID)
 				if err != nil {
 					return err
 				}
-				if !st.Exists || st.Removed || st.Cited || now.Sub(st.CapturedAt) < memory.RemovalAge {
+				if !st.Exists || st.Removed || st.Hidden || st.Cited || now.Sub(st.CapturedAt) < memory.RemovalAge {
 					out.Stale++
 					continue
 				}
-				in.NewestCitation, in.LatestCapture = st.NewestCitation, st.LatestCapture
-				propose(in, rationale, false)
+				add(fix{action: in})
 				continue
 			}
 			t, known := ts[in.RecordID]
@@ -758,181 +796,105 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 				out.Stale++
 				continue
 			}
-			// A proposal holds every head of its record as it stands, so a
-			// later withdrawal, restore or move by the user lapses it.
-			if known {
-				in.VisibilityHeads, in.MoveHeads = t.visibility, t.moves
-			}
 			switch {
-			case a.Kind == KindPropose:
-				propose(in, rationale, false)
-			case a.Kind == KindRevise && !protected(t.head) && slices.Contains(fixable[job.Type], t.head.Kind):
-				fixes = append(fixes, a)
-			case a.Kind == KindState && in.RecordID == "" && !hasBounty:
+			case in.Kind == KindNote:
+				add(fix{action: in, scope: noteScope(job, t, known)})
+				continue
+			case in.Kind == KindState && in.RecordID == "" && !hasBounty:
 				return fmt.Errorf("%w: a state action needs a bounty job", ErrInvalid)
-			case a.Kind == KindState && in.RecordID == "" && stated:
+			case in.Kind == KindState && in.RecordID == "" && stated:
 				out.Stale++ // it has a state record: correct that one
-			case a.Kind == KindState && in.RecordID == "":
-				fixes = append(fixes, a)
-			case a.Kind == KindState && t.head.Kind == "project-state" && !protected(t.head):
-				fixes = append(fixes, a)
-			case a.Kind == KindState && t.head.Kind != "project-state":
+				continue
+			case in.Kind == KindState && in.RecordID == "":
+				add(fix{action: in})
+				continue
+			case in.Kind == KindState && t.head.Kind != "project-state":
 				out.Stale++
-			case a.Kind == KindDescribe && labelled:
+				continue
+			case in.Kind == KindDescribe && labelled:
 				out.Stale++ // it has a name already
-			case a.Kind == KindFile && protected(t.head):
-				// Moving the user's own is a change to it: proposed.
-				in.Scope = &bounty
-				propose(in, rationale, true)
-			case a.Kind == KindDescribe, a.Kind == KindFile, a.Kind == KindProbe, a.Kind == KindLabel:
-				fixes = append(fixes, a)
-			default:
-				// A withdrawal, or a change to the user's own: proposed.
-				if a.Kind == KindState {
-					in.Kind = KindRevise
-				}
-				propose(in, rationale, true)
+				continue
+			case in.Kind == KindDescribe, in.Kind == KindProbe, in.Kind == KindLabel:
+				add(fix{action: in})
+				continue
 			}
+			// A change to a record: revise, state correction, withdraw or
+			// file.
+			f := fix{action: in, target: t}
+			if in.Kind == KindFile {
+				switch {
+				case hasBounty && in.Scope != nil && *in.Scope != bounty:
+					skip("a bounty-upkeep job files only into its own bounty")
+					continue
+				case hasBounty:
+					f.into = bounty
+				case in.Scope == nil:
+					skip("a file action names the bounty it goes to")
+					continue
+				default:
+					f.into = *in.Scope
+				}
+			}
+			if in.Kind != KindFile && protected(t.head) {
+				if err := checkEvidence(b, job, in.RecordID, t.head, recallable, in.Evidence); err != nil {
+					var refusal evidenceError
+					if !errors.As(err, &refusal) {
+						return err
+					}
+					if wrapped {
+						skip(refusal.msg)
+						continue
+					}
+					return fmt.Errorf("%w: %s %s: %s", ErrInvalid, in.Kind, in.RecordID, refusal.msg)
+				}
+			}
+			why, err := recordRefusals(b, in.RecordID, in.Kind)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				skip(why)
+				continue
+			}
+			add(f)
 		}
 		// Probes and labels add to what a record or piece has; they change
-		// nothing of it, so the revision limits don't count them.
+		// nothing of it, so the change limits don't count them.
 		applied := 0
 		for _, f := range fixes {
-			if f.Kind != KindProbe && f.Kind != KindLabel {
+			if !isKind(f.action.Kind, KindProbe, KindLabel) {
 				applied++
 			}
 		}
-		if applied > limits.Revisions || len(proposals) > limits.Proposals {
-			return fmt.Errorf("%w: %d fixes and %d proposals, the job allows %d and %d", ErrOverLimit, applied, len(proposals), limits.Revisions, limits.Proposals)
+		if applied-wrappedCount > limits.Revisions || wrappedCount > limits.Proposals {
+			return fmt.Errorf("%w: %d changes and %d proposals, the job allows %d and %d", ErrOverLimit, applied-wrappedCount, wrappedCount, limits.Revisions, limits.Proposals)
 		}
 		// Counted from the jobs' own outcomes: droid_jobs is small, and has
-		// what each job applied.
-		if hasBounty {
+		// what each job applied. A bounty's day, or the signet-wide jobs'.
+		if applied > 0 {
+			dayStart := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+			cap, what := limits.BountyDaily, "the bounty"
+			if !hasBounty {
+				cap, what = limits.signetDaily(), "the signet's signet-wide jobs"
+			}
 			var today int
 			if err := b.QueryRow(`SELECT COALESCE(sum(json_array_length(outcome, '$.applied')), 0) FROM droid_jobs
-				WHERE scope IS ? AND state = 'done' AND finished_at >= ?`, job.Scope, nanos(dayStart)).Scan(&today); err != nil {
+				WHERE scope IS ? AND state = 'done' AND finished_at >= ?`, nullable(job.Scope), nanos(dayStart)).Scan(&today); err != nil {
 				return err
 			}
-			if today+applied > limits.BountyDaily {
-				return fmt.Errorf("%w: the bounty has %d fixes today and the limit is %d", ErrOverLimit, today, limits.BountyDaily)
+			if today+applied > cap {
+				return fmt.Errorf("%w: %s has %d changes today and the limit is %d", ErrOverLimit, what, today, cap)
 			}
-		}
-		reason := func(r string) string { return "upkeep: " + job.Type + ": " + r }
-		inputError := func(what string, err error) error {
-			if errors.Is(err, memory.ErrInvalidInput) {
-				return fmt.Errorf("%w: %s: %v", ErrInvalid, what, err)
-			}
-			return err
 		}
 		// A describe names the bounty before the fixes that need a name
 		// (#389), wherever the report lists it.
-		rank := func(a Action) int {
-			if a.Kind == KindDescribe {
-				return 0
-			}
-			return 1
-		}
-		slices.SortStableFunc(fixes, func(a, b Action) int { return cmp.Compare(rank(a), rank(b)) })
+		slices.SortStableFunc(fixes, func(a, b fix) int {
+			return cmp.Compare(boolRank(a.action.Kind != KindDescribe), boolRank(b.action.Kind != KindDescribe))
+		})
 		for _, f := range fixes {
-			t := ts[f.RecordID]
-			switch {
-			case f.Kind == KindRevise || f.Kind == KindState && f.RecordID != "":
-				scope := t.head.Scope
-				r, err := b.Remember(memory.Write{RecordID: f.RecordID, Supersedes: []string{t.head.ID}, Kind: t.head.Kind, Scope: &scope,
-					Summary: f.Summary, Body: f.Body, Basis: "inference", Confidence: t.head.Evidence.Confidence, Volatility: t.head.Volatility,
-					Sensitivity: t.head.Sensitivity, Reason: reason(f.Reason)})
-				if err != nil {
-					return inputError("revising "+f.RecordID, err)
-				}
-				out.Applied = append(out.Applied, r.ID)
-			case f.Kind == KindState:
-				scope := bounty
-				if err := b.RequireBounty(scope); err != nil {
-					return inputError("writing the state record", err)
-				}
-				r, err := b.Remember(memory.Write{Kind: "project-state", Scope: &scope, Summary: f.Summary, Body: f.Body, Basis: "inference", Reason: reason(f.Reason)})
-				if err != nil {
-					return inputError("writing the state record", err)
-				}
-				out.Applied = append(out.Applied, r.ID)
-			case f.Kind == KindFile:
-				if err := b.RequireBounty(bounty); err != nil {
-					return inputError("filing "+f.RecordID, err)
-				}
-				mv, err := b.Move(memory.MoveWrite{RecordID: f.RecordID, Scope: bounty, ContentHeads: f.ContentHeads, MoveHeads: f.MoveHeads, Reason: reason(f.Reason)})
-				if errors.Is(err, memory.ErrStaleHeads) {
-					out.Stale++ // its moves changed
-					continue
-				}
-				if err != nil {
-					return inputError("filing "+f.RecordID, err)
-				}
-				out.Applied = append(out.Applied, mv.ID)
-			case f.Kind == KindDescribe:
-				l, err := b.NameScope(memory.ScopeLabelWrite{Scope: bounty, Name: f.Name, Description: f.Description, Reason: reason(f.Reason)})
-				if err != nil {
-					return inputError("describing the bounty", err)
-				}
-				out.Applied = append(out.Applied, l.ID)
-			case f.Kind == KindProbe:
-				ids, err := writeProbes(b, f)
-				if err != nil {
-					return err
-				}
-				out.Probes = append(out.Probes, ids...)
-			case f.Kind == KindLabel:
-				p := pieces(job)[f.ItemID]
-				err := b.LabelPiece(p, f.Label)
-				if errors.Is(err, memory.ErrStaleHeads) {
-					out.Stale++ // its text changed since the job was queued
-					continue
-				}
-				if err != nil {
-					return inputError("labelling "+f.ItemID, err)
-				}
-				out.Labels = append(out.Labels, f.ItemID)
-			}
-		}
-		var open int
-		if err := b.QueryRow("SELECT count(*) FROM proposals WHERE state = 'open'").Scan(&open); err != nil {
-			return err
-		}
-		// An action already open, or declined, isn't proposed again,
-		// however the droid words it.
-		var records []string
-		for _, p := range proposals {
-			records = append(records, p.action.RecordID)
-		}
-		known, err := knownProposals(b, records)
-		if err != nil {
-			return err
-		}
-		for _, p := range proposals {
-			action, err := json.Marshal(normalized(p.action))
-			if err != nil {
+			if err := apply(b, job, f, bounty, &out); err != nil {
 				return err
 			}
-			k := key(p.action)
-			if known[k] {
-				out.Repeated++
-				continue
-			}
-			known[k] = true
-			if open >= limits.OpenProposals {
-				out.OverOpen++
-				continue
-			}
-			write, err := b.WriteID()
-			if err != nil {
-				return err
-			}
-			id := memory.NewID("proposal")
-			if _, err := b.Exec("INSERT INTO proposals (proposal_id, job_id, scope, action, rationale, state, created_write) VALUES (?, ?, ?, ?, ?, 'open', ?)",
-				id, jobID, nullable(job.Scope), string(action), p.rationale, write); err != nil {
-				return err
-			}
-			open++
-			out.Proposals = append(out.Proposals, id)
 		}
 		outcome, _ := json.Marshal(out)
 		// Still this droid's lease, checked in the transaction that applies
@@ -948,9 +910,165 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		return nil
 	})
 	if err != nil {
-		return Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}, Labels: []string{}}, err
+		return newOutcome(jobID), err
 	}
 	return out, nil
+}
+
+// newOutcome is an empty outcome, its lists empty rather than null.
+func newOutcome(jobID string) Outcome {
+	return Outcome{JobID: jobID, Applied: []string{}, Proposals: []string{}, Probes: []string{}, Labels: []string{}}
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// fix is one action a report applies: for a change to a record, its
+// target as read; for a file, the bounty it goes into; for a note, its
+// journal's scope.
+type fix struct {
+	action  Action
+	target  target
+	into    memory.Scope
+	scope   *memory.Scope
+	wrapped bool
+}
+
+// apply writes one fix in the report's transaction and adds what it wrote
+// to out. A target that changed between the check and the write (a move,
+// a hide) counts as stale.
+func apply(b *memory.Batch, job *Job, f fix, bounty memory.Scope, out *Outcome) error {
+	a, t := f.action, f.target
+	reason := "upkeep: " + job.Type + ": " + a.Reason
+	if len(a.Evidence) > 0 {
+		reason += " (evidence: " + strings.Join(a.Evidence, ", ") + ")"
+	}
+	inputError := func(what string, err error) error {
+		if errors.Is(err, memory.ErrInvalidInput) {
+			return fmt.Errorf("%w: %s: %v", ErrInvalid, what, err)
+		}
+		return err
+	}
+	done := func(id string) {
+		out.Applied = append(out.Applied, id)
+		if len(a.Evidence) > 0 {
+			if out.Evidence == nil {
+				out.Evidence = map[string][]string{}
+			}
+			out.Evidence[id] = a.Evidence
+		}
+	}
+	switch {
+	case a.Kind == KindRevise || a.Kind == KindState && a.RecordID != "":
+		// The user's own direction stays theirs: a revision of a
+		// user-direction record, made on a newer record of theirs, keeps
+		// its basis (#415 decision 3).
+		basis := "inference"
+		if t.head.Evidence.Basis == "user-direction" {
+			basis = "user-direction"
+		}
+		// The record still came from its puck, and keeps its citations
+		// (a write with no cites carries them).
+		puck, err := puckRef(b, t.head.ID)
+		if err != nil {
+			return err
+		}
+		scope := t.head.Scope
+		r, err := b.Remember(memory.Write{RecordID: a.RecordID, Supersedes: []string{t.head.ID}, Kind: t.head.Kind, Scope: &scope,
+			Summary: a.Summary, Body: a.Body, Basis: basis, Confidence: t.head.Evidence.Confidence, Volatility: t.head.Volatility,
+			Sensitivity: t.head.Sensitivity, Reason: reason, Puck: puck})
+		if err != nil {
+			return inputError("revising "+a.RecordID, err)
+		}
+		done(r.ID)
+	case a.Kind == KindState:
+		scope := bounty
+		if err := b.RequireBounty(scope); err != nil {
+			return inputError("writing the state record", err)
+		}
+		r, err := b.Remember(memory.Write{Kind: "project-state", Scope: &scope, Summary: a.Summary, Body: a.Body, Basis: "inference", Reason: reason})
+		if err != nil {
+			return inputError("writing the state record", err)
+		}
+		done(r.ID)
+	case a.Kind == KindWithdraw:
+		// An empty list doesn't survive JSON's omitempty; the write needs
+		// it explicit.
+		v, err := b.Visibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: a.RecordID, ContentHeads: []string{t.head.ID},
+			VisibilityHeads: append([]string{}, t.visibility...), Reason: reason})
+		if errors.Is(err, memory.ErrStaleHeads) {
+			out.Stale++
+			return nil
+		}
+		if err != nil {
+			return inputError("withdrawing "+a.RecordID, err)
+		}
+		done(v.EventID)
+	case a.Kind == KindFile:
+		// A bounty is named before anything is filed into it (#389); a
+		// describe in the same report has named it by now. A wrapped
+		// filing into an unnamed bounty is dropped.
+		if err := b.RequireBounty(f.into); err != nil {
+			if f.wrapped && errors.Is(err, memory.ErrInvalidInput) {
+				out.Skipped = append(out.Skipped, Skipped{Kind: a.Kind, RecordID: a.RecordID, Reason: err.Error()})
+				return nil
+			}
+			return inputError("filing "+a.RecordID, err)
+		}
+		mv, err := b.Move(memory.MoveWrite{RecordID: a.RecordID, Scope: f.into, ContentHeads: []string{t.head.ID}, MoveHeads: append([]string{}, a.MoveHeads...), Reason: reason})
+		if errors.Is(err, memory.ErrStaleHeads) {
+			out.Stale++ // its moves changed
+			return nil
+		}
+		if err != nil {
+			return inputError("filing "+a.RecordID, err)
+		}
+		done(mv.ID)
+	case a.Kind == KindRemoveChaincode:
+		event, err := b.HideChaincode(a.ChaincodeID, reason)
+		if errors.Is(err, memory.ErrStaleHeads) {
+			out.Stale++
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		done(event)
+	case a.Kind == KindNote:
+		e, err := b.Journal(searchindex.KindDroidNote, noteText(a), f.scope)
+		if err != nil {
+			return inputError("writing the note", err)
+		}
+		done(e.ID)
+	case a.Kind == KindDescribe:
+		l, err := b.NameScope(memory.ScopeLabelWrite{Scope: bounty, Name: a.Name, Description: a.Description, Reason: reason})
+		if err != nil {
+			return inputError("describing the bounty", err)
+		}
+		done(l.ID)
+	case a.Kind == KindProbe:
+		ids, err := writeProbes(b, a)
+		if err != nil {
+			return err
+		}
+		out.Probes = append(out.Probes, ids...)
+	case a.Kind == KindLabel:
+		p := pieces(job)[a.ItemID]
+		err := b.LabelPiece(p, a.Label)
+		if errors.Is(err, memory.ErrStaleHeads) {
+			out.Stale++ // its text changed since the job was queued
+			return nil
+		}
+		if err != nil {
+			return inputError("labelling "+a.ItemID, err)
+		}
+		out.Labels = append(out.Labels, a.ItemID)
+	}
+	return nil
 }
 
 // hasLabel reports whether a bounty has a current name.
@@ -1004,34 +1122,6 @@ func hasLabel(m *memory.Service, bounty memory.Scope) (bool, error) {
 	return false, nil
 }
 
-// knownProposals are the keys of the open or declined proposals on the
-// given records.
-func knownProposals(b *memory.Batch, records []string) (map[string]bool, error) {
-	out := map[string]bool{}
-	if len(records) == 0 {
-		return out, nil
-	}
-	ids, _ := json.Marshal(records)
-	// Only the proposals on this report's records ("" for notes on none).
-	rows, err := b.Query(`SELECT action FROM proposals WHERE state IN ('open','declined')
-		AND COALESCE(json_extract(action, '$.record_id'), '') IN (SELECT value FROM json_each(?))`, string(ids))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var stored string
-		if err := rows.Scan(&stored); err != nil {
-			return nil, err
-		}
-		var a Action
-		if json.Unmarshal([]byte(stored), &a) == nil {
-			out[key(a)] = true
-		}
-	}
-	return out, rows.Err()
-}
-
 // writeProbes retires a record's current probes and writes the action's
 // questions in their place (a no-answer probe has no record).
 func writeProbes(b *memory.Batch, f Action) ([]string, error) {
@@ -1061,38 +1151,6 @@ func writeProbes(b *memory.Batch, f Action) ([]string, error) {
 		}
 	}
 	return ids, nil
-}
-
-// normalized is the exact action a proposal stores: the inner action, its
-// heads sorted, so the same action on the same heads compares equal.
-func normalized(a Action) Action {
-	a.ContentHeads, a.VisibilityHeads, a.MoveHeads = sorted(a.ContentHeads), sorted(a.VisibilityHeads), sorted(a.MoveHeads)
-	a.Proposal, a.Rationale = nil, ""
-	return a
-}
-
-// key identifies a proposed action for repeats: its kind, record and
-// heads, and for a revision its new text (a reworded revision is a new
-// proposal, as the note designs it); never the droid's wording of why, and
-// never text a withdrawal doesn't use.
-func key(a Action) string {
-	n := normalized(a)
-	if n.Kind == KindRemoveChaincode {
-		// A removal is its chain code and that chain code's newest
-		// citation when proposed: a declined one returns only when its
-		// citations change.
-		raw, _ := json.Marshal(Action{Kind: n.Kind, ChaincodeID: n.ChaincodeID, NewestCitation: n.NewestCitation})
-		return string(raw)
-	}
-	k := Action{Kind: n.Kind, RecordID: n.RecordID, ContentHeads: n.ContentHeads, VisibilityHeads: n.VisibilityHeads, MoveHeads: n.MoveHeads, Scope: n.Scope}
-	switch n.Kind {
-	case KindRevise:
-		k.Summary, k.Body = n.Summary, n.Body
-	case KindNote:
-		k.Reason = n.Reason // a note is its text
-	}
-	raw, _ := json.Marshal(k)
-	return string(raw)
 }
 
 // checkText refuses an action whose text a write would refuse later: so a
@@ -1440,102 +1498,30 @@ func openAll(m *memory.Service) ([]Proposal, error) {
 	return out, rows.Err()
 }
 
-// revertMoves moves each record a job filed back where it was, when the
-// job's move is still its only move head.
-func revertMoves(m *memory.Service, store *memory.Store, jobID, outcome string) ([]Reverted, error) {
-	rows, err := store.DB().Reader().Query(`SELECT mv.move_id, mv.record_id FROM json_each(?, '$.applied') a JOIN record_moves mv ON mv.move_id = a.value ORDER BY mv.move_id`, outcome)
-	if err != nil {
-		return nil, err
-	}
-	type pair struct{ move, record string }
-	var moves []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.move, &p.record); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		moves = append(moves, p)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
-	var out []Reverted
-	for _, mv := range moves {
-		r := Reverted{RecordID: mv.record, Kind: "move", Move: mv.move}
-		err := m.Batch(func(b *memory.Batch) error {
-			page, err := m.HistoryPage(mv.record, 0, 1)
-			if err != nil {
-				return err
-			}
-			v, err := m.VisibilityHistory(mv.record, 0, 1)
-			if err != nil {
-				return err
-			}
-			var from []memory.Scope
-			var observed []string
-			for _, e := range page.Moves {
-				if e.ID == mv.move {
-					from, observed = e.From, e.Observed
-				}
-				if len(page.MoveHeads) == 1 && e.ID == page.MoveHeads[0] && e.Reason == "revert upkeep job "+jobID {
-					r.By, r.Already = e.ID, true
-				}
-			}
-			if r.Already {
-				return nil
-			}
-			if !slices.Equal(page.MoveHeads, []string{mv.move}) || len(from) != 1 {
-				r.Note = "moved again since: left as it is"
-				return nil
-			}
-			// As for a revision: corrected since, or now the user's own, it
-			// stays where it is.
-			if !slices.Equal(sorted(v.State.ContentHeads), sorted(observed)) {
-				r.Note = "changed since: left as it is"
-				return nil
-			}
-			hist, err := m.History(mv.record)
-			if err != nil {
-				return err
-			}
-			for _, h := range hist {
-				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && protected(h) {
-					r.Note = "the user's own record now: left as it is"
-					return nil
-				}
-			}
-			back, err := b.Move(memory.MoveWrite{RecordID: mv.record, Scope: from[0], ContentHeads: v.State.ContentHeads, MoveHeads: []string{mv.move}, Reason: "revert upkeep job " + jobID})
-			if err != nil {
-				return err
-			}
-			r.By = back.ID
-			return nil
-		})
-		if err != nil {
-			return out, err
-		}
-		out = append(out, r)
-	}
-	return out, nil
-}
-
-// Reverted is what Revert did for one fix of a job.
+// Reverted is what Revert did for one change of a job.
 type Reverted struct {
-	RecordID string `json:"record_id"`
-	// Revision is the job's revision; By is the correction that undid it,
-	// empty when the record changed since and was left as is.
-	// Kind is what the job applied: a revision, a move or a label.
+	RecordID string `json:"record_id,omitempty"`
+	// Kind is what the job applied: a revision, a new record, a
+	// withdrawal, a move, a hide, a label (a bounty's name), a note, a
+	// probe, a context label or a link.
 	Kind     string `json:"kind"`
 	Revision string `json:"revision_id,omitempty"`
 	Move     string `json:"move_id,omitempty"`
 	Label    string `json:"label_id,omitempty"`
+	// Event is a withdrawal's visibility event, or a hide's event.
+	Event string `json:"event_id,omitempty"`
+	// ChaincodeID is a hidden chain code.
+	ChaincodeID string `json:"chaincode_id,omitempty"`
+	// Entry is a droid note's journal entry.
+	Entry string `json:"entry_id,omitempty"`
 	// Item is a puck piece whose context label the job wrote.
 	Item string `json:"item_id,omitempty"`
 	// Link is a link a link job applied (#407).
 	Link string `json:"link_id,omitempty"`
-	By   string `json:"reverted_by,omitempty"`
-	// Already marks one an earlier revert undid.
+	// By is the write that undid it, empty when it was left as it is.
+	By string `json:"reverted_by,omitempty"`
+	// Already marks one an earlier revert (or, for a hide, a citation)
+	// undid.
 	Already bool `json:"already_reverted,omitempty"`
 	// Note says why one was left as it is.
 	Note string `json:"note,omitempty"`
@@ -1548,21 +1534,75 @@ func cmpOr(s, def string) string {
 	return s
 }
 
-// Revert undoes what a job applied (`mandalore upkeep revert`): each
-// revision that is still its record's only current head is superseded by a
-// correction with the content it replaced, and each record it filed is
-// moved back while that move is its only move head. A record changed
-// since, a new record (withdraw it to undo) and a bounty's name are left
-// as they are and listed with a note. A link job's links are withdrawn
-// as memory_link's withdraw_job withdraws them.
+// The queries Revert reads a job's writes by (writes_by_job, then each
+// table's write index; TestRevertQueriesUseTheirIndexes).
+const (
+	sqlJobRevisions = `SELECT v.revision_id, v.record_id FROM writes w JOIN revisions v ON v.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL ORDER BY v.rowid`
+	sqlJobWithdrawals = `SELECT e.event_id, e.record_id FROM writes w JOIN visibility_events e ON e.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL AND e.action = 'withdraw' ORDER BY e.rowid`
+	sqlJobMoves = `SELECT mv.move_id, mv.record_id FROM writes w JOIN record_moves mv ON mv.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL ORDER BY mv.rowid`
+	sqlJobHides = `SELECT h.event_id, h.chaincode_id FROM writes w JOIN chaincode_hides h ON h.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL AND h.action = 'hide' ORDER BY h.rowid`
+	sqlJobBountyLabels = `SELECT l.label_id, '' FROM writes w JOIN bounty_labels l ON l.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL ORDER BY l.rowid`
+	sqlJobNotes = `SELECT j.entry_id, '' FROM writes w JOIN journal_entries j ON j.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL ORDER BY j.rowid`
+	sqlJobProbes = `SELECT p.probe_id, COALESCE(p.record_id, '') FROM writes w JOIN probe_questions p ON p.write_id = w.write_id
+		WHERE w.job_id = ? AND w.job_id IS NOT NULL ORDER BY p.rowid`
+)
+
+// JobQueries are Revert's queries, for the query-plan test.
+func JobQueries() []string {
+	return []string{sqlJobRevisions, sqlJobWithdrawals, sqlJobMoves, sqlJobHides, sqlJobBountyLabels, sqlJobNotes, sqlJobProbes}
+}
+
+// pairs reads (id, record) pairs for a job.
+func pairs(db *sql.DB, query, jobID string) ([][2]string, error) {
+	rows, err := db.Query(query, jobID)
+	if err != nil {
+		return nil, err
+	}
+	var out [][2]string
+	for rows.Next() {
+		var p [2]string
+		if err := rows.Scan(&p[0], &p[1]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, errors.Join(rows.Err(), rows.Close())
+}
+
+// Revert undoes what a job applied (`mandalore upkeep revert`, #415):
+// every write carrying the job's ID, found by that ID, so the one-time
+// step's writes for a job's old proposals are found too. Each change is
+// undone in its own transaction, while the job's write is still the
+// current state of what it changed; otherwise it is left with a note.
+//
+//   - a revision: a correction that puts back the revision it replaced,
+//     with its citations, puck reference and source origin;
+//   - a new record: withdrawn;
+//   - a withdrawal: a restore;
+//   - a move: a move back;
+//   - a hide: an unhide;
+//   - a link job's links: withdrawn, as memory_link's withdraw_job does;
+//   - a context label: withdrawn;
+//   - a bounty's name, a droid note and probe questions are left alone
+//     and listed: nothing was destroyed and there is no earlier state.
+//
+// A second run reports each undone change as already reverted.
 func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 	store, err := m.Store()
 	if err != nil {
 		return nil, err
 	}
+	db := store.DB().Reader()
 	var outcome sql.NullString
 	var jobType string
-	err = store.DB().Reader().QueryRow("SELECT type, outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&jobType, &outcome)
+	err = db.QueryRow("SELECT type, outcome FROM droid_jobs WHERE job_id = ?", jobID).Scan(&jobType, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoJob
 	}
@@ -1573,112 +1613,260 @@ func Revert(m *memory.Service, jobID string) ([]Reverted, error) {
 		// A link job applied links only: withdraw_job's rules (#407).
 		return revertLinks(m, jobID, false)
 	}
-	// What the job applied, from its outcome (droid_jobs is small).
-	rows, err := store.DB().Reader().Query(`SELECT r.revision_id, r.record_id FROM json_each(?, '$.applied') a JOIN revisions r ON r.revision_id = a.value
-		ORDER BY r.revision_id`, cmpOr(outcome.String, "{}"))
-	if err != nil {
-		return nil, err
-	}
-	type pair struct{ revision, record string }
-	var fixes []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.revision, &p.record); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		fixes = append(fixes, p)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
+	reason := RevertReason + jobID
 	out := []Reverted{}
-	for _, f := range fixes {
-		r := Reverted{RecordID: f.record, Kind: "revision", Revision: f.revision}
-		// One record at a time, under the writer lock and in one
-		// transaction: a write or another revert can't come between the
-		// check and the correction.
-		err := m.Batch(func(b *memory.Batch) error {
-			hist, err := m.History(f.record)
-			if err != nil {
-				return err
-			}
-			v, err := m.VisibilityHistory(f.record, 0, 1)
-			if err != nil {
-				return err
-			}
-			page, err := m.HistoryPage(f.record, 0, 1)
-			if err != nil {
-				return err
-			}
-			var fix, previous memory.Revision
-			for _, h := range hist {
-				if h.ID == f.revision {
-					fix = h
-				}
-			}
-			for _, h := range hist {
-				if len(fix.Supersedes) == 1 && h.ID == fix.Supersedes[0] {
-					previous = h
-				}
-			}
-			if previous.ID == "" && len(fix.Supersedes) == 0 {
-				r.Note = "a new record: withdraw it to undo it"
-				return nil
-			}
-			if !slices.Equal(v.State.ContentHeads, []string{f.revision}) || previous.ID == "" {
-				r.Note = "changed since: left as it is"
-				// Reverted already, by an earlier run, or changed since.
-				for _, h := range hist {
-					if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == "revert upkeep job "+jobID {
-						r.By, r.Already, r.Note = h.ID, true, ""
-					}
-				}
-				return nil
-			}
-			// A correction names where the record is now.
-			scope := fix.Scope
-			if page.Scope != nil {
-				scope = *page.Scope
-			}
-			undo, err := b.Remember(memory.Write{RecordID: f.record, Supersedes: []string{f.revision}, Kind: previous.Kind, Scope: &scope,
-				Summary: previous.Summary, Body: previous.Body, Basis: previous.Evidence.Basis, Confidence: previous.Evidence.Confidence,
-				Volatility: previous.Volatility, Sensitivity: previous.Sensitivity, Reason: "revert upkeep job " + jobID})
-			if err != nil {
-				return err
-			}
-			r.By = undo.ID
-			return nil
-		})
+	each := func(query string, undo func(id, owner string) (Reverted, error)) error {
+		found, err := pairs(db, query, jobID)
 		if err != nil {
-			return out, err
+			return err
 		}
-		out = append(out, r)
+		for _, p := range found {
+			r, err := undo(p[0], p[1])
+			if err != nil {
+				return err
+			}
+			out = append(out, r)
+		}
+		return nil
 	}
-	moves, err := revertMoves(m, store, jobID, cmpOr(outcome.String, "{}"))
+	if err := each(sqlJobRevisions, func(rev, record string) (Reverted, error) { return revertRevision(m, rev, record, reason) }); err != nil {
+		return out, err
+	}
+	if err := each(sqlJobWithdrawals, func(event, record string) (Reverted, error) { return revertWithdrawal(m, event, record, reason) }); err != nil {
+		return out, err
+	}
+	if err := each(sqlJobMoves, func(move, record string) (Reverted, error) { return revertMove(m, move, record, reason) }); err != nil {
+		return out, err
+	}
+	if err := each(sqlJobHides, func(event, chaincode string) (Reverted, error) { return revertHide(m, event, chaincode, reason) }); err != nil {
+		return out, err
+	}
+	if err := each(sqlJobBountyLabels, func(id, _ string) (Reverted, error) {
+		return Reverted{Kind: "label", Label: id, Note: "a bounty's name stays: rename it with bounty_save"}, nil
+	}); err != nil {
+		return out, err
+	}
+	if err := each(sqlJobNotes, func(id, _ string) (Reverted, error) {
+		return Reverted{Kind: "note", Entry: id, Note: "a droid note is a journal entry, which stays; it changed nothing"}, nil
+	}); err != nil {
+		return out, err
+	}
+	probes, err := pairs(db, sqlJobProbes, jobID)
 	if err != nil {
 		return out, err
 	}
-	out = append(out, moves...)
-	// A bounty's name has no earlier one to go back to.
-	labels, err := store.DB().Reader().Query(`SELECT l.label_id FROM json_each(?, '$.applied') a JOIN bounty_labels l ON l.label_id = a.value ORDER BY l.label_id`,
-		cmpOr(outcome.String, "{}"))
-	if err != nil {
-		return out, err
-	}
-	defer labels.Close()
-	for labels.Next() {
-		var id string
-		if err := labels.Scan(&id); err != nil {
-			return out, err
-		}
-		out = append(out, Reverted{Kind: "label", Label: id, Note: "a bounty's name stays: rename it with bounty_save"})
-	}
-	if err := labels.Err(); err != nil {
-		return out, err
+	if len(probes) > 0 {
+		out = append(out, Reverted{Kind: "probe", Note: fmt.Sprintf("%d probe questions stay: they are the droid's retrieval tests, not memory", len(probes))})
 	}
 	pieceLabels, err := revertPieceLabels(m, jobID, cmpOr(outcome.String, "{}"))
 	return append(out, pieceLabels...), err
+}
+
+// revertRevision undoes one revision: a correction putting back the
+// revision it replaced, or for a new record (a state record) a
+// withdrawal, while the job's revision is the record's only head.
+func revertRevision(m *memory.Service, revision, record, reason string) (Reverted, error) {
+	r := Reverted{RecordID: record, Kind: "revision", Revision: revision}
+	// One record at a time, under the writer lock and in one transaction:
+	// a write or another revert can't come between the check and the
+	// correction.
+	err := m.Batch(func(b *memory.Batch) error {
+		hist, err := m.History(record)
+		if err != nil {
+			return err
+		}
+		v, err := m.VisibilityHistory(record, 0, 1)
+		if err != nil {
+			return err
+		}
+		page, err := m.HistoryPage(record, 0, 1)
+		if err != nil {
+			return err
+		}
+		var fix memory.Revision
+		for _, h := range hist {
+			if h.ID == revision {
+				fix = h
+			}
+		}
+		only := slices.Equal(v.State.ContentHeads, []string{revision})
+		if len(fix.Supersedes) == 0 {
+			// A new record the job wrote: withdrawn, so a restore brings it
+			// back.
+			r.Kind = "new-record"
+			if only && v.State.State == "visible" {
+				e, err := b.Visibility(context.Background(), "withdraw", memory.VisibilityWrite{RecordID: record, ContentHeads: []string{revision},
+					VisibilityHeads: append([]string{}, v.State.VisibilityHeads...), Reason: reason})
+				if err != nil {
+					return err
+				}
+				r.By = e.EventID
+				return nil
+			}
+			if by, ok := revertEvent(b, v.State.VisibilityHeads, "withdraw", reason); ok {
+				r.By, r.Already = by, true
+				return nil
+			}
+			r.Note = "changed since: left as it is"
+			return nil
+		}
+		if !only || len(fix.Supersedes) != 1 {
+			r.Note = "changed since: left as it is"
+			// Reverted already, by an earlier run, or changed since.
+			for _, h := range hist {
+				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == reason {
+					r.By, r.Already, r.Note = h.ID, true, ""
+				}
+			}
+			return nil
+		}
+		// A correction names where the record is now.
+		scope := fix.Scope
+		if page.Scope != nil {
+			scope = *page.Scope
+		}
+		undo, err := b.RestoreRevision(record, revision, fix.Supersedes[0], scope, reason)
+		if err != nil {
+			return err
+		}
+		r.By = undo.ID
+		return nil
+	})
+	return r, err
+}
+
+// revertEvent is the visibility head that an earlier revert wrote, as an
+// event of the given action with the revert's reason.
+func revertEvent(b *memory.Batch, heads []string, action, reason string) (string, bool) {
+	if len(heads) != 1 {
+		return "", false
+	}
+	var got, why string
+	if b.QueryRow("SELECT action, reason FROM visibility_events WHERE event_id = ?", heads[0]).Scan(&got, &why) != nil {
+		return "", false
+	}
+	return heads[0], got == action && why == reason
+}
+
+// revertWithdrawal restores a record the job withdrew, while the job's
+// withdrawal is its only visibility head and its content is as the job
+// saw it.
+func revertWithdrawal(m *memory.Service, event, record, reason string) (Reverted, error) {
+	r := Reverted{RecordID: record, Kind: "withdrawal", Event: event}
+	err := m.Batch(func(b *memory.Batch) error {
+		v, err := m.VisibilityHistory(record, 0, 1)
+		if err != nil {
+			return err
+		}
+		if by, ok := revertEvent(b, v.State.VisibilityHeads, "restore", reason); ok {
+			r.By, r.Already = by, true
+			return nil
+		}
+		var observed []string
+		rows, err := b.Query("SELECT revision_id FROM visibility_event_observed WHERE event_id = ?", event)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			observed = append(observed, id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if !slices.Equal(v.State.VisibilityHeads, []string{event}) || !slices.Equal(sorted(v.State.ContentHeads), sorted(observed)) {
+			r.Note = "changed since: left as it is"
+			return nil
+		}
+		e, err := b.Visibility(context.Background(), "restore", memory.VisibilityWrite{RecordID: record, ContentHeads: v.State.ContentHeads,
+			VisibilityHeads: []string{event}, Reason: reason})
+		if err != nil {
+			return err
+		}
+		r.By = e.EventID
+		return nil
+	})
+	return r, err
+}
+
+// revertMove moves a record the job filed back where it was, while the
+// job's move is its only move head and its content is as the job saw it.
+// The user's own record goes back too: the droid moved it (#415).
+func revertMove(m *memory.Service, move, record, reason string) (Reverted, error) {
+	r := Reverted{RecordID: record, Kind: "move", Move: move}
+	err := m.Batch(func(b *memory.Batch) error {
+		page, err := m.HistoryPage(record, 0, 1)
+		if err != nil {
+			return err
+		}
+		v, err := m.VisibilityHistory(record, 0, 1)
+		if err != nil {
+			return err
+		}
+		var from []memory.Scope
+		var observed []string
+		for _, e := range page.Moves {
+			if e.ID == move {
+				from, observed = e.From, e.Observed
+			}
+			if len(page.MoveHeads) == 1 && e.ID == page.MoveHeads[0] && e.Reason == reason {
+				r.By, r.Already = e.ID, true
+			}
+		}
+		if r.Already {
+			return nil
+		}
+		if !slices.Equal(page.MoveHeads, []string{move}) || len(from) != 1 {
+			r.Note = "moved again since: left as it is"
+			return nil
+		}
+		if !slices.Equal(sorted(v.State.ContentHeads), sorted(observed)) {
+			r.Note = "changed since: left as it is"
+			return nil
+		}
+		back, err := b.Move(memory.MoveWrite{RecordID: record, Scope: from[0], ContentHeads: v.State.ContentHeads, MoveHeads: []string{move}, Reason: reason})
+		if err != nil {
+			return err
+		}
+		r.By = back.ID
+		return nil
+	})
+	return r, err
+}
+
+// revertHide unhides a chain code the job hid, while that hide is its
+// newest event. One a citation (or an earlier revert) unhid is already
+// visible.
+func revertHide(m *memory.Service, event, chaincode, reason string) (Reverted, error) {
+	r := Reverted{ChaincodeID: chaincode, Kind: "hide", Event: event}
+	err := m.Batch(func(b *memory.Batch) error {
+		id, err := b.UnhideChaincode(chaincode, event, reason)
+		if errors.Is(err, memory.ErrStaleHeads) {
+			var head string
+			var parent sql.NullString
+			err := b.QueryRow(`SELECT h.event_id, h.parent_id FROM chaincode_hides h WHERE h.chaincode_id = ?
+				AND NOT EXISTS (SELECT 1 FROM chaincode_hides c WHERE c.parent_id = h.event_id)`, chaincode).Scan(&head, &parent)
+			if err != nil {
+				return err
+			}
+			if parent.String == event {
+				r.By, r.Already, r.Note = head, true, "already visible"
+				return nil
+			}
+			r.Note = "hidden or unhidden again since: left as it is"
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.By = id
+		return nil
+	})
+	return r, err
 }
 
 // revertPieceLabels withdraws each context label a findability job wrote
@@ -1883,7 +2071,9 @@ func (t *Triggers) Scan(m *memory.Service) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	rows, err = db.Query(`SELECT j.rowid, j.scope, w.at FROM journal_entries j JOIN writes w ON w.write_id = j.write_id
+	// Only entries no droid job wrote: the droid's own notes (#415) never
+	// queue its next job.
+	rows, err = db.Query(`SELECT j.rowid, j.scope, w.at, w.job_id IS NULL FROM journal_entries j JOIN writes w ON w.write_id = j.write_id
 		WHERE j.rowid > ? AND j.scope IS NOT NULL ORDER BY j.rowid`, t.journal)
 	if err != nil {
 		return err
@@ -1892,11 +2082,14 @@ func (t *Triggers) Scan(m *memory.Service) error {
 	for rows.Next() {
 		var rowid, at int64
 		var scope string
-		if err := rows.Scan(&rowid, &scope, &at); err != nil {
+		var ours bool
+		if err := rows.Scan(&rowid, &scope, &at, &ours); err != nil {
 			return err
 		}
 		t.journal = rowid
-		t.entries[scope] = append(t.entries[scope], at)
+		if ours {
+			t.entries[scope] = append(t.entries[scope], at)
+		}
 	}
 	return rows.Err()
 }
@@ -1927,11 +2120,6 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		}
 		return err
 	}
-	var open int
-	if err := db.QueryRow("SELECT count(*) FROM proposals WHERE state = 'open'").Scan(&open); err != nil {
-		return out, err
-	}
-	proposing := open < limits.OpenProposals
 	// A bounty's trigger is spent only by a job that finishes done; a
 	// failed job's part of it (the writes before the job was created)
 	// comes back RetryAfter after the failure (#413).
@@ -1947,7 +2135,7 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		switch {
 		case latest <= h.done:
 			delete(t.tidy, scope) // tidied since
-		case !proposing || h.newest > nanos(now.Add(-TidyEvery)) || h.waiting(latest, retry):
+		case h.newest > nanos(now.Add(-TidyEvery)) || h.waiting(latest, retry):
 			// Not due yet.
 		default:
 			if err := enqueue(TypeTidy, scope, map[string]any{}); err != nil {
@@ -1960,14 +2148,14 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		since := slices.DeleteFunc(times, func(at int64) bool { return at <= t.state[scope] || at <= h.done })
 		t.entries[scope] = since
 		due := slices.DeleteFunc(slices.Clone(since), func(at int64) bool { return h.waiting(at, retry) })
-		if len(due) < UpkeepEntries || !proposing || h.newest > nanos(now.Add(-UpkeepEvery)) {
+		if len(due) < UpkeepEntries || h.newest > nanos(now.Add(-UpkeepEvery)) {
 			continue
 		}
 		if err := enqueue(TypeBountyUpkeep, scope, map[string]any{"journal_entries": len(since)}); err != nil {
 			return out, err
 		}
 	}
-	if proposing {
+	{
 		at, ok, err := last(TypeOrganisationAudit, "")
 		if err != nil {
 			return out, err

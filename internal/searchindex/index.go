@@ -120,8 +120,12 @@ func recordItems(ctx context.Context, q Reader, recordID string) ([]item, error)
 	return out, nil
 }
 
+// KindDroidNote is the journal kind of the droid's notes (#415): upkeep
+// findings, not memory, so they get no search piece.
+const KindDroidNote = "droid-note"
+
 // journalItem is a journal entry's one piece. Entries have a kind and a
-// summary and are never withdrawn.
+// summary and are never withdrawn. A droid note has none.
 func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) {
 	it := item{ItemID: entryID + "#0", OwnerID: entryID, Class: ClassJournal}
 	err := q.QueryRowContext(ctx, "SELECT scope, kind, summary FROM journal_entries WHERE entry_id = ?", entryID).Scan(&it.Scope, &it.Kind, &it.Summary)
@@ -130,6 +134,9 @@ func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if it.Kind.String == KindDroidNote {
+		return nil, nil
 	}
 	it.Identifiers = strings.TrimSpace(entryID + " " + scopeID(it.Scope))
 	return []item{it}, nil
