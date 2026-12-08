@@ -122,21 +122,26 @@ action is **skipped**, listed in the outcome's `skipped` with the reason
 report, when its record has:
 
 - a revert of a droid change of the same group: a revision (revise or
-  state correction), a withdrawal, or a move (file). A revert's writes
-  are found by their change reason `revert upkeep job <id>` on the
-  record's own revisions, visibility events and moves, read by the
+  state correction), a withdrawal, or a move (file). A reverted
+  revision also blocks a withdrawal of that record (plan review L5): the
+  owner kept the record's content, so withdrawing it is the same "no" by
+  another route. A revert's write is one on the record's own revisions,
+  visibility events or moves whose change reason is `revert upkeep job
+  <id>` and whose write is via `cli` with no `job_id` (L4), read by the
   existing per-record indexes; or
 - a declined proposal of the same group on that record (the `proposals`
   table is frozen after the step: no new proposals are made, so this
   is one read of a small, fixed table per report, as `knownProposals`
   read it).
 
-The skip lifts once the record has a write of its own after the revert
-or decline that no droid job made (the user or an agent corrected,
-restored or moved it since), or when the action names evidence written
-after the revert or decline (decision 2's rules, whatever the record's
-basis). A record the user has touched since is a new decision; anything
-else is the same "no". For chain codes, a declined removal proposal
+The skip lifts only when the record itself gets a qualifying write after
+the revert or decline: a revision, visibility event or move on that
+record, written via `mcp`, `page` or `cli` with no `job_id` (L4), so the
+user or an agent corrected, withdrew, restored or moved it since.
+Adoption syncs and system writes don't count, and neither does newer
+evidence elsewhere (plan review M6): evidence written after the "no" is
+just as much the droid's judgement as before it. A record the user has
+touched since is a new decision; anything else is the same "no". For chain codes, a declined removal proposal
 counts as an unhide does: the scan never offers it again (decision 4).
 
 `knownProposals` and `key` stay, narrowed to declined proposals.
@@ -498,8 +503,12 @@ with an injected clock, logs kept outside the repository.
   withdraw and file: after `upkeep revert`, the next job's same action is
   skipped with "reverted by the owner"; after a declined proposal (made on
   3.3.2's code, then the upgrade), skipped with "declined by the user";
-  each lifts after a user's own write to the record, and with evidence
-  newer than the revert or decline; the rest of the report applies.
+  each lifts after a qualifying write to the record (an agent's
+  revision, withdrawal or move via MCP), and does **not** lift for an
+  action naming evidence newer than the revert or decline, nor after an
+  adoption sync or system write; the rest of the report applies. After a
+  reverted revision, the next job's withdrawal of that record is skipped
+  until a qualifying write (L5).
 - **Candidates (M2):** 250 chain codes hidden and unhidden through real
   audit reports and reverts, older than one real candidate: the next
   audit's inputs hold the candidate; a declined removal's chain code is
@@ -626,3 +635,10 @@ found five mediums and three lows.
 - **M5** (write-ID indexes): decision 7, Cost; Files that change.
 - **L1, L2** (narrowings of C2 and B2): Requester rulings.
 - **L3** (the open-proposal gate on queueing): decision 9.
+
+Scoped confirmation, [plan review 2](https://github.com/acoz-labs/mandalore/pull/417#issuecomment-7504441275):
+
+- **M6** (evidence lifted a revert or decline): dropped; decision 2a,
+  Proof.
+- **L4** (what counts as a lifting write, and as a revert): decision 2a.
+- **L5** (a reverted revision blocks a withdrawal): decision 2a, Proof.
