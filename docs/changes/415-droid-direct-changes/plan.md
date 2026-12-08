@@ -51,7 +51,18 @@ and file; rule 2 applies everywhere; bounty-scoped jobs keep their scope.
   the named record's bounty, or signet-wide when the record has none or
   no record is named (`journal_entries.scope` may be NULL, and 3.3's
   journal reads accept a NULL scope). Its summary is the note's reason,
-  its write carries the job ID. Nothing else changes.
+  its write carries the job ID.
+  - **Not memory (plan review M4).** A `droid-note` is an upkeep
+    finding, not something the user or an agent established, so it isn't
+    search-indexed (`journalItem` returns no piece for it), and
+    `search` and `memory_context` never serve it. `bounty_prime`'s recent
+    journal lists it with its kind `droid-note`, so an agent starting on
+    the bounty sees the droid's findings labelled as the droid's;
+    `upkeep_changes` lists it too.
+  - **Not a trigger.** The bounty-upkeep trigger counts only journal
+    entries whose write has no `job_id`, so the droid's notes never queue
+    its own next job, and a bounty-upkeep job's journal inputs leave them
+    out.
 - **`remove_chaincode` becomes a hide** (requester ruling; decision 4).
   It may name only one of the job's removal candidates, and is applied
   only if the chain code still exists, isn't hidden or removed, nothing
@@ -103,6 +114,33 @@ and file; rule 2 applies everywhere; bounty-scoped jobs keep their scope.
   (evidence: record-…)`, which every reader of history already shows, and
   the outcome's `evidence` map, which the listing reads.
 
+### 2a. A revert or a decline sticks (plan review M1)
+
+The owner's "no" holds for record changes as it does for hides. An
+action is **skipped**, listed in the outcome's `skipped` with the reason
+"reverted by the owner" or "declined by the user", never refusing the
+report, when its record has:
+
+- a revert of a droid change of the same group: a revision (revise or
+  state correction), a withdrawal, or a move (file). A revert's writes
+  are found by their change reason `revert upkeep job <id>` on the
+  record's own revisions, visibility events and moves, read by the
+  existing per-record indexes; or
+- a declined proposal of the same group on that record (the `proposals`
+  table is frozen after the step: no new proposals are made, so this
+  is one read of a small, fixed table per report, as `knownProposals`
+  read it).
+
+The skip lifts once the record has a write of its own after the revert
+or decline that no droid job made (the user or an agent corrected,
+restored or moved it since), or when the action names evidence written
+after the revert or decline (decision 2's rules, whatever the record's
+basis). A record the user has touched since is a new decision; anything
+else is the same "no". For chain codes, a declined removal proposal
+counts as an unhide does: the scan never offers it again (decision 4).
+
+`knownProposals` and `key` stay, narrowed to declined proposals.
+
 ### 3. How a revised record of the user's own reads (B6)
 
 A droid revision of a record whose head is `user-direction` keeps basis
@@ -151,8 +189,18 @@ other records keep today's basis `inference`.
   again. Findability doesn't offer a hidden chain code's pieces and
   refuses to label one, as for a removed one.
 - **Reverted hides stay.** After a hide is reverted (or a chain code
-  unhidden any way), the audit never offers it again (any unhide event
-  takes it out of the candidates): the owner has decided.
+  unhidden any way), the audit never offers it again: the owner has
+  decided.
+- **The exclusion is in the scan's SQL (plan review M2).**
+  `sqlRemovalScan` stops reading after 220 rows, oldest first, so a Go
+  skip would let hidden and once-unhidden chain codes fill those rows
+  for good (about 11 audits at the cap of 20). The scan gains `AND NOT
+  EXISTS (SELECT 1 FROM chaincode_hides h WHERE h.chaincode_id =
+  c.chaincode_id)`, read through `chaincode_hides_by_chaincode`, and
+  `AND c.chaincode_id NOT IN (SELECT value FROM json_each(?2))` for the
+  chain codes of declined removal proposals, read once per scan from the
+  frozen `proposals` table. The Go `skip` goes. A query-plan test checks
+  the index is used.
 - **Chain codes removed before 3.4** keep their removal row and have no
   text; nothing changes for them, and their blobs go as today. They are
   "removed before 3.4" in every reader. A revert can't reach them: the
@@ -274,8 +322,14 @@ of the cycle can't arise; the test covers it anyway.
   - new state record, note, describe, probe, label: after only.
 - **Cost:** one indexed range read of `writes` by time where `job_id IS
   NOT NULL` (a partial index; the query repeats its condition, so SQLite
-  uses it), then each change by its table's write index. Measured in the
-  PR on writes made by real reports.
+  uses it), then each change by its table's write index. Today only
+  `revisions`, `visibility_events` and `record_moves` have one, so step
+  10 adds `<table>_by_write` on `bounty_labels`, `record_links`,
+  `link_events`, `context_labels`, `probe_questions`, `journal_entries`
+  and `chaincode_hides` (plan review M5); revert by job reads the same
+  indexes. A query-plan test (`indexed`, as #392's) checks every query
+  the listing and revert run. Measured in the PR on writes made by real
+  reports.
 
 ### 8. Creed, `memory_context` and `bounty_prime`
 
@@ -310,7 +364,9 @@ of the cycle can't arise; the test covers it anyway.
   jobs' `applied` since midnight UTC.
 - `proposals` and `open_proposals` stay valid configuration and keep
   their checks, so a 3.3 config file loads; `open_proposals` is no longer
-  used. A config that sets `signet_daily` won't load on 3.3.x (an unknown
+  used. Queueing tidy, bounty-upkeep and audit jobs no longer waits on
+  the open-proposal count (`proposing` in `Triggers.Queue` goes; plan
+  review L3). A config that sets `signet_daily` won't load on 3.3.x (an unknown
   field); the release notes say so.
 
 ## Files that change
@@ -319,7 +375,10 @@ of the cycle can't arise; the test covers it anyway.
   `evidence` on `Action`, the outcome fields, direct withdraw, hide and
   note, the caps, `Revert` by job ID for every kind, the one-time step
   (replacing `LapseStale`), `Decide`'s removal as a hide, the audit's
-  candidate skip; `fixable` and `knownProposals` go.
+  candidate exclusion moved into the scan's SQL, the skip rule for
+  reverted and declined changes (decision 2a), the bounty-upkeep trigger
+  without droid notes, the queue's open-proposal gate removed; `fixable`
+  goes.
 - `internal/droid/changes.go` (new): the listing.
 - `internal/memory`: `chaincode_hides` writes (hide, unhide, the
   `unhideCited` helper) and every reader in decision 4's table; the
@@ -327,7 +386,9 @@ of the cycle can't arise; the test covers it anyway.
 - `internal/searchindex/items4.go`: hidden chain codes aren't indexed.
 - `internal/signetdb`: step 10 (`chaincode_hides` with triggers and key
   guard, `writes_by_job` and `writes_by_droid_time` partial indexes,
-  `journal_entries_by_write`), `tablesAddedBy`, `ServedBlob`.
+  the write-ID indexes of decision 7), `tablesAddedBy`, `ServedBlob`.
+- `internal/searchindex/index.go`: a `droid-note` journal entry gets no
+  piece.
 - `internal/backup`: the drill's table map and hand rollback.
 - `internal/server`: `droid.go` (report outcome, release unchanged,
   instructions, `proposalDecide`, `bountyPrime`), `tools.go` and
@@ -354,8 +415,11 @@ of the cycle can't arise; the test covers it anyway.
 | `Open` | `bounty_prime`, `proposalLines` | unchanged; empty after the step |
 | `LapseStale` | upkeep | replaced by the step |
 | the proposals count | upkeep health, `Queue`'s `Open` | shown only while non-zero |
-| `knownProposals`, `key` | report | deleted (no proposals made) |
-| `removalCandidates`, audit candidate skip | report, `auditCandidates` | skip hidden and once-unhidden chain codes; skips by open or declined proposal go |
+| `knownProposals`, `key` | report | narrowed to declined proposals, for decision 2a |
+| `removalCandidates`, audit candidate skip | report, `auditCandidates` | hidden, once-unhidden and declined chain codes excluded in `sqlRemovalScan` itself; the Go skip goes |
+| journal trigger scan (`Triggers.Scan`) | upkeep | entries whose write has a `job_id` don't count |
+| `journalItem` (search index) | every journal write, reindex | no piece for `droid-note` |
+| `Triggers.Queue`'s `proposing` gate | upkeep | removed |
 | citation writes (`putCitations`) | `memory_save`, `puck_save`, bookmark import, revert | gain `unhideCited` |
 | `refusedToDroid` | the call path | unchanged: the droid still writes only through `droid_report` |
 | backup drill tables | drill | gains `chaincode_hides` |
@@ -430,6 +494,20 @@ with an injected clock, logs kept outside the repository.
   captured since lapsed; a crash after N proposals (an injected failure)
   then a rerun finishes the rest with no duplicate; revert of the
   original job finds the step's writes.
+- **A "no" sticks (M1):** for each of revise, state correction,
+  withdraw and file: after `upkeep revert`, the next job's same action is
+  skipped with "reverted by the owner"; after a declined proposal (made on
+  3.3.2's code, then the upgrade), skipped with "declined by the user";
+  each lifts after a user's own write to the record, and with evidence
+  newer than the revert or decline; the rest of the report applies.
+- **Candidates (M2):** 250 chain codes hidden and unhidden through real
+  audit reports and reverts, older than one real candidate: the next
+  audit's inputs hold the candidate; a declined removal's chain code is
+  never offered; the scan's query plan uses `chaincode_hides_by_chaincode`.
+- **Droid notes (M4):** five `droid-note` entries in a bounty don't queue
+  a bounty-upkeep job and aren't in its inputs; five agent entries do;
+  `search` and `memory_context` don't return a note; `bounty_prime` lists
+  it with kind `droid-note`.
 - **The listing** (acceptance 4): since a time, every kind, before and
   after, evidence, `reverted_by`, paging.
 - **Chain codes:** the cycle in both orders; every row of decision 4's
@@ -460,6 +538,9 @@ upgrade is lost, the droid's included. In the restored signet:
 
 A config file that sets `signet_daily` must drop it before 3.3.x loads it.
 
+The requester accepted this (M3): they check the candidate on a copy of
+live data before the go and watch the first hour after the swap.
+
 ## Requester rulings
 
 Relayed by the lead, final:
@@ -479,6 +560,21 @@ Relayed by the lead, final:
   signet-wide cap starts at 20 a day.
 - **C4:** a `propose` action is unwrapped into the direct action it
   wraps, under rule 2.
+- **M3 (plan review):** option (a), the new table in schema step 10.
+  Rollback to 3.3.x by snapshot only is accepted: the requester checks
+  the candidate on a copy of live data before the go and watches the
+  first hour after the swap (Rollback).
+
+Narrowings of the rulings, agreed by the reviewer and passed to the
+requester by the lead:
+
+- **C2 (L1):** probes, labels and links stay outside the day caps: each
+  already has its own cap (50 probe actions and 20 labels a report, the
+  link job's own limits), and they add to what a record has without
+  changing it (decision 9).
+- **B2 (L2):** evidence must come from a write via `mcp`, `page` or
+  `cli`, so adoption, migration and system writes, which B2's wording
+  would accept, can't supply it (decision 2).
 
 ## Reviewer prep, answered
 
@@ -513,3 +609,20 @@ Relayed by the lead, final:
   sweep, re-cite rule, reverted hides, removed before 3.4), decision 5
   (both revert orders), Rollback (item 8: 3.3.x doesn't open the signet,
   so its check and sweep never see a hide).
+
+## Plan review, folded
+
+The [plan review](https://github.com/acoz-labs/mandalore/pull/417#issuecomment-7504380855)
+found five mediums and three lows.
+
+- **M1** (a revert or decline doesn't stick for record changes):
+  decision 2a; Proof, "A no sticks".
+- **M2** (the candidate scan starves): decision 4, the exclusion in the
+  scan's SQL; Proof, Candidates.
+- **M3** (rollback needs the schema step): the requester's ruling, under
+  Requester rulings; Rollback.
+- **M4** (droid notes feed the trigger and reach search): decision 1,
+  Not memory and Not a trigger; Proof, Droid notes.
+- **M5** (write-ID indexes): decision 7, Cost; Files that change.
+- **L1, L2** (narrowings of C2 and B2): Requester rulings.
+- **L3** (the open-proposal gate on queueing): decision 9.
