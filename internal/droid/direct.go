@@ -107,6 +107,14 @@ func groupOf(kind string) string {
 // decline of that group on one record.
 type refusals map[string]int64
 
+// The record's writes recordRefusals reads, by the per-record indexes
+// (TestRefusalQueriesUseTheirIndexes).
+const (
+	sqlRecordRevisions  = `SELECT w.rowid, x.change_reason, w.job_id IS NULL, w.via FROM revisions x JOIN writes w ON w.write_id = x.write_id WHERE x.record_id = ?`
+	sqlRecordVisibility = `SELECT w.rowid, x.reason, w.job_id IS NULL, w.via FROM visibility_events x JOIN writes w ON w.write_id = x.write_id WHERE x.record_id = ?`
+	sqlRecordMoves      = `SELECT w.rowid, x.reason, w.job_id IS NULL, w.via FROM record_moves x JOIN writes w ON w.write_id = x.write_id WHERE x.record_id = ?`
+)
+
 // recordRefusals reads a record's reverts (writes `upkeep revert` made:
 // the revert reason on a cli write with no job ID) and declined proposals,
 // by group, with the newest qualifying write since: a revision, visibility
@@ -121,9 +129,7 @@ func recordRefusals(b *memory.Batch, recordID, kind string) (string, error) {
 	}
 	var events []event
 	for _, q := range []struct{ group, sql string }{
-		{groupContent, `SELECT w.rowid, x.change_reason, w.job_id IS NULL, w.via FROM revisions x JOIN writes w ON w.write_id = x.write_id WHERE x.record_id = ?`},
-		{groupVisibility, `SELECT w.rowid, x.reason, w.job_id IS NULL, w.via FROM visibility_events x JOIN writes w ON w.write_id = x.write_id WHERE x.record_id = ?`},
-		{groupMove, `SELECT w.rowid, x.reason, w.job_id IS NULL, w.via FROM record_moves x JOIN writes w ON w.write_id = x.write_id WHERE x.record_id = ?`},
+		{groupContent, sqlRecordRevisions}, {groupVisibility, sqlRecordVisibility}, {groupMove, sqlRecordMoves},
 	} {
 		rows, err := b.Query(q.sql, recordID)
 		if err != nil {

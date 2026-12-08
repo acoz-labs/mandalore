@@ -328,4 +328,3 @@ func headOf(t *testing.T, m *memory.Service, record string) (memory.Revision, []
 	t.Fatalf("no head for %s", record)
 	return memory.Revision{}, nil
 }
-

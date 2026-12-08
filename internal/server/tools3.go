@@ -17,7 +17,7 @@ import (
 // served since #296 PR 6b; memory_context, memory_withdraw, memory_restore
 // and memory_move keep their 2.x names.
 var (
-	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime", "memory_compile", "puck_render"}
+	readTools3  = []string{"creed_get", "signet_status", "search", "get", "bounty_list", "bounty_prime", "memory_compile", "puck_render", "upkeep_changes"}
 	writeTools3 = []string{"memory_save", "memory_link", "journal_add", "bounty_save", "memory_move", "memory_withdraw", "memory_restore", "proposal_decide", "puck_save", "attachment_save", "chaincode_capture"}
 )
 
@@ -29,7 +29,8 @@ var descriptions3 = map[string]string{
 	"get":               "One item by ID: a record with its revisions, moves, visibility decisions and current heads (what memory_save corrections, memory_move and memory_withdraw/restore need), a journal entry, a puck with its blocks, their versions (what puck_save changes need), its page link and the records saved from it, an attachment with its text, versions and download link, a chain code with its captures, text and download link, or an adopted item with its source, text and content_sha256 (what memory_save's derived_from names). Long histories, pucks and text are paged with offset, limit and text_offset. A record's links (outgoing, then backlinks, with each other record's summary) are paged with link_after from links.next_after.",
 	"bounty_list":       "List bounties (named project, account and task scopes) and other scopes, with names, descriptions and record counts. A query finds a bounty by ID, name or description. Names are routing data, not answers.",
 	"puck_render":       renderDescription,
-	"bounty_prime":      "Everything a session needs to start on a bounty: its name and description, state records, conflicts, current records, recent journal, open proposals, its pucks with their links and its attachments, within a byte budget.",
+	"bounty_prime":      "Everything a session needs to start on a bounty: its name and description, state records, conflicts, current records, recent journal (the droid's notes have kind droid-note), its pucks with their links and its attachments, and any open proposals left from before 3.4, within a byte budget.",
+	"upkeep_changes":    "What the droid changed at or after since (an RFC 3339 time), oldest first: each change's time, job ID and job type, its kind (revise, state, withdraw, move, hide, link, describe, note, probe or label), what it changed with before and after, its reason and evidence, and reverted_by once the owner undid it. A page holds at least 100 changes; pass its cursor for the next. Show the user what the droid did when they ask; the owner undoes a job with mandalore upkeep revert.",
 	"puck_save":         "Show the human something better seen than read: create a puck (a page for a named bounty: scope and title) or change its title, archive state or blocks (html, a live record, an Excalidraw board), then give the human the returned link; it opens behind their passkey. HTML is sanitized on save (no script, styles or outside loads; the receipt lists what was removed); split long content across several html blocks, since one block holds about 40 KB. Change a block with its base_version from get; a stale one is item.stale with the current block. For a board, get the block, then send the scene you want with base_seq (the server sets versions; elements you read and left out are deleted; ones someone else changed since are kept and listed as conflicts), or partial: true with only the elements to change. Save conclusions as records with memory_save's puck. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
 	"memory_save":       "Save a confirmed preference, decision or project fact, or correct one: a correction keeps record_id and kind and supersedes the current revision IDs from get. Search first to avoid duplicates. A takeaway from an adopted item names it with derived_from. links adds typed links from this record to other existing records (direction from this record → to; memory_link adds or withdraws them later): " + memory.LinkTypesText() + ". A record in a project, account or task scope needs that bounty named first (bounty_save); an unnamed scope is refused with near matches. Never save secrets or transcripts. Use one new request_id per save; retry an ambiguous response with identical input and the same request_id.",
 	"journal_add":       "Record a concise, useful work outcome or decision trail, not a transcript. Set entry.scope to the bounty's scope when the work belongs to one; a new bounty is named first with bounty_save, and an unnamed scope is refused with near matches. Use one new request_id per entry; retry an ambiguous response with identical input and the same request_id.",
@@ -456,6 +457,8 @@ func (s *signet) call3Read(ctx context.Context, name string, raw []byte) (api.En
 		return api.New(s.memory, true).Call(ctx, "memory_scopes", raw), true
 	case "bounty_prime":
 		return s.bountyPrime(raw), true
+	case "upkeep_changes":
+		return s.upkeepChanges(raw), true
 	case "memory_compile":
 		return api.New(s.memory, true).Call(ctx, "memory_compile", raw), true
 	}

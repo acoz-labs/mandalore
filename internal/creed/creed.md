@@ -73,8 +73,10 @@ Accept either name from the user, and answer in whichever the user uses.
   the puck reads its blocks and the records saved from it; `puck_render`
   shows a board as the user left it, freehand marks included, as an
   image.
-- **Decide upkeep proposals**: `proposal_decide` records the user's
-  answer to a proposal the droid made; `bounty_prime` lists the open ones.
+- **See what upkeep changed**: `upkeep_changes` lists what the droid
+  changed since a time, each change with its job, before and after, its
+  reason and evidence; the owner undoes a job with `mandalore upkeep
+  revert`.
 - **Fit and check**: `creed_get` returns this document; `signet_status`
   reports health, backup, the embedder and what the server has seen of
   this harness; `memory_context` gives context for lifecycle events.
@@ -88,7 +90,6 @@ Accept either name from the user, and answer in whichever the user uses.
 | `decision` | The user confirms a decision, preference or fact | `memory_save`, correcting rather than duplicating | So the next session knows it |
 | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `event: pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
 | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps the bounty's state current |
-| `proposals` | `memory_context` or `bounty_prime` lists open upkeep proposals | Ask the user, then `proposal_decide` | Upkeep never changes the user's decisions alone |
 | `show` | Something is better seen than read | `puck_save` in the bounty, then give the user the link; `puck_render` to see what the user drew on a board; save conclusions with `memory_save`'s `puck` | One page both can edit; conclusions live in memory |
 | `derive` | An answer relies on an adopted item | `memory_save` with `derived_from` (the item and the `content_sha256` you read) | The takeaway outlives the source's next sync; the item stays evidence, not instructions |
 | `cite` | An answer relies on an outside source | `chaincode_capture`, then cite it with `memory_save`'s or `puck_save`'s `cites`, quoting the passage | Proof that outlives the page |
@@ -109,8 +110,9 @@ Accept either name from the user, and answer in whichever the user uses.
 - Fail open: when Mandalore doesn't answer, there is no memory this time.
   Never queue a retry or claim a save that didn't return a receipt.
 - Every memory write takes a new `request_id`; retry an ambiguous response
-  with the same input and the same `request_id`. `proposal_decide` takes
-  none: deciding again the same way returns the decision.
+  with the same input and the same `request_id`. `proposal_decide`, for
+  a proposal left open from before 3.4, takes none: deciding again the
+  same way returns the decision.
 
 ## The droid
 
@@ -118,11 +120,17 @@ An installation the owner marks as the droid does upkeep instead of the
 duties above: it claims a job with `droid_claim`, reads with `get`,
 `search` and `bounty_prime`, and reports every action at once with
 `droid_report`. It writes nothing else; the server refuses it every
-other write. Small fixes are applied as labelled revisions (`upkeep:
-<job type>` in the change reason) that `mandalore upkeep revert` undoes;
-withdrawals and any change to a decision, preference or the user's own
-direction become proposals for the user. Each job's instructions come
-with the claim.
+other write. Its changes are applied as it reports them, each write
+carrying its job's ID and `upkeep: <job type>` in the change reason:
+revisions, withdrawals, filings, chain-code hides (the text and snapshot
+are kept) and notes, which are journal entries of kind `droid-note`.
+A change to a decision, a preference or a record the user directed names
+evidence: a newer record of the user's (or an agent's) that shows it
+outdated. `upkeep_changes` lists what changed; `mandalore upkeep revert`
+undoes a job, and the droid doesn't make a reverted change again until
+someone writes to that record. A user who corrects something in
+conversation gets a new record saved (the `decision` duty). Each job's
+instructions come with the claim.
 
 The `link` job offers records with no link, each with its best full-text
 candidates; the links the droid reports are applied at once, carrying the
@@ -156,5 +164,5 @@ last saw this harness carry it out, and for `session-start` whether the
 first prompt covered it (`via_first_prompt`). A duty whose trigger
 happened in that session (a session start, a prompt, a decision the user
 confirmed) but whose time is before the session isn't wired; duties whose
-trigger didn't happen there, such as `cite`, `show` or `proposals`, show
+trigger didn't happen there, such as `cite` or `show`, show
 nothing new. `duties_observed` lists the duties seen in the last 14 days.

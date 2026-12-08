@@ -533,8 +533,15 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		if err := droid.Expire(g.memory, now); err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
 		}
-		if _, err := droid.LapseStale(g.memory); err != nil {
-			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
+		// The one-time step (#415): proposals still open from before 3.4
+		// are applied or lapse, one transaction each; with none open it is
+		// one count query.
+		applied, _, err := droid.ApplyOpen(g.memory, now)
+		if applied > 0 {
+			g.wrote()
+		}
+		if err != nil {
+			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "open proposals from before 3.4 could not all be applied; the next upkeep continues"}
 		}
 		// The queue's time is read after the scan, under the lock tool
 		// writes take, so every write it scanned is older than the jobs
@@ -563,8 +570,13 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be read"}
 	}
-	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased, %d proposals open, %d puck pieces unlabelled, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
-		b.Queued, fresh, b.Leased, b.Open, b.Unlabelled, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
+	open := ""
+	if b.Open > 0 {
+		// Only until the one-time step has run (#415).
+		open = fmt.Sprintf(", %d proposals open", b.Open)
+	}
+	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased%s, %d puck pieces unlabelled, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
+		b.Queued, fresh, b.Leased, open, b.Unlabelled, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
 	if b.LinkHeldBack > 0 {
 		msg += fmt.Sprintf(", %d records held back from link jobs after two failed jobs", b.LinkHeldBack)
 	}

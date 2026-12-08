@@ -15,8 +15,8 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 10
-	Revision = 1
+	Version  = 11
+	Revision = 0
 )
 
 // Duty is one entry of the duties block: when to do what, and why.
@@ -39,7 +39,9 @@ type Duty struct {
 // (#393) changes rules only: one idea per record, links named on save,
 // memory_compile for why questions, and linked project-state records.
 // Revision 1 (#407) describes the droid's link job and withdraw_job, a
-// wording change: no duty, call or rule changes.
+// wording change: no duty, call or rule changes. Version 11 (#415) drops
+// the proposals duty: the droid applies its changes itself, and
+// upkeep_changes lists them.
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -51,8 +53,6 @@ var Duties = []Duty{
 		Why: "Compaction loses what wasn't saved: save takeaways with memory_save and the work's outcome with journal_add."},
 	{ID: "work-outcome", Trigger: "A unit of work finishes", Call: "journal_add",
 		Why: "Keeps the bounty's state current: add the outcome in the bounty, and correct its project-state record."},
-	{ID: "proposals", Trigger: "memory_context or bounty_prime lists open upkeep proposals", Call: "proposal_decide",
-		Why: "Upkeep never changes the user's decisions alone: put each proposal to the user, then record the answer."},
 	{ID: "show", Trigger: "Something is better seen than read (a plan, a comparison, a page to work on together)", Call: "puck_save",
 		Why: "One page both can edit: save a puck in the bounty and give the user its link. To see what the user drew on a board, call puck_render. Save conclusions as records with memory_save's puck, so they live in memory, not only on the page."},
 	{ID: "derive", Trigger: "An answer relies on an adopted item (search and memory_context label them by source)", Call: "memory_save",
@@ -97,5 +97,5 @@ func Instructions(write bool) string {
 // Tools are the tools the Creed names, which every server must serve.
 func Tools() []string {
 	return []string{"creed_get", "memory_context", "search", "get", "bounty_list", "bounty_prime", "memory_compile", "signet_status",
-		"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "attachment_save", "chaincode_capture"}
+		"memory_save", "memory_link", "memory_withdraw", "memory_restore", "memory_move", "journal_add", "bounty_save", "proposal_decide", "puck_save", "puck_render", "attachment_save", "chaincode_capture", "upkeep_changes"}
 }

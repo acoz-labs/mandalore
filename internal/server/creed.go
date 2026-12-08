@@ -352,7 +352,6 @@ var dutyEvidence = map[string][]string{
 	"derive":        {"memory_save:derived"},
 	"pre-compact":   {"memory_context:pre-compact"},
 	"work-outcome":  {"journal_add"},
-	"proposals":     {"proposal_decide"},
 	"show":          {"puck_save"},
 	"cite":          {"chaincode_capture"},
 }

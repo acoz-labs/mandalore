@@ -1467,7 +1467,9 @@ func TestChaincodeHides(t *testing.T) {
 	if !listed[uncited] || !listed[later] || !listed[stale] || listed[cited] || len(listed) != 3 {
 		t.Fatalf("candidates %s", job.Inputs)
 	}
-	hide := func(id string) Action { return Action{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "Nothing cites it."} }
+	hide := func(id string) Action {
+		return Action{Kind: KindRemoveChaincode, ChaincodeID: id, Reason: "Nothing cites it."}
+	}
 	m := f.as(job.ID)
 	for name, a := range map[string]Action{
 		"not listed":    hide(cited),

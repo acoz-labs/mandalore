@@ -175,6 +175,9 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		{"server", "clients", "role", "--role", "droid"},
 		{"upkeep", "revert"},
 		{"upkeep", "undo", "job-unknown"},
+		{"upkeep", "changes"},
+		{"upkeep", "changes", "--since", "yesterday"},
+		{"upkeep", "changes", "--since", "2026-12-01T00:00:00Z", "extra"},
 		{"server", "owner", "reset"},
 	} {
 		if code, v := cli(args...); code == 0 || v["ok"] != false {
