@@ -326,6 +326,13 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 			VALUES (?, ?, ?, ?, ?, ?)`, signetdb.NewID("pv"), p.PuckID, parent, title, archived, tx.WriteID); err != nil {
 			return PuckReceipt{}, err
 		}
+		if p.Archived && !archived {
+			// Unarchived: its blocks cite again, so a hidden chain code they
+			// cite is served again (#415).
+			if err := unhideQuery(tx, sqlCitedByPuck, p.PuckID); err != nil {
+				return PuckReceipt{}, err
+			}
+		}
 		changed, reindexAll = true, !created
 		p.Title, p.Archived = title, archived
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // itemRules are cross-row rules over items a single save
@@ -33,6 +35,12 @@ var itemRules = []struct{ name, query string }{
 		AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)`},
 	{"removed chain code that still has text", `SELECT r.chaincode_id FROM chaincode_removals r
 		WHERE EXISTS (SELECT 1 FROM chaincode_text t WHERE t.chaincode_id = r.chaincode_id)`},
+	// A hide keeps the text, and anything that cites a hidden chain code
+	// again unhides it in the same write (#415).
+	{"hidden chain code that is removed", `SELECT DISTINCT h.chaincode_id FROM chaincode_hides h
+		WHERE EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = h.chaincode_id)`},
+	{"hidden chain code that a current version cites", `SELECT c.chaincode_id FROM chaincodes c
+		WHERE ` + searchindex.HiddenChaincode("c.chaincode_id") + ` AND ` + citedBy("c.chaincode_id")},
 }
 
 // checkItems lists every broken item rule as "<rule>: <id>".

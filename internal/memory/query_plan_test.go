@@ -79,6 +79,10 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		{"a revision's citation count", sqlCitationCountOfRevision, []any{"rev-x"}, []string{"citations_by_revision"}},
 		{"a block version's citation count", sqlCitationCountOfBlockVersion, []any{"bv-x"}, []string{"citations_by_block_version"}},
 		{"a page of a revision's citations", sqlCitationsOfRevision + " LIMIT ? OFFSET ?", []any{"rev-x", 20, 40}, []string{"citations_by_revision"}},
+		{"a chain code's newest hide event", sqlHideHead, []any{"chc-x"}, []string{"chaincode_hides_by_chaincode"}},
+		{"which chain codes are hidden", sqlHiddenAmong, []any{`["chc-x"]`}, []string{"chaincode_hides_by_chaincode"}},
+		{"the chain codes restored heads cite", sqlCitedByRevisions, []any{`["rev-x"]`}, []string{"citations_by_revision"}},
+		{"the chain codes an unarchived puck cites", sqlCitedByPuck, []any{"puck-x"}, []string{"puck_blocks_by_puck", "block_versions_by_block", "citations_by_block_version"}},
 	}
 	for _, c := range cases {
 		if problem := indexed(queryPlan(t, db, c.query, c.args...), c.indexes); problem != "" {

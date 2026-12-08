@@ -905,6 +905,17 @@ func (b *sqliteStore) putVisibility(e VisibilityEvent) error {
 	if err := link(tx, "visibility_event_observed", "event_id", "revision_id", e.ID, e.Observed); err != nil {
 		return err
 	}
+	if e.Action == "restore" {
+		// The restored heads cite again: a hidden chain code they cite is
+		// served again (#415).
+		heads, err := json.Marshal(e.Observed)
+		if err != nil {
+			return err
+		}
+		if err := unhideQuery(tx, sqlCitedByRevisions, string(heads)); err != nil {
+			return err
+		}
+	}
 	return itemID(tx, e.ID, "visibility")
 }
 

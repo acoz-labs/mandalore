@@ -138,6 +138,9 @@ The skip lifts only when the record itself gets a qualifying write after
 the revert or decline: a revision, visibility event or move on that
 record, written via `mcp`, `page` or `cli` with no `job_id` (L4), so the
 user or an agent corrected, withdrew, restored or moved it since.
+A revert-shaped write (the revert reason on a `cli` write with no
+`job_id`) doesn't count either (L6): the owner reverting job B's move of a
+record doesn't lift the skip job A's reverted revision set on it.
 Adoption syncs and system writes don't count, and neither does newer
 evidence elsewhere (plan review M6): evidence written after the "no" is
 just as much the droid's judgement as before it. A record the user has
@@ -509,6 +512,8 @@ with an injected clock, logs kept outside the repository.
   adoption sync or system write; the rest of the report applies. After a
   reverted revision, the next job's withdrawal of that record is skipped
   until a qualifying write (L5).
+  After the owner reverts job A's revision of a record and then job B's
+  move of it, A's skip still holds: B's revert doesn't lift it (L6).
 - **Candidates (M2):** 250 chain codes hidden and unhidden through real
   audit reports and reverts, older than one real candidate: the next
   audit's inputs hold the candidate; a declined removal's chain code is
@@ -642,3 +647,8 @@ Scoped confirmation, [plan review 2](https://github.com/acoz-labs/mandalore/pull
   Proof.
 - **L4** (what counts as a lifting write, and as a revert): decision 2a.
 - **L5** (a reverted revision blocks a withdrawal): decision 2a, Proof.
+
+From the [scoped confirmation](https://github.com/acoz-labs/mandalore/pull/417#issuecomment-7504460639):
+
+- **L6** (a revert lifting another revert's skip): revert-shaped writes
+  don't count as lifting writes; decision 2a, Proof.

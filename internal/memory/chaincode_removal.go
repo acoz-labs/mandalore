@@ -2,23 +2,18 @@ package memory
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
-
-	"github.com/acoz-labs/mandalore/internal/searchindex"
-	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 // Removal of uncited chain codes (12-chain-codes.md, Removal; the plan's
 // deviation on "cited"). A chain code is cited while a record's current,
 // unwithdrawn head cites it, or the current version of a live block in an
 // unarchived puck does. One no current version cites, at least
-// RemovalAge old, is a candidate: organisation-audit proposes it, and only
-// an accepted proposal removes it.
-
-// scanSlack is how many uncited chain codes past the limit a scan reads,
-// for those the caller skips (open or declined proposals).
-const scanSlack = 200
+// RemovalAge old, is a candidate: organisation-audit hides it (#415;
+// chaincode_hide.go). Before 3.4 an accepted proposal removed it, deleting
+// its text; those removals stay as they were.
 
 // RemovalAge is how old an uncited chain code must be before it's
 // proposed, so a capture isn't proposed before the save that cites it.
@@ -59,18 +54,23 @@ const sqlNewestCitation = `SELECT c.citation_id FROM citations c JOIN writes w O
 const sqlNewestCapture = `SELECT x.capture_id, w.at FROM chaincode_captures x JOIN writes w ON w.write_id = x.write_id
 	WHERE x.chaincode_id = ? ORDER BY w.rowid DESC LIMIT 1`
 
-// sqlRemovalScan lists unremoved chain codes no current version cites
-// whose newest capture is before ?1, oldest first, in one statement: the
-// audit's scan reads every chain code once inside SQLite.
+// sqlRemovalScan lists up to ?3 unremoved chain codes no current version
+// cites whose newest capture is before ?1, oldest first, in one statement:
+// the audit's scan reads every chain code once inside SQLite. A chain code
+// ever hidden (hidden now, or unhidden by a revert or a citation: the
+// owner decided) and the chain codes in the JSON array ?2 (those of
+// declined removal proposals) are left out here, in the statement, so they
+// can't fill the limit (#415 plan review M2).
 var sqlRemovalScan = `SELECT c.chaincode_id, c.kind, c.title, c.origin_url,
 		(SELECT max(w.at) FROM chaincode_captures x JOIN writes w ON w.write_id = x.write_id WHERE x.chaincode_id = c.chaincode_id) AS captured
 	FROM chaincodes c JOIN writes cw ON cw.write_id = c.created_write
 	WHERE NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)
+	AND NOT EXISTS (SELECT 1 FROM chaincode_hides h WHERE h.chaincode_id = c.chaincode_id)
+	AND c.chaincode_id NOT IN (SELECT value FROM json_each(?2))
 	AND captured <= ?1 AND NOT ` + citedBy("c.chaincode_id") + `
-	ORDER BY cw.rowid`
+	ORDER BY cw.rowid LIMIT ?3`
 
-// RemovalCandidate is a chain code organisation-audit may propose to
-// remove.
+// RemovalCandidate is a chain code organisation-audit may hide.
 type RemovalCandidate struct {
 	ChaincodeID string  `json:"chaincode_id"`
 	Kind        string  `json:"kind"`
@@ -83,17 +83,22 @@ type RemovalCandidate struct {
 }
 
 // RemovalCandidates lists up to limit chain codes no current version
-// cites, captured at least RemovalAge before now, oldest first; skip
-// leaves out ones the caller already knows (declined or open proposals).
-func (s *Service) RemovalCandidates(now time.Time, limit int, skip func(RemovalCandidate) bool) ([]RemovalCandidate, error) {
+// cites, captured at least RemovalAge before now, never hidden and not in
+// exclude, oldest first.
+func (s *Service) RemovalCandidates(now time.Time, limit int, exclude []string) ([]RemovalCandidate, error) {
 	out := []RemovalCandidate{}
 	if s.store.db == nil {
 		return out, nil
 	}
+	if exclude == nil {
+		exclude = []string{}
+	}
+	excluded, err := json.Marshal(exclude)
+	if err != nil {
+		return out, err
+	}
 	return readTx(s.store.db, func(q querier) ([]RemovalCandidate, error) {
-		// Read the uncited rows until enough are kept, then stop: the scan
-		// stops as soon as the statement does.
-		rows, err := q.QueryContext(bg, sqlRemovalScan, now.Add(-RemovalAge).UnixNano())
+		rows, err := q.QueryContext(bg, sqlRemovalScan, now.Add(-RemovalAge).UnixNano(), string(excluded), limit)
 		if err != nil {
 			return out, err
 		}
@@ -102,7 +107,7 @@ func (s *Service) RemovalCandidates(now time.Time, limit int, skip func(RemovalC
 			at int64
 		}
 		var all []row
-		for rows.Next() && len(all) < limit+scanSlack {
+		for rows.Next() {
 			var r row
 			var u sql.NullString
 			if err := rows.Scan(&r.c.ChaincodeID, &r.c.Kind, &r.c.Title, &u, &r.at); err != nil {
@@ -116,17 +121,11 @@ func (s *Service) RemovalCandidates(now time.Time, limit int, skip func(RemovalC
 			return out, err
 		}
 		for _, r := range all {
-			if len(out) >= limit {
-				break
-			}
 			var err error
 			if r.c.NewestCitation, err = newestCitation(q, r.c.ChaincodeID); err != nil {
 				return out, err
 			}
 			r.c.CapturedAt = time.Unix(0, r.at).UTC().Format(time.RFC3339Nano)
-			if skip != nil && skip(r.c) {
-				continue
-			}
 			out = append(out, r.c)
 		}
 		return out, nil
@@ -148,11 +147,14 @@ func newestCitation(q querier, id string) (string, error) {
 	return cit, err
 }
 
-// ChaincodeRemovalState is what a proposal's checks read: whether the
-// chain code exists, is removed, is cited now, and its newest citation.
+// ChaincodeRemovalState is what a hide's checks read: whether the chain
+// code exists, is removed (before 3.4) or hidden, is cited now, and its
+// newest citation.
 type ChaincodeRemovalState struct {
-	Exists, Removed, Cited bool
-	NewestCitation         string
+	Exists, Removed, Cited, Hidden bool
+	// HideEvent is its newest hide or unhide event, if any.
+	HideEvent      string
+	NewestCitation string
 	// LatestCapture and CapturedAt are its newest capture and when.
 	LatestCapture string
 	CapturedAt    time.Time
@@ -188,43 +190,11 @@ func removalState(q querier, id string) (ChaincodeRemovalState, error) {
 	if out.Cited, err = currentlyCited(q, id); err != nil {
 		return out, err
 	}
+	var action string
+	if out.HideEvent, action, err = hideHead(q, id); err != nil {
+		return out, err
+	}
+	out.Hidden = action == "hide"
 	out.NewestCitation, err = newestCitation(q, id)
 	return out, err
-}
-
-// putChaincodeRemoval removes a chain code in the caller's write: a removal
-// row naming the proposal, its text deleted and unindexed. Its metadata,
-// captures and citations stay; its snapshot stops being served at once
-// (/b/ refuses a blob only removed chain codes name), and the blob sweep
-// deletes the bytes later.
-func putChaincodeRemoval(tx *signetdb.Tx, id, reason string, proposalID *string) error {
-	if _, err := tx.ExecContext(bg, "INSERT INTO chaincode_removals (chaincode_id, reason, proposal_id, write_id) VALUES (?, ?, ?, ?)",
-		id, reason, textPtr(proposalID), tx.WriteID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(bg, "DELETE FROM chaincode_text WHERE chaincode_id = ?", id); err != nil {
-		return err
-	}
-	return searchindex.IndexChaincode(bg, tx, id)
-}
-
-// RemoveChaincode removes a chain code for an accepted proposal, in the
-// batch's write, if it still exists, isn't removed and no current version
-// cites it; otherwise it is ErrStaleHeads and nothing is written.
-func (b *Batch) RemoveChaincode(id, reason, proposalID string) error {
-	tx, err := b.s.store.db.writing()
-	if err != nil {
-		return err
-	}
-	st, err := removalState(tx, id)
-	if err != nil {
-		return err
-	}
-	if !st.Exists || st.Removed || st.Cited {
-		return ErrStaleHeads
-	}
-	if _, err := b.WriteID(); err != nil {
-		return err
-	}
-	return putChaincodeRemoval(tx, id, reason, &proposalID)
 }

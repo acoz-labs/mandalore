@@ -1353,16 +1353,17 @@ func Decide(ctx context.Context, m *memory.Service, proposalID string, accept bo
 			case KindNote:
 				// A finding with no action: the decision is the record.
 			case KindRemoveChaincode:
-				err := b.RemoveChaincode(p.Action.ChaincodeID, reason, p.ID)
+				// A hide since 3.4 (#415): text and snapshot are kept.
+				event, err := b.HideChaincode(p.Action.ChaincodeID, reason)
 				if errors.Is(err, memory.ErrStaleHeads) {
-					// Cited or removed since: the proposal lapses.
+					// Cited, removed or hidden since: the proposal lapses.
 					state = "lapsed"
 					break
 				}
 				if err != nil {
 					return err
 				}
-				out.ID = p.Action.ChaincodeID
+				out.ID = event
 			default:
 				return fmt.Errorf("%w: a proposal of kind %q", ErrInvalid, p.Action.Kind)
 			}
@@ -1774,6 +1775,12 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 				}
 				if removed {
 					r.Note = "the chain code was removed: its label no longer counts"
+					return nil
+				}
+				if st, err := m.RemovalState(p.OwnerID); err != nil {
+					return err
+				} else if st.Hidden {
+					r.Note = "the chain code is hidden: its label stays for when it is unhidden"
 					return nil
 				}
 			default:
@@ -2243,24 +2250,27 @@ const (
 )
 
 func auditCandidates(m *memory.Service, db *sql.DB, now time.Time) ([]memory.RemovalCandidate, error) {
-	rows, err := db.Query(`SELECT (action ->> '$.chaincode_id') || '@' || COALESCE(action ->> '$.newest_citation', '') FROM proposals
+	// The chain codes of removals the user declined, or still open from
+	// before 3.4: never offered again. The table is frozen (no proposals
+	// are made since 3.4), so this is one read of a small, fixed set.
+	rows, err := db.Query(`SELECT DISTINCT action ->> '$.chaincode_id' FROM proposals
 		WHERE state IN ('open', 'declined') AND action ->> '$.kind' = ?`, KindRemoveChaincode)
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]bool{}
+	declined := []string{}
 	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		known[k] = true
+		declined = append(declined, id)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	all, err := m.RemovalCandidates(now, AuditCandidates, func(c memory.RemovalCandidate) bool { return known[c.ChaincodeID+"@"+c.NewestCitation] })
+	all, err := m.RemovalCandidates(now, AuditCandidates, declined)
 	if err != nil {
 		return nil, err
 	}

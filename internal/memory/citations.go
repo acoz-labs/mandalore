@@ -472,7 +472,14 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 			return nil, err
 		}
 	}
-	return dropped, nil
+	// A hidden chain code cited again is served again (#415).
+	var cited []string
+	for _, r := range rows {
+		if !slices.Contains(cited, r.chaincode) {
+			cited = append(cited, r.chaincode)
+		}
+	}
+	return dropped, unhideAmong(tx, cited)
 }
 
 // The queries citations read by (TestItemQueriesUseTheirIndexes).

@@ -199,6 +199,10 @@ func (s *Service) saveChaincode(w ChaincodeWrite) (ChaincodeReceipt, error) {
 	switch {
 	case err == nil:
 		out.MediaType, out.Deduplicated = mt.String, true
+		// Captured again: a hidden chain code is served again (#415).
+		if err := unhideAmong(tx, []string{out.ChaincodeID}); err != nil {
+			return ChaincodeReceipt{}, err
+		}
 	case errors.Is(err, sql.ErrNoRows):
 		hash, err := tx.PutBlob(w.Content)
 		if errors.Is(err, signetdb.ErrBlobTooLarge) {
@@ -282,6 +286,10 @@ type ChaincodeView struct {
 	SHA256      *string `json:"sha256,omitempty"`
 	Size        int     `json:"size"`
 	Removed     bool    `json:"removed"`
+	// Hidden is a chain code the droid hid (#415): its text and snapshot
+	// are kept but not served until it is unhidden (a revert, or a write
+	// citing or capturing it again).
+	Hidden bool `json:"hidden,omitempty"`
 	// TextSource is "extracted", or "agent" for an image's description.
 	TextSource   string             `json:"text_source,omitempty"`
 	Text         *string            `json:"text,omitempty"`
@@ -321,6 +329,11 @@ func (s *Service) GetChaincode(id string, limit, textOffset, textBytes int) (Cha
 		if err != nil {
 			return out, err
 		}
+		if _, action, err := hideHead(q, id); err != nil {
+			return out, err
+		} else {
+			out.Hidden = action == "hide"
+		}
 		out.OriginURL, out.MediaType, out.SHA256 = ptr(url), ptr(mt), ptr(blob)
 		if blob.Valid {
 			if err := q.QueryRowContext(bg, "SELECT size FROM blobs WHERE sha256 = ?", blob.String).Scan(&out.Size); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -332,7 +345,7 @@ func (s *Service) GetChaincode(id string, limit, textOffset, textBytes int) (Cha
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return out, err
 		}
-		if err == nil {
+		if err == nil && !out.Hidden {
 			out.TextSource = "extracted"
 			if out.Kind == "image" {
 				out.TextSource = "agent"
