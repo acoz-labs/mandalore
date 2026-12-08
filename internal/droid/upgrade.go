@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -35,6 +36,14 @@ type openProposal struct {
 // ApplyOpen applies or lapses every open proposal, at now. With none open
 // it is one count query.
 func ApplyOpen(m *memory.Service, now time.Time) (applied, lapsed int, err error) {
+	return ApplyOpenUnder(m, now, nil)
+}
+
+// ApplyOpenUnder is ApplyOpen holding lock (when not nil) for each
+// proposal's transaction and no longer: the server passes its signet lock,
+// so tool writes wait for one proposal, not the whole step (about 86 ms
+// each, 17 s for 200 open proposals, in #415's measurement).
+func ApplyOpenUnder(m *memory.Service, now time.Time, lock sync.Locker) (applied, lapsed int, err error) {
 	store, err := m.Store()
 	if err != nil {
 		return 0, 0, err
@@ -49,9 +58,15 @@ func ApplyOpen(m *memory.Service, now time.Time) (applied, lapsed int, err error
 		return 0, 0, err
 	}
 	for _, p := range ps {
+		if lock != nil {
+			lock.Lock()
+		}
 		ok, err := applyOne(m, p, now)
 		if errors.Is(err, errLapse) || err == nil && !ok {
 			ok, err = false, lapse(m, p.ID)
+		}
+		if lock != nil {
+			lock.Unlock()
 		}
 		if err != nil {
 			return applied, lapsed, err

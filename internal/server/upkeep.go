@@ -527,21 +527,22 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	if err := g.triggers.Scan(g.memory); err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "new writes could not be scanned for droid jobs"}
 	}
+	// The one-time step (#415): proposals still open from before 3.4 are
+	// applied or lapse, one transaction each, each under the signet's
+	// lock and releasing it between them, so tool writes wait for one
+	// proposal, not the whole step. With none open it is one count query.
+	applied, _, err := droid.ApplyOpenUnder(g.memory, now, &g.mu)
+	if applied > 0 {
+		g.wrote()
+	}
+	if err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "open proposals from before 3.4 could not all be applied; the next upkeep continues"}
+	}
 	queued, res := func() (droid.Queued, *upkeep.Result) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if err := droid.Expire(g.memory, now); err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "the droid's queue could not be checked"}
-		}
-		// The one-time step (#415): proposals still open from before 3.4
-		// are applied or lapse, one transaction each; with none open it is
-		// one count query.
-		applied, _, err := droid.ApplyOpen(g.memory, now)
-		if applied > 0 {
-			g.wrote()
-		}
-		if err != nil {
-			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "open proposals from before 3.4 could not all be applied; the next upkeep continues"}
 		}
 		// The queue's time is read after the scan, under the lock tool
 		// writes take, so every write it scanned is older than the jobs

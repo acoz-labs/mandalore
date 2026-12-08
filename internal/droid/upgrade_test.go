@@ -335,3 +335,31 @@ func headOf(t *testing.T, m *memory.Service, record string) (memory.Revision, []
 	t.Fatalf("no head for %s", record)
 	return memory.Revision{}, nil
 }
+
+// countingLock counts Lock calls and fails a nested one.
+type countingLock struct {
+	t      *testing.T
+	held   bool
+	locked int
+}
+
+func (l *countingLock) Lock() {
+	if l.held {
+		l.t.Fatal("locked twice")
+	}
+	l.held, l.locked = true, l.locked+1
+}
+
+func (l *countingLock) Unlock() { l.held = false }
+
+// The step holds the server's lock for one proposal at a time and
+// releases it between them, so tool writes wait for one proposal, not the
+// whole step (#415's measurement: 17 s for 200 open proposals).
+func TestOneTimeStepTakesTheLockPerProposal(t *testing.T) {
+	o := openOldSignet(t)
+	l := &countingLock{t: t}
+	applied, lapsed, err := ApplyOpenUnder(o.m, o.when, l)
+	if err != nil || l.held || l.locked != applied+lapsed || l.locked < 2 {
+		t.Fatalf("%d locks for %d applied and %d lapsed (held at the end: %v): %v", l.locked, applied, lapsed, l.held, err)
+	}
+}
