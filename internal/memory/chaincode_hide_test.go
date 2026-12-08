@@ -277,6 +277,45 @@ func TestCitingAHiddenChaincodeUnhidesIt(t *testing.T) {
 	}
 	unhiddenBy("a bookmark import", mark, writeOf("revisions", "revision_id", second.RevisionID))
 
+	// A new block in a live puck citing it (code review round 1).
+	blocked := page("blocked")
+	hide(t, s, blocked)
+	bp := savePuck(t, s, "unhide-puck-4", PuckWrite{Scope: &orchard, Title: str("Q"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>y</p>"), Cites: &[]CiteWrite{{ChaincodeID: blocked}}}}})
+	unhiddenBy("a block version", blocked, writeOf("puck_versions", "puck_id", bp.PuckID))
+
+	// A droid revert restoring a revision that cited it (RestoreRevision).
+	earlier := page("earlier")
+	cited := citing("earlier", earlier)
+	drop := validWrite()
+	drop.Summary, drop.RecordID, drop.Supersedes, drop.Cites = "Cites nothing now", cited.RecordID, []string{cited.ID}, &[]CiteWrite{}
+	plain, err := s.RememberIdempotent("unhide-drop", drop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hide(t, s, earlier)
+	var back Revision
+	if err := s.Batch(func(b *Batch) error {
+		var err error
+		back, err = b.RestoreRevision(cited.RecordID, plain.ID, cited.ID, plain.Scope, "revert upkeep job job-x")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unhiddenBy("a restored revision", earlier, writeOf("revisions", "revision_id", back.ID))
+
+	// One write naming a hidden chain code twice unhides it once (the
+	// save de-duplicates its citations; unhideAmong's DISTINCT is a
+	// second guard).
+	twice := page("twice")
+	hide(t, s, twice)
+	w := validWrite()
+	w.Summary, w.Cites = "Cites twice", &[]CiteWrite{{ChaincodeID: twice}, {ChaincodeID: twice}}
+	r2, err := s.RememberIdempotent("unhide-save-twice", w)
+	if err != nil {
+		t.Fatalf("citing a hidden chain code twice: %v", err)
+	}
+	unhiddenBy("two citations in one write", twice, writeOf("revisions", "revision_id", r2.ID))
+
 	if check, err := CheckDB(s.Root()); err != nil || !check.OK() {
 		t.Fatalf("database check: %+v %v", check, err)
 	}
@@ -345,5 +384,48 @@ func TestRemovalScanSkipsHiddenInTheStatement(t *testing.T) {
 	plan := queryPlan(t, s.store.db.db.Reader(), sqlRemovalScan, later.UnixNano(), "[]", 20)
 	if !strings.Contains(plan, "INDEX chaincode_hides_by_chaincode") {
 		t.Fatalf("the scan doesn't read hides by their index:\n%s", plan)
+	}
+}
+
+// Code review round 1, M3: the database check, which import runs, refuses
+// every hide chain the write path never makes, as it does link events'.
+func TestDatabaseCheckRefusesBadHideChains(t *testing.T) {
+	const latest = " FROM writes ORDER BY rowid DESC LIMIT 1"
+	event := func(id, chaincode, parent, action string) string {
+		return "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) SELECT '" + id + "', '" + chaincode + "', " + parent + ", '" + action + "', 'r', write_id" + latest
+	}
+	plants := map[string][]string{
+		"a first unhide":                 {event("chh-x", "$B", "NULL", "unhide")},
+		"two first events":               {event("chh-x", "$B", "NULL", "hide"), event("chh-y", "$B", "NULL", "hide")},
+		"two hides in a row":             {event("chh-x", "$B", "NULL", "hide"), event("chh-y", "$B", "'chh-x'", "hide")},
+		"an event of another chain code": {event("chh-x", "$B", "'$E'", "unhide")},
+		"events with no first event": {"BEGIN; PRAGMA defer_foreign_keys = ON; " + event("chh-x", "$B", "'chh-y'", "hide") + "; " +
+			event("chh-y", "$B", "'chh-x'", "unhide") + "; COMMIT"},
+		"an unknown chain code": {"PRAGMA foreign_keys = OFF", event("chh-x", "chc-unknown", "NULL", "hide"), "PRAGMA foreign_keys = ON"},
+	}
+	for name, stmts := range plants {
+		t.Run(name, func(t *testing.T) {
+			s := sqliteService(t).Typed()
+			a := capture(t, s, "chain-a", fetchedPage("https://example.com/a", "<p>a</p>", "# A\nOne.")).ChaincodeID
+			b := capture(t, s, "chain-b", fetchedPage("https://example.com/b", "<p>b</p>", "# B\nTwo.")).ChaincodeID
+			e := hide(t, s, a)
+			if check, err := CheckDB(s.Root()); err != nil || !check.OK() {
+				t.Fatalf("check before: %+v %v", check, err)
+			}
+			raw := rawDB(t, s)
+			for _, stmt := range stmts {
+				stmt = strings.NewReplacer("$B", b, "$E", e).Replace(stmt)
+				if _, err := raw.Exec(stmt); err != nil {
+					t.Fatalf("plant %q: %v", stmt, err)
+				}
+			}
+			check, err := CheckDB(s.Root())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(check.Items, func(i string) bool { return strings.Contains(i, "hide event") }) {
+				t.Fatalf("the check passed %s: %+v", name, check)
+			}
+		})
 	}
 }

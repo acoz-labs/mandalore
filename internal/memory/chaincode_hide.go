@@ -26,7 +26,9 @@ const (
 	sqlHideHead = `SELECT h.event_id, h.action FROM chaincode_hides h WHERE h.chaincode_id = ?
 		AND NOT EXISTS (SELECT 1 FROM chaincode_hides c WHERE c.parent_id = h.event_id)`
 	// sqlHiddenAmong lists which of a JSON array of chain codes are hidden.
-	sqlHiddenAmong = `SELECT h.chaincode_id, h.event_id FROM json_each(?) j JOIN chaincode_hides h ON h.chaincode_id = j.value
+	// DISTINCT: a write may name one chain code twice, and two unhides
+	// on one parent would break the chain (code review round 1).
+	sqlHiddenAmong = `SELECT DISTINCT h.chaincode_id, h.event_id FROM json_each(?) j JOIN chaincode_hides h ON h.chaincode_id = j.value
 		WHERE h.action = 'hide' AND NOT EXISTS (SELECT 1 FROM chaincode_hides c WHERE c.parent_id = h.event_id)`
 	// sqlCitedByRevisions are the chain codes a JSON array of revisions
 	// cite.

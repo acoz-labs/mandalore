@@ -230,13 +230,14 @@ func TestOneTimeStepAppliesOrLapsesEveryProposal(t *testing.T) {
 	}
 }
 
-// A crash midway leaves each proposal applied or open; the next pass
-// continues where it stopped and applies each once.
+// A failed proposal leaves it open and the others done (code review
+// round 1, M2: the run carries on past it); the next pass applies it,
+// once, and nothing twice.
 func TestOneTimeStepResumesAfterACrash(t *testing.T) {
 	o := openOldSignet(t)
 	store, _ := o.m.Store()
 	w := store.DB().Writer()
-	// The hide is the step's last write: everything before it is done.
+	// The fresh removal's hide fails; the proposals around it go on.
 	if _, err := w.Exec("CREATE TRIGGER fail_hides BEFORE INSERT ON chaincode_hides BEGIN SELECT RAISE(ABORT, 'synthetic crash'); END"); err != nil {
 		t.Fatal(err)
 	}
@@ -249,6 +250,9 @@ func TestOneTimeStepResumesAfterACrash(t *testing.T) {
 	if s, _ := o.state(t, "file"); s != "accepted" {
 		t.Errorf("a proposal before the failure is %s", s)
 	}
+	if s, _ := o.state(t, "remove-captured"); s != "lapsed" {
+		t.Errorf("a proposal after the failure is %s", s)
+	}
 	if st, _ := o.m.RemovalState(o.ids["chaincode:fresh"]); st.Hidden {
 		t.Error("the failed hide stayed")
 	}
@@ -256,7 +260,7 @@ func TestOneTimeStepResumesAfterACrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, lapsed, err := ApplyOpen(o.m, o.when)
-	if err != nil || applied != 1 || lapsed != 2 {
+	if err != nil || applied != 1 || lapsed != 0 {
 		t.Fatalf("the rerun: %d applied, %d lapsed, %v", applied, lapsed, err)
 	}
 	db := store.DB().Reader()
@@ -358,7 +362,8 @@ func (l *countingLock) Unlock() { l.held = false }
 func TestOneTimeStepTakesTheLockPerProposal(t *testing.T) {
 	o := openOldSignet(t)
 	l := &countingLock{t: t}
-	applied, lapsed, err := ApplyOpenUnder(o.m, o.when, l)
+	r, err := ApplyOpenUnder(o.m, o.when, l, map[string]int{})
+	applied, lapsed := r.Applied, r.Lapsed
 	if err != nil || l.held || l.locked != applied+lapsed || l.locked < 2 {
 		t.Fatalf("%d locks for %d applied and %d lapsed (held at the end: %v): %v", l.locked, applied, lapsed, l.held, err)
 	}
@@ -399,5 +404,41 @@ func TestOneTimeStepKeepsADeclinedRemoval(t *testing.T) {
 	store.DB().Reader().QueryRow("SELECT state FROM proposals WHERE proposal_id = ?", again).Scan(&state)
 	if st, _ := o.m.RemovalState(chc); state != "lapsed" || st.Hidden {
 		t.Errorf("the declined chain code's new proposal is %s, hidden %v", state, st.Hidden)
+	}
+}
+
+// Code review round 1, M2: a proposal that fails every time doesn't stop
+// the step for the proposals after it. It stays open and is tried again
+// on each run, and lapses on its third failure.
+func TestOneTimeStepGetsPastAFailingProposal(t *testing.T) {
+	o := openOldSignet(t)
+	stuck := o.ids["proposal:withdraw"]
+	store, _ := o.m.Store()
+	if _, err := store.DB().Writer().Exec(`CREATE TRIGGER stuck_proposal BEFORE UPDATE OF state ON proposals
+		WHEN NEW.proposal_id = '` + stuck + `' AND NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	state := func(id string) string {
+		var s string
+		store.DB().Reader().QueryRow("SELECT state FROM proposals WHERE proposal_id = ?", id).Scan(&s)
+		return s
+	}
+	attempts := map[string]int{}
+	r, err := ApplyOpenUnder(o.m, o.when, nil, attempts)
+	if err == nil || !strings.Contains(err.Error(), stuck) || r.Failed != 1 || r.Applied != 5 || r.Lapsed != 6 || state(stuck) != "open" {
+		t.Fatalf("first run: %+v %v, the stuck one %s", r, err, state(stuck))
+	}
+	if state(o.ids["proposal:revise"]) != "accepted" || state(o.ids["proposal:remove-fresh"]) != "accepted" {
+		t.Error("proposals after the stuck one weren't applied")
+	}
+	if r, err = ApplyOpenUnder(o.m, o.when, nil, attempts); err == nil || r.Failed != 1 || r.GaveUp != 0 || state(stuck) != "open" {
+		t.Fatalf("second run: %+v %v", r, err)
+	}
+	r, err = ApplyOpenUnder(o.m, o.when, nil, attempts)
+	if err == nil || !strings.Contains(err.Error(), "lapsed after 3 failed attempts") || r.GaveUp != 1 || r.Lapsed != 1 || r.Failed != 0 || state(stuck) != "lapsed" || len(attempts) != 0 {
+		t.Fatalf("third run: %+v %v, %s", r, err, state(stuck))
+	}
+	if r, err = ApplyOpenUnder(o.m, o.when, nil, attempts); err != nil || r != (StepResult{}) {
+		t.Errorf("after: %+v %v", r, err)
 	}
 }

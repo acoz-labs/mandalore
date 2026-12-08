@@ -70,6 +70,10 @@ type signet struct {
 	// for one upkeep run.
 	triggers   droid.Triggers
 	triggersMu sync.Mutex
+	// stepAttempts counts, by proposal ID, the one-time step's failed
+	// attempts at a proposal from before 3.4 (#415), under triggersMu; a
+	// proposal lapses on its droid.MaxStepAttempts-th.
+	stepAttempts map[string]int
 	// linkQueueMu lets one link queue run at a time (#407): the upkeep
 	// task waits for it, a claim only tries it.
 	linkQueueMu sync.Mutex

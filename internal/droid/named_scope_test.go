@@ -63,7 +63,7 @@ func TestUpkeepIntoAnUnnamedBounty(t *testing.T) {
 		t.Fatal("the record wasn't filed")
 	}
 	// Reverting the job's move puts the record back where it came from.
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

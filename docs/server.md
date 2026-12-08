@@ -1399,7 +1399,8 @@ through its report.
   applied as the action it wraps, so a 3.3 runner keeps working.
 - **Evidence for the user's own (rule 2).** Revising, withdrawing or
   correcting a decision, a preference or a record whose basis is
-  `user-direction` names `evidence`: 1 to 5 other current records in the
+  `user-direction` names `evidence` (checked whenever it is named): 1 to
+  5 other current records, none of which the same report changes, in the
   job's bounty or signet-wide, each last written after the target by the
   user or an agent (through MCP, a page or the CLI), not by a droid job,
   the system or `upkeep revert`, which only puts old content back. Without it, a direct action refuses the report
@@ -1427,7 +1428,11 @@ through its report.
   that changed since, a protected record (no evidence), a chain code
   cited or captured since or whose removal the user declined before, or
   a filing the job couldn't make. Each proposal takes the signet's lock
-  for its own transaction only, so tool writes wait for one at most. A crash
+  for its own transaction only, so tool writes wait for one at most. A
+  proposal that fails with an error stays open and is tried again at
+  the next upkeep, while the others go on; on its third failure in the
+  server's run it lapses. The `droid` health check warns while any
+  fails, and the server log has the errors. A crash
   midway resumes on the next pass. `proposal_decide` still decides any
   left open.
 - **The signet's own gate test.** `mandalore eval --signet SIGNET.DB --out

@@ -41,6 +41,20 @@ var itemRules = []struct{ name, query string }{
 		WHERE EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = h.chaincode_id)`},
 	{"hidden chain code that a current version cites", `SELECT c.chaincode_id FROM chaincodes c
 		WHERE ` + searchindex.HiddenChaincode("c.chaincode_id") + ` AND ` + citedBy("c.chaincode_id")},
+	// One chain of hide events per chain code, as link events have, so an
+	// import can't plant two and let the readers disagree (#415 code
+	// review round 1, M3).
+	{"hide event whose parent is another chain code's", `SELECT e.event_id FROM chaincode_hides e
+		JOIN chaincode_hides p ON p.event_id = e.parent_id WHERE p.chaincode_id <> e.chaincode_id`},
+	{"chain code with two first hide events", `SELECT chaincode_id FROM chaincode_hides WHERE parent_id IS NULL
+		GROUP BY chaincode_id HAVING count(*) > 1`},
+	{"chain code whose hide events have no first event", `SELECT chaincode_id FROM chaincode_hides
+		GROUP BY chaincode_id HAVING sum(parent_id IS NULL) = 0`},
+	{"hide event that doesn't follow its parent (a first unhide, or two hides or unhides in a row)", `SELECT e.event_id FROM chaincode_hides e
+		LEFT JOIN chaincode_hides p ON p.event_id = e.parent_id
+		WHERE (p.event_id IS NULL AND e.action <> 'hide') OR p.action = e.action`},
+	{"hide event of a chain code this signet doesn't have", `SELECT e.event_id FROM chaincode_hides e
+		WHERE NOT EXISTS (SELECT 1 FROM chaincodes c WHERE c.chaincode_id = e.chaincode_id)`},
 }
 
 // checkItems lists every broken item rule as "<rule>: <id>".

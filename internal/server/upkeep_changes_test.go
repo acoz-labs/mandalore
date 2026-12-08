@@ -73,3 +73,40 @@ func TestUpkeepChangesAndTheOneTimeStep(t *testing.T) {
 		}
 	}
 }
+
+// Code review round 1, M2, through the server: a proposal from before
+// 3.4 that fails every time leaves the droid check warning that it stays
+// open, the jobs are still queued, and on the third pass it lapses.
+func TestUpkeepGetsPastAFailingProposal(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "stuckstep")
+	nameBounties(t, sig, "garden")
+	s, h, _ := startServer(t, droidConfig(t, sig))
+	agent := connect(t, h, "/mcp", writeToken)
+	a := saveArgs("stuck-request-0001", "The beds are pine")
+	r := a["record"].(map[string]any)
+	r["scope"], r["kind"], r["basis"] = map[string]any{"kind": "project", "id": "garden"}, "fact", "observation"
+	rec := okResult(t, agent, "memory_save", a)["record_id"].(string)
+	g := s.signets["/mcp"]
+	stuck := proposeWithdrawal(t, g, rec, memory.Scope{Kind: "project", ID: "garden"})
+	store, _ := g.memory.Store()
+	if _, err := store.DB().Writer().Exec(`CREATE TRIGGER stuck_proposal BEFORE UPDATE OF state ON proposals
+		WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 1; pass <= droid.MaxStepAttempts; pass++ {
+		res := s.droidUpkeep(context.Background(), g)
+		var state string
+		store.DB().Reader().QueryRow("SELECT state FROM proposals WHERE proposal_id = ?", stuck).Scan(&state)
+		switch {
+		case pass < droid.MaxStepAttempts && (res.State != "warn" || !strings.Contains(res.Message, "1 proposals from before 3.4 failed to apply and stay open") || state != "open"):
+			t.Fatalf("pass %d: %+v, %s", pass, res, state)
+		case pass == droid.MaxStepAttempts && (res.State != "warn" || !strings.Contains(res.Message, "1 lapsed after 3 failed attempts") || state != "lapsed"):
+			t.Fatalf("the last pass: %+v, %s", res, state)
+		case !strings.Contains(res.Message, "jobs queued"):
+			t.Fatalf("pass %d didn't queue: %+v", pass, res)
+		}
+	}
+	if res := s.droidUpkeep(context.Background(), g); res.State != "ok" {
+		t.Errorf("after: %+v", res)
+	}
+}

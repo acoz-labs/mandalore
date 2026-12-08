@@ -584,3 +584,64 @@ func TestChangeReasonsFit(t *testing.T) {
 		t.Errorf("a long rationale: %+v %v", out, err)
 	}
 }
+
+// Code review round 1, M1: a report can't cite as evidence a record it
+// changes itself, in tidy or the audit; a wrapped action citing one is
+// skipped. L3: evidence named on a record that isn't the user's own is
+// checked too.
+func TestEvidenceTheReportChanges(t *testing.T) {
+	f := newFixture(t)
+	f.nameGarden()
+	user := f.records["user"]
+	saved := func(summary string, scope *memory.Scope) memory.Revision {
+		t.Helper()
+		r, err := f.m.Remember(memory.Write{Kind: "fact", Scope: scope, Summary: summary, Body: summary + ".", Basis: "observation", Reason: "Synthetic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	e := saved("Compost moved to Saturdays", &garden)
+	withdraw := func(r memory.Revision, evidence ...string) Action {
+		return Action{Kind: KindWithdraw, RecordID: r.RecordID, ContentHeads: []string{r.ID}, VisibilityHeads: []string{}, Reason: "outdated", Evidence: evidence}
+	}
+	job := f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+	for name, actions := range map[string][]Action{
+		"withdrawing the evidence": {withdraw(e), withdraw(user, e.RecordID)},
+		"revising the evidence":    {revise(e, "Compost on Saturdays, maybe"), withdraw(user, e.RecordID)},
+	} {
+		if _, err := Report(f.as(job.ID), "droid-a", job.ID, actions, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "changed by this same report") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// L3: bad evidence on a record that isn't the user's own.
+	if _, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw(f.records["dup"], "record-unknown")}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "isn't a current record") {
+		t.Errorf("unchecked evidence: %v", err)
+	}
+	// Nothing was written; the evidence alone, unchanged, still serves.
+	if out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{withdraw(user, e.RecordID)}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
+		t.Fatalf("with evidence the report leaves alone: %+v %v", out, err)
+	}
+
+	// The audit, signet-wide: the same refusal.
+	loose, target := saved("Ladders are rented", nil), memory.Revision{}
+	var err error
+	if target, err = f.m.Remember(memory.Write{Kind: "decision", Summary: "Buy a ladder", Body: "Buy one.", Basis: "user-direction", Reason: "Synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	later := saved("Ladders are rented now", nil)
+	audit := f.claimType(TypeOrganisationAudit, "", nil)
+	if _, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{withdraw(later), withdraw(target, later.RecordID)}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "changed by this same report") {
+		t.Errorf("the audit: %v", err)
+	}
+	// Wrapped, as a 3.3 runner sends it, the change is skipped instead;
+	// evidence can't be wrapped, so a direct one cites a record the
+	// wrapped withdrawal changes.
+	wrapped := Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindWithdraw, RecordID: later.RecordID, ContentHeads: []string{later.ID}, VisibilityHeads: []string{}, Reason: "dup"}, Rationale: "r"}
+	if _, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{wrapped, withdraw(target, later.RecordID)}, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a wrapped change of the evidence: %v", err)
+	}
+	if out, err := Report(f.as(audit.ID), "droid-a", audit.ID, []Action{withdraw(loose)}, DefaultLimits, f.now); err != nil || len(out.Applied) != 1 {
+		t.Errorf("the audit's own withdrawal: %+v %v", out, err)
+	}
+}

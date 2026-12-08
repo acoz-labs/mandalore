@@ -690,6 +690,22 @@ Where the code differs from the decisions above:
 - **The one-time step takes the signet's lock per proposal**, not for
   the whole step, and a failure no longer stops the queueing: 200 open
   proposals took 17 s (self-review and measurement).
+- **Code review round 1**:
+  - a report can't cite as evidence a record it changes itself (M1),
+    and evidence is checked whenever it is named (L3);
+  - a proposal that keeps failing doesn't stop the one-time step: it is
+    tried on each upkeep and lapses on its third failure, counted per
+    server process, while the rest go on (M2);
+  - hide chains get the link events' integrity rules in the database
+    check, so import refuses a planted second chain (M3);
+  - `get` names the job that hid a chain code (L1);
+  - a revert is recognised by its reason on a cli write with no job ID
+    everywhere, not by the reason alone (L2);
+  - the listing reads only the outcome's evidence (L5);
+  - an unhide by a version nothing current relies on is kept, erring
+    toward serving, and documented (L4).
+  - a state record an upkeep revert withdrew counts as the bounty's
+    state, so the next bounty-upkeep doesn't write it again.
 - **A droid write's change reason is cut to fit**: only the droid's own
   text, at a character boundary, so evidence and the prefixes stay
   whole.

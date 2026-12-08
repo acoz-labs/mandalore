@@ -322,12 +322,12 @@ func TestRevert(t *testing.T) {
 	if _, err := f.m.Remember(memory.Write{RecordID: newer.RecordID, Supersedes: v.State.ContentHeads, Kind: "fact", Scope: &scope, Summary: "Cedar, by the user", Body: "Cedar.", Basis: "user-direction", Reason: "Corrected"}); err != nil {
 		t.Fatal(err)
 	}
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil || len(reverted) != 2 {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
 	defer func() {
-		again, err := Revert(f.m, job.ID)
+		again, err := Revert(f.owner(), job.ID)
 		if err != nil || len(again) != 2 {
 			t.Fatalf("revert again: %+v %v", again, err)
 		}
@@ -336,7 +336,7 @@ func TestRevert(t *testing.T) {
 				t.Errorf("a second revert didn't see the first: %+v", r)
 			}
 		}
-		if _, err := Revert(f.m, "job-unknown"); !errors.Is(err, ErrNoJob) {
+		if _, err := Revert(f.owner(), "job-unknown"); !errors.Is(err, ErrNoJob) {
 			t.Errorf("an unknown job: %v", err)
 		}
 	}()
@@ -890,7 +890,7 @@ func TestRevertBountyUpkeep(t *testing.T) {
 	if err != nil || len(out.Applied) != 3 {
 		t.Fatalf("report: %+v %v", out, err)
 	}
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil || len(reverted) != 3 {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
@@ -910,11 +910,18 @@ func TestRevertBountyUpkeep(t *testing.T) {
 	if r := kinds["label"]; r.By != "" || r.Note == "" {
 		t.Errorf("the name: %+v", r)
 	}
-	again, _ := Revert(f.m, job.ID)
+	again, _ := Revert(f.owner(), job.ID)
 	for _, r := range again {
 		if (r.Kind == "move" || r.Kind == "new-record") && !r.Already {
 			t.Errorf("a second revert didn't see the first: %+v", r)
 		}
+	}
+	// The next bounty-upkeep doesn't write the reverted state record
+	// again (code review round 1).
+	next := f.claimType(TypeBountyUpkeep, memory.ScopeKey(garden), nil)
+	out, err = Report(f.as(next.ID), "droid-a", next.ID, []Action{{Kind: KindState, Summary: "Garden: state", Body: "State.", Reason: "entries"}}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 0 || out.Stale != 1 {
+		t.Errorf("a state record after the revert: %+v %v", out, err)
 	}
 }
 
@@ -1030,7 +1037,7 @@ func TestRevertLeavesACorrectedFiling(t *testing.T) {
 	if _, err := f.m.Remember(memory.Write{RecordID: loose.RecordID, Supersedes: []string{loose.ID}, Kind: "fact", Scope: &scope, Summary: "Ladder rental, by the user", Body: "x", Basis: "user-direction", Reason: "the user"}); err != nil {
 		t.Fatal(err)
 	}
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil || len(reverted) != 1 || reverted[0].By != "" || !strings.Contains(reverted[0].Note, "changed since") {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
@@ -1198,14 +1205,14 @@ func TestFindability(t *testing.T) {
 		t.Fatalf("second job's inputs: %+v", in)
 	}
 	// Revert withdraws the first job's labels: the pieces wait again.
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil || len(reverted) != 2 || reverted[0].By != "withdrawn" {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
 	if hits, _ := f.m.SearchPucks("timber", nil, 10); len(hits) != 0 {
 		t.Errorf("a reverted label still finds the piece: %+v", hits)
 	}
-	if again, _ := Revert(f.m, job.ID); len(again) != 2 || !again[0].Already {
+	if again, _ := Revert(f.owner(), job.ID); len(again) != 2 || !again[0].Already {
 		t.Errorf("revert again: %+v", again)
 	}
 	// Editing a block drops its labels: label it again, then change it.
@@ -1295,14 +1302,14 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 		}
 	}
 	archive(true)
-	if r, err := Revert(f.m, job.ID); err != nil || len(r) != 1 || r[0].By != "withdrawn" {
+	if r, err := Revert(f.owner(), job.ID); err != nil || len(r) != 1 || r[0].By != "withdrawn" {
 		t.Fatalf("revert while archived: %+v %v", r, err)
 	}
 	archive(false)
 	if hits, _ := f.m.SearchPucks("zebrawords", nil, 5); len(hits) != 0 {
 		t.Fatalf("the reverted label came back on unarchive: %+v", hits)
 	}
-	if r, _ := Revert(f.m, job.ID); len(r) != 1 || !r[0].Already {
+	if r, _ := Revert(f.owner(), job.ID); len(r) != 1 || !r[0].Already {
 		t.Errorf("revert again: %+v", r)
 	}
 	// Label it again, then edit the block: the label is retired by the edit.
@@ -1321,7 +1328,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 	if _, err := f.m.Typed().SavePuckIdempotent("findability-rev-edit", memory.PuckWrite{PuckID: puck, Blocks: []memory.BlockWrite{{BlockID: block, BaseVersion: p.Blocks[0].VersionID, HTML: &edited}}}); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Revert(f.m, job2.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
+	if r, err := Revert(f.owner(), job2.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
 		t.Fatalf("revert after an edit: %+v %v", r, err)
 	}
 	// Rest: the triggers offer the edited piece; left unlabelled, it rests
@@ -1442,7 +1449,7 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	if label(attItem) != "" {
 		t.Fatalf("the new version kept the old label %q", label(attItem))
 	}
-	reverted, err := Revert(f.m, job.ID)
+	reverted, err := Revert(f.owner(), job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1529,6 +1536,9 @@ func TestChaincodeHides(t *testing.T) {
 	view, err := f.m.Typed().GetChaincode(uncited, 5, 0, 4096)
 	if !st.Hidden || st.Removed || err != nil || !view.Hidden || view.Text != nil || view.SHA256 == nil || view.Title != viewBefore.Title || len(view.Captures) != 1 {
 		t.Fatalf("after hiding: %+v %+v %v", st, view, err)
+	}
+	if view.HiddenBy != job.ID {
+		t.Errorf("get names the hiding job %q, want %q", view.HiddenBy, job.ID)
 	}
 	ctx, sha := context.Background(), *view.SHA256
 	if _, err := f.m.Blob(sha); !errors.Is(err, signetdb.ErrSnapshotRemoved) {

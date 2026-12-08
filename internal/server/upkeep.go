@@ -531,11 +531,18 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	// applied or lapse, one transaction each, each under the signet's
 	// lock and releasing it between them, so tool writes wait for one
 	// proposal, not the whole step. With none open it is one count query.
-	// A failure warns, and jobs are still queued: one proposal that keeps
-	// failing must not stop the droid's work (#415 self-review).
-	applied, _, stepErr := droid.ApplyOpenUnder(g.memory, now, &g.mu)
-	if applied > 0 {
+	// A proposal that fails doesn't stop the others, and jobs are still
+	// queued; one that fails droid.MaxStepAttempts times lapses (#415
+	// code review round 1, M2).
+	if g.stepAttempts == nil {
+		g.stepAttempts = map[string]int{}
+	}
+	step, stepErr := droid.ApplyOpenUnder(g.memory, now, &g.mu, g.stepAttempts)
+	if step.Applied > 0 || step.Lapsed > 0 {
 		g.wrote()
+	}
+	if stepErr != nil {
+		s.log.Printf("droid %s: the one-time step for proposals from before 3.4: %v", g.config.Slug, stepErr)
 	}
 	queued, res := func() (droid.Queued, *upkeep.Result) {
 		g.mu.Lock()
@@ -582,7 +589,8 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	}
 	switch {
 	case stepErr != nil:
-		return &upkeep.Result{State: serverdb.HealthWarn, Message: "open proposals from before 3.4 could not all be applied; the next upkeep continues; " + msg}
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d proposals from before 3.4 failed to apply and stay open, to be tried again at the next upkeep; %d lapsed after %d failed attempts; the server log has the errors; %s",
+			step.Failed, step.GaveUp, droid.MaxStepAttempts, msg)}
 	case b.Failed > 0:
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%d droid jobs failed this week (not reported in three leases, or released on the third); %s", b.Failed, msg)}
 	case b.Unclaimed > 0 && s.hasDroid():

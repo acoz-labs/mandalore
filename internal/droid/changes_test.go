@@ -173,3 +173,31 @@ func TestChangesListsEveryKind(t *testing.T) {
 		t.Error("a bad cursor")
 	}
 }
+
+// Code review round 1, L2: an agent's correction that borrows the revert
+// reason isn't a revert: the listing shows no reverted_by, and upkeep
+// revert finds the record changed since, not already reverted.
+func TestARevertReasonAloneIsNoRevert(t *testing.T) {
+	f := newFixture(t)
+	f.nameGarden()
+	fact := f.records["fact"]
+	since := f.now.Add(-time.Second)
+	job := f.claimType(TypeTidy, memory.ScopeKey(garden), map[string]any{})
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{revise(fact, "Beds were pine")}, DefaultLimits, f.now)
+	if err != nil || len(out.Applied) != 1 {
+		t.Fatal(out, err)
+	}
+	// f.m writes through MCP, as an agent.
+	if _, err := f.m.Remember(memory.Write{RecordID: fact.RecordID, Supersedes: out.Applied, Kind: "fact", Scope: &garden, Summary: fact.Summary, Body: fact.Body,
+		Basis: "observation", Reason: RevertReason + job.ID}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := Changes(f.m, since, "")
+	if err != nil || len(list.Changes) != 1 || list.Changes[0].RevertedBy != "" {
+		t.Fatalf("listing: %+v %v", list, err)
+	}
+	r, err := Revert(f.owner(), job.ID)
+	if err != nil || len(r) != 1 || r[0].Already || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
+		t.Fatalf("revert: %+v %v", r, err)
+	}
+}

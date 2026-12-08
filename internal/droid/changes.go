@@ -69,8 +69,8 @@ type ChangeList struct {
 // table's rows by its write index (TestChangesQueriesUseTheirIndexes).
 const (
 	// Ordered by time, then write order, both from the index, so a page
-	// reads only its own writes.
-	sqlDroidWrites = `SELECT w.rowid, w.write_id, w.at, w.job_id, COALESCE(j.type, ''), COALESCE(j.outcome, '{}') FROM writes w
+	// reads only its own writes; of the job's outcome, only its evidence.
+	sqlDroidWrites = `SELECT w.rowid, w.write_id, w.at, w.job_id, COALESCE(j.type, ''), COALESCE(j.outcome -> '$.evidence', '{}') FROM writes w
 		LEFT JOIN droid_jobs j ON j.job_id = w.job_id
 		WHERE w.job_id IS NOT NULL AND w.at >= ?1 AND (w.at > ?1 OR w.rowid > ?2) ORDER BY w.at, w.rowid LIMIT ?3`
 	sqlWriteRevisions = `SELECT v.revision_id, v.record_id, r.kind, v.summary, v.change_reason,
@@ -92,15 +92,20 @@ const (
 		GROUP BY p.record_id ORDER BY min(p.rowid)`
 	sqlWriteLabels = `SELECT l.owner_id, l.chunk, l.label FROM context_labels l WHERE l.write_id = ? ORDER BY l.rowid`
 
-	// The reverts, by the record's (or chain code's, or link's) index.
+	// The reverts, by the record's (or chain code's, or link's) index. A
+	// revert is `upkeep revert`'s write: the revert reason on a cli write
+	// with no job ID, never the reason alone, which an agent can type too
+	// (code review round 1, L2).
 	sqlRevisionReverted = `SELECT c.revision_id FROM revisions c JOIN revision_parents p ON p.revision_id = c.revision_id AND p.parent_id = ?
-		WHERE c.record_id = ? AND c.change_reason = ? LIMIT 1`
-	sqlNewRecordReverted = `SELECT e.event_id FROM visibility_events e WHERE e.record_id = ? AND e.action = 'withdraw' AND e.reason = ? LIMIT 1`
-	sqlWithdrawReverted  = `SELECT e.event_id FROM visibility_events e JOIN visibility_event_parents p ON p.event_id = e.event_id AND p.parent_id = ?
-		WHERE e.record_id = ? AND e.action = 'restore' AND e.reason = ? LIMIT 1`
+		JOIN writes w ON w.write_id = c.write_id WHERE c.record_id = ? AND c.change_reason = ? AND ` + revertWrite + ` LIMIT 1`
+	sqlNewRecordReverted = `SELECT e.event_id FROM visibility_events e JOIN writes w ON w.write_id = e.write_id
+		WHERE e.record_id = ? AND e.action = 'withdraw' AND e.reason = ? AND ` + revertWrite + ` LIMIT 1`
+	sqlWithdrawReverted = `SELECT e.event_id FROM visibility_events e JOIN visibility_event_parents p ON p.event_id = e.event_id AND p.parent_id = ?
+		JOIN writes w ON w.write_id = e.write_id WHERE e.record_id = ? AND e.action = 'restore' AND e.reason = ? AND ` + revertWrite + ` LIMIT 1`
 	sqlMoveReverted = `SELECT mv.move_id FROM record_moves mv JOIN record_move_parents p ON p.move_id = mv.move_id AND p.parent_id = ?
-		WHERE mv.record_id = ? AND mv.reason = ? LIMIT 1`
-	sqlHideReverted  = `SELECT h.event_id FROM chaincode_hides h WHERE h.parent_id = ? AND h.action = 'unhide' AND h.reason = ?`
+		JOIN writes w ON w.write_id = mv.write_id WHERE mv.record_id = ? AND mv.reason = ? AND ` + revertWrite + ` LIMIT 1`
+	sqlHideReverted = `SELECT h.event_id FROM chaincode_hides h JOIN writes w ON w.write_id = h.write_id
+		WHERE h.parent_id = ? AND h.action = 'unhide' AND h.reason = ? AND ` + revertWrite
 	sqlLinkReverted  = `SELECT e.event_id FROM link_events e WHERE e.link_id = ? AND e.action = 'withdraw' AND e.reason = 'upkeep revert' LIMIT 1`
 	sqlRecordSummary = `SELECT v.summary FROM record_state s JOIN json_each(s.heads) h JOIN revisions v ON v.revision_id = h.value
 		WHERE s.record_id = ? LIMIT 1`
@@ -158,11 +163,9 @@ func Changes(m *memory.Service, since time.Time, cursor string) (ChangeList, err
 				rows.Close()
 				return out, err
 			}
-			var o struct {
-				Evidence map[string][]string `json:"evidence"`
-			}
-			_ = json.Unmarshal([]byte(outcome), &o)
-			w.evidence = o.Evidence
+			// Only the outcome's evidence is read: a compacted link job's
+			// outcome keeps its served list (code review round 1, L5).
+			_ = json.Unmarshal([]byte(outcome), &w.evidence)
 			writes = append(writes, w)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {

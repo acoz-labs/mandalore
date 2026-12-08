@@ -24,6 +24,20 @@ const MaxEvidence = 5
 // for a job, followed by the job's ID.
 const RevertReason = "revert upkeep job "
 
+// revertWrite is the SQL condition, on writes w, of a write `upkeep
+// revert` made: through the CLI, with no job ID (its reason is checked
+// beside it).
+const revertWrite = "w.via = 'cli' AND w.job_id IS NULL"
+
+// isRevert reports whether the write that made a row of table, found by
+// its key column, is `upkeep revert`'s for reason. Table and key are the
+// caller's constants.
+func isRevert(b *memory.Batch, table, key, reasonColumn, id, reason string) bool {
+	var ok bool
+	err := b.QueryRow(`SELECT x.`+reasonColumn+` = ? AND `+revertWrite+` FROM `+table+` x JOIN writes w ON w.write_id = x.write_id WHERE x.`+key+` = ?`, reason, id).Scan(&ok)
+	return err == nil && ok
+}
+
 // humanVia are the surfaces a person or an agent writes through: only
 // their writes count as evidence or lift a refusal.
 const humanVia = "('mcp','page','cli')"
@@ -52,10 +66,11 @@ var needsEvidence = evidenceError{"revising or withdrawing a record the user sta
 // checkEvidence checks rule 2 for a change to target, whose current head
 // is head: each evidence record is a different record, recallable now
 // (visible, one head, no placement conflict), one the job can read, and
+// no action of the same report changes it (changing), and
 // its current head was written after head by a write no droid job made,
 // through mcp, page or cli, and not by `upkeep revert`: a revert puts
 // back old content, so it shows nothing newer (#415 self-review).
-func checkEvidence(b *memory.Batch, job *Job, target string, head memory.Revision, recallable map[string]memory.Revision, evidence []string) error {
+func checkEvidence(b *memory.Batch, job *Job, target string, head memory.Revision, recallable map[string]memory.Revision, changing map[string]bool, evidence []string) error {
 	if len(evidence) == 0 {
 		return needsEvidence
 	}
@@ -68,6 +83,8 @@ func checkEvidence(b *memory.Batch, job *Job, target string, head memory.Revisio
 		switch {
 		case id == target:
 			return evidenceError{"evidence " + id + " is the record being changed; name a different, newer record"}
+		case changing[id]:
+			return evidenceError{"evidence " + id + " is changed by this same report; name a record the report leaves as it is"}
 		case !ok:
 			return evidenceError{"evidence " + id + " isn't a current record: it is unknown, withdrawn, or in conflict"}
 		case job.Scope != "" && memory.ScopeKey(r.Scope) != job.Scope && r.Scope.Kind != "signet":

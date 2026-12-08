@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -36,27 +37,44 @@ type openProposal struct {
 // ApplyOpen applies or lapses every open proposal, at now. With none open
 // it is one count query.
 func ApplyOpen(m *memory.Service, now time.Time) (applied, lapsed int, err error) {
-	return ApplyOpenUnder(m, now, nil)
+	r, err := ApplyOpenUnder(m, now, nil, map[string]int{})
+	return r.Applied, r.Lapsed, err
+}
+
+// MaxStepAttempts is how many times the one-time step tries a proposal
+// that fails with an error before lapsing it (code review round 1, M2).
+const MaxStepAttempts = 3
+
+// StepResult is what one run of the one-time step did. Lapsed counts the
+// proposals lapsed after MaxStepAttempts failures too (GaveUp); Failed
+// are the proposals that failed this run and stay open.
+type StepResult struct {
+	Applied, Lapsed, Failed, GaveUp int
 }
 
 // ApplyOpenUnder is ApplyOpen holding lock (when not nil) for each
 // proposal's transaction and no longer: the server passes its signet lock,
 // so tool writes wait for one proposal, not the whole step (about 86 ms
-// each, 17 s for 200 open proposals, in #415's measurement).
-func ApplyOpenUnder(m *memory.Service, now time.Time, lock sync.Locker) (applied, lapsed int, err error) {
+// each, 17 s for 200 open proposals, in #415's measurement). A proposal
+// that fails doesn't stop the rest: its failure is counted in attempts
+// (by proposal ID, kept by the caller across runs) and joined into the
+// error, and on its MaxStepAttempts-th failure it lapses.
+func ApplyOpenUnder(m *memory.Service, now time.Time, lock sync.Locker, attempts map[string]int) (StepResult, error) {
+	var r StepResult
 	store, err := m.Store()
 	if err != nil {
-		return 0, 0, err
+		return r, err
 	}
 	db := store.DB().Reader()
 	var open int
 	if err := db.QueryRow("SELECT count(*) FROM proposals WHERE state = 'open'").Scan(&open); err != nil || open == 0 {
-		return 0, 0, err
+		return r, err
 	}
 	ps, err := openProposals(db)
 	if err != nil {
-		return 0, 0, err
+		return r, err
 	}
+	var errs []error
 	for _, p := range ps {
 		if lock != nil {
 			lock.Lock()
@@ -65,19 +83,37 @@ func ApplyOpenUnder(m *memory.Service, now time.Time, lock sync.Locker) (applied
 		if errors.Is(err, errLapse) || err == nil && !ok {
 			ok, err = false, lapse(m, p.ID)
 		}
+		gaveUp := false
+		if err != nil && !errors.Is(err, errLapse) {
+			attempts[p.ID]++
+			if attempts[p.ID] >= MaxStepAttempts {
+				if lerr := lapse(m, p.ID); lerr == nil {
+					gaveUp, ok = true, false
+					err = fmt.Errorf("proposal %s lapsed after %d failed attempts: %w", p.ID, attempts[p.ID], err)
+				}
+			}
+		}
 		if lock != nil {
 			lock.Unlock()
 		}
-		if err != nil {
-			return applied, lapsed, err
-		}
-		if ok {
-			applied++
-		} else {
-			lapsed++
+		switch {
+		case gaveUp:
+			delete(attempts, p.ID)
+			r.Lapsed++
+			r.GaveUp++
+			errs = append(errs, err)
+		case err != nil:
+			r.Failed++
+			errs = append(errs, fmt.Errorf("proposal %s (attempt %d of %d): %w", p.ID, attempts[p.ID], MaxStepAttempts, err))
+		case ok:
+			delete(attempts, p.ID)
+			r.Applied++
+		default:
+			delete(attempts, p.ID)
+			r.Lapsed++
 		}
 	}
-	return applied, lapsed, nil
+	return r, errors.Join(errs...)
 }
 
 // openProposals lists the open proposals, oldest first by their creating

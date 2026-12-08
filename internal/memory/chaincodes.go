@@ -290,6 +290,10 @@ type ChaincodeView struct {
 	// are kept but not served until it is unhidden (a revert, or a write
 	// citing or capturing it again).
 	Hidden bool `json:"hidden,omitempty"`
+	// HiddenBy is the droid job whose hide it is, while hidden: `mandalore
+	// upkeep revert` with it unhides the chain code (#415 code review
+	// round 1, L1).
+	HiddenBy string `json:"hidden_by_job,omitempty"`
 	// TextSource is "extracted", or "agent" for an image's description.
 	TextSource   string             `json:"text_source,omitempty"`
 	Text         *string            `json:"text,omitempty"`
@@ -329,10 +333,16 @@ func (s *Service) GetChaincode(id string, limit, textOffset, textBytes int) (Cha
 		if err != nil {
 			return out, err
 		}
-		if _, action, err := hideHead(q, id); err != nil {
+		event, action, err := hideHead(q, id)
+		if err != nil {
 			return out, err
-		} else {
-			out.Hidden = action == "hide"
+		}
+		if out.Hidden = action == "hide"; out.Hidden {
+			var job sql.NullString
+			if err := q.QueryRowContext(bg, "SELECT w.job_id FROM chaincode_hides h JOIN writes w ON w.write_id = h.write_id WHERE h.event_id = ?", event).Scan(&job); err != nil {
+				return out, err
+			}
+			out.HiddenBy = job.String
 		}
 		out.OriginURL, out.MediaType, out.SHA256 = ptr(url), ptr(mt), ptr(blob)
 		if blob.Valid {

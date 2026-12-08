@@ -759,6 +759,15 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 		}
 		var fixes []fix
 		wrappedCount := 0
+		// Records this report changes can't be its evidence: a report
+		// that withdrew its own evidence would pass rule 2 on a record it
+		// is about to remove (code review round 1, M1).
+		changing := map[string]bool{}
+		for _, a := range actions {
+			if in := inner(a); in.RecordID != "" && isKind(in.Kind, KindRevise, KindWithdraw, KindState, KindFile) {
+				changing[in.RecordID] = true
+			}
+		}
 		for _, a := range actions {
 			in, wrapped := inner(a), a.Kind == KindPropose
 			if wrapped && strings.TrimSpace(in.Reason) == "" {
@@ -835,8 +844,10 @@ func Report(m *memory.Service, droid, jobID string, actions []Action, limits Lim
 					f.into = *in.Scope
 				}
 			}
-			if in.Kind != KindFile && protected(t.head) {
-				if err := checkEvidence(b, job, in.RecordID, t.head, recallable, in.Evidence); err != nil {
+			// Evidence is checked whenever it is named, so the outcome and
+			// upkeep_changes never show evidence that wasn't (round 1, L3).
+			if in.Kind != KindFile && (protected(t.head) || len(in.Evidence) > 0) {
+				if err := checkEvidence(b, job, in.RecordID, t.head, recallable, changing, in.Evidence); err != nil {
 					var refusal evidenceError
 					if !errors.As(err, &refusal) {
 						return err
@@ -1071,7 +1082,8 @@ func apply(b *memory.Batch, job *Job, f fix, bounty memory.Scope, out *Outcome) 
 // hasLabel reports whether a bounty has a current name.
 // hasState reports whether a bounty has a project-state record that isn't
 // withdrawn: one in conflict counts, so the droid doesn't add a competing
-// one beside it.
+// one beside it. So does one an upkeep revert withdrew: the owner undid
+// the droid's state record, and a revert sticks (code review round 1).
 func hasState(m *memory.Service, bounty memory.Scope) (bool, error) {
 	store, err := m.Store()
 	if err != nil {
@@ -1079,7 +1091,9 @@ func hasState(m *memory.Service, bounty memory.Scope) (bool, error) {
 	}
 	var exists int
 	err = store.DB().Reader().QueryRow(`SELECT EXISTS (SELECT 1 FROM record_state s JOIN records r ON r.record_id = s.record_id
-		WHERE r.kind = 'project-state' AND s.current_scope = ? AND s.visibility <> 'withdrawn')`, memory.ScopeKey(bounty)).Scan(&exists)
+		WHERE r.kind = 'project-state' AND s.current_scope = ? AND (s.visibility <> 'withdrawn' OR EXISTS (SELECT 1 FROM visibility_events e
+		  JOIN writes w ON w.write_id = e.write_id WHERE e.record_id = s.record_id AND e.action = 'withdraw' AND e.reason LIKE ? AND `+revertWrite+`)))`,
+		memory.ScopeKey(bounty), RevertReason+"%").Scan(&exists)
 	return exists == 1, err
 }
 
@@ -1731,7 +1745,7 @@ func revertRevision(m *memory.Service, revision, record, reason string) (Reverte
 			r.Note = "changed since: left as it is"
 			// Reverted already, by an earlier run, or changed since.
 			for _, h := range hist {
-				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && h.ChangeReason == reason {
+				if len(v.State.ContentHeads) == 1 && h.ID == v.State.ContentHeads[0] && isRevert(b, "revisions", "revision_id", "change_reason", h.ID, reason) {
 					r.By, r.Already, r.Note = h.ID, true, ""
 				}
 			}
@@ -1759,7 +1773,7 @@ func revertEvent(b *memory.Batch, heads []string, action, reason string) (string
 		return "", false
 	}
 	var got, why string
-	if b.QueryRow("SELECT action, reason FROM visibility_events WHERE event_id = ?", heads[0]).Scan(&got, &why) != nil {
+	if b.QueryRow("SELECT action, reason FROM visibility_events WHERE event_id = ?", heads[0]).Scan(&got, &why) != nil || !isRevert(b, "visibility_events", "event_id", "reason", heads[0], reason) {
 		return "", false
 	}
 	return heads[0], got == action && why == reason
@@ -1830,7 +1844,7 @@ func revertMove(m *memory.Service, move, record, reason string) (Reverted, error
 			if e.ID == move {
 				from, observed = e.From, e.Observed
 			}
-			if len(page.MoveHeads) == 1 && e.ID == page.MoveHeads[0] && e.Reason == reason {
+			if len(page.MoveHeads) == 1 && e.ID == page.MoveHeads[0] && isRevert(b, "record_moves", "move_id", "reason", e.ID, reason) {
 				r.By, r.Already = e.ID, true
 			}
 		}
