@@ -1928,9 +1928,11 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 	// A bounty's trigger is spent only by a job that finishes done; a
 	// failed job's part of it (the writes before the job was created)
 	// comes back RetryAfter after the failure (#413).
-	hist, err := bountyJobs(db)
-	if err != nil {
-		return out, err
+	var hist map[[2]string]jobHistory
+	if len(t.tidy)+len(t.entries) > 0 {
+		if hist, err = bountyJobs(db); err != nil {
+			return out, err
+		}
 	}
 	retry := nanos(now.Add(-RetryAfter))
 	for scope, latest := range t.tidy {
@@ -2097,13 +2099,18 @@ func (h jobHistory) waiting(at, retry int64) bool {
 }
 
 // bountyJobs reads every tidy and bounty-upkeep job's history, by type
-// and bounty, in one grouped query per upkeep pass.
-func bountyJobs(db *sql.DB) (map[[2]string]jobHistory, error) {
-	rows, err := db.Query(`SELECT type, scope, max(created_at),
+// and bounty, in one grouped query per upkeep pass that has a trigger.
+const bountyJobsQuery = `SELECT type, scope, max(created_at),
 		coalesce(max(CASE WHEN state = 'done' THEN created_at END), 0),
 		coalesce(max(CASE WHEN state = 'failed' THEN created_at END), 0),
 		coalesce(max(CASE WHEN state = 'failed' THEN finished_at END), 0)
-		FROM droid_jobs WHERE type IN (?, ?) GROUP BY type, scope`, TypeTidy, TypeBountyUpkeep)
+		FROM droid_jobs WHERE type IN (?, ?) GROUP BY type, scope`
+
+// BountyJobsQuery is bountyJobs' query and arguments, for timing.
+func BountyJobsQuery() (string, []any) { return bountyJobsQuery, []any{TypeTidy, TypeBountyUpkeep} }
+
+func bountyJobs(db *sql.DB) (map[[2]string]jobHistory, error) {
+	rows, err := db.Query(bountyJobsQuery, TypeTidy, TypeBountyUpkeep)
 	if err != nil {
 		return nil, err
 	}

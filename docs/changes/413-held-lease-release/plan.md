@@ -243,7 +243,8 @@ refused, are out of scope.
   lapse failures too, and that a claim naming an unknown type is now
   refused while a lease is held, where 3.3.1 returned the held job),
   `VERSION` 3.3.2, and the version
-  pointers 3.3.1 changed (README, `docs/deployment.md`, `docs/setup.md`);
+  pointers 3.3.1 changed (README, `docs/deployment.md`, `docs/setup.md`,
+  and `docs/server.md`'s Docker tag);
   `bin/check-current-docs` must pass. Lessons go in
   `docs/repository.md`.
 - No schema step, no state-file field, no Creed change.
@@ -482,3 +483,19 @@ and from building it:
   sets its clock after the fixture's writes, as upkeep queues after the
   writes it scans: the fixture's clock starts before its records are
   saved, so a job created at that time looked older than them.
+- **Self-review folded.** A fresh-context `REVIEW.md` pass (with the
+  security pass for who may end a lease) found three mediums and five
+  lows, all fixed: tests for given-back journal entries dropping after
+  a state record (`TestGivenBackEntriesDropAfterAStateRecord`) and for
+  the audit's weekly cadence after a release failure
+  (`TestAuditFailedByReleaseKeepsItsCadence`); the Docker tag in
+  `docs/server.md` and two lease sentences in the design notes; a test
+  that pins "the lease ending first" against job-ID order
+  (`TestHeldLeaseEndingFirstComesBack`); the upkeep pass reads its
+  queueing time after its scan, under the signet lock, so a write
+  scanned in that pass is always older than the jobs it queues and a
+  done job spends it; the upgrade's one-time tidy for bounties whose
+  newest tidy failed, and 3.3.1's known issues, in the release notes.
+  Given-back probe records that got probes meanwhile go through the
+  existing `probed` check, which `TestTriggerReviewFixes` already pins
+  for a restart's rescan; no separate test.

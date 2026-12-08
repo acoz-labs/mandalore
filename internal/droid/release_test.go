@@ -61,6 +61,9 @@ func (f *fixture) release(droid, jobID string) Released {
 // untouched. A claim naming the audit's type, or no type, gets it back.
 func TestClaimKeepsToItsTypes(t *testing.T) {
 	f := newFixture(t)
+	if f.queueLinks() != 1 {
+		t.Fatal("no link job built")
+	}
 	if ok, err := Enqueue(f.m, TypeOrganisationAudit, "", nil, f.now); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -69,19 +72,13 @@ func TestClaimKeepsToItsTypes(t *testing.T) {
 		t.Fatal("no audit job")
 	}
 	_, _, count, until := f.lease(audit.ID)
-	if j := f.claimed("droid-a", TypeLink); j != nil {
-		t.Fatalf("no link job queued, and the claim returned %s (%s)", j.ID, j.Type)
-	}
 	if j := f.claimed("droid-a", TypeTidy); j != nil {
 		t.Fatalf("no tidy job queued, and the claim returned %s (%s)", j.ID, j.Type)
-	}
-	if f.queueLinks() != 1 {
-		t.Fatal("no link job built")
 	}
 	f.now = f.now.Add(time.Minute)
 	link := f.claimed("droid-a", TypeLink)
 	if link == nil || link.Type != TypeLink {
-		t.Fatalf("the link claim: %+v", link)
+		t.Fatalf("the link claim: %v", link)
 	}
 	if again := f.claimed("droid-a", TypeLink); again == nil || again.ID != link.ID || !again.LeaseUntil.Equal(link.LeaseUntil) {
 		t.Fatalf("the held link job back: %+v", again)
@@ -104,6 +101,37 @@ func TestClaimKeepsToItsTypes(t *testing.T) {
 	}
 	if state, _, c, u := f.lease(audit.ID); state != "leased" || c != count || u != until {
 		t.Fatalf("the audit's lease changed by the claims: %s %d %d", state, c, u)
+	}
+}
+
+// With several leases held, a claim naming their types gets the one
+// whose lease ends first, whichever ID or row comes first: the job leased
+// first is the one with the larger ID.
+func TestHeldLeaseEndingFirstComesBack(t *testing.T) {
+	f := newFixture(t)
+	for _, typ := range []string{TypeProbeQuestions, TypeFindability} {
+		if ok, err := Enqueue(f.m, typ, "", map[string]any{"items": []string{}}, f.now); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	store, _ := f.m.Store()
+	var first, firstType string
+	if err := store.DB().Reader().QueryRow("SELECT job_id, type FROM droid_jobs ORDER BY job_id DESC LIMIT 1").Scan(&first, &firstType); err != nil {
+		t.Fatal(err)
+	}
+	if j := f.claimed("droid-a", firstType); j == nil || j.ID != first {
+		t.Fatalf("claim %s: %v", firstType, j)
+	}
+	f.now = f.now.Add(time.Minute)
+	if j := f.claimed("droid-a", TypeProbeQuestions, TypeFindability); j == nil || j.ID != first {
+		t.Fatalf("a claim naming both types before the second lease: %v", j)
+	}
+	other := map[string]string{TypeProbeQuestions: TypeFindability, TypeFindability: TypeProbeQuestions}[firstType]
+	if j := f.claimed("droid-a", other); j == nil || j.ID == first {
+		t.Fatalf("claim %s: %v", other, j)
+	}
+	if j := f.claimed("droid-a", TypeProbeQuestions, TypeFindability); j == nil || j.ID != first {
+		t.Fatalf("the lease ending first: got %v, want %s", j, first)
 	}
 }
 
@@ -443,5 +471,52 @@ func TestNewWritesAfterAFailureKeepTheirCadence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Work given back after a failure passes the existing checks again: a
+// bounty-upkeep job's journal entries drop out once a project-state
+// record is written after them (#413 plan, Proof).
+func TestGivenBackEntriesDropAfterAStateRecord(t *testing.T) {
+	f := newFixture(t)
+	triggered[1].arm(f)
+	f.now = time.Now().UTC()
+	var tr Triggers
+	if n := f.pass(&tr, TypeBountyUpkeep); n != 1 {
+		t.Fatalf("first pass queued %d", n)
+	}
+	job := f.claimed("droid-a", TypeBountyUpkeep)
+	f.failJob(&tr, job, true)
+	failed := f.now
+	scope := garden
+	if _, err := f.m.Remember(memory.Write{Kind: "project-state", Summary: "Garden: beds oiled", Body: "All beds oiled.", Basis: "observation", Reason: "Synthetic", Scope: &scope}); err != nil {
+		t.Fatal(err)
+	}
+	f.now = failed.Add(RetryAfter)
+	if n := f.pass(&tr, TypeBountyUpkeep); n != 0 {
+		t.Fatalf("entries older than the state record were queued: %d", n)
+	}
+}
+
+// The requester's condition on ruling 2 (#413): an organisation-audit job
+// failed by release is followed by the next audit on the weekly cadence
+// from the failed job's creation, not sooner.
+func TestAuditFailedByReleaseKeepsItsCadence(t *testing.T) {
+	f := newFixture(t)
+	f.now = time.Now().UTC()
+	created := f.now
+	var tr Triggers
+	if n := f.pass(&tr, TypeOrganisationAudit); n != 1 {
+		t.Fatalf("first pass queued %d", n)
+	}
+	job := f.claimed("droid-a", TypeOrganisationAudit)
+	f.failJob(&tr, job, true)
+	f.now = created.Add(AuditEvery - time.Minute)
+	if n := f.pass(&tr, TypeOrganisationAudit); n != 0 {
+		t.Fatalf("an audit before the week: %d", n)
+	}
+	f.now = created.Add(AuditEvery)
+	if n := f.pass(&tr, TypeOrganisationAudit); n != 1 {
+		t.Fatalf("no audit at the week: %d", n)
 	}
 }

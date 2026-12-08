@@ -1631,11 +1631,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.3.1 tag below builds
-the 3.3.1 server.
+from that source; `VERSION` stamps its version. The v3.3.2 tag below builds
+the 3.3.2 server.
 
 ```sh
-git clone --branch v3.3.1 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.3.2 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \

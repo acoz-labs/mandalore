@@ -413,7 +413,8 @@ evaluation.
   droid to search? Probably yes; measure the droid's cost first. (Build 2:
   the droid searches; no pairs are handed over.)
 - **Several droids.** Settled in build 2 as far as the contract goes: claim
-  takes job types, and each droid holds one job at a time, so a local model
+  takes job types, and each droid holds one job of each type at a time
+  (one in all before 3.3.2), so a local model
   for probes and a stronger harness for tidying can share the queue. What
   remains is whether an owner wants it.
 - **Proposal fatigue.** Partly settled in build 2: while the signet's open

@@ -64,7 +64,7 @@ that work across every kind of item.
 | `chaincode_capture` | read-write | Fetch and snapshot a URL, or store a supplied file, as a chain code to cite | New |
 | `proposal_decide` | read-write | Accept or decline an upkeep proposal after asking the user | New |
 | `droid_claim` | droid | Lease the next upkeep job of the types this droid handles | New |
-| `droid_report` | droid | Return a job's results: fixes to apply and proposals to raise | New |
+| `droid_report` | droid | Return a job's results: fixes to apply and proposals to raise, or give the job back (`release`, 3.3.2) | New |
 
 ### Every 2.x tool
 

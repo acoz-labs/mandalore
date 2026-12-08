@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -100,6 +101,21 @@ func passTimes(t *testing.T, g *signet) (time.Duration, time.Duration) {
 	return times[len(times)/2], times[len(times)*95/100]
 }
 
+// queryTimes is one read's p50 over 20 runs.
+func queryTimes(t *testing.T, read func() error) time.Duration {
+	t.Helper()
+	var times []time.Duration
+	for range 20 {
+		began := time.Now()
+		if err := read(); err != nil {
+			t.Fatal(err)
+		}
+		times = append(times, time.Since(began))
+	}
+	slices.Sort(times)
+	return times[len(times)/2]
+}
+
 // TestTriggerPassTimes prints, for the PR (#413 plan confirmation C3),
 // an upkeep pass's trigger work beside 20 bounties' tidy and
 // bounty-upkeep history and 0, 2,000 and 8,000 link jobs, all made by
@@ -111,9 +127,9 @@ func TestTriggerPassTimes(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timed: a plain build only")
 	}
-	t.Log("| Link jobs | Bounty jobs | Pass p50 | p95 |")
-	t.Log("| ---: | ---: | ---: | ---: |")
-	for _, n := range []int{0, 2000, 8000} {
+	t.Log("| Link jobs | Bounty jobs | Pass p50 | p95 | Grouped query p50 | 3.3.1's 40 lookups p50 |")
+	t.Log("| ---: | ---: | ---: | ---: | ---: | ---: |")
+	for _, n := range []int{2000, 8000} {
 		sig := testfixture.NewServerSignet(t, fmt.Sprintf("triggerpass%d", n))
 		began := time.Now()
 		if n > 0 {
@@ -129,7 +145,30 @@ func TestTriggerPassTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 		p50, p95 := passTimes(t, g)
-		t.Logf("| %d | %d | %v | %v |", n, bounty, p50, p95)
+		db := store.DB().Reader()
+		query, args := droid.BountyJobsQuery()
+		grouped := queryTimes(t, func() error {
+			rows, err := db.Query(query, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+			}
+			return errors.Join(rows.Err(), rows.Close())
+		})
+		// 3.3.1 read each armed bounty's newest job of a type on its own.
+		lookups := queryTimes(t, func() error {
+			for i := range 20 {
+				for _, typ := range []string{droid.TypeTidy, droid.TypeBountyUpkeep} {
+					var at *int64
+					if err := db.QueryRow("SELECT max(created_at) FROM droid_jobs WHERE type = ? AND scope IS ?", typ, fmt.Sprintf("project:bed-%02d", i)).Scan(&at); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		t.Logf("| %d | %d | %v | %v | %v | %v |", n, bounty, p50, p95, grouped, lookups)
 	}
 	t.Logf("load %s", loadAverage())
 }

@@ -536,7 +536,10 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		if _, err := droid.LapseStale(g.memory); err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "stale proposals could not be lapsed"}
 		}
-		queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), now)
+		// The queue's time is read after the scan, under the lock tool
+		// writes take, so every write it scanned is older than the jobs
+		// it queues, and a done job spends it (#413 self-review L2).
+		queued, err := g.triggers.Queue(g.memory, s.config.Droid.limits(), s.now())
 		if err != nil {
 			return nil, &upkeep.Result{State: serverdb.HealthWarn, Message: "droid jobs could not be queued"}
 		}
