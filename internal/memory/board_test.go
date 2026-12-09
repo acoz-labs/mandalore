@@ -275,11 +275,11 @@ func TestBoardReviewFixes(t *testing.T) {
 	if r, err = s.Typed().SavePuckIdempotent("board-fixes-0004", PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}}); err != nil || *r.Blocks[0].ElementsApplied != 0 {
 		t.Fatalf("an unchanged resend: %+v %v", r.Blocks, err)
 	}
-	// The tombstone holds only what identifies it.
+	// The tombstone holds only what identifies it, and its index (#419).
 	st := boardState(t, s, block)
 	var m map[string]any
 	_ = json.Unmarshal([]byte(st["b"].JSON), &m)
-	if len(m) != 6 || m["isDeleted"] != true || m["x"] != nil {
+	if len(m) != 7 || m["isDeleted"] != true || m["x"] != nil || m["index"] != "a1" {
 		t.Fatalf("tombstone: %s", st["b"].JSON)
 	}
 	// A page element the checker normalized is stored a version on, with a

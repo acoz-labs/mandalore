@@ -4,9 +4,23 @@
 // by nonce when a board is on the page and calls window.MandaloreBoard.
 //
 //   - Pushes (a board's scene on connect, then changed elements) go
-//     through restoreElements, which fills defaults and repairs bindings,
-//     then reconcileElements: a higher version wins, on a tie the lower
-//     nonce, and an element the owner is editing stays as it is.
+//     through restoreElements, which fills defaults, then
+//     reconcileElements: a higher version wins, on a tie the lower nonce,
+//     and an element the owner is editing stays as it is. Nothing is
+//     changed in place at the server's version (#419): restore runs
+//     without binding repair, which on a partial push dropped a label from
+//     its shape, and a tombstone isn't restored at all. Restoring one
+//     gave it a fractional index at a new version, which the page sent,
+//     which the server stripped again: every open page saved forever. A
+//     tombstone marks the page's own copy deleted at the server's version,
+//     and one for an element the page doesn't have is ignored.
+//   - Labels (a text inside a shape or on an arrow) follow the server's
+//     pair rule (internal/memory, boardPairs): on a connect's scene, a
+//     label whose shape lists another label is deleted, one whose shape
+//     lists none is listed, and one whose shape is gone is freed, each as
+//     the owner's change, so a pair stored inconsistent converges once.
+//   - Pushes wait while a text or a line is being edited and apply when
+//     it ends.
 //   - A push that arrives before Excalidraw has mounted and loaded its
 //     (empty) initial scene waits in a queue and is applied after, so the
 //     initial load can't overwrite it.
@@ -110,6 +124,43 @@ function readDataURL(blob) {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(blob);
   });
+}
+
+// pairs applies the server's pair rule for labels (internal/memory,
+// boardPairs) to a scene, each repair as the owner's change one version
+// on: a live label whose container is deleted or missing is freed; one
+// whose live container lists another live label naming it is deleted; one
+// whose container lists none is added to the container's list.
+const bump = (e, props) => ({ ...e, ...props, version: e.version + 1, versionNonce: crypto.getRandomValues(new Uint32Array(1))[0] >>> 1, updated: Date.now() });
+// byIndex puts elements in fractional-index order, as Excalidraw keeps a
+// scene. The server sends them in ID order, and restoreElements gives
+// every element out of index order a new index at a new version, which the
+// page then sent: two pages re-indexed each agent's shape (#419). Elements
+// without an index go last, in the order given.
+function byIndex(elements) {
+  const at = (e) => (typeof e.index === "string" ? e.index : null);
+  return elements.map((e, i) => [e, i]).sort(([a, i], [b, j]) => {
+    const x = at(a), y = at(b);
+    if (x === null || y === null) return x === y ? i - j : x === null ? 1 : -1;
+    return x < y ? -1 : x > y ? 1 : i - j;
+  }).map(([e]) => e);
+}
+
+function pairs(elements) {
+  const byId = new Map(elements.map((e) => [e.id, e]));
+  let changed = false;
+  const set = (e) => { byId.set(e.id, e); changed = true; };
+  const labels = elements.filter((e) => e.type === "text" && !e.isDeleted && e.containerId);
+  for (const t of labels) {
+    const c = byId.get(t.containerId);
+    if (!c || c.isDeleted) { set(bump(t, { containerId: null })); continue; }
+    const listed = (c.boundElements || []).filter((b) => b.type === "text").map((b) => byId.get(b.id))
+      .filter((x) => x && x.type === "text" && !x.isDeleted && x.containerId === c.id);
+    if (listed.some((x) => x.id === t.id)) continue;
+    if (listed.length) set(bump(t, { isDeleted: true }));
+    else set(bump(c, { boundElements: [...(c.boundElements || []), { type: "text", id: t.id }] }));
+  }
+  return { changed, elements: changed ? elements.map((e) => byId.get(e.id)) : elements };
 }
 
 // mount puts Excalidraw in container. send(elements, files) posts one
@@ -229,7 +280,7 @@ function mount(container, { send, say, nonce }) {
         break;
       case "stop":
         stopped = true;
-        for (const [data, whole] of heldPushes.splice(0)) apply(data, whole);
+        drain();
         return;
       default: {
         // Not before then, even if a push asks for a flush meanwhile.
@@ -239,8 +290,20 @@ function mount(container, { send, say, nonce }) {
         if (!timer) timer = setTimeout(flush, wait);
       }
     }
-    for (const [data, whole] of heldPushes.splice(0)) apply(data, whole);
+    drain();
     if (again) { again = false; schedule(); }
+  }
+
+  // drain applies the pushes held while a batch was in flight or the
+  // owner was editing a text or a line.
+  function drain() {
+    if (sending || editing() || !heldPushes.length) return;
+    for (const [data, whole] of heldPushes.splice(0)) apply(data, whole);
+  }
+
+  function editing() {
+    const s = api.getAppState();
+    return Boolean(s.editingTextElement || s.editingLinearElement);
   }
 
   // busy: the owner is mid-gesture (drawing, dragging, typing). Sends
@@ -276,11 +339,18 @@ function mount(container, { send, say, nonce }) {
   function apply(data, whole) {
     if (timer) flush();
     const local = api.getSceneElementsIncludingDeleted();
+    const localById = new Map(local.map((e) => [e.id, e]));
     // The owner's unsaved changes: elements changed since the copy the
     // server holds, as far as the page knows.
     const unsaved = new Map();
     for (const e of local) if (!synced(e)) unsaved.set(e.id, e);
-    const incoming = restoreElements(data.elements, null, { repairBindings: true });
+    // Live elements are restored (defaults filled, no binding repair); a
+    // tombstone becomes this page's copy, deleted at the server's version.
+    const incoming = restoreElements(byIndex(data.elements.filter((e) => !e.isDeleted)), null);
+    for (const t of data.elements) {
+      const mine = t.isDeleted && localById.get(t.id);
+      if (mine) incoming.push({ ...mine, isDeleted: true, version: t.version, versionNonce: t.versionNonce, updated: t.updated || Date.now() });
+    }
     const fromServer = new Map(incoming.map((e) => [e.id, e]));
     let rebased = false;
     for (const e of data.elements) learn(e);
@@ -305,6 +375,10 @@ function mount(container, { send, say, nonce }) {
       const live = new Set(data.elements.map((e) => e.id));
       next = next.filter((e) => live.has(e.id) || !known.has(e.id) || !synced(e));
     }
+    if (whole) {
+      const repaired = pairs(next);
+      if (repaired.changed) { next = repaired.elements; rebased = true; }
+    }
     api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
     if (rebased) schedule(); // the reapplied changes go out in the next batch
     loadFiles(data.files);
@@ -325,6 +399,7 @@ function mount(container, { send, say, nonce }) {
           for (const [data, whole] of queue.splice(0)) apply(data, whole);
           return;
         }
+        drain();
         schedule();
       },
       langCode: "en",
@@ -343,7 +418,7 @@ function mount(container, { send, say, nonce }) {
   return {
     push(data, whole) {
       if (!ready) queue.push([data, whole]);
-      else if (sending) heldPushes.push([data, whole]);
+      else if (sending || editing()) heldPushes.push([data, whole]);
       else apply(data, whole);
     },
     // flush sends what's waiting now; the browser test uses it.

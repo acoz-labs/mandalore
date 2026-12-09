@@ -31,6 +31,8 @@ import (
 type Scene struct {
 	Elements [][]byte
 	Files    map[string][]byte
+	// Frame, if set, draws only that frame and the elements in it.
+	Frame string
 }
 
 // size is the output's pixel size and the scale from scene units.
@@ -81,7 +83,7 @@ const partialNote = "Part of this board isn't drawn: it is larger than one rende
 // once and placed by reference; any other file draws a placeholder. It
 // stops at MaxSVGBytes, or with ctx's error if ctx ends first.
 func SVG(ctx context.Context, s Scene, maxSide int) (Result, error) {
-	d := geometry(s.Elements)
+	d := geometryOf(s.Elements, s.Frame)
 	w, h, _ := d.size(maxSide)
 	var b, defs bytes.Buffer
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%s %s %s %s">`, w, h, num(d.MinX), num(d.MinY), num(d.MaxX-d.MinX), num(d.MaxY-d.MinY))
@@ -206,7 +208,7 @@ func placeholder(p *picture) []*shape {
 // (MaxSide if 0), on white. It stops drawing at MaxWork, or with ctx's
 // error if ctx ends first.
 func PNG(ctx context.Context, s Scene, maxSide int) (Result, error) {
-	d := geometry(s.Elements)
+	d := geometryOf(s.Elements, s.Frame)
 	w, h, scale := d.size(maxSide)
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for i := range img.Pix {

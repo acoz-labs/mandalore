@@ -1,0 +1,200 @@
+package memory
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+)
+
+// el is an element as the checker leaves it, with extra keys.
+func el(id, typ string, version, nonce int64, deleted bool, extra map[string]any) BoardElement {
+	m := map[string]any{"id": id, "type": typ, "x": 0, "y": 0, "version": version, "versionNonce": nonce, "isDeleted": deleted}
+	for k, v := range extra {
+		m[k] = v
+	}
+	raw, _ := json.Marshal(m)
+	return BoardElement{ID: id, Version: version, Nonce: nonce, IsDeleted: deleted, JSON: string(raw)}
+}
+
+func label(id, container string, version, nonce int64, deleted bool) BoardElement {
+	return el(id, "text", version, nonce, deleted, map[string]any{"text": "a label", "containerId": container, "index": "a" + id})
+}
+
+func shapeListing(id string, version, nonce int64, deleted bool, labels ...string) BoardElement {
+	bound := []map[string]any{}
+	for _, l := range labels {
+		bound = append(bound, map[string]any{"id": l, "type": "text"})
+	}
+	return el(id, "ellipse", version, nonce, deleted, map[string]any{"boundElements": bound, "index": "b" + id, "backgroundColor": "#a5d8ff"})
+}
+
+type pairState struct {
+	Type          string  `json:"type"`
+	IsDeleted     bool    `json:"isDeleted"`
+	ContainerID   *string `json:"containerId"`
+	Index         *string `json:"index"`
+	BoundElements []struct {
+		ID string `json:"id"`
+	} `json:"boundElements"`
+}
+
+func pairsOf(t *testing.T, s *Service, block string) map[string]pairState {
+	t.Helper()
+	out := map[string]pairState{}
+	for id, e := range boardState(t, s, block) {
+		var p pairState
+		if err := json.Unmarshal([]byte(e.JSON), &p); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = p
+	}
+	return out
+}
+
+func (p pairState) lists(id string) bool {
+	for _, b := range p.BoundElements {
+		if b.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func newPairBoard(t *testing.T, s *Service, key string, els ...BoardElement) (puck, block string) {
+	t.Helper()
+	raws, checked := agentScene(els...)
+	r, err := s.Typed().SavePuckIdempotent(key, PuckWrite{Scope: &orchard, Title: str("Labels"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.PuckID, r.Blocks[0].BlockID
+}
+
+func agentPartial(t *testing.T, s *Service, key, puck, block string, els ...BoardElement) PuckReceipt {
+	t.Helper()
+	raws, checked := agentScene(els...)
+	base := boardSeq(t, s, puck)
+	r, err := s.Typed().SavePuckIdempotent(key, PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &base, Partial: true, Elements: raws, Board: checked}}})
+	if err != nil {
+		t.Fatalf("%s: %v", key, err)
+	}
+	return r
+}
+
+// A tombstone keeps its fractional index (#419): Excalidraw gives an
+// element without one an index at a new version, which looped every page.
+func TestBoardTombstoneKeepsItsIndex(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "pairs-tomb-create1", el("p", "rectangle", 0, 0, false, map[string]any{"index": "a1"}), el("q", "rectangle", 0, 0, false, map[string]any{"index": "a2"}))
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{el("p", "rectangle", 5, 3, true, map[string]any{"index": "a1"})}, nil); err != nil {
+		t.Fatal(err)
+	}
+	agentPartial(t, s, "pairs-tomb-agent01", puck, block, el("q", "rectangle", 0, 0, true, map[string]any{"index": "a2"}))
+	st := pairsOf(t, s, block)
+	for id, want := range map[string]string{"p": "a1", "q": "a2"} {
+		if !st[id].IsDeleted || st[id].Index == nil || *st[id].Index != want {
+			t.Fatalf("tombstone %s: %+v", id, st[id])
+		}
+	}
+}
+
+// The pair rule reads the board as the write leaves it: one batch that
+// deletes label A and adds label B, with the shape listing B, keeps B in
+// either order, from the page and from an agent.
+func TestBoardPairsJudgedAfterTheMerge(t *testing.T) {
+	for _, order := range []string{"text first", "shape first"} {
+		for _, who := range []string{"page", "agent"} {
+			t.Run(who+" "+order, func(t *testing.T) {
+				s := sqliteService(t)
+				nameBounty(t, s, orchard)
+				puck, block := newPairBoard(t, s, "pairs-merge-create", shapeListing("e", 0, 0, false, "a"), label("a", "e", 0, 0, false))
+				batch := []BoardElement{label("a", "e", 9, 1, true), label("b", "e", 1, 1, false), shapeListing("e", 9, 1, false, "b")}
+				if order == "shape first" {
+					batch = []BoardElement{batch[2], batch[1], batch[0]}
+				}
+				var repaired []string
+				if who == "page" {
+					if _, err := s.ApplyBoardEdits(puck, block, batch, nil); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					repaired = agentPartial(t, s, "pairs-merge-agent1", puck, block, batch...).Blocks[0].Repaired
+				}
+				st := pairsOf(t, s, block)
+				if !st["a"].IsDeleted || st["b"].IsDeleted || !st["e"].lists("b") || len(repaired) != 0 {
+					t.Fatalf("after the swap: %+v, repaired %v", st, repaired)
+				}
+			})
+		}
+	}
+}
+
+// A label whose shape the same write deletes is freed, not lost.
+func TestBoardPairsFreeALabelWhoseShapeGoes(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "pairs-free-create1", shapeListing("e", 0, 0, false, "a"), label("a", "e", 0, 0, false))
+	r := agentPartial(t, s, "pairs-free-agent01", puck, block, shapeListing("e", 0, 0, true, "a"))
+	st := pairsOf(t, s, block)
+	if !st["e"].IsDeleted || st["a"].IsDeleted || st["a"].ContainerID != nil || !slices.Equal(r.Blocks[0].Repaired, []string{"a"}) {
+		t.Fatalf("a label whose shape went: %+v, repaired %v", st, r.Blocks[0].Repaired)
+	}
+	// A label naming a shape that was never there is freed too.
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{label("c", "nowhere", 1, 1, false)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st := pairsOf(t, s, block); st["c"].ContainerID != nil || st["c"].IsDeleted {
+		t.Fatalf("a label naming no shape: %+v", st["c"])
+	}
+}
+
+// An orphan (a second label naming a shape that lists another) is
+// deleted, a version past what was sent so the page adopts it; a label
+// whose shape lists none is listed by it.
+func TestBoardPairsRepairOrphansAndUnlistedLabels(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "pairs-orph-create1", shapeListing("e", 0, 0, false, "a"), label("a", "e", 0, 0, false), shapeListing("f", 0, 0, false))
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{label("orphan", "e", 4, 1, false)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, all := pairsOf(t, s, block), boardState(t, s, block)
+	if !st["orphan"].IsDeleted || all["orphan"].Version != 5 || st["a"].IsDeleted || !st["e"].lists("a") || st["e"].lists("orphan") {
+		t.Fatalf("an orphan from the page: %+v (version %d)", st, all["orphan"].Version)
+	}
+	r := agentPartial(t, s, "pairs-orph-agent01", puck, block, label("g", "f", 0, 0, false))
+	st = pairsOf(t, s, block)
+	if st["g"].IsDeleted || !st["f"].lists("g") || !slices.Equal(r.Blocks[0].Repaired, []string{"f"}) {
+		t.Fatalf("an unlisted label: %+v, repaired %v", st, r.Blocks[0].Repaired)
+	}
+}
+
+// Keys as fractional-indexing's generateKeyBetween(key, null) makes them.
+func TestIndexAfter(t *testing.T) {
+	for key, want := range map[string]string{"": "a0", "a0": "a1", "a18": "a2", "az": "b00", "b0z": "b10", "Zz": "a0", "Yzz": "Z0", "zzzzzzzzzzzzzzzzzzzzzzzzzzz": "", "!": ""} {
+		if got := indexAfter(key); got != want {
+			t.Errorf("indexAfter(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// An agent's element keeps an index: the stored one when the agent leaves
+// it out, or one above the board's highest for a new element, so pages
+// never re-index it at a new version (#419).
+func TestAgentElementsKeepAnIndex(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "index-create-00001", el("p", "rectangle", 0, 0, false, map[string]any{"index": "a5"}), el("q", "rectangle", 0, 0, false, nil))
+	agentPartial(t, s, "index-agent-000001", puck, block, el("p", "rectangle", 0, 0, false, map[string]any{"x": 40}), el("r", "rectangle", 0, 0, false, nil), el("p2", "ellipse", 0, 0, false, nil), el("q", "rectangle", 0, 0, true, nil))
+	st := pairsOf(t, s, block)
+	for id, want := range map[string]string{"p": "a5", "q": "a6", "r": "a7", "p2": "a8"} {
+		if st[id].Index == nil || *st[id].Index != want {
+			t.Errorf("%s: index %v, want %s", id, st[id].Index, want)
+		}
+	}
+	// Sent back unchanged without its index, it isn't a change.
+	if r := agentPartial(t, s, "index-agent-000002", puck, block, el("r", "rectangle", 0, 0, false, nil)); *r.Blocks[0].ElementsApplied != 0 {
+		t.Fatalf("an unchanged element sent without its index: %+v", r.Blocks[0])
+	}
+}

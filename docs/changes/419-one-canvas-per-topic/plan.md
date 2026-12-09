@@ -239,6 +239,31 @@ Inline, a large board drawn on every 150 ms would hold the signet lock
 about 40% of the time; reindexing after edits settle costs one such
 write per board at most every 30 s.
 
+**A second loop, found by PR 1's browser test (a change of course from
+the reviewed plan).** With the tombstone loop fixed, the label test
+still lost 8 to 12 of 20 runs with two pages open (logs
+$RETAINED/pr1-browser-full-*.log and pr1-browser-debug-*.log):
+
+1. An agent's element is stored without a fractional `index` when the
+   agent sends none, and an agent's edit that leaves it out drops the
+   stored one.
+2. The server sends a board's elements in ID order, not index order.
+3. Excalidraw's `restoreElements` gives every element without an index,
+   or out of index order, a new one at a new version, which the page
+   then sends. Each page chose its own, so two pages re-indexed one
+   agent shape back and forth: one ellipse was sent 6 times in one run,
+   versions 2 to 11, though only one page edited it.
+4. A page holding such a copy at a version above an agent's later delete
+   won the merge and brought the shape back (the agent's delete is the
+   stored version plus one).
+
+Fixed by (c) the page sorting incoming elements by index before
+restoring them, and (d) the server keeping the stored index when an
+agent leaves it out and giving a new agent element one above the board's
+highest, by fractional-indexing's key-after rule (an index the agent
+sends stands; an omitted index isn't a change or a conflict). With both,
+each labelled shape is sent once, by the page that labelled it.
+
 ## Files that change
 
 The work ships as four PRs, each reviewed on its own (code review budget 3
@@ -261,10 +286,18 @@ from it.
     rule (below) to what it holds, as the owner's change at a new version,
     so a pair stored inconsistent before 3.5 converges once.
 
+  - incoming live elements are put in fractional-index order before
+    `restoreElements`, which otherwise re-indexes any out of order at a
+    new version (fix (c), step 1's second loop).
+
   Excalidraw re-measuring a text (seen once per label edit) is sent and
   stored like any change: it converges and doesn't repeat, so it stays.
 - `internal/memory/board.go`: a tombstone keeps the element's `index`, so
   restoring it changes nothing.
+- `internal/memory/board_index.go`: an agent's element keeps the stored
+  index when the agent leaves it out, and a new one gets an index above
+  the board's highest (fix (d)), with tests of the key rule and of agent
+  saves.
 - `internal/holotable/board` and `internal/memory/board.go`: a pair rule
   on every board write, agent or page, judged on the board as it stands
   after the write's merge (review M5), never on the stored state before
@@ -272,7 +305,9 @@ from it.
   stored as a tombstone (a new version); a text naming a container that
   lists none is added to the container's `boundElements` (a new container
   version); a live text whose container is deleted or missing has its
-  `containerId` cleared (a new version), as Excalidraw's own repair does.
+  `containerId` cleared (a new version), as Excalidraw's own repair does;
+  a text naming a container whose list is already full (256 items) is
+  stored as a tombstone.
   The receipt names repairs. Tests: one batch that deletes label A and
   adds label B with the container listing B, in both orders (text before
   container and after); a text whose container is deleted in the same

@@ -561,6 +561,20 @@ Document any required deviation in `docs/development.md`.
   conflicted record sets `record_state.content_conflict` as memory's
   link tests do, and clears it before `CheckDB`, which reports the
   planted flag (#410).
+- Excalidraw's `restoreElements` gives any element without a fractional
+  `index`, or out of index order in the array it's given, a new index at
+  a new version, which the page then sends. A stored tombstone without
+  an index made every open page save forever, and the server's ID-ordered
+  elements made two pages re-index each agent shape back and forth
+  (#419). Tombstones keep `index`, an agent's element always gets one,
+  and the page sorts by index before restoring. A board change that looks
+  idle in one page can loop with two: test sync with two pages open.
+- `board_changes` takes one write of an element per sequence number, so a
+  rule that repairs elements a write touches (the label pair rule) runs on
+  the merged board in memory before anything is stored (#419).
+- Excalidraw's `restoreElements(…, {repairBindings: true})` changes
+  elements in place at the same version; the page restores without it
+  and the server applies the label pair rule instead (#419).
 
 ## Current delivery
 
