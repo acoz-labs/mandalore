@@ -70,6 +70,10 @@ var dutiesByVersion = map[int][]string{
 	// changes to one canvas a bounty, frames and element references.
 	12: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
 		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
+	// Version 13 (#425): the show duty's call is the same; its guidance
+	// adds the drawing rules (bound labels, bound arrows, captions).
+	13: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
 }
 
 func TestDutiesPinnedToVersion(t *testing.T) {
