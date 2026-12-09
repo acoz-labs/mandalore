@@ -84,12 +84,17 @@ the requester's, and the reproductions below settle these.
   piece's text.
   As built (PR 3): the mark is a `board_text_dirty` row (step 12, derived,
   left out of exports). A board keeps the time of its first unindexed
-  edit; an upkeep task runs every minute and rebuilds boards whose mark is
-  at least 30 s old. So an edit is searchable within about 90 s (at least
-  30 s after the first edit since the last rebuild), and a board is
-  rebuilt at most once a minute, even while it keeps being edited. (PR 3's
-  first wording, "30 to 90 s after its last edit", was wrong: the clock
-  starts at the first unindexed edit, not the last; PR 4's self-review.) The
+  edit; an upkeep task rebuilds boards whose mark is at least 30 s old.
+  The upkeep scheduler (`internal/upkeep`, unchanged since 3.0) looks for
+  due tasks once a minute and schedules a task's next run a minute after
+  its last run started, so a run that starts just after a tick waits for
+  the tick after next: the task runs every 60 to 120 s. An edit is
+  searchable after about 30 s plus up to 120 s (138 to 148 s measured in
+  the 3.5.0 acceptance), and a board that keeps being edited is rebuilt
+  every one to two minutes. (Two earlier wordings were wrong: PR 3's "30
+  to 90 s after its last edit" timed from the last edit, and PR 4's
+  "within about 90 s" assumed a run every minute; the release record
+  corrects both.) The
   index check leaves marked boards out of both sides instead of
   rebuilding them, so an edit landing during a check can't read as a
   mismatch and trigger a whole-index rebuild; the search index's own

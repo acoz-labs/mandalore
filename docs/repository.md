@@ -589,6 +589,14 @@ Document any required deviation in `docs/development.md`.
 - Excalidraw's `restoreElements(…, {repairBindings: true})` changes
   elements in place at the same version; the page restores without it
   and the server applies the label pair rule instead (#419).
+- An upkeep task runs every `Every` to `Every` plus one tick, not every
+  `Every`: the scheduler (`internal/upkeep`) looks for due tasks once a
+  minute and schedules the next run `Every` after the last run started,
+  so a run that starts just after a tick waits for the tick after next.
+  A one-minute task runs every 60 to 120 s. State a latency that waits
+  on a task that way, and measure it natively before the release notes
+  give a figure: 3.5.0's notes said board text was searchable within
+  about 90 s, and acceptance measured 138 to 148 s (#419).
 - A board's search pieces are built by an upkeep task once the board's
   mark (its first unindexed edit) is 30 s old, so a test that searches or
   labels board text calls `FlushAllBoardText` after the save; the index
