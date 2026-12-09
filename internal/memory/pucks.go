@@ -918,7 +918,11 @@ func putPuckRef(tx *signetdb.Tx, revisionID string, l PuckLink) error {
 		if len(l.Element) > maxElementIDBytes {
 			return invalidInput("puck.element is at most %d bytes", maxElementIDBytes)
 		}
-		if block == nil {
+		// A new reference names an element of the puck's live board: a
+		// block_id naming any other block (a board step 11 retired) is
+		// refused (PR 3 review L1). A carried one (a restore, a droid
+		// change) keeps the block its revision named.
+		if block == nil || !l.carried {
 			var board string
 			err := tx.QueryRowContext(bg, `SELECT b.block_id FROM puck_blocks b
 				JOIN block_versions v ON v.block_id = b.block_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
@@ -928,6 +932,9 @@ func putPuckRef(tx *signetdb.Tx, revisionID string, l PuckLink) error {
 			}
 			if err != nil {
 				return err
+			}
+			if block != nil && block != board {
+				return invalidInput("puck.block_id with element must name the puck's live board")
 			}
 			block = board
 		}

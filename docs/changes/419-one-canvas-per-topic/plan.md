@@ -471,6 +471,12 @@ from it.
   Creed goes to version 12: the `show` duty's call is unchanged and its
   guidance names the canvas, frames and element references, so fitted
   harnesses refit once.
+- As built (PR 3 code review L1, folded into PR 4): a new reference with
+  `element` must name the puck's live board; a `block_id` naming another
+  block (a board step 11 retired) is refused. References carried by a
+  restore or a droid change keep the block their revision named, and
+  references without an element are unchanged. Tested on the migrated
+  3.4.0 fixture.
 - As built (PR 4 self-review): Excalidraw's package keeps a library only
   for the page's life, so the board keeps it in the browser's local
   storage (`useHandleLibrary` with an adapter), shared by every board the

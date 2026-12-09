@@ -473,3 +473,46 @@ func TestUnarchiveAfterTheMigration(t *testing.T) {
 		t.Fatalf("check: %+v %v", check, err)
 	}
 }
+
+// After the migration, a new takeaway's element must be on the puck's
+// live board: naming a board step 11 retired is refused, even with an
+// element it holds (PR 3 review L1); the live board's element, and a
+// reference to the retired block without an element, are accepted.
+func TestElementRefsAfterTheMigration(t *testing.T) {
+	path := oldPucksSignet(t)
+	ids := pucksFixtureIDs(t)
+	s, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	puck, live, retired := ids["puck:multi"], ids["block:multi:1"], ids["block:multi:3"]
+	save := func(key string, link memory.PuckLink) error {
+		_, err := s.Typed().RememberIdempotent(key, memory.Write{Kind: "fact", Scope: &memory.Scope{Kind: "project", ID: "multi"},
+			Summary: "Quince spacing " + key, Body: "Synthetic.", Basis: "observation", Reason: "Synthetic", Puck: &link})
+		return err
+	}
+	if err := save("ref-retired-element", memory.PuckLink{PuckID: puck, BlockID: retired, Element: "m2"}); !errors.Is(err, memory.ErrInvalidInput) {
+		t.Errorf("an element on a retired board: %v", err)
+	}
+	if err := save("ref-live-element", memory.PuckLink{PuckID: puck, BlockID: live, Element: "m1"}); err != nil {
+		t.Errorf("an element on the live board: %v", err)
+	}
+	if err := save("ref-live-default", memory.PuckLink{PuckID: puck, Element: "m1"}); err != nil {
+		t.Errorf("an element with no block named: %v", err)
+	}
+	if err := save("ref-retired-block", memory.PuckLink{PuckID: puck, BlockID: retired}); err != nil {
+		t.Errorf("a retired block without an element: %v", err)
+	}
+	got, err := s.Puck(puck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elements := map[string]string{}
+	for _, tk := range got.Takeaways {
+		elements[tk.BlockID] += tk.Element + ","
+	}
+	if elements[live] != "m1,m1," || elements[retired] != "," {
+		t.Errorf("takeaways by block: %v", elements)
+	}
+}
