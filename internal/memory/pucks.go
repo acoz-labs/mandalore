@@ -96,6 +96,11 @@ type BlockReceipt struct {
 	// before the next save.
 	Repaired      []string `json:"repaired,omitempty"`
 	RepairedCount int      `json:"repaired_count,omitempty"`
+	// Hints lists the first 100 free texts the save placed wholly inside a
+	// shape, each with the shape and a nudge to bind it as its label; the
+	// save stored them as sent (#425). HintCount counts them all.
+	Hints     []BoardHint `json:"hints,omitempty"`
+	HintCount int         `json:"hint_count,omitempty"`
 	// DroppedCitations names chain codes the version's carried citations
 	// left out because they were removed since.
 	DroppedCitations []string `json:"dropped_citations,omitempty"`
@@ -631,6 +636,7 @@ func (s *Service) mergeBoard(tx *signetdb.Tx, p *Puck, blockID string, baseSeq i
 		return err
 	}
 	r.ElementsApplied, r.Conflicts, r.Deleted, r.DeletedCount, r.Repaired, r.RepairedCount = &m.Applied, m.Conflicts, m.Deleted, m.DeletedCount, m.Repaired, m.RepairedCount
+	r.Hints, r.HintCount = m.Hints, m.HintCount
 	return checkBoard(tx, blockID)
 }
 

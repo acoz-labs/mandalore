@@ -355,6 +355,9 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 	}
 	out.RepairedCount = len(repaired)
 	out.Repaired = repaired[:min(len(repaired), maxListedDeletes)]
+	hints := freeTextHints(stored, writes)
+	out.HintCount = len(hints)
+	out.Hints = hints[:min(len(hints), maxListedDeletes)]
 	return out, putWrites(tx, blockID, seq, writes)
 }
 
@@ -411,6 +414,10 @@ type agentMerge struct {
 	// changed (boardPairs); RepairedCount counts them all.
 	Repaired      []string
 	RepairedCount int
+	// Hints lists the first maxListedDeletes free texts the write placed
+	// inside a shape (freeTextHints); HintCount counts them all.
+	Hints     []BoardHint
+	HintCount int
 }
 
 const maxListedDeletes = 100
