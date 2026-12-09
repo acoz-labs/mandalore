@@ -36,10 +36,17 @@ func recorded(t *testing.T) map[string][]byte {
 	}
 	out := map[string][]byte{}
 	for _, e := range f.Elements {
-		var head struct{ Type string }
+		var head struct {
+			Type        string
+			ContainerID *string
+		}
 		_ = json.Unmarshal(e, &head)
-		if _, ok := out[head.Type]; !ok {
-			out[head.Type] = e
+		key := head.Type
+		if head.ContainerID != nil {
+			key = "label" // a label the page drew (#419), not the free text
+		}
+		if _, ok := out[key]; !ok {
+			out[key] = e
 		}
 	}
 	return out

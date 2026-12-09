@@ -106,6 +106,17 @@ func TestServeForBrowser(t *testing.T) {
 			if rec.code == http.StatusServiceUnavailable {
 				edits.refused.Add(1)
 			}
+		case r.URL.Path == "/canary/plant" && r.Method == http.MethodPost && mode == "both":
+			// An element written as a release before 3.5 stored it, past
+			// the board rules (#419): a tombstone without an index, or an
+			// orphaned label. It takes the puck's next sequence number and
+			// wakes the open pages.
+			raw, _ := io.ReadAll(r.Body)
+			if err := plantElement(e.server.signets["/mcp"], r.URL.Query().Get("block"), raw); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/canary/report":
 			mu.Lock()
 			out, _ := json.Marshal(hits)
@@ -240,6 +251,50 @@ func TestServeForBrowser(t *testing.T) {
 	case <-time.After(10 * time.Minute):
 		t.Fatal("the browser test never finished")
 	}
+}
+
+// plantElement writes one element's JSON to a board as it stands, with
+// no checks or rules, at the puck's next sequence number, and wakes the
+// open pages: what a release before 3.5 left in a signet.
+func plantElement(g *signet, blockID string, raw []byte) error {
+	var head struct {
+		ID           string `json:"id"`
+		Version      int64  `json:"version"`
+		VersionNonce int64  `json:"versionNonce"`
+		IsDeleted    bool   `json:"isDeleted"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil || head.ID == "" {
+		return fmt.Errorf("an element with an id: %v", err)
+	}
+	store, err := g.memory.Store()
+	if err != nil {
+		return err
+	}
+	actor := "Synthetic Owner"
+	ctx := context.Background()
+	if _, err := store.DB().Write(ctx, signetdb.Provenance{DeviceID: g.device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+		var puckID string
+		if err := w.QueryRowContext(ctx, "SELECT puck_id FROM puck_blocks WHERE block_id = ?", blockID).Scan(&puckID); err != nil {
+			return err
+		}
+		var seq int64
+		if err := w.QueryRowContext(ctx, "UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = ? RETURNING seq", puckID).Scan(&seq); err != nil {
+			return err
+		}
+		if _, err := w.ExecContext(ctx, `INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq)
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (block_id, element_id) DO UPDATE SET version = excluded.version,
+			version_nonce = excluded.version_nonce, is_deleted = excluded.is_deleted, element = excluded.element, seq = excluded.seq`,
+			blockID, head.ID, head.Version, head.VersionNonce, head.IsDeleted, string(raw), seq); err != nil {
+			return err
+		}
+		_, err := w.ExecContext(ctx, `INSERT INTO board_changes (block_id, seq, element_id, version, element, write_id) VALUES (?, ?, ?, ?, ?, ?)`,
+			blockID, seq, head.ID, head.Version, string(raw), w.WriteID)
+		return err
+	}); err != nil {
+		return err
+	}
+	g.wrote()
+	return nil
 }
 
 // unescapedChaincode writes a chain code's text as HTML, for the

@@ -137,6 +137,7 @@ async function runMode(mode) {
     }
     if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
     if (mode === "both") await editBoundsRun(browser, info, failures).catch((e) => failures.push("edit bounds: " + e.message));
+    if (mode === "both") await labelRun(browser, info, failures).catch((e) => failures.push("labels: " + e.message));
     if (mode === "both") await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
     await chainPageRun(browser, info, mode, failures).catch((e) => failures.push("chain-code page: " + e.message));
     const report = await browser.newPage();
@@ -470,6 +471,18 @@ async function boardRun(browser, info, failures) {
   await tool("ellipse"); await drag([540, 260], [640, 330]);
   await tool("arrow"); await drag([300, 500], [450, 570]);
   await tool("line"); await drag([500, 520], [700, 560]);
+  // Labels the page draws itself (#419): one in the ellipse, one on the
+  // arrow, recorded with the rest for the board package's tests.
+  await page.click('[data-testid="toolbar-selection"]');
+  await sleep(100);
+  for (const [x, y, text] of [[590, 295, "in the ellipse"], [375, 535, "on the arrow"]]) {
+    await page.mouse.click(...at(x, y), { count: 2 });
+    await sleep(300);
+    if (!(await page.evaluate(() => Boolean(document.querySelector("textarea.excalidraw-wysiwyg"))))) fail(`no label editor at ${x}, ${y}`);
+    await page.keyboard.type(text);
+    await page.mouse.click(...at(760, 640));
+    await sleep(300);
+  }
   await tool("text");
   await page.mouse.click(...at(450, 160));
   await sleep(150);
@@ -599,13 +612,214 @@ async function boardRun(browser, info, failures) {
   if (record) {
     const out = {
       note: "Elements as Excalidraw 0.18.1 made them and the page sent them, recorded by bin/holotable-browser-test --record (#312 PR 6). Synthetic.",
-      elements: [...sent.values()].filter((e) => !e.isDeleted && !e.id.startsWith("agent") && e.id !== "hostile-text").sort((a, b) => (a.type + a.id).localeCompare(b.type + b.id)),
+      elements: [...sent.values()].filter((e) => !e.isDeleted && !e.id.startsWith("agent") && !e.id.startsWith("rewrite-") && e.id !== "hostile-text").sort((a, b) => (a.type + a.id).localeCompare(b.type + b.id)),
     };
     mkdirSync(join(repo, "internal/holotable/board/testdata"), { recursive: true });
     writeFileSync(join(repo, "internal/holotable/board/testdata/excalidraw-elements.json"), JSON.stringify(out, null, 1) + "\n");
     console.log(`board: recorded ${out.elements.length} elements`);
   }
   await page.close();
+}
+
+// Labels, deletes and idle pages (#419), on a puck of their own with two
+// pages open:
+//   - acceptance 1: RUNS times, the owner double-clicks an agent's filled
+//     ellipse and arrow and types a label in each (the editor must open
+//     and hold the text, or the run fails); the label stays on both pages
+//     and through a reload, and get returns exactly one live text in each
+//     container, listed in its boundElements;
+//   - a one-word edit of a label raises seq by at most 2;
+//   - acceptance 2: an orphaned label planted as a release before 3.5
+//     stored it shows once after a reload, and get then returns one
+//     consistent pair;
+//   - acceptance 4: after a delete by the owner, one by an agent, a
+//     tombstone planted without an index (as 3.4 stored it) and one for an
+//     element no page has, both pages idle for IDLE_MS: seq doesn't move
+//     and no page sends anything.
+const LABEL_RUNS = Number(process.env.LABEL_RUNS || 20);
+const IDLE_MS = Number(process.env.IDLE_MS || 30000);
+async function labelRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const fail = (m) => failures.push("labels: " + m);
+  const posts = [];
+  async function openPage(puck, tag) {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 1000 });
+    await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/edits")) {
+        for (const op of JSON.parse(r.postData() || "{}").ops || []) for (const e of op.elements || []) posts.push(`${tag}:${e.id}@${e.version}${e.isDeleted ? " deleted" : ""}`);
+      }
+    });
+    page.on("pageerror", (e) => fail(`${tag} page error: ${e.message}`));
+    await page.goto(origin + "/p/" + puck, { waitUntil: "load", timeout: 15000 });
+    await page.waitForFunction(() => { const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0]; return b && b.handle && b.handle.elements().length >= 1; }, { timeout: 20000 });
+    await sleep(500);
+    return page;
+  }
+  const control = await browser.newPage();
+  await control.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  await control.goto(origin + "/canary/report");
+  const mcp = (tool, args) => control.evaluate(async (tool, args) => (await fetch("/canary/mcp/" + tool, { method: "POST", body: JSON.stringify(args) })).json(), tool, args);
+  const plant = (block, element) => control.evaluate(async (block, element) => (await fetch("/canary/plant?block=" + block, { method: "POST", body: JSON.stringify(element) })).status, block, element);
+  let saves = 0;
+  // An agent's partial save, read and retried as an agent must when the
+  // page changed one of its elements after the read (a conflict).
+  const agentSave = async (block, puck, elements) => {
+    for (let tries = 0; tries < 5; tries++) {
+      const { seq } = (await mcp("get", { id: block })).result.block;
+      const r = await mcp("puck_save", { request_id: `browser-labels-${String(saves++).padStart(6, "0")}`, puck: { puck_id: puck, blocks: [{ block_id: block, base_seq: seq, partial: true, elements }] } });
+      if (!r.ok) { fail("agent save: " + JSON.stringify(r.error)); return; }
+      if (!(r.result.blocks[0].conflicts || []).length) return;
+      await sleep(300);
+    }
+    fail("agent save: still in conflict after 5 tries");
+  };
+  const stored = async (block) => (await mcp("get", { id: block })).result.block;
+  const fill = { backgroundColor: "#a5d8ff", fillStyle: "solid" };
+  const r = await mcp("puck_save", { request_id: "browser-labels-puck01", puck: { scope: { kind: "project", id: "orchard" }, title: "Labels",
+    blocks: [{ type: "board", elements: [
+      // Right of the labelled shapes, inside the board's box on the page.
+      { id: "keep-1", type: "rectangle", x: 640, y: 60, width: 80, height: 50, ...fill },
+      { id: "owner-del", type: "rectangle", x: 640, y: 180, width: 120, height: 80, ...fill },
+      { id: "agent-del", type: "rectangle", x: 640, y: 320, width: 80, height: 50 },
+      { id: "old-tomb", type: "rectangle", x: 640, y: 420, width: 80, height: 50 },
+      // The same deletes again with one page open.
+      { id: "owner-del-1", type: "rectangle", x: 640, y: 510, width: 120, height: 60, ...fill },
+      { id: "agent-del-1", type: "rectangle", x: 760, y: 60, width: 80, height: 50 },
+      { id: "old-tomb-1", type: "rectangle", x: 760, y: 180, width: 80, height: 50 },
+    ] }] } });
+  if (!r.ok) { fail("puck: " + JSON.stringify(r.error)); return; }
+  const puck = r.result.puck_id, block = r.result.blocks[0].block_id;
+  const p1 = await openPage(puck, "P1");
+  const p2 = await openPage(puck, "P2");
+  const els = (page) => page.evaluate(() => [...window.__mandaloreBoards.values()][0].handle.elements().map((e) => ({ id: e.id, type: e.type, text: e.text, containerId: e.containerId, bound: (e.boundElements || []).map((b) => b.id) })));
+  const box = await (await p1.$("canvas.interactive")).boundingBox();
+  const at = (x, y) => [box.x + x, box.y + y];
+  const type = async (page, x, y, text, what) => {
+    await page.bringToFront();
+    await page.mouse.click(...at(x, y), { count: 2 });
+    await sleep(400);
+    const opened = await page.evaluate(() => Boolean(document.querySelector("textarea.excalidraw-wysiwyg")));
+    if (!opened) { fail(`${what}: the text editor didn't open`); return false; }
+    await page.keyboard.type(text, { delay: 20 });
+    const typed = await page.evaluate(() => document.querySelector("textarea.excalidraw-wysiwyg")?.value || "");
+    if (!typed.endsWith(text)) { fail(`${what}: the editor holds ${JSON.stringify(typed)}, not the typed text`); return false; }
+    await page.mouse.click(...at(720, 640));
+    await sleep(300);
+    return true;
+  };
+  // One live text in the container, listed by it, with the text, on the
+  // server and on each page.
+  const pairOK = (list, container, text) => {
+    const live = list.filter((e) => e.type === "text" && e.containerId === container);
+    const c = list.find((e) => e.id === container);
+    const bound = c ? (c.bound || (c.boundElements || []).map((b) => b.id)) : [];
+    return live.length === 1 && live[0].text === text && bound.includes(live[0].id);
+  };
+  const until = async (ok, ms = 8000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) if (await ok()) return true;
+    return false;
+  };
+  let lost = 0;
+  for (let i = 0; i < LABEL_RUNS; i++) {
+    const ell = `ell-${i}`, arr = `arr-${i}`;
+    const old = i ? [{ id: `ell-${i - 1}`, type: "ellipse", x: 300, y: 300, width: 220, height: 120, isDeleted: true }, { id: `arr-${i - 1}`, type: "arrow", x: 300, y: 600, width: 300, height: 0, points: [[0, 0], [300, 0]], isDeleted: true }] : [];
+    // The previous run's labels go with their shapes.
+    const prev = i ? (await stored(block)).elements.filter((e) => e.type === "text" && (e.containerId === `ell-${i - 1}` || e.containerId === `arr-${i - 1}`)).map((e) => ({ ...e, isDeleted: true })) : [];
+    await agentSave(block, puck, [...old, ...prev,
+      { id: ell, type: "ellipse", x: 300, y: 300, width: 220, height: 120, ...fill },
+      { id: arr, type: "arrow", x: 300, y: 600, width: 300, height: 0, points: [[0, 0], [300, 0]], endArrowhead: "arrow" }]);
+    // Both pages hold this run's shapes and none of the last run's.
+    const shown = async (page) => { const ids = (await els(page)).map((e) => e.id); return ids.includes(ell) && ids.includes(arr) && !ids.includes(`ell-${i - 1}`) && !ids.includes(`arr-${i - 1}`); };
+    if (!(await until(async () => (await shown(p1)) && (await shown(p2))))) {
+      const gone = [`ell-${i - 1}`, `arr-${i - 1}`];
+      console.log(`run ${i}: the last run's shapes as sent: ${posts.filter((x) => gone.some((g) => x.includes(":" + g + "@"))).join(", ")}; P1 ${JSON.stringify(await p1.evaluate((g) => [...window.__mandaloreBoards.values()][0].handle.elements().filter((e) => g.includes(e.id)).map((e) => [e.id, e.version, e.versionNonce, e.isDeleted]), gone))}`);
+      fail(`run ${i}: the pages didn't show the agent's change: P1 ${JSON.stringify((await els(p1)).map((e) => e.id))}, P2 ${JSON.stringify((await els(p2)).map((e) => e.id))}, server ${JSON.stringify((await stored(block)).elements.map((e) => e.id))}`);
+      continue;
+    }
+    const a = `alpha ${i}`, b = `beta ${i}`;
+    if (!(await type(p1, 410, 360, a, `run ${i} ellipse`)) || !(await type(p1, 450, 600, b, `run ${i} arrow`))) continue;
+    const ok = await until(async () => {
+      const server = (await stored(block)).elements;
+      return pairOK(server, ell, a) && pairOK(server, arr, b) && pairOK(await els(p1), ell, a) && pairOK(await els(p1), arr, b) && pairOK(await els(p2), ell, a) && pairOK(await els(p2), arr, b);
+    });
+    if (!ok) {
+      lost++;
+      const server = (await stored(block)).elements.filter((e) => e.type === "text" || e.id === ell || e.id === arr);
+      fail(`run ${i}: the labels didn't stand on the server and both pages: server ${JSON.stringify(server.map((e) => [e.id, e.containerId, e.text, (e.boundElements || []).map((x) => x.id)]))}; P1 ${JSON.stringify((await els(p1)).filter((e) => e.type === "text" || e.id === ell || e.id === arr))}`);
+      continue;
+    }
+    if (i % 5 === 4 || i === LABEL_RUNS - 1) {
+      await p1.reload({ waitUntil: "load" });
+      await p1.waitForFunction(() => { const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0]; return b && b.handle && b.handle.elements().length >= 1; }, { timeout: 20000 });
+      if (!(await until(async () => pairOK(await els(p1), ell, a) && pairOK(await els(p1), arr, b)))) fail(`run ${i}: after a reload the page's labels are ${JSON.stringify((await els(p1)).filter((e) => e.type === "text"))}`);
+    }
+    if (i === 0) {
+      // A one-word edit of the ellipse's label.
+      const before = (await stored(block)).seq;
+      await p1.bringToFront();
+      await p1.mouse.click(...at(410, 360), { count: 2 });
+      await sleep(400);
+      if (!(await p1.evaluate(() => { const t = document.querySelector("textarea.excalidraw-wysiwyg"); if (t) t.select(); return Boolean(t); }))) fail("the label's editor didn't open for the one-word edit");
+      await p1.keyboard.type("gamma", { delay: 20 });
+      await p1.mouse.click(...at(720, 640));
+      if (!(await until(async () => pairOK((await stored(block)).elements, ell, "gamma")))) fail("the one-word edit didn't land");
+      await sleep(1500);
+      const rise = (await stored(block)).seq - before;
+      if (rise > 2) fail(`a one-word edit raised seq by ${rise}; the bound is 2`);
+      console.log(`labels: a one-word edit raised seq by ${rise}`);
+    }
+  }
+  console.log(`labels: ${LABEL_RUNS} label runs, ${lost} lost`);
+
+  // Acceptance 2: an orphaned label as a release before 3.5 left it.
+  const last = `ell-${LABEL_RUNS - 1}`;
+  const listed = (await stored(block)).elements.find((e) => e.type === "text" && e.containerId === last);
+  if (listed) {
+    const orphan = { ...listed, id: "orphan-label", index: "a0", version: 3, versionNonce: 7 };
+    if ((await plant(block, orphan)) !== 204) fail("planting the orphan failed");
+    await p1.reload({ waitUntil: "load" });
+    await p1.waitForFunction(() => { const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0]; return b && b.handle && b.handle.elements().length >= 1; }, { timeout: 20000 });
+    const once = await until(async () => {
+      const server = (await stored(block)).elements;
+      return pairOK(await els(p1), last, listed.text) && pairOK(server, last, listed.text) && pairOK(await els(p2), last, listed.text);
+    }, 10000);
+    if (!once) fail(`the orphaned label: P1 ${JSON.stringify((await els(p1)).filter((e) => e.type === "text"))}, server ${JSON.stringify((await stored(block)).elements.filter((e) => e.type === "text").map((e) => [e.id, e.containerId]))}`);
+  } else fail("no label to orphan");
+
+  // Acceptance 4: deletes of every kind (the owner's, an agent's, a
+  // tombstone stored as 3.4 stored it, without an index, and one for an
+  // element no page has), then idle, with two pages open and with one.
+  const deletesThenIdle = async (pages, [ownerDel, ownerAt, agentDel, agentAt, oldTomb, ghost]) => {
+    const what = `${pages.length} page${pages.length > 1 ? "s" : ""}`;
+    await p1.bringToFront();
+    await p1.mouse.click(...at(...ownerAt));
+    await sleep(300);
+    await p1.keyboard.press("Delete");
+    await sleep(300);
+    await agentSave(block, puck, [{ id: agentDel, type: "rectangle", ...agentAt, width: 80, height: 50, isDeleted: true }]);
+    const old = (await stored(block)).elements.find((e) => e.id === oldTomb);
+    await plant(block, { id: oldTomb, type: "rectangle", version: old.version + 1, versionNonce: 11, isDeleted: true, updated: Date.now() });
+    await plant(block, { id: ghost, type: "ellipse", version: 4, versionNonce: 12, isDeleted: true, updated: Date.now() });
+    await sleep(3000);
+    const live = (await stored(block)).elements.map((e) => e.id);
+    for (const id of [ownerDel, agentDel, oldTomb]) {
+      if (live.includes(id)) fail(`${what}: ${id} is still live on the server`);
+      for (const [i, page] of pages.entries()) if ((await els(page)).some((e) => e.id === id)) fail(`${what}: ${id} is still on P${i + 1}`);
+    }
+    const seq0 = (await stored(block)).seq;
+    const sent0 = posts.length;
+    await sleep(IDLE_MS);
+    const seq1 = (await stored(block)).seq;
+    if (seq1 !== seq0 || posts.length !== sent0) fail(`idle for ${IDLE_MS / 1000} s with ${what} after deletes: seq ${seq0} -> ${seq1}, ${posts.length - sent0} element(s) sent: ${posts.slice(sent0, sent0 + 6).join(", ")}`);
+    console.log(`labels: idle ${IDLE_MS / 1000} s with ${what} after four kinds of delete: seq +${seq1 - seq0}, ${posts.length - sent0} sent`);
+  };
+  await deletesThenIdle([p1, p2], ["owner-del", [700, 220], "agent-del", { x: 640, y: 320 }, "old-tomb", "ghost-1"]);
+  await p2.close();
+  await deletesThenIdle([p1], ["owner-del-1", [700, 540], "agent-del-1", { x: 760, y: 60 }, "old-tomb-1", "ghost-2"]);
+  await p1.close(); await control.close();
 }
 
 let failed = false;

@@ -96,6 +96,10 @@ type BlockReceipt struct {
 	// whole scene, or sent with isDeleted); DeletedCount counts them all.
 	Deleted      []string `json:"deleted,omitempty"`
 	DeletedCount int      `json:"deleted_count,omitempty"`
+	// Repaired lists elements the save stored differently to keep labels
+	// and their shapes consistent: a label freed, deleted or listed by its
+	// shape (#419). Read them again before the next save.
+	Repaired []string `json:"repaired,omitempty"`
 	// DroppedCitations names chain codes the version's carried citations
 	// left out because they were removed since.
 	DroppedCitations []string `json:"dropped_citations,omitempty"`
@@ -565,7 +569,7 @@ func (s *Service) mergeBoard(tx *signetdb.Tx, p *Puck, blockID string, baseSeq i
 	if err != nil {
 		return err
 	}
-	r.ElementsApplied, r.Conflicts, r.Deleted, r.DeletedCount = &m.Applied, m.Conflicts, m.Deleted, m.DeletedCount
+	r.ElementsApplied, r.Conflicts, r.Deleted, r.DeletedCount, r.Repaired = &m.Applied, m.Conflicts, m.Deleted, m.DeletedCount, m.Repaired
 	return checkBoard(tx, blockID)
 }
 

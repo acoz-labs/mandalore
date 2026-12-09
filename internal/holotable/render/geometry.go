@@ -114,12 +114,29 @@ type element struct {
 	StartArrowhead  *string      `json:"startArrowhead"`
 	EndArrowhead    *string      `json:"endArrowhead"`
 	ContainerID     *string      `json:"containerId"`
+	FrameID         *string      `json:"frameId"`
 }
 
-// geometry builds a scene's drawing from its elements' JSON, in
-// Excalidraw's order (the fractional index, then the ID). Deleted
-// elements and ones that don't parse are skipped.
-func geometry(raws [][]byte) drawing {
+// label is where a container places its label: the box it is laid out
+// in, or for an arrow or a line the point at half its length.
+type label struct {
+	X, Y, W, H float64
+	Line       bool
+}
+
+// geometry builds a whole scene's drawing (geometryOf).
+func geometry(raws [][]byte) drawing { return geometryOf(raws, "") }
+
+// geometryOf builds a scene's drawing from its elements' JSON, in
+// Excalidraw's order (the fractional index, then the ID), with each label
+// (a text whose containerId names a live element) drawn right after its
+// container and placed in it, as Excalidraw draws it, wherever its own
+// index sorts and whether or not the container lists it: a label indexed
+// before a filled shape was painted over by it (#419). A label whose
+// container is deleted or missing is drawn where it stands. With frame
+// set, only that frame and the elements in it are drawn. Deleted elements
+// and ones that don't parse are skipped.
+func geometryOf(raws [][]byte, frame string) drawing {
 	var els []element
 	for _, raw := range raws {
 		var e element
@@ -133,10 +150,43 @@ func geometry(raws [][]byte) drawing {
 	sort.SliceStable(els, func(i, j int) bool {
 		return els[i].Index != "" && els[j].Index != "" && els[i].Index < els[j].Index
 	})
+	byID := map[string]*element{}
+	for i := range els {
+		byID[els[i].ID] = &els[i]
+	}
+	containerOf := func(e element) *element {
+		if e.Type != "text" || e.ContainerID == nil {
+			return nil
+		}
+		if c := byID[*e.ContainerID]; c != nil && c.Type != "text" {
+			return c
+		}
+		return nil
+	}
+	inFrame := func(e element) bool {
+		if frame == "" || e.ID == frame || e.FrameID != nil && *e.FrameID == frame {
+			return true
+		}
+		c := containerOf(e)
+		return c != nil && c.FrameID != nil && *c.FrameID == frame
+	}
+	labels := map[string][]element{}
+	for _, e := range els {
+		if c := containerOf(e); c != nil {
+			labels[c.ID] = append(labels[c.ID], e)
+		}
+	}
 	var d drawing
 	textLeft := MaxTextRunes
 	for _, e := range els {
-		d.add(e, &textLeft)
+		if containerOf(e) != nil || !inFrame(e) {
+			continue
+		}
+		d.add(e, &textLeft, nil)
+		for _, l := range labels[e.ID] {
+			box := labelBox(e)
+			d.add(l, &textLeft, &box)
+		}
 	}
 	if !d.Bounds {
 		d.MinX, d.MinY, d.MaxX, d.MaxY = 0, 0, 1, 1
@@ -146,7 +196,41 @@ func geometry(raws [][]byte) drawing {
 	return d
 }
 
-func (d *drawing) add(e element, textLeft *int) {
+// labelBox is where container c lays out its label.
+func labelBox(c element) label {
+	x, y, w, h := c.X, c.Y, c.Width, c.Height
+	if w < 0 {
+		x, w = x+w, -w
+	}
+	if h < 0 {
+		y, h = y+h, -h
+	}
+	if (c.Type == "arrow" || c.Type == "line") && len(c.Points) > 0 {
+		// The point at half the path's length, as Excalidraw places an
+		// arrow's label.
+		total := 0.0
+		for i := 1; i < len(c.Points); i++ {
+			total += math.Hypot(c.Points[i][0]-c.Points[i-1][0], c.Points[i][1]-c.Points[i-1][1])
+		}
+		half, mx, my := total/2, c.Points[0][0], c.Points[0][1]
+		for i := 1; i < len(c.Points); i++ {
+			seg := math.Hypot(c.Points[i][0]-c.Points[i-1][0], c.Points[i][1]-c.Points[i-1][1])
+			if seg >= half && seg > 0 {
+				f := half / seg
+				mx = c.Points[i-1][0] + f*(c.Points[i][0]-c.Points[i-1][0])
+				my = c.Points[i-1][1] + f*(c.Points[i][1]-c.Points[i-1][1])
+				break
+			}
+			half -= seg
+		}
+		return label{X: c.X + mx, Y: c.Y + my, Line: true}
+	}
+	// Excalidraw keeps a label 5 units inside its container.
+	const pad = 5
+	return label{X: x + pad, Y: y + pad, W: math.Max(0, w-2*pad), H: math.Max(0, h-2*pad)}
+}
+
+func (d *drawing) add(e element, textLeft *int, in *label) {
 	stroke := parseColor(e.StrokeColor, rgba{0x1e, 0x1e, 0x1e, 255})
 	fill := parseColor(e.BackgroundColor, rgba{})
 	alpha := 1.0
@@ -261,6 +345,8 @@ func (d *drawing) add(e element, textLeft *int) {
 		if !(lh >= 0.1) || lh > 10 {
 			lh = 1.25
 		}
+		lines := strings.Split(e.Text, "\n")
+		total := float64(len(lines)) * size * lh
 		anchor, ax := "start", x
 		switch e.TextAlign {
 		case "center":
@@ -268,10 +354,42 @@ func (d *drawing) add(e element, textLeft *int) {
 		case "right":
 			anchor, ax = "end", x+w
 		}
-		lines := strings.Split(e.Text, "\n")
 		top := y
 		if e.VerticalAlign == "middle" && e.ContainerID != nil {
-			top = cy - float64(len(lines))*size*lh/2
+			top = cy - total/2
+		}
+		if in != nil {
+			// A label: laid out in its container, not where it was stored.
+			bx, by, bw, bh := in.X, in.Y, in.W, in.H
+			if in.Line {
+				bx, by = in.X, in.Y-total/2
+			}
+			anchor, ax = "middle", bx+bw/2
+			switch {
+			case !in.Line && e.TextAlign == "left":
+				anchor, ax = "start", bx
+			case !in.Line && e.TextAlign == "right":
+				anchor, ax = "end", bx+bw
+			}
+			switch {
+			case in.Line:
+				top = by
+			case e.VerticalAlign == "top":
+				top = by
+			case e.VerticalAlign == "bottom":
+				top = by + bh - total
+			default:
+				top = by + bh/2 - total/2
+			}
+			x, y, w, h = ax, top, e.Width, total
+			switch anchor {
+			case "middle":
+				x = ax - e.Width/2
+			case "end":
+				x = ax - e.Width
+			}
+			cx, cy = x+w/2, top+total/2
+			rot = func(p point) point { return rotate(p, cx, cy, e.Angle) }
 		}
 		for i, line := range lines {
 			baseline := top + float64(i)*size*lh + size*lh*0.8
