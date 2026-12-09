@@ -571,3 +571,45 @@ There's no schema step. To roll back, reinstall 3.5.x and refit to Creed
 - The upkeep schedule rows are timestamps, read the same by 3.5.
 
 The page bundle ships in the binary, so it rolls back with it.
+
+## Changes during the build
+
+Where the build departed from the sections above:
+
+- **Files.** The render comparison test is
+  `internal/holotable/render/font_test.go`, not `render_test.go`. The
+  hint code is in `internal/memory/board_hints.go`, not the checker's
+  package, because memory doesn't import the checker; its hint text is
+  exported (`memory.FreeTextHint`) for the server's receipt test. The
+  font default is also a memory constant (`BoardDefaultFont`), with
+  `TestDefaultFontAgrees` holding it equal to the checker's.
+- **A page write keeps a list entry naming an arrow the block has never
+  stored,** the mirror of the binding kept to a never-stored element
+  (review M5): the page can hold the arrow aside as it holds an image.
+- **The command palette.** Excalidraw 0.18.1 renders the palette only
+  when the host includes its `CommandPalette` component, and the page
+  doesn't, so its shortcut opens nothing. Acceptance 8's run checks that
+  no palette opens, rather than reading its entries.
+- **The labels run** converts its clicks through the page's view, read
+  after each load, since pages now open fitted. Its one-word edit bound
+  is 1, as Proof states, down from #419's 2.
+- **Acceptance 7's timed run** is `TestBoardTextSearchLatency`
+  (`MANDALORE_BOARD_TEXT_TIMING=1`, about 15 minutes): the server code
+  in-process with production timing, driven over MCP. It is the
+  contributor's proof, measured in-process, not on the built binary; the
+  reviewer times the built binary, and the requester times the
+  candidate at its check.
+- **Current-release pointers** (the README, `docs/deployment.md`,
+  `docs/setup.md` and `docs/server.md`) move to 3.6.0, as 3.5.0's release
+  change did.
+- **A full list is judged in the target pass,** on the list as it will
+  stand (stale entries removed, the write's earlier arrows counted). An
+  arrow that finds no slot has the binding naming that target dropped
+  and is reported. The arrow pass had judged fullness per arrow on the
+  stored list, so two new arrows could share one slot and store a
+  half-pair (self-review).
+- **An agent write drops a binding to a never-stored element only on
+  arrows it sent.** An arrow it reaches through a shape's list keeps a
+  page's binding to an element held aside, so the loss review L6
+  accepts stays limited to an agent write that touches the arrow
+  (self-review).
