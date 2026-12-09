@@ -71,7 +71,7 @@ func (s *signet) checkBoard(i int, b *memory.BlockWrite) (api.Envelope, bool) {
 		if err != nil {
 			return boardFailure(fmt.Sprintf("blocks[%d].elements[%d]", i, j), err), false
 		}
-		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
+		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized, FontFilled: e.FontFilled})
 	}
 	ids := make([]string, 0, len(b.Files))
 	for id := range b.Files {

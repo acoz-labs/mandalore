@@ -262,3 +262,37 @@ func TestRecordedExcalidrawElements(t *testing.T) {
 		}
 	}
 }
+
+// A live text saved without fontFamily gets the hand-drawn font and is
+// marked filled; an explicit font is kept and not marked; a tombstone gets
+// none (#425).
+func TestTextWithoutFontGetsTheHandDrawnFont(t *testing.T) {
+	check := func(raw string) (Element, map[string]any) {
+		t.Helper()
+		e, err := Check([]byte(raw), links{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(e.JSON, &m)
+		return e, m
+	}
+	e, m := check(`{"id":"t1","type":"text","x":0,"y":0,"text":"hi"}`)
+	if m["fontFamily"] != float64(DefaultFontFamily) || !e.FontFilled || !e.Normalized {
+		t.Fatalf("no font: %v filled %v normalized %v", m["fontFamily"], e.FontFilled, e.Normalized)
+	}
+	for _, f := range []int{1, 5} {
+		e, m = check(fmt.Sprintf(`{"id":"t1","type":"text","x":0,"y":0,"text":"hi","fontFamily":%d}`, f))
+		if m["fontFamily"] != float64(f) || e.FontFilled || e.Normalized {
+			t.Fatalf("font %d: %v filled %v normalized %v", f, m["fontFamily"], e.FontFilled, e.Normalized)
+		}
+	}
+	e, m = check(`{"id":"t1","type":"text","x":0,"y":0,"isDeleted":true}`)
+	if _, ok := m["fontFamily"]; ok || e.FontFilled {
+		t.Fatalf("tombstone: %v", m)
+	}
+	e, m = check(`{"id":"r1","type":"rectangle","x":0,"y":0}`)
+	if _, ok := m["fontFamily"]; ok || e.FontFilled {
+		t.Fatalf("rectangle: %v", m)
+	}
+}
