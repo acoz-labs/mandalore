@@ -613,3 +613,8 @@ Where the build departed from the sections above:
   page's binding to an element held aside, so the loss review L6
   accepts stays limited to an agent write that touches the arrow
   (self-review).
+- **The list pass reads an index** from each element to the judged arrows
+  binding it, built once in ID order. Walking every judged arrow for every
+  judged element cost 6.1 s for one write of 4,000 shapes and 4,000
+  arrows; `TestArrowRuleGrowsLinearly` counts the reads at n and 2n
+  (code review round 1, M1).

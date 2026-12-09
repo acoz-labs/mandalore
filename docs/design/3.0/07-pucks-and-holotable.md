@@ -63,9 +63,10 @@ Where this section and the ones after it differ, this one describes 3.6.
   elements a write touches and the ones they name, and lists what it
   changed in the receipt's `repaired`. It never changes geometry: arrow
   points are the agent's to send touching the shapes, and Excalidraw
-  re-routes a bound arrow when the owner moves a shape. Pairs stored
-  inconsistent before 3.6 are repaired on the next write that touches
-  them, never on page open.
+  re-routes a bound arrow when the owner moves a shape. Arrow pairs
+  stored inconsistent before 3.6 are repaired on the next write that
+  touches them, never on page open; a page repairs label pairs when it
+  opens, as on 3.5.
 - **The page applies only the label rule.** It holds the scene as
   Excalidraw keeps it, which already sets both halves of a binding it
   draws, and never writes an arrow repair; two open pages therefore

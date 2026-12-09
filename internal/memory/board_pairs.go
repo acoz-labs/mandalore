@@ -323,6 +323,10 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite, fromPage b
 	return writes, out, nil
 }
 
+// binderReads counts the arrows arrowPairs' list pass reads, for its
+// growth guard (TestArrowRuleGrowsLinearly).
+var binderReads atomic.Int64
+
 // arrowPairs applies the arrow rule to a write (see the comment above
 // boardWrite). written is the write's elements as the label rule left
 // them; current and set read and repair elements as boardPairs does.
@@ -432,6 +436,26 @@ func arrowPairs(stored map[string]storedElement, written []boardWrite, view func
 			}
 		}
 	}
+	// binders is each element's binding arrows among those judged, built
+	// once in ID order, so the list pass reads only its own arrows (#426
+	// code review M1: walking every judged arrow for every judged element
+	// cost 6.7 s for a write of 4,000 shapes and 4,000 arrows).
+	binders := map[string][]string{}
+	for _, aid := range sortedKeys(arrows) {
+		araw, found := current(aid)
+		if !found {
+			continue
+		}
+		av := view(araw)
+		if av.Type != "arrow" || av.IsDeleted {
+			continue
+		}
+		for _, b := range []*pairBinding{av.StartBinding, av.EndBinding} {
+			if b != nil && (len(binders[b.ElementID]) == 0 || binders[b.ElementID][len(binders[b.ElementID])-1] != aid) {
+				binders[b.ElementID] = append(binders[b.ElementID], aid)
+			}
+		}
+	}
 	// Each judged element's list, against the arrows as they now stand:
 	// arrow entries kept only for a live arrow binding it (or, in a page
 	// write, one never stored), text entries left to the label rule, and
@@ -471,7 +495,8 @@ func arrowPairs(stored map[string]storedElement, written []boardWrite, view func
 		}
 		// Arrows binding it that it doesn't list: only those this write's
 		// arrow pass judged, read from the arrows it named.
-		for _, aid := range sortedKeys(arrows) {
+		for _, aid := range binders[id] {
+			binderReads.Add(1)
 			if listed[aid] {
 				continue
 			}

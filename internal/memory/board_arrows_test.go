@@ -433,3 +433,29 @@ func TestAgentWriteBesideAHeldAsideBinding(t *testing.T) {
 		t.Fatalf("after the agent's recolour: x %q -> %q, repaired %v", st["x"].start(), st["x"].end(), r.Blocks[0].Repaired)
 	}
 }
+
+// The list pass reads each target's own binding arrows, so a write's cost
+// grows with its size, not its square (#426 code review M1: it read every
+// judged arrow for every judged element, 6.7 s at 4,000 shapes and 4,000
+// arrows). Counts, not times: n shapes each bound by one arrow it lists,
+// at n and 2n.
+func TestArrowRuleGrowsLinearly(t *testing.T) {
+	reads := func(n int) int64 {
+		var writes []boardWrite
+		for i := range n {
+			r, a := fmt.Sprintf("r%05d", i), fmt.Sprintf("x%05d", i)
+			rj, _ := json.Marshal(map[string]any{"id": r, "type": "rectangle", "x": 0, "y": 0, "width": 80, "height": 40, "boundElements": []map[string]any{{"id": a, "type": "arrow"}}})
+			aj, _ := json.Marshal(map[string]any{"id": a, "type": "arrow", "x": 0, "y": 0, "points": [][]float64{{0, 0}, {100, 0}}, "endBinding": binding(r)})
+			writes = append(writes, boardWrite{id: r, version: 1, nonce: 1, raw: string(rj)}, boardWrite{id: a, version: 1, nonce: 1, raw: string(aj)})
+		}
+		before := binderReads.Load()
+		if _, _, err := boardPairs(map[string]storedElement{}, writes, true); err != nil {
+			t.Fatal(err)
+		}
+		return binderReads.Load() - before
+	}
+	small, large := reads(200), reads(400)
+	if small == 0 || small > 2*200 || large > 2*small {
+		t.Fatalf("the list pass read %d arrows for 200 shapes and arrows, %d for 400", small, large)
+	}
+}
