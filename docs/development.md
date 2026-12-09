@@ -377,6 +377,10 @@ vendored Excalidraw changes, and post its output in the PR.
 - It starts the Go harness `TestServeForBrowser` (`internal/server`), which
   runs only with `MANDALORE_BROWSER_HARNESS=1`, serves the pages from a TLS
   test server on loopback, and ends when the browser test is done.
+- `bin/holotable-browser-test both --only=NAME` runs one of the board
+  pages (`board`, `edits`, `labels`, `snapshot` or `preview`, the record
+  preview) and the chain-code page, for development; the PR posts a full
+  run.
 - The chain-code page's text carries canaries: `/canary/c/<n>`, which only
   running script or a loaded resource can request. It runs four times:
   with both layers off (the calibration, which must fire a canary, or the

@@ -20,8 +20,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"golang.org/x/net/html"
 )
 
 // Reader is a transaction or connection the index reads through. Run
@@ -142,64 +140,6 @@ func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) 
 	return []item{it}, nil
 }
 
-// puckBlockItems are an html block's pieces: its text, split into chunks,
-// under its puck's title, while the block is live and the puck isn't
-// archived, each with its current context label. Other block types have
-// no text of their own.
-func puckBlockItems(ctx context.Context, q Reader, blockID string) ([]item, error) {
-	var puckID, typ, title, versionWrite string
-	var scope sql.NullString
-	var html sql.NullString
-	var removed, archived bool
-	err := q.QueryRowContext(ctx, `SELECT b.puck_id, b.type, p.scope, v.html, v.removed, pv.title, pv.archived, v.write_id
-		FROM puck_blocks b JOIN pucks p ON p.puck_id = b.puck_id
-		JOIN block_versions v ON v.block_id = b.block_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
-		JOIN puck_versions pv ON pv.puck_id = b.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = pv.version_id)
-		WHERE b.block_id = ?`, blockID).Scan(&puckID, &typ, &scope, &html, &removed, &title, &archived, &versionWrite)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if typ != "html" || removed || archived || !html.Valid {
-		return nil, nil
-	}
-	labels, err := pieceLabels(ctx, q, blockID, versionWrite)
-	if err != nil {
-		return nil, err
-	}
-	var out []item
-	for n, chunk := range chunks(HTMLText(html.String), puckChunkBytes) {
-		out = append(out, item{ItemID: fmt.Sprintf("%s#%d", blockID, n), OwnerID: blockID, Class: ClassPuck, Scope: scope, Chunk: n,
-			Label: labels[n], Summary: title, Body: chunk, Identifiers: strings.TrimSpace(blockID + " " + puckID + " " + scopeID(scope))})
-	}
-	return out, nil
-}
-
-// pieceLabels are a block's current context labels by chunk: the latest
-// label of each chunk written after the block's current version, since a
-// label describes the text it was written for. An empty label (a reverted
-// one) is none.
-func pieceLabels(ctx context.Context, q Reader, blockID, versionWrite string) (map[int]sql.NullString, error) {
-	rows, err := q.QueryContext(ctx, `SELECT l.chunk, l.label FROM context_labels l JOIN writes w ON w.write_id = l.write_id
-		WHERE l.owner_id = ? AND w.rowid > (SELECT rowid FROM writes WHERE write_id = ?) ORDER BY w.rowid`, blockID, versionWrite)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int]sql.NullString{}
-	for rows.Next() {
-		var chunk int
-		var label string
-		if err := rows.Scan(&chunk, &label); err != nil {
-			return nil, err
-		}
-		out[chunk] = sql.NullString{String: label, Valid: label != ""}
-	}
-	return out, rows.Err()
-}
-
 // puckChunkBytes is the most text one puck piece holds: about a long
 // record's body.
 const puckChunkBytes = 4096
@@ -224,37 +164,6 @@ func chunks(text string, n int) []string {
 		text = strings.TrimSpace(text[cut:])
 	}
 	return out
-}
-
-// HTMLText is sanitized HTML's text: tags dropped, a line break between
-// blocks, runs of spaces collapsed.
-func HTMLText(s string) string {
-	t := html.NewTokenizer(strings.NewReader(s))
-	var b strings.Builder
-	for {
-		switch t.Next() {
-		case html.ErrorToken:
-			lines := strings.Split(b.String(), "\n")
-			var kept []string
-			for _, l := range lines {
-				if l = strings.Join(strings.Fields(l), " "); l != "" {
-					kept = append(kept, l)
-				}
-			}
-			return strings.Join(kept, "\n")
-		case html.TextToken:
-			b.Write(t.Text())
-		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
-			name, _ := t.TagName()
-			switch string(name) {
-			case "p", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "dt", "dd",
-				"table", "ul", "ol", "dl", "details", "summary", "figure", "figcaption", "hr", "caption":
-				b.WriteByte('\n')
-			case "td", "th":
-				b.WriteByte(' ')
-			}
-		}
-	}
 }
 
 // unindex removes an owner's pieces from search_fts and search_items.
@@ -406,16 +315,6 @@ func IndexJournal(ctx context.Context, tx Querier, entryID string) error {
 	return replace(ctx, tx, ClassJournal, entryID, items)
 }
 
-// IndexPuckBlock replaces an html block's pieces with its current text,
-// in the transaction that changed the block or its puck.
-func IndexPuckBlock(ctx context.Context, tx Querier, blockID string) error {
-	items, err := puckBlockItems(ctx, tx, blockID)
-	if err != nil {
-		return err
-	}
-	return replace(ctx, tx, ClassPuck, blockID, items)
-}
-
 // source is one class of the index: how to list its owners and derive an
 // owner's pieces.
 type source struct {
@@ -426,7 +325,7 @@ type source struct {
 
 // sources are every class, in the order a rebuild inserts them.
 var sources = []source{
-	{ClassPuck, "SELECT block_id FROM puck_blocks WHERE type = 'html' ORDER BY block_id", puckBlockItems},
+	{ClassPuck, "SELECT block_id FROM puck_blocks WHERE type = 'board' ORDER BY block_id", boardItems},
 	{ClassRecord, "SELECT record_id FROM record_state ORDER BY record_id", recordItems},
 	{ClassJournal, "SELECT entry_id FROM journal_entries ORDER BY entry_id", journalItem},
 	{ClassAttachment, "SELECT attachment_id FROM attachments ORDER BY attachment_id", attachmentItems},
@@ -462,6 +361,9 @@ func Rebuild(ctx context.Context, tx Querier) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items"); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM board_text_dirty"); err != nil {
+		return err
+	}
 	for _, src := range sources {
 		ids, err := listOwners(ctx, tx, src.list)
 		if err != nil {
@@ -482,8 +384,18 @@ func Rebuild(ctx context.Context, tx Querier) error {
 
 // Check compares the stored index with one derived from history. It lists
 // differences by item ID; an empty list means search_items is exact.
-// CheckFTS checks the other half, search_fts against search_items.
+// CheckFTS checks the other half, search_fts against search_items. A
+// board marked for rebuilding is left out: its pieces lag its elements
+// until upkeep rebuilds them (FlushBoards), by design.
 func Check(ctx context.Context, q Reader) ([]string, error) {
+	marked, err := listOwners(ctx, q, "SELECT block_id FROM board_text_dirty")
+	if err != nil {
+		return nil, err
+	}
+	skip := map[string]bool{}
+	for _, id := range marked {
+		skip[id] = true
+	}
 	want := map[string]string{}
 	var classes []string
 	for _, src := range sources {
@@ -493,6 +405,9 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 			return nil, err
 		}
 		for _, id := range ids {
+			if src.class == ClassPuck && skip[id] {
+				continue
+			}
 			items, err := src.items(ctx, q, id)
 			if err != nil {
 				return nil, err
@@ -513,6 +428,9 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 		if err := rows.Scan(&it.ItemID, &it.OwnerID, &it.Class, &it.Scope, &it.Kind, &it.Chunk, &it.Label, &it.Summary, &it.Body, &it.Identifiers); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if it.Class == ClassPuck && skip[it.OwnerID] {
+			continue
 		}
 		have[it.ItemID] = it.key()
 	}

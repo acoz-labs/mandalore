@@ -68,7 +68,7 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, escaping or neither, not %q", mode)
 	}
 	sig := testfixture.NewServerSignet(t, "browser")
-	nameBounties(t, sig, "board", "edits", "labels")
+	nameBounties(t, sig, "board", "edits", "labels", "preview")
 	e := startOAuth(t, sig)
 	var mu sync.Mutex
 	hits := map[string]int{}
@@ -170,6 +170,15 @@ func TestServeForBrowser(t *testing.T) {
 			}}}}})
 		board["edits_puck"] = r["puck_id"].(string)
 		board["edits_board"] = r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+		// The record preview (#419): one element links the cited record,
+		// whose citation quotes script; one links a web page.
+		r = tool(t, e, "puck_save", map[string]any{"request_id": "browser-preview-0001", "puck": map[string]any{"scope": map[string]any{"kind": "project", "id": "preview"}, "title": "Preview",
+			"blocks": []any{map[string]any{"type": "board", "elements": []any{
+				map[string]any{"id": "record-link", "type": "rectangle", "x": 200, "y": 200, "width": 160, "height": 90, "backgroundColor": "#a5d8ff", "fillStyle": "solid", "link": cited["record_id"]},
+				map[string]any{"id": "web-link", "type": "rectangle", "x": 200, "y": 420, "width": 160, "height": 90, "backgroundColor": "#b2f2bb", "fillStyle": "solid", "link": "https://example.com/plan"},
+			}}}}})
+		board["preview_puck"] = r["puck_id"].(string)
+		board["preview_record"] = cited["record_id"].(string)
 	}
 	e.enrollOwner(t)
 	u, _ := url.Parse(publicURL)

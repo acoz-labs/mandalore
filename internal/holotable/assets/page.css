@@ -8,3 +8,10 @@ h1{font-size:1.6rem;margin:0 0 1rem}
 #status{position:fixed;bottom:.5rem;right:1rem;color:#888;font-size:.85rem}
 .block-board .board{height:70vh;min-height:26rem;border:1px solid rgba(128,128,128,.35);border-radius:.3rem;overflow:hidden}
 .board-note{color:#888;margin:1rem}
+#record{position:fixed;top:1rem;right:1rem;width:min(26rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);overflow:auto;z-index:10;padding:1rem;border:1px solid rgba(128,128,128,.45);border-radius:.4rem;background:#fff;box-shadow:0 .3rem 1.2rem rgba(0,0,0,.2)}
+@media (prefers-color-scheme:dark){#record{background:#202020}}
+#record .close{float:right}
+#record h2{font-size:1.15rem;margin:.2rem 0}
+#record .meta,#record .note{color:#888;font-size:.85rem}
+#record .body{white-space:pre-wrap;overflow-wrap:anywhere}
+#record .head{border-top:1px solid rgba(128,128,128,.25);padding-top:.5rem;margin-top:.5rem}

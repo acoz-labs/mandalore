@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/portable"
@@ -192,7 +194,7 @@ func checkOneCanvas(t *testing.T, path string, before map[string]puckState) {
 	}
 	var counts signetdb.OneCanvasCounts
 	_ = json.Unmarshal([]byte(raw), &counts)
-	if (counts != signetdb.OneCanvasCounts{PucksArchived: 2, HTMLRetired: 6, RecordRetired: 1, BoardsRetired: 1, BoardsAdded: 1}) {
+	if (counts != signetdb.OneCanvasCounts{PucksArchived: 2, HTMLRetired: 6, RecordRetired: 1, BoardsRetired: 1, BoardsAdded: 1, CitationsCarried: 2, CitationsArchived: 1}) {
 		t.Errorf("counts %+v", counts)
 	}
 	check, err := memory.CheckDB(path)
@@ -211,15 +213,124 @@ func pucksBefore(t *testing.T) map[string]puckState {
 	return pucksIn(t, db)
 }
 
+// indexRows is the signet's search index rows other than puck pieces, by
+// row ID, and how many boards are still marked for their text.
+func indexRows(t *testing.T, path string) (map[int64]string, int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT rowid, item_id FROM search_items WHERE class <> 'puck'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var item string
+		if err := rows.Scan(&id, &item); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = item
+	}
+	marked := 0
+	_ = db.QueryRow("SELECT count(*) FROM board_text_dirty").Scan(&marked)
+	return out, marked
+}
+
+func openRO(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// reopen opens the signet as a service does, which checks its index.
+func reopen(t *testing.T, path string) {
+	t.Helper()
+	s, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// checkCitationsCarried is the requester's acceptance for PR 2 review L1
+// (#419): a chain code cited only by a block the step retires in a
+// surviving canvas stays cited, and isn't a removal candidate 8 days on;
+// one cited only by a puck the step archives stops counting. The counts
+// say how many citations each.
+func checkCitationsCarried(t *testing.T, path string) {
+	t.Helper()
+	ids := pucksFixtureIDs(t)
+	s, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	candidates, err := s.RemovalCandidates(time.Now().Add(8*24*time.Hour), 50, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, c := range candidates {
+		listed[c.ChaincodeID] = true
+	}
+	for name, cited := range map[string]bool{"shared": true, "canvas": true, "added": true, "archived": false} {
+		id := ids["chaincode:"+name]
+		st, err := s.RemovalState(id)
+		if err != nil || !st.Exists || st.Cited != cited || listed[id] == cited {
+			t.Errorf("%s: cited %v, a candidate %v, want cited %v (%v)", name, st.Cited, listed[id], cited, err)
+		}
+	}
+	var raw string
+	if err := openRO(t, path).QueryRow("SELECT value FROM signet_meta WHERE key = ?", signetdb.OneCanvasMeta).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var counts signetdb.OneCanvasCounts
+	if err := json.Unmarshal([]byte(raw), &counts); err != nil || counts.CitationsCarried != 2 || counts.CitationsArchived != 1 {
+		t.Errorf("counts: %s %v", raw, err)
+	}
+	// The kept board's new version carries its own citation and the
+	// retired block's, the shared chain code once.
+	if n := count(t, openRO(t, path), `SELECT count(*) FROM citations c JOIN block_versions v ON v.version_id = c.block_version_id
+		WHERE v.block_id = ? AND NOT EXISTS (SELECT 1 FROM block_versions n WHERE n.parent_id = v.version_id)`, ids["block:multi:1"]); n != 2 {
+		t.Errorf("the multi canvas's board cites %d chain codes, want 2", n)
+	}
+}
+
+// The first open after the one-canvas step rebuilds the boards' text, not
+// the whole search index (#419 PR 3 self-review M1): every board starts
+// marked, so the index check doesn't see them as missing, and the other
+// rows keep their row IDs.
 func TestOneCanvasMigrationByUpgrade(t *testing.T) {
 	before := pucksBefore(t)
 	path := oldPucksSignet(t)
+	rows, _ := indexRows(t, path)
+	if len(rows) == 0 {
+		t.Fatal("the fixture has no index rows to compare")
+	}
 	st, err := memory.OpenDB(path, memory.DBOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
 	checkOneCanvas(t, path, before)
+	if _, marked := indexRows(t, path); marked != count(t, openRO(t, path), "SELECT count(*) FROM puck_blocks WHERE type = 'board'") || marked == 0 {
+		t.Fatalf("the upgrade marked %d boards, not every one", marked)
+	}
+	reopen(t, path)
+	after, marked := indexRows(t, path)
+	if !maps.Equal(rows, after) || marked != 0 {
+		t.Fatalf("the upgrade's open rebuilt the index or left %d boards marked: %d rows before, %d after", marked, len(rows), len(after))
+	}
+	checkCitationsCarried(t, path)
 }
 
 func TestOneCanvasMigrationByImport(t *testing.T) {
@@ -238,6 +349,15 @@ func TestOneCanvasMigrationByImport(t *testing.T) {
 		t.Fatalf("the fixture's archive is schema %d, not 3.4.0's 10", m.SchemaVersion)
 	}
 	checkOneCanvas(t, path, before)
+	rows, marked := indexRows(t, path)
+	if marked == 0 {
+		t.Fatal("the import left the merged boards unmarked")
+	}
+	reopen(t, path)
+	if after, marked := indexRows(t, path); !maps.Equal(rows, after) || marked != 0 {
+		t.Fatalf("the first open rebuilt the index or left %d boards marked", marked)
+	}
+	checkCitationsCarried(t, path)
 }
 
 // The step records counts only when it changed something: a new signet

@@ -619,7 +619,8 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 // HistoryTables lists every history table of the current schema: step
 // 1's append-only ones less the to-do tables step 7 drops, the three with
 // one database-enforced exception each, attachment_text, which step 5
-// adds with its own triggers, step 9's link tables and step 10's hides.
+// adds with its own triggers, step 9's link tables, step 10's hides and
+// step 12's element refs.
 func HistoryTables() []string {
 	var out []string
 	for _, t := range historyTablesV1 {
@@ -628,7 +629,7 @@ func HistoryTables() []string {
 		}
 	}
 	out = append(append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text"), linkTables...)
-	return append(out, hideTables...)
+	return append(append(out, hideTables...), refElementTables...)
 }
 
 // guardedTablesV1 refuse an INSERT whose key already exists, whatever the
@@ -854,9 +855,51 @@ CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, 
 	return nil
 }
 
+// refElementTables are the history tables step 12 adds (#419).
+var refElementTables = []string{"puck_ref_elements"}
+
+// schemaFramesAndRefs (#419, step 12) adds puck_ref_elements, the board
+// element (a frame or any element) a takeaway came from, beside its
+// puck_refs row, which is guarded history and an import checks by its
+// exact columns; and board_text_dirty, derived, the boards whose text
+// changed since their search pieces were built: upkeep rebuilds them once
+// their edits settle (BoardTextSettle in internal/searchindex). Every
+// board starts marked: step 11 dropped the html pieces, and an unmarked
+// board without pieces would make the next index check rebuild the whole
+// index rather than the boards.
+func schemaFramesAndRefs(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE puck_ref_elements (
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  puck_id     TEXT NOT NULL REFERENCES pucks,
+  element_id  TEXT NOT NULL,
+  PRIMARY KEY (revision_id, puck_id),
+  FOREIGN KEY (revision_id, puck_id) REFERENCES puck_refs (revision_id, puck_id)
+) STRICT;
+CREATE TABLE board_text_dirty (
+  block_id TEXT PRIMARY KEY REFERENCES puck_blocks,
+  since    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX board_text_dirty_by_since ON board_text_dirty(since);
+INSERT INTO board_text_dirty (block_id, since) SELECT block_id, 0 FROM puck_blocks WHERE type = 'board';
+`); err != nil {
+		return err
+	}
+	for _, t := range refElementTables {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;
+CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;`, t)); err != nil {
+			return err
+		}
+		if err := AddKeyGuard(ctx, tx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // tablesAddedBy are the tables each schema step after 8 adds, so an
 // import can take an archive from an earlier released schema (#392).
-var tablesAddedBy = map[int][]string{9: linkTables, 10: hideTables}
+var tablesAddedBy = map[int][]string{9: linkTables, 10: hideTables, 12: append(append([]string{}, refElementTables...), "board_text_dirty")}
 
 // TablesAddedAfter lists the tables the steps after version add: those an
 // archive exported at that version can't carry.

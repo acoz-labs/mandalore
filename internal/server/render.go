@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/acoz-labs/mandalore/internal/api"
+	"github.com/acoz-labs/mandalore/internal/holotable/board"
 	"github.com/acoz-labs/mandalore/internal/holotable/render"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
@@ -35,8 +37,8 @@ const (
 )
 
 // boardScene reads what a render draws, under the signet's lock: the
-// board's live elements and its images' bytes.
-func (s *signet) boardScene(puckID, blockID string) (memory.BoardRead, render.Scene, error) {
+// board's live elements, or a frame's only, and their images' bytes.
+func (s *signet) boardScene(puckID, blockID, frame string) (memory.BoardRead, render.Scene, error) {
 	block, err := s.memory.BoardOfPuck(puckID, blockID)
 	if err != nil {
 		return memory.BoardRead{}, render.Scene{}, err
@@ -45,11 +47,33 @@ func (s *signet) boardScene(puckID, blockID string) (memory.BoardRead, render.Sc
 	if err != nil {
 		return read, render.Scene{}, err
 	}
+	if frame != "" {
+		raws := make([]json.RawMessage, len(read.Elements))
+		for i, e := range read.Elements {
+			raws[i] = e.Element()
+		}
+		keep, found := board.FrameMembers(raws, frame)
+		if !found {
+			return read, render.Scene{}, fmt.Errorf("%w: no live frame on this board has that ID", memory.ErrInvalidInput)
+		}
+		members := read.Elements[:0:0]
+		for i, e := range read.Elements {
+			if keep[i] {
+				members = append(members, e)
+			}
+		}
+		read.Elements = members
+	}
 	scene := render.Scene{Files: map[string][]byte{}}
+	used := map[string]bool{}
 	for _, e := range read.Elements {
 		scene.Elements = append(scene.Elements, []byte(e.JSON))
+		used[e.FileID] = true
 	}
 	for id, hash := range read.Files {
+		if frame != "" && !used[id] {
+			continue
+		}
 		if data, err := s.memory.Blob(hash); err == nil {
 			scene.Files[id] = data
 		}
@@ -82,6 +106,7 @@ func draw(ctx context.Context, scene render.Scene, format string, side int) (ren
 type PuckRenderInput struct {
 	PuckID  string `json:"puck_id" jsonschema:"The puck (puck-…)."`
 	BlockID string `json:"block_id,omitempty" jsonschema:"Which board block (blk-…); omitted, the puck's first board."`
+	Frame   string `json:"frame,omitempty" jsonschema:"Draw only this frame: the frame, what it holds and their labels (the frame's element ID)."`
 	Format  string `json:"format,omitempty" jsonschema:"png (the default; returned as an image) or svg (returned as text, if it fits a tool result)."`
 	MaxSide int    `json:"max_side,omitempty" jsonschema:"The longer side in pixels: default 1600, range 64–4096."`
 }
@@ -91,6 +116,7 @@ type RenderResult struct {
 	SignetID string `json:"signet_id"`
 	PuckID   string `json:"puck_id"`
 	BlockID  string `json:"block_id"`
+	Frame    string `json:"frame,omitempty"`
 	Seq      int64  `json:"seq"`
 	Elements int    `json:"element_count"`
 	Format   string `json:"format"`
@@ -123,13 +149,15 @@ func (s *signet) puckRender(ctx context.Context, raw []byte) *sdk.CallToolResult
 		return result(api.Failure("input.invalid", "puck_id is a puck ID (puck-…).", false))
 	case in.BlockID != "" && !blockIDPattern.MatchString(in.BlockID):
 		return result(api.Failure("input.invalid", "block_id is a block ID (blk-…).", false))
+	case len(in.Frame) > 64:
+		return result(api.Failure("input.invalid", "frame is an element ID of at most 64 bytes.", false))
 	case in.Format != "png" && in.Format != "svg":
 		return result(api.Failure("input.invalid", "format is png or svg.", false))
 	case in.MaxSide < minRenderSide || in.MaxSide > render.MaxSide:
 		return result(api.Failure("input.invalid", fmt.Sprintf("max_side is %d–%d.", minRenderSide, render.MaxSide), false))
 	}
 	s.mu.Lock()
-	read, scene, err := s.boardScene(in.PuckID, in.BlockID)
+	read, scene, err := s.boardScene(in.PuckID, in.BlockID, in.Frame)
 	s.mu.Unlock()
 	if err != nil {
 		if errors.Is(err, memory.ErrInvalidInput) {
@@ -137,7 +165,7 @@ func (s *signet) puckRender(ctx context.Context, raw []byte) *sdk.CallToolResult
 		}
 		return result(api.Failure("store.unavailable", "Cannot read the board.", true))
 	}
-	out := RenderResult{SignetID: s.memory.ID(), PuckID: read.PuckID, BlockID: read.Block.BlockID, Seq: read.Seq, Elements: len(read.Elements), Format: in.Format, Link: s.puckLink(read.PuckID)}
+	out := RenderResult{SignetID: s.memory.ID(), PuckID: read.PuckID, BlockID: read.Block.BlockID, Frame: in.Frame, Seq: read.Seq, Elements: len(read.Elements), Format: in.Format, Link: s.puckLink(read.PuckID)}
 	if in.Format == "svg" {
 		svg, err := draw(ctx, scene, "svg", in.MaxSide)
 		if err != nil {
@@ -182,7 +210,8 @@ func renderFailure(ctx context.Context) api.Envelope {
 }
 
 // puckRenderPage serves /p/<puck>/render.(svg|png) to the owner: the
-// puck's first board, or ?block=<blk-…>, at most ?max=<pixels> a side
+// puck's first board, or ?block=<blk-…>, or one frame of it, ?frame=<id>,
+// at most ?max=<pixels> a side
 // (4,096 when omitted). Renders are files: no script runs even when one
 // is opened directly.
 func (s *Server) puckRenderPage(w http.ResponseWriter, r *http.Request, session *ownerSession, id, format string) {
@@ -195,7 +224,7 @@ func (s *Server) puckRenderPage(w http.ResponseWriter, r *http.Request, session 
 		return
 	}
 	q := r.URL.Query()
-	block := q.Get("block")
+	block, frame := q.Get("block"), q.Get("frame")
 	side := render.MaxSide
 	if v := q.Get("max"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -207,6 +236,10 @@ func (s *Server) puckRenderPage(w http.ResponseWriter, r *http.Request, session 
 	}
 	if block != "" && !blockIDPattern.MatchString(block) {
 		http.Error(w, "block is a block ID", http.StatusBadRequest)
+		return
+	}
+	if len(frame) > 64 {
+		http.Error(w, "frame is an element ID", http.StatusBadRequest)
 		return
 	}
 	g, err := s.findPuck(id)
@@ -222,7 +255,7 @@ func (s *Server) puckRenderPage(w http.ResponseWriter, r *http.Request, session 
 		return
 	}
 	g.mu.Lock()
-	_, scene, err := g.boardScene(id, block)
+	_, scene, err := g.boardScene(id, block, frame)
 	g.mu.Unlock()
 	if err != nil {
 		if errors.Is(err, memory.ErrInvalidInput) {

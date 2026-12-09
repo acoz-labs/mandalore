@@ -400,6 +400,14 @@ func (s *Server) indexUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the search index couldn't be checked"}
 	}
 	db := store.DB()
+	// Every marked board first, settled or not, so the check compares
+	// them too (#419).
+	g.mu.Lock()
+	err = g.memory.FlushAllBoardText()
+	g.mu.Unlock()
+	if err != nil {
+		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the search index couldn't be checked"}
+	}
 	tx, err := db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the search index couldn't be checked"}

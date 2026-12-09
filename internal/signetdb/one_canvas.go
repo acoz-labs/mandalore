@@ -24,7 +24,16 @@ type OneCanvasCounts struct {
 	RecordRetired int `json:"record_blocks_retired"`
 	BoardsRetired int `json:"board_blocks_retired"`
 	BoardsAdded   int `json:"boards_added"`
+	// CitationsCarried are the retired blocks' citations the canvas's
+	// board took over, so a chain code they cited stays cited (#419 PR 2
+	// review L1); CitationsArchived are the citations on the live blocks
+	// of the pucks the step archived, which stop counting as current.
+	CitationsCarried  int `json:"citations_carried"`
+	CitationsArchived int `json:"citations_archived"`
 }
+
+// block is a puck block's current version, as the step reads it.
+type block struct{ id, typ, version, position string }
 
 // schemaOneCanvas (#419) makes a puck one canvas per topic. It adds no
 // table; it is a schema step so it runs once, under the upgrade's
@@ -45,14 +54,18 @@ func schemaOneCanvas(ctx context.Context, tx *sql.Tx) error {
 //     position stays and every other live block (HTML, record, later
 //     boards) gets a removal version, as step 7 retired to-do blocks.
 //  4. Each puck it changes advances its sequence once.
-//  5. The HTML search pieces go with their blocks (every puck piece is an
+//  5. In the canvas, a retired block's citations move to a new version of
+//     the board, beside the board's own, the same chain code and locator
+//     once, as a save carries them; a removed chain code's are dropped,
+//     as carrying drops them. The archived pucks' citations stay with
+//     their blocks and stop counting as current.
+//  6. The HTML search pieces go with their blocks (every puck piece is an
 //     HTML block's), with their vectors and queue entries.
 //
 // Import runs it on an archive from before step 11 (internal/portable).
 // The counts go into signet_meta under OneCanvasMeta.
 func OneCanvas(ctx context.Context, tx *sql.Tx) (OneCanvasCounts, error) {
 	var counts OneCanvasCounts
-	type block struct{ id, typ, version, position string }
 	type puck struct {
 		id, scope, head, title string
 		archived               bool
@@ -151,6 +164,12 @@ func OneCanvas(ctx context.Context, tx *sql.Tx) (OneCanvasCounts, error) {
 			}
 		}
 	}
+	canvases := map[string]bool{}
+	for _, topic := range byTopic {
+		for _, p := range topic {
+			canvases[p.id] = !archive[p.id]
+		}
+	}
 	touched := func(id string) bool { return archive[id] || addBoard[id] || len(retire[id]) > 0 }
 	work := false
 	for _, id := range ids {
@@ -198,8 +217,16 @@ func OneCanvas(ctx context.Context, tx *sql.Tx) (OneCanvasCounts, error) {
 				counts.BoardsRetired++
 			}
 		}
+		var board block
+		for _, b := range p.blocks {
+			if b.typ == "board" {
+				board = b
+				break
+			}
+		}
 		if addBoard[id] {
 			blockID := NewID("blk")
+			board = block{id: blockID, typ: "board", version: NewID("bv"), position: "i"}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES (?, ?, 'board', ?)", blockID, id, writeID); err != nil {
 				return counts, err
 			}
@@ -208,10 +235,24 @@ func OneCanvas(ctx context.Context, tx *sql.Tx) (OneCanvasCounts, error) {
 			}
 			// Every other live block is retired, so any position will do.
 			if _, err := tx.ExecContext(ctx, `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
-				VALUES (?, ?, NULL, 'i', NULL, NULL, 0, ?, ?)`, NewID("bv"), blockID, seq, writeID); err != nil {
+				VALUES (?, ?, NULL, 'i', NULL, NULL, 0, ?, ?)`, board.version, blockID, seq, writeID); err != nil {
 				return counts, err
 			}
 			counts.BoardsAdded++
+		}
+		if archive[id] {
+			n, err := countLiveCitations(ctx, tx, p.blocks)
+			if err != nil {
+				return counts, err
+			}
+			counts.CitationsArchived += n
+		}
+		if canvases[id] && len(retire[id]) > 0 {
+			n, err := carryCitations(ctx, tx, board, addBoard[id], retire[id], seq, writeID)
+			if err != nil {
+				return counts, fmt.Errorf("puck %s's citations: %w", id, err)
+			}
+			counts.CitationsCarried += n
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -228,4 +269,90 @@ DELETE FROM search_items WHERE class = 'puck';`); err != nil {
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO signet_meta (key, value) VALUES (?, ?)", OneCanvasMeta, string(raw))
 	return counts, err
+}
+
+// countLiveCitations counts the citations on blocks' current versions.
+func countLiveCitations(ctx context.Context, tx *sql.Tx, blocks []block) (int, error) {
+	total := 0
+	for _, b := range blocks {
+		var n int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM citations WHERE block_version_id = ?", b.version).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// carryCitations gives the canvas's board the citations of the blocks
+// the step retires in it, and says how many it carried. A board the step
+// added already has its one version (board.version); a kept board gets a
+// new version carrying its own citations and theirs. Nothing is written
+// when the retired blocks cite nothing.
+func carryCitations(ctx context.Context, tx *sql.Tx, board block, added bool, retired []block, seq int64, writeID string) (int, error) {
+	type cite struct {
+		chaincode, locator string
+		quote              sql.NullString
+	}
+	read := func(version string) ([]cite, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT c.chaincode_id, c.locator, c.quote FROM citations c WHERE c.block_version_id = ?
+			AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) ORDER BY c.rowid`, version)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []cite
+		for rows.Next() {
+			var c cite
+			if err := rows.Scan(&c.chaincode, &c.locator, &c.quote); err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+		return out, rows.Err()
+	}
+	seen := map[string]bool{}
+	var own, carried []cite
+	if !added {
+		cs, err := read(board.version)
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range cs {
+			if k := c.chaincode + "\x00" + c.locator; !seen[k] {
+				seen[k] = true
+				own = append(own, c)
+			}
+		}
+	}
+	for _, b := range retired {
+		cs, err := read(b.version)
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range cs {
+			if k := c.chaincode + "\x00" + c.locator; !seen[k] {
+				seen[k] = true
+				carried = append(carried, c)
+			}
+		}
+	}
+	if len(carried) == 0 {
+		return 0, nil
+	}
+	version := board.version
+	if !added {
+		version = NewID("bv")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
+			VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, ?)`, version, board.id, board.version, board.position, seq, writeID); err != nil {
+			return 0, err
+		}
+	}
+	for _, c := range append(own, carried...) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO citations (citation_id, chaincode_id, revision_id, block_version_id, locator, quote, write_id)
+			VALUES (?, ?, NULL, ?, ?, ?, ?)`, NewID("cit"), c.chaincode, version, c.locator, c.quote, writeID); err != nil {
+			return 0, err
+		}
+	}
+	return len(carried), nil
 }

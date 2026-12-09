@@ -584,31 +584,35 @@ func (s *Service) CitationsPage(id string, block bool, offset, limit int) (Citat
 	if s.store.db == nil {
 		return out, nil
 	}
+	return readTx(s.store.db, func(q querier) (CitationPage, error) { return citationPage(q, id, block, offset, limit) })
+}
+
+// citationPage is CitationsPage inside a read.
+func citationPage(q querier, id string, block bool, offset, limit int) (CitationPage, error) {
+	out := CitationPage{Citations: []Citation{}}
 	count, query := sqlCitationCountOfRevision, sqlCitationsOfRevision
 	if block {
 		count, query = sqlCitationCountOfBlockVersion, sqlCitationsOfBlockVersion
 	}
-	return readTx(s.store.db, func(q querier) (CitationPage, error) {
-		if err := q.QueryRowContext(bg, count, id).Scan(&out.Count); err != nil {
-			return out, err
-		}
-		rows, err := q.QueryContext(bg, query+" LIMIT ? OFFSET ?", id, limit, offset)
+	if err := q.QueryRowContext(bg, count, id).Scan(&out.Count); err != nil {
+		return out, err
+	}
+	rows, err := q.QueryContext(bg, query+" LIMIT ? OFFSET ?", id, limit, offset)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := scanCitation(rows)
 		if err != nil {
 			return out, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			c, err := scanCitation(rows)
-			if err != nil {
-				return out, err
-			}
-			out.Citations = append(out.Citations, c)
-		}
-		if next := offset + len(out.Citations); next < out.Count {
-			out.NextOffset = &next
-		}
-		return out, rows.Err()
-	})
+		out.Citations = append(out.Citations, c)
+	}
+	if next := offset + len(out.Citations); next < out.Count {
+		out.NextOffset = &next
+	}
+	return out, rows.Err()
 }
 
 // CitationByID reads one citation; os.ErrNotExist if there is none.

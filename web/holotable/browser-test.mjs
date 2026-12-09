@@ -23,6 +23,10 @@
 // them) and image show; the test draws a freehand stroke and each other
 // kind of element with Excalidraw's own tools while an agent saves over
 // MCP, and the page and the server must end with the same scene.
+// Then a record link opens the record preview panel, its text and its
+// citation's script-like quote shown as text, and a web link opens a new
+// tab without an opener (#419). --only=NAME (board, edits, labels,
+// snapshot, preview) runs only that page in "both", for development.
 // --record writes what the page sent for each element, as Excalidraw
 // made it, to internal/holotable/board/testdata/excalidraw-elements.json
 // (the board package's tests and PR 7's renderer read it).
@@ -38,6 +42,8 @@ const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Conte
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const record = process.argv.includes("--record");
 const modes = (args[0] || "neither,both,policy,escaping").split(",");
+const only = (process.argv.find((a) => a.startsWith("--only=")) || "").slice("--only=".length);
+const runs = (name) => !only || only === name;
 
 function harness(mode) {
   return new Promise((resolve, reject) => {
@@ -66,10 +72,11 @@ async function runMode(mode) {
   });
   const failures = [];
   try {
-    if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
-    if (mode === "both") await editBoundsRun(browser, info, failures).catch((e) => failures.push("edit bounds: " + e.message));
-    if (mode === "both") await labelRun(browser, info, failures).catch((e) => failures.push("labels: " + e.message));
-    if (mode === "both") await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
+    if (mode === "both" && runs("board")) await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
+    if (mode === "both" && runs("edits")) await editBoundsRun(browser, info, failures).catch((e) => failures.push("edit bounds: " + e.message));
+    if (mode === "both" && runs("labels")) await labelRun(browser, info, failures).catch((e) => failures.push("labels: " + e.message));
+    if (mode === "both" && runs("snapshot")) await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
+    if (mode === "both" && runs("preview")) await previewRun(browser, info, failures).catch((e) => failures.push("preview: " + e.message));
     await chainPageRun(browser, info, mode, failures).catch((e) => failures.push("chain-code page: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
@@ -720,6 +727,73 @@ async function labelRun(browser, info, failures) {
   await p2.close();
   await deletesThenIdle([p1], ["owner-del-1", [700, 540], "agent-del-1", { x: 760, y: 60 }, "old-tomb-1", "ghost-2"]);
   await p1.close(); await control.close();
+}
+
+// The record preview (#419): selecting an element shows Excalidraw's link
+// popup; its link, for a record ID, opens the page's panel, which shows
+// the record as text with its citation linking the chain-code page; for
+// a web URL, a new tab without an opener, never this page navigating.
+async function previewRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const fail = (m) => failures.push("preview: " + m);
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 1000 });
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const problems = [];
+  page.on("pageerror", (e) => problems.push("page error: " + e.message));
+  await page.evaluateOnNewDocument(() => {
+    window.__opened = [];
+    window.open = (...a) => { window.__opened.push(a.map(String)); return null; };
+    window.__violations = [];
+    document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
+  });
+  await page.goto(origin + "/p/" + info.board.preview_puck, { waitUntil: "load", timeout: 15000 });
+  await page.waitForFunction(() => {
+    const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0];
+    return b && b.handle && b.handle.elements().length === 2;
+  }, { timeout: 15000 });
+  const center = (id) => page.evaluate((id) => {
+    const b = [...window.__mandaloreBoards.values()][0];
+    const e = b.handle.elements().find((x) => x.id === id);
+    const s = b.handle.viewport();
+    const box = document.querySelector(".excalidraw").getBoundingClientRect();
+    return { x: box.left + (e.x + e.width / 2 + s.scrollX) * s.zoom, y: box.top + (e.y + e.height / 2 + s.scrollY) * s.zoom };
+  }, id);
+  const followLink = async (id) => {
+    await page.keyboard.press("Escape");
+    const c = await center(id);
+    await page.mouse.click(c.x, c.y);
+    await page.mouse.move(c.x + 1, c.y + 1);
+    const link = await page.waitForSelector(".excalidraw-hyperlinkContainer-link", { visible: true, timeout: 5000 }).catch(() => null);
+    if (!link) { fail(`${id}: no link popup after selecting it`); return; }
+    await link.click();
+  };
+  await followLink("record-link");
+  const panel = await page.waitForFunction(() => {
+    const p = document.getElementById("record");
+    return p && p.querySelector("h2") ? { title: p.querySelector("h2").textContent, cite: (p.querySelector(".citations a") || {}).textContent || "",
+      href: (p.querySelector(".citations a") || {}).getAttribute?.("href") || "", rel: (p.querySelector(".citations a") || {}).rel || "", scripts: p.querySelectorAll("script, img, iframe").length } : null;
+  }, { timeout: 5000 }).then((h) => h.jsonValue()).catch(() => null);
+  if (!panel) fail("the record link didn't open the panel");
+  else {
+    if (panel.title !== "Whip and tongue") fail(`the panel shows ${JSON.stringify(panel.title)}`);
+    if (!panel.cite.includes("<script>")) fail(`the citation's quote isn't shown as text: ${JSON.stringify(panel.cite)}`);
+    if (!/^\/c\/chc-[0-9a-z]{26}\?cit=/.test(panel.href) || panel.rel !== "noopener noreferrer") fail(`the citation link: ${panel.href} ${panel.rel}`);
+    if (panel.scripts) fail("the panel holds markup from the record");
+  }
+  if (page.url() !== origin + "/p/" + info.board.preview_puck) fail("the record link navigated the page to " + page.url());
+  await followLink("web-link");
+  await sleep(500);
+  const opened = await page.evaluate(() => window.__opened);
+  const record = opened.filter((a) => a[0].includes(info.board.preview_record));
+  if (record.length) fail("the record link opened a window: " + JSON.stringify(record));
+  if (!opened.some((a) => a[0] === "https://example.com/plan" && a[1] === "_blank" && a[2] === "noopener,noreferrer")) fail("the web link: " + JSON.stringify(opened));
+  if (page.url() !== origin + "/p/" + info.board.preview_puck) fail("the web link navigated the page to " + page.url());
+  const violations = await page.evaluate(() => window.__violations);
+  for (const p of [...problems, ...violations]) fail(p);
+  console.log(`preview: panel ${panel ? JSON.stringify(panel.title) : "missing"}, web link opened ${opened.length} window(s), ${violations.length} violation(s)`);
+  await page.close();
 }
 
 let failed = false;

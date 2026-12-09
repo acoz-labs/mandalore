@@ -31,14 +31,8 @@ func (b *Batch) RestoreRevision(recordID, current, previous string, scope Scope,
 	if err != nil {
 		return Revision{}, err
 	}
-	var puck *PuckLink
-	var puckID string
-	var block sql.NullString
-	err = tx.QueryRowContext(bg, "SELECT puck_id, block_id FROM puck_refs WHERE revision_id = ?", previous).Scan(&puckID, &block)
-	switch {
-	case err == nil:
-		puck = &PuckLink{PuckID: puckID, BlockID: block.String}
-	case !errors.Is(err, sql.ErrNoRows):
+	puck, err := puckRefOf(tx, previous)
+	if err != nil {
 		return Revision{}, err
 	}
 	var origin *ExternalOrigin

@@ -47,6 +47,8 @@ DROP INDEX bounty_labels_by_write;
 DROP INDEX context_labels_by_write;
 DROP INDEX probe_questions_by_write;
 DROP INDEX journal_entries_by_write;
+DROP TABLE board_text_dirty;
+DROP TABLE puck_ref_elements;
 DROP TABLE chaincode_hides;
 DROP TABLE link_events;
 DROP TABLE record_links;`); err != nil {

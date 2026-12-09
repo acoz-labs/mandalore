@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/holotable/board"
@@ -207,16 +208,29 @@ type BlockView struct {
 	ElementCount int               `json:"element_count,omitempty"`
 	Files        map[string]string `json:"files,omitempty"`
 	NextOffset   *int              `json:"next_offset,omitempty"`
-	Link         string            `json:"link"`
+	// Frame is the frame read, when get named one; NextCursor is where
+	// the next page of elements starts (get's cursor), absent on the last.
+	Frame      string `json:"frame,omitempty"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	Link       string `json:"link"`
 	// Citations are the current version's, paged from citation_offset.
 	Citations *memory.CitationPage `json:"citations,omitempty"`
 }
 
-// getBlock reads one block. A board's live elements are paged from offset,
-// as many as fit a tool result and at least one while any remain; the
-// whole scene is read with one seq only if no save lands between pages,
-// so an agent rereads when a later page's seq differs.
-func (s *signet) getBlock(id string, offset, citationOffset int) api.Envelope {
+// boardPage is which of a board's elements a get reads: a frame's only,
+// when frame is set, from after the cursor's element ID, or from offset.
+type boardPage struct {
+	frame, cursor string
+	offset        int
+}
+
+// getBlock reads one block. A board's live elements, in element ID order,
+// are paged from after the cursor (or from offset), as many as fit a tool
+// result and at least one while any remain; the whole scene is read with
+// one seq only if no save lands between pages, so an agent rereads when a
+// later page's seq differs. A frame narrows the elements to its members
+// (board.FrameMembers).
+func (s *signet) getBlock(id string, page boardPage, citationOffset int) api.Envelope {
 	read, err := s.memory.ReadBoard(id)
 	if err != nil {
 		if errors.Is(err, memory.ErrInvalidInput) {
@@ -249,7 +263,31 @@ func (s *signet) getBlock(id string, offset, citationOffset int) api.Envelope {
 		}
 	}
 	if b.Type != "board" || b.Removed {
+		if page.frame != "" || page.cursor != "" {
+			return api.Failure("input.invalid", "frame and cursor read a live board's elements; that block isn't one.", false)
+		}
 		return api.Success(GetResult{Type: "block", Block: view})
+	}
+	if page.frame != "" {
+		raws := make([]json.RawMessage, len(els))
+		for i, e := range els {
+			raws[i] = e.Element()
+		}
+		keep, found := board.FrameMembers(raws, page.frame)
+		if !found {
+			return api.Failure("input.invalid", "No live frame on this board has that ID.", false)
+		}
+		members := els[:0:0]
+		for i, e := range els {
+			if keep[i] {
+				members = append(members, e)
+			}
+		}
+		els, view.Frame = members, page.frame
+	}
+	offset := page.offset
+	if page.cursor != "" {
+		offset = sort.Search(len(els), func(i int) bool { return els[i].ID > page.cursor })
 	}
 	view.ElementCount = len(els)
 	view.Files = map[string]string{}
@@ -258,7 +296,9 @@ func (s *signet) getBlock(id string, offset, citationOffset int) api.Envelope {
 	}
 	offset = min(max(offset, 0), len(els))
 	next := len(els)
-	view.NextOffset = &next // room for the field while sizing
+	// Room for the paging fields while sizing: a cursor is an element ID,
+	// at most 64 bytes.
+	view.NextOffset, view.NextCursor = &next, strings.Repeat("x", 64)
 	view.Elements = []json.RawMessage{}
 	base, err := json.Marshal(api.Success(GetResult{Type: "block", Block: view}))
 	if err != nil {
@@ -275,9 +315,9 @@ func (s *signet) getBlock(id string, offset, citationOffset int) api.Envelope {
 	for _, e := range els[offset:end] {
 		view.Elements = append(view.Elements, e.Element())
 	}
-	view.NextOffset = nil
+	view.NextOffset, view.NextCursor = nil, ""
 	if end < len(els) {
-		view.NextOffset = &end
+		view.NextOffset, view.NextCursor = &end, els[end-1].ID
 	}
 	return api.Success(GetResult{Type: "block", Block: view})
 }

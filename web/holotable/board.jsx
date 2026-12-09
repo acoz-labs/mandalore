@@ -109,10 +109,19 @@ function imageData(f) {
   return f.dataURL.startsWith("data:") && IMAGE_TYPES.has(type) ? f.dataURL : null;
 }
 
-// openLink opens an element's link in a new tab, without this page as
-// its opener; Excalidraw would open a link it takes for local in this tab.
-function openLink(element, event) {
+// RECORD_ID is a record ID a link names (the server's board link rule,
+// internal/holotable/board/link.go): the page previews it (#419).
+const RECORD_ID = /^(rec-[0-9a-hjkmnp-tv-z]{26}|record-[a-z0-9-]{1,121})$/;
+
+// openLink opens an element's link: a record ID in the page's preview
+// (openRecord), anything else in a new tab, without this page as its
+// opener; Excalidraw would open a link it takes for local in this tab.
+function openLink(element, event, openRecord) {
   event.preventDefault();
+  if (typeof element.link === "string" && RECORD_ID.test(element.link)) {
+    if (openRecord) openRecord(element.link);
+    return;
+  }
   let url;
   try { url = new URL(element.link, window.location.href); } catch { return; }
   if (url.protocol === "https:" || url.protocol === "http:") window.open(url.href, "_blank", "noopener,noreferrer");
@@ -175,8 +184,8 @@ function pairs(elements) {
 // form of elements that lost), "retry", "refused" (with id, an element
 // the server refused, or files, if an image was), "pause" or "stop";
 // say(text) shows a status line; nonce is the page's, for the styles
-// Excalidraw's popovers add.
-function mount(container, { send, say, nonce }) {
+// Excalidraw's popovers add; openRecord(id) shows a record a link names.
+function mount(container, { send, say, nonce, openRecord }) {
   if (nonce) setNonce(nonce);
   let api = null;
   let ready = false;
@@ -413,7 +422,7 @@ function mount(container, { send, say, nonce }) {
       aiEnabled: false,
       handleKeyboardGlobally: false,
       validateEmbeddable: () => false,
-      onLinkOpen: openLink,
+      onLinkOpen: (element, event) => openLink(element, event, openRecord),
       UIOptions: {
         canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
         tools: { image: true },
@@ -431,6 +440,11 @@ function mount(container, { send, say, nonce }) {
     // flush sends what's waiting now; the browser test uses it.
     flush,
     elements: () => (ready ? api.getSceneElements() : []),
+    // For the browser test: where the scene sits in the board's box.
+    viewport: () => {
+      const s = api.getAppState();
+      return { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom.value };
+    },
     held: () => [...heldIds],
     // For the browser test: add an element as if drawn, and change one as
     // an owner's edit would (a new version, here with a chosen nonce).

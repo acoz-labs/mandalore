@@ -80,8 +80,18 @@ the requester's, and the reproductions below settle these.
   costly, growing with the board. The search index's own check
   (`searchindex.Check`, run by the database check) derives the index from
   history, so it reindexes boards marked dirty before comparing; the
-  droid's staleness check reads a hash of the piece's text. The droid's staleness check moves from the block version
-  to a hash of the piece's text.
+  droid's staleness check moves from the block version to a hash of the
+  piece's text.
+  As built (PR 3): the mark is a `board_text_dirty` row (step 12, derived,
+  left out of exports). An upkeep task runs every minute and rebuilds
+  boards marked at least 30 s before, so a board's text is searchable 30
+  to 90 s after its last edit and rebuilt at most once a minute. The
+  index check leaves marked boards out of both sides instead of
+  rebuilding them, so an edit landing during a check can't read as a
+  mismatch and trigger a whole-index rebuild; the search index's own
+  upkeep rebuilds every marked board before its check, and opening a
+  signet rebuilds any left marked when its server stopped. A retitle or an
+  archive change rebuilds the board's pieces in its own write.
 - **The HTML sanitizer (H4):** its link rule is the one other user (board
   element links, through `board.Check`). The rule moves, unchanged, into
   the board package and gains record IDs (`rec-…`, and `record-…` from
@@ -391,11 +401,27 @@ from it.
 
 **PR 3, frames, links and findability:**
 
+- As built, PR 2's review L1 (the requester's ruling, option 1), changed
+  in step 11 itself, which no released signet has run: in a surviving
+  canvas, the citations of the blocks the step retires move to a new
+  version of the board, beside the board's own, the same chain code and
+  locator once, so no chain code cited there changes cited state; a
+  board the step adds takes them on its first version. A removed chain
+  code's citations are dropped, as carrying drops them. The citations of
+  the pucks the step archives stay with their blocks and stop counting;
+  the counts give both numbers (`citations_carried`,
+  `citations_archived`), and PR 4's release notes give the archived one.
+  The 3.4.0 pucks fixture, rebuilt by v3.4.0's own code, gains chain
+  codes cited each way; after an upgrade and after an import, one cited
+  only by a retired block in a canvas stays cited and isn't a removal
+  candidate 8 days on.
+
 - `internal/server` (`get`, `puck_render`, `memory_save`), and
   `internal/memory`: frame filter and paging, frame render, element refs,
   the record preview path.
 - `internal/signetdb/schema.go`: step 12 adds `puck_ref_elements`, a
-  history table, with the same wiring as any (review L1): its key guard
+  history table, and `board_text_dirty`, the derived findability mark
+  (as built), with the same wiring as any (review L1): its key guard
   (`AddKeyGuard`) and place in the history-table list
   (`TestEveryGuardedTableRefusesReplace`), `tablesAddedBy[12]`,
   `stepIndexes` and `rollBack`, and the backup drill's hand rollback.
@@ -403,6 +429,9 @@ from it.
   pieces, the hash-based staleness check, the job's text.
 - `web/holotable/board.jsx`: record links open the preview panel; other
   links keep opening in a new tab without an opener.
+- `internal/holotable/assets/page.js` and `page.css` (as built): the
+  preview panel itself, which the record links need, ships here rather
+  than with PR 4's page work; PR 4 restyles it with the full-window page.
 
 **PR 4, the page and the release:**
 

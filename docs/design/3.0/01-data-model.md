@@ -384,6 +384,19 @@ CREATE TABLE puck_refs (              -- history: a record revision that links b
   PRIMARY KEY (revision_id, puck_id)
 ) STRICT;
 
+CREATE TABLE puck_ref_elements (      -- history, schema 12 (3.5): the board element a takeaway came from
+  revision_id TEXT NOT NULL REFERENCES revisions,
+  puck_id     TEXT NOT NULL REFERENCES pucks,
+  element_id  TEXT NOT NULL,          -- may later be deleted; get marks it
+  PRIMARY KEY (revision_id, puck_id),
+  FOREIGN KEY (revision_id, puck_id) REFERENCES puck_refs
+) STRICT;
+
+CREATE TABLE board_text_dirty (       -- derived, schema 12 (3.5): boards whose search pieces wait for their edits to settle
+  block_id TEXT PRIMARY KEY REFERENCES puck_blocks,
+  since    INTEGER NOT NULL           -- the first unsettled edit, Unix nanoseconds
+) STRICT;
+
 CREATE TABLE board_elements (         -- mirror: current scene of a 'board' block
   block_id      TEXT NOT NULL REFERENCES puck_blocks,
   element_id    TEXT NOT NULL,        -- Excalidraw element id

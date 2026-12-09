@@ -981,7 +981,7 @@ func apply(b *memory.Batch, job *Job, f fix, bounty memory.Scope, out *Outcome) 
 		}
 		// The record still came from its puck, and keeps its citations
 		// (a write with no cites carries them).
-		puck, err := puckRef(b, t.head.ID)
+		puck, err := b.PuckRef(t.head.ID)
 		if err != nil {
 			return err
 		}
@@ -1933,10 +1933,13 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 		if !ok {
 			p = memory.Piece{ItemID: item, BlockID: owner, Chunk: chunk}
 		}
-		// The label's key: a puck piece's block, an attachment piece's
-		// version, a chain-code piece's chain code.
+		// The label's key: a board piece's text key (chunk 0), an
+		// attachment piece's version, a chain-code piece's chain code; an
+		// html block's piece (a job from before 3.5) its block.
 		key := p.BlockID
 		switch p.Class {
+		case searchindex.ClassPuck:
+			key, chunk = p.VersionID, 0
 		case searchindex.ClassAttachment:
 			key = p.VersionID
 		case searchindex.ClassChaincode:
@@ -1977,6 +1980,15 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 				return nil
 			}
 			switch p.Class {
+			case searchindex.ClassPuck:
+				current, err := b.BoardPieceCurrent(p.OwnerID, p.VersionID)
+				if err != nil {
+					return err
+				}
+				if !current {
+					r.Note = "the board changed since: its label no longer counts"
+					return nil
+				}
 			case searchindex.ClassAttachment:
 				var current string
 				if err := b.QueryRow(`SELECT v.version_id FROM attachment_versions v WHERE v.attachment_id = ?
@@ -2003,15 +2015,8 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 					return nil
 				}
 			default:
-				var versionOrder int64
-				if err := b.QueryRow(`SELECT v.version_id, w.rowid FROM block_versions v JOIN writes w ON w.write_id = v.write_id WHERE v.block_id = ?
-					AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, p.BlockID).Scan(&p.VersionID, &versionOrder); err != nil {
-					return err
-				}
-				if latest[0].order < versionOrder {
-					r.Note = "the block changed since: its label no longer counts"
-					return nil
-				}
+				r.Note = "html blocks were removed in 3.5: its label no longer counts"
+				return nil
 			}
 			if err := b.ClearPieceLabel(p); err != nil {
 				return err

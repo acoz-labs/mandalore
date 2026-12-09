@@ -36,7 +36,7 @@ func readRecordState(t *testing.T, m *memory.Service, record string) recordState
 	var s recordState
 	var ext, origin, puck sql.NullString
 	if err := db.QueryRow(`SELECT r.kind, v.summary, v.body, v.basis, v.confidence, v.volatility, v.sensitivity, v.extensions,
-		(SELECT p.puck_id || '#' || COALESCE(p.block_id, '') FROM puck_refs p WHERE p.revision_id = v.revision_id),
+		(SELECT p.puck_id || '#' || COALESCE(p.block_id, '') || '#' || COALESCE(e.element_id, '') FROM puck_refs p LEFT JOIN puck_ref_elements e ON e.revision_id = p.revision_id AND e.puck_id = p.puck_id WHERE p.revision_id = v.revision_id),
 		(SELECT s.external_origin FROM revision_sources rs JOIN evidence_sources s ON s.source_ref = rs.source_ref WHERE rs.revision_id = v.revision_id AND s.external_origin IS NOT NULL)
 		FROM revisions v JOIN records r ON r.record_id = v.record_id WHERE v.revision_id = ?`, head).
 		Scan(&s.Kind, &s.Summary, &s.Body, &s.Basis, &s.Confidence, &s.Volatility, &s.Sensitivity, &ext, &puck, &origin); err != nil {

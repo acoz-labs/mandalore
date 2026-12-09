@@ -74,6 +74,8 @@ type GetInput struct {
 	VisibilityOffset int    `json:"visibility_offset,omitempty" jsonschema:"Where the page of visibility decisions starts (visibility.events.next_offset)."`
 	Limit            *int   `json:"limit,omitempty" jsonschema:"Default 5; range 1–50 revisions and decisions per page. A page is cut to fit 32 KiB."`
 	LinkAfter        string `json:"link_after,omitempty" jsonschema:"Where a record's page of links continues: links.next_after from the page before."`
+	Frame            string `json:"frame,omitempty" jsonschema:"On a puck or its board block: read only this frame's elements (the frame, what it holds, and their labels), by the frame's element ID."`
+	Cursor           string `json:"cursor,omitempty" jsonschema:"Where a board's page of elements continues: next_cursor from the page before. Compare seq across pages: a different seq means the board changed between them."`
 }
 
 // getPageBytes is a get page's budget (05-mcp-surface.md: paged within a
@@ -317,6 +319,9 @@ func (s *signet) get(raw []byte) api.Envelope {
 	if len(in.ID) > 128 || limit < 1 || limit > 50 || in.Offset < 0 || in.VisibilityOffset < 0 || in.TextOffset < 0 || in.CitationOffset < 0 || len(in.LinkAfter) > 256 {
 		return api.Failure("input.invalid", "get requires an id of at most 128 bytes, offsets ≥0 and limit 1–50.", false)
 	}
+	if len(in.Frame) > 64 || len(in.Cursor) > 64 {
+		return api.Failure("input.invalid", "get's frame and cursor are element IDs of at most 64 bytes.", false)
+	}
 	m := s.memory
 	types, err := m.ItemTypes(in.ID)
 	if err != nil {
@@ -343,11 +348,24 @@ func (s *signet) get(raw []byte) api.Envelope {
 	case "adopted":
 		return s.getAdopted(in.ID, in.TextOffset)
 	}
-	if kind == "puck" {
+	if (in.Frame != "" || in.Cursor != "") && kind != "puck" && kind != "block" {
+		return api.Failure("input.invalid", "frame and cursor read a puck's board.", false)
+	}
+	if kind == "puck" && in.Frame == "" && in.Cursor == "" {
 		return s.getPuck(in.ID, in.Offset, limit)
 	}
+	if kind == "puck" {
+		board, err := m.BoardOfPuck(in.ID, "")
+		if err != nil {
+			if errors.Is(err, memory.ErrInvalidInput) {
+				return api.Failure("input.invalid", err.Error(), false)
+			}
+			return api.Failure("store.unavailable", "Cannot read the puck.", true)
+		}
+		return s.getBlock(board, boardPage{frame: in.Frame, cursor: in.Cursor, offset: in.Offset}, in.CitationOffset)
+	}
 	if kind == "block" {
-		return s.getBlock(in.ID, in.Offset, in.CitationOffset)
+		return s.getBlock(in.ID, boardPage{frame: in.Frame, cursor: in.Cursor, offset: in.Offset}, in.CitationOffset)
 	}
 	out := GetResult{Type: kind}
 	if kind == "journal" {

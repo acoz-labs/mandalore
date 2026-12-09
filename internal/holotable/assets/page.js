@@ -29,6 +29,76 @@
     return e;
   };
 
+  // The record preview (#419): a board element linking a record ID opens
+  // this panel, which reads /p/<puck>/records/<id> and shows the record as
+  // text. Each answer is checked against the newest request, so a slow one
+  // never replaces a later record.
+  let previewing = 0;
+  function openRecord(recordId) {
+    const ticket = ++previewing;
+    let panel = document.getElementById("record");
+    if (!panel) {
+      panel = el("aside");
+      panel.id = "record";
+      panel.setAttribute("aria-live", "polite");
+      document.body.append(panel);
+    }
+    const close = el("button", "close", "Close");
+    close.type = "button";
+    close.addEventListener("click", () => { previewing++; panel.remove(); });
+    panel.replaceChildren(close, el("p", "note", "Loading the record…"));
+    fetch("/p/" + encodeURIComponent(puck) + "/records/" + encodeURIComponent(recordId), { credentials: "same-origin" })
+      .then(async (r) => {
+        if (ticket !== previewing) return;
+        if (r.status === 401) { panel.replaceChildren(close, el("p", "note", "Signed out; reload the page to sign in again.")); return; }
+        const v = await r.json().catch(() => null);
+        if (ticket !== previewing) return;
+        if (!v || typeof v !== "object") { panel.replaceChildren(close, el("p", "note", "The record couldn't be read (" + r.status + ").")); return; }
+        showRecord(panel, close, v);
+      }, () => {
+        if (ticket === previewing) panel.replaceChildren(close, el("p", "note", "The record couldn't be read; try again."));
+      });
+  }
+  function showRecord(panel, close, v) {
+    const parts = [close];
+    const notes = Array.isArray(v.notes) ? v.notes : [];
+    for (const n of notes) parts.push(el("p", "note", String(n)));
+    const heads = Array.isArray(v.heads) ? v.heads : [];
+    const links = v.citation_links && typeof v.citation_links === "object" ? v.citation_links : {};
+    for (const head of heads) {
+      const card = el("article", "head");
+      card.append(el("h2", null, String(head.summary || "")));
+      const meta = [v.kind, head.actor, head.at].filter((x) => typeof x === "string" && x).join(" · ");
+      if (meta) card.append(el("p", "meta", meta));
+      card.append(el("p", "body", String(head.body || "")));
+      const cites = head.citations && Array.isArray(head.citations.citations) ? head.citations.citations : [];
+      if (cites.length) {
+        const list = el("ul", "citations");
+        for (const c of cites) {
+          const item = el("li");
+          const href = links[c.citation_id];
+          // Only the server's own chain-code page path, never a URL from
+          // record text.
+          if (typeof href === "string" && /^\/c\/chc-[0-9a-hjkmnp-tv-z]{26}\?cit=[A-Za-z0-9_-]+$/.test(href)) {
+            const a = el("a", null, typeof c.quote === "string" && c.quote ? "“" + c.quote + "”" : "Cited source");
+            a.href = href;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            item.append(a);
+          } else {
+            item.textContent = "Cited source";
+          }
+          list.append(item);
+        }
+        card.append(list);
+        const more = head.citations.count - cites.length;
+        if (more > 0) card.append(el("p", "meta", more + " more citations; get the record for all of them"));
+      }
+      parts.push(card);
+    }
+    panel.replaceChildren(...parts);
+  }
+
   // place puts a section in position order.
   function place(section) {
     const pos = section.dataset.position;
@@ -94,7 +164,7 @@
     loadBoardModule().then((mod) => {
       const box = section.querySelector(".board") || section.appendChild(el("div", "board"));
       box.replaceChildren();
-      b.handle = mod.mount(box, { send: (elements, files) => sendBoard(blockId, elements, files), say, nonce });
+      b.handle = mod.mount(box, { send: (elements, files) => sendBoard(blockId, elements, files), say, nonce, openRecord });
       for (const [data, whole] of b.pending.splice(0)) b.handle.push(data, whole);
     }, (err) => say(err.message));
     return b;
