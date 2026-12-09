@@ -13,11 +13,32 @@ import (
 // forth, and a page holding such a copy above an agent's later delete
 // brought the shape back. So the server keeps the stored index when an
 // agent leaves it out, and gives a new element one above the board's
-// highest, in the order the agent sent them. An index the agent sends
-// stands.
+// highest, in the order the agent sent them. A valid index the agent
+// sends stands; one that isn't a fractional-indexing key is replaced as
+// if left out, and never counts as the board's highest, or one bad key
+// would stop every later assignment.
 
 // indexDigits are the fractional-indexing digits Excalidraw uses.
 const indexDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+// validIndex reports whether key is a fractional-indexing key: a head
+// announcing its integer part's length, that many digits, and a fraction
+// that doesn't end in 0.
+func validIndex(key string) bool {
+	if key == "" {
+		return false
+	}
+	n := integerLength(key[0])
+	if n == 0 || len(key) < n || strings.HasSuffix(key[n:], "0") {
+		return false
+	}
+	for i := 1; i < len(key); i++ {
+		if strings.IndexByte(indexDigits, key[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
 
 func indexOf(raw string) string {
 	var v struct {
@@ -107,22 +128,22 @@ func indexAfter(key string) string {
 func agentIndexes(stored map[string]storedElement, want []BoardElement) error {
 	top := ""
 	for _, st := range stored {
-		if i := indexOf(st.json); i > top {
+		if i := indexOf(st.json); validIndex(i) && i > top {
 			top = i
 		}
 	}
 	for _, e := range want {
-		if i := indexOf(e.JSON); i > top {
+		if i := indexOf(e.JSON); validIndex(i) && i > top {
 			top = i
 		}
 	}
 	for k := range want {
 		e := &want[k]
-		if indexOf(e.JSON) != "" {
+		if validIndex(indexOf(e.JSON)) {
 			continue
 		}
 		index := ""
-		if st, ok := stored[e.ID]; ok {
+		if st, ok := stored[e.ID]; ok && validIndex(indexOf(st.json)) {
 			index = indexOf(st.json)
 		}
 		if index == "" && !e.IsDeleted {

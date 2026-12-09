@@ -145,11 +145,14 @@ func sameContent(a, b string) bool {
 }
 
 // sameAsSent is sameContent for an agent's element, where an index the
-// agent left out isn't a difference.
+// agent left out, or sent invalid (agentIndexes replaces it), isn't a
+// difference.
 func sameAsSent(have, sent string) bool {
-	if indexOf(sent) == "" && indexOf(have) != "" {
-		if raw, err := withoutIndex(have); err == nil {
-			have = raw
+	if !validIndex(indexOf(sent)) {
+		a, errA := withoutIndex(have)
+		b, errB := withoutIndex(sent)
+		if errA == nil && errB == nil {
+			have, sent = a, b
 		}
 	}
 	return sameContent(have, sent)

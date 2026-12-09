@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -196,5 +197,97 @@ func TestAgentElementsKeepAnIndex(t *testing.T) {
 	// Sent back unchanged without its index, it isn't a change.
 	if r := agentPartial(t, s, "index-agent-000002", puck, block, el("r", "rectangle", 0, 0, false, nil)); *r.Blocks[0].ElementsApplied != 0 {
 		t.Fatalf("an unchanged element sent without its index: %+v", r.Blocks[0])
+	}
+}
+
+// A label deleted alone leaves its shape listing it; a label added later
+// takes the list's first text entry, which Excalidraw reads as the label,
+// with the stale entry dropped (#419 self-review).
+func TestBoardPairsDropStaleEntries(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "pairs-stale-create", shapeListing("e", 0, 0, false, "a"), label("a", "e", 0, 0, false))
+	agentPartial(t, s, "pairs-stale-agent1", puck, block, label("a", "e", 0, 0, true))
+	if st := pairsOf(t, s, block); !st["e"].lists("a") {
+		t.Fatalf("the shape no longer lists the deleted label, so this test proves nothing: %+v", st["e"])
+	}
+	r := agentPartial(t, s, "pairs-stale-agent2", puck, block, label("b", "e", 0, 0, false))
+	st := pairsOf(t, s, block)
+	if len(st["e"].BoundElements) != 1 || st["e"].BoundElements[0].ID != "b" || !slices.Equal(r.Blocks[0].Repaired, []string{"e"}) {
+		t.Fatalf("the shape's list: %+v, repaired %v", st["e"], r.Blocks[0].Repaired)
+	}
+}
+
+// A write that deletes a shape frees a label naming it that the shape
+// never listed (an orphan 3.4 stored).
+func TestBoardPairsFreeAnUnlistedLabelOfADeletedShape(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "pairs-unlst-create", shapeListing("e", 0, 0, false, "a"), label("a", "e", 0, 0, false))
+	// Plant the orphan as 3.4 stored it, past the rule.
+	err := s.store.withLock(func() error {
+		tx, err := s.store.db.writing()
+		if err != nil {
+			return err
+		}
+		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
+			return err
+		}
+		return putElement(tx, block, 1, "orphan", 1, 1, false, label("orphan", "e", 1, 1, false).JSON)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := agentPartial(t, s, "pairs-unlst-agent1", puck, block, shapeListing("e", 0, 0, true, "a"))
+	st := pairsOf(t, s, block)
+	if st["orphan"].ContainerID != nil || st["a"].ContainerID != nil || !slices.Equal(r.Blocks[0].Repaired, []string{"a", "orphan"}) {
+		t.Fatalf("labels of a deleted shape: %+v, repaired %v", st, r.Blocks[0].Repaired)
+	}
+}
+
+// An index that isn't a fractional key neither stands nor stops later
+// assignment (#419 self-review).
+func TestAgentInvalidIndexIsReplaced(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "index-bad-create01", el("p", "rectangle", 0, 0, false, map[string]any{"index": "a3"}))
+	agentPartial(t, s, "index-bad-agent001", puck, block, el("x", "rectangle", 0, 0, false, map[string]any{"index": "zz"}), el("y", "rectangle", 0, 0, false, nil))
+	st := pairsOf(t, s, block)
+	for id, want := range map[string]string{"x": "a4", "y": "a5"} {
+		if st[id].Index == nil || *st[id].Index != want {
+			t.Errorf("%s: index %v, want %s", id, st[id].Index, want)
+		}
+	}
+	for key, want := range map[string]bool{"a0": true, "a0V": true, "b00": true, "Zz": true, "zz": false, "a": false, "a10": false, "a!": false, "": false} {
+		if validIndex(key) != want {
+			t.Errorf("validIndex(%q) != %v", key, want)
+		}
+	}
+}
+
+// An agent that leaves indexes out isn't in conflict with a page that
+// moved an element's index (and more) after base_seq, in a partial save or
+// a whole one that keeps what it read (#419 self-review).
+func TestOmittedIndexIsNotAConflict(t *testing.T) {
+	for _, partial := range []bool{true, false} {
+		s := sqliteService(t)
+		nameBounty(t, s, orchard)
+		puck, block := newPairBoard(t, s, "index-cfl-create01", el("p", "rectangle", 0, 0, false, nil), el("q", "rectangle", 0, 0, false, nil))
+		base := boardSeq(t, s, puck)
+		read := boardState(t, s, block)
+		var pm map[string]any
+		_ = json.Unmarshal([]byte(read["p"].JSON), &pm)
+		pm["index"], pm["x"] = "a0V", 77
+		if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{el("p", "rectangle", read["p"].Version+1, 3, false, pm)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		raws, checked := agentScene(el("p", "rectangle", 0, 0, false, nil), el("q", "rectangle", 0, 0, false, nil))
+		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("index-cfl-agent-%v", partial), PuckWrite{PuckID: puck, Blocks: []BlockWrite{{BlockID: block, BaseSeq: &base, Partial: partial, Elements: raws, Board: checked}}})
+		if err != nil || len(r.Blocks[0].Conflicts) != 0 || *r.Blocks[0].ElementsApplied != 0 {
+			t.Fatalf("partial %v: %+v %v", partial, r.Blocks, err)
+		}
+		if st := pairsOf(t, s, block); st["p"].Index == nil || *st["p"].Index != "a0V" {
+			t.Fatalf("partial %v: the page's index: %+v", partial, st["p"])
+		}
 	}
 }

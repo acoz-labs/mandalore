@@ -260,9 +260,19 @@ $RETAINED/pr1-browser-full-*.log and pr1-browser-debug-*.log):
 Fixed by (c) the page sorting incoming elements by index before
 restoring them, and (d) the server keeping the stored index when an
 agent leaves it out and giving a new agent element one above the board's
-highest, by fractional-indexing's key-after rule (an index the agent
-sends stands; an omitted index isn't a change or a conflict). With both,
-each labelled shape is sent once, by the page that labelled it.
+highest, by fractional-indexing's key-after rule (a valid index the
+agent sends stands; an omitted or invalid one isn't a change or a
+conflict, and an invalid one never counts as the highest). An element
+3.4 stored without an index gets one the first time an agent sends it,
+counted as applied: a one-time repair, which pages would otherwise make
+at a new version anyway. With both fixes, each labelled shape is sent
+once, by the page that labelled it.
+
+The pair rule also drops stale text entries (a deleted label, or one
+naming another container) from a container's list when it judges that
+container's labels, since Excalidraw reads the first text entry as the
+label; and a write that deletes a container frees every label naming
+it, listed or not (both from the self-review).
 
 ## Files that change
 

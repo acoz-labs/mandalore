@@ -103,15 +103,27 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 	}
 	// The labels to judge: every live label the write stores, and every
 	// label a container the write stores lists, before or after it.
-	labels := map[string]bool{}
+	// A write that deletes a container also judges the labels naming it,
+	// listed or not (a 3.4 orphan isn't listed).
+	labels, gone := map[string]bool{}, map[string]bool{}
 	for _, w := range writes {
 		v := viewOf(w.raw)
 		if v.Type == "text" && !w.deleted && v.ContainerID != "" {
 			labels[w.id] = true
 		}
+		if w.deleted {
+			gone[w.id] = true
+		}
 		for _, raw := range []string{stored[w.id].json, w.raw} {
 			for _, b := range viewOf(raw).BoundElements {
 				labels[b.ID] = true
+			}
+		}
+	}
+	if len(gone) > 0 {
+		for id, st := range stored {
+			if v := viewOf(st.json); v.Type == "text" && gone[v.ContainerID] {
+				labels[id] = true
 			}
 		}
 	}
@@ -137,36 +149,56 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 			}
 			continue
 		}
-		listed, other := false, false
+		// The container's list without stale text entries (labels deleted,
+		// gone, or naming another container): Excalidraw takes the first
+		// text entry as the label, so a stale one ahead of a live label
+		// hides it.
+		var keep []map[string]any
+		listed, other, stale := false, false, false
 		for _, b := range c.BoundElements {
-			if b.ID == id {
-				listed = true
-				continue
-			}
-			if b.Type != "text" {
-				continue
-			}
-			if oraw, ok := current(b.ID); ok {
-				if o := viewOf(oraw); o.Type == "text" && !o.IsDeleted && o.ContainerID == t.ContainerID {
+			if b.Type == "text" {
+				oraw, ok := current(b.ID)
+				o := viewOf(oraw)
+				if !ok || o.Type != "text" || o.IsDeleted || o.ContainerID != t.ContainerID {
+					stale = true
+					continue
+				}
+				if b.ID == id {
+					listed = true
+				} else {
 					other = true
 				}
 			}
+			keep = append(keep, map[string]any{"id": b.ID, "type": b.Type})
 		}
+		relist := func(add bool) error {
+			return set(t.ContainerID, func(m map[string]any) map[string]any {
+				list := keep
+				if add {
+					list = append(list, map[string]any{"id": id, "type": "text"})
+				}
+				if list == nil {
+					list = []map[string]any{}
+				}
+				m["boundElements"] = list
+				return m
+			})
+		}
+		var err error
 		switch {
+		case listed && stale:
+			err = relist(false)
 		case listed:
-		case other, len(c.BoundElements) >= board.MaxListItems:
+		case other || len(keep) >= board.MaxListItems:
 			// Another label stands, or the container's list is full.
-			if err := set(id, func(m map[string]any) map[string]any { m["isDeleted"] = true; return m }); err != nil {
-				return nil, nil, err
+			if err = set(id, func(m map[string]any) map[string]any { m["isDeleted"] = true; return m }); err == nil && stale {
+				err = relist(false)
 			}
 		default:
-			if err := set(t.ContainerID, func(m map[string]any) map[string]any {
-				list, _ := m["boundElements"].([]any)
-				m["boundElements"] = append(list, map[string]any{"id": id, "type": "text"})
-				return m
-			}); err != nil {
-				return nil, nil, err
-			}
+			err = relist(true)
+		}
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 	out := make([]string, 0, len(repaired))

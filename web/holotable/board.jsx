@@ -70,6 +70,7 @@ const MAX_POINTS = 2000;
 const MAX_COORDINATE = 1e6;
 const MAX_SIZE = 1e5;
 const MAX_FONT_SIZE = 1000;
+const MAX_LIST_ITEMS = 256;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const BLOB_PATH = /^\/b\/[0-9a-f]{64}$/;
 
@@ -154,11 +155,17 @@ function pairs(elements) {
   for (const t of labels) {
     const c = byId.get(t.containerId);
     if (!c || c.isDeleted) { set(bump(t, { containerId: null })); continue; }
-    const listed = (c.boundElements || []).filter((b) => b.type === "text").map((b) => byId.get(b.id))
-      .filter((x) => x && x.type === "text" && !x.isDeleted && x.containerId === c.id);
-    if (listed.some((x) => x.id === t.id)) continue;
-    if (listed.length) set(bump(t, { isDeleted: true }));
-    else set(bump(c, { boundElements: [...(c.boundElements || []), { type: "text", id: t.id }] }));
+    // The list without stale text entries: Excalidraw takes the first
+    // text entry as the label, so a stale one ahead hides a live label.
+    const live = (b) => { const x = byId.get(b.id); return x && x.type === "text" && !x.isDeleted && x.containerId === c.id; };
+    const list = c.boundElements || [];
+    const keep = list.filter((b) => b.type !== "text" || live(b));
+    const stale = keep.length !== list.length;
+    if (keep.some((b) => b.id === t.id)) { if (stale) set(bump(c, { boundElements: keep })); continue; }
+    if (keep.some((b) => b.type === "text") || keep.length >= MAX_LIST_ITEMS) {
+      set(bump(t, { isDeleted: true }));
+      if (stale) set(bump(c, { boundElements: keep }));
+    } else set(bump(c, { boundElements: [...keep, { type: "text", id: t.id }] }));
   }
   return { changed, elements: changed ? elements.map((e) => byId.get(e.id)) : elements };
 }
