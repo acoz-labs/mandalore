@@ -424,7 +424,12 @@ function mount(container, { send, say, nonce, openRecord }) {
       validateEmbeddable: () => false,
       onLinkOpen: (element, event) => openLink(element, event, openRecord),
       UIOptions: {
-        canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
+        // 3.5's full UI (#419): export as image on; the scene-file menu
+        // (open and save an .excalidraw file) and its export dialog stay
+        // off, and with no onExportToBackend nothing goes to Excalidraw's
+        // backend. The library's browse and publish entries are patched
+        // out in build.mjs.
+        canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: true },
         tools: { image: true },
       },
     });
@@ -446,6 +451,9 @@ function mount(container, { send, say, nonce, openRecord }) {
       return { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom.value };
     },
     held: () => [...heldIds],
+    // For the browser test: put items in the browser's own library, so
+    // every library menu entry shows.
+    testLibrary: (items) => api.updateLibrary({ libraryItems: items, merge: true }),
     // For the browser test: add an element as if drawn, and change one as
     // an owner's edit would (a new version, here with a chosen nonce).
     testAdd: (raw) => {

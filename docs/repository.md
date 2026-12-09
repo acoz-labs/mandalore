@@ -599,6 +599,13 @@ Document any required deviation in `docs/development.md`.
   a solid fill first, or the click selects nothing (#419's record
   preview). A selected element with a link shows its link popup
   (`.excalidraw-hyperlinkContainer-link`) once the pointer moves over it.
+- Excalidraw's library offers "Publish" only while items are selected
+  (shift-click a rendered item; it shows as a placeholder until drawn),
+  so a browser check that a menu entry is gone selects one first and
+  runs once with the patch removed, which must fail (#419 PR 4). The
+  build's patches to Excalidraw's minified code match exact text and
+  fail the build unless each applies once; on a new Excalidraw version,
+  find each target again in `dist/prod`.
 
 ## Current delivery
 

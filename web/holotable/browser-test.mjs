@@ -25,14 +25,19 @@
 // MCP, and the page and the server must end with the same scene.
 // Then a record link opens the record preview panel, its text and its
 // citation's script-like quote shown as text, and a web link opens a new
-// tab without an opener (#419). --only=NAME (board, edits, labels,
-// snapshot, preview) runs only that page in "both", for development.
+// tab without an opener (#419). The 3.5 page (#419): the canvas fills the
+// window; export as image writes a PNG and an SVG; the library menu's
+// every entry is clicked, with no browse link or publish entry, and
+// nothing leaves the server or opens a tab. --only=NAME (board, edits,
+// labels, snapshot, preview, page) runs only that page in "both", for
+// development.
 // --record writes what the page sent for each element, as Excalidraw
 // made it, to internal/holotable/board/testdata/excalidraw-elements.json
 // (the board package's tests and PR 7's renderer read it).
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { crc32, deflateSync } from "node:zlib";
 import { join } from "node:path";
 import puppeteer from "puppeteer-core";
@@ -77,6 +82,7 @@ async function runMode(mode) {
     if (mode === "both" && runs("labels")) await labelRun(browser, info, failures).catch((e) => failures.push("labels: " + e.message));
     if (mode === "both" && runs("snapshot")) await snapshotRun(browser, info, failures).catch((e) => failures.push("snapshot: " + e.message));
     if (mode === "both" && runs("preview")) await previewRun(browser, info, failures).catch((e) => failures.push("preview: " + e.message));
+    if (mode === "both" && runs("page")) await pageRun(browser, info, failures).catch((e) => failures.push("page: " + e.message));
     await chainPageRun(browser, info, mode, failures).catch((e) => failures.push("chain-code page: " + e.message));
     const report = await browser.newPage();
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
@@ -794,6 +800,139 @@ async function previewRun(browser, info, failures) {
   for (const p of [...problems, ...violations]) fail(p);
   console.log(`preview: panel ${panel ? JSON.stringify(panel.title) : "missing"}, web link opened ${opened.length} window(s), ${violations.length} violation(s)`);
   await page.close();
+}
+
+// The 3.5 page (#419): full window, export as image, and the library.
+async function pageRun(browser, info, failures) {
+  const origin = info.origin;
+  const host = new URL(origin).host;
+  const fail = (m) => failures.push("page: " + m);
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 900 });
+  await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
+  const problems = [];
+  const offServer = (u) => !u.startsWith(origin + "/") && !u.startsWith("data:") && !u.startsWith("blob:" + origin + "/");
+  page.on("request", (r) => { if (offServer(r.url())) problems.push("request off the server: " + r.url().slice(0, 120)); });
+  page.on("workercreated", (w) => problems.push("a worker started: " + w.url().slice(0, 80)));
+  page.on("pageerror", (e) => problems.push("page error: " + e.message));
+  const tabs = [];
+  const onTarget = (t) => { if (t.opener() && t.opener() === page.target()) tabs.push(t.url() || "(blank)"); };
+  browser.on("targetcreated", onTarget);
+  const downloads = mkdtempSync(join(tmpdir(), "holotable-export-"));
+  try {
+    const cdp = await page.createCDPSession();
+    await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    await page.evaluateOnNewDocument(() => {
+      // Save and open fall back to a download and a file input, which the
+      // test can see, instead of the browser's file pickers.
+      for (const name of ["showSaveFilePicker", "showOpenFilePicker", "showDirectoryPicker"]) {
+        try { delete Window.prototype[name]; } catch {}
+        try { delete window[name]; } catch {}
+      }
+      window.__violations = [];
+      document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
+    });
+    await page.goto(origin + "/p/" + info.board.preview_puck, { waitUntil: "load", timeout: 15000 });
+    await page.waitForFunction(() => {
+      const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0];
+      return b && b.handle && b.handle.elements().length === 2;
+    }, { timeout: 15000 });
+    // The canvas fills the window below the title bar.
+    const box = await page.evaluate(() => {
+      const r = document.querySelector(".excalidraw").getBoundingClientRect();
+      return { w: r.width, h: r.height, iw: window.innerWidth, ih: window.innerHeight, scroll: document.documentElement.scrollHeight };
+    });
+    if (box.w < box.iw - 2 || box.h < box.ih - 60 || box.scroll > box.ih + 1) fail("the canvas doesn't fill the window: " + JSON.stringify(box));
+    // Export as image: PNG, then SVG, each a file with its own bytes.
+    for (const [kind, magic] of [["PNG", "\x89PNG"], ["SVG", "<svg"]]) {
+      await page.keyboard.press("Escape");
+      await page.click('[data-testid="main-menu-trigger"]');
+      const item = await page.waitForSelector('[data-testid="image-export-button"]', { visible: true, timeout: 5000 }).catch(() => null);
+      if (!item) { fail("no export image entry in the menu"); break; }
+      await item.click();
+      const buttons = await page.waitForSelector(".ImageExportModal__settings__buttons__button", { visible: true, timeout: 5000 }).catch(() => null);
+      if (!buttons) { fail("the export dialog didn't open"); break; }
+      const before = new Set(readdirSync(downloads));
+      const clicked = await page.evaluate((kind) => {
+        const b = [...document.querySelectorAll(".ImageExportModal__settings__buttons__button")].find((x) => (x.getAttribute("aria-label") || x.title || x.textContent).includes(kind));
+        if (b) b.click();
+        return !!b;
+      }, kind);
+      if (!clicked) { fail(`no ${kind} export button`); continue; }
+      let file = null;
+      for (let i = 0; i < 50 && !file; i++) {
+        await sleep(100);
+        file = readdirSync(downloads).find((f) => !before.has(f) && !f.endsWith(".crdownload"));
+      }
+      const bytes = file ? readFileSync(join(downloads, file), "latin1") : "";
+      if (!bytes.includes(magic)) fail(`${kind} export: ${file ? file + " lacks " + JSON.stringify(magic) : "no file"}`);
+      await page.keyboard.press("Escape");
+    }
+    // The library: the browser's own items, every entry clicked; no
+    // browse link, no publish entry.
+    await page.evaluate(() => {
+      const b = [...window.__mandaloreBoards.values()][0];
+      const el = b.handle.elements()[0];
+      return b.handle.testLibrary([{ id: "lib-item-1", status: "unpublished", created: Date.now(), elements: [el] }]);
+    });
+    await page.keyboard.press("Escape");
+    await page.click(".default-sidebar-trigger");
+    const sidebar = await page.waitForSelector(".library-menu-dropdown-container", { visible: true, timeout: 5000 }).catch(() => null);
+    if (!sidebar) fail("the library didn't open");
+    else {
+      if (await page.$(".library-menu-browse-button, a[href*='libraries.excalidraw.com']")) fail("the library shows a browse link");
+      const menu = '.library-menu-dropdown-container [data-testid="dropdown-menu"]';
+      const entries = async () => {
+        if (!(await page.$(menu))) await page.click('.library-menu-dropdown-container [data-testid="dropdown-menu-button"]');
+        await page.waitForSelector(menu, { timeout: 5000 });
+        return page.$$eval(menu + " .dropdown-menu-item", (xs) => xs.map((x) => x.textContent.trim()));
+      };
+      // Publishing is offered only for selected items: select the seeded
+      // one (shift-click) before each read of the menu.
+      const select = async () => {
+        if (await page.$(".library-actions-counter")) return;
+        const unit = await page.waitForSelector(".library-unit__active .library-unit__dragger", { timeout: 5000 }).catch(() => null);
+        if (!unit) return;
+        await page.keyboard.down("Shift");
+        await unit.click();
+        await page.keyboard.up("Shift");
+        await page.waitForSelector(".library-actions-counter", { timeout: 2000 }).catch(() => {});
+      };
+      await select();
+      if (!(await page.$(".library-actions-counter"))) fail("the library item couldn't be selected, so publishing wasn't checked");
+      // Destructive entries last; their confirmations are dismissed.
+      const names = (await entries()).sort((a, b) => /remove|reset|delete/i.test(a) - /remove|reset|delete/i.test(b));
+      if (names.some((n) => /publish/i.test(n))) fail("the library menu offers publishing: " + names.join(", "));
+      if (!names.length) fail("the library menu is empty");
+      for (const name of names) {
+        await select();
+        const listed = await entries().catch(() => []);
+        if (!listed.includes(name)) { fail(`library entry ${name} disappeared`); continue; }
+        const chooser = page.waitForFileChooser({ timeout: 1500 }).catch(() => null);
+        await page.evaluate((name) => {
+          const x = [...document.querySelectorAll('.library-menu-dropdown-container [data-testid="dropdown-menu"] .dropdown-menu-item')].find((y) => y.textContent.trim() === name);
+          if (x) x.click();
+        }, name);
+        const c = await chooser;
+        if (c) await c.cancel();
+        await sleep(400);
+        // A confirmation (reset) is dismissed, never accepted.
+        await page.keyboard.press("Escape");
+        await sleep(200);
+      }
+      console.log(`page: library entries clicked: ${names.join(", ")}`);
+    }
+    await sleep(500);
+    if (page.url() !== origin + "/p/" + info.board.preview_puck) fail("the page navigated to " + page.url());
+    for (const t of tabs) fail("a tab opened: " + t);
+    const violations = await page.evaluate(() => window.__violations);
+    for (const p of [...problems, ...violations]) fail(p);
+    console.log(`page: canvas ${Math.round(box.w)}×${Math.round(box.h)} in ${box.iw}×${box.ih}; exports ${readdirSync(downloads).join(", ")}; ${tabs.length} tab(s), ${problems.length + violations.length} problem(s)`);
+  } finally {
+    browser.off("targetcreated", onTarget);
+    rmSync(downloads, { recursive: true, force: true });
+    await page.close();
+  }
 }
 
 let failed = false;

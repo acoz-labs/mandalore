@@ -1,7 +1,7 @@
 // Bundles the page's board module (board.jsx) with Excalidraw, React and
 // React DOM into one script with no code splitting, and copies
 // Excalidraw's stylesheet and fonts beside it (bin/vendor-holotable runs
-// this; docs/development.md). Three changes to Excalidraw's own code, each
+// this; docs/development.md). Changes to Excalidraw's own code, each
 // checked to apply exactly once, so a new version that moves them fails
 // the build instead of shipping without them:
 //   - fonts: Excalidraw appends a public CDN after EXCALIDRAW_ASSET_PATH
@@ -15,6 +15,11 @@
 //     worker, in Excalidraw's call and in pica's own defaults (both copies
 //     of pica the bundle holds), so the policy needs neither
 //     'wasm-unsafe-eval' nor worker-src.
+//   - the library keeps only the browser's own items (#419): "Browse
+//     libraries" (a link to Excalidraw's public library site carrying the
+//     page's origin and path) renders nothing, and "Publish library" (which
+//     posts items to Excalidraw's library backend) is never offered.
+//     Excalidraw 0.18.1 has no option for either.
 //   - Mermaid import (its own large dependency) and every language but
 //     English are left out; the board runs in English.
 import * as esbuild from "esbuild";
@@ -33,6 +38,8 @@ const patches = [
   { file: /chunk-K2UTITRG\.js$/, from: 'n({features:["js","wasm"]})', to: 'n({features:["js"]})' },
   { file: /pica[\\/]dist[\\/]pica\.js$/, from: "features: ['js', 'wasm', 'ww'],", to: "features: ['js']," },
   { file: /image-blob-reduce[\\/]dist[\\/]image-blob-reduce\.esm\.mjs$/, from: "features: ['js', 'wasm', 'ww'],", to: "features: ['js']," },
+  { file: /prod[\\/]index\.js$/, from: 'return eS("a",{className:"library-menu-browse-button"', to: 'return null;eS("a",{className:"library-menu-browse-button"' },
+  { file: /prod[\\/]index\.js$/, from: "h&&Mt(Ce.Item,{icon:Cb,onSelect:()=>T(!0)", to: "!1&&Mt(Ce.Item,{icon:Cb,onSelect:()=>T(!0)" },
 ];
 const applied = new Map();
 

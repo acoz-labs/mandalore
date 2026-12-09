@@ -711,7 +711,7 @@ without a session. The pages exist only with `auth: oauth`.
 
 | Path | Method | What |
 | --- | --- | --- |
-| `/p/<puck-id>` | GET | The page: the title, then the puck's board |
+| `/p/<puck-id>` | GET | The page: the puck's board filling the window under a title bar, with Excalidraw's toolbar, zoom, library and export as image (from 3.5; opening or saving a scene file, export to Excalidraw's backend, AI tools, embeds and the library's browse and publish entries are off) |
 | `/p/<puck-id>/events` | GET | Server-sent events for the open page. Block and title changes, and each board's changed elements, carry the puck's sequence number and resume from `Last-Event-ID`; each board's whole scene comes on every connect; on every connect, and whenever a write changes one, each `record` block's full state. A comment every 25 s keeps proxies from closing it. At most 8 streams per session and 64 per server, the oldest closed first; a stream ends when its session expires or is revoked, and at shutdown |
 | `/p/<puck-id>/edits` | POST | The page's edits: a board's changed elements with Excalidraw's own versions and new images as data URLs (a higher version wins; elements that lost come back as `stale` in a 200 response, and a refused element is named as `elements[j] (<id>)`). A response is at most 64 KiB, or 12 MiB for an edit holding a large slot: losers past that come back by ID only, under `omitted`, and the page sends them again; the first always comes back whole. A board named in two edits of one request is 400. JSON only, with the session's CSRF token in `X-CSRF-Token` and `Origin` the server's own; up to 12 MiB (two 5 MiB images as base64) and 50 edits. The body must arrive within 30 s plus 1 s per 256 KiB of its `Content-Length` (78 s for 12 MiB, and for a chunked body), else 408; over 12 MiB is 413. Each edit first takes a place, server-wide: one of 4 large slots for a body over 64 KiB or chunked, one of 16 small places for any other; an edit whose response would be over 64 KiB also takes a large slot before writing anything. None free is 503 with `Retry-After`, nothing written, and the page sends the edit again, backing off from 2 s to 30 s. The response is written after the signet's lock is released, within 30 s plus 1 s per 256 KiB of its size. A stale version is 409. Written as the owner, via `page` |
 | `/p/<puck-id>/render.png`, `/p/<puck-id>/render.svg` | GET | The puck's first board (or `?block=<blk-…>`) drawn as PNG or SVG, at most `?max=` pixels a side (64–4,096; 4,096 when omitted). A file: `Content-Security-Policy: default-src 'none'; sandbox`, so an SVG opened directly runs nothing. A board past the render's work budget is drawn in part, with a note on it and `X-Render-Partial: true`. One render runs at a time across the server (and `puck_render`'s too); one can take about 430 MiB of heap at its peak (the 4,096-pixel canvas and up to 64 Mpx of decoded board images), so size the host for that beside the embedder. 404 for a puck with no board |
@@ -1679,11 +1679,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.4.0 tag below builds
-the 3.4.0 server.
+from that source; `VERSION` stamps its version. The v3.5.0 tag below builds
+the 3.5.0 server.
 
 ```sh
-git clone --branch v3.4.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.5.0 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \

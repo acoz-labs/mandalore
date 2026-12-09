@@ -460,6 +460,13 @@ from it.
   before swapping the binary; to go back to 3.4.x, restore the snapshot
   3.5.0 writes at its first start, before steps 11 and 12
   (`signet.db.pre-v12-…`), losing writes since.
+- As built (PR 4): the library's browse and publish entries are removed
+  by two build patches (`web/holotable/build.mjs`), not a stylesheet
+  rule. The browser test selects a library item, so "Publish" would
+  show, clicks every entry, and fails with either patch removed. The
+  Creed goes to version 12: the `show` duty's call is unchanged and its
+  guidance names the canvas, frames and element references, so fitted
+  harnesses refit once.
 
 ## The migration (step 11, and import)
 

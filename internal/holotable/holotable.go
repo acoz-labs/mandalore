@@ -180,9 +180,9 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 <meta name="csrf-token" content="{{.CSRF}}">
 <title>{{.Title}}</title>
 <link rel="stylesheet" href="{{.AssetBase}}page.css">
-</head><body>
+</head><body class="puck-page">
 <main id="puck" data-puck="{{.PuckID}}" data-seq="{{.Seq}}">
-<h1 id="title">{{.Title}}</h1>{{if .Archived}}<p class="archived" id="archived">Archived</p>{{end}}
+<header><h1 id="title">{{.Title}}</h1>{{if .Archived}}<p class="archived" id="archived">Archived</p>{{end}}</header>
 <div id="blocks">{{range .Blocks}}{{template "block" .}}{{end}}</div>
 </main>
 <p id="status" role="status"></p>
