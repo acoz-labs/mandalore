@@ -875,8 +875,17 @@ async function pageRun(browser, info, failures) {
       const el = b.handle.elements()[0];
       return b.handle.testLibrary([{ id: "lib-item-1", status: "unpublished", created: Date.now(), elements: [el] }]);
     });
+    // The library is kept in the browser: the item is there after a
+    // reload, as Excalidraw shows it.
+    await sleep(500);
+    await page.reload({ waitUntil: "load", timeout: 15000 });
+    await page.waitForFunction(() => {
+      const b = window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0];
+      return b && b.handle && b.handle.elements().length === 2;
+    }, { timeout: 15000 });
     await page.keyboard.press("Escape");
     await page.click(".default-sidebar-trigger");
+    if (!(await page.waitForSelector(".library-unit__active", { timeout: 5000 }).catch(() => null))) fail("the library item didn't survive a reload");
     const sidebar = await page.waitForSelector(".library-menu-dropdown-container", { visible: true, timeout: 5000 }).catch(() => null);
     if (!sidebar) fail("the library didn't open");
     else {

@@ -83,9 +83,13 @@ the requester's, and the reproductions below settle these.
   droid's staleness check moves from the block version to a hash of the
   piece's text.
   As built (PR 3): the mark is a `board_text_dirty` row (step 12, derived,
-  left out of exports). An upkeep task runs every minute and rebuilds
-  boards marked at least 30 s before, so a board's text is searchable 30
-  to 90 s after its last edit and rebuilt at most once a minute. The
+  left out of exports). A board keeps the time of its first unindexed
+  edit; an upkeep task runs every minute and rebuilds boards whose mark is
+  at least 30 s old. So an edit is searchable within about 90 s (at least
+  30 s after the first edit since the last rebuild), and a board is
+  rebuilt at most once a minute, even while it keeps being edited. (PR 3's
+  first wording, "30 to 90 s after its last edit", was wrong: the clock
+  starts at the first unindexed edit, not the last; PR 4's self-review.) The
   index check leaves marked boards out of both sides instead of
   rebuilding them, so an edit landing during a check can't read as a
   mismatch and trigger a whole-index rebuild; the search index's own
@@ -467,6 +471,14 @@ from it.
   Creed goes to version 12: the `show` duty's call is unchanged and its
   guidance names the canvas, frames and element references, so fitted
   harnesses refit once.
+- As built (PR 4 self-review): Excalidraw's package keeps a library only
+  for the page's life, so the board keeps it in the browser's local
+  storage (`useHandleLibrary` with an adapter), shared by every board the
+  browser opens and never sent to the server; installing a library from a
+  link is refused for every URL. The browser test reloads the page and
+  fails if the library item is gone. Excalidraw's help and social links
+  stay (a user's click opens its site in a new tab without a referrer);
+  the docs say so.
 
 ## The migration (step 11, and import)
 

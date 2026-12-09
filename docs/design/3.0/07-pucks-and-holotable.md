@@ -31,8 +31,9 @@ changed:
 - **Takeaways name their element:** `memory_save`'s `puck.element`
   (`puck_ref_elements`, schema step 12).
 - **Search** indexes a board's text, one piece per frame and one for text
-  outside frames, rebuilt by upkeep once the board's edits have settled
-  for 30 s.
+  outside frames, rebuilt by an upkeep task that runs every minute once
+  the board's first unindexed edit is 30 s old: an edit is searchable
+  within about 90 s, and a board is rebuilt at most once a minute.
 - **Agents' element order and labels:** an element without an index keeps
   its stored one or gets one above the board's highest; an invalid or
   taken index is replaced; the server keeps a label's `containerId` and
@@ -42,7 +43,11 @@ changed:
   Excalidraw's toolbar, zoom, library and export as image. Off: opening
   or saving a scene file, export to Excalidraw's backend, AI tools and
   embeds; the library's "Browse libraries" and "Publish library" are
-  patched out of the build. The page policy is unchanged.
+  patched out of the build, and installing a library from a link is
+  refused. The library is kept in the browser's local storage, never
+  sent to the server. Excalidraw's help and social links stay; they open
+  its sites in a new tab without a referrer. The page policy is
+  unchanged.
 
 ## Decision
 
