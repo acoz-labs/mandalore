@@ -7,7 +7,7 @@ import (
 
 // plant writes a stored element as an earlier release left it, outside
 // the merge (as 3.5 stored an agent's text without a font).
-func plant(t *testing.T, s *Service, block string, e BoardElement) {
+func plant(t *testing.T, s *Service, block string, seq int64, e BoardElement) {
 	t.Helper()
 	err := s.store.withLock(func() error {
 		tx, err := s.store.db.writing()
@@ -17,7 +17,7 @@ func plant(t *testing.T, s *Service, block string, e BoardElement) {
 		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
 			return err
 		}
-		return putElement(tx, block, 1, e.ID, e.Version, e.Nonce, e.IsDeleted, e.JSON)
+		return putElement(tx, block, seq, e.ID, e.Version, e.Nonce, e.IsDeleted, e.JSON)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestOldTextWithoutAFont(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
 	puck, block := newPairBoard(t, s, "font-create-01", el("r", "rectangle", 0, 0, false, map[string]any{"index": "a0"}))
-	plant(t, s, block, el("old", "text", 1, 7, false, map[string]any{"text": "serif", "index": "a1"}))
+	plant(t, s, block, 1, el("old", "text", 1, 7, false, map[string]any{"text": "serif", "index": "a1"}))
 	stored := boardState(t, s, block)["old"]
 	if fontOf(t, stored) != nil {
 		t.Fatalf("the planted text has a font: %s", stored.JSON)

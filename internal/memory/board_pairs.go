@@ -13,18 +13,37 @@ import (
 // the checker; a test in holotable/board keeps the two equal.
 const BoardListItems = 256
 
-// A label is a text element inside a shape or on an arrow: its
-// containerId names the container, and the container lists it in its
+// Two pair rules keep a board's structure in its data, judged on the
+// board as a write leaves it, before anything is stored, so one write
+// that deletes half a pair and adds another, in either order, keeps the
+// new one.
+//
+// Labels (#419). A label is a text element inside a shape or on an arrow:
+// its containerId names the container, and the container lists it in its
 // boundElements. Excalidraw draws a label only while both agree, so a
-// board write keeps every pair it touches consistent (#419): a live label
-// whose container is deleted or missing is freed (containerId null); one
-// whose live container lists another live label naming it is deleted; one
-// whose container lists none is added to the container's list (or, if
-// that list is full, deleted). The rule
-// is judged on the board as the write leaves it, before anything is
-// stored, so one write that deletes a label and adds another, in either
-// order, keeps the new one. The page applies the same rule to a connect's
-// scene (web/holotable/board.jsx, pairs).
+// board write keeps every pair it touches consistent: a live label whose
+// container is deleted or missing is freed (containerId null); one whose
+// live container lists another live label naming it is deleted; one whose
+// container lists none is added to the container's list (or, if that list
+// is full, deleted). The page applies the same rule to a connect's scene
+// (web/holotable/board.jsx, pairs).
+//
+// Arrows (#425; docs/changes/425-structured-boards/plan.md, "The arrow
+// pair rule"). An arrow names what it joins in startBinding and
+// endBinding, and each element it binds lists it in boundElements ({id,
+// type: "arrow"}); Excalidraw moves an arrow with a dragged shape only
+// while both agree. A write keeps the pairs it touches consistent: a
+// binding to a bindable element that doesn't list the arrow is listed
+// (or, if the list is full, dropped); one to a label moves to the label's
+// container; one to a deleted, unbindable or (in an agent's write)
+// missing element is dropped, as is any binding on a line; a list entry
+// naming an arrow that doesn't bind the element, or anything but a live
+// arrow, is removed; duplicate entries go. A page write keeps a binding,
+// or a list entry, naming an element the block has never stored: the page
+// holds aside elements the server refused or that are over its bounds, so
+// the other half may not have arrived. The page doesn't apply the arrow
+// rule on connect: stored pairs are repaired by the next write that
+// touches them, never on open.
 
 // boardWrite is one element a write stores: its version, nonce and JSON.
 type boardWrite struct {
@@ -43,6 +62,54 @@ type pairView struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
 	} `json:"boundElements"`
+	StartBinding *pairBinding `json:"startBinding"`
+	EndBinding   *pairBinding `json:"endBinding"`
+}
+
+type pairBinding struct {
+	ElementID string `json:"elementId"`
+}
+
+// binds reports whether a live arrow's binding names id at either end.
+func (v pairView) binds(id string) bool {
+	return v.StartBinding != nil && v.StartBinding.ElementID == id || v.EndBinding != nil && v.EndBinding.ElementID == id
+}
+
+// bindable is what an arrow may bind, as Excalidraw 0.18.1's
+// isBindableElement, within the types a board keeps.
+func (v pairView) bindable() bool {
+	switch v.Type {
+	case "rectangle", "diamond", "ellipse", "image", "frame":
+		return true
+	case "text":
+		return v.ContainerID == ""
+	}
+	return false
+}
+
+// bindingsNaming adds to into the IDs of stored elements whose compact
+// JSON binds one of gone, read without decoding them.
+func bindingsNaming(stored map[string]storedElement, gone map[string]bool, into map[string]bool) {
+	const key = `"elementId":"`
+	for id, st := range stored {
+		rest := st.json
+		for {
+			i := strings.Index(rest, key)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(key):]
+			j := strings.IndexByte(rest, '"')
+			if j < 0 {
+				break
+			}
+			if gone[rest[:j]] {
+				into[id] = true
+				break
+			}
+			rest = rest[j:]
+		}
+	}
 }
 
 // pairViews counts viewOf's decodes, for the guard that a write's rule
@@ -76,10 +143,23 @@ func containerIn(raw string) (string, bool) {
 // board. It returns the writes to store, with any repair folded in, and
 // the IDs it repaired. A repaired element is stored one version past both
 // the stored and the sent copy, with a new nonce, so every page adopts it.
-func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWrite, []string, error) {
+//
+// fromPage is a page's write, which keeps a binding or list entry naming
+// an element the block has never stored.
+func boardPairs(stored map[string]storedElement, writes []boardWrite, fromPage bool) ([]boardWrite, []string, error) {
 	index := map[string]int{}
 	for i, w := range writes {
 		index[w.id] = i
+	}
+	// view decodes each distinct JSON once per write, for both rules.
+	views := map[string]pairView{}
+	view := func(raw string) pairView {
+		v, ok := views[raw]
+		if !ok {
+			v = viewOf(raw)
+			views[raw] = v
+		}
+		return v
 	}
 	current := func(id string) (string, bool) {
 		if i, ok := index[id]; ok {
@@ -103,7 +183,9 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 		if i, ok := index[id]; ok {
 			version = max(version, writes[i].version)
 		}
-		version++
+		if !repaired[id] {
+			version++ // once per write, though both rules change it
+		}
 		if version > maxVersion {
 			return limitExceeded("element %s is at its last version", id)
 		}
@@ -133,7 +215,7 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 	// listed or not (a 3.4 orphan isn't listed).
 	labels, gone := map[string]bool{}, map[string]bool{}
 	for _, w := range writes {
-		v := viewOf(w.raw)
+		v := view(w.raw)
 		if v.Type == "text" && !w.deleted && v.ContainerID != "" {
 			labels[w.id] = true
 		}
@@ -141,7 +223,7 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 			gone[w.id] = true
 		}
 		for _, raw := range []string{stored[w.id].json, w.raw} {
-			for _, b := range viewOf(raw).BoundElements {
+			for _, b := range view(raw).BoundElements {
 				labels[b.ID] = true
 			}
 		}
@@ -166,12 +248,12 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 		if !ok {
 			continue
 		}
-		t := viewOf(raw)
+		t := view(raw)
 		if t.Type != "text" || t.IsDeleted || t.ContainerID == "" {
 			continue
 		}
 		craw, ok := current(t.ContainerID)
-		c := viewOf(craw)
+		c := view(craw)
 		if !ok || c.IsDeleted {
 			if err := set(id, func(m map[string]any) map[string]any { m["containerId"] = nil; return m }); err != nil {
 				return nil, nil, err
@@ -187,7 +269,7 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 		for _, b := range c.BoundElements {
 			if b.Type == "text" {
 				oraw, ok := current(b.ID)
-				o := viewOf(oraw)
+				o := view(oraw)
 				if !ok || o.Type != "text" || o.IsDeleted || o.ContainerID != t.ContainerID {
 					stale = true
 					continue
@@ -230,10 +312,200 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 			return nil, nil, err
 		}
 	}
+	if err := arrowPairs(stored, writes, view, current, set, fromPage); err != nil {
+		return nil, nil, err
+	}
 	out := make([]string, 0, len(repaired))
 	for id := range repaired {
 		out = append(out, id)
 	}
 	sort.Strings(out)
 	return writes, out, nil
+}
+
+// arrowPairs applies the arrow rule to a write (see the comment above
+// boardWrite). written is the write's elements as the label rule left
+// them; current and set read and repair elements as boardPairs does.
+func arrowPairs(stored map[string]storedElement, written []boardWrite, view func(string) pairView, current func(string) (string, bool),
+	set func(string, func(map[string]any) map[string]any) error, fromPage bool) error {
+	// The pairs to judge: every arrow or line the write stores; every arrow
+	// listed, before or after, by an element it stores; the elements its
+	// arrows bound before the write (so an arrow moved off one leaves its
+	// list clean) and the elements it stores, whose lists are judged; and
+	// the arrows binding anything it deletes, listed or not.
+	arrows, targets, gone := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, w := range written {
+		now, before := view(w.raw), pairView{}
+		if st, ok := stored[w.id]; ok {
+			before = view(st.json)
+		}
+		targets[w.id] = true
+		if now.Type == "arrow" || now.Type == "line" {
+			arrows[w.id] = true
+			for _, b := range []*pairBinding{before.StartBinding, before.EndBinding} {
+				if b != nil {
+					targets[b.ElementID] = true
+				}
+			}
+		}
+		for _, v := range []pairView{before, now} {
+			for _, b := range v.BoundElements {
+				if b.Type == "arrow" {
+					arrows[b.ID] = true
+				}
+			}
+		}
+		if w.deleted {
+			gone[w.id] = true
+		}
+	}
+	if len(gone) > 0 {
+		bindingsNaming(stored, gone, arrows)
+	}
+	// neverStored is an ID the block has no row for, live or deleted, and
+	// the write doesn't store.
+	neverStored := func(id string) bool {
+		_, ok := current(id)
+		return !ok
+	}
+	for _, id := range sortedKeys(arrows) {
+		raw, ok := current(id)
+		if !ok {
+			continue
+		}
+		a := view(raw)
+		if a.IsDeleted || a.Type != "arrow" && a.Type != "line" {
+			continue
+		}
+		for _, end := range []string{"startBinding", "endBinding"} {
+			b := a.StartBinding
+			if end == "endBinding" {
+				b = a.EndBinding
+			}
+			if b == nil {
+				continue
+			}
+			target, drop := b.ElementID, a.Type == "line"
+			var t pairView
+			if !drop {
+				traw, ok := current(target)
+				switch {
+				case !ok && fromPage:
+					continue // not arrived yet: kept as sent
+				case !ok:
+					drop = true
+				default:
+					t = view(traw)
+					if !t.IsDeleted && t.Type == "text" && t.ContainerID != "" {
+						// A label: the binding moves to its container.
+						target = t.ContainerID
+						craw, ok := current(target)
+						t = view(craw)
+						drop = !ok
+					}
+					drop = drop || t.IsDeleted || !t.bindable() || target == id
+				}
+			}
+			listed := false
+			for _, e := range t.BoundElements {
+				listed = listed || e.ID == id && e.Type == "arrow"
+			}
+			if !drop && !listed && len(t.BoundElements) >= BoardListItems {
+				drop = true // the list is full
+			}
+			switch {
+			case drop:
+				if err := set(id, func(m map[string]any) map[string]any { m[end] = nil; return m }); err != nil {
+					return err
+				}
+			case target != b.ElementID:
+				if err := set(id, func(m map[string]any) map[string]any {
+					if bm, ok := m[end].(map[string]any); ok {
+						bm["elementId"] = target
+					}
+					return m
+				}); err != nil {
+					return err
+				}
+			}
+			if !drop {
+				targets[target] = true
+			}
+			if raw, ok = current(id); ok {
+				a = view(raw)
+			}
+		}
+	}
+	// Each judged element's list, against the arrows as they now stand:
+	// arrow entries kept only for a live arrow binding it (or, in a page
+	// write, one never stored), text entries left to the label rule, and
+	// duplicates of either dropped, keeping the first.
+	for _, id := range sortedKeys(targets) {
+		raw, ok := current(id)
+		if !ok {
+			continue
+		}
+		v := view(raw)
+		if v.IsDeleted {
+			continue
+		}
+		var keep []map[string]any
+		seen := map[string]bool{}
+		changed := false
+		for _, e := range v.BoundElements {
+			ok := !seen[e.ID]
+			if ok && e.Type == "arrow" {
+				if araw, found := current(e.ID); found {
+					av := view(araw)
+					ok = av.Type == "arrow" && !av.IsDeleted && av.binds(id)
+				} else {
+					ok = fromPage && neverStored(e.ID)
+				}
+			}
+			if !ok {
+				changed = true
+				continue
+			}
+			seen[e.ID] = true
+			keep = append(keep, map[string]any{"id": e.ID, "type": e.Type})
+		}
+		listed := map[string]bool{}
+		for _, e := range keep {
+			listed[e["id"].(string)] = true
+		}
+		// Arrows binding it that it doesn't list: only those this write's
+		// arrow pass judged, read from the arrows it named.
+		for _, aid := range sortedKeys(arrows) {
+			if listed[aid] {
+				continue
+			}
+			araw, found := current(aid)
+			if !found {
+				continue
+			}
+			if av := view(araw); av.Type == "arrow" && !av.IsDeleted && av.binds(id) && len(keep) < BoardListItems {
+				keep = append(keep, map[string]any{"id": aid, "type": "arrow"})
+				listed[aid] = true
+				changed = true
+			}
+		}
+		if changed {
+			if keep == nil {
+				keep = []map[string]any{}
+			}
+			if err := set(id, func(m map[string]any) map[string]any { m["boundElements"] = keep; return m }); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

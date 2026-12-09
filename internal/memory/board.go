@@ -349,9 +349,12 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			out.deleted(id)
 		}
 	}
-	if writes, out.Repaired, err = boardPairs(stored, writes); err != nil {
+	var repaired []string
+	if writes, repaired, err = boardPairs(stored, writes, false); err != nil {
 		return out, err
 	}
+	out.RepairedCount = len(repaired)
+	out.Repaired = repaired[:min(len(repaired), maxListedDeletes)]
 	return out, putWrites(tx, blockID, seq, writes)
 }
 
@@ -404,8 +407,10 @@ type agentMerge struct {
 	Conflicts    []BoardConflict
 	Deleted      []string // the first maxListedDeletes
 	DeletedCount int
-	// Repaired lists the elements the pair rule changed (boardPairs).
-	Repaired []string
+	// Repaired lists the first maxListedDeletes elements the pair rules
+	// changed (boardPairs); RepairedCount counts them all.
+	Repaired      []string
+	RepairedCount int
 }
 
 const maxListedDeletes = 100
@@ -463,7 +468,7 @@ func putPage(tx *signetdb.Tx, blockID string, seq int64, stored map[string]store
 		writes = append(writes, boardWrite{id: e.ID, version: version, nonce: n, deleted: e.IsDeleted, raw: raw})
 		applied = append(applied, e.ID)
 	}
-	writes, _, err := boardPairs(stored, writes)
+	writes, _, err := boardPairs(stored, writes, true)
 	if err != nil {
 		return nil, err
 	}
