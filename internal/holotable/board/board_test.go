@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// links passes https links only, as the sanitizer's rule does for another
+// links passes https links only, as the link rule (Links) does for another
 // host.
 type links struct{}
 

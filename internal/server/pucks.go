@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/acoz-labs/mandalore/internal/holotable/board"
 	"regexp"
 	"sort"
 
 	"github.com/acoz-labs/mandalore/internal/api"
-	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
+	"github.com/acoz-labs/mandalore/internal/holotable/board"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
@@ -35,8 +34,8 @@ type PuckSaveReceipt struct {
 // every server (docs/changes/312-pucks-holotable/plan.md).
 func (s *signet) puckLink(id string) string { return s.origin + "/p/" + id }
 
-// puckSave serves puck_save: each html block is sanitized before it is
-// stored, and the receipt lists what the sanitizer removed.
+// puckSave serves puck_save: a canvas's title, archive state, board
+// elements and cites (#419).
 func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope {
 	var in PuckSaveInput
 	if strictjson.Decode(raw, &in, maxPuckInputBytes) != nil {
@@ -50,24 +49,6 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 		b := &in.Puck.Blocks[i]
 		if failure, ok := s.checkBoard(i, b); !ok {
 			return failure
-		}
-		if b.HTML == nil {
-			continue
-		}
-		res, err := s.sanitizer.Sanitize(*b.HTML)
-		switch {
-		case errors.Is(err, sanitize.ErrTooLarge), errors.Is(err, sanitize.ErrTooDeep), errors.Is(err, sanitize.ErrTooComplex):
-			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
-		case err != nil:
-			return api.Failure("input.invalid", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
-		}
-		if err := readable(res.HTML); err != nil {
-			return api.Failure("limit.exceeded", "blocks["+itoa(i)+"]: "+err.Error()+"; nothing was saved.", false)
-		}
-		raw := *b.HTML
-		b.HTML, b.RawHTML = &res.HTML, &raw
-		for _, r := range res.Removed {
-			b.Sanitized = append(b.Sanitized, memory.Removal{What: r.What, Count: r.Count})
 		}
 	}
 	r, err := m.SavePuckIdempotent(key, in.Puck)
@@ -85,7 +66,7 @@ func (s *signet) checkBoard(i int, b *memory.BlockWrite) (api.Envelope, bool) {
 		if err != nil {
 			return api.Failure("input.invalid", fmt.Sprintf("blocks[%d].elements[%d]: not a JSON object; nothing was saved.", i, j), false), false
 		}
-		e, err := board.Check(raw, s.sanitizer)
+		e, err := board.Check(raw, s.links)
 		if err != nil {
 			return boardFailure(fmt.Sprintf("blocks[%d].elements[%d]", i, j), err), false
 		}
@@ -139,26 +120,6 @@ type PuckView struct {
 // getPuckBytes is a puck page's budget: as much as a tool result may
 // carry.
 const getPuckBytes = api.MaxOutputBytes - 1024
-
-// maxReadableHTML bounds a block's HTML as JSON encodes it (escaping can
-// make it several times longer), so a block saved over MCP always fits a
-// page of its own with the puck's other fields.
-const maxReadableHTML = getPuckBytes - 16<<10
-
-// readable refuses sanitized HTML that get couldn't return over MCP. Both
-// write paths, puck_save and the page's edits, check it.
-func readable(sanitized string) error {
-	if n := encodedLen(sanitized); n > maxReadableHTML {
-		return fmt.Errorf("the sanitized html is %d bytes as JSON; the limit is %d so get can return it", n, maxReadableHTML)
-	}
-	return nil
-}
-
-// encodedLen is how long s is as a JSON string.
-func encodedLen(s string) int {
-	b, _ := json.Marshal(s)
-	return len(b)
-}
 
 // getPuck reads a page of a puck's blocks: from offset, at most limit,
 // as many as fit, and at least one while any remain. Takeaways come on

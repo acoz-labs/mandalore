@@ -16,6 +16,20 @@ var itemRules = []struct{ name, query string }{
 	{"todos block that isn't removed (to-dos aren't part of 3.0)", `SELECT b.block_id FROM puck_blocks b
 		WHERE b.type = 'todos' AND EXISTS (SELECT 1 FROM block_versions v WHERE v.block_id = b.block_id AND v.removed = 0
 		  AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id))`},
+	// One canvas per topic (#419): what create, unarchive and step 11
+	// leave, checked so a bug or a hand edit can't stay silent.
+	{"topic with more than one unarchived puck", `SELECT p.scope FROM pucks p
+		JOIN puck_versions v ON v.puck_id = p.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = v.version_id)
+		WHERE v.archived = 0 GROUP BY p.scope HAVING count(*) > 1`},
+	{"puck with a live block that isn't its board, or a second live board", `SELECT b.puck_id FROM puck_blocks b
+		JOIN block_versions v ON v.block_id = b.block_id AND v.removed = 0
+		  AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
+		GROUP BY b.puck_id HAVING sum(b.type <> 'board') > 0 OR sum(b.type = 'board') > 1`},
+	{"unarchived puck with no live board", `SELECT p.puck_id FROM pucks p
+		JOIN puck_versions v ON v.puck_id = p.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = v.version_id)
+		WHERE v.archived = 0 AND NOT EXISTS (SELECT 1 FROM puck_blocks b JOIN block_versions bv ON bv.block_id = b.block_id AND bv.removed = 0
+		  AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = bv.version_id)
+		  WHERE b.puck_id = p.puck_id AND b.type = 'board')`},
 	{"attachment without exactly one first version", `SELECT a.attachment_id FROM attachments a
 		WHERE (SELECT count(*) FROM attachment_versions v WHERE v.attachment_id = a.attachment_id AND v.parent_id IS NULL) <> 1`},
 	{"attachment version whose parent is another attachment's", `SELECT v.version_id FROM attachment_versions v

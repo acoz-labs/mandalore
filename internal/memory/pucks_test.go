@@ -6,15 +6,25 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
-	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 func str(s string) *string { return &s }
 
 var orchard = Scope{Kind: "project", ID: "orchard"}
+
+// freshBounty names a new bounty for a test that needs several canvases:
+// a bounty holds one (#419).
+func freshBounty(t testing.TB, s *Service, id string) *Scope {
+	t.Helper()
+	scope := Scope{Kind: "project", ID: id}
+	nameBounty(t, s, scope)
+	return &scope
+}
 
 func savePuck(t *testing.T, s *Service, key string, in PuckWrite) PuckReceipt {
 	t.Helper()
@@ -33,89 +43,62 @@ func indexExact(t *testing.T, s *Service) {
 	}
 }
 
-// A puck is created with blocks in order, every save takes the puck's next
-// sequence number, and get shows live blocks in page order.
+// A puck is created as a canvas: one board block, whatever the create
+// sends (#419). Every save takes the puck's next sequence number, and the
+// title, archive state and board change in place.
 func TestPuckCreateChangeAndRead(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	rec, err := s.Typed().Remember(Write{Kind: "decision", Summary: "Prune in late winter", Body: "Before bud break.", Basis: "user-direction", Reason: "test", Scope: &orchard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := savePuck(t, s, "puck-create-0001", PuckWrite{Scope: &orchard, Title: str("Pruning plan"), Blocks: []BlockWrite{
-		{Type: "html", HTML: str("<h2>Plan</h2><p>Prune the quince first.</p>")},
-		{Type: "record", RecordID: &rec.RecordID},
-		{Type: "html", HTML: str("<p>Last</p>")},
-	}})
-	if !strings.HasPrefix(r.PuckID, "puck-") || r.Seq != 1 || len(r.Blocks) != 3 {
+	r := savePuck(t, s, "puck-create-0001", PuckWrite{Scope: &orchard, Title: str("Pruning plan")})
+	if !strings.HasPrefix(r.PuckID, "puck-") || r.Seq != 1 || len(r.Blocks) != 1 || r.Existing {
 		t.Fatalf("receipt: %+v", r)
 	}
 	p, err := s.Puck(r.PuckID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Title != "Pruning plan" || p.Scope != orchard || p.Seq != 1 || len(p.Blocks) != 3 ||
-		p.Blocks[0].Type != "html" || p.Blocks[1].Type != "record" || p.Blocks[2].Type != "html" {
+	if p.Title != "Pruning plan" || p.Scope != orchard || p.Seq != 1 || len(p.Blocks) != 1 || p.Blocks[0].Type != "board" ||
+		!strings.HasPrefix(p.Blocks[0].BlockID, "blk-") || !strings.HasPrefix(p.Blocks[0].VersionID, "bv-") {
 		t.Fatalf("puck: %+v", p)
 	}
-	for _, b := range p.Blocks {
-		if b.Seq != 1 || !strings.HasPrefix(b.BlockID, "blk-") || !strings.HasPrefix(b.VersionID, "bv-") {
-			t.Fatalf("block: %+v", b)
-		}
+	board := p.Blocks[0]
+	// The board's elements change with base_seq; the block stays.
+	raws, checked := agentScene(bel("a", 1, 0, 0, false))
+	base := p.Seq
+	r2 := savePuck(t, s, "puck-change-0001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: board.BlockID, BaseSeq: &base, Elements: raws, Board: checked}}})
+	if r2.Seq != 2 || r2.Blocks[0].VersionID != board.VersionID || *r2.Blocks[0].ElementsApplied != 1 {
+		t.Fatalf("board change: %+v", r2)
 	}
-	html, last := p.Blocks[0], p.Blocks[2]
-	// Change the html block, move the last block first, add a block after
-	// the html: one save, one sequence number.
-	r2 := savePuck(t, s, "puck-change-0001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{
-		{BlockID: html.BlockID, BaseVersion: html.VersionID, HTML: str("<p>Prune the pear first.</p>")},
-		{BlockID: last.BlockID, BaseVersion: last.VersionID, After: str("")},
-		{Type: "html", HTML: str("<p>Then the apples.</p>"), After: &html.BlockID},
-	}})
-	if r2.Seq != 2 {
-		t.Fatalf("second save's seq: %d", r2.Seq)
+	// Cites make a new version of the block; a stale base version is
+	// item.stale with the current block.
+	cites := []CiteWrite{}
+	r3 := savePuck(t, s, "puck-cites-00001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: board.BlockID, BaseVersion: board.VersionID, Cites: &cites}}})
+	if r3.Blocks[0].VersionID == board.VersionID {
+		t.Fatalf("cites made no version: %+v", r3)
 	}
-	p, _ = s.Puck(r.PuckID)
-	var order []string
-	for _, b := range p.Blocks {
-		order = append(order, b.Type)
-	}
-	if strings.Join(order, ",") != "html,html,html,record" || *p.Blocks[0].HTML != "<p>Last</p>" || *p.Blocks[1].HTML != "<p>Prune the pear first.</p>" || p.Seq != 2 {
-		t.Fatalf("after the change: %v %+v", order, p)
-	}
-	// A stale base version is item.stale with the current block.
-	_, err = s.Typed().SavePuckIdempotent("puck-stale-00001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: html.BlockID, BaseVersion: html.VersionID, HTML: str("<p>x</p>")}}})
+	_, err = s.Typed().SavePuckIdempotent("puck-stale-00001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: board.BlockID, BaseVersion: board.VersionID, Cites: &cites}}})
 	var stale *StaleBlockError
-	if !errors.As(err, &stale) || !errors.Is(err, ErrItemStale) || stale.Current.VersionID != p.Blocks[1].VersionID || *stale.Current.HTML != "<p>Prune the pear first.</p>" {
+	if !errors.As(err, &stale) || !errors.Is(err, ErrItemStale) || stale.Current.VersionID != r3.Blocks[0].VersionID {
 		t.Fatalf("stale: %v", err)
 	}
-	// Remove a block: it leaves the page, its history stays.
-	cur := p.Blocks[2]
-	savePuck(t, s, "puck-remove-0001", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: cur.BlockID, BaseVersion: cur.VersionID, Remove: true}}})
-	p, _ = s.Puck(r.PuckID)
-	if len(p.Blocks) != 3 || p.Seq != 3 {
-		t.Fatalf("after removing: %+v", p)
-	}
-	var versions int
-	if err := s.store.db.db.Reader().QueryRow("SELECT count(*) FROM block_versions WHERE block_id = ?", cur.BlockID).Scan(&versions); err != nil || versions != 2 {
-		t.Fatalf("a removed block's history: %d %v", versions, err)
-	}
 	// Title and archive state are versions of the puck.
-	savePuck(t, s, "puck-retitle-001", PuckWrite{PuckID: r.PuckID, Title: str("Pruning, revised"), Archived: new(bool)})
+	savePuck(t, s, "puck-retitle-001", PuckWrite{PuckID: r.PuckID, Title: str("Pruning, revised")})
 	p, _ = s.Puck(r.PuckID)
-	if p.Title != "Pruning, revised" || p.Seq != 4 {
+	if p.Title != "Pruning, revised" || p.Seq != 4 || len(p.Blocks) != 1 {
 		t.Fatalf("retitle: %+v", p)
 	}
 	indexExact(t, s)
 }
 
-// Idempotent retry, request conflicts and the refusals.
+// Idempotent retry, request conflicts and the refusals: html and record
+// blocks are gone, a puck keeps exactly one board (#419).
 func TestPuckSaveRules(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	in := PuckWrite{Scope: &orchard, Title: str("Notes"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>a</p>"), Sanitized: []Removal{{What: "script", Count: 1}}}}}
+	in := PuckWrite{Scope: &orchard, Title: str("Notes")}
 	first := savePuck(t, s, "puck-retry-00001", in)
 	again := savePuck(t, s, "puck-retry-00001", in)
-	if fmt.Sprint(first) != fmt.Sprint(again) || len(again.Blocks[0].Sanitized) != 1 {
+	if fmt.Sprint(first) != fmt.Sprint(again) {
 		t.Fatalf("a retry didn't return the first receipt: %+v %+v", first, again)
 	}
 	var n int
@@ -130,29 +113,28 @@ func TestPuckSaveRules(t *testing.T) {
 	}
 	p, _ := s.Puck(first.PuckID)
 	blk := p.Blocks[0]
+	zero := int64(0)
+	raws, checked := agentScene(bel("a", 1, 0, 0, false))
 	refused := map[string]PuckWrite{
-		"no scope":           {Title: str("x")},
-		"signet scope":       {Scope: &Scope{Kind: "signet", ID: s.ID()}, Title: str("x")},
-		"no title":           {Scope: &orchard},
-		"long title":         {Scope: &orchard, Title: str(strings.Repeat("t", MaxPuckTitleBytes+1))},
-		"blank title":        {Scope: &orchard, Title: str("  ")},
-		"unknown type":       {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "iframe"}}},
-		"html without html":  {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html"}}},
-		"empty html":         {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html", HTML: str(" ")}}},
-		"record without id":  {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "record"}}},
-		"unknown record":     {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "record", RecordID: str("rec-none")}}},
-		"todos block":        {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "todos"}}},
-		"html over limit":    {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "html", HTML: str(strings.Repeat("a", MaxBlockHTMLBytes+1))}}},
-		"scope on change":    {PuckID: first.PuckID, Scope: &orchard},
-		"unknown puck":       {PuckID: "puck-01jdq5x8k2m4n6p8r0s2t4v6w8", Title: str("x")},
-		"nothing changes":    {PuckID: first.PuckID, Title: str("Notes")},
-		"no base version":    {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, HTML: str("<p>b</p>")}}},
-		"type change":        {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, Type: "record"}}},
-		"same content":       {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, HTML: str("<p>a</p>")}}},
-		"block twice":        {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, HTML: str("<p>b</p>")}, {BlockID: blk.BlockID, BaseVersion: blk.VersionID, Remove: true}}},
-		"after unknown":      {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), After: str("blk-none")}}},
-		"remove a new block": {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), Remove: true}}},
-		"too many changes":   {PuckID: first.PuckID, Blocks: make([]BlockWrite, MaxBlocksPerSave+1)},
+		"no scope":          {Title: str("x")},
+		"signet scope":      {Scope: &Scope{Kind: "signet", ID: s.ID()}, Title: str("x")},
+		"no title":          {Scope: &orchard},
+		"long title":        {Scope: &orchard, Title: str(strings.Repeat("t", MaxPuckTitleBytes+1))},
+		"blank title":       {Scope: &orchard, Title: str("  ")},
+		"unknown type":      {Scope: &orchard, Title: str("x"), Blocks: []BlockWrite{{Type: "iframe"}}},
+		"html block":        {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}},
+		"html on the board": {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, HTML: str("<p>x</p>")}}},
+		"record block":      {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "record", RecordID: str("rec-none")}}},
+		"todos block":       {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "todos"}}},
+		"a second board":    {PuckID: first.PuckID, Blocks: []BlockWrite{{Type: "board"}}},
+		"remove the board":  {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, Remove: true}}},
+		"after":             {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, After: str("")}}},
+		"two blocks":        {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseSeq: &zero, Elements: raws, Board: checked}, {BlockID: blk.BlockID, BaseSeq: &zero, Elements: raws, Board: checked}}},
+		"scope on change":   {PuckID: first.PuckID, Scope: &orchard},
+		"unknown puck":      {PuckID: "puck-01jdq5x8k2m4n6p8r0s2t4v6w8", Title: str("x")},
+		"nothing changes":   {PuckID: first.PuckID, Title: str("Notes")},
+		"type change":       {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID, Type: "html"}}},
+		"same content":      {PuckID: first.PuckID, Blocks: []BlockWrite{{BlockID: blk.BlockID, BaseVersion: blk.VersionID}}},
 	}
 	names := make([]string, 0, len(refused))
 	for name := range refused {
@@ -166,7 +148,7 @@ func TestPuckSaveRules(t *testing.T) {
 	}
 	// Nothing a refusal touched was kept.
 	p2, _ := s.Puck(first.PuckID)
-	if p2.Seq != 1 || len(p2.Blocks) != 1 {
+	if p2.Seq != 1 || len(p2.Blocks) != 1 || p2.Blocks[0].VersionID != blk.VersionID {
 		t.Fatalf("a refused save changed the puck: %+v", p2)
 	}
 	s.store.db.db.Reader().QueryRow("SELECT count(*) FROM pucks").Scan(&n)
@@ -175,20 +157,72 @@ func TestPuckSaveRules(t *testing.T) {
 	}
 }
 
-// A puck holds at most MaxPuckBlocks live blocks.
-func TestPuckBlockLimit(t *testing.T) {
+// A second create for a bounty returns its canvas (ruling 7, review M4):
+// existing and a note; the title and archive state stay; elements go in
+// as a partial write by an agent that read nothing, so nothing is deleted
+// for being left out and a delete of an element it never read is a
+// conflict (#419, acceptance 5).
+func TestSecondCreateReturnsTheCanvas(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	r := savePuck(t, s, "puck-limit-00000", PuckWrite{Scope: &orchard, Title: str("Many")})
-	for i := 0; i < MaxPuckBlocks/MaxBlocksPerSave; i++ {
-		blocks := make([]BlockWrite, MaxBlocksPerSave)
-		for j := range blocks {
-			blocks[j] = BlockWrite{Type: "html", HTML: str("<p>x</p>")}
-		}
-		savePuck(t, s, fmt.Sprintf("puck-limit-%05d", i+1), PuckWrite{PuckID: r.PuckID, Blocks: blocks})
+	raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false))
+	first := savePuck(t, s, "canvas-first-0001", PuckWrite{Scope: &orchard, Title: str("Orchard"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	board := first.Blocks[0].BlockID
+	yes := true
+	raws, checked = agentScene(bel("c", 3, 0, 0, false), bel("a", 1, 0, 0, true))
+	r := savePuck(t, s, "canvas-second-001", PuckWrite{Scope: &orchard, Title: str("Another title"), Archived: &yes, Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	if !r.Existing || r.PuckID != first.PuckID || len(r.Blocks) != 1 || r.Blocks[0].BlockID != board ||
+		!strings.Contains(r.Note, first.PuckID) || !strings.Contains(r.Note, `"Orchard" was kept`) || !strings.Contains(r.Note, "archived was not applied") {
+		t.Fatalf("second create: %+v", r)
 	}
-	if _, err := s.Typed().SavePuckIdempotent("puck-limit-over1", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("block %d: %v", MaxPuckBlocks+1, err)
+	if len(r.Blocks[0].Conflicts) != 1 || r.Blocks[0].Conflicts[0].ElementID != "a" || *r.Blocks[0].ElementsApplied != 1 {
+		t.Fatalf("the blind delete: %+v", r.Blocks[0])
+	}
+	p, _ := s.Puck(first.PuckID)
+	st := boardState(t, s, board)
+	if p.Title != "Orchard" || p.Archived || st["a"].IsDeleted || st["b"].IsDeleted || st["c"].IsDeleted {
+		t.Fatalf("after the second create: %+v %+v", p, st)
+	}
+	var n int
+	s.store.db.db.Reader().QueryRow("SELECT count(*) FROM pucks").Scan(&n)
+	if n != 1 {
+		t.Fatalf("%d pucks", n)
+	}
+	// A second create with nothing to change writes nothing.
+	before := p.Seq
+	r = savePuck(t, s, "canvas-third-0001", PuckWrite{Scope: &orchard, Title: str("Orchard")})
+	if p, _ = s.Puck(first.PuckID); !r.Existing || r.Seq != before || p.Seq != before || len(r.Blocks) != 0 {
+		t.Fatalf("an empty second create: %+v %+v", r, p)
+	}
+	indexExact(t, s)
+}
+
+// Unarchiving runs the one-canvas rule: refused (puck.exists, naming the
+// canvas) while the bounty has another canvas; otherwise the puck is the
+// canvas again (#419, acceptance 5).
+func TestUnarchiveKeepsOneCanvas(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	yes, no := true, false
+	old := savePuck(t, s, "unarchive-old-001", PuckWrite{Scope: &orchard, Title: str("Old")})
+	savePuck(t, s, "unarchive-old-002", PuckWrite{PuckID: old.PuckID, Archived: &yes})
+	canvas := savePuck(t, s, "unarchive-new-001", PuckWrite{Scope: &orchard, Title: str("New")})
+	if canvas.Existing || canvas.PuckID == old.PuckID {
+		t.Fatalf("a create after archiving: %+v", canvas)
+	}
+	_, err := s.Typed().SavePuckIdempotent("unarchive-old-003", PuckWrite{PuckID: old.PuckID, Archived: &no})
+	var exists *PuckExistsError
+	if !errors.As(err, &exists) || exists.Canvas != canvas.PuckID {
+		t.Fatalf("unarchive beside a canvas: %v", err)
+	}
+	savePuck(t, s, "unarchive-new-002", PuckWrite{PuckID: canvas.PuckID, Archived: &yes})
+	savePuck(t, s, "unarchive-old-004", PuckWrite{PuckID: old.PuckID, Archived: &no})
+	if p, _ := s.Puck(old.PuckID); p.Archived || len(p.Blocks) != 1 || p.Blocks[0].Type != "board" {
+		t.Fatalf("the unarchived canvas: %+v", p)
+	}
+	check, err := CheckDB(s.Root())
+	if err != nil || !check.OK() {
+		t.Fatalf("check: %+v %v", check, err)
 	}
 }
 
@@ -212,87 +246,12 @@ func TestBetween(t *testing.T) {
 	}
 }
 
-// Puck text is searchable as class puck while the block is live and the
-// puck isn't archived; the index always equals one rebuilt from history.
-func TestPuckTextInSearch(t *testing.T) {
-	s := sqliteService(t)
-	nameBounty(t, s, orchard)
-	r := savePuck(t, s, "puck-search-0001", PuckWrite{Scope: &orchard, Title: str("Irrigation"), Blocks: []BlockWrite{
-		{Type: "html", HTML: str("<p>The drip line runs at dawn for <strong>twenty</strong> minutes.</p><ul><li>quince</li><li>medlar</li></ul>")},
-	}})
-	find := func(q string, scope *Scope) []PuckHit {
-		t.Helper()
-		hits, err := s.SearchPucks(q, scope, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return hits
-	}
-	hits := find("medlar dawn", &orchard)
-	if len(hits) != 1 || hits[0].PuckID != r.PuckID || hits[0].Title != "Irrigation" || !strings.Contains(hits[0].Text, "drip line runs at dawn for twenty minutes.") {
-		t.Fatalf("hits: %+v", hits)
-	}
-	if strings.Contains(hits[0].Text, "<") {
-		t.Fatalf("markup in the indexed text: %q", hits[0].Text)
-	}
-	if len(find("medlar", nil)) != 1 || len(find("medlar", &Scope{Kind: "project", ID: "elsewhere"})) != 0 {
-		t.Fatal("scope filter")
-	}
-	// Puck text is found by keyword only: it isn't queued for vectors,
-	// which would crowd records out of meaning search.
-	var queued int
-	s.store.db.db.Reader().QueryRow("SELECT count(*) FROM embed_queue WHERE item_id LIKE 'blk-%'").Scan(&queued)
-	if queued != 0 {
-		t.Fatalf("%d puck pieces queued for embedding", queued)
-	}
-	indexExact(t, s)
-	// A retitle reindexes; archiving takes the text out; unarchiving brings
-	// it back.
-	savePuck(t, s, "puck-search-0002", PuckWrite{PuckID: r.PuckID, Title: str("Watering")})
-	if hits := find("medlar", nil); len(hits) != 1 || hits[0].Title != "Watering" {
-		t.Fatalf("after retitle: %+v", hits)
-	}
-	yes, no := true, false
-	savePuck(t, s, "puck-search-0003", PuckWrite{PuckID: r.PuckID, Archived: &yes})
-	if len(find("medlar", nil)) != 0 {
-		t.Fatal("an archived puck's text is searchable")
-	}
-	indexExact(t, s)
-	savePuck(t, s, "puck-search-0004", PuckWrite{PuckID: r.PuckID, Archived: &no})
-	p, _ := s.Puck(r.PuckID)
-	savePuck(t, s, "puck-search-0005", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: p.Blocks[0].BlockID, BaseVersion: p.Blocks[0].VersionID, Remove: true}}})
-	if len(find("medlar", nil)) != 0 {
-		t.Fatal("a removed block's text is searchable")
-	}
-	indexExact(t, s)
-	// A long block splits into pieces, each found.
-	long := "<p>" + strings.Repeat("orchard ", 1500) + "</p><p>persimmon</p>"
-	savePuck(t, s, "puck-search-0006", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: &long}}})
-	if hits := find("persimmon", nil); len(hits) != 1 {
-		t.Fatalf("long block: %+v", hits)
-	}
-	var pieces int
-	s.store.db.db.Reader().QueryRow("SELECT count(*) FROM search_items WHERE class = 'puck'").Scan(&pieces)
-	if pieces < 3 {
-		t.Fatalf("a 12 KB block made %d pieces", pieces)
-	}
-	indexExact(t, s)
-	// A rebuild from history makes the same index.
-	if err := s.store.db.db.Transact(bg, func(tx *signetdb.Tx) error { return searchindex.Rebuild(bg, tx) }); err != nil {
-		t.Fatal(err)
-	}
-	if len(find("persimmon", nil)) != 1 {
-		t.Fatal("rebuild lost puck text")
-	}
-	indexExact(t, s)
-}
-
 // memory_save's puck links a takeaway to the puck (and block) it came
 // from; get on the puck lists it. A bad link saves nothing.
 func TestTakeawaysLinkBack(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	r := savePuck(t, s, "puck-takeaway-01", PuckWrite{Scope: &orchard, Title: str("Session"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>Notes</p>")}}})
+	r := savePuck(t, s, "puck-takeaway-01", PuckWrite{Scope: &orchard, Title: str("Session")})
 	block := r.Blocks[0].BlockID
 	w := Write{Kind: "decision", Summary: "Net the cherries", Body: "Before they colour.", Basis: "user-direction", Reason: "test", Scope: &orchard,
 		Puck: &PuckLink{PuckID: r.PuckID, BlockID: block}}
@@ -325,25 +284,19 @@ func TestTakeawaysLinkBack(t *testing.T) {
 	}
 }
 
-// A bounty lists its unarchived pucks, most recently changed first.
+// A bounty lists its canvas, its one unarchived puck.
 func TestBountyPucks(t *testing.T) {
 	s := sqliteService(t)
-	nameBounty(t, s, orchard, Scope{Kind: "project", ID: "elsewhere"})
+	elsewhere := Scope{Kind: "project", ID: "elsewhere"}
+	nameBounty(t, s, orchard, elsewhere)
 	a := savePuck(t, s, "puck-bounty-0001", PuckWrite{Scope: &orchard, Title: str("A")})
-	b := savePuck(t, s, "puck-bounty-0002", PuckWrite{Scope: &orchard, Title: str("B")})
-	savePuck(t, s, "puck-bounty-0003", PuckWrite{Scope: &Scope{Kind: "project", ID: "elsewhere"}, Title: str("C")})
 	yes := true
-	savePuck(t, s, "puck-bounty-0004", PuckWrite{PuckID: b.PuckID, Archived: &yes})
+	savePuck(t, s, "puck-bounty-0002", PuckWrite{PuckID: a.PuckID, Archived: &yes})
+	b := savePuck(t, s, "puck-bounty-0003", PuckWrite{Scope: &orchard, Title: str("B")})
+	savePuck(t, s, "puck-bounty-0004", PuckWrite{Scope: &elsewhere, Title: str("C")})
 	list, err := s.BountyPucks(orchard, 10)
-	if err != nil || len(list) != 1 || list[0].PuckID != a.PuckID {
+	if err != nil || len(list) != 1 || list[0].PuckID != b.PuckID {
 		t.Fatalf("bounty pucks: %+v %v", list, err)
-	}
-	// Most recently changed first: a block change counts, not only a
-	// retitle.
-	c := savePuck(t, s, "puck-bounty-0005", PuckWrite{Scope: &orchard, Title: str("C2")})
-	savePuck(t, s, "puck-bounty-0006", PuckWrite{PuckID: a.PuckID, Blocks: []BlockWrite{{Type: "html", HTML: str("<p>More</p>")}}})
-	if list, _ = s.BountyPucks(orchard, 10); len(list) != 2 || list[0].PuckID != a.PuckID || list[1].PuckID != c.PuckID {
-		t.Fatalf("order after a block change: %+v", list)
 	}
 	// item_ids knows pucks and blocks, and signet check agrees.
 	types, err := s.ItemTypes(a.PuckID)
@@ -353,7 +306,7 @@ func TestBountyPucks(t *testing.T) {
 }
 
 // A puck save's cost doesn't grow with the signet's pucks (#312 PR 3
-// review): editing one html block of one puck costs at most 2× as much in
+// review): editing one board of one puck costs at most 2× as much in
 // a signet of 2,000 pucks as in one of 100. Its queries read by indexed
 // columns (schema step 3). Single-goroutine, so it runs on a plain build in
 // bin/ci's write-scaling step.
@@ -369,25 +322,33 @@ func TestPuckSaveCostDoesNotGrowWithSignet(t *testing.T) {
 		s := scalingService(t).Typed()
 		nameBounty(t, s, orchard)
 		services[i] = s
+		// One canvas per bounty (#419): every puck but the last is
+		// archived, as a bounty's history leaves them.
+		yes := true
 		for k := range n {
-			r, err := s.SavePuckIdempotent(fmt.Sprintf("seed-puck-%06d", k), PuckWrite{Scope: &orchard, Title: str(fmt.Sprintf("Puck %d", k)), Blocks: []BlockWrite{
-				{Type: "html", HTML: str(fmt.Sprintf("<p>Puck %d, block one</p>", k))}, {Type: "html", HTML: str("<p>two</p>")}, {Type: "html", HTML: str("<p>three</p>")}}})
+			raws, checked := agentScene(bel(fmt.Sprintf("e%d", k), k, 0, 0, false))
+			r, err := s.SavePuckIdempotent(fmt.Sprintf("seed-puck-%06d", k), PuckWrite{Scope: &orchard, Title: str(fmt.Sprintf("Puck %d", k)),
+				Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if k == n/2 {
+			if k == n-1 {
 				targets[i] = target{r.PuckID, r.Blocks[0].BlockID, r.Blocks[0].VersionID}
+				continue
+			}
+			if _, err := s.SavePuckIdempotent(fmt.Sprintf("seed-archive-%06d", k), PuckWrite{PuckID: r.PuckID, Archived: &yes}); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
 	edit := func(i, round int) {
 		tg := &targets[i]
-		r, err := services[i].SavePuckIdempotent(fmt.Sprintf("edit-%d-%06d", i, round), PuckWrite{PuckID: tg.puck, Blocks: []BlockWrite{
-			{BlockID: tg.block, BaseVersion: tg.version, HTML: str(fmt.Sprintf("<p>Edited %d</p>", round))}}})
-		if err != nil {
+		raws, checked := agentScene(bel("edited", round, 0, 0, false))
+		zero := int64(0)
+		if _, err := services[i].SavePuckIdempotent(fmt.Sprintf("edit-%d-%06d", i, round), PuckWrite{PuckID: tg.puck, Blocks: []BlockWrite{
+			{BlockID: tg.block, BaseSeq: &zero, Partial: true, Elements: raws, Board: checked}}}); err != nil {
 			t.Fatal(err)
 		}
-		tg.version = r.Blocks[0].VersionID
 	}
 	for i := range services {
 		for k := range 3 {
@@ -418,24 +379,61 @@ func TestPuckSaveCostDoesNotGrowWithSignet(t *testing.T) {
 	}
 }
 
-// The request digest covers the HTML as sent, not as sanitized (#312 PR 3
-// review L2): another input that sanitizes alike under the same key is a
-// conflict; the same input replays.
-func TestPuckDigestCoversRawHTML(t *testing.T) {
+// Two creates for one bounty at once, from the server and the CLI (another
+// connection, as another process), leave one canvas: the one-per-bounty
+// check runs inside the write transaction, so SQLite's write lock
+// serialises them and the second returns the first's canvas (#419,
+// acceptance 5).
+func TestConcurrentCreatesLeaveOneCanvas(t *testing.T) {
 	s := sqliteService(t)
-	nameBounty(t, s, orchard)
-	save := func(raw string) error {
-		clean := "<p>x</p>"
-		_, err := s.Typed().SavePuckIdempotent("puck-raw-digest-01", PuckWrite{Scope: &orchard, Title: str("Raw"), Blocks: []BlockWrite{{Type: "html", HTML: &clean, RawHTML: &raw}}})
-		return err
-	}
-	if err := save("<p>x</p><script>a</script>"); err != nil {
+	cli, err := OpenServiceDB(s.Root(), Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "cli"}, DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := save("<p>x</p><script>a</script>"); err != nil {
-		t.Fatalf("the same input didn't replay: %v", err)
+	defer cli.Close()
+	const bounties = 12
+	for i := range bounties {
+		freshBounty(t, s, fmt.Sprintf("race-%02d", i))
 	}
-	if err := save("<p>x</p><script>b</script>"); !errors.Is(err, ErrRequestMismatch) {
-		t.Fatalf("another input that sanitizes alike: %v", err)
+	create := func(m *Service, who string, i int) (PuckReceipt, error) {
+		scope := Scope{Kind: "project", ID: fmt.Sprintf("race-%02d", i)}
+		for {
+			r, err := m.SavePuckIdempotent(fmt.Sprintf("race-%s-%04d", who, i), PuckWrite{Scope: &scope, Title: str(who)})
+			if !errors.Is(err, ErrWriterBusy) {
+				return r, err
+			}
+		}
+	}
+	type result struct {
+		r   PuckReceipt
+		err error
+	}
+	server, other := make([]result, bounties), make([]result, bounties)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range bounties {
+			r, err := create(cli, "cli", i)
+			other[i] = result{r, err}
+		}
+	}()
+	for i := range bounties {
+		r, err := create(s, "server", i)
+		server[i] = result{r, err}
+	}
+	<-done
+	for i := range bounties {
+		a, b := server[i], other[i]
+		if a.err != nil || b.err != nil || a.r.PuckID != b.r.PuckID || a.r.Existing == b.r.Existing {
+			t.Fatalf("bounty %d: server %+v %v, cli %+v %v", i, a.r, a.err, b.r, b.err)
+		}
+	}
+	var pucks int
+	s.store.db.db.Reader().QueryRow("SELECT count(*) FROM pucks").Scan(&pucks)
+	if pucks != bounties {
+		t.Fatalf("%d pucks for %d bounties", pucks, bounties)
+	}
+	if check, err := CheckDB(s.Root()); err != nil || !check.OK() {
+		t.Fatalf("check: %+v %v", check, err)
 	}
 }

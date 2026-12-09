@@ -367,6 +367,27 @@ from it.
   stays (review L3): a text element holding script-like text, which must
   stay inert on the page (no canary request, no policy violation) and be
   drawn as escaped text in both renders.
+- As built, five departures and one decision:
+  - Step 11 doesn't log its counts, since the upgrade has no log at that
+    point. It stores them in `signet_meta` (`one_canvas_migration`) only
+    when it changed something, and PR 4's release notes say how to read
+    them there.
+  - The search index's HTML-piece code stays until PR 3 replaces it with
+    board pieces. Step 11 drops every puck piece and no save can make an
+    HTML block, so puck search and findability on pucks find nothing
+    between PR 2 and PR 3, which ship together in 3.5.0. Droid and
+    baseline tests plant a 3.4-style HTML block to keep exercising them.
+  - `RecordView` (`page.go`) stays for PR 3's record preview.
+  - The browser test's layer modes stay for the chain-code page, whose
+    policy and escaping they still check; only the puck HTML rows and
+    their hooks go.
+  - The interface, architecture and server docs' puck rows, the search
+    tool's description and `NOTICE` are corrected here, where they became
+    false; the Creed and design note stay in PR 4.
+  - Decision (ruling 7 doesn't say): a second create's `cites` are not
+    applied, as its title and archive state aren't, and its note says so.
+    A block's cites replace its list, so a blind one would drop citations
+    the agent never read.
 
 **PR 3, frames, links and findability:**
 

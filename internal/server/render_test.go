@@ -23,16 +23,17 @@ import (
 // sandboxed), each with its refusals.
 func TestPuckRender(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "render")
+	nameBounties(t, sig, "other", "big")
 	e := startOAuth(t, sig)
 	stroke := map[string]any{"id": "s1", "type": "freedraw", "x": 10, "y": 10, "points": [][2]float64{{0, 0}, {40, 20}, {80, 0}, {120, 30}}}
 	r := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000001", "puck": map[string]any{"scope": orchardScope, "title": "Board",
-		"blocks": []any{map[string]any{"type": "html", "html": "<p>Plan</p>"}, map[string]any{"type": "board", "elements": []any{rect("r1", 200), stroke}},
-			map[string]any{"type": "board", "elements": []any{rect("second", 0)}}}}})
+		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("r1", 200), stroke}}}}})
 	puck := r["puck_id"].(string)
-	blocks := r["blocks"].([]any)
-	second := blocks[2].(map[string]any)["block_id"].(string)
-	plain := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000002", "puck": map[string]any{"scope": orchardScope, "title": "Text",
-		"blocks": []any{map[string]any{"type": "html", "html": "<p>No board</p>"}}}})["puck_id"].(string)
+	board := r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
+	// Another bounty's canvas: its board isn't a block of the first puck.
+	elsewhere := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000002", "puck": map[string]any{"scope": map[string]any{"kind": "project", "id": "other"}, "title": "Other",
+		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("second", 0)}}}}})
+	otherBoard := elsewhere["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
 	call := func(args map[string]any) (*sdk.CallToolResult, map[string]any, string) {
 		raw, _ := json.Marshal(args)
 		res := e.server.signets["/mcp"].call(context.Background(), pageAgent, "puck_render", raw)
@@ -60,15 +61,14 @@ func TestPuckRender(t *testing.T) {
 	if err != nil || max(pic.Bounds().Dx(), pic.Bounds().Dy()) > 300 {
 		t.Fatalf("the PNG: %v %v", err, pic.Bounds())
 	}
-	// SVG as text, and block_id picks a board.
-	_, out, code = call(map[string]any{"puck_id": puck, "block_id": second, "format": "svg"})
-	if code != "" || out["block_id"] != second || out["element_count"] != float64(1) || !strings.HasPrefix(out["svg"].(string), "<svg ") {
+	// SVG as text, block_id naming the board.
+	_, out, code = call(map[string]any{"puck_id": puck, "block_id": board, "format": "svg"})
+	if code != "" || out["block_id"] != board || out["element_count"] != float64(2) || !strings.HasPrefix(out["svg"].(string), "<svg ") {
 		t.Fatalf("svg: %s %v", code, out)
 	}
 	for name, args := range map[string]map[string]any{
-		"no board":        {"puck_id": plain},
 		"unknown puck":    {"puck_id": "puck-01jdq5x8k2m4n6p8r0s2t4v6w8"},
-		"not a board":     {"puck_id": puck, "block_id": blocks[0].(map[string]any)["block_id"]},
+		"another's board": {"puck_id": puck, "block_id": otherBoard},
 		"bad id":          {"puck_id": "x"},
 		"bad format":      {"puck_id": puck, "format": "gif"},
 		"max_side small":  {"puck_id": puck, "max_side": 10},
@@ -85,7 +85,7 @@ func TestPuckRender(t *testing.T) {
 	for i := range 300 {
 		many = append(many, map[string]any{"id": fmt.Sprintf("t%03d", i), "type": "text", "x": i, "y": i * 30, "text": strings.Repeat("words ", 40)})
 	}
-	big := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000003", "puck": map[string]any{"scope": orchardScope, "title": "Big",
+	big := tool(t, e, "puck_save", map[string]any{"request_id": "render-puck-000003", "puck": map[string]any{"scope": map[string]any{"kind": "project", "id": "big"}, "title": "Big",
 		"blocks": []any{map[string]any{"type": "board", "elements": many[:100]}}}})
 	for part := 1; part < 3; part++ {
 		_, seq := boardScene(t, e, big["blocks"].([]any)[0].(map[string]any)["block_id"].(string))
@@ -104,7 +104,7 @@ func TestPuckRender(t *testing.T) {
 		t.Fatalf("unsigned render: %d", resp.StatusCode)
 	}
 	e.enrollOwner(t)
-	for path, ct := range map[string]string{"/p/" + puck + "/render.png": "image/png", "/p/" + puck + "/render.svg?block=" + second: "image/svg+xml",
+	for path, ct := range map[string]string{"/p/" + puck + "/render.png": "image/png", "/p/" + puck + "/render.svg?block=" + board: "image/svg+xml",
 		"/p/" + puck + "/render.png?max=200": "image/png"} {
 		resp, body := get(t, e.browser, path)
 		h := resp.Header
@@ -119,7 +119,7 @@ func TestPuckRender(t *testing.T) {
 			}
 		}
 	}
-	for path, want := range map[string]int{"/p/" + plain + "/render.png": 404, "/p/" + puck + "/render.png?max=5000": 400, "/p/" + puck + "/render.svg?block=x": 400,
+	for path, want := range map[string]int{"/p/" + puck + "/render.png?block=" + otherBoard: 404, "/p/" + puck + "/render.png?max=5000": 400, "/p/" + puck + "/render.svg?block=x": 400,
 		"/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8/render.png": 404, "/p/" + puck + "/render.gif": 404} {
 		if resp, _ := get(t, e.browser, path); resp.StatusCode != want {
 			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)

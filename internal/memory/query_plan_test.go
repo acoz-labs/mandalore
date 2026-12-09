@@ -82,6 +82,7 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 		{"a chain code's newest hide event", sqlHideHead, []any{"chc-x"}, []string{"chaincode_hides_by_chaincode"}},
 		{"which chain codes are hidden", sqlHiddenAmong, []any{`["chc-x"]`}, []string{"chaincode_hides_by_chaincode"}},
 		{"the chain codes restored heads cite", sqlCitedByRevisions, []any{`["rev-x"]`}, []string{"citations_by_revision"}},
+		{"a bounty's canvas", sqlCanvasOf, []any{"project:orchard", "puck-x"}, []string{"pucks_by_scope", "puck_versions_by_puck"}},
 		{"the chain codes an unarchived puck cites", sqlCitedByPuck, []any{"puck-x"}, []string{"puck_blocks_by_puck", "block_versions_by_block", "citations_by_block_version"}},
 	}
 	for _, c := range cases {
@@ -96,7 +97,7 @@ func TestItemQueriesUseTheirIndexes(t *testing.T) {
 	}
 	defer w.Close()
 	for _, ix := range []string{"attachment_versions_by_attachment", "attachments_by_scope",
-		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version", "citations_by_chaincode", "puck_versions_by_puck"} {
+		"chaincodes_by_content", "chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_revision", "citations_by_block_version", "citations_by_chaincode", "puck_versions_by_puck", "pucks_by_scope"} {
 		def := ""
 		if err := w.QueryRow("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", ix).Scan(&def); err != nil {
 			t.Fatalf("%s: %v", ix, err)

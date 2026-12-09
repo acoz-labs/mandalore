@@ -310,8 +310,9 @@ func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
+	// A canvas, which step 11 (#419) leaves as it is.
 	if _, err := s.Typed().SavePuckIdempotent("schema-three-puck", PuckWrite{Scope: &Scope{Kind: "project", ID: "orchard"}, Title: str("Pucks"),
-		Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}}); err != nil {
+		Blocks: []BlockWrite{{Type: "board"}}}); err != nil {
 		t.Fatal(err)
 	}
 	path := s.Root()

@@ -4,7 +4,7 @@
 // checked against an allowlist of types and keys taken from Excalidraw
 // 0.18.1's element types, with bounds on every number, string and list,
 // and written back as normalized JSON: unknown keys and customData are
-// dropped, colours are put in a fixed form, links pass the sanitizer's link
+// dropped, colours are put in a fixed form, links pass the link
 // rule. A stored element is therefore something the page's Excalidraw and
 // the Go renderer can draw, and nothing an agent invented.
 package board
@@ -57,7 +57,7 @@ type Element struct {
 	Normalized bool
 }
 
-// Linker checks a link URL (the sanitizer's link rule).
+// Linker checks a link URL (Links, the link rule).
 type Linker interface {
 	Link(string) (string, bool)
 }

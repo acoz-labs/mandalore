@@ -210,16 +210,30 @@ func TestBlockCitations(t *testing.T) {
 	m := s.Typed()
 	doc := capture(t, m, "block-doc-1", fetchedPage("https://example.com/quince", "<p>q</p>", "Prune the quince after flowering."))
 	cites := &[]CiteWrite{{ChaincodeID: doc.ChaincodeID, Quote: str("after flowering")}}
-	r := savePuck(t, s, "block-cite-00001", PuckWrite{Scope: &orchard, Title: str("Quince"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>After flowering.</p>"), Cites: cites}}})
+	r := savePuck(t, s, "block-cite-00001", PuckWrite{Scope: &orchard, Title: str("Quince"), Blocks: []BlockWrite{{Type: "board", Cites: cites}}})
 	v1 := r.Blocks[0]
 	if got, err := m.BlockCitations(v1.VersionID); err != nil || len(got) != 1 || got[0].Locator.Start == nil {
 		t.Fatalf("block citations %+v %v", got, err)
 	}
-	r = savePuck(t, s, "block-cite-00002", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseVersion: v1.VersionID, HTML: str("<p>Right after flowering.</p>")}}})
-	v2 := r.Blocks[0]
+	// A board's elements change without a new version: its citations stay.
+	raws, checked := agentScene(bel("a", 1, 0, 0, false))
+	seq := r.Seq
+	savePuck(t, s, "block-cite-00002", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseSeq: &seq, Elements: raws, Board: checked}}})
+	v2 := v1
 	if got, _ := m.BlockCitations(v2.VersionID); len(got) != 1 {
-		t.Fatalf("carried %+v", got)
+		t.Fatalf("after an elements change %+v", got)
 	}
+	// A second create for the bounty doesn't apply its cites: they would
+	// replace citations it never read (#419). Its elements still go in.
+	raws, checked = agentScene(bel("b", 1, 0, 0, false))
+	blind := savePuck(t, s, "block-cite-blind1", PuckWrite{Scope: &orchard, Title: str("Quince"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked, Cites: &[]CiteWrite{}}}})
+	if !blind.Existing || blind.Blocks[0].VersionID != v2.VersionID || !strings.Contains(blind.Note, "cites were not applied") {
+		t.Fatalf("a blind create's cites: %+v", blind)
+	}
+	if got, _ := m.BlockCitations(v2.VersionID); len(got) != 1 {
+		t.Fatalf("a blind create dropped citations: %+v", got)
+	}
+	r.Seq = blind.Seq
 	r = savePuck(t, s, "block-cite-00003", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseVersion: v2.VersionID, Cites: &[]CiteWrite{}}}})
 	v3 := r.Blocks[0]
 	if got, _ := m.BlockCitations(v3.VersionID); v3.VersionID == v2.VersionID || len(got) != 0 {
@@ -228,13 +242,9 @@ func TestBlockCitations(t *testing.T) {
 	if _, err := m.SavePuckIdempotent("block-cite-00004", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseVersion: v3.VersionID, Cites: &[]CiteWrite{{ChaincodeID: doc.ChaincodeID, Quote: str("in spring")}}}}}); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "blocks[0]") {
 		t.Fatalf("a quote not in the text: %v", err)
 	}
-	if _, err := m.SavePuckIdempotent("block-cite-00005", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseVersion: v3.VersionID, Remove: true, Cites: cites}}}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("cites on a removal: %v", err)
-	}
 	r = savePuck(t, s, "block-cite-00006", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseVersion: v3.VersionID, Cites: cites}}})
-	r = savePuck(t, s, "block-cite-00007", PuckWrite{PuckID: r.PuckID, Blocks: []BlockWrite{{BlockID: v1.BlockID, BaseVersion: r.Blocks[0].VersionID, Remove: true}}})
-	if got, _ := m.BlockCitations(r.Blocks[0].VersionID); len(got) != 0 {
-		t.Fatalf("a removed block's version cites %+v", got)
+	if got, _ := m.BlockCitations(r.Blocks[0].VersionID); len(got) != 1 {
+		t.Fatalf("cited again %+v", got)
 	}
 }
 
@@ -360,7 +370,7 @@ func TestCitedSaveCostDoesNotGrowWithSignet(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		pucks[i] = savePuck(t, s, "seed-puck-000001", PuckWrite{Scope: &orchard, Title: str("Hedges"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>Hedges</p>")}}})
+		pucks[i] = savePuck(t, s, "seed-puck-000001", PuckWrite{Scope: &orchard, Title: str("Hedges")})
 	}
 	round := func(i, r int) {
 		s := services[i]
@@ -376,7 +386,13 @@ func TestCitedSaveCostDoesNotGrowWithSignet(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := pucks[i].Blocks[0]
-		pucks[i] = savePuck(t, s, fmt.Sprintf("cost-block-%d-%06d", i, r), PuckWrite{PuckID: pucks[i].PuckID, Blocks: []BlockWrite{{BlockID: b.BlockID, BaseVersion: b.VersionID, HTML: str(fmt.Sprintf("<p>Hedges %d</p>", r)), Cites: cites}}})
+		// Alternate between the two citation lists, so each round makes a
+		// new version.
+		blockCites := cites
+		if r%2 == 1 {
+			blockCites = &[]CiteWrite{}
+		}
+		pucks[i] = savePuck(t, s, fmt.Sprintf("cost-block-%d-%06d", i, r), PuckWrite{PuckID: pucks[i].PuckID, Blocks: []BlockWrite{{BlockID: b.BlockID, BaseVersion: b.VersionID, Cites: blockCites}}})
 	}
 	for i := range services {
 		for k := range 3 {

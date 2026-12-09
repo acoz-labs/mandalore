@@ -1,0 +1,355 @@
+package memory_test
+
+import (
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/portable"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
+)
+
+// The one-canvas migration (#419, schema step 11) on pucks v3.4.0's own
+// writes made (bin/puck-migration-fixture), by upgrade and by import of
+// v3.4.0's export.
+
+const pucksFixture = "testdata/v3.4.0-pucks"
+
+func pucksFixtureIDs(t *testing.T) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(pucksFixture, "ids.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// oldPucksSignet is the fixture's schema 10 signet.db, copied out.
+func oldPucksSignet(t *testing.T) string {
+	t.Helper()
+	gz, err := os.Open(filepath.Join(pucksFixture, "signet.db.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "signet.db")
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, zr); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+type puckState struct {
+	archived bool
+	seq      int64
+	live     []string // live blocks, type:id, by position
+}
+
+func pucksIn(t *testing.T, db *sql.DB) map[string]puckState {
+	t.Helper()
+	out := map[string]puckState{}
+	rows, err := db.Query(`SELECT p.puck_id, v.archived, s.seq FROM pucks p
+		JOIN puck_versions v ON v.puck_id = p.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = v.version_id)
+		JOIN puck_sequences s ON s.puck_id = p.puck_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		var st puckState
+		if err := rows.Scan(&id, &st.archived, &st.seq); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = st
+	}
+	rows.Close()
+	rows, err = db.Query(`SELECT b.puck_id, b.type, b.block_id FROM puck_blocks b
+		JOIN block_versions v ON v.block_id = b.block_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
+		WHERE v.removed = 0 ORDER BY b.puck_id, v.position, b.block_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var puck, typ, block string
+		if err := rows.Scan(&puck, &typ, &block); err != nil {
+			t.Fatal(err)
+		}
+		st := out[puck]
+		st.live = append(st.live, typ+":"+block)
+		out[puck] = st
+	}
+	rows.Close()
+	return out
+}
+
+func count(t *testing.T, db *sql.DB, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return n
+}
+
+// checkOneCanvas checks a migrated signet against the fixture: before is
+// the pucks as 3.4.0 left them.
+func checkOneCanvas(t *testing.T, path string, before map[string]puckState) {
+	t.Helper()
+	ids := pucksFixtureIDs(t)
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	after := pucksIn(t, db)
+	board := func(name string, n int) string { return "board:" + ids["block:"+name+":"+string(rune('0'+n))] }
+	type want struct {
+		archived bool
+		live     []string
+		touched  bool
+	}
+	wants := map[string]want{
+		// The first board by position stays; HTML, record and the second
+		// board go.
+		"multi": {false, []string{board("multi", 1)}, true},
+		// The newer board puck is the canvas; the older is archived and
+		// keeps its board.
+		"two-new": {false, []string{board("two-new", 0)}, false},
+		"two-old": {true, []string{board("two-old", 0)}, true},
+		// The newest puck has no board: the older one with a board is the
+		// canvas.
+		"noboard-old": {false, []string{board("noboard-old", 0)}, false},
+		"noboard-new": {true, nil, true},
+		// HTML only: a new empty board (checked below); the archived
+		// HTML-only puck keeps no live block.
+		"htmlonly-archived": {true, nil, true},
+		// All archived: they stay archived, with no live block.
+		"shelved-a": {true, nil, true},
+		"shelved-b": {true, nil, true},
+	}
+	for name, w := range wants {
+		id := ids["puck:"+name]
+		got := after[id]
+		if got.archived != w.archived || !slices.Equal(got.live, w.live) {
+			t.Errorf("%s: archived %v, live %v; want %v, %v", name, got.archived, got.live, w.archived, w.live)
+		}
+		if step := got.seq - before[id].seq; step != map[bool]int64{true: 1, false: 0}[w.touched] {
+			t.Errorf("%s: sequence moved by %d", name, step)
+		}
+	}
+	html := after[ids["puck:htmlonly"]]
+	if html.archived || len(html.live) != 1 || html.live[0] == "html:"+ids["block:htmlonly:0"] || html.live[0][:6] != "board:" {
+		t.Errorf("htmlonly: %+v", html)
+	}
+	if n := count(t, db, "SELECT count(*) FROM board_elements WHERE block_id = ?", html.live[0][6:]); n != 0 {
+		t.Errorf("the new board holds %d elements", n)
+	}
+	// Retired blocks keep their history: a removal version on top.
+	for _, b := range []string{"multi:0", "multi:2", "multi:3", "noboard-new:0", "htmlonly:0", "htmlonly-archived:0", "shelved-a:0", "shelved-b:0"} {
+		if n := count(t, db, `SELECT count(*) FROM block_versions v WHERE v.block_id = ? AND v.removed = 1 AND v.parent_id IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, ids["block:"+b]); n != 1 {
+			t.Errorf("block %s isn't retired by a removal version", b)
+		}
+	}
+	// One system write made every change.
+	if n := count(t, db, `SELECT count(*) FROM writes WHERE via = 'system'
+		AND write_id IN (SELECT write_id FROM block_versions UNION SELECT write_id FROM puck_versions)`); n != 1 {
+		t.Errorf("%d system writes made the migration", n)
+	}
+	// The HTML pieces went; the record's stay.
+	if n := count(t, db, "SELECT count(*) FROM search_items WHERE class = 'puck'"); n != 0 {
+		t.Errorf("%d puck pieces remain", n)
+	}
+	if n := count(t, db, "SELECT count(*) FROM search_fts WHERE search_fts MATCH 'quince'"); n != 1 {
+		t.Errorf("'quince' matches %d pieces, want the record's 1", n)
+	}
+	var raw string
+	if err := db.QueryRow("SELECT value FROM signet_meta WHERE key = ?", signetdb.OneCanvasMeta).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var counts signetdb.OneCanvasCounts
+	_ = json.Unmarshal([]byte(raw), &counts)
+	if (counts != signetdb.OneCanvasCounts{PucksArchived: 2, HTMLRetired: 6, RecordRetired: 1, BoardsRetired: 1, BoardsAdded: 1}) {
+		t.Errorf("counts %+v", counts)
+	}
+	check, err := memory.CheckDB(path)
+	if err != nil || !check.OK() {
+		t.Fatalf("the migrated signet fails its check: %+v %v", check, err)
+	}
+}
+
+func pucksBefore(t *testing.T) map[string]puckState {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+oldPucksSignet(t)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	return pucksIn(t, db)
+}
+
+func TestOneCanvasMigrationByUpgrade(t *testing.T) {
+	before := pucksBefore(t)
+	path := oldPucksSignet(t)
+	st, err := memory.OpenDB(path, memory.DBOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	checkOneCanvas(t, path, before)
+}
+
+func TestOneCanvasMigrationByImport(t *testing.T) {
+	before := pucksBefore(t)
+	archive, err := os.Open(filepath.Join(pucksFixture, "signet.tar.zst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	path := filepath.Join(t.TempDir(), "imported", "signet.db")
+	m, err := portable.Import(context.Background(), archive, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.SchemaVersion != 10 {
+		t.Fatalf("the fixture's archive is schema %d, not 3.4.0's 10", m.SchemaVersion)
+	}
+	checkOneCanvas(t, path, before)
+}
+
+// The step records counts only when it changed something: a new signet
+// has none, and a second run over a migrated signet changes nothing and
+// leaves the first run's counts.
+func TestOneCanvasRecordsCountsOnlyForChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	st, err := memory.CreateDB(path, memory.CreateDBInput{Name: "Example", DeviceID: "device-laptop", DeviceLabel: "Laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	meta := func(path string) []string {
+		t.Helper()
+		db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var values []string
+		rows, err := db.Query("SELECT value FROM signet_meta WHERE key = ?", signetdb.OneCanvasMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			values = append(values, v)
+		}
+		return values
+	}
+	if got := meta(path); len(got) != 0 {
+		t.Errorf("a new signet recorded one-canvas counts: %v", got)
+	}
+
+	migrated := oldPucksSignet(t)
+	st, err = memory.OpenDB(migrated, memory.DBOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	first := meta(migrated)
+	db, err := sql.Open("sqlite", "file:"+migrated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := signetdb.OneCanvas(context.Background(), tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if (counts != signetdb.OneCanvasCounts{}) {
+		t.Errorf("a second run changed %+v", counts)
+	}
+	if got := meta(migrated); len(first) != 1 || !slices.Equal(got, first) {
+		t.Errorf("counts after a second run: %v, first %v", got, first)
+	}
+}
+
+// After the migration, unarchiving a puck whose blocks it retired gives it
+// an empty board, and a second unarchive in that bounty is refused
+// (#419, acceptance 5 and the plan's PR 2 test list).
+func TestUnarchiveAfterTheMigration(t *testing.T) {
+	ids := pucksFixtureIDs(t)
+	path := oldPucksSignet(t)
+	m, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	no := false
+	r, err := m.SavePuckIdempotent("unarchive-shelved-a", memory.PuckWrite{PuckID: ids["puck:shelved-a"], Archived: &no})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := m.Puck(r.PuckID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live []memory.Block
+	for _, b := range p.Blocks {
+		if !b.Removed {
+			live = append(live, b)
+		}
+	}
+	if p.Archived || len(live) != 1 || live[0].Type != "board" || live[0].BlockID == ids["block:shelved-a:0"] {
+		t.Fatalf("the unarchived puck: %+v", p)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := count(t, db, "SELECT count(*) FROM board_elements WHERE block_id = ?", live[0].BlockID); n != 0 {
+		t.Errorf("the new board holds %d elements", n)
+	}
+	_, err = m.SavePuckIdempotent("unarchive-shelved-b", memory.PuckWrite{PuckID: ids["puck:shelved-b"], Archived: &no})
+	var exists *memory.PuckExistsError
+	if !errors.As(err, &exists) || exists.Canvas != r.PuckID {
+		t.Fatalf("a second unarchive: %v", err)
+	}
+	if check, err := memory.CheckDB(path); err != nil || !check.OK() {
+		t.Fatalf("check: %+v %v", check, err)
+	}
+}

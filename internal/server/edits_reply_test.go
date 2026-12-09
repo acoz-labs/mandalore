@@ -245,16 +245,16 @@ func TestLargeEditsShareACap(t *testing.T) {
 			t.Errorf("one large edit too many (%s): %q", name, firstLine(reply))
 		}
 	}
-	stale := staleEdit(block, "edit-cap-0000000001")
-	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(stale)))+stale); status != "HTTP/1.1 409 Conflict" {
+	stale := refusedEdit(block, "edit-cap-0000000001")
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(stale)))+stale); status != "HTTP/1.1 400 Bad Request" {
 		t.Errorf("a small edit beside them: %s", status)
 	}
 	for _, c := range stalled {
 		c.Close()
 	}
 	waitFor(t, "the large slots to free", func() bool { return len(e.server.bodies.edits) == 0 })
-	large := strings.Repeat(" ", maxMCPBodyBytes) + staleEdit(block, "edit-cap-0000000002")
-	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(large)))+large); status != "HTTP/1.1 409 Conflict" {
+	large := strings.Repeat(" ", maxMCPBodyBytes) + refusedEdit(block, "edit-cap-0000000002")
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(large)))+large); status != "HTTP/1.1 400 Bad Request" {
 		t.Errorf("a large edit once the slots are free: %s", status)
 	}
 }
@@ -271,16 +271,16 @@ func TestSmallEditsShareACap(t *testing.T) {
 	if !strings.HasPrefix(reply, "HTTP/1.1 503") || !strings.Contains(reply, "\r\nRetry-After: ") {
 		t.Errorf("one small edit too many: %q", firstLine(reply))
 	}
-	large := strings.Repeat(" ", maxMCPBodyBytes) + staleEdit(block, "edit-small-00000001")
-	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(large)))+large); status != "HTTP/1.1 409 Conflict" {
+	large := strings.Repeat(" ", maxMCPBodyBytes) + refusedEdit(block, "edit-small-00000001")
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(large)))+large); status != "HTTP/1.1 400 Bad Request" {
 		t.Errorf("a large edit beside them: %s", status)
 	}
 	for _, c := range stalled {
 		c.Close()
 	}
 	waitFor(t, "the small places to free", func() bool { return len(e.server.bodies.small) == 0 })
-	stale := staleEdit(block, "edit-small-00000002")
-	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(stale)))+stale); status != "HTTP/1.1 409 Conflict" {
+	stale := refusedEdit(block, "edit-small-00000002")
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(stale)))+stale); status != "HTTP/1.1 400 Bad Request" {
 		t.Errorf("a small edit once the places are free: %s", status)
 	}
 }
@@ -304,10 +304,10 @@ func stallBodies(t *testing.T, e *oauthEnv, addr, puck string, n, length int) []
 	return out
 }
 
-// staleEdit is a small html edit against a version that isn't current:
-// read and checked in full, it is refused with 409 and writes nothing.
-func staleEdit(block, editID string) string {
-	return fmt.Sprintf(`{"edit_id":%q,"ops":[{"op":"html","block_id":%q,"base_version":"x","html":"<p>x</p>"}]}`, editID, block)
+// refusedEdit is a small board edit with an element that has no version:
+// read and checked in full, it is refused with 400 and writes nothing.
+func refusedEdit(block, editID string) string {
+	return fmt.Sprintf(`{"edit_id":%q,"ops":[{"op":"elements","block_id":%q,"elements":[{"id":"unversioned","type":"rectangle","x":0,"y":0,"width":1,"height":1}]}]}`, editID, block)
 }
 
 // The first fix's attacker probe: small edits (about 19 KiB) whose losers
@@ -551,18 +551,14 @@ func TestPageConvergesThroughOmitted(t *testing.T) {
 // A 503 for lack of a large slot records nothing: the page's retry, the
 // same body under the same edit_id, lands, and a second copy of it changes
 // nothing.
-func TestRefusedHTMLEditLandsOnRetry(t *testing.T) {
-	e, addr, puck, _ := editServer(t)
-	html := blockOf(t, e, puck, "html")
-	var version string
-	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {
-		if b.(map[string]any)["block_id"] == html {
-			version = b.(map[string]any)["version_id"].(string)
-		}
-	}
-	// Over 64 KiB as sent, a short paragraph once sanitized.
-	edit := mustJSON(t, map[string]any{"edit_id": "refused-html-000001", "ops": []any{map[string]any{"op": "html", "block_id": html, "base_version": version,
-		"html": "<p>Retried</p><!--" + strings.Repeat("c", 70<<10) + "-->"}}})
+func TestRefusedBoardEditLandsOnRetry(t *testing.T) {
+	e, addr, puck, board := editServer(t)
+	// Over 64 KiB as sent: a text element of 40 KiB after 30 KiB of
+	// whitespace.
+	text := pageRect("retried", 50, 1)
+	text["type"], text["text"] = "text", strings.Repeat("c", 40<<10)
+	edit := append([]byte(strings.Repeat(" ", 30<<10)), mustJSON(t, map[string]any{"edit_id": "refused-board-00001", "ops": []any{
+		map[string]any{"op": "elements", "block_id": board, "elements": []any{text}}}})...)
 	request := editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit))) + string(edit)
 	var releases []func()
 	for range maxLargeEdits {
@@ -588,14 +584,19 @@ func TestRefusedHTMLEditLandsOnRetry(t *testing.T) {
 	for _, r := range releases {
 		r()
 	}
-	for _, try := range []string{"the retry", "a second copy"} {
-		if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit)))+string(edit)); status != "HTTP/1.1 204 No Content" {
-			t.Fatalf("%s: %s", try, status)
-		}
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit)))+string(edit)); status != "HTTP/1.1 204 No Content" {
+		t.Fatalf("the retry: %s", status)
 	}
-	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {
-		if b.(map[string]any)["block_id"] == html && b.(map[string]any)["html"] != "<p>Retried</p>" {
-			t.Fatalf("the retried html: %v", b)
-		}
+	// A second copy loses the version tie to the stored element, which
+	// comes back for the page to adopt: nothing is written.
+	_, before := boardScene(t, e, board)
+	if status := rawReply(t, addr, editHead(t, e, puck, fmt.Sprintf("Content-Length: %d\r\n", len(edit)))+string(edit)); status != "HTTP/1.1 200 OK" {
+		t.Fatalf("a second copy: %s", status)
+	}
+	if _, after := boardScene(t, e, board); after != before {
+		t.Fatalf("a second copy wrote: seq %d, was %d", after, before)
+	}
+	if els, _ := boardScene(t, e, board); els["retried"] == nil || len(els["retried"]["text"].(string)) != 40<<10 {
+		t.Fatalf("the retried element: %v", els["retried"])
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/acoz-labs/mandalore/internal/holotable/board"
-	"html/template"
 	"io"
 	"net/http"
 	"regexp"
@@ -57,20 +56,6 @@ func pagePolicy(nonce string) string {
 	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self' data: blob:; " +
 		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }
-
-// Hooks the opt-in browser test replaces, from _test.go only, to show each
-// layer alone (the plan's layer-failure runs): pageHTML is an html block's
-// HTML as served, pagePolicyFor a page's policy ("" sends none).
-var (
-	pageHTML = func(g *signet, stored string) string {
-		res, err := g.sanitizer.Sanitize(stored)
-		if err != nil {
-			return ""
-		}
-		return holotable.LabelLinks(res.HTML)
-	}
-	pagePolicyFor = pagePolicy
-)
 
 // filePolicy is a stored file's or an asset's: nothing runs, even opened
 // directly.
@@ -208,31 +193,16 @@ func (s *Server) puckPage(w http.ResponseWriter, r *http.Request, session *owner
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	if policy := pagePolicyFor(p.Nonce); policy != "" {
-		h.Set("Content-Security-Policy", policy)
-	}
+	h.Set("Content-Security-Policy", pagePolicy(p.Nonce))
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
 	_, _ = w.Write(body.Bytes())
 }
 
-// pageBlock is a block as the page shows it: an html block's HTML
-// sanitized again (stored HTML is cut to the current allowlist) with its
-// external links' hosts labelled; a record block's live view.
+// pageBlock is a block as the page shows it: a puck's board (#419).
 func (g *signet) pageBlock(b memory.Block) holotable.Block {
 	out := holotable.Block{ID: b.BlockID, Type: b.Type, Version: b.VersionID, Position: b.Position}
-	switch b.Type {
-	case "html":
-		if b.HTML != nil {
-			out.HTML = template.HTML(holotable.CiteLinks(pageHTML(g, *b.HTML), g.cited(b.VersionID)))
-		}
-	case "record":
-		if b.RecordID != nil {
-			if v, err := g.memory.RecordView(*b.RecordID); err == nil {
-				out.Record = &v
-			}
-		}
-	case "board":
+	if b.Type == "board" {
 		if els, err := g.memory.BoardElements(b.BlockID, 0, false); err == nil {
 			out.Elements = len(els)
 		}
@@ -247,16 +217,12 @@ type blockEvent struct {
 	VersionID string `json:"version_id"`
 	Position  string `json:"position"`
 	Removed   bool   `json:"removed,omitempty"`
-	HTML      string `json:"html,omitempty"`
 }
 
 // puckEvents streams a puck's changes. Sequenced events (block and title
 // changes) carry the puck's sequence number and resume from Last-Event-ID
-// (or ?since= on a first connect) with nothing missed or repeated. On
-// every connect and reconnect, and whenever a write changes one, the
-// stream sends each live block's full state (record blocks), which a
-// page can apply twice safely, so a revision while it was away
-// is never missed (plan review round 2).
+// (or ?since= on a first connect) with nothing missed or repeated. Every
+// connect and reconnect gets each board's whole scene.
 func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *ownerSession, id string) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -296,7 +262,6 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 	defer expiry.Stop()
 	beat := time.NewTicker(heartbeat)
 	defer beat.Stop()
-	live := map[string]string{} // block → the state last sent
 	send := func(event, idField string, data any) bool {
 		raw, err := json.Marshal(data)
 		if err != nil {
@@ -345,9 +310,6 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 					continue
 				}
 				ev := blockEvent{BlockID: b.BlockID, Type: b.Type, VersionID: b.VersionID, Position: b.Position, Removed: b.Removed}
-				if b.Type == "html" && !b.Removed {
-					ev.HTML = string(g.pageBlock(b).HTML)
-				}
 				if !send("block", "", ev) {
 					return false
 				}
@@ -380,28 +342,6 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 			}
 		}
 		since = max(since, c.Seq)
-		// Live blocks: every one on a connect, then whichever changed.
-		for _, b := range c.Blocks {
-			if b.Removed {
-				continue
-			}
-			var event string
-			var data any
-			switch b.Type {
-			case "record":
-				event, data = "record", map[string]any{"block_id": b.BlockID, "view": g.pageBlock(b).Record}
-			default:
-				continue
-			}
-			raw, _ := json.Marshal(data)
-			if !first && live[b.BlockID] == string(raw) {
-				continue
-			}
-			live[b.BlockID] = string(raw)
-			if !send(event, "", data) {
-				return false
-			}
-		}
 		flusher.Flush()
 		return true
 	}
@@ -441,17 +381,15 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 	}
 }
 
-// editRequest is the page's edits: html block text and board elements.
+// editRequest is the page's edits: board elements.
 type editRequest struct {
 	EditID string   `json:"edit_id"`
 	Ops    []editOp `json:"ops"`
 }
 
 type editOp struct {
-	Op          string `json:"op"` // html or elements
-	BlockID     string `json:"block_id"`
-	BaseVersion string `json:"base_version"`
-	HTML        string `json:"html,omitempty"`
+	Op      string `json:"op"` // elements
+	BlockID string `json:"block_id"`
 	// elements: the page's changed board elements with Excalidraw's own
 	// versions, and new images by fileId as data URLs.
 	Elements []json.RawMessage `json:"elements,omitempty"`
@@ -740,10 +678,8 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 		}
 		return nil
 	}
-	// Every op is checked before any is written. A stale version found
-	// while writing stops the batch there; the ops written before it stay
-	// (the html edits are one write, each board its own).
-	var html []memory.BlockWrite
+	// Every op is checked before any is written; each board is its own
+	// write.
 	type boardEdit struct {
 		block    string
 		elements []memory.BoardElement
@@ -754,21 +690,6 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 	for i, op := range in.Ops {
 		b := block(op.BlockID)
 		switch {
-		case op.Op == "html" && b != nil && b.Type == "html":
-			res, err := g.sanitizer.Sanitize(op.HTML)
-			if err != nil {
-				return editError(http.StatusUnprocessableEntity, fmt.Sprintf("ops[%d]: %v", i, err))
-			}
-			if err := readable(res.HTML); err != nil {
-				return editError(http.StatusRequestEntityTooLarge, fmt.Sprintf("ops[%d]: %v", i, err))
-			}
-			text := res.HTML
-			var removed []memory.Removal
-			for _, r := range res.Removed {
-				removed = append(removed, memory.Removal{What: r.What, Count: r.Count})
-			}
-			raw := op.HTML
-			html = append(html, memory.BlockWrite{BlockID: op.BlockID, BaseVersion: op.BaseVersion, HTML: &text, RawHTML: &raw, Sanitized: removed})
 		case op.Op == "elements" && b != nil && b.Type == "board":
 			// One op per board: losers would otherwise come back once per
 			// op. The page never sends two.
@@ -801,13 +722,6 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 	}
 	if _, size := replyFit(expected, largeReplyCap, false); size > smallReplyCap && !takeLarge() {
 		return editReply{code: http.StatusServiceUnavailable, text: "too many edits with large answers are in progress", retry: true}
-	}
-	if len(html) > 0 {
-		key := signetdb.RequestKey("page", session.csrf, in.EditID)
-		if _, err := m.SavePuckIdempotent(key, memory.PuckWrite{PuckID: id, Blocks: html}); err != nil {
-			g.wrote()
-			return editFailure(err)
-		}
 	}
 	// Board edits merge by Excalidraw's version rule, so a batch sent
 	// twice changes nothing the second time.
@@ -854,7 +768,7 @@ func (s *Server) applyEditsLocked(g *signet, session *ownerSession, id string, i
 func (s *Server) pageBoard(g *signet, op editOp) ([]memory.BoardElement, []memory.BoardFile, int, string) {
 	var elements []memory.BoardElement
 	for j, raw := range op.Elements {
-		e, err := board.Check(raw, g.sanitizer)
+		e, err := board.Check(raw, g.links)
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, board.ErrTooLarge) {
@@ -969,23 +883,6 @@ func elementID(raw json.RawMessage) string {
 		return ""
 	}
 	return e.ID
-}
-
-// cited maps each chain code a block version cites to its first citation
-// of it, for the page's cite links; nil if none or unreadable (the cites
-// then show unlinked, as before chain codes).
-func (g *signet) cited(versionID string) map[string]string {
-	cs, err := g.memory.BlockCitations(versionID)
-	if err != nil || len(cs) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	for _, c := range cs {
-		if _, ok := out[c.ChaincodeID]; !ok {
-			out[c.ChaincodeID] = c.CitationID
-		}
-	}
-	return out
 }
 
 // chaincodePage serves /c/<chaincode-id>: the chain code's metadata,

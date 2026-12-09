@@ -364,11 +364,10 @@ method alone would miss an `io.Copy`/promoted `ReadFrom` limit bypass.
 
 ## The puck page in a real browser
 
-`bin/holotable-browser-test` loads the hostile-HTML table
-(`web/holotable/hostile.json`, the plan's rows that a page can show) in
-the locally installed Chrome, each row as its own page, signed in as the
-owner, then a board with the real Excalidraw. It isn't part of `bin/ci`;
-run it when the sanitizer, the page policy, the page script or the
+`bin/holotable-browser-test` opens the puck page's boards with the real
+Excalidraw, and the chain-code page's hostile text, in the locally
+installed Chrome, signed in as the owner. It isn't part of `bin/ci`; run
+it when the page policy, the page script, the board module or the
 vendored Excalidraw changes, and post its output in the PR.
 
 - It needs Node (pinned in `mise.toml`) and Chrome (`CHROME_PATH`, by
@@ -376,19 +375,20 @@ vendored Excalidraw changes, and post its output in the PR.
   `web/holotable`'s lockfile with `npm ci --ignore-scripts`, so no
   dependency's install script runs, and downloads no browser.
 - It starts the Go harness `TestServeForBrowser` (`internal/server`), which
-  runs only with `MANDALORE_BROWSER_HARNESS=1`, serves the rows from a TLS
+  runs only with `MANDALORE_BROWSER_HARNESS=1`, serves the pages from a TLS
   test server on loopback, and ends when the browser test is done.
-- Each row carries canaries: `/canary/s/<row>`, which only running script
-  can request, and `/canary/r/<row>`, a URL in an attribute. It runs four
-  times: with both layers off (the calibration, which must run some
-  script, or the canaries prove nothing), as shipped (no canary, no
-  policy violation), with the page policy alone (the sanitizer bypassed by
-  a hook set only in test files: no script canary, and a violation for
-  every row whose script ran in the calibration) and with the sanitizer
-  alone (no policy header: no canary). No run but the calibration may load
-  anything from another origin.
+- The chain-code page's text carries canaries: `/canary/c/<n>`, which only
+  running script or a loaded resource can request. It runs four times:
+  with both layers off (the calibration, which must fire a canary, or the
+  canaries prove nothing), as shipped (no canary, no policy violation),
+  with the page policy alone (the text unescaped by a hook set only in
+  test files) and with the escaping alone (no policy header): no canary
+  in either. No run but the calibration may load anything from another
+  origin. Puck pages hold no HTML since 3.5 (#419), so the hostile-HTML
+  table they were tested with is gone.
 - In the shipped run it then opens a board holding an agent's rectangle,
-  a text element with hostile rows 1 and 6, and an image. It draws a
+  a text element with script-like text (which must draw as text and run
+  nothing), and an image. It draws a
   freehand stroke and each other kind of element with Excalidraw's own
   tools, drops a small image and a 3,600 × 2,400 one (which Excalidraw
   resizes) on the board, both of which must save, and an SVG, which the
@@ -406,8 +406,7 @@ vendored Excalidraw changes, and post its output in the PR.
   loaded from `/h/`. It also opens
   Excalidraw's colour popover, main menu, help and library sidebar, which
   inject styles.
-- `--board-only` skips the hostile rows (quicker while working on the
-  board). `--record` writes what the page sent for each element, as
+- `--record` writes what the page sent for each element, as
   Excalidraw made it, to
   `internal/holotable/board/testdata/excalidraw-elements.json`: the board
   package checks the allowlist keeps each one unchanged, and the renderer

@@ -7,12 +7,13 @@ import (
 	"sort"
 )
 
-// The reads and writes a puck page needs (07-pucks-and-holotable.md,
-// "Binding to live records"): a record block's live view, and the block
-// changes since a sequence number for a page's event stream.
+// The reads a puck page needs (07-pucks-and-holotable.md): a record's
+// view, and the block changes since a sequence number for a page's event
+// stream.
 
-// RecordView is what a record block shows: the record's current head (or
-// heads, in conflict), or only that it was withdrawn.
+// RecordView is what the page shows of a record: its current head (or
+// heads, in conflict), or only that it was withdrawn. Record blocks went
+// in 3.5 (#419); the record preview a board's record link opens reads it.
 type RecordView struct {
 	RecordID string       `json:"record_id"`
 	State    string       `json:"state"` // visible, conflict, withdrawn or missing

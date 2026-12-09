@@ -65,7 +65,7 @@ func TestNoTodoIsServed(t *testing.T) {
 		"a to-do state":       {"search", map[string]any{"query": "quince", "state": []string{"open"}}},
 		"get a to-do":         {"get", map[string]any{"id": "todo-01jdq5x8k2m4n6p8r0s2t4v6w8", "type": "todo"}},
 		"a todos puck block":  {"puck_save", map[string]any{"request_id": "no-todos-000000002", "puck": map[string]any{"scope": orchard, "title": "Jobs", "blocks": []any{map[string]any{"type": "todos"}}}}},
-		"a todos block added": {"puck_save", map[string]any{"request_id": "no-todos-000000003", "puck": map[string]any{"scope": orchard, "title": "Jobs", "blocks": []any{map[string]any{"type": "html", "html": "<p>x</p>"}, map[string]any{"type": "todos"}}}}},
+		"a todos block added": {"puck_save", map[string]any{"request_id": "no-todos-000000003", "puck": map[string]any{"scope": orchard, "title": "Jobs", "blocks": []any{map[string]any{"type": "board"}, map[string]any{"type": "todos"}}}}},
 	} {
 		_, text := call(t, write, c.tool, c.args)
 		if ok, _, code := envelope(t, text); ok || code != "input.invalid" {
@@ -219,20 +219,19 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 	}
 }
 
-// The owner's page makes no to-do (#366): an html edit is written, a tick
-// is no edit at all, and neither leaves a todos block or a to-do search
-// row.
+// The owner's page makes no to-do (#366): a board edit is written, a
+// tick is no edit at all, and neither leaves a todos block or a to-do
+// search row.
 func TestNoPageEditMakesATodo(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "notodopage")
 	e := startOAuth(t, sig)
-	puck, _ := pagePuck(t, e)
+	puck, board := pagePuck(t, e)
 	e.enrollOwner(t)
-	html := blockOf(t, e, puck, "html")
-	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-no-todo-0000001", "ops": []any{map[string]any{"op": "html", "block_id": html,
-		"base_version": blockVersion(t, e, puck, html), "html": "<p>Mulch the quince</p>"}}}); r.StatusCode != http.StatusNoContent {
-		t.Fatalf("html edit: %d", r.StatusCode)
+	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-no-todo-0000001", "ops": []any{map[string]any{"op": "elements", "block_id": board,
+		"elements": []any{pageRect("mulch", 40, 1)}}}}); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("board edit: %d", r.StatusCode)
 	}
-	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-no-todo-0000002", "ops": []any{map[string]any{"op": "tick", "block_id": html,
+	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-no-todo-0000002", "ops": []any{map[string]any{"op": "tick", "block_id": board,
 		"todo_id": "todo-01jdq5x8k2m4n6p8r0s2t4v6w8", "base_version": "x"}}}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("tick: %d", r.StatusCode)
 	}

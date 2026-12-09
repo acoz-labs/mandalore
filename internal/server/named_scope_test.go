@@ -190,7 +190,7 @@ func TestAgentsAreToldToNameABountyFirst(t *testing.T) {
 		"memory_save":     "needs that bounty named first (bounty_save)",
 		"journal_add":     "a new bounty is named first with bounty_save",
 		"memory_move":     "must be a named bounty (bounty_save)",
-		"puck_save":       "a page for a named bounty",
+		"puck_save":       "a named bounty's canvas",
 		"attachment_save": "a named bounty",
 		"bounty_save":     "which is how a new scope starts: writes into an unnamed scope are refused",
 	}

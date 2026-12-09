@@ -245,7 +245,7 @@ func TestCitingAHiddenChaincodeUnhidesIt(t *testing.T) {
 
 	// An unarchive of the puck that cited it.
 	drawn := page("drawn")
-	p := savePuck(t, s, "unhide-puck-1", PuckWrite{Scope: &orchard, Title: str("P"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), Cites: &[]CiteWrite{{ChaincodeID: drawn}}}}})
+	p := savePuck(t, s, "unhide-puck-1", PuckWrite{Scope: &orchard, Title: str("P"), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: drawn}}}}})
 	savePuck(t, s, "unhide-puck-2", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(true)})
 	hide(t, s, drawn)
 	savePuck(t, s, "unhide-puck-3", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(false)})
@@ -280,7 +280,7 @@ func TestCitingAHiddenChaincodeUnhidesIt(t *testing.T) {
 	// A new block in a live puck citing it (code review round 1).
 	blocked := page("blocked")
 	hide(t, s, blocked)
-	bp := savePuck(t, s, "unhide-puck-4", PuckWrite{Scope: &orchard, Title: str("Q"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>y</p>"), Cites: &[]CiteWrite{{ChaincodeID: blocked}}}}})
+	bp := savePuck(t, s, "unhide-puck-4", PuckWrite{Scope: freshBounty(t, s, "unhide-q"), Title: str("Q"), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: blocked}}}}})
 	unhiddenBy("a block version", blocked, writeOf("puck_versions", "puck_id", bp.PuckID))
 
 	// A droid revert restoring a revision that cited it (RestoreRevision).

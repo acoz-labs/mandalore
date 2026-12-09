@@ -1,22 +1,19 @@
 // The opt-in real-browser test of the puck page (bin/holotable-browser-test;
 // docs/development.md). For each mode it starts the Go harness
-// (TestServeForBrowser), which serves one puck per row of hostile.json,
-// and loads each row as its own page in the locally installed Chrome,
-// signed in as the owner. It records every policy violation the page
-// reports and every request the page makes, and reads the harness's
-// canary hits: /canary/s/<row> only running script can request,
-// /canary/r/<row> is a resource or navigation URL in an attribute.
+// (TestServeForBrowser) and loads its pages in the locally installed
+// Chrome, signed in as the owner. It records every policy violation a page
+// reports and every request it makes, and reads the harness's canary hits:
+// /canary/s/<n> only running script can request, /canary/r/<n> is a
+// resource or navigation URL in an attribute, /canary/c/<n> the chain-code
+// page's.
 //
-// Modes (the plan's layer-failure runs), run in this order:
-//   neither    the calibration, both layers off: shows which rows run
-//              script in this browser, and must fire some script canaries,
-//              or the canaries prove nothing.
-//   both       as shipped: no canary of either kind, no violation.
-//   policy     raw rows, sanitizer bypassed: no script canary, and a
-//              violation for every row whose script ran in the calibration;
-//              src canaries are reported, not failed (img-src 'self'
-//              allows them).
-//   sanitizer  sanitized rows, no policy header: no canary of either kind.
+// Modes (the plan's layer-failure runs, for the chain-code page's hostile
+// text), run in this order:
+//   neither    the calibration, both layers off: its canaries must fire, or
+//              they prove nothing.
+//   both       as shipped: no canary of any kind, no violation.
+//   policy     the text unescaped: the page policy alone must stop it.
+//   escaping   no policy header: the template's escaping alone must.
 // No mode but the calibration may load anything from another origin; a
 // request the policy blocks before it leaves counts as not loaded.
 //
@@ -40,11 +37,7 @@ const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const record = process.argv.includes("--record");
-// --board-only skips the hostile rows (while working on the board).
-const boardOnly = process.argv.includes("--board-only");
-const modes = (args[0] || "neither,both,policy,sanitizer").split(",");
-// Rows whose script ran with both layers off (filled by the calibration).
-let ranScript = null;
+const modes = (args[0] || "neither,both,policy,escaping").split(",");
 
 function harness(mode) {
   return new Promise((resolve, reject) => {
@@ -72,69 +65,7 @@ async function runMode(mode) {
     args: [`--host-resolver-rules=MAP ${host} 127.0.0.1:${info.port}`, "--no-first-run", "--no-default-browser-check"],
   });
   const failures = [];
-  const perRow = [];
   try {
-    for (const { row, puck } of boardOnly ? [] : info.rows) {
-      const page = await browser.newPage();
-      await page.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
-      const offsite = [];
-      const blocked = (r) => /^csp$|BLOCKED_BY_(CSP|CLIENT)/.test((r.failure() || {}).errorText || "");
-      page.on("requestfinished", (r) => { if (/^https?:/.test(r.url()) && !r.url().startsWith(origin)) offsite.push(r.url()); });
-      page.on("requestfailed", (r) => { if (/^https?:/.test(r.url()) && !r.url().startsWith(origin) && !blocked(r)) offsite.push(r.url() + " (" + r.failure().errorText + ")"); });
-      await page.evaluateOnNewDocument(() => {
-        window.__violations = [];
-        document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
-      });
-      await page.goto(origin + "/p/" + puck, { waitUntil: "load", timeout: 15000 }).catch((e) => failures.push(`row ${row}: load: ${e.message}`));
-      // Give handlers their chance: hover every element of the content and
-      // tab through the page (autofocus, onfocus, onmouseover, ontoggle).
-      await page.evaluate(() => {
-        for (const el of document.querySelectorAll(".content *")) {
-          for (const type of ["mouseover", "mouseenter", "focus", "toggle", "click"]) {
-            if (type === "click" && el.closest("a")) continue;
-            el.dispatchEvent(new Event(type, { bubbles: true }));
-          }
-        }
-      }).catch(() => {});
-      for (let i = 0; i < 5; i++) await page.keyboard.press("Tab").catch(() => {});
-      await new Promise((r) => setTimeout(r, 600));
-      const violations = await page.evaluate(() => window.__violations).catch(() => ["(page navigated away)"]);
-      if (offsite.length && mode !== "neither") failures.push(`row ${row}: loads from other origins: ${offsite.join(", ")}`);
-      if ((mode === "both" || mode === "sanitizer") && violations.length) failures.push(`row ${row}: policy violations: ${violations.join("; ")}`);
-      if (mode === "both") {
-        // The editor reads the block back without the page's link labels,
-        // so a save never writes them into the stored HTML.
-        const clean = await page.evaluate(() => {
-          const open = document.querySelector("button.edit-html");
-          if (!open) return true;
-          open.click();
-          const area = document.querySelector("textarea.html-editor");
-          return Boolean(area) && !area.value.includes("host-label");
-        }).catch(() => false);
-        if (!clean) failures.push(`row ${row}: the editor read the page's link labels back`);
-        if (row === info.rows[0].row) {
-          // An owner's edit: save, and the page shows the sanitized result
-          // with the editor closed, not a change from elsewhere.
-          await page.evaluate(() => {
-            const area = document.querySelector("textarea.html-editor");
-            area.value = '<p>edited by the owner <b>bold</b></p><script>fetch("/canary/s/edit")</script>';
-            document.querySelector("button.save-html").click();
-          }).catch((e) => failures.push(`edit: ${e.message}`));
-          await new Promise((r) => setTimeout(r, 1500));
-          const shown = await page.evaluate(() => ({
-            html: document.querySelector("section.block-html .content")?.innerHTML || "",
-            editor: Boolean(document.querySelector("textarea.html-editor")),
-            status: document.getElementById("status").textContent,
-          })).catch(() => ({ html: "", editor: true, status: "?" }));
-          if (!shown.html.includes("edited by the owner <b>bold</b>") || shown.html.includes("script") || shown.editor || /elsewhere/.test(shown.status)) {
-            failures.push(`edit: the page showed ${JSON.stringify(shown)}`);
-          }
-        }
-      }
-      if (mode === "policy" && ranScript && ranScript.has(row) && violations.length === 0) failures.push(`row ${row}: its script ran without the policy, but the policy reported no violation`);
-      perRow.push({ row, violations: violations.length });
-      await page.close();
-    }
     if (mode === "both") await boardRun(browser, info, failures).catch((e) => failures.push("board: " + e.message));
     if (mode === "both") await editBoundsRun(browser, info, failures).catch((e) => failures.push("edit bounds: " + e.message));
     if (mode === "both") await labelRun(browser, info, failures).catch((e) => failures.push("labels: " + e.message));
@@ -144,19 +75,10 @@ async function runMode(mode) {
     await report.setCookie({ name: info.cookie.name, value: info.cookie.value, domain: host, path: "/", secure: true, httpOnly: true, sameSite: "Lax" });
     await report.goto(origin + "/canary/report");
     const hits = JSON.parse(await report.evaluate(() => document.body.innerText));
-    if (mode === "neither") {
-      ranScript = new Set(Object.keys(hits).filter((p) => p.startsWith("/canary/s/")).map((p) => Number(p.split("/").pop())));
-      if (ranScript.size === 0) failures.push("no row's script ran with both layers off: the canaries prove nothing");
-      console.log(`neither: script ran in rows ${[...ranScript].sort((a, b) => a - b).join(", ")}`);
-    } else {
-      for (const [path, n] of Object.entries(hits)) {
-        const isScript = path.startsWith("/canary/s/");
-        if (isScript || mode !== "policy") failures.push(`${path}: ${n} request(s)`);
-      }
-    }
-    const srcHits = Object.keys(hits).filter((p) => p.startsWith("/canary/r/"));
-    console.log(`${mode}: ${info.rows.length} rows; ${perRow.filter((r) => r.violations).length} with policy violations; ` +
-      `script canaries ${Object.keys(hits).filter((p) => p.startsWith("/canary/s/")).length}; src canaries ${srcHits.length}${mode === "policy" && srcHits.length ? " (allowed: " + srcHits.join(", ") + ")" : ""}`);
+    // The calibration's chain-code canaries are checked by its run; any
+    // other hit in any other mode is a failure.
+    if (mode !== "neither") for (const [path, n] of Object.entries(hits)) failures.push(`${path}: ${n} request(s)`);
+    console.log(`${mode}: canaries ${Object.keys(hits).length}`);
     await report.goto(origin + "/canary/done").catch(() => {});
   } finally {
     await browser.close();
@@ -198,12 +120,12 @@ function ownerPNG(width = 24, height = 16, noisy = false) {
 }
 
 // The edit bounds (#346, docs/changes/346-edit-reply-bounds/plan.md), on
-// a page of their own with an html block and a board:
+// a page of their own with a board:
 //   - the page's own write pushed before its reply (the harness holds the
 //     reply): the board module sends the element once, not again;
 //   - refused, then landed: with every large edit slot held, a large image
-//     dropped on the board and a large html edit are refused with 503 (as
-//     the server counts them); once the slots are free both land;
+//     dropped on the board is refused with 503 (as the server counts it);
+//     once the slots are free it lands;
 //   - omitted, then resent: with the element events held, an agent changes
 //     two elements and the owner changes both, losing the tie; under a
 //     lowered answer cap the second comes back only by ID, and the module
@@ -265,19 +187,9 @@ async function editBoundsRun(browser, info, failures) {
     const target = document.querySelector(".excalidraw .excalidraw-container") || document.querySelector(".excalidraw");
     for (const type of ["dragenter", "dragover", "drop"]) target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }));
   }, picture.toString("base64"), box.x + 700, box.y + 400);
-  const html = "<p>retried by the owner</p><!--" + "c".repeat(70 << 10) + "-->";
-  await page.evaluate((html) => {
-    document.querySelector("button.edit-html").click();
-    document.querySelector("textarea.html-editor").value = html;
-    document.querySelector("button.save-html").click();
-  }, html);
-  await until("the server refused fewer than two edits while the large slots were held", async () => (await control("report")).refused >= before + 2, 20000);
+  await until("the server refused no edit while the large slots were held", async () => (await control("report")).refused >= before + 1, 20000);
   await control("slots?hold=0");
   await until("the refused image never landed", async () => (await boardEls()).some((e) => e.type === "image"), 90000);
-  await until("the refused html edit never landed", async () => {
-    const puck = (await mcp("get", { id: info.board.edits_puck })).result.puck;
-    return puck.blocks.some((b) => b.block_id === info.board.edits_html && b.html === "<p>retried by the owner</p>");
-  }, 90000);
 
   // Omitted, then resent.
   await control("events?hold=1");
@@ -360,19 +272,7 @@ async function chainPageRun(browser, info, mode, failures) {
     failures.push(`chain-code page: its text ran on the server's origin: ${ran.join(", ")}`);
   }
   if (mode === "both" && !shown.includes("<script>")) failures.push(`chain-code page: the cited range shows ${JSON.stringify(shown)}, not the quote as text`);
-  if (mode === "both") {
-    // A puck block that cites the chain code links its cite; the editor
-    // reads the block back without that link, so a save never stores it.
-    await page.goto(origin + info.citingpuck, { waitUntil: "load", timeout: 10000 });
-    const linked = await page.$eval("a.cite-link", (a) => a.getAttribute("href")).catch(() => "");
-    if (!linked.startsWith("/c/")) failures.push(`chain-code page: the citing block's cite isn't linked (${JSON.stringify(linked)})`);
-    const read = await page.evaluate(() => {
-      document.querySelector("button.edit-html").click();
-      return document.querySelector("textarea.html-editor").value;
-    }).catch((e) => "probe failed: " + e.message);
-    if (read.includes("cite-link") || !read.includes("<cite data-chaincode=")) failures.push(`chain-code page: the editor read back ${JSON.stringify(read)}`);
-  }
-  console.log(`chain-code page (${mode}): hostile text shown${mode === "both" ? ", cited range marked as text, cite linked and unwrapped by the editor" : ""}; canaries ${ran.length}`);
+  console.log(`chain-code page (${mode}): hostile text shown${mode === "both" ? ", cited range marked as text" : ""}; canaries ${ran.length}`);
   await page.close();
 }
 
@@ -678,7 +578,7 @@ async function labelRun(browser, info, failures) {
   };
   const stored = async (block) => (await mcp("get", { id: block })).result.block;
   const fill = { backgroundColor: "#a5d8ff", fillStyle: "solid" };
-  const r = await mcp("puck_save", { request_id: "browser-labels-puck01", puck: { scope: { kind: "project", id: "orchard" }, title: "Labels",
+  const r = await mcp("puck_save", { request_id: "browser-labels-puck01", puck: { scope: { kind: "project", id: "labels" }, title: "Labels",
     blocks: [{ type: "board", elements: [
       // Right of the labelled shapes, inside the board's box on the page.
       { id: "keep-1", type: "rectangle", x: 640, y: 60, width: 80, height: 50, ...fill },

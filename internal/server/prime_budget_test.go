@@ -71,10 +71,9 @@ func primeFixture(t *testing.T) (*signet, func(name string, args map[string]any)
 			okResult(t, session, "journal_add", map[string]any{"request_id": next(), "entry": map[string]any{"kind": "note", "scope": scope, "summary": fmt.Sprintf("Worked on %s, step %d", b, i)}})
 		}
 		if b == "busy" || b == "busier" {
-			for i := range 3 {
-				okResult(t, session, "puck_save", map[string]any{"request_id": next(), "puck": map[string]any{"scope": scope, "title": fmt.Sprintf("Plan %d for %s", i, b),
-					"blocks": []any{map[string]any{"type": "html", "html": "<p>Beds and hedge.</p>"}}}})
-			}
+			// One canvas a bounty (#419): the base saved Plans 0 to 2.
+			okResult(t, session, "puck_save", map[string]any{"request_id": next(), "puck": map[string]any{"scope": scope, "title": "Plan 2 for " + b,
+				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "beds", "type": "text", "x": 0, "y": 0, "text": "Beds and hedge."}}}}}})
 			okResult(t, session, "attachment_save", map[string]any{"request_id": next(), "attachment": map[string]any{
 				"scope": scope, "name": "notes/" + b + ".md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte("# Notes\n\nHawthorn in March.\n"))}})
 			proposeWithdrawal(t, g, last, memory.Scope{Kind: "project", ID: b})
@@ -110,9 +109,19 @@ func baseCases(t *testing.T) map[string]string {
 	out := map[string]string{}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	for i := 0; i+1 < len(lines); i += 2 {
-		out[strings.TrimPrefix(lines[i], "== ")] = canon(withoutEmptyProposals(lines[i+1]))
+		out[strings.TrimPrefix(lines[i], "== ")] = canon(asOneCanvas(withoutEmptyProposals(lines[i+1])))
 	}
 	return out
+}
+
+// otherPucks matches a prime answer's pucks after the first.
+var otherPucks = regexp.MustCompile(`("pucks":\[\{[^}]*\})(?:,\{[^}]*\})*\]`)
+
+// asOneCanvas is a base answer as 3.5 gives it: the base fixture saved
+// three pucks in a bounty, and a bounty now has one canvas, the newest,
+// which the list names first and the step 11 migration keeps (#419).
+func asOneCanvas(answer string) string {
+	return otherPucks.ReplaceAllString(answer, "$1]")
 }
 
 // primeOrder is bounty_prime's packing order (plan.md, R3) over the

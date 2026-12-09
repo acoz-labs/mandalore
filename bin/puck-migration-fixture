@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Regenerate internal/memory/testdata/v3.4.0-pucks/{signet.db.gz,ids.json,
+# signet.tar.zst}: pucks in every shape 3.4 allowed (several per topic,
+# HTML, record and several board blocks, archived ones), made by v3.4.0's
+# own puck writes and exported by its own `signet export`, for the
+# one-canvas migration's tests (#419). It checks v3.4.0 out in a temporary
+# worktree, copies in only the generator test, edits no v3.4.0 file, and
+# runs it there.
+set -euo pipefail
+
+tag=v3.4.0
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+dir=internal/memory/testdata/v3.4.0-pucks
+git worktree add --quiet --detach "$tree" "$tag"
+cp "$dir/zz_pucks_fixture_test.go" "$tree/internal/memory/"
+if [ -n "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
+  echo "puck-migration-fixture: v3.4.0 files changed" >&2
+  exit 1
+fi
+mkdir -p "$work/out"
+(cd "$tree" && GOFLAGS=-count=1 MANDALORE_PUCKS_OUT="$work/out" \
+  go test ./internal/memory -run '^TestWritePucksFixture$' >/dev/null)
+(cd "$tree" && go run ./cmd/mandalore signet export "$work/out/signet.db" --out "$work/out/signet.tar.zst" >/dev/null)
+gzip -9 -n -c "$work/out/signet.db" >"$dir/signet.db.gz"
+cp "$work/out/ids.json" "$work/out/signet.tar.zst" "$dir/"
+chmod 644 "$dir/signet.tar.zst"
+echo "wrote $dir from $tag ($(git -C "$tree" rev-parse HEAD))"

@@ -24,27 +24,26 @@ import (
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
-// TestServeForBrowser serves the hostile-HTML table to a real browser for
-// bin/holotable-browser-test (docs/development.md). It runs only with
-// MANDALORE_BROWSER_HARNESS=1: it saves one puck per row of
-// web/holotable/hostile.json, signs the owner in, prints the port, the
-// session cookie and the pucks on a line starting BROWSER_HARNESS, records
-// every request to /canary/…, answers /canary/report with them, and ends
-// at /canary/done or after ten minutes.
+// TestServeForBrowser serves pucks and a chain-code page to a real
+// browser for bin/holotable-browser-test (docs/development.md). It runs
+// only with MANDALORE_BROWSER_HARNESS=1: it signs the owner in, prints the
+// port, the session cookie and the pages on a line starting
+// BROWSER_HARNESS, records every request to /canary/…, answers
+// /canary/report with them, and ends at /canary/done or after ten minutes.
 //
-// In "both" it also saves a board (#312 PR 6): an agent's rectangle, a text
-// element holding hostile rows 1 and 6, and an image. POST /canary/mcp/<tool>
-// calls that MCP tool as the agent with the body as its arguments and
-// answers its result, so the browser test can act as an agent beside the
-// page.
+// In "both" it also saves boards (#312 PR 6), each in its own bounty
+// since a bounty holds one canvas (#419): an agent's rectangle, a text
+// element holding hostile script-like text, and an image. POST
+// /canary/mcp/<tool> calls that MCP tool as the agent with the body as its
+// arguments and answers its result, so the browser test can act as an
+// agent beside the page.
 //
-// MANDALORE_BROWSER_MODE picks the layers (the plan's layer-failure runs):
-// "both" as shipped; "policy" stores and serves each row's raw HTML, the
-// sanitizer bypassed, so the page policy stands alone; "sanitizer" serves
-// pages with no policy header, so the sanitizer stands alone; "neither"
-// turns both off, to calibrate which rows run script at all. The
-// chain-code page follows the same modes: its escaping is its sanitizer.
-// The hooks it sets exist for this and are set nowhere else.
+// MANDALORE_BROWSER_MODE picks the chain-code page's layers (the plan's
+// layer-failure runs): "both" as shipped; "policy" writes its text
+// unescaped, so the page policy stands alone; "escaping" serves it with no
+// policy header, so the template's escaping stands alone; "neither" turns
+// both off, to show its canaries can see script. The hooks it sets exist
+// for this and are set nowhere else.
 func TestServeForBrowser(t *testing.T) {
 	if os.Getenv("MANDALORE_BROWSER_HARNESS") == "" {
 		t.Skip("set MANDALORE_BROWSER_HARNESS=1 (bin/holotable-browser-test runs it)")
@@ -53,41 +52,23 @@ func TestServeForBrowser(t *testing.T) {
 	switch mode {
 	case "both":
 	case "policy":
-		saved, savedRender := pageHTML, renderChaincode
-		pageHTML = func(_ *signet, stored string) string { return stored }
+		saved := renderChaincode
 		renderChaincode = unescapedChaincode
-		t.Cleanup(func() { pageHTML, renderChaincode = saved, savedRender })
-	case "sanitizer":
-		saved, savedChain := pagePolicyFor, chaincodePolicyFor
-		pagePolicyFor = func(string) string { return "" }
+		t.Cleanup(func() { renderChaincode = saved })
+	case "escaping":
+		saved := chaincodePolicyFor
 		chaincodePolicyFor = func() string { return "" }
-		t.Cleanup(func() { pagePolicyFor, chaincodePolicyFor = saved, savedChain })
+		t.Cleanup(func() { chaincodePolicyFor = saved })
 	case "neither":
-		// The calibration: both layers off, so the test can show which
-		// rows run script in this browser and that its canaries work.
-		savedHTML, savedPolicy, savedRender, savedChain := pageHTML, pagePolicyFor, renderChaincode, chaincodePolicyFor
-		pageHTML = func(_ *signet, stored string) string { return stored }
-		pagePolicyFor = func(string) string { return "" }
+		savedRender, savedChain := renderChaincode, chaincodePolicyFor
 		renderChaincode = unescapedChaincode
 		chaincodePolicyFor = func() string { return "" }
-		t.Cleanup(func() {
-			pageHTML, pagePolicyFor, renderChaincode, chaincodePolicyFor = savedHTML, savedPolicy, savedRender, savedChain
-		})
+		t.Cleanup(func() { renderChaincode, chaincodePolicyFor = savedRender, savedChain })
 	default:
-		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, sanitizer or neither, not %q", mode)
-	}
-	raw, err := os.ReadFile("../../web/holotable/hostile.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []struct {
-		Row  int    `json:"row"`
-		HTML string `json:"html"`
-	}
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatal(err)
+		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, escaping or neither, not %q", mode)
 	}
 	sig := testfixture.NewServerSignet(t, "browser")
+	nameBounties(t, sig, "board", "edits", "labels")
 	e := startOAuth(t, sig)
 	var mu sync.Mutex
 	hits := map[string]int{}
@@ -145,39 +126,6 @@ func TestServeForBrowser(t *testing.T) {
 			inner.ServeHTTP(w, r)
 		}
 	})))
-	g := e.server.signets["/mcp"]
-	type built struct {
-		Row  int    `json:"row"`
-		Puck string `json:"puck"`
-	}
-	var pucks []built
-	for _, row := range rows {
-		// The label first: a row that leaves svg or math open drops the
-		// rest of its block.
-		html := fmt.Sprintf("<p>row %d</p>", row.Row) + row.HTML
-		content := html
-		if mode == "policy" || mode == "neither" {
-			content = "<p>placeholder</p>"
-		}
-		r := tool(t, e, "puck_save", map[string]any{"request_id": fmt.Sprintf("browser-row-%08d", row.Row), "puck": map[string]any{"scope": orchardScope,
-			"title": fmt.Sprintf("Row %d", row.Row), "blocks": []any{map[string]any{"type": "html", "html": content}}}})
-		puck := r["puck_id"].(string)
-		if mode == "policy" || mode == "neither" {
-			// The raw row, stored past the sanitizer as a new version.
-			block := r["blocks"].([]any)[0].(map[string]any)
-			store, _ := g.memory.Store()
-			actor := "Synthetic Owner"
-			if _, err := store.DB().Write(context.Background(), signetdb.Provenance{DeviceID: g.device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
-				_, err := w.ExecContext(context.Background(), `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
-					SELECT ?, block_id, version_id, position, ?, NULL, 0, seq, ? FROM block_versions WHERE version_id = ?`,
-					signetdb.NewID("bv"), html, w.WriteID, block["version_id"])
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		pucks = append(pucks, built{row.Row, puck})
-	}
 	// A chain code whose extracted text is hostile HTML, cited by a record
 	// so the page marks a range of it: in every mode but "neither" its
 	// page must run nothing (#330 PR 6, acceptance 4 again).
@@ -188,11 +136,6 @@ func TestServeForBrowser(t *testing.T) {
 		"cites": []any{map[string]any{"chaincode_id": chain["chaincode_id"], "quote": "<script>fetch('/canary/c/9101')</script>"}}})
 	history := tool(t, e, "get", map[string]any{"id": cited["record_id"]})["citations"].(map[string]any)[cited["id"].(string)].(map[string]any)
 	chainPage := "/c/" + chain["chaincode_id"].(string) + "?cit=" + history["citations"].([]any)[0].(map[string]any)["citation_id"].(string)
-	// A block that cites it: the page links the cite, and the editor must
-	// read it back without the link.
-	citing := tool(t, e, "puck_save", map[string]any{"request_id": "browser-chainpage-03", "puck": map[string]any{"scope": orchardScope, "title": "Grafting", "blocks": []any{
-		map[string]any{"type": "html", "html": `<p>Graft as <cite data-chaincode="` + chain["chaincode_id"].(string) + `">the guide</cite> says.</p>`,
-			"cites": []any{map[string]any{"chaincode_id": chain["chaincode_id"]}}}}}})
 	var board map[string]string
 	if mode == "both" {
 		// A captured HTML snapshot whose script would reach the canaries
@@ -208,29 +151,25 @@ func TestServeForBrowser(t *testing.T) {
 			pic.Pix[i] = 0x80
 		}
 		_ = png.Encode(&img, pic)
-		hostile := ""
-		for _, row := range rows {
-			if row.Row == 1 || row.Row == 6 {
-				hostile += row.HTML + "\n"
-			}
-		}
-		r := tool(t, e, "puck_save", map[string]any{"request_id": "browser-board-0000001", "puck": map[string]any{"scope": orchardScope, "title": "Board",
+		// Script-like text, which must stay text: drawn, never run (the
+		// rows 1 and 6 of the hostile-HTML table html blocks had).
+		hostile := "<p>a</p><script>fetch('/canary/s/1')</script>\n<img src=x onerror=\"fetch('/canary/s/6')\"><img src=\"/canary/r/6\">y\n"
+		r := tool(t, e, "puck_save", map[string]any{"request_id": "browser-board-0000001", "puck": map[string]any{"scope": map[string]any{"kind": "project", "id": "board"}, "title": "Board",
 			"blocks": []any{map[string]any{"type": "board", "elements": []any{
 				map[string]any{"id": "agent-1", "type": "rectangle", "x": 40, "y": 40, "width": 160, "height": 90, "strokeColor": "#1e1e1e"},
 				map[string]any{"id": "hostile-text", "type": "text", "x": 40, "y": 180, "width": 400, "height": 50, "text": hostile, "originalText": hostile, "fontSize": 16, "fontFamily": 5},
 				map[string]any{"id": "agent-image", "type": "image", "x": 300, "y": 40, "width": 80, "height": 60, "fileId": "agentpic1", "status": "saved"},
 			}, "files": map[string]string{"agentpic1": base64.StdEncoding.EncodeToString(img.Bytes())}}}}})
 		board = map[string]string{"puck": r["puck_id"].(string), "block": r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)}
-		// A page for the edit bounds' steps (#346): an html block and a
-		// board with two elements an agent will change.
-		r = tool(t, e, "puck_save", map[string]any{"request_id": "browser-edits-000001", "puck": map[string]any{"scope": orchardScope, "title": "Edits",
-			"blocks": []any{map[string]any{"type": "html", "html": "<p>edit me</p>"}, map[string]any{"type": "board", "elements": []any{
+		// A page for the edit bounds' steps (#346): a board with two
+		// elements an agent will change.
+		r = tool(t, e, "puck_save", map[string]any{"request_id": "browser-edits-000001", "puck": map[string]any{"scope": map[string]any{"kind": "project", "id": "edits"}, "title": "Edits",
+			"blocks": []any{map[string]any{"type": "board", "elements": []any{
 				map[string]any{"id": "omit-1", "type": "rectangle", "x": 300, "y": 100, "width": 60, "height": 40},
 				map[string]any{"id": "omit-2", "type": "rectangle", "x": 400, "y": 100, "width": 60, "height": 40},
 			}}}}})
 		board["edits_puck"] = r["puck_id"].(string)
-		board["edits_html"] = r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
-		board["edits_board"] = r["blocks"].([]any)[1].(map[string]any)["block_id"].(string)
+		board["edits_board"] = r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
 	}
 	e.enrollOwner(t)
 	u, _ := url.Parse(publicURL)
@@ -244,7 +183,7 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatal("no session cookie")
 	}
 	_, port, _ := strings.Cut(strings.TrimPrefix(e.tls.URL, "https://"), ":")
-	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "rows": pucks, "board": board, "snapshot": snapshot, "chainpage": chainPage, "citingpuck": "/p/" + citing["puck_id"].(string)})
+	line, _ := json.Marshal(map[string]any{"mode": mode, "origin": publicURL, "port": port, "cookie": map[string]string{"name": cookie.Name, "value": cookie.Value}, "board": board, "snapshot": snapshot, "chainpage": chainPage})
 	fmt.Printf("BROWSER_HARNESS %s\n", line)
 	select {
 	case <-done:
