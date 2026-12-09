@@ -333,8 +333,9 @@ func arrowPairs(stored map[string]storedElement, written []boardWrite, view func
 	// arrows bound before the write (so an arrow moved off one leaves its
 	// list clean) and the elements it stores, whose lists are judged; and
 	// the arrows binding anything it deletes, listed or not.
-	arrows, targets, gone := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	arrows, targets, gone, sent := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, w := range written {
+		sent[w.id] = true
 		now, before := view(w.raw), pairView{}
 		if st, ok := stored[w.id]; ok {
 			before = view(st.json)
@@ -390,8 +391,10 @@ func arrowPairs(stored map[string]storedElement, written []boardWrite, view func
 			if !drop {
 				traw, ok := current(target)
 				switch {
-				case !ok && fromPage:
-					continue // not arrived yet: kept as sent
+				case !ok && (fromPage || !sent[id]):
+					// Not arrived yet: kept as the page sent it, and kept on
+					// an arrow an agent write only reached through a list.
+					continue
 				case !ok:
 					drop = true
 				default:
@@ -405,13 +408,6 @@ func arrowPairs(stored map[string]storedElement, written []boardWrite, view func
 					}
 					drop = drop || t.IsDeleted || !t.bindable() || target == id
 				}
-			}
-			listed := false
-			for _, e := range t.BoundElements {
-				listed = listed || e.ID == id && e.Type == "arrow"
-			}
-			if !drop && !listed && len(t.BoundElements) >= BoardListItems {
-				drop = true // the list is full
 			}
 			switch {
 			case drop:
@@ -483,11 +479,28 @@ func arrowPairs(stored map[string]storedElement, written []boardWrite, view func
 			if !found {
 				continue
 			}
-			if av := view(araw); av.Type == "arrow" && !av.IsDeleted && av.binds(id) && len(keep) < BoardListItems {
-				keep = append(keep, map[string]any{"id": aid, "type": "arrow"})
-				listed[aid] = true
-				changed = true
+			av := view(araw)
+			if av.Type != "arrow" || av.IsDeleted || !av.binds(id) {
+				continue
 			}
+			if len(keep) >= BoardListItems {
+				// The list is full: the binding naming it is dropped, so
+				// no half-pair is stored.
+				if err := set(aid, func(m map[string]any) map[string]any {
+					for _, end := range []string{"startBinding", "endBinding"} {
+						if bm, ok := m[end].(map[string]any); ok && bm["elementId"] == id {
+							m[end] = nil
+						}
+					}
+					return m
+				}); err != nil {
+					return err
+				}
+				continue
+			}
+			keep = append(keep, map[string]any{"id": aid, "type": "arrow"})
+			listed[aid] = true
+			changed = true
 		}
 		if changed {
 			if keep == nil {

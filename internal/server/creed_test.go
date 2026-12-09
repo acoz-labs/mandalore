@@ -125,16 +125,16 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 			in[k] = v
 		}
 		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
-			t.Errorf("%v: a harness fitted to version 12 was told about the Creed:\n%s", in["event"], got)
+			t.Errorf("%v: a harness fitted to version 13 was told about the Creed:\n%s", in["event"], got)
 		}
 	}
 	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
 		t.Errorf("fit: %v", fit)
 	}
-	// The positive control: a harness fitted to version 11 refits on
-	// upgrade (#419), as one fitted to 10 did on 3.4 (#415).
+	// The positive control: a harness fitted to version 12 refits on
+	// upgrade (#425), as one fitted to 11 did on 3.5 (#419).
 	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 12}); !strings.Contains(got, "Mandalore's Creed changed (v12 → v13); refit this harness: call creed_get.") {
-		t.Errorf("version 11 wasn't told to refit:\n%s", got)
+		t.Errorf("version 12 wasn't told to refit:\n%s", got)
 	}
 }
 

@@ -372,3 +372,64 @@ func TestRepairedIsCapped(t *testing.T) {
 		t.Fatalf("repaired %d listed, %d counted", len(b.Repaired), b.RepairedCount)
 	}
 }
+
+// Two new arrows bound to a shape with one free slot: the first takes it,
+// the second's binding is dropped and reported, so no half-pair is stored
+// (#425 self-review, finding 1). A list holding a stale entry counts as
+// it will stand once cleaned, so an arrow that fits keeps its binding
+// (finding 2).
+func TestFullListCountsTheWriteAndTheCleanedList(t *testing.T) {
+	for _, by := range writers {
+		s := sqliteService(t)
+		var entries []string
+		els := []BoardElement{}
+		for i := range BoardListItems - 1 {
+			id := fmt.Sprintf("f%03d", i)
+			entries = append(entries, "a:"+id)
+			els = append(els, arrowEl(id, "arrow", "a", "", nil))
+		}
+		two := append(slices.Clone(els), box("a", "rectangle", entries...), arrowEl("x", "arrow", "", "a", nil), arrowEl("y", "arrow", "", "a", nil))
+		_, st, rep := arrowBoard(t, s, by, "arrows-last-slot-"+by, two...)
+		if len(st["a"].list()) != BoardListItems || !slices.Contains(st["a"].list(), "a:x") || st["x"].end() != "a" || st["y"].end() != "" {
+			t.Fatalf("%s: x ends at %q, y at %q, a lists %d (x: %v)", by, st["x"].end(), st["y"].end(), len(st["a"].list()), slices.Contains(st["a"].list(), "a:x"))
+		}
+		if by == "agent" && !slices.Equal(rep, []string{"a", "y"}) {
+			t.Fatalf("repaired %v", rep)
+		}
+		s = sqliteService(t)
+		// The stale entry names a deleted arrow: a page keeps an entry naming
+		// an arrow the board never stored (it may hold it aside).
+		ghost := append(slices.Clone(els), box("a", "rectangle", append(slices.Clone(entries), "a:ghost")...), arrowEl("x", "arrow", "", "a", nil),
+			el("ghost", "arrow", 1, 1, true, map[string]any{"index": "cghost"}))
+		_, st, rep = arrowBoard(t, s, by, "arrows-stale-slot-"+by, ghost...)
+		if st["x"].end() != "a" || len(st["a"].list()) != BoardListItems || slices.Contains(st["a"].list(), "a:ghost") {
+			t.Fatalf("%s: x ends at %q, a lists %d", by, st["x"].end(), len(st["a"].list()))
+		}
+		if by == "agent" && !slices.Equal(rep, []string{"a"}) {
+			t.Fatalf("repaired %v", rep)
+		}
+	}
+}
+
+// A page keeps an arrow's binding to an element it holds aside (review
+// M5). An agent write that touches only the arrow's other shape reaches
+// the arrow through that shape's list and keeps the binding: the
+// agent-write drop applies to arrows the agent sent (#425 self-review,
+// finding 3).
+func TestAgentWriteBesideAHeldAsideBinding(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "arrows-held-create")
+	if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{box("a", "rectangle", "a:x"), arrowEl("x", "arrow", "a", "held", nil)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st := arrowsOf(t, s, block); st["x"].end() != "held" {
+		t.Fatalf("the page's binding to a held-aside element: %q", st["x"].end())
+	}
+	r := agentPartial(t, s, "arrows-held-recolour", puck, block, el("a", "rectangle", 1, 1, false, map[string]any{"boundElements": []map[string]any{{"id": "x", "type": "arrow"}},
+		"index": "ba", "width": 80, "height": 40, "strokeColor": "#e03131"}))
+	st := arrowsOf(t, s, block)
+	if st["x"].start() != "a" || st["x"].end() != "held" || len(r.Blocks[0].Repaired) != 0 {
+		t.Fatalf("after the agent's recolour: x %q -> %q, repaired %v", st["x"].start(), st["x"].end(), r.Blocks[0].Repaired)
+	}
+}
