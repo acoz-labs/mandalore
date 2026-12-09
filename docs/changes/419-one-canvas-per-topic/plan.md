@@ -37,10 +37,14 @@ the requester's, and the reproductions below settle these.
   one-per-topic check runs inside it, so two agents, or the CLI beside the
   server, are serialised by SQLite's write lock and the second sees the
   first. `CheckDB` (the start-time and daily database check, and import)
-  also reports two rules, so a breach can't stay silent: a topic with two
-  unarchived pucks (reading unarchived pucks only), and any puck, archived
+  also reports three rules, so a breach can't stay silent: a topic with
+  two unarchived pucks (reading unarchived pucks only); any puck, archived
   or not, with a live non-board block or more than one live board block
-  (reading every puck).
+  (reading every puck); and an unarchived puck with no live board
+  (reading unarchived pucks; review L4). The last can't arise through the
+  surface, since create, unarchive and the migration each leave a board
+  and no write removes the canvas's board, so the rule guards against a
+  bug or a hand edit.
 - **A second `puck_save` for a topic (ruling 7, review M4):** returns the
   existing canvas and says so in the receipt (`existing: true` and a note
   naming the puck). The agent never read that canvas, so any elements it
@@ -71,7 +75,12 @@ the requester's, and the reproductions below settle these.
   through the real page edit path, reindexing inline on each edit batch
   against reindexing once per board after edits settle, and sends both to
   the lead. The requester chose the second: a dirty mark in the write,
-  the pieces rebuilt by upkeep at most every 30 s per board. The droid's staleness check moves from the block version
+  the pieces rebuilt by upkeep at most every 30 s per board. Measured
+  (step 1, below): inline reindexing makes a page edit 2–4 times as
+  costly, growing with the board. The search index's own check
+  (`searchindex.Check`, run by the database check) derives the index from
+  history, so it reindexes boards marked dirty before comparing; the
+  droid's staleness check reads a hash of the piece's text. The droid's staleness check moves from the block version
   to a hash of the piece's text.
 - **The HTML sanitizer (H4):** its link rule is the one other user (board
   element links, through `board.Check`). The rule moves, unchanged, into
@@ -134,9 +143,11 @@ the requester's, and the reproductions below settle these.
   site with the page's origin and path as its referrer) and "Publish
   library" (which posts the chosen items to Excalidraw's library backend)
   are removed from the UI. Excalidraw 0.18.1 has no option for either, so
-  the build removes them the way it already patches Excalidraw (a change
-  applied exactly once, checked by `bin/vendor-holotable`), with a page
-  stylesheet rule as the fallback if a build patch can't reach them. The
+  the build removes them the way it already patches Excalidraw: entries
+  in the patch list of `web/holotable/build.mjs`, which fails the build
+  unless each applies exactly once. If a patch can't reach them, a page
+  stylesheet rule hides them instead; PR 4 says which shipped (review
+  L5). The
   page policy's `connect-src 'self'` stays as a second layer, not the
   protection. The browser test opens the library menu, clicks every entry
   and fails on any off-server request or navigation, including a new tab.
@@ -151,13 +162,11 @@ the requester's, and the reproductions below settle these.
   container's re-measure); an idle page, alone or beside a second page on
   the same canvas, changes `seq` by 0 over 30 s. Measured in the real
   browser test and stated in the PR.
-- **If the sustained idle rise isn't pinned (review M3):** should step 1
-  not reproduce the reported hundreds of saves, PR 1 says so plainly,
-  doesn't claim that rise fixed, and claims only acceptance 4's bounds.
-  No fix may leave the page's copy of an element different from the
-  server's at the same or a higher version: a fix converges the two
-  copies (for example, the page adopts the server copy when only measured
-  fields differ), never just suppresses a send.
+- **The sustained idle rise is pinned (step 1):** it is the tombstone
+  loop described under "Step 1 on 3.4.0" below, fixed by PR 1. No fix may
+  leave the page's copy of an element different from the server's at the
+  same or a higher version (review M3): every fix below converges the two
+  copies, never just suppresses a send.
 - **#329** (rebase wording, the Go page model) is not folded in: the fixes
   are in the board module and are tested in Chrome, and the Go model does
   no binding repair. It is folded in only if code review finds the model
@@ -185,11 +194,50 @@ orphaned label seeded by an agent. Logs are retained by the author
 | The page applies pushes while the text editor is open | **Partly confirmed** | Pushes aren't held while editing; the edited text survives (Excalidraw keeps it) but its container doesn't, which is the row above. |
 | The merge treats a container and its bound text as unrelated | **True, not the cause of the vanishing** | The server stored the seeded orphan as given (a second text in the ellipse, unlisted; run 4). It is the cause of acceptance 2's inconsistent `get`, fixed by the server rule below. |
 | The page saves non-element state (selection, pointer, zoom) | **Rejected** | One page left idle: 0 saves and `seq` unchanged in every idle period of runs 1, 4 and 6 (30 s each). |
-| Something else sends unchanged elements | **Found** | After a label edit the page also re-sent a text element nobody touched, at a new version (runs 5 and 6; Excalidraw re-measures text). With two pages open (run 6), one label cost 4 saves and `seq` +4. The sustained idle rise itself (hundreds of saves) isn't reproduced: step 1 continues with two pages, the orphan pair and font family 5 before any fix, under the rule in Decisions if it still isn't. |
+| Something else sends unchanged elements | **Found** | After a label edit the page also re-sent a text element nobody touched, at a new version (runs 5 and 6; Excalidraw re-measures text). With two pages open (run 6), one label cost 4 saves and `seq` +4. The sustained idle rise itself wasn't reproduced by these runs; step 1 pinned it to deletions (below). |
 | The page loses `containerId` on reload | **Observed once** | In run 4 the reloaded page showed the ellipse label with no `containerId` while the server had it, at the same version, so nothing re-sent it. Step 1 pins the mechanism. |
 | The renderer skips bound text | **Rejected** | It draws any live text (code, and renders of the given rows). |
 | Why the stored rows rendered blank | **Cause confirmed** | The renderer paints by fractional index, and Excalidraw gives a label an index before its container's (seen in the browser); a filled container then paints over its label (0 dark pixels where the label is, in a synthetic render). The owner confirmed the real shape was filled (a solid fill, a non-transparent background) and that its bound label's index, and the orphan copy's, sorted before the shape's. The rows first given weren't the live elements: without a fill they draw the label in both SVG and PNG. Font family 5 plays no part: SVG text is `Go, sans-serif` and PNG uses the embedded Go font, whatever `fontFamily` says. |
 | Arrowheads missing | **Rejected** | Not a bug (above). |
+
+## Step 1 on 3.4.0 (after plan review)
+
+**The sustained idle rise: pinned.** Any deletion makes every open page
+save forever, with nobody touching it (logs $RETAINED/step1-idle-*.log):
+
+1. The page sends a deleted element. The server stores it as a tombstone
+   holding only `id`, `type`, `version`, `versionNonce`, `isDeleted` and
+   `updated`: no fractional `index`.
+2. The tombstone streams back to every open page, which runs Excalidraw's
+   `restoreElements` on it. That fills defaults and, finding no index,
+   assigns one through `syncInvalidIndices`, whose `mutateElement` raises
+   the version and nonce.
+3. The page's copy is now ahead of what it knows the server holds, so it
+   sends it; the server strips it to a tombstone again; repeat.
+
+Measured while idle after one delete: one page, 122 saves and `seq` +122
+in 20 s (one per batch round trip); two pages, 13,386 saves and `seq`
++6,694 in 20 s; the owner's flow (delete a free text, label the shape)
+with two pages, `seq` +18,947 in 60 s. A background tab's throttled
+timers slow it to rates like the issue's. An agent's delete starts it
+too, since every page receives the tombstone. The reproductions' earlier
+"idle: 0 saves" held only because those runs deleted nothing; the idle
+row above is right about non-element state and wrong as a general claim.
+
+**Findability reindexing** through the real page edit path (a throwaway
+prototype, one piece per frame, inside the edit's write; 40 one-text
+edits per size, plain build, load average 3–4):
+
+| Board (text elements) | Page edit (median) | With inline reindex | One reindex alone |
+|---|---|---|---|
+| 200 | 1.1 ms | 2.5 ms | 1.3 ms |
+| 1,000 | 2.7 ms | 8.0 ms | 5.6 ms |
+| 5,000 | 9.4 ms | 38.6 ms | 28.9 ms |
+| 9,700 | 19.3 ms | 81.3 ms | 61.9 ms |
+
+Inline, a large board drawn on every 150 ms would hold the signet lock
+about 40% of the time; reindexing after edits settle costs one such
+write per board at most every 30 s.
 
 ## Files that change
 
@@ -199,16 +247,24 @@ from it.
 
 **PR 1, the board bugs** (no model change):
 
-- `web/holotable/board.jsx`: run `restoreElements` with repair over the
-  whole local scene with the push applied, never over the push alone;
-  keep `known` and `base` on the server's unrepaired copy, so a repair is
-  never taken for an owner's change; hold pushes while a text or linear
-  editor is open and apply them when it closes; on load, repair an orphan
-  bound text (one whose container lists another live text) by deleting
-  it, as an owner's change, so the server converges; if step 1 confirms
-  Excalidraw's re-measure as the churn, converge the copies (the page
-  adopts the server copy when only measured fields differ) rather than
-  suppress the send.
+- `web/holotable/board.jsx`:
+  - an incoming tombstone is applied without `restoreElements`: the page
+    marks its own copy deleted at the server's version and nonce, and
+    ignores a tombstone for an element it doesn't have. So a tombstone
+    stored by 3.4 without an index can't start the loop either;
+  - live elements are restored without binding repair, so nothing changes
+    an element in place at the server's version; `known` and `base` stay
+    the server's copy;
+  - pushes wait while a text or linear editor is open and apply when it
+    closes;
+  - on every whole scene (a connect), the page applies the server's pair
+    rule (below) to what it holds, as the owner's change at a new version,
+    so a pair stored inconsistent before 3.5 converges once.
+
+  Excalidraw re-measuring a text (seen once per label edit) is sent and
+  stored like any change: it converges and doesn't repeat, so it stays.
+- `internal/memory/board.go`: a tombstone keeps the element's `index`, so
+  restoring it changes nothing.
 - `internal/holotable/board` and `internal/memory/board.go`: a pair rule
   on every board write, agent or page, judged on the board as it stands
   after the write's merge (review M5), never on the stored state before
@@ -220,7 +276,9 @@ from it.
   The receipt names repairs. Tests: one batch that deletes label A and
   adds label B with the container listing B, in both orders (text before
   container and after); a text whose container is deleted in the same
-  write.
+  write. The rule is judged on the merged board in memory, before
+  anything is written, since the change log takes one write of an
+  element per sequence number.
   Re-recorded real 0.18.1 bound-text and arrow-label elements in
   `testdata/excalidraw-elements.json`, with `Normalized == false`
   asserted.
@@ -228,10 +286,15 @@ from it.
   (`containerId`) right after that container, centred in it (arrow labels
   at the arrow's midpoint), as Excalidraw does, whether or not the
   container lists it in `boundElements`, so a stored orphan is drawn on
-  top too; a single-frame render (the frame's box and the
+  top too; a text whose container is deleted or missing is drawn at its
+  own position, with a golden (review L7); a single-frame render (the
+  frame's box and the
   elements in it).
 - `web/holotable/browser-test.mjs` and the Go harness: acceptance 1, 2 and
-  4 in Chrome, including two pages and a reload (below).
+  4 in Chrome, including two pages and a reload (below), and two
+  tombstone cases: one stored as 3.4 stored it (no index) reaching an open
+  page, and one for an element the page doesn't have; neither may start
+  any save.
 - `internal/holotable/assets/excalidraw/board.js` rebuilt by
   `bin/vendor-holotable` (same pinned dependencies).
 
@@ -383,8 +446,9 @@ Each PR leaves `bin/ci` green.
   `boundElements`, its index sorting first), asserted drawn on top of
   its container in SVG and PNG; an arrow label at the midpoint,
   arrowheads, and one frame.
-- **Acceptance 4 (Chrome):** 30 s idle, one page and two pages: `seq`
-  unchanged. A one-word edit: `seq` rises by at most 2.
+- **Acceptance 4 (Chrome):** after deletes by the owner and by an agent,
+  30 s idle with one page and with two pages: `seq` unchanged. A one-word
+  edit: `seq` rises by at most 2.
 - **Acceptance 5:** create on first use; a second save returns the
   existing canvas with `existing: true`, keeps its title, deletes nothing
   it left out, and refuses a blind delete; `html` and `record` blocks are
@@ -400,7 +464,10 @@ Each PR leaves `bin/ci` green.
 - **Acceptance 7:** the migration tests above, at step 11 and through
   import of a 3.4 archive, with the counts checked.
 - **Images (requester's condition):** in Chrome, an image inserted with
-  the toolbar and one pasted from the clipboard both survive a reload,
+  the toolbar and one pasted from the clipboard (headless Chrome has no
+  clipboard to paste from, so the test dispatches a `paste` event whose
+  clipboard data holds the image file, which runs Excalidraw's paste
+  handler, not its drop handler; review L6) both survive a reload,
   show in a second page, are returned by `get` and drawn by
   `puck_render`, with no policy violation, worker or off-server request.
 - **The library:** the browser test clicks every library-menu entry and
