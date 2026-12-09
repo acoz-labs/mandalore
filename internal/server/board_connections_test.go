@@ -204,3 +204,53 @@ func TestGetConnectionsStayWithinBudget(t *testing.T) {
 		t.Fatalf("a frame read's connections: %v", inFrame)
 	}
 }
+
+// Acceptance 2 of #425 over MCP: one save whose pairs are broken both
+// ways, and a binding to an element the board doesn't have. The receipt
+// lists every element the server changed, with repaired_count; get shows
+// both halves of each pair; the binding to nothing is dropped. A free
+// text saved wholly inside a shape comes back as a hint and is stored as
+// sent.
+func TestPuckSaveRepairsArrowPairs(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "arrowpairs")
+	nameBounties(t, sig, "orchard")
+	_, h, _ := startServer(t, testConfig(t, sig))
+	session := connect(t, h, "/mcp", writeToken)
+	note := map[string]any{"id": "note", "type": "text", "x": 410, "y": 10, "width": 60, "height": 25, "text": "inside", "originalText": "inside"}
+	scene := []any{
+		boundBox("unlisted", 0),            // binds-but-isn't-listed: gains "x"
+		boundBox("stale", 200, "a:nobody"), // lists an arrow that doesn't exist: loses it
+		boundArrow("x", "unlisted", "missing"),
+		boundBox("holder", 400), note,
+	}
+	r := okResult(t, session, "puck_save", map[string]any{"request_id": "arrowpairs-save-0001", "puck": map[string]any{"scope": orchardScope, "title": "Pairs",
+		"blocks": []any{map[string]any{"type": "board", "elements": scene}}}})
+	receipt := r["blocks"].([]any)[0].(map[string]any)
+	repaired := []string{}
+	for _, id := range receipt["repaired"].([]any) {
+		repaired = append(repaired, id.(string))
+	}
+	slices.Sort(repaired)
+	if want := []string{"stale", "unlisted", "x"}; !slices.Equal(repaired, want) || receipt["repaired_count"] != float64(len(want)) {
+		t.Fatalf("repaired %v (count %v), want %v", repaired, receipt["repaired_count"], want)
+	}
+	hints, _ := json.Marshal(receipt["hints"])
+	if want := fmt.Sprintf(`[{"element":"note","hint":%q,"shape":"holder"}]`, memory.FreeTextHint); string(hints) != want || receipt["hint_count"] != float64(1) {
+		t.Fatalf("hints %s (count %v), want %s", hints, receipt["hint_count"], want)
+	}
+	got := okResult(t, session, "get", map[string]any{"id": receipt["block_id"]})["block"].(map[string]any)
+	byID := map[string]map[string]any{}
+	for _, e := range got["elements"].([]any) {
+		byID[e.(map[string]any)["id"].(string)] = e.(map[string]any)
+	}
+	listed := func(id string) string { b, _ := json.Marshal(byID[id]["boundElements"]); return string(b) }
+	if listed("unlisted") != `[{"id":"x","type":"arrow"}]` || listed("stale") != `[]` {
+		t.Errorf("lists: unlisted %s, stale %s", listed("unlisted"), listed("stale"))
+	}
+	if start, _ := byID["x"]["startBinding"].(map[string]any); start["elementId"] != "unlisted" || byID["x"]["endBinding"] != nil {
+		t.Errorf("arrow bindings: start %v, end %v", byID["x"]["startBinding"], byID["x"]["endBinding"])
+	}
+	if byID["note"]["containerId"] != nil || byID["note"]["text"] != "inside" {
+		t.Errorf("the hinted text was changed: %v", byID["note"])
+	}
+}

@@ -15,7 +15,8 @@ type BoardHint struct {
 	Hint    string `json:"hint"`
 }
 
-const freeTextHint = "This free text lies inside the shape: to make it the shape's label, set its containerId to the shape and list it in the shape's boundElements as {id, type: \"text\"}."
+// FreeTextHint is the text of each hint.
+const FreeTextHint = "This free text lies inside the shape: to make it the shape's label, set its containerId to the shape and list it in the shape's boundElements as {id, type: \"text\"}."
 
 // hintScans counts the elements the hint reads, for its cost guard
 // (TestHintCost).
@@ -125,7 +126,7 @@ func freeTextHints(stored map[string]storedElement, writes []boardWrite) []Board
 			}
 		}
 		if best != "" {
-			out = append(out, BoardHint{Element: t.id, Shape: best, Hint: freeTextHint})
+			out = append(out, BoardHint{Element: t.id, Shape: best, Hint: FreeTextHint})
 		}
 	}
 	return out
