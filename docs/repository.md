@@ -271,6 +271,15 @@ Document any required deviation in `docs/development.md`.
   requests, and the anonymous quota is 60 an hour per IP, so a day of release
   checks runs out. Run `install.sh` and `--version` probes from a verified
   local release copy, after the reset, or with an authenticated read.
+  The public install over the previous version runs `install.sh` against
+  GitHub too: on 3.6.0 it hit the quota after the publication checks and
+  stopped at preflight with nothing changed (#425). Run it last, or after
+  the reset.
+- A browser run on a reviewed head counts for the candidate only when the
+  merge commit's tree equals that head's tree (`git rev-parse
+  <merge>^{tree}` against `<head>^{tree}`); the acceptance evidence
+  states the match and that the run wasn't repeated on the candidate's
+  binary (#425).
 - When a repository-wide grep should find no old version, dated evidence
   records (`docs/evidence/**`, `*-engineering-evidence.md`) are the expected
   exception. Exclude them by explicit path and put the grep in the PR.

@@ -618,3 +618,23 @@ Where the build departed from the sections above:
   judged element cost 6.1 s for one write of 4,000 shapes and 4,000
   arrows; `TestArrowRuleGrowsLinearly` counts the reads at n and 2n
   (code review round 1, M1).
+
+## Release record
+
+Every step in Order of work is done, in
+[#426](https://github.com/acoz-labs/mandalore/pull/426):
+
+- The plan passed review in two rounds and a confirmation; code review
+  took two rounds of the three budgeted (round 1's medium, the list
+  pass's cost, and its low fixed in `2ca6b30`), and `2ca6b30` was
+  approved and merged as `b298f93`.
+- Acceptance 1, 2, 3 (storage) and 7, the Creed refit, the repair of a
+  board 3.5.0 stored, installation and the rollback to 3.5.0 ran on the
+  candidate's darwin/arm64 binary. Acceptance 7 measured 34.4 to 89.2 s.
+- The page checks (acceptance 3's drawing, 4, 6, 8 and 9) ran in Chrome
+  on `2ca6b30`, whose tree the merge has. Acceptance 5 on a real board
+  was the owner's check.
+- 3.6.0 is published, tagged `v3.6.0` at `b298f93`.
+
+The [3.6.0 release notes](../../releases/3.6.0.md#evidence-and-scope)
+link each review, receipt and comment.
