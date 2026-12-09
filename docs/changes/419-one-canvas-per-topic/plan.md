@@ -395,6 +395,15 @@ from it.
   `docs/architecture.md`, `docs/interface.md`, `docs/server.md`, tool
   descriptions, `docs/repository.md` lessons, `bin/check-current-docs`
   if wording rules change.
+- From PR 1 (code review round 1, L3): `puck_save`'s description and the
+  interface docs say what agents now see. An element sent without an
+  index keeps its stored one, or gets one above the board's highest. An
+  index that isn't a valid key, or that another element holds, is
+  replaced silently. Label repairs come back in the receipt's `repaired`
+  list. Design note 07's "Restore on the page" bullet ("fixes ordering
+  keys and bindings") is rewritten: the page puts elements in index
+  order, restores live elements without binding repair, and applies
+  tombstones to its own copy without restoring them.
 - `VERSION` 3.5.0 and `docs/releases/3.5.0.md`: migration counts, the
   archived content, the record preview path for the firewall list, the
   chevron note, and rollback in these terms (review L2): copy the signet

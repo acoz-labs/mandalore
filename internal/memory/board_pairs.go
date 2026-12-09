@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
+	"strings"
+	"sync/atomic"
 )
 
 // BoardListItems is the board checker's bound on a container's
@@ -43,10 +45,31 @@ type pairView struct {
 	} `json:"boundElements"`
 }
 
+// pairViews counts viewOf's decodes, for the guard that a write's rule
+// doesn't decode the whole board (TestBoardPairsDecodeOnlyWhatTheyJudge).
+var pairViews atomic.Int64
+
 func viewOf(raw string) pairView {
+	pairViews.Add(1)
 	var v pairView
 	_ = json.Unmarshal([]byte(raw), &v)
 	return v
+}
+
+// containerIn is the containerId a stored element's compact JSON names,
+// read without decoding it.
+func containerIn(raw string) (string, bool) {
+	const key = `"containerId":"`
+	i := strings.Index(raw, key)
+	if i < 0 {
+		return "", false
+	}
+	rest := raw[i+len(key):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return "", false
+	}
+	return rest[:j], true
 }
 
 // boardPairs applies the pair rule to a write's elements over the stored
@@ -124,8 +147,11 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 		}
 	}
 	if len(gone) > 0 {
+		// Found by the stored JSON's containerId bytes (the checker writes
+		// compact JSON, and IDs need no escaping), so a delete decodes only
+		// the labels naming what it deletes, not the whole board.
 		for id, st := range stored {
-			if v := viewOf(st.json); v.Type == "text" && gone[v.ContainerID] {
+			if c, ok := containerIn(st.json); ok && gone[c] {
 				labels[id] = true
 			}
 		}

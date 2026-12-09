@@ -685,6 +685,10 @@ async function labelRun(browser, info, failures) {
       { id: "owner-del", type: "rectangle", x: 640, y: 180, width: 120, height: 80, ...fill },
       { id: "agent-del", type: "rectangle", x: 640, y: 320, width: 80, height: 50 },
       { id: "old-tomb", type: "rectangle", x: 640, y: 420, width: 80, height: 50 },
+      // The same deletes again with one page open.
+      { id: "owner-del-1", type: "rectangle", x: 640, y: 510, width: 120, height: 60, ...fill },
+      { id: "agent-del-1", type: "rectangle", x: 760, y: 60, width: 80, height: 50 },
+      { id: "old-tomb-1", type: "rectangle", x: 760, y: 180, width: 80, height: 50 },
     ] }] } });
   if (!r.ok) { fail("puck: " + JSON.stringify(r.error)); return; }
   const puck = r.result.puck_id, block = r.result.blocks[0].block_id;
@@ -785,29 +789,37 @@ async function labelRun(browser, info, failures) {
     if (!once) fail(`the orphaned label: P1 ${JSON.stringify((await els(p1)).filter((e) => e.type === "text"))}, server ${JSON.stringify((await stored(block)).elements.filter((e) => e.type === "text").map((e) => [e.id, e.containerId]))}`);
   } else fail("no label to orphan");
 
-  // Acceptance 4: deletes of every kind, then idle.
-  await p1.bringToFront();
-  await p1.mouse.click(...at(700, 220));
-  await sleep(300);
-  await p1.keyboard.press("Delete");
-  await sleep(300);
-  await agentSave(block, puck, [{ id: "agent-del", type: "rectangle", x: 640, y: 320, width: 80, height: 50, isDeleted: true }]);
-  const oldTomb = (await stored(block)).elements.find((e) => e.id === "old-tomb");
-  await plant(block, { id: "old-tomb", type: "rectangle", version: oldTomb.version + 1, versionNonce: 11, isDeleted: true, updated: Date.now() });
-  await plant(block, { id: "ghost-1", type: "ellipse", version: 4, versionNonce: 12, isDeleted: true, updated: Date.now() });
-  await sleep(3000);
-  const gone = (await stored(block)).elements.map((e) => e.id);
-  for (const id of ["owner-del", "agent-del", "old-tomb"]) {
-    if (gone.includes(id)) fail(`${id} is still live on the server`);
-    for (const [tag, page] of [["P1", p1], ["P2", p2]]) if ((await els(page)).some((e) => e.id === id)) fail(`${id} is still on ${tag}`);
-  }
-  const seq0 = (await stored(block)).seq;
-  const sent0 = posts.length;
-  await sleep(IDLE_MS);
-  const seq1 = (await stored(block)).seq;
-  if (seq1 !== seq0 || posts.length !== sent0) fail(`idle for ${IDLE_MS / 1000} s with two pages after deletes: seq ${seq0} -> ${seq1}, ${posts.length - sent0} element(s) sent: ${posts.slice(sent0, sent0 + 6).join(", ")}`);
-  console.log(`labels: idle ${IDLE_MS / 1000} s with two pages after four kinds of delete: seq +${seq1 - seq0}, ${posts.length - sent0} sent`);
-  await p1.close(); await p2.close(); await control.close();
+  // Acceptance 4: deletes of every kind (the owner's, an agent's, a
+  // tombstone stored as 3.4 stored it, without an index, and one for an
+  // element no page has), then idle, with two pages open and with one.
+  const deletesThenIdle = async (pages, [ownerDel, ownerAt, agentDel, agentAt, oldTomb, ghost]) => {
+    const what = `${pages.length} page${pages.length > 1 ? "s" : ""}`;
+    await p1.bringToFront();
+    await p1.mouse.click(...at(...ownerAt));
+    await sleep(300);
+    await p1.keyboard.press("Delete");
+    await sleep(300);
+    await agentSave(block, puck, [{ id: agentDel, type: "rectangle", ...agentAt, width: 80, height: 50, isDeleted: true }]);
+    const old = (await stored(block)).elements.find((e) => e.id === oldTomb);
+    await plant(block, { id: oldTomb, type: "rectangle", version: old.version + 1, versionNonce: 11, isDeleted: true, updated: Date.now() });
+    await plant(block, { id: ghost, type: "ellipse", version: 4, versionNonce: 12, isDeleted: true, updated: Date.now() });
+    await sleep(3000);
+    const live = (await stored(block)).elements.map((e) => e.id);
+    for (const id of [ownerDel, agentDel, oldTomb]) {
+      if (live.includes(id)) fail(`${what}: ${id} is still live on the server`);
+      for (const [i, page] of pages.entries()) if ((await els(page)).some((e) => e.id === id)) fail(`${what}: ${id} is still on P${i + 1}`);
+    }
+    const seq0 = (await stored(block)).seq;
+    const sent0 = posts.length;
+    await sleep(IDLE_MS);
+    const seq1 = (await stored(block)).seq;
+    if (seq1 !== seq0 || posts.length !== sent0) fail(`idle for ${IDLE_MS / 1000} s with ${what} after deletes: seq ${seq0} -> ${seq1}, ${posts.length - sent0} element(s) sent: ${posts.slice(sent0, sent0 + 6).join(", ")}`);
+    console.log(`labels: idle ${IDLE_MS / 1000} s with ${what} after four kinds of delete: seq +${seq1 - seq0}, ${posts.length - sent0} sent`);
+  };
+  await deletesThenIdle([p1, p2], ["owner-del", [700, 220], "agent-del", { x: 640, y: 320 }, "old-tomb", "ghost-1"]);
+  await p2.close();
+  await deletesThenIdle([p1], ["owner-del-1", [700, 540], "agent-del-1", { x: 760, y: 60 }, "old-tomb-1", "ghost-2"]);
+  await p1.close(); await control.close();
 }
 
 let failed = false;

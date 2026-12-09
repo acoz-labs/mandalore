@@ -291,3 +291,74 @@ func TestOmittedIndexIsNotAConflict(t *testing.T) {
 		}
 	}
 }
+
+// A write's pair rule decodes what it judges, not the board: on a large
+// board a one-element delete decodes as few elements as a one-element
+// move, and still frees a label naming what it deletes that nothing
+// lists (#419 code review M1: every delete decoded every element, about
+// three times a move's cost at 9,000 elements). Counts, not times.
+func TestBoardPairsDecodeOnlyWhatTheyJudge(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	els := []BoardElement{shapeListing("e", 0, 0, false, "a"), label("a", "e", 0, 0, false)}
+	for i := range 3000 {
+		els = append(els, el(fmt.Sprintf("r%d", i), "rectangle", 0, 0, false, map[string]any{"index": fmt.Sprintf("a%d", i%10)}))
+	}
+	puck, block := newPairBoard(t, s, "pairs-cost-create1", els...)
+	// An unlisted label naming r7, as 3.4 could store it.
+	err := s.store.withLock(func() error {
+		tx, err := s.store.db.writing()
+		if err != nil {
+			return err
+		}
+		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
+			return err
+		}
+		return putElement(tx, block, 1, "loose", 1, 1, false, label("loose", "r7", 1, 1, false).JSON)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := boardState(t, s, block)
+	edit := func(e BoardElement) int64 {
+		before := pairViews.Load()
+		if _, err := s.ApplyBoardEdits(puck, block, []BoardElement{e}, nil); err != nil {
+			t.Fatal(err)
+		}
+		return pairViews.Load() - before
+	}
+	var m map[string]any
+	_ = json.Unmarshal([]byte(st["r5"].JSON), &m)
+	m["x"] = 99
+	move := edit(el("r5", "rectangle", st["r5"].Version+1, 2, false, m))
+	del := edit(el("r7", "rectangle", st["r7"].Version+1, 2, true, nil))
+	if del > move+2 || del > 10 {
+		t.Fatalf("a delete decoded %d elements, a move %d", del, move)
+	}
+	if p := pairsOf(t, s, block); p["loose"].ContainerID != nil || p["loose"].IsDeleted {
+		t.Fatalf("the label naming the deleted shape: %+v", p["loose"])
+	}
+}
+
+// An agent index another element holds, stored or sent in the same
+// write, is replaced like an invalid one, so pages never re-index either
+// (#419 code review L1).
+func TestAgentDuplicateIndexIsReplaced(t *testing.T) {
+	s := sqliteService(t)
+	nameBounty(t, s, orchard)
+	puck, block := newPairBoard(t, s, "index-dup-create01", el("keep", "rectangle", 0, 0, false, map[string]any{"index": "a1"}), el("top", "rectangle", 0, 0, false, map[string]any{"index": "a4"}))
+	agentPartial(t, s, "index-dup-agent001", puck, block,
+		el("dup1", "rectangle", 0, 0, false, map[string]any{"index": "a5"}),
+		el("dup2", "rectangle", 0, 0, false, map[string]any{"index": "a5"}),
+		el("dup3", "rectangle", 0, 0, false, map[string]any{"index": "a1"}))
+	st := pairsOf(t, s, block)
+	for id, want := range map[string]string{"keep": "a1", "dup1": "a5", "dup2": "a6", "dup3": "a7"} {
+		if st[id].Index == nil || *st[id].Index != want {
+			t.Errorf("%s: index %v, want %s", id, st[id].Index, want)
+		}
+	}
+	// An element sent back with the index it holds keeps it.
+	if r := agentPartial(t, s, "index-dup-agent002", puck, block, el("dup2", "rectangle", 0, 0, false, map[string]any{"index": "a6"})); *r.Blocks[0].ElementsApplied != 0 {
+		t.Fatalf("resent with its own index: %+v", r.Blocks[0])
+	}
+}

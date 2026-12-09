@@ -145,10 +145,10 @@ func sameContent(a, b string) bool {
 }
 
 // sameAsSent is sameContent for an agent's element, where an index the
-// agent left out, or sent invalid (agentIndexes replaces it), isn't a
+// agent left out, or one agentIndexes replaced (indexed), isn't a
 // difference.
-func sameAsSent(have, sent string) bool {
-	if !validIndex(indexOf(sent)) {
+func sameAsSent(have, sent string, indexed bool) bool {
+	if indexed {
 		a, errA := withoutIndex(have)
 		b, errB := withoutIndex(sent)
 		if errA == nil && errB == nil {
@@ -197,7 +197,8 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 		sent[e.ID] = e.JSON
 	}
 	want = slices.Clone(want)
-	if err := agentIndexes(stored, want); err != nil {
+	indexed, err := agentIndexes(stored, want)
+	if err != nil {
 		return out, err
 	}
 	out.Conflicts = []BoardConflict{}
@@ -292,7 +293,7 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			}
 		}
 		for _, e := range later {
-			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameAsSent(b.json, sent[e.ID]) {
+			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameAsSent(b.json, sent[e.ID], indexed[e.ID]) {
 				continue // sent back as it was at base_seq: not the agent's change
 			}
 			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: stored[e.ID].seq})

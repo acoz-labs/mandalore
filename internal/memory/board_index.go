@@ -40,14 +40,22 @@ func validIndex(key string) bool {
 	return true
 }
 
+// indexOf is an element's index, read from its compact JSON without
+// decoding it: the checker writes compact JSON with keys in order, a
+// string's quotes inside a value are escaped, and the only other "index"
+// key (a fixed segment's) holds a number.
 func indexOf(raw string) string {
-	var v struct {
-		Index *string `json:"index"`
-	}
-	if json.Unmarshal([]byte(raw), &v) != nil || v.Index == nil {
+	const key = `"index":"`
+	i := strings.Index(raw, key)
+	if i < 0 {
 		return ""
 	}
-	return *v.Index
+	rest := raw[i+len(key):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
 }
 
 func withIndex(raw, index string) (string, error) {
@@ -122,14 +130,29 @@ func indexAfter(key string) string {
 	}
 }
 
-// agentIndexes gives each element an agent sent without an index the
-// stored one, and each new element without one an index above the
-// board's highest.
-func agentIndexes(stored map[string]storedElement, want []BoardElement) error {
+// agentIndexes gives each element an agent sent without a usable index
+// the stored one, or, for a new element, an index above the board's
+// highest. An index is usable when it is a valid key no other element
+// holds: a duplicate, stored or sent in the same write, made every open
+// page re-index one of the pair, the owner's own element included (#419
+// code review L1). It returns the IDs whose index it set.
+func agentIndexes(stored map[string]storedElement, want []BoardElement) (map[string]bool, error) {
+	sent := map[string]bool{}
+	for _, e := range want {
+		sent[e.ID] = true
+	}
 	top := ""
-	for _, st := range stored {
-		if i := indexOf(st.json); validIndex(i) && i > top {
+	used := map[string]bool{} // indexes held by elements the agent didn't send
+	for id, st := range stored {
+		i := indexOf(st.json)
+		if !validIndex(i) {
+			continue
+		}
+		if i > top {
 			top = i
+		}
+		if !sent[id] {
+			used[i] = true
 		}
 	}
 	for _, e := range want {
@@ -137,13 +160,16 @@ func agentIndexes(stored map[string]storedElement, want []BoardElement) error {
 			top = i
 		}
 	}
+	usable := func(i string) bool { return validIndex(i) && !used[i] }
+	set := map[string]bool{}
 	for k := range want {
 		e := &want[k]
-		if validIndex(indexOf(e.JSON)) {
+		if i := indexOf(e.JSON); usable(i) {
+			used[i] = true
 			continue
 		}
 		index := ""
-		if st, ok := stored[e.ID]; ok && validIndex(indexOf(st.json)) {
+		if st, ok := stored[e.ID]; ok && usable(indexOf(st.json)) {
 			index = indexOf(st.json)
 		}
 		if index == "" && !e.IsDeleted {
@@ -155,11 +181,13 @@ func agentIndexes(stored map[string]storedElement, want []BoardElement) error {
 		if index == "" {
 			continue
 		}
+		used[index] = true
 		raw, err := withIndex(e.JSON, index)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		e.JSON = raw
+		set[e.ID] = true
 	}
-	return nil
+	return set, nil
 }
