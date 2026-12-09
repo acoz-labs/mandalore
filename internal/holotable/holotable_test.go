@@ -4,41 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"html/template"
 	"path"
-	"regexp"
-	"sort"
 	"strings"
 	"testing"
 	"testing/fstest"
-
-	"github.com/acoz-labs/mandalore/internal/holotable/sanitize"
-	"github.com/acoz-labs/mandalore/internal/memory"
 )
-
-// The stylesheet's ".content ." selectors are exactly the class names the
-// sanitizer keeps.
-func TestStylesheetClassesAreTheSanitizers(t *testing.T) {
-	a, err := LoadAssets()
-	if err != nil {
-		t.Fatal(err)
-	}
-	css := string(a.Files["page.css"].Data)
-	seen := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\.content \.([a-z0-9-]+)`).FindAllStringSubmatch(css, -1) {
-		seen[m[1]] = true
-	}
-	var got []string
-	for c := range seen {
-		got = append(got, c)
-	}
-	want := append([]string(nil), sanitize.Classes...)
-	sort.Strings(got)
-	sort.Strings(want)
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("stylesheet classes %v, sanitizer classes %v", got, want)
-	}
-}
 
 // Every asset's type comes from the table; the digest names them all and
 // changes with any byte.
@@ -67,8 +37,8 @@ func TestAssets(t *testing.T) {
 			t.Errorf("page.js uses %q", bad)
 		}
 	}
-	if strings.Count(js, ".innerHTML =") != 1 || !strings.Contains(js, `t.innerHTML = html; // sanitized on the server; a template runs nothing`) {
-		t.Error("page.js puts HTML in anywhere but a template")
+	if strings.Contains(js, "innerHTML") {
+		t.Error("page.js puts HTML in (a puck holds no HTML since #419)")
 	}
 }
 
@@ -116,30 +86,19 @@ func TestHubLimits(t *testing.T) {
 	}
 }
 
-// External links get their host as text after them; the server's own
-// paths don't.
-func TestLabelLinks(t *testing.T) {
-	got := LabelLinks(`<p><a href="https://x.example/a" rel="noopener noreferrer">bank.example</a> and <a href="/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8" rel="noopener noreferrer">here</a></p>`)
-	want := `<p><a href="https://x.example/a" rel="noopener noreferrer">bank.example</a><span class="host-label">x.example</span> and <a href="/p/puck-01jdq5x8k2m4n6p8r0s2t4v6w8" rel="noopener noreferrer">here</a></p>`
-	if got != want {
-		t.Fatalf("got  %s\nwant %s", got, want)
-	}
-}
-
-// The template escapes every piece of signet text; only a block's
-// sanitized HTML goes in as markup.
+// The template escapes every piece of signet text: nothing goes in as
+// markup (#419 removed html blocks).
 func TestPageEscapesSignetText(t *testing.T) {
 	x := `<script>alert(1)</script>`
 	var b bytes.Buffer
 	err := Render(&b, Page{Nonce: "n", CSRF: `"><script>`, AssetBase: "/h/0123456789abcdef/", PuckID: "puck-x", Title: x, Blocks: []Block{
-		{ID: x, Type: "record", Record: &memory.RecordView{State: "visible", Heads: []memory.RecordHead{{Summary: x, Body: x, Actor: x, Harness: x, At: x}}}},
-		{ID: "c", Type: "html", HTML: template.HTML("<p>kept</p>")},
+		{ID: x, Type: "board", Version: x, Position: x, Elements: 3},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
-	if strings.Count(out, "<script") != 1 || !strings.Contains(out, `<p>kept</p>`) {
+	if strings.Count(out, "<script") != 1 || !strings.Contains(out, "Loading the board (3 elements)") {
 		t.Fatalf("page: %s", out)
 	}
 }
@@ -174,25 +133,5 @@ func TestAssetsMatchTheirSums(t *testing.T) {
 		if _, err := loadAssets(m, "a"); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
-	}
-}
-
-// A cite links only when its chain code is cited, it has content, and no
-// link holds it.
-func TestCiteLinks(t *testing.T) {
-	const a, b = "chc-00000000000000000000000001", "chc-00000000000000000000000002"
-	cited := map[string]string{a: "cit-1"}
-	for in, want := range map[string]string{
-		`<p><cite data-chaincode="` + a + `">guide</cite></p>`:                                      `<p><cite data-chaincode="` + a + `"><a class="cite-link" href="/c/` + a + `?cit=cit-1">guide</a></cite></p>`,
-		`<p><cite data-chaincode="` + b + `">other</cite></p>`:                                      `<p><cite data-chaincode="` + b + `">other</cite></p>`,
-		`<p><cite data-chaincode="` + a + `"></cite></p>`:                                           `<p><cite data-chaincode="` + a + `"></cite></p>`,
-		`<p><a href="https://x.example/"><cite data-chaincode="` + a + `">in a link</cite></a></p>`: `<p><a href="https://x.example/"><cite data-chaincode="` + a + `">in a link</cite></a></p>`,
-	} {
-		if got := CiteLinks(in, cited); got != want {
-			t.Errorf("%s\n got %s\nwant %s", in, got, want)
-		}
-	}
-	if got := CiteLinks("<p>x</p>", nil); got != "<p>x</p>" {
-		t.Errorf("nothing cited: %s", got)
 	}
 }

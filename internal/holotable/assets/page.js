@@ -1,8 +1,7 @@
 // Mandalore's puck page script: the page's only script, loaded by nonce.
 // It never reads a block's content as code, never builds a selector or a
-// URL from block content, and puts signet text in with textContent. An
-// html block's HTML arrives sanitized by the server and goes in through a
-// <template>, which runs nothing on insertion.
+// URL from block content, and puts signet text in with textContent. A
+// puck is one Excalidraw board (#419), drawn by the board module.
 "use strict";
 (() => {
   const main = document.getElementById("puck");
@@ -30,28 +29,6 @@
     return e;
   };
 
-  function renderRecord(view) {
-    const box = el("div", "record");
-    if (view.state === "withdrawn") { box.append(el("p", "withdrawn", "This record was withdrawn.")); return box; }
-    if (view.state === "missing") { box.append(el("p", "withdrawn", "This record isn't in this signet.")); return box; }
-    if (view.state === "conflict") box.append(el("p", "conflict", "This record is in conflict: its current versions differ."));
-    for (const h of view.heads || []) {
-      const a = el("article", "head");
-      a.append(el("h2", "", h.summary), el("p", "body", h.body));
-      a.append(el("p", "provenance", (h.actor || "") + (h.harness ? " via " + h.harness : "") + ", " + h.at));
-      box.append(a);
-    }
-    return box;
-  }
-
-  function renderHTML(html) {
-    const box = el("div", "content");
-    const t = document.createElement("template");
-    t.innerHTML = html; // sanitized on the server; a template runs nothing
-    box.append(t.content);
-    return box;
-  }
-
   // place puts a section in position order.
   function place(section) {
     const pos = section.dataset.position;
@@ -71,93 +48,8 @@
     }
     section.dataset.version = b.version_id;
     section.dataset.position = b.position;
-    if (b.type === "html") {
-      if (section.querySelector("textarea.html-editor")) {
-        // Keep the owner's unsaved text; saving it now is refused as stale.
-        say("This block changed elsewhere; copy your text, then reload.");
-      } else {
-        const button = el("button", "edit-html", "Edit");
-        button.type = "button";
-        section.replaceChildren(renderHTML(b.html || ""), button);
-      }
-    }
-    else if (b.type === "board" && !section.firstChild) section.replaceChildren(el("div", "board")); else if (!section.firstChild) section.replaceChildren(el("div", "record"));
+    if (b.type === "board" && !section.firstChild) section.replaceChildren(el("div", "board"));
     place(section);
-  }
-
-  function applyLive(kind, data) {
-    const section = sectionOf(data.block_id);
-    if (!section) return;
-    if (kind === "record") section.replaceChildren(renderRecord(data.view));
-  }
-
-  // edit sends an html edit. One the server couldn't take yet
-  // (503, while its edit slots are busy, or no answer) is sent again, the
-  // same body under the same edit_id, after 2 s, doubling to 30 s, never
-  // sooner than Retry-After, until it gets another answer.
-  async function edit(ops) {
-    const body = JSON.stringify({ edit_id: crypto.randomUUID(), ops });
-    let r;
-    for (let tries = 0; ; tries++) {
-      try {
-        r = await fetch("/p/" + encodeURIComponent(puck) + "/edits", {
-          method: "POST", credentials: "same-origin",
-          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-          body,
-        });
-        if (r.status !== 503) break;
-      } catch { r = null; }
-      say("Not saved yet; retrying.");
-      const after = r ? Number(r.headers.get("Retry-After")) || 0 : 0;
-      await new Promise((done) => setTimeout(done, Math.min(30000, Math.max(2000 * 2 ** tries, after * 1000))));
-    }
-    if (r.status === 409) say("Changed elsewhere; showing the current version.");
-    else if (!r.ok) say("Not saved (" + r.status + ").");
-    else say("Saved.");
-    return r.ok;
-  }
-
-  blocks.addEventListener("click", (ev) => {
-    const open = ev.target.closest("button.edit-html");
-    if (open) {
-      const section = open.closest("section");
-      const existing = section.querySelector("textarea.html-editor");
-      if (existing) { existing.focus(); return; }
-      const box = section.querySelector(".content");
-      // The block's HTML without the page's own link labels.
-      const copy = box ? box.cloneNode(true) : el("div");
-      for (const label of copy.querySelectorAll("span.host-label")) label.remove();
-      for (const link of copy.querySelectorAll("a.cite-link")) link.replaceWith(...link.childNodes);
-      openEditor(section, copy.innerHTML);
-    }
-  });
-
-  // openEditor opens a block's editor with text. Saving closes it first, so
-  // the save's own change renders when it streams back instead of looking
-  // like a change from elsewhere; a save that fails reopens it with the
-  // owner's text.
-  function openEditor(section, text) {
-    const area = el("textarea", "html-editor");
-    area.value = text;
-    const save = el("button", "save-html", "Save");
-    save.type = "button";
-    save.addEventListener("click", async () => {
-      const value = area.value;
-      area.remove();
-      save.remove();
-      const ok = await edit([{ op: "html", block_id: section.dataset.block, base_version: section.dataset.version, html: value }]);
-      if (!ok) openEditor(section, value);
-    });
-    section.append(area, save);
-  }
-
-  // An Edit button on each html block.
-  for (const s of blocks.children) {
-    if (s.dataset.type === "html") {
-      const b = el("button", "edit-html", "Edit");
-      b.type = "button";
-      s.append(b);
-    }
   }
 
   const source = new EventSource("/p/" + encodeURIComponent(puck) + "/events?since=" + seq);
@@ -250,7 +142,6 @@
   window.__mandaloreBoards = boards;
   source.addEventListener("scene", (ev) => applyElements(JSON.parse(ev.data), true));
   source.addEventListener("elements", (ev) => applyElements(JSON.parse(ev.data), false));
-  source.addEventListener("record", (ev) => applyLive("record", JSON.parse(ev.data)));
   source.addEventListener("open", () => say(""));
   source.addEventListener("error", () => {
     // A stream the server refused (a session ended) doesn't come back.

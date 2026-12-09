@@ -1,13 +1,11 @@
 // Package holotable renders a puck's page for the owner's browser and
-// serves its assets (docs/design/3.0/07-pucks-and-holotable.md). Agent-
-// written HTML is sanitized again on every serve and inserted as markup the
-// allowlist kept; every other piece of signet text (titles, records) is
-// a text value the template escapes. The page runs only
-// Mandalore's own script, loaded by nonce.
+// serves its assets (docs/design/3.0/07-pucks-and-holotable.md). A puck
+// is one Excalidraw board (#419); signet text on the page (the title) is a
+// text value the template escapes. The page runs only Mandalore's own
+// script, loaded by nonce.
 package holotable
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -15,14 +13,8 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
-	"net/url"
 	"path"
 	"strings"
-
-	"golang.org/x/net/html"
-	"golang.org/x/net/html/atom"
-
-	"github.com/acoz-labs/mandalore/internal/memory"
 )
 
 //go:embed assets
@@ -117,14 +109,10 @@ func loadAssets(fsys fs.FS, dir string) (*Assets, error) {
 // Base is the assets' path prefix.
 func (a *Assets) Base() string { return "/h/" + a.Digest + "/" }
 
-// Block is a block as the page shows it.
+// Block is a board block as the page shows it.
 type Block struct {
 	ID, Type, Version, Position string
-	// HTML is an html block's sanitized HTML with external links' hosts
-	// labelled; never set from anything else.
-	HTML   template.HTML
-	Record *memory.RecordView
-	// Elements is a board's count of live elements.
+	// Elements is the board's count of live elements.
 	Elements int
 }
 
@@ -170,109 +158,6 @@ func RenderChaincode(w io.Writer, p ChaincodePage) error { return chaincodePage.
 // Render writes a puck page.
 func Render(w io.Writer, p Page) error { return page.Execute(w, p) }
 
-// LabelLinks adds each external link's host after it, in a span of class
-// host-label, so a link's text can't pass for another destination. The
-// sanitizer keeps no such class, so agent HTML can't forge a label, and
-// the page's editor drops these spans before it reads a block back. Its
-// input is the sanitizer's output; it parses it as the browser will and
-// writes it back.
-func LabelLinks(sanitized string) string {
-	nodes, err := html.ParseFragment(strings.NewReader(sanitized), &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div})
-	if err != nil {
-		return sanitized
-	}
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-		if n.Type != html.ElementNode || n.DataAtom != atom.A || n.Parent == nil {
-			return
-		}
-		for _, a := range n.Attr {
-			if a.Key != "href" {
-				continue
-			}
-			if u, err := url.Parse(a.Val); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-				label := &html.Node{Type: html.ElementNode, Data: "span", DataAtom: atom.Span, Attr: []html.Attribute{{Key: "class", Val: "host-label"}}}
-				label.AppendChild(&html.Node{Type: html.TextNode, Data: u.Host})
-				n.Parent.InsertBefore(label, n.NextSibling)
-			}
-		}
-	}
-	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	for _, n := range nodes {
-		root.AppendChild(n)
-	}
-	walk(root)
-	var b bytes.Buffer
-	for c := root.FirstChild; c != nil; c = c.NextSibling {
-		if err := html.Render(&b, c); err != nil {
-			return sanitized
-		}
-	}
-	return b.String()
-}
-
-// CiteLinks turns each <cite data-chaincode> whose chain code the block's
-// version cites (cited: chain code ID to a citation ID) into a link to the
-// owner's chain-code page, by wrapping its content in an <a> of class
-// cite-link. A cite of a chain code the version doesn't cite, an empty
-// cite, and a cite inside a link (a browser would split the nested links
-// and the editor would save the split) stay as they are. The sanitizer keeps no class on a link, so agent HTML can't forge
-// one, and the page's editor unwraps these links before it reads a block
-// back. Its input is LabelLinks' output.
-func CiteLinks(sanitized string, cited map[string]string) string {
-	if len(cited) == 0 || !strings.Contains(sanitized, "data-chaincode") {
-		return sanitized
-	}
-	nodes, err := html.ParseFragment(strings.NewReader(sanitized), &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div})
-	if err != nil {
-		return sanitized
-	}
-	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	for _, n := range nodes {
-		root.AppendChild(n)
-	}
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-		if n.Type != html.ElementNode || n.DataAtom != atom.Cite || n.FirstChild == nil {
-			return
-		}
-		for a := n.Parent; a != nil; a = a.Parent {
-			if a.Type == html.ElementNode && a.DataAtom == atom.A {
-				return
-			}
-		}
-		for _, a := range n.Attr {
-			cit, ok := cited[a.Val]
-			if a.Key != "data-chaincode" || !ok {
-				continue
-			}
-			link := &html.Node{Type: html.ElementNode, Data: "a", DataAtom: atom.A, Attr: []html.Attribute{
-				{Key: "class", Val: "cite-link"}, {Key: "href", Val: "/c/" + url.PathEscape(a.Val) + "?cit=" + url.QueryEscape(cit)}}}
-			for c := n.FirstChild; c != nil; {
-				next := c.NextSibling
-				n.RemoveChild(c)
-				link.AppendChild(c)
-				c = next
-			}
-			n.AppendChild(link)
-		}
-	}
-	walk(root)
-	var b bytes.Buffer
-	for c := root.FirstChild; c != nil; c = c.NextSibling {
-		if err := html.Render(&b, c); err != nil {
-			return sanitized
-		}
-	}
-	return b.String()
-}
-
 var chaincodePage = template.Must(template.New("chaincode").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title>
@@ -304,7 +189,5 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 <script src="{{.AssetBase}}page.js" nonce="{{.Nonce}}"></script>
 </body></html>
 {{define "block"}}<section class="block block-{{.Type}}" data-block="{{.ID}}" data-type="{{.Type}}" data-version="{{.Version}}" data-position="{{.Position}}">
-{{if eq .Type "html"}}<div class="content">{{.HTML}}</div>
-{{else if eq .Type "record"}}<div class="record">{{with .Record}}{{if eq .State "withdrawn"}}<p class="withdrawn">This record was withdrawn.</p>{{else if eq .State "missing"}}<p class="withdrawn">This record isn't in this signet.</p>{{else}}{{if eq .State "conflict"}}<p class="conflict">This record is in conflict: its current versions differ.</p>{{end}}{{range .Heads}}<article class="head"><h2>{{.Summary}}</h2><p class="body">{{.Body}}</p><p class="provenance">{{.Actor}}{{if .Harness}} via {{.Harness}}{{end}}, {{.At}}</p></article>{{end}}{{end}}{{end}}</div>
-{{else if eq .Type "board"}}<div class="board"><p class="board-note">Loading the board ({{.Elements}} elements)…</p></div>
+{{if eq .Type "board"}}<div class="board"><p class="board-note">Loading the board ({{.Elements}} elements)…</p></div>
 {{end}}</section>{{end}}`))

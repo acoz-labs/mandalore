@@ -17,25 +17,13 @@ import (
 // version chain. Every change to a puck takes its next sequence number;
 // one save's changes share one.
 
-// Puck limits.
-const (
-	MaxPuckTitleBytes = 256
-	MaxPuckBlocks     = 200 // live blocks on one puck
-	MaxBlocksPerSave  = 50
-	// MaxBlockHTMLBytes is an html block's limit, before and after the
-	// server's sanitizer.
-	MaxBlockHTMLBytes = 256 << 10
-)
+// MaxPuckTitleBytes bounds a puck's title.
+const MaxPuckTitleBytes = 256
 
-// Removal is one kind of thing the sanitizer removed from a block's HTML,
-// and how many times: names and counts, never content.
-type Removal struct {
-	What  string `json:"what"`
-	Count int    `json:"count"`
-}
-
-// Block types this build stores; board blocks arrive with board merge.
-var blockTypes = map[string]bool{"html": true, "record": true, "board": true}
+// A puck is one Excalidraw canvas per topic (#419): its one live block is
+// a board. html and record blocks stay readable in history (get on a
+// block version) but can't be added since 3.5.
+const oneCanvas = "a puck is one Excalidraw canvas: html and record blocks were removed in 3.5"
 
 // PuckWrite creates a puck (no puck_id; scope and title required) or
 // changes one: its title, its archive state, and its blocks.
@@ -44,19 +32,19 @@ type PuckWrite struct {
 	Scope    *Scope       `json:"scope,omitempty" jsonschema:"Create only: the bounty (a project, account or task scope bounty_save named; an unnamed one is refused) the puck belongs to."`
 	Title    *string      `json:"title,omitempty" jsonschema:"1–256 UTF-8 bytes; required to create."`
 	Archived *bool        `json:"archived,omitempty" jsonschema:"Archive (true) or unarchive (false). Pucks are never deleted."`
-	Blocks   []BlockWrite `json:"blocks,omitempty" jsonschema:"Blocks to add, change, move or remove, applied in order; at most 50 per save."`
+	Blocks   []BlockWrite `json:"blocks,omitempty" jsonschema:"The canvas's board: at most one block. Create: optionally a board block with elements. Change: the board by block_id, its elements with base_seq or its cites with base_version."`
 }
 
 // BlockWrite adds a block (no block_id; type required) or changes one
 // (block_id and the base_version read from get).
 type BlockWrite struct {
-	BlockID     string       `json:"block_id,omitempty" jsonschema:"The block to change (blk-…); omit to add one."`
-	Type        string       `json:"type,omitempty" jsonschema:"New blocks: html, record or board. A block keeps its type."`
-	BaseVersion string       `json:"base_version,omitempty" jsonschema:"Changes: the block's version from get; a stale one is item.stale with the current block."`
-	After       *string      `json:"after,omitempty" jsonschema:"Place the block after this block ID, or first when empty. Omitted: new blocks go last, changed ones stay."`
-	HTML        *string      `json:"html,omitempty" jsonschema:"html blocks: the HTML, at most 256 KiB, sanitized on save; the receipt lists what was removed."`
-	RecordID    *string      `json:"record_id,omitempty" jsonschema:"record blocks: the record to show live."`
-	Remove      bool         `json:"remove,omitempty" jsonschema:"Remove the block from the page (its history stays)."`
+	BlockID     string       `json:"block_id,omitempty" jsonschema:"The board to change (blk-…); omit on create."`
+	Type        string       `json:"type,omitempty" jsonschema:"board, on create."`
+	BaseVersion string       `json:"base_version,omitempty" jsonschema:"Cites changes: the block's version from get; a stale one is item.stale with the current block."`
+	After       *string      `json:"after,omitempty" jsonschema:"Refused: a puck holds one board."`
+	HTML        *string      `json:"html,omitempty" jsonschema:"Removed in 3.5 (a puck is one canvas); refused."`
+	RecordID    *string      `json:"record_id,omitempty" jsonschema:"Removed in 3.5 (link a record from a board element instead); refused."`
+	Remove      bool         `json:"remove,omitempty" jsonschema:"Refused: a puck keeps its board; archive the puck instead."`
 	Cites       *[]CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes this block's new version cites (at most 20). Omitted: a changed block keeps its citations; [] clears them."`
 	// Board blocks: the scene you want and the puck seq you read it at.
 	Elements []map[string]any  `json:"elements,omitempty" jsonschema:"board blocks: the Excalidraw elements you want (the whole scene as you want it): the server sets versions; an element you read and left out is deleted; one changed by someone else since base_seq is kept and listed as a conflict."`
@@ -67,12 +55,6 @@ type BlockWrite struct {
 	// them (internal/holotable/board); never read from input.
 	Board      []BoardElement `json:"-"`
 	BoardFiles []BoardFile    `json:"-"`
-	// Sanitized is what the server's sanitizer removed from HTML, for the
-	// receipt; it is set by the server, never read from input.
-	Sanitized []Removal `json:"-"`
-	// RawHTML is the HTML as the caller sent it, before the server
-	// sanitized it into HTML; the request digest covers it, not HTML.
-	RawHTML *string `json:"-"`
 }
 
 // PuckReceipt is puck_save's result.
@@ -80,14 +62,25 @@ type PuckReceipt struct {
 	PuckID string         `json:"puck_id"`
 	Seq    int64          `json:"seq"`
 	Blocks []BlockReceipt `json:"blocks"`
+	// Existing is set when a create named a bounty that already has a
+	// canvas: the save went to that canvas, as Note says (#419).
+	Existing bool   `json:"existing,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+// PuckExistsError refuses unarchiving a puck in a bounty that has a
+// canvas: one unarchived puck per topic (#419).
+type PuckExistsError struct{ Canvas string }
+
+func (e *PuckExistsError) Error() string {
+	return "this bounty already has a canvas, puck " + e.Canvas + "; archive it first to unarchive another"
 }
 
 // BlockReceipt is one block a save changed.
 type BlockReceipt struct {
-	BlockID   string    `json:"block_id"`
-	VersionID string    `json:"version_id"`
-	Removed   bool      `json:"removed,omitempty"`
-	Sanitized []Removal `json:"sanitized,omitempty"`
+	BlockID   string `json:"block_id"`
+	VersionID string `json:"version_id"`
+	Removed   bool   `json:"removed,omitempty"`
 	// Board blocks: how many elements the save changed, and the ones it
 	// kept as someone else changed them after base_seq.
 	ElementsApplied *int            `json:"elements_applied,omitempty"`
@@ -175,7 +168,7 @@ var ErrPuckNotFound = errors.New("no puck has that ID")
 
 // SavePuckIdempotent applies a puck write once per key: a retry with the
 // same input returns the first receipt, different input is
-// ErrRequestMismatch. HTML must already be sanitized.
+// ErrRequestMismatch.
 func (s *Service) SavePuckIdempotent(key string, in PuckWrite) (PuckReceipt, error) {
 	var out PuckReceipt
 	if s.store.db == nil {
@@ -184,18 +177,7 @@ func (s *Service) SavePuckIdempotent(key string, in PuckWrite) (PuckReceipt, err
 	if err := checkPuckWrite(in); err != nil {
 		return out, err
 	}
-	// The digest covers each block's HTML as the caller sent it (RawHTML),
-	// not as sanitized: two different inputs that sanitize alike under one
-	// key are a conflict, and a replay's receipt, sanitizer notes included,
-	// is exactly the first save's for exactly its input.
 	payload := in
-	payload.Blocks = make([]BlockWrite, len(in.Blocks))
-	for i, b := range in.Blocks {
-		if b.RawHTML != nil {
-			b.HTML = b.RawHTML
-		}
-		payload.Blocks[i] = b
-	}
 	// A puck write touches no record, so the store's lock refreshes no
 	// record_state (#301 derives only the records a write touched) and
 	// advances the read cache past it.
@@ -245,16 +227,24 @@ func checkPuckWrite(in PuckWrite) error {
 			return err
 		}
 	}
-	if len(in.Blocks) > MaxBlocksPerSave {
-		return invalidInput("blocks lists %d changes; the limit is %d per save", len(in.Blocks), MaxBlocksPerSave)
+	if len(in.Blocks) > 1 {
+		return invalidInput("blocks lists %d changes; a puck holds one board, so a save changes at most one block", len(in.Blocks))
 	}
 	for i, b := range in.Blocks {
+		switch {
+		case b.HTML != nil || b.RecordID != nil || (b.Type != "" && b.Type != "board"):
+			return invalidInput("blocks[%d]: %s; type is board", i, oneCanvas)
+		case b.Remove:
+			return invalidInput("blocks[%d]: a puck keeps its board; archive the puck instead", i)
+		case b.After != nil:
+			return invalidInput("blocks[%d]: a puck holds one board, so after doesn't apply", i)
+		}
 		if b.BlockID == "" {
-			if b.BaseVersion != "" || b.Remove {
-				return invalidInput("blocks[%d]: a new block has no base_version and can't be removed", i)
+			if b.BaseVersion != "" {
+				return invalidInput("blocks[%d]: a new block has no base_version", i)
 			}
-			if !blockTypes[b.Type] {
-				return invalidInput("blocks[%d]: type is html, record or board", i)
+			if b.Type != "board" {
+				return invalidInput("blocks[%d]: type is board", i)
 			}
 		} else if b.BaseVersion == "" && !boardOnly(b) {
 			return invalidInput("blocks[%d]: changing a block needs its base_version from get (a board's elements need base_seq instead)", i)
@@ -262,11 +252,69 @@ func checkPuckWrite(in PuckWrite) error {
 		if b.BlockID != "" && (len(b.Elements) > 0 || len(b.Files) > 0) && b.BaseSeq == nil {
 			return invalidInput("blocks[%d]: changing a board's elements needs base_seq from get", i)
 		}
-		if b.HTML != nil && len(*b.HTML) > MaxBlockHTMLBytes {
-			return invalidInput("blocks[%d]: html is %d bytes; the limit is %d", i, len(*b.HTML), MaxBlockHTMLBytes)
+	}
+	return nil
+}
+
+// sqlCanvasOf is a bounty's unarchived puck other than one, read inside
+// every create's write; it reads by pucks_by_scope (query_plan_test.go).
+const sqlCanvasOf = `SELECT p.puck_id FROM pucks p
+	JOIN puck_versions v ON v.puck_id = p.puck_id AND NOT EXISTS (SELECT 1 FROM puck_versions c WHERE c.parent_id = v.version_id)
+	WHERE p.scope = ? AND p.puck_id <> ? AND v.archived = 0 ORDER BY p.puck_id LIMIT 1`
+
+// canvasOf is the bounty's canvas: its unarchived puck other than except,
+// if it has one.
+func canvasOf(q querier, scope Scope, except string) (string, error) {
+	var id string
+	err := q.QueryRowContext(bg, sqlCanvasOf, scopeKey(scope), except).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// liveBoard is a puck's live board block, if it has one.
+func liveBoard(p Puck) *Block {
+	for i := range p.Blocks {
+		if p.Blocks[i].Type == "board" && !p.Blocks[i].Removed {
+			return &p.Blocks[i]
 		}
 	}
 	return nil
+}
+
+// toCanvas turns a create naming a bounty that already has a canvas into
+// a save to that canvas (ruling 7, review M4): its title and archive
+// state stay, its citations too (cites replace a block's list), and a
+// board block's elements go in as a partial write by an agent that read
+// nothing (base_seq 0), so nothing is deleted for being left out and a
+// change to an element it never read is a conflict.
+func toCanvas(in PuckWrite, canvas Puck) (PuckWrite, string) {
+	notes := []string{"this bounty already has a canvas, puck " + canvas.PuckID + ", so the save went to it"}
+	if in.Title != nil && *in.Title != canvas.Title {
+		notes = append(notes, fmt.Sprintf("its title %q was kept (rename it with a save that names the puck)", canvas.Title))
+	}
+	if in.Archived != nil {
+		notes = append(notes, "archived was not applied (change it with a save that names the puck)")
+	}
+	out := PuckWrite{PuckID: canvas.PuckID}
+	board := liveBoard(canvas)
+	for _, w := range in.Blocks {
+		if w.Cites != nil {
+			// A block's cites replace its list: a blind one would drop
+			// citations the agent never read.
+			notes = append(notes, "cites were not applied (they replace the canvas's citations; read it with get, then cite with a save that names the puck)")
+			w.Cites = nil
+		}
+		if board == nil || !boardChange(w) {
+			continue
+		}
+		zero := int64(0)
+		w.BlockID, w.Type, w.BaseSeq, w.Partial = board.BlockID, "", &zero, true
+		out.Blocks = append(out.Blocks, w)
+		notes = append(notes, "your elements went in as a partial write: nothing was deleted for being left out, and a change to an element you didn't read is a conflict; read the canvas with get before changing it")
+	}
+	return out, strings.Join(notes, "; ")
 }
 
 // savePuck applies in under the writer lock and records one write.
@@ -275,6 +323,26 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 	tx, err := b.writing()
 	if err != nil {
 		return PuckReceipt{}, err
+	}
+	// A create in a bounty that has a canvas saves to that canvas (#419).
+	// The check runs in this write transaction, so two creates are
+	// serialised by SQLite's write lock and the second sees the first.
+	existing, note := false, ""
+	if in.PuckID == "" {
+		canvas, err := canvasOf(tx, *in.Scope, "")
+		if err != nil {
+			return PuckReceipt{}, err
+		}
+		if canvas != "" {
+			p, _, err := loadPuck(tx, canvas)
+			if err != nil {
+				return PuckReceipt{}, err
+			}
+			existing = true
+			if in, note = toCanvas(in, p); len(in.Blocks) == 0 {
+				return PuckReceipt{PuckID: p.PuckID, Seq: p.Seq, Blocks: []BlockReceipt{}, Existing: true, Note: note}, nil
+			}
+		}
 	}
 	if err := b.record(tx, s.author, s.writeTime()); err != nil {
 		return PuckReceipt{}, err
@@ -331,6 +399,19 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 			return PuckReceipt{}, err
 		}
 		if p.Archived && !archived {
+			// One canvas per topic (#419): unarchiving is refused while the
+			// bounty has another, and a puck with no live board (the
+			// migration retired its HTML) gets an empty one.
+			canvas, err := canvasOf(tx, p.Scope, p.PuckID)
+			if err != nil {
+				return PuckReceipt{}, err
+			}
+			if canvas != "" {
+				return PuckReceipt{}, &PuckExistsError{Canvas: canvas}
+			}
+			if liveBoard(p) == nil && len(in.Blocks) == 0 {
+				in.Blocks = []BlockWrite{{Type: "board"}}
+			}
 			// Unarchived: its blocks cite again, so a hidden chain code they
 			// cite is served again (#415).
 			if err := unhideQuery(tx, sqlCitedByPuck, p.PuckID); err != nil {
@@ -340,7 +421,10 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 		changed, reindexAll = true, !created
 		p.Title, p.Archived = title, archived
 	}
-	out := PuckReceipt{PuckID: p.PuckID, Seq: p.Seq, Blocks: []BlockReceipt{}}
+	if created && len(in.Blocks) == 0 {
+		in.Blocks = []BlockWrite{{Type: "board"}} // a canvas from the start
+	}
+	out := PuckReceipt{PuckID: p.PuckID, Seq: p.Seq, Blocks: []BlockReceipt{}, Existing: existing, Note: note}
 	touched := map[string]bool{}
 	for i, w := range in.Blocks {
 		if w.BlockID != "" && touched[w.BlockID] {
@@ -354,20 +438,13 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 		out.Blocks = append(out.Blocks, r)
 		changed = true
 	}
-	live := 0
-	for _, blk := range p.Blocks {
-		if !blk.Removed {
-			live++
-		}
-	}
-	if live > MaxPuckBlocks {
-		return PuckReceipt{}, invalidInput("the puck would hold %d blocks; the limit is %d", live, MaxPuckBlocks)
-	}
 	if !changed {
 		return PuckReceipt{}, invalidInput("the save changes nothing: give a title, archived or blocks that differ")
 	}
+	// A block's search pieces carry the puck's title and go while it is
+	// archived: a retitle or an archive change reindexes every block.
 	for _, blk := range p.Blocks {
-		if blk.Type == "html" && (reindexAll || touched[blk.BlockID]) {
+		if reindexAll || touched[blk.BlockID] {
 			if err := searchindex.IndexPuckBlock(bg, tx, blk.BlockID); err != nil {
 				return PuckReceipt{}, err
 			}
@@ -387,7 +464,11 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	}
 	sortBlocks(p.Blocks)
 	var cur *Block
-	if w.BlockID != "" {
+	if w.BlockID == "" {
+		if board := liveBoard(*p); board != nil {
+			return BlockReceipt{}, invalidInput("blocks[%d]: a puck holds one board; change %s with its block_id", i, board.BlockID)
+		}
+	} else {
 		for j := range p.Blocks {
 			if p.Blocks[j].BlockID == w.BlockID {
 				cur = &p.Blocks[j]
@@ -427,39 +508,6 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	next := Block{BlockID: w.BlockID, Type: typ, Seq: p.Seq}
 	if cur != nil {
 		next.HTML, next.RecordID, next.Position = cur.HTML, cur.RecordID, cur.Position
-	}
-	switch typ {
-	case "html":
-		if w.RecordID != nil {
-			return BlockReceipt{}, invalidInput("blocks[%d]: an html block takes html, not record_id", i)
-		}
-		if w.HTML != nil {
-			next.HTML = w.HTML
-		}
-		if next.HTML == nil || strings.TrimSpace(*next.HTML) == "" {
-			return BlockReceipt{}, invalidInput("blocks[%d]: an html block needs html that keeps some content after sanitizing", i)
-		}
-	case "record":
-		if w.HTML != nil {
-			return BlockReceipt{}, invalidInput("blocks[%d]: a record block takes record_id, not html", i)
-		}
-		if w.RecordID != nil {
-			var n int
-			if err := tx.QueryRowContext(bg, "SELECT count(*) FROM records WHERE record_id = ?", *w.RecordID).Scan(&n); err != nil {
-				return BlockReceipt{}, err
-			}
-			if n == 0 {
-				return BlockReceipt{}, invalidInput("blocks[%d]: record_id names no record in this signet", i)
-			}
-			next.RecordID = w.RecordID
-		}
-		if next.RecordID == nil {
-			return BlockReceipt{}, invalidInput("blocks[%d]: a record block needs record_id", i)
-		}
-	case "board":
-		if w.HTML != nil || w.RecordID != nil {
-			return BlockReceipt{}, invalidInput("blocks[%d]: a board block takes elements and files, not html or record_id", i)
-		}
 	}
 	// Position: after the named block, first, last for a new block, or
 	// where it was.
@@ -515,7 +563,7 @@ func (s *Service) saveBlock(tx *signetdb.Tx, p *Puck, i int, w BlockWrite) (Bloc
 	} else {
 		p.Blocks = append(p.Blocks, next)
 	}
-	r := BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.Removed, Sanitized: w.Sanitized}
+	r := BlockReceipt{BlockID: next.BlockID, VersionID: next.VersionID, Removed: next.Removed}
 	// A removed block's version cites nothing; any other carries its
 	// parent's citations unless cites is given.
 	if !next.Removed {

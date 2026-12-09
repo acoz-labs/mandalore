@@ -537,7 +537,7 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	name, args = duty("work-outcome", map[string]any{"request_id": "acc3-request-0000003", "entry": map[string]any{"kind": "outcome", "summary": "Set the pruning plan", "scope": bounty}})
 	okResult(t, session, name, args)
 	name, args = duty("show", map[string]any{"request_id": "acc3-request-0000004", "puck": map[string]any{"scope": bounty, "title": "Pruning plan",
-		"blocks": []any{map[string]any{"type": "html", "html": "<h2>Plums</h2><p>Prune in summer.</p>"}}}})
+		"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "plums", "type": "text", "x": 0, "y": 0, "text": "Plums: prune in summer."}}}}}})
 	if r := okResult(t, session, name, args); !strings.HasPrefix(r["link"].(string), "https://memory.example.com/p/puck-") {
 		t.Fatalf("show: %v", r)
 	}
@@ -669,7 +669,7 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 			return map[string]any{"proposal_id": proposeWithdrawal(t, srv.signets["/mcp"], rec, memory.Scope{Kind: "project", ID: "allotment"}), "decision": "decline"}
 		}, false},
 		{"puck_save", func() map[string]any {
-			return map[string]any{"request_id": "acc4-request-0000011", "puck": map[string]any{"scope": garden, "title": "Beds", "blocks": []any{map[string]any{"type": "html", "html": "<p>Cedar beds.</p>"}}}}
+			return map[string]any{"request_id": "acc4-request-0000011", "puck": map[string]any{"scope": garden, "title": "Beds", "blocks": []any{map[string]any{"type": "board"}}}}
 		}, false},
 		{"attachment_save", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000014", "attachment": map[string]any{"scope": garden, "name": "beds.md", "media_type": "text/markdown", "content": "IyBCZWRz"}}

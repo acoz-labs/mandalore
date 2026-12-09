@@ -45,6 +45,9 @@ func normalise(text string, seen map[string]string) string {
 // the golden file recorded from the base before any link code. signet_status
 // and creed_get are left out: they are the requester's accepted exceptions
 // (plan.md, [A]). MANDALORE_UPDATE_GOLDEN=1 rewrites the file.
+// Re-recorded for #419, one canvas a bounty: everyToolCall's puck_save
+// saves a board, and its later puck_save in the same bounty returns that
+// canvas, so puck_render draws it and bounty_prime lists it alone.
 func TestCallsUnchangedFromBase(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "unchanged")
 	nameBounties(t, sig, "garden")

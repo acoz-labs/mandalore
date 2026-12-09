@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/droid"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -26,7 +28,9 @@ const goldenUnchanged32 = "testdata/unchanged-from-3.2.golden"
 // bounty-upkeep and organisation-audit claims list their direct kinds
 // and new instructions, tidy's wrapped withdrawal of a user-direction
 // record is skipped for want of evidence, the audit's wrapped note is
-// applied, and no proposal IDs are minted.
+// applied, and no proposal IDs are minted. Re-recorded for #419: the
+// puck is a board, and findability's html block is planted on it, so the
+// differences are the puck_save input and that block's placeholders.
 func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "unchanged32")
 	nameBounties(t, sig, "garden")
@@ -79,9 +83,10 @@ func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 		run("agent", "journal_add", map[string]any{"request_id": fmt.Sprintf("unchanged32-journal-%02d", i), "entry": map[string]any{
 			"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": garden}})
 	}
-	run("agent", "puck_save", map[string]any{"request_id": "unchanged32-request-08", "puck": map[string]any{
-		"scope": garden, "title": "Watering", "blocks": []any{map[string]any{"type": "html", "html": "<p>Run the drip line at dawn.</p>"}}}})
+	watering := run("agent", "puck_save", map[string]any{"request_id": "unchanged32-request-08", "puck": map[string]any{
+		"scope": garden, "title": "Watering", "blocks": []any{map[string]any{"type": "board"}}}})
 	g := s.signets["/mcp"]
+	plantHTMLBlock(t, g, watering["puck_id"].(string), "<p>Run the drip line at dawn.</p>")
 	s.droidUpkeep(context.Background(), g)
 	g.mu.Lock()
 	_, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:garden", map[string]any{}, time.Now())
@@ -148,5 +153,47 @@ func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 				t.Fatalf("answers differ from 3.2.0 at line %d:\ngot:  %s\nwant: %s", i+1, gl, wl)
 			}
 		}
+	}
+}
+
+// plantHTMLBlock adds an html block to a puck as 3.4's puck_save stored
+// one. Since 3.5 no save makes one (#419), but findability reads only html
+// pieces until it moves to board text (#419 PR 3).
+func plantHTMLBlock(t *testing.T, g *signet, puckID, html string) {
+	t.Helper()
+	store, err := g.memory.Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var device string
+	if err := store.DB().Reader().QueryRowContext(ctx, "SELECT device_id FROM devices ORDER BY device_id LIMIT 1").Scan(&device); err != nil {
+		t.Fatal(err)
+	}
+	actor := "Synthetic Owner"
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, err := store.DB().Write(ctx, signetdb.Provenance{DeviceID: device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+		var seq int64
+		if err := w.QueryRowContext(ctx, "UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = ? RETURNING seq", puckID).Scan(&seq); err != nil {
+			return err
+		}
+		block := signetdb.NewID("blk")
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES (?, ?, 'html', ?)", []any{block, puckID, w.WriteID}},
+			{"INSERT INTO item_ids (id, type) VALUES (?, 'block')", []any{block}},
+			{`INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
+				VALUES (?, ?, NULL, 'k', ?, NULL, 0, ?, ?)`, []any{signetdb.NewID("bv"), block, html, seq, w.WriteID}},
+		} {
+			if _, err := w.ExecContext(ctx, q.sql, q.args...); err != nil {
+				return err
+			}
+		}
+		return searchindex.IndexPuckBlock(ctx, w, block)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

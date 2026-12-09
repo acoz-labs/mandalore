@@ -138,7 +138,7 @@ func TestTextPage(t *testing.T) {
 func TestItemRulesFindBrokenRows(t *testing.T) {
 	s := sqliteService(t).Typed()
 	nameBounty(t, s, orchard)
-	p, err := s.SavePuckIdempotent("puck-1", PuckWrite{Scope: &orchard, Title: str("Page"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>")}}})
+	p, err := s.SavePuckIdempotent("puck-1", PuckWrite{Scope: &orchard, Title: str("Page")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -126,10 +126,15 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			typed := s.Typed()
 			seedRecords(t, typed, 20)
 			seedItems(t, typed, 3)
+			// One canvas in each of two topics, so step 11 (one canvas per
+			// topic, #419) has nothing to change and the test sees step 7
+			// alone.
+			shed := Scope{Kind: "project", ID: "shed"}
+			nameBounty(t, s, shed)
 			var pucks []string
-			for i := range 2 {
-				r, err := typed.SavePuckIdempotent(fmt.Sprintf("drop-todos-puck-%d", i), PuckWrite{Scope: &orchard, Title: str(fmt.Sprintf("Page %d", i)),
-					Blocks: []BlockWrite{{Type: "html", HTML: str("<p>Kept</p>")}}})
+			for i, topic := range []Scope{orchard, shed} {
+				r, err := typed.SavePuckIdempotent(fmt.Sprintf("drop-todos-puck-%d", i), PuckWrite{Scope: &topic, Title: str(fmt.Sprintf("Page %d", i)),
+					Blocks: []BlockWrite{{Type: "board"}}})
 				if err != nil {
 					t.Fatal(err)
 				}

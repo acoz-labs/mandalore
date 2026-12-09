@@ -516,14 +516,6 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 	if err := tx.QueryRowContext(ctx, "SELECT value FROM signet_meta WHERE key = 'signet_id'").Scan(&id); err != nil || id != m.SignetID {
 		return invalid("signet_meta doesn't name the manifest's signet")
 	}
-	if err := memory.RebuildDerived(ctx, tx, id); err != nil {
-		return invalid("the history doesn't rebuild: %v", err)
-	}
-	// A save checks only its own record (#301), so an archive of a signet
-	// with a graph fault is refused here, before it becomes a live signet.
-	if err := memory.ValidateGraph(ctx, tx, id); err != nil {
-		return invalid("the history fails graph validation; check the source signet with mandalore signet check")
-	}
 	// The counts check covers every exported table, writes included.
 	for _, name := range names {
 		var n int
@@ -533,6 +525,21 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 		if n != m.Tables[name].Rows {
 			return invalid("table %s has %d rows after import, manifest says %d", name, n, m.Tables[name].Rows)
 		}
+	}
+	if err := memory.RebuildDerived(ctx, tx, id); err != nil {
+		return invalid("the history doesn't rebuild: %v", err)
+	}
+	// An archive from before step 11 gets the one-canvas migration, as an
+	// upgrade would (#419), after the counts check, since it adds rows.
+	if m.SchemaVersion < signetdb.OneCanvasStep {
+		if _, err := signetdb.OneCanvas(ctx, tx); err != nil {
+			return invalid("the pucks don't migrate to one canvas a bounty: %v", err)
+		}
+	}
+	// A save checks only its own record (#301), so an archive of a signet
+	// with a graph fault is refused here, before it becomes a live signet.
+	if err := memory.ValidateGraph(ctx, tx, id); err != nil {
+		return invalid("the history fails graph validation; check the source signet with mandalore signet check")
 	}
 	rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {

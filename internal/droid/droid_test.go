@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
@@ -1111,15 +1112,85 @@ func TestNoAnswerProbesAreCapped(t *testing.T) {
 	}
 }
 
-// puck saves a puck with one html block in the garden bounty and returns
-// its puck and block IDs.
+// puck saves a puck holding an html block, as 3.4 stored one, and returns
+// its puck and block IDs. Since 3.5 a puck is one board (#419) and no save
+// makes an html block, but findability still reads html pieces until it
+// moves to board text (#419 PR 3), so the block is written past puck_save,
+// in a bounty of its own (one canvas per bounty).
 func (f *fixture) puck(key, title, html string) (string, string) {
 	f.t.Helper()
-	r, err := f.m.Typed().SavePuckIdempotent(key, memory.PuckWrite{Scope: &garden, Title: &title, Blocks: []memory.BlockWrite{{Type: "html", HTML: &html}}})
+	scope := memory.Scope{Kind: "project", ID: "legacy-" + strings.ToLower(key)}
+	if _, err := f.m.NameScope(memory.ScopeLabelWrite{Scope: scope, Name: key, Description: "A synthetic bounty.", Reason: "Synthetic fixture"}); err != nil {
+		f.t.Fatal(err)
+	}
+	r, err := f.m.Typed().SavePuckIdempotent(key, memory.PuckWrite{Scope: &scope, Title: &title})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return r.PuckID, r.Blocks[0].BlockID
+	store, err := f.m.Store()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	block := signetdb.NewID("blk")
+	actor := "Synthetic Owner"
+	ctx := context.Background()
+	var device string
+	if err := store.DB().Reader().QueryRowContext(ctx, "SELECT device_id FROM devices ORDER BY device_id LIMIT 1").Scan(&device); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := store.DB().Write(ctx, signetdb.Provenance{DeviceID: device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+		var seq int64
+		if err := w.QueryRowContext(ctx, "UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = ? RETURNING seq", r.PuckID).Scan(&seq); err != nil {
+			return err
+		}
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES (?, ?, 'html', ?)", []any{block, r.PuckID, w.WriteID}},
+			{"INSERT INTO item_ids (id, type) VALUES (?, 'block')", []any{block}},
+			{`INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
+				VALUES (?, ?, NULL, 'j', ?, NULL, 0, ?, ?)`, []any{signetdb.NewID("bv"), block, html, seq, w.WriteID}},
+		} {
+			if _, err := w.ExecContext(ctx, q.sql, q.args...); err != nil {
+				return err
+			}
+		}
+		return searchindex.IndexPuckBlock(ctx, w, block)
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return r.PuckID, block
+}
+
+// editHTML writes a new version of an html block f.puck planted, as 3.4's
+// puck_save did, and reindexes it.
+func (f *fixture) editHTML(block, html string) {
+	f.t.Helper()
+	store, err := f.m.Store()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	actor := "Synthetic Owner"
+	ctx := context.Background()
+	var device string
+	if err := store.DB().Reader().QueryRowContext(ctx, "SELECT device_id FROM devices ORDER BY device_id LIMIT 1").Scan(&device); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := store.DB().Write(ctx, signetdb.Provenance{DeviceID: device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
+		var seq int64
+		if err := w.QueryRowContext(ctx, `UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = (SELECT puck_id FROM puck_blocks WHERE block_id = ?) RETURNING seq`, block).Scan(&seq); err != nil {
+			return err
+		}
+		if _, err := w.ExecContext(ctx, `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
+			SELECT ?, block_id, version_id, position, ?, NULL, 0, ?, ? FROM block_versions v WHERE block_id = ?
+			AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, signetdb.NewID("bv"), html, seq, w.WriteID, block); err != nil {
+			return err
+		}
+		return searchindex.IndexPuckBlock(ctx, w, block)
+	}); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // findability (#312 PR 8): the trigger queues the newest unlabelled puck
@@ -1171,14 +1242,7 @@ func TestFindability(t *testing.T) {
 		}
 	}
 	// The shed's block changes before the report: its label is stale.
-	shed := "<p>The shed door was planed and closes now.</p>"
-	p2, err := f.m.Puck(pieceOwnerPuck(t, f, other))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.m.Typed().SavePuckIdempotent("findability-puck-0003", memory.PuckWrite{PuckID: p2.PuckID, Blocks: []memory.BlockWrite{{BlockID: other, BaseVersion: p2.Blocks[0].VersionID, HTML: &shed}}}); err != nil {
-		t.Fatal(err)
-	}
+	f.editHTML(other, "<p>The shed door was planed and closes now.</p>")
 	out, err := Report(m, "droid-a", job.ID, []Action{
 		{Kind: KindLabel, ItemID: block + "#0", Label: "Raised bed timber: cedar planks"},
 		{Kind: KindLabel, ItemID: block + "#1", Label: "Watering: drip irrigation"},
@@ -1222,28 +1286,13 @@ func TestFindability(t *testing.T) {
 	if hits, _ := f.m.SearchPucks("fixed", nil, 10); len(hits) != 1 {
 		t.Fatalf("the shed's label: %+v", hits)
 	}
-	p2, _ = f.m.Puck(p2.PuckID)
-	edited := "<p>The shed has a new roof.</p>"
-	if _, err := f.m.Typed().SavePuckIdempotent("findability-puck-0004", memory.PuckWrite{PuckID: p2.PuckID, Blocks: []memory.BlockWrite{{BlockID: other, BaseVersion: p2.Blocks[0].VersionID, HTML: &edited}}}); err != nil {
-		t.Fatal(err)
-	}
+	f.editHTML(other, "<p>The shed has a new roof.</p>")
 	if hits, _ := f.m.SearchPucks("fixed", nil, 10); len(hits) != 0 {
 		t.Errorf("a changed block keeps its old label: %+v", hits)
 	}
 	if n, _ := f.m.UnlabelledPuckPieceCount(); n != 3 {
 		t.Errorf("unlabelled pieces after the revert and the edit: %d", n)
 	}
-}
-
-// pieceOwnerPuck is a block's puck.
-func pieceOwnerPuck(t *testing.T, f *fixture, block string) string {
-	t.Helper()
-	store, _ := f.m.Store()
-	var puck string
-	if err := store.DB().Reader().QueryRow("SELECT puck_id FROM puck_blocks WHERE block_id = ?", block).Scan(&puck); err != nil {
-		t.Fatal(err)
-	}
-	return puck
 }
 
 // A findability report's labels don't count against the job's revision
@@ -1323,11 +1372,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 		job2, _ = Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
 	}
 	label(job2.ID, "droid-b", "Pond life")
-	p, _ := f.m.Puck(puck)
-	edited := "<p>Newts too.</p>"
-	if _, err := f.m.Typed().SavePuckIdempotent("findability-rev-edit", memory.PuckWrite{PuckID: puck, Blocks: []memory.BlockWrite{{BlockID: block, BaseVersion: p.Blocks[0].VersionID, HTML: &edited}}}); err != nil {
-		t.Fatal(err)
-	}
+	f.editHTML(block, "<p>Newts too.</p>")
 	if r, err := Revert(f.owner(), job2.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
 		t.Fatalf("revert after an edit: %+v %v", r, err)
 	}

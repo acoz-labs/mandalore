@@ -136,17 +136,16 @@ func boardSeq(t *testing.T, s *Service, puck string) int64 {
 func TestBoardRefusals(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	r, err := s.Typed().SavePuckIdempotent("board-refuse-0000", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board"}, {Type: "html", HTML: str("<p>x</p>")}}})
+	r, err := s.Typed().SavePuckIdempotent("board-refuse-0000", PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	puck, board, html := r.PuckID, r.Blocks[0].BlockID, r.Blocks[1].BlockID
+	puck, board := r.PuckID, r.Blocks[0].BlockID
 	raws, checked := agentScene(bel("a", 1, 0, 0, false))
 	one := int64(1)
 	for name, w := range map[string]BlockWrite{
 		"no base_seq":         {BlockID: board, Elements: raws, Board: checked},
 		"base_seq in future":  {BlockID: board, BaseSeq: func() *int64 { n := int64(99); return &n }(), Elements: raws, Board: checked},
-		"elements on html":    {BlockID: html, BaseSeq: &one, Elements: raws, Board: checked},
 		"unchecked elements":  {BlockID: board, BaseSeq: &one, Elements: raws},
 		"listed twice":        {BlockID: board, BaseSeq: &one, Elements: append(raws, raws...), Board: append(checked, checked...)},
 		"html on a board":     {Type: "board", HTML: str("<p>x</p>")},
@@ -155,9 +154,6 @@ func TestBoardRefusals(t *testing.T) {
 		if _, err := s.Typed().SavePuckIdempotent("board-refuse-"+strings.ReplaceAll(name, " ", "-"), PuckWrite{PuckID: puck, Blocks: []BlockWrite{w}}); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
-	}
-	if _, err := s.ApplyBoardEdits(puck, html, []BoardElement{bel("a", 1, 1, 1, false)}, nil); !errors.Is(err, ErrInvalidInput) {
-		t.Errorf("page edit on an html block: %v", err)
 	}
 	if _, err := s.ApplyBoardEdits(puck, board, []BoardElement{bel("a", 1, 0, 1, false)}, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Errorf("page element without a version: %v", err)
@@ -415,7 +411,7 @@ func TestBoardReadThenOthersChangeEveryKeptElement(t *testing.T) {
 		n++
 		raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false), bel("d", 4, 0, 0, false),
 			bel("f", 6, 0, 0, false), bel("z", 9, 0, 0, false))
-		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("board-readkept-%04d", n), PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("board-readkept-%04d", n), PuckWrite{Scope: freshBounty(t, s, fmt.Sprintf("readkept-%d", n)), Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,7 +494,7 @@ func TestBoardDeleteAllCountsDeletesSent(t *testing.T) {
 	board := func(page ...BoardElement) (string, func(partial bool, els ...BoardElement) (PuckReceipt, error)) {
 		n++
 		raws, checked := agentScene(bel("a", 1, 0, 0, false), bel("b", 2, 0, 0, false), bel("c", 3, 0, 0, false))
-		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("board-delall-%04d", n), PuckWrite{Scope: &orchard, Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+		r, err := s.Typed().SavePuckIdempotent(fmt.Sprintf("board-delall-%04d", n), PuckWrite{Scope: freshBounty(t, s, fmt.Sprintf("delall-%d", n)), Title: str("Board"), Blocks: []BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 		if err != nil {
 			t.Fatal(err)
 		}

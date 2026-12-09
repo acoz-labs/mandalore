@@ -40,13 +40,15 @@ func TestRemovalCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := func(key, id string) PuckReceipt {
-		return savePuck(t, s, "rm-puck-"+key, PuckWrite{Scope: &orchard, Title: str(key), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), Cites: &[]CiteWrite{{ChaincodeID: id}}}}})
+		return savePuck(t, s, "rm-puck-"+key, PuckWrite{Scope: freshBounty(t, s, "rm-"+key), Title: str(key), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: id}}}}})
 	}
 	blocks("block", block)
 	a := blocks("archived", archived)
 	savePuck(t, s, "rm-puck-archive", PuckWrite{PuckID: a.PuckID, Archived: ptrTo(true)})
 	rb := blocks("removed-block", removedBlock)
-	savePuck(t, s, "rm-puck-remove", PuckWrite{PuckID: rb.PuckID, Blocks: []BlockWrite{{BlockID: rb.Blocks[0].BlockID, BaseVersion: rb.Blocks[0].VersionID, Remove: true}}})
+	// The board's current version cites nothing (a board can't be
+	// removed since #419).
+	savePuck(t, s, "rm-puck-remove", PuckWrite{PuckID: rb.PuckID, Blocks: []BlockWrite{{BlockID: rb.Blocks[0].BlockID, BaseVersion: rb.Blocks[0].VersionID, Cites: &[]CiteWrite{}}}})
 	removeChaincode(t, s, removed)
 
 	ids := func(now time.Time) []string {
@@ -108,7 +110,7 @@ func TestRemovalCandidatesFollowState(t *testing.T) {
 	if _, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: r.RecordID, ContentHeads: st.ContentHeads, VisibilityHeads: st.VisibilityHeads, Reason: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	p := savePuck(t, s, "follow-puck-0001", PuckWrite{Scope: &orchard, Title: str("P"), Blocks: []BlockWrite{{Type: "html", HTML: str("<p>x</p>"), Cites: &[]CiteWrite{{ChaincodeID: puck}}}}})
+	p := savePuck(t, s, "follow-puck-0001", PuckWrite{Scope: &orchard, Title: str("P"), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: puck}}}}})
 	savePuck(t, s, "follow-puck-0002", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(true)})
 	cited := func(id string) bool {
 		st, err := s.RemovalState(id)

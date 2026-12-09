@@ -27,8 +27,7 @@ func captureText(t *testing.T, e *oauthEnv, key, text string) map[string]any {
 
 // The chain-code page: sign-in first, then the text as escaped text with
 // the cited range marked, captures, the claimed URL marked as claimed, a
-// download link, the scriptless policy; a cite in a block links to it
-// only when the block's version cites that chain code.
+// download link, the scriptless policy.
 func TestChaincodePage(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "chainpage")
 	e := startOAuth(t, sig)
@@ -41,10 +40,6 @@ func TestChaincodePage(t *testing.T) {
 	got := tool(t, e, "get", map[string]any{"id": rec["record_id"]})
 	cites := got["citations"].(map[string]any)[rec["id"].(string)].(map[string]any)["citations"].([]any)
 	cit := cites[0].(map[string]any)["citation_id"].(string)
-	p := tool(t, e, "puck_save", map[string]any{"request_id": "chain-page-0000004", "puck": map[string]any{"scope": orchardScope, "title": "Grafting", "blocks": []any{
-		map[string]any{"type": "html", "html": `<p>Graft <cite data-chaincode="` + id + `">the guide</cite> not <cite data-chaincode="` + other + `">this</cite>.</p>`,
-			"cites": []any{map[string]any{"chaincode_id": id}}},
-	}}})
 	e.enrollOwner(t)
 	path := "/c/" + id
 	if r, body := get(t, e.agent, path); r.StatusCode != 200 || strings.Contains(body, "Grafting") || !strings.Contains(body, "Sign in with your owner passkey") {
@@ -77,11 +72,6 @@ func TestChaincodePage(t *testing.T) {
 			t.Errorf("%s: %d", p, r.StatusCode)
 		}
 	}
-	// The puck links the cited chain code and leaves the other bare.
-	_, puckPage := get(t, e.browser, "/p/"+p["puck_id"].(string))
-	if !strings.Contains(puckPage, `<cite data-chaincode="`+id+`"><a class="cite-link" href="/c/`+id+`?cit=cit-`) || strings.Contains(puckPage, `href="/c/`+other) {
-		t.Fatalf("cite links: %s", puckPage)
-	}
 }
 
 // A chain code ID in two served signets is refused on its page, never
@@ -103,8 +93,7 @@ func TestDuplicateChaincodeAcrossSignets(t *testing.T) {
 }
 
 // get shows as many of a version's citations as fit, with their count,
-// and citation_offset reads the rest; a block's get does the same beside
-// its HTML.
+// and citation_offset reads the rest; a board's get pages them too.
 func TestCitationsPageInGet(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "citepage")
 	e := startOAuth(t, sig)
@@ -148,16 +137,19 @@ func TestCitationsPageInGet(t *testing.T) {
 		t.Fatalf("read %d of 20 citations", len(seen))
 	}
 	p := toolUnescaped(t, e, "puck_save", map[string]any{"request_id": "cite-page-00000003", "puck": map[string]any{"scope": orchardScope, "title": "Angles", "blocks": []any{
-		map[string]any{"type": "html", "html": "<p>" + strings.Repeat("Angles. ", 2000) + "</p>", "cites": cites}}}})
+		map[string]any{"type": "board", "cites": cites}}}})
 	block := p["blocks"].([]any)[0].(map[string]any)
 	got := tool(t, e, "get", map[string]any{"id": block["block_id"]})["block"].(map[string]any)
-	if c := got["citations"].(map[string]any); c["count"].(float64) != 20 || len(c["citations"].([]any)) == 20 {
-		t.Fatalf("block citations %v", c["count"])
+	// With no HTML beside them, a board's twenty citations fit one read
+	// (#419); the block's paging stays for a version that wouldn't.
+	if c := got["citations"].(map[string]any); c["count"].(float64) != 20 || len(c["citations"].([]any)) != 20 {
+		t.Fatalf("block citations %v of %v", len(c["citations"].([]any)), c["count"])
 	}
 }
 
-// Receipts name citations a carry dropped, a replay included; a board's
-// elements-only change can't take cites.
+// memory_save's receipt names citations a carry dropped, a replay
+// included; a board's elements-only change can't take cites. (A board's
+// version takes cites only by replacing them, so puck_save carries none.)
 func TestDroppedCitationsInReceipts(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "citedrop")
 	e := startOAuth(t, sig)
@@ -166,8 +158,8 @@ func TestDroppedCitationsInReceipts(t *testing.T) {
 	rec := tool(t, e, "memory_save", map[string]any{"request_id": "cite-drop-00000002", "record": map[string]any{
 		"kind": "decision", "summary": "Bare-root in winter", "body": "Plant then.", "basis": "user-direction", "reason": "Synthetic", "scope": orchardScope}, "cites": cites})
 	p := tool(t, e, "puck_save", map[string]any{"request_id": "cite-drop-00000003", "puck": map[string]any{"scope": orchardScope, "title": "Planting", "blocks": []any{
-		map[string]any{"type": "html", "html": "<p>Bare-root.</p>", "cites": cites}, map[string]any{"type": "board"}}}})
-	html, board := p["blocks"].([]any)[0].(map[string]any), p["blocks"].([]any)[1].(map[string]any)
+		map[string]any{"type": "board", "cites": cites}}}})
+	board := p["blocks"].([]any)[0].(map[string]any)
 	g := e.server.signets["/mcp"]
 	store, _ := g.memory.Store()
 	actor := "Synthetic Owner"
@@ -185,14 +177,6 @@ func TestDroppedCitationsInReceipts(t *testing.T) {
 	for range 2 {
 		if r := tool(t, e, "memory_save", fix); asJSON(r["dropped_citations"]) != `["`+id+`"]` {
 			t.Fatalf("memory_save receipt %v", r)
-		}
-	}
-	change := map[string]any{"request_id": "cite-drop-00000005", "puck": map[string]any{"puck_id": p["puck_id"], "blocks": []any{
-		map[string]any{"block_id": html["block_id"], "base_version": html["version_id"], "html": "<p>Bare-root, in winter.</p>"}}}}
-	for range 2 {
-		r := tool(t, e, "puck_save", change)
-		if got := r["blocks"].([]any)[0].(map[string]any); asJSON(got["dropped_citations"]) != `["`+id+`"]` {
-			t.Fatalf("puck_save receipt %v", r)
 		}
 	}
 	raw, _ := json.Marshal(map[string]any{"request_id": "cite-drop-00000006", "puck": map[string]any{"puck_id": p["puck_id"], "blocks": []any{

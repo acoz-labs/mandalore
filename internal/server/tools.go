@@ -390,6 +390,10 @@ func saveFailure(err error) api.Envelope {
 		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
 		return out
 	}
+	if exists := (*memory.PuckExistsError)(nil); errors.As(err, &exists) {
+		out := api.Failure("puck.exists", exists.Error()+"; nothing was saved.", false)
+		return out
+	}
 	if stale := (*memory.StaleBlockError)(nil); errors.As(err, &stale) {
 		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
 		current := stale.Current

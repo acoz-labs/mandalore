@@ -62,6 +62,11 @@ Document any required deviation in `docs/development.md`.
   open proposals outside the repository, for
   `MANDALORE_DROID_TIMING=1 MANDALORE_PROPOSALS_SIGNET=DIR go test
   ./internal/droid -run TestOneTimeStepCost`.
+- `bin/puck-migration-fixture` regenerates the 3.4.0 pucks fixture
+  (`internal/memory/testdata/v3.4.0-pucks`: a schema 10 signet and its
+  export, with pucks in every shape 3.4 allowed) from v3.4.0's own code in
+  a temporary worktree, for the one-canvas migration's tests (#419). Its
+  generator test lives in that testdata folder, which Go doesn't build.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and
   silently misses matches.
 - List ignored or untracked files with the pathspec `':!.mandalore'`, which
@@ -572,6 +577,15 @@ Document any required deviation in `docs/development.md`.
 - `board_changes` takes one write of an element per sequence number, so a
   rule that repairs elements a write touches (the label pair rule) runs on
   the merged board in memory before anything is stored (#419).
+- A test that compares answers with a base release's recording
+  (`prime-from-base.golden`) can't re-record it, since the base is history.
+  When a rule changes what the base fixture can hold (one canvas a bounty,
+  #419), build the fixture within the rule and reduce the base answer by a
+  named transform the test documents (`asOneCanvas`, beside
+  `withoutEmptyProposals`). The recordings a test can rewrite
+  (`MANDALORE_UPDATE_GOLDEN=1`, the `unchanged-from-*.golden` files) are
+  re-recorded instead, with every changed span read and named in the
+  test's comment.
 - Excalidraw's `restoreElements(…, {repairBindings: true})` changes
   elements in place at the same version; the page restores without it
   and the server applies the label pair rule instead (#419).

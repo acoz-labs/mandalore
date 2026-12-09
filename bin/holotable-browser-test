@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The opt-in real-browser test of the puck page (docs/development.md): the
-# hostile-HTML table in the locally installed Chrome, as shipped and with
-# each layer alone. Not part of bin/ci. Needs Node (pinned in mise.toml)
+# The opt-in real-browser test of the puck page (docs/development.md): its
+# boards with the real Excalidraw, and the chain-code page's hostile text
+# as shipped and with each layer alone, in the locally installed Chrome.
+# Not part of bin/ci. Needs Node (pinned in mise.toml)
 # and Chrome (CHROME_PATH, default the macOS install). Installs its tooling
 # from web/holotable's lockfile with no install scripts.
 set -euo pipefail

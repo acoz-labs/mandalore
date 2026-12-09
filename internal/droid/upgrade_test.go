@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -89,9 +90,9 @@ func (o *oldSignet) state(t *testing.T, proposal string) (state, decided string)
 // write's author, via system; a second pass does nothing.
 func TestOneTimeStepAppliesOrLapsesEveryProposal(t *testing.T) {
 	o := openOldSignet(t)
-	// Opening upgraded it to schema 10, leaving the snapshot rollback
-	// restores.
-	if snaps, _ := filepath.Glob(o.path + ".pre-v10-*"); len(snaps) != 1 {
+	// Opening upgraded it to the latest schema, leaving the snapshot
+	// rollback restores (named for the schema it goes to).
+	if snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", o.path, len(signetdb.Kind.Steps))); len(snaps) != 1 {
 		t.Errorf("upgrade snapshots: %v", snaps)
 	}
 	guideBefore := readRecordState(t, o.m, o.ids["record:guide"])
