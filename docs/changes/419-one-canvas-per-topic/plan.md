@@ -11,7 +11,8 @@ in 3.4.0 are reproduced in a real browser and fixed. Release target 3.5.0.
 ## Decisions
 
 The requester's rulings (2026-12-08), the reviewer's read-only prep
-(H1–H6, M1–M5, L1–L3) and the reproductions below settle these.
+(H1–H6, M1–M5, L1–L3), plan review round 1, the lead's rulings within
+the requester's, and the reproductions below settle these.
 
 - **Several board blocks in one puck (H1):** the first board block by
   position is the canvas; later board blocks are archived (a removal
@@ -21,24 +22,38 @@ The requester's rulings (2026-12-08), the reviewer's read-only prep
   board becomes the canvas; a topic with no board at all gets an empty
   canvas added to its newest puck. "Newest" is the puck's creation write
   time, then its ID. Every other unarchived puck in the topic is archived.
-  One canvas per topic counts only unarchived pucks: unarchiving a puck in
-  a topic that has an unarchived one is refused (`puck.exists`, naming the
-  canvas).
+- **Every puck is board-only (review H1, the lead's ruling):** the
+  migration retires the non-canvas blocks (HTML, record, and board blocks
+  after the first by position) of every puck, archived or not, so history
+  keeps them and no puck anywhere has a live non-board block. In an
+  archived puck the canvas is its first live board block, if it has one.
+- **Unarchive runs the one-canvas rule:** unarchiving a puck in a topic
+  that has an unarchived puck is refused (`puck.exists`, naming the
+  canvas); otherwise it succeeds, and a puck with no live board gets an
+  empty board in the same write. So unarchiving can't bring back HTML,
+  record or several boards: the migration already retired them.
 - **Concurrent creates (H2):** every puck write runs in one SQLite write
   transaction (`BEGIN IMMEDIATE`, `internal/signetdb`), and the
   one-per-topic check runs inside it, so two agents, or the CLI beside the
   server, are serialised by SQLite's write lock and the second sees the
   first. `CheckDB` (the start-time and daily database check, and import)
-  also reports any topic with two unarchived pucks or a puck with a live
-  non-board block, so a breach can't stay silent.
-- **A second `puck_save` for a topic (ruling 7):** returns the existing
-  canvas, applies the save's changes to it, and says so in the receipt
-  (`existing: true` and a note naming the puck).
+  also reports two rules, so a breach can't stay silent: a topic with two
+  unarchived pucks (reading unarchived pucks only), and any puck, archived
+  or not, with a live non-board block or more than one live board block
+  (reading every puck).
+- **A second `puck_save` for a topic (ruling 7, review M4):** returns the
+  existing canvas and says so in the receipt (`existing: true` and a note
+  naming the puck). The agent never read that canvas, so any elements it
+  sent go in as a partial write: nothing is deleted for being left out,
+  an element sent with `isDeleted: true` is checked by #357's blind-write
+  refusal as any write is, and a conflict is reported as usual. A
+  different `title` is not applied: the canvas keeps its title, and the
+  note says the title was kept (renaming is a save that names the puck).
 - **Schema step 11 (M1):** the migration is a schema step, so it runs once
-  under the upgrade's snapshot. Rollback to 3.4.x is that pre-upgrade
-  snapshot (named for the schema it goes to: `signet.db.pre-v12-…` for
-  3.5.0, which also has step 12), losing writes since; the release notes
-  say so.
+  under the upgrade's snapshot. Rollback to 3.4.x is the pre-3.5.0
+  snapshot taken at the upgrade, before step 11 (named for the schema it
+  goes to, `signet.db.pre-v12-…`, and covering steps 11 and 12), losing
+  writes since; the release notes say so.
   Without a step, 3.4.x would open the signet and could write HTML blocks
   and second pucks again.
 - **Old archives (H3, ruling 3):** import of a 3.0–3.4 archive runs the
@@ -53,11 +68,10 @@ The requester's rulings (2026-12-08), the reviewer's read-only prep
 - **Findability (H6, ruling 5):** board text and frame names become the
   puck's search pieces, one piece per frame (named by the frame) and one
   for text outside frames. Before any code, step 1 measures the cost
-  through the real page edit path: reindexing inline on each edit batch
-  against reindexing once per board after edits settle. The plan's
-  default is the second (a dirty mark in the write, the pieces rebuilt by
-  upkeep at most every 30 s per board); the measurement decides and goes
-  to the lead. The droid's staleness check moves from the block version
+  through the real page edit path, reindexing inline on each edit batch
+  against reindexing once per board after edits settle, and sends both to
+  the lead. The requester chose the second: a dirty mark in the write,
+  the pieces rebuilt by upkeep at most every 30 s per board. The droid's staleness check moves from the block version
   to a hash of the piece's text.
 - **The HTML sanitizer (H4):** its link rule is the one other user (board
   element links, through `board.Check`). The rule moves, unchanged, into
@@ -72,11 +86,24 @@ The requester's rulings (2026-12-08), the reviewer's read-only prep
   ID opens a preview panel on the page (summary, body as text, kind,
   state, citations linking `/c/<chaincode>`). The panel reads
   `GET /p/<puck>/records/<record-id>`: the owner session, as the event
-  stream; the record looked up only in the puck's own signet; a withdrawn
-  record shows only that it was withdrawn, a missing one that it isn't in
-  this signet; no CORS; the host and Origin checks the other `/p/` paths
+  stream; signed out it answers a bare 401, never the sign-in page that
+  `/p/<puck>` itself serves; the record is looked up only in the puck's
+  own signet; no CORS; the host and Origin checks the other `/p/` paths
   have. It sits under `/p/`, which the web firewall already allows: no new
-  path prefix. The PR and release notes still list it.
+  path prefix. The PR and release notes still list it. What the panel
+  shows, by the record's state (review M7):
+  - withdrawn, by anyone (the owner, an agent, or a droid's direct
+    change): only that it was withdrawn, with no summary or body;
+  - missing (not in this signet): only that it isn't in this signet;
+  - content or visibility conflict: every current head, with a conflict
+    note, as the 3.4 record block did;
+  - move conflict (placed in more than one bounty): the record, with a
+    note that its placement is in conflict;
+  - a foundling (not yet placed in a bounty): the record, with a note
+    that it is unplaced.
+  Citation links carry the citation (`/c/<chaincode>?cit=<citation>`),
+  which the chain-code page reads to mark the cited range; a chain code
+  hidden by a droid shows on its page as it does today.
 - **Frames and record refs (M4):** `get` on a puck takes an optional
   `frame` and returns that frame's elements; any board read pages by
   element (a `cursor`), with `seq` to detect a change between pages.
@@ -92,13 +119,30 @@ The requester's rulings (2026-12-08), the reviewer's read-only prep
 - **The page (M3):** `/p/<puck>` is the canvas filling the window, with
   Excalidraw's toolbar, zoom, library and export as image
   (`saveAsImage: true`). Still off: export to Excalidraw's backend
-  (`onExportToBackend` unset), AI tools, embeds, loading a scene file and
-  saving to a file. The library holds the browser's own items; browsing
-  Excalidraw's public library site is removed from the UI if Excalidraw
-  allows it, and otherwise is a navigation in a new tab, which loads
-  nothing into the page. The browser test proves export as PNG and SVG
-  works under the unchanged policy with no worker and no off-server
-  request.
+  (`onExportToBackend` unset), AI tools, embeds, and the `.excalidraw`
+  file menu only (`canvasActions.loadScene` and `saveToActiveFile`: open
+  and save a scene file).
+- **Images stay on (requester's ruling, review M2):** the image tool
+  (`tools.image: true`), paste and drop all keep working. Turning off the
+  scene-file menu doesn't touch them: Excalidraw inserts images through
+  its own image path, not the scene loader. Images keep the existing
+  checks (PNG, JPEG, WebP or GIF by their bytes, at most 5 MiB, header
+  dimensions checked before decoding) and the unchanged
+  `img-src 'self' data: blob:`.
+- **The library (review M1, the lead's ruling):** it holds the browser's
+  own items. "Browse libraries" (which opens Excalidraw's public library
+  site with the page's origin and path as its referrer) and "Publish
+  library" (which posts the chosen items to Excalidraw's library backend)
+  are removed from the UI. Excalidraw 0.18.1 has no option for either, so
+  the build removes them the way it already patches Excalidraw (a change
+  applied exactly once, checked by `bin/vendor-holotable`), with a page
+  stylesheet rule as the fallback if a build patch can't reach them. The
+  page policy's `connect-src 'self'` stays as a second layer, not the
+  protection. The browser test opens the library menu, clicks every entry
+  and fails on any off-server request or navigation, including a new tab.
+- **Export as image** is proven in the browser test: PNG and SVG export
+  work under the unchanged policy, with no worker, no off-server request
+  and no policy violation.
 - **Arrowheads:** not a bug (the agent-written arrows had no
   `endArrowhead`). The renderer keeps one open chevron for every head type
   and the release notes say so (L3).
@@ -107,6 +151,13 @@ The requester's rulings (2026-12-08), the reviewer's read-only prep
   container's re-measure); an idle page, alone or beside a second page on
   the same canvas, changes `seq` by 0 over 30 s. Measured in the real
   browser test and stated in the PR.
+- **If the sustained idle rise isn't pinned (review M3):** should step 1
+  not reproduce the reported hundreds of saves, PR 1 says so plainly,
+  doesn't claim that rise fixed, and claims only acceptance 4's bounds.
+  No fix may leave the page's copy of an element different from the
+  server's at the same or a higher version: a fix converges the two
+  copies (for example, the page adopts the server copy when only measured
+  fields differ), never just suppresses a send.
 - **#329** (rebase wording, the Go page model) is not folded in: the fixes
   are in the board module and are tested in Chrome, and the Go model does
   no binding repair. It is folded in only if code review finds the model
@@ -116,20 +167,28 @@ The requester's rulings (2026-12-08), the reviewer's read-only prep
 
 Chrome (headless, the pinned `puppeteer-core`) against the existing browser
 harness, on a synthetic board: an agent's ellipse and arrow, the owner
-double-clicks each and types a label, clicks away, reloads; then the
-requester's stored rows for the blank render. Logs are retained by the
-author ($RETAINED/repro-*.log).
+double-clicks each and types a label, clicks away, reloads; then an
+orphaned label seeded by an agent. Logs are retained by the author
+($RETAINED/repro-*.log). Six runs:
+
+- Runs 1–3 are not evidence about labels: the script's double-click never
+  opened Excalidraw's text editor, so nothing was typed. Run 1's idle
+  periods (30 s, no label) count for the idle row only.
+- Runs 4–6 opened the editor and typed both labels. Runs 4 and 6 idled
+  30 s between steps; run 5 idled 2 s. Run 6 had two pages open on the
+  board and stopped on a browser-protocol timeout after the arrow label,
+  before its reload, orphan and later idle checks.
 
 | Hypothesis | Result | Evidence |
 |---|---|---|
-| The page repairs bindings on a partial push (reviewer, from code) | **Confirmed** | After clicking away, the page's ellipse and arrow lost their `boundElements` entry at the same version while the server kept it; Excalidraw then stops drawing the label. Excalidraw 0.18.1's `restoreElements(…, {repairBindings: true})` drops a binding whose text isn't in the pushed elements, in place. Racy: seen in 2 of 4 runs. |
+| The page repairs bindings on a partial push (reviewer, from code) | **Confirmed** | After clicking away, the page's ellipse lost its `boundElements` entry for the new label at the same version while the server kept it, in 2 of the 3 runs that typed a label (runs 5 and 6); the arrow did too in run 5. Excalidraw then stops drawing the label. Excalidraw 0.18.1's `restoreElements(…, {repairBindings: true})` drops a binding whose text isn't in the pushed elements, in place. |
 | The page applies pushes while the text editor is open | **Partly confirmed** | Pushes aren't held while editing; the edited text survives (Excalidraw keeps it) but its container doesn't, which is the row above. |
-| The merge treats a container and its bound text as unrelated | **True, not the cause of the vanishing** | The server stores an orphan pair as given (a second text in the ellipse, unlisted). It is the cause of acceptance 2's inconsistent `get`, fixed by the server rule below. |
-| The page saves non-element state (selection, pointer, zoom) | **Rejected** | 30 s idle on one page: 0 saves, `seq` unchanged, in every run. |
-| Something else sends unchanged elements | **Found** | After a label edit the page also re-sent a text element nobody touched, at a new version (Excalidraw re-measures text); with two pages open one label cost 4 saves and `seq` +4. Two pages are the likely source of the reported idle rise. The sustained idle rise itself (hundreds of saves) isn't reproduced yet: step 1 continues with two pages, the orphan pair and font family 5 before the fix. |
-| The page loses `containerId` on reload | **Observed** | In one run the reloaded page showed the ellipse label with no `containerId` while the server had it, at the same version, so nothing re-sent it. Step 1 pins the mechanism. |
-| The renderer skips bound text | **Rejected** | It draws any live text. |
-| Why the stored rows rendered blank | **Cause found** | The renderer paints by fractional index, and Excalidraw gives a label an index before its container's (seen in the browser); a filled container then paints over its label (0 dark pixels where the label is). The requester's rows as given (unfilled ellipse) draw the label in both SVG and PNG, once per text, so the orphan draws twice. Font family 5 plays no part: the renderer draws all text in the Go font. |
+| The merge treats a container and its bound text as unrelated | **True, not the cause of the vanishing** | The server stored the seeded orphan as given (a second text in the ellipse, unlisted; run 4). It is the cause of acceptance 2's inconsistent `get`, fixed by the server rule below. |
+| The page saves non-element state (selection, pointer, zoom) | **Rejected** | One page left idle: 0 saves and `seq` unchanged in every idle period of runs 1, 4 and 6 (30 s each). |
+| Something else sends unchanged elements | **Found** | After a label edit the page also re-sent a text element nobody touched, at a new version (runs 5 and 6; Excalidraw re-measures text). With two pages open (run 6), one label cost 4 saves and `seq` +4. The sustained idle rise itself (hundreds of saves) isn't reproduced: step 1 continues with two pages, the orphan pair and font family 5 before any fix, under the rule in Decisions if it still isn't. |
+| The page loses `containerId` on reload | **Observed once** | In run 4 the reloaded page showed the ellipse label with no `containerId` while the server had it, at the same version, so nothing re-sent it. Step 1 pins the mechanism. |
+| The renderer skips bound text | **Rejected** | It draws any live text (code, and renders of the given rows). |
+| Why the stored rows rendered blank | **Cause found, pending the owner's confirmation** | The renderer paints by fractional index, and Excalidraw gives a label an index before its container's (seen in the browser); a filled container then paints over its label (0 dark pixels where the label is). The rows as given have no fill and draw the label in both SVG and PNG, once per text, so the orphan draws twice. The cause stands if the owner confirms the real ellipse was filled; it is asked. Font family 5 plays no part: SVG text is `Go, sans-serif` and PNG uses the embedded Go font, whatever `fontFamily` says. |
 | Arrowheads missing | **Rejected** | Not a bug (above). |
 
 ## Files that change
@@ -146,14 +205,22 @@ from it.
   never taken for an owner's change; hold pushes while a text or linear
   editor is open and apply them when it closes; on load, repair an orphan
   bound text (one whose container lists another live text) by deleting
-  it, as an owner's change, so the server converges; don't send a text
-  element whose only change is Excalidraw's re-measure of an unchanged
-  text (if step 1 confirms that as the churn).
+  it, as an owner's change, so the server converges; if step 1 confirms
+  Excalidraw's re-measure as the churn, converge the copies (the page
+  adopts the server copy when only measured fields differ) rather than
+  suppress the send.
 - `internal/holotable/board` and `internal/memory/board.go`: a pair rule
-  on every board write, agent or page: a live text naming a container
-  that lists another live text is stored as a tombstone (a new version);
-  a text naming a container that lists none is added to the container's
-  `boundElements` (a new container version). The receipt names repairs.
+  on every board write, agent or page, judged on the board as it stands
+  after the write's merge (review M5), never on the stored state before
+  it: a live text naming a container that lists another live text is
+  stored as a tombstone (a new version); a text naming a container that
+  lists none is added to the container's `boundElements` (a new container
+  version); a live text whose container is deleted or missing has its
+  `containerId` cleared (a new version), as Excalidraw's own repair does.
+  The receipt names repairs. Tests: one batch that deletes label A and
+  adds label B with the container listing B, in both orders (text before
+  container and after); a text whose container is deleted in the same
+  write.
   Re-recorded real 0.18.1 bound-text and arrow-label elements in
   `testdata/excalidraw-elements.json`, with `Normalized == false`
   asserted.
@@ -171,7 +238,7 @@ from it.
 - `internal/signetdb/schema.go`: step 11, the migration (below), plus the
   `CheckDB` rules; `internal/memory/schema_upgrade_test.go`
   (`stepIndexes`, `rollBack`) and the backup drill's hand rollback
-  (`stepSixTodos`).
+  (`stepSixTodos`). Step 11 adds no table.
 - `internal/portable`: import runs the step 11 migration on rows from an
   archive before schema 11.
 - `internal/memory/pucks.go`, `page.go`, `item_checks.go`: one puck per
@@ -186,14 +253,21 @@ from it.
 - `internal/holotable/holotable.go`, `assets/page.js`, `page.css`: block
   rendering, link labels and cite links go.
 - `web/holotable/hostile.json` and the layer-failure modes of the browser
-  test: removed with the HTML they tested.
+  test: removed with the HTML they tested. The board's hostile-text case
+  stays (review L3): a text element holding script-like text, which must
+  stay inert on the page (no canary request, no policy violation) and be
+  drawn as escaped text in both renders.
 
 **PR 3, frames, links and findability:**
 
 - `internal/server` (`get`, `puck_render`, `memory_save`), and
-  `internal/memory`: frame filter and paging, frame render, element refs
-  (schema step 12, `puck_ref_elements`, in `tablesAddedBy`), the record
-  preview path.
+  `internal/memory`: frame filter and paging, frame render, element refs,
+  the record preview path.
+- `internal/signetdb/schema.go`: step 12 adds `puck_ref_elements`, a
+  history table, with the same wiring as any (review L1): its key guard
+  (`AddKeyGuard`) and place in the history-table list
+  (`TestEveryGuardedTableRefusesReplace`), `tablesAddedBy[12]`,
+  `stepIndexes` and `rollBack`, and the backup drill's hand rollback.
 - `internal/searchindex` and `internal/droid`: board text and frame
   pieces, the hash-based staleness check, the job's text.
 - `web/holotable/board.jsx`: record links open the preview panel; other
@@ -212,8 +286,11 @@ from it.
   descriptions, `docs/repository.md` lessons, `bin/check-current-docs`
   if wording rules change.
 - `VERSION` 3.5.0 and `docs/releases/3.5.0.md`: migration counts, the
-  archived content, the rollback rule, the record preview path for the
-  firewall list, the chevron note.
+  archived content, the record preview path for the firewall list, the
+  chevron note, and rollback in these terms (review L2): copy the signet
+  before swapping the binary; to go back to 3.4.x, restore the snapshot
+  3.5.0 writes at its first start, before steps 11 and 12
+  (`signet.db.pre-v12-…`), losing writes since.
 
 ## The migration (step 11, and import)
 
@@ -225,11 +302,12 @@ updated or deleted).
    which gets a new empty board block. Topics whose pucks are all
    archived are left as they are.
 2. Every other unarchived puck in the topic gets an archived puck version.
-3. In the canvas puck, the first live board block by position stays; every
-   other live block (HTML, record, later boards) gets a removal version,
-   as step 7 retired to-do blocks, and the puck's sequence advances once.
-4. Archived pucks keep their blocks as they are: they aren't shown, and
-   unarchiving is refused while the topic has a canvas.
+3. In every puck, archived or not, the first live board block by position
+   stays; every other live block (HTML, record, later boards) gets a
+   removal version, as step 7 retired to-do blocks, and the puck's
+   sequence advances once.
+4. An archived puck may end with no live block. Unarchiving it later runs
+   the one-canvas rule and adds an empty board.
 5. HTML search rows of retired blocks are removed with them; their history
    stays readable through `get` on the block version.
 6. The step logs, and the release notes report, how many pucks were
@@ -248,8 +326,11 @@ rebuilding a guarded table would risk history for no change in behaviour.
    renderer goldens), then the page, server pair rule and renderer fixes.
 3. **PR 2:** migration tests on synthetic signets first (a multi-block
    puck; a topic with two pucks; a topic whose newest puck has no board;
-   an HTML-only topic; an archived puck; a 3.4 archive imported), then
-   step 11, the surface and the removals.
+   an HTML-only topic; an archived HTML-only puck, whose blocks are
+   retired; a topic whose pucks are all archived, followed by an
+   unarchive that gives a board-only canvas, then a refused second
+   unarchive; a 3.4 archive imported), then step 11, the surface and the
+   removals.
 4. **PR 3:** frames, refs (step 12), the preview path with its auth tests,
    findability.
 5. **PR 4:** the full-window page, Creed and docs, 3.5.0 notes and
@@ -288,7 +369,9 @@ Each PR leaves `bin/ci` green.
   away; the label stays, survives a reload, shows in a second page, and
   `get` returns exactly one text bound to the shape and listed in its
   `boundElements`. Same for an arrow label. Run 20 times in a row, since
-  the bug was racy.
+  the bug was racy; each run asserts that Excalidraw's text editor opened
+  and the label's text was typed before it checks anything else, so a
+  run that typed nothing fails instead of passing.
 - **Acceptance 2 (Chrome):** a scene seeded with an orphaned bound text
   shows the label once after load; `get` afterwards returns a consistent
   pair. A Go test of the server's pair rule covers agent writes.
@@ -298,15 +381,26 @@ Each PR leaves `bin/ci` green.
 - **Acceptance 4 (Chrome):** 30 s idle, one page and two pages: `seq`
   unchanged. A one-word edit: `seq` rises by at most 2.
 - **Acceptance 5:** create on first use; a second save returns the
-  existing canvas with `existing: true`; `html` and `record` blocks are
-  refused; unarchiving a second puck is refused; two concurrent creates
-  (server and CLI) leave one canvas.
+  existing canvas with `existing: true`, keeps its title, deletes nothing
+  it left out, and refuses a blind delete; `html` and `record` blocks are
+  refused; unarchiving a second puck is refused, and unarchiving a puck
+  with no board gives it an empty one; two concurrent creates (server and
+  CLI) leave one canvas.
 - **Acceptance 6:** a record link opens the preview for the owner;
-  signed out it is refused (401); a record of another signet is 404; a
-  withdrawn record shows only that; a record saved with a frame reference
-  is listed by `get` on the puck.
+  signed out the path answers a bare 401 (not the sign-in page); a record
+  of another signet is 404; a withdrawn record shows only that; conflict,
+  move-conflict and foundling records show with their notes; citation
+  links carry `?cit=`; a record saved with a frame reference is listed by
+  `get` on the puck.
 - **Acceptance 7:** the migration tests above, at step 11 and through
   import of a 3.4 archive, with the counts checked.
+- **Images (requester's condition):** in Chrome, an image inserted with
+  the toolbar and one pasted from the clipboard both survive a reload,
+  show in a second page, are returned by `get` and drawn by
+  `puck_render`, with no policy violation, worker or off-server request.
+- **The library:** the browser test clicks every library-menu entry and
+  fails on any off-server request or navigation; "Browse libraries" and
+  "Publish library" aren't there.
 - **Acceptance 8:** the existing convergence and freehand tests pass.
 - **Security pass (risky):** the policy string diff, the preview's auth
   tests, the moved link rule's tests (including record IDs and refusals),
@@ -319,6 +413,7 @@ Each PR leaves `bin/ci` green.
 ## Rollback
 
 Before release: revert the PRs. After release: reinstall 3.4.x and restore
-the pre-upgrade snapshot the upgrade writes (`signet.db.pre-v12-…`),
-losing writes made since the upgrade. Nothing is deleted by the migration, so content archived or
+the pre-3.5.0 snapshot the upgrade writes before step 11
+(`signet.db.pre-v12-…`, covering steps 11 and 12), losing writes made
+since the upgrade. Nothing is deleted by the migration, so content archived or
 retired by it can also be read back from history on 3.5.
