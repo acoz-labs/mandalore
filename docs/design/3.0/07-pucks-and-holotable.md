@@ -31,9 +31,10 @@ changed:
 - **Takeaways name their element:** `memory_save`'s `puck.element`
   (`puck_ref_elements`, schema step 12).
 - **Search** indexes a board's text, one piece per frame and one for text
-  outside frames, rebuilt by an upkeep task that runs every minute once
-  the board's first unindexed edit is 30 s old: an edit is searchable
-  within about 90 s, and a board is rebuilt at most once a minute.
+  outside frames, rebuilt by an upkeep task once the board's first
+  unindexed edit is 30 s old. The task runs every one to two minutes,
+  so an edit is searchable after about 30 s plus up to 2 minutes, and a
+  board is rebuilt every one to two minutes while it is being edited.
 - **Agents' element order and labels:** an element without an index keeps
   its stored one or gets one above the board's highest; an invalid or
   taken index is replaced; the server keeps a label's `containerId` and
