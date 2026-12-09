@@ -188,7 +188,7 @@ orphaned label seeded by an agent. Logs are retained by the author
 | Something else sends unchanged elements | **Found** | After a label edit the page also re-sent a text element nobody touched, at a new version (runs 5 and 6; Excalidraw re-measures text). With two pages open (run 6), one label cost 4 saves and `seq` +4. The sustained idle rise itself (hundreds of saves) isn't reproduced: step 1 continues with two pages, the orphan pair and font family 5 before any fix, under the rule in Decisions if it still isn't. |
 | The page loses `containerId` on reload | **Observed once** | In run 4 the reloaded page showed the ellipse label with no `containerId` while the server had it, at the same version, so nothing re-sent it. Step 1 pins the mechanism. |
 | The renderer skips bound text | **Rejected** | It draws any live text (code, and renders of the given rows). |
-| Why the stored rows rendered blank | **Cause found, pending the owner's confirmation** | The renderer paints by fractional index, and Excalidraw gives a label an index before its container's (seen in the browser); a filled container then paints over its label (0 dark pixels where the label is). The rows as given have no fill and draw the label in both SVG and PNG, once per text, so the orphan draws twice. The cause stands if the owner confirms the real ellipse was filled; it is asked. Font family 5 plays no part: SVG text is `Go, sans-serif` and PNG uses the embedded Go font, whatever `fontFamily` says. |
+| Why the stored rows rendered blank | **Cause confirmed** | The renderer paints by fractional index, and Excalidraw gives a label an index before its container's (seen in the browser); a filled container then paints over its label (0 dark pixels where the label is, in a synthetic render). The owner confirmed the real shape was filled (a solid fill, a non-transparent background) and that its bound label's index, and the orphan copy's, sorted before the shape's. The rows first given weren't the live elements: without a fill they draw the label in both SVG and PNG. Font family 5 plays no part: SVG text is `Go, sans-serif` and PNG uses the embedded Go font, whatever `fontFamily` says. |
 | Arrowheads missing | **Rejected** | Not a bug (above). |
 
 ## Files that change
@@ -224,9 +224,11 @@ from it.
   Re-recorded real 0.18.1 bound-text and arrow-label elements in
   `testdata/excalidraw-elements.json`, with `Normalized == false`
   asserted.
-- `internal/holotable/render`: draw each bound text right after its
-  container, centred in it (arrow labels at the arrow's midpoint), as
-  Excalidraw does; a single-frame render (the frame's box and the
+- `internal/holotable/render`: draw each text that names a container
+  (`containerId`) right after that container, centred in it (arrow labels
+  at the arrow's midpoint), as Excalidraw does, whether or not the
+  container lists it in `boundElements`, so a stored orphan is drawn on
+  top too; a single-frame render (the frame's box and the
   elements in it).
 - `web/holotable/browser-test.mjs` and the Go harness: acceptance 1, 2 and
   4 in Chrome, including two pages and a reload (below).
@@ -376,7 +378,10 @@ Each PR leaves `bin/ci` green.
   shows the label once after load; `get` afterwards returns a consistent
   pair. A Go test of the server's pair rule covers agent writes.
 - **Acceptance 3:** renderer goldens for a label centred in a filled
-  container whose index sorts first, an arrow label at the midpoint,
+  container whose index sorts first; an orphan (a text whose
+  `containerId` names a filled shape that doesn't list it in
+  `boundElements`, its index sorting first), asserted drawn on top of
+  its container in SVG and PNG; an arrow label at the midpoint,
   arrowheads, and one frame.
 - **Acceptance 4 (Chrome):** 30 s idle, one page and two pages: `seq`
   unchanged. A one-word edit: `seq` rises by at most 2.
