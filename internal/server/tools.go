@@ -35,7 +35,7 @@ var descriptions = map[string]string{
 type RememberInput struct {
 	RequestID string              `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
 	Record    memory.Write        `json:"record"`
-	Puck      *memory.PuckLink    `json:"puck,omitempty" jsonschema:"The puck (and optionally its block) this record's takeaway came from; get on the puck lists it."`
+	Puck      *memory.PuckLink    `json:"puck,omitempty" jsonschema:"The puck this record's takeaway came from, and optionally the frame or element on its board (element, an ID as get shows it); get on the puck lists it, marking an element since deleted."`
 	Cites     *[]memory.CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes (chaincode_capture) this revision relies on, at most 20. Omitted: a correction keeps its parents' citations; [] clears them."`
 	// DerivedFrom names the adopted item a takeaway comes from.
 	DerivedFrom *memory.DerivedFrom `json:"derived_from,omitempty" jsonschema:"The adopted item (search or get) this record's takeaway comes from, with the content_sha256 you read; a changed item is item.stale. The record keeps its own copy if the source changes or goes."`

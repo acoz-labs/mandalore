@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -211,15 +212,79 @@ func pucksBefore(t *testing.T) map[string]puckState {
 	return pucksIn(t, db)
 }
 
+// indexRows is the signet's search index rows other than puck pieces, by
+// row ID, and how many boards are still marked for their text.
+func indexRows(t *testing.T, path string) (map[int64]string, int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT rowid, item_id FROM search_items WHERE class <> 'puck'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var item string
+		if err := rows.Scan(&id, &item); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = item
+	}
+	marked := 0
+	_ = db.QueryRow("SELECT count(*) FROM board_text_dirty").Scan(&marked)
+	return out, marked
+}
+
+func openRO(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// reopen opens the signet as a service does, which checks its index.
+func reopen(t *testing.T, path string) {
+	t.Helper()
+	s, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: "device-laptop", Actor: "Owner", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// The first open after the one-canvas step rebuilds the boards' text, not
+// the whole search index (#419 PR 3 self-review M1): every board starts
+// marked, so the index check doesn't see them as missing, and the other
+// rows keep their row IDs.
 func TestOneCanvasMigrationByUpgrade(t *testing.T) {
 	before := pucksBefore(t)
 	path := oldPucksSignet(t)
+	rows, _ := indexRows(t, path)
+	if len(rows) == 0 {
+		t.Fatal("the fixture has no index rows to compare")
+	}
 	st, err := memory.OpenDB(path, memory.DBOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
 	checkOneCanvas(t, path, before)
+	if _, marked := indexRows(t, path); marked != count(t, openRO(t, path), "SELECT count(*) FROM puck_blocks WHERE type = 'board'") || marked == 0 {
+		t.Fatalf("the upgrade marked %d boards, not every one", marked)
+	}
+	reopen(t, path)
+	after, marked := indexRows(t, path)
+	if !maps.Equal(rows, after) || marked != 0 {
+		t.Fatalf("the upgrade's open rebuilt the index or left %d boards marked: %d rows before, %d after", marked, len(rows), len(after))
+	}
 }
 
 func TestOneCanvasMigrationByImport(t *testing.T) {
@@ -238,6 +303,14 @@ func TestOneCanvasMigrationByImport(t *testing.T) {
 		t.Fatalf("the fixture's archive is schema %d, not 3.4.0's 10", m.SchemaVersion)
 	}
 	checkOneCanvas(t, path, before)
+	rows, marked := indexRows(t, path)
+	if marked == 0 {
+		t.Fatal("the import left the merged boards unmarked")
+	}
+	reopen(t, path)
+	if after, marked := indexRows(t, path); !maps.Equal(rows, after) || marked != 0 {
+		t.Fatalf("the first open rebuilt the index or left %d boards marked", marked)
+	}
 }
 
 // The step records counts only when it changed something: a new signet

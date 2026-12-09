@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
-	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
@@ -1112,83 +1111,58 @@ func TestNoAnswerProbesAreCapped(t *testing.T) {
 	}
 }
 
-// puck saves a puck holding an html block, as 3.4 stored one, and returns
-// its puck and block IDs. Since 3.5 a puck is one board (#419) and no save
-// makes an html block, but findability still reads html pieces until it
-// moves to board text (#419 PR 3), so the block is written past puck_save,
-// in a bounty of its own (one canvas per bounty).
-func (f *fixture) puck(key, title, html string) (string, string) {
+// puck saves a puck in a bounty of its own (one canvas a bounty, #419)
+// whose board holds text, one text element per paragraph ("<p>…</p>"
+// in the fixtures' text marks them), with its search pieces built, and
+// returns its puck and board block IDs.
+func (f *fixture) puck(key, title, text string) (string, string) {
 	f.t.Helper()
-	scope := memory.Scope{Kind: "project", ID: "legacy-" + strings.ToLower(key)}
+	scope := memory.Scope{Kind: "project", ID: "board-" + strings.ToLower(key)}
 	if _, err := f.m.NameScope(memory.ScopeLabelWrite{Scope: scope, Name: key, Description: "A synthetic bounty.", Reason: "Synthetic fixture"}); err != nil {
 		f.t.Fatal(err)
 	}
-	r, err := f.m.Typed().SavePuckIdempotent(key, memory.PuckWrite{Scope: &scope, Title: &title})
+	raws, checked := textElements(text)
+	r, err := f.m.Typed().SavePuckIdempotent(key, memory.PuckWrite{Scope: &scope, Title: &title, Blocks: []memory.BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	store, err := f.m.Store()
-	if err != nil {
+	if err := f.m.FlushAllBoardText(); err != nil {
 		f.t.Fatal(err)
 	}
-	block := signetdb.NewID("blk")
-	actor := "Synthetic Owner"
-	ctx := context.Background()
-	var device string
-	if err := store.DB().Reader().QueryRowContext(ctx, "SELECT device_id FROM devices ORDER BY device_id LIMIT 1").Scan(&device); err != nil {
-		f.t.Fatal(err)
-	}
-	if _, err := store.DB().Write(ctx, signetdb.Provenance{DeviceID: device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
-		var seq int64
-		if err := w.QueryRowContext(ctx, "UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = ? RETURNING seq", r.PuckID).Scan(&seq); err != nil {
-			return err
-		}
-		for _, q := range []struct {
-			sql  string
-			args []any
-		}{
-			{"INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES (?, ?, 'html', ?)", []any{block, r.PuckID, w.WriteID}},
-			{"INSERT INTO item_ids (id, type) VALUES (?, 'block')", []any{block}},
-			{`INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
-				VALUES (?, ?, NULL, 'j', ?, NULL, 0, ?, ?)`, []any{signetdb.NewID("bv"), block, html, seq, w.WriteID}},
-		} {
-			if _, err := w.ExecContext(ctx, q.sql, q.args...); err != nil {
-				return err
-			}
-		}
-		return searchindex.IndexPuckBlock(ctx, w, block)
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-	return r.PuckID, block
+	return r.PuckID, r.Blocks[0].BlockID
 }
 
-// editHTML writes a new version of an html block f.puck planted, as 3.4's
-// puck_save did, and reindexes it.
-func (f *fixture) editHTML(block, html string) {
+// textElements are a board's text elements for text, one per paragraph:
+// what an agent sends, and the checked forms the server passes with it.
+func textElements(text string) ([]map[string]any, []memory.BoardElement) {
+	var raws []map[string]any
+	var checked []memory.BoardElement
+	paras := strings.Split(strings.NewReplacer("</p><p>", "\n").Replace(text), "\n")
+	for i, para := range paras {
+		para = strings.TrimSuffix(strings.TrimPrefix(para, "<p>"), "</p>")
+		id := fmt.Sprintf("text-%02d", i)
+		raw := map[string]any{"id": id, "type": "text", "x": 0, "y": 40 * i, "text": para, "originalText": para, "version": 1, "versionNonce": 1, "isDeleted": false}
+		js, _ := json.Marshal(raw)
+		raws = append(raws, raw)
+		checked = append(checked, memory.BoardElement{ID: id, Version: 1, Nonce: 1, JSON: string(js)})
+	}
+	return raws, checked
+}
+
+// editText changes a fixture board's text, as an agent's partial save
+// would, and rebuilds its pieces.
+func (f *fixture) editText(block, text string) {
 	f.t.Helper()
-	store, err := f.m.Store()
+	read, err := f.m.ReadBoard(block)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	actor := "Synthetic Owner"
-	ctx := context.Background()
-	var device string
-	if err := store.DB().Reader().QueryRowContext(ctx, "SELECT device_id FROM devices ORDER BY device_id LIMIT 1").Scan(&device); err != nil {
+	raws, checked := textElements(text)
+	seq := read.Seq
+	if _, err := f.m.Typed().SavePuckIdempotent("edit-"+block+"-"+fmt.Sprint(seq), memory.PuckWrite{PuckID: read.PuckID, Blocks: []memory.BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}}); err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := store.DB().Write(ctx, signetdb.Provenance{DeviceID: device, Actor: &actor, Via: signetdb.ViaCLI}, func(w *signetdb.Tx) error {
-		var seq int64
-		if err := w.QueryRowContext(ctx, `UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = (SELECT puck_id FROM puck_blocks WHERE block_id = ?) RETURNING seq`, block).Scan(&seq); err != nil {
-			return err
-		}
-		if _, err := w.ExecContext(ctx, `INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id)
-			SELECT ?, block_id, version_id, position, ?, NULL, 0, ?, ? FROM block_versions v WHERE block_id = ?
-			AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, signetdb.NewID("bv"), html, seq, w.WriteID, block); err != nil {
-			return err
-		}
-		return searchindex.IndexPuckBlock(ctx, w, block)
-	}); err != nil {
+	if err := f.m.FlushAllBoardText(); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -1242,7 +1216,7 @@ func TestFindability(t *testing.T) {
 		}
 	}
 	// The shed's block changes before the report: its label is stale.
-	f.editHTML(other, "<p>The shed door was planed and closes now.</p>")
+	f.editText(other, "<p>The shed door was planed and closes now.</p>")
 	out, err := Report(m, "droid-a", job.ID, []Action{
 		{Kind: KindLabel, ItemID: block + "#0", Label: "Raised bed timber: cedar planks"},
 		{Kind: KindLabel, ItemID: block + "#1", Label: "Watering: drip irrigation"},
@@ -1256,8 +1230,8 @@ func TestFindability(t *testing.T) {
 	if err != nil || len(hits) != 1 || hits[0].BlockID != block {
 		t.Fatalf("search by label: %+v %v", hits, err)
 	}
-	if n, _ := f.m.UnlabelledPuckPieceCount(); n != 1 {
-		t.Errorf("unlabelled pieces: %d, want the shed's", n)
+	if n, _ := f.m.UnlabelledPieceCounts(); n["puck"] != 1 {
+		t.Errorf("unlabelled pieces: %v, want the shed's", n)
 	}
 	// Only the shed's piece is queued next time.
 	f.now = f.now.Add(FindabilityEvery)
@@ -1286,12 +1260,12 @@ func TestFindability(t *testing.T) {
 	if hits, _ := f.m.SearchPucks("fixed", nil, 10); len(hits) != 1 {
 		t.Fatalf("the shed's label: %+v", hits)
 	}
-	f.editHTML(other, "<p>The shed has a new roof.</p>")
+	f.editText(other, "<p>The shed has a new roof.</p>")
 	if hits, _ := f.m.SearchPucks("fixed", nil, 10); len(hits) != 0 {
 		t.Errorf("a changed block keeps its old label: %+v", hits)
 	}
-	if n, _ := f.m.UnlabelledPuckPieceCount(); n != 3 {
-		t.Errorf("unlabelled pieces after the revert and the edit: %d", n)
+	if n, _ := f.m.UnlabelledPieceCounts(); n["puck"] != 3 {
+		t.Errorf("unlabelled pieces after the revert and the edit: %v", n)
 	}
 }
 
@@ -1305,14 +1279,14 @@ func TestFindabilityLimits(t *testing.T) {
 	var actions []Action
 	for i := range FindabilityBatch {
 		_, block := f.puck(fmt.Sprintf("findability-limit-%04d", i), fmt.Sprintf("Page %d", i), fmt.Sprintf("<p>Synthetic page %d.</p>", i))
-		pp, err := f.m.UnlabelledPuckPieces(1, FindabilityBytes, nil)
-		if err != nil || len(pp) != 1 || pp[0].BlockID != block {
+		pp, err := f.m.UnlabelledPieces(1, FindabilityBytes, nil)
+		if err != nil || len(pp) != 1 || pp[0].OwnerID != block {
 			t.Fatalf("pieces: %+v %v", pp, err)
 		}
 		items = append(items, pp[0])
 		actions = append(actions, Action{Kind: KindLabel, ItemID: pp[0].ItemID, Label: fmt.Sprintf("Page %d", i)})
 		// Labelled pieces drop out of the next read.
-		if err := f.m.Batch(func(b *memory.Batch) error { return b.LabelPuckPiece(block, 0, pp[0].VersionID, "temporary") }); err != nil {
+		if err := f.m.Batch(func(b *memory.Batch) error { return b.LabelPiece(pp[0], "temporary") }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1341,7 +1315,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pp, _ := f.m.UnlabelledPuckPieces(1, FindabilityBytes, nil)
+	pp, _ := f.m.UnlabelledPieces(1, FindabilityBytes, nil)
 	job := f.claimType(TypeFindability, "", map[string]any{"items": pp})
 	label(job.ID, "droid-a", "Zebrawords about pond life")
 	archive := func(v bool) {
@@ -1363,7 +1337,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 	}
 	// Label it again, then edit the block: the label is retired by the edit.
 	f.now = f.now.Add(FindabilityEvery)
-	pp, _ = f.m.UnlabelledPuckPieces(1, FindabilityBytes, nil)
+	pp, _ = f.m.UnlabelledPieces(1, FindabilityBytes, nil)
 	job2, _ := Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
 	if job2 == nil {
 		if _, err := Enqueue(f.m, TypeFindability, "", map[string]any{"items": pp}, f.now); err != nil {
@@ -1372,7 +1346,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 		job2, _ = Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
 	}
 	label(job2.ID, "droid-b", "Pond life")
-	f.editHTML(block, "<p>Newts too.</p>")
+	f.editText(block, "<p>Newts too.</p>")
 	if r, err := Revert(f.owner(), job2.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
 		t.Fatalf("revert after an edit: %+v %v", r, err)
 	}
@@ -1459,7 +1433,7 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	if err := json.Unmarshal(job.Inputs, &in); err != nil || len(in.Items) != 3 {
 		t.Fatalf("inputs %s %v", job.Inputs, err)
 	}
-	if in.Items[0].BlockID != block || in.Items[1].Class != "attachment" || in.Items[1].OwnerID != att.AttachmentID || in.Items[1].VersionID != att.VersionID ||
+	if in.Items[0].OwnerID != block || in.Items[1].Class != "attachment" || in.Items[1].OwnerID != att.AttachmentID || in.Items[1].VersionID != att.VersionID ||
 		in.Items[2].Class != "chaincode" || in.Items[2].OwnerID != chain || in.Items[2].Text == "" {
 		t.Fatalf("order and shape %+v", in.Items)
 	}
@@ -1674,5 +1648,38 @@ func TestChaincodeIDsStayInRemovals(t *testing.T) {
 	}
 	if err := validate(job, Action{Kind: KindPropose, Proposal: &Proposed{Kind: KindRemoveChaincode, ChaincodeID: id}, Rationale: "x"}); err != nil {
 		t.Fatalf("a plain removal: %v", err)
+	}
+}
+
+// A findability job queued before 3.5 names html pieces by block and
+// version, with no class (#419). Its label reports as stale, not an
+// error, so the job finishes and the board's own pieces queue anew.
+func TestOldFindabilityJobReportsStale(t *testing.T) {
+	f := newFixture(t)
+	f.nameGarden()
+	_, block := f.puck("old-job-puck-0001", "Shed", "<p>The shed door sticks in wet weather.</p>")
+	var tr Triggers
+	if err := tr.Scan(f.m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Queue(f.m, DefaultLimits, f.now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := Claim(f.m, "droid-a", []string{TypeFindability}, DefaultLimits, f.now)
+	if err != nil || job == nil {
+		t.Fatalf("claim: %+v %v", job, err)
+	}
+	// The job's input as 3.4 wrote it: one html piece.
+	old := `{"items":[{"item_id":"` + block + `#0","block_id":"` + block + `","chunk":0,"version_id":"bv-01jdq5x8k2m4n6p8r0s2t4v6w8","title":"Shed","text":"The shed door sticks in wet weather."}]}`
+	store, _ := f.m.Store()
+	if _, err := store.DB().Writer().Exec("UPDATE droid_jobs SET inputs = ? WHERE job_id = ?", old, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindLabel, ItemID: block + "#0", Label: "Shed door sticking"}}, DefaultLimits, f.now)
+	if err != nil || out.Stale != 1 || len(out.Labels) != 0 {
+		t.Fatalf("report: %+v %v", out, err)
+	}
+	if n, err := f.m.UnlabelledPieceCounts(); err != nil || n["puck"] != 1 {
+		t.Fatalf("the board's piece is still unlabelled: %v %v", n, err)
 	}
 }

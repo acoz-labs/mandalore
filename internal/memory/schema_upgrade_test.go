@@ -110,7 +110,7 @@ const originIndexStep = 4
 var originIndexes = []string{"evidence_sources_by_origin_content", "revision_sources_by_source"}
 
 // stepIndexes are the indexes each schema step after the first adds.
-var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}, linksStep: linkIndexes, hidesStep: hideIndexes}
+var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}, linksStep: linkIndexes, hidesStep: hideIndexes, refsStep: {"board_text_dirty_by_since"}}
 
 // attachmentStep is the step that adds attachment_text and the attachment,
 // chain-code and citation indexes (#330 PR 2).
@@ -128,7 +128,12 @@ const boardChangesStep = 8
 
 // stepTables are the tables each schema step after the first adds;
 // dropping one drops its triggers with it.
-var stepTables = map[int][]string{attachmentStep: {"attachment_text"}, linksStep: {"link_events", "record_links"}, hidesStep: {"chaincode_hides"}}
+var stepTables = map[int][]string{attachmentStep: {"attachment_text"}, linksStep: {"link_events", "record_links"}, hidesStep: {"chaincode_hides"},
+	refsStep: {"board_text_dirty", "puck_ref_elements"}}
+
+// refsStep is the step that adds puck_ref_elements and board_text_dirty
+// (#419).
+const refsStep = 12
 
 // linksStep is the step that adds record_links and link_events (#392).
 const linksStep = 9
@@ -168,7 +173,9 @@ var latestSchema = len(signetdb.Kind.Steps)
 // are equal only when no data changed.
 func dumpTables(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	rows, err := db.Query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search_fts%' ORDER BY name")
+	// board_text_dirty is a derived mark step 12 sets on every board
+	// (#419), so an upgrade over a board adds its row.
+	rows, err := db.Query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search_fts%' AND name <> 'board_text_dirty' ORDER BY name")
 	if err != nil {
 		t.Fatal(err)
 	}

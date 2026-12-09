@@ -11,26 +11,42 @@ import (
 // view, and the block changes since a sequence number for a page's event
 // stream.
 
-// RecordView is what the page shows of a record: its current head (or
-// heads, in conflict), or only that it was withdrawn. Record blocks went
-// in 3.5 (#419); the record preview a board's record link opens reads it.
+// RecordView is what the record preview shows of a record (#419): its
+// current head (or every head, in conflict) with its first citations, or
+// only that it was withdrawn or isn't in this signet. Notes say when its
+// placement is in conflict or it is in no bounty.
 type RecordView struct {
 	RecordID string       `json:"record_id"`
 	State    string       `json:"state"` // visible, conflict, withdrawn or missing
 	Kind     string       `json:"kind,omitempty"`
 	Scope    *Scope       `json:"scope,omitempty"`
+	Notes    []string     `json:"notes,omitempty"`
 	Heads    []RecordHead `json:"heads,omitempty"`
 }
 
-// RecordHead is one current revision of a record, with its provenance.
+// RecordHead is one current revision of a record, with its provenance
+// and its first PreviewCitations citations, of Citations.Count.
 type RecordHead struct {
-	RevisionID string `json:"revision_id"`
-	Summary    string `json:"summary"`
-	Body       string `json:"body"`
-	Actor      string `json:"actor,omitempty"`
-	Harness    string `json:"harness,omitempty"`
-	At         string `json:"at"`
+	RevisionID string       `json:"revision_id"`
+	Summary    string       `json:"summary"`
+	Body       string       `json:"body"`
+	Actor      string       `json:"actor,omitempty"`
+	Harness    string       `json:"harness,omitempty"`
+	At         string       `json:"at"`
+	Citations  CitationPage `json:"citations"`
 }
+
+// PreviewCitations is how many citations a preview lists for each head.
+const PreviewCitations = 20
+
+// The record preview's notes.
+const (
+	NoteConflict   = "this record is in conflict: every current version is shown"
+	NoteMove       = "this record's placement is in conflict: it was moved to more than one bounty"
+	NoteUnplaced   = "this record isn't placed in a bounty yet: it was saved signet-wide"
+	NoteWithdrawn  = "this record was withdrawn"
+	NoteNotPresent = "this record isn't in this signet"
+)
 
 // RecordView reads a record's live view. A withdrawn record shows nothing
 // of its content; a record in move conflict shows its heads with no scope.
@@ -42,9 +58,9 @@ func (s *Service) RecordView(recordID string) (RecordView, error) {
 	return readTx(s.store.db, func(q querier) (RecordView, error) {
 		var heads, visibility string
 		var scope sql.NullString
-		var content int
-		err := q.QueryRowContext(bg, `SELECT s.heads, s.visibility, s.current_scope, s.content_conflict, r.kind
-			FROM record_state s JOIN records r ON r.record_id = s.record_id WHERE s.record_id = ?`, recordID).Scan(&heads, &visibility, &scope, &content, &out.Kind)
+		var content, move int
+		err := q.QueryRowContext(bg, `SELECT s.heads, s.visibility, s.current_scope, s.content_conflict, s.move_conflict, r.kind
+			FROM record_state s JOIN records r ON r.record_id = s.record_id WHERE s.record_id = ?`, recordID).Scan(&heads, &visibility, &scope, &content, &move, &out.Kind)
 		if errors.Is(err, sql.ErrNoRows) {
 			return out, nil
 		}
@@ -58,6 +74,10 @@ func (s *Service) RecordView(recordID string) (RecordView, error) {
 		out.State = "visible"
 		if content != 0 || visibility == "conflict" {
 			out.State = "conflict"
+			out.Notes = append(out.Notes, NoteConflict)
+		}
+		if move != 0 {
+			out.Notes = append(out.Notes, NoteMove)
 		}
 		if scope.Valid {
 			sc, err := parseScope(scope.String)
@@ -65,6 +85,9 @@ func (s *Service) RecordView(recordID string) (RecordView, error) {
 				return out, err
 			}
 			out.Scope = &sc
+			if sc.Kind == "signet" {
+				out.Notes = append(out.Notes, NoteUnplaced)
+			}
 		}
 		var ids []string
 		if err := json.Unmarshal([]byte(heads), &ids); err != nil {
@@ -80,6 +103,9 @@ func (s *Service) RecordView(recordID string) (RecordView, error) {
 				return out, err
 			}
 			h.Actor, h.Harness, h.At = actor.String, harness.String, formatNanos(at)
+			if h.Citations, err = citationPage(q, id, false, 0, PreviewCitations); err != nil {
+				return out, err
+			}
 			out.Heads = append(out.Heads, h)
 		}
 		return out, nil

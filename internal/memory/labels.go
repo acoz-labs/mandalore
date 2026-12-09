@@ -10,25 +10,29 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
 // Context labels (docs/design/3.0/11-droid.md, findability): a one-line
-// label the droid writes for a puck piece, saying what it is about. A
-// label is kept in context_labels by the block's ID and the piece's
-// number, and copied into the piece's search row, where keyword search
-// weighs it. It describes the text it was written for: once the block
-// changes, its labels no longer count and the piece waits for a new one.
+// label the droid writes for a piece, saying what it is about, kept in
+// context_labels and copied into the piece's search row, where keyword
+// search weighs it. It describes the text it was written for: a board
+// piece's label is keyed by a hash of the piece's text
+// (searchindex.BoardPieceKey, #419), so it stops counting once that text
+// changes and the piece waits for a new one.
 
 // MaxLabelBytes bounds a label: one line.
 const MaxLabelBytes = 256
 
 // Piece is a piece waiting for a label: its search item, what its text
-// comes from, a title and the text. A puck piece (Class empty, as in jobs
-// queued before #330 PR 8) names its block and block version; an
-// attachment piece its attachment (OwnerID) and attachment version, which
-// keys its label, so a new version retires it; a chain-code piece its
-// chain code, which keys its label (its text never changes) and stands
-// as its version, so "item@version" names every piece's text.
+// comes from, a title and the text. A board piece names its block
+// (OwnerID) and its text's key (searchindex.BoardPieceKey) as its
+// version; an attachment piece its attachment and attachment version,
+// which keys its label, so a new version retires it; a chain-code piece
+// its chain code, which keys its label (its text never changes) and stands
+// as its version, so "item@version" names every piece's text. A piece
+// with no class is an html block's, from a job queued before 3.5: html
+// blocks are gone, so it is always stale.
 type Piece struct {
 	ItemID    string `json:"item_id"`
 	Class     string `json:"class,omitempty"`
@@ -47,8 +51,7 @@ var pieceClasses = []string{searchindex.ClassPuck, searchindex.ClassAttachment, 
 // The queries listing each class's unlabelled pieces, oldest first, with
 // the version their text comes from.
 var sqlUnlabelled = map[string]string{
-	searchindex.ClassPuck: `SELECT s.item_id, s.owner_id, s.chunk, s.summary, s.body,
-		(SELECT v.version_id FROM block_versions v WHERE v.block_id = s.owner_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id))
+	searchindex.ClassPuck: `SELECT s.item_id, s.owner_id, s.chunk, s.summary, s.body, ''
 		FROM search_items s WHERE s.class = 'puck' AND s.label IS NULL ORDER BY s.rowid`,
 	searchindex.ClassAttachment: `SELECT s.item_id, s.owner_id, s.chunk, s.summary, s.body,
 		(SELECT v.version_id FROM attachment_versions v WHERE v.attachment_id = s.owner_id AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id))
@@ -92,10 +95,9 @@ func unlabelled(q querier, class string, limit, maxBytes int, skip map[string]bo
 		if err := rows.Scan(&p.ItemID, &owner, &p.Chunk, &p.Title, &p.Text, &p.VersionID); err != nil {
 			return false, err
 		}
+		p.OwnerID = owner
 		if class == searchindex.ClassPuck {
-			p.Class, p.BlockID = "", owner
-		} else {
-			p.OwnerID = owner
+			p.VersionID = searchindex.BoardPieceKey(owner, p.Title, p.Text)
 		}
 		if skip[p.ItemID+"@"+p.VersionID] {
 			continue
@@ -152,14 +154,17 @@ func (b *Batch) ClearPieceLabel(p Piece) error { return b.writePieceLabel(p, "")
 func (b *Batch) writePieceLabel(p Piece, label string) error {
 	switch p.Class {
 	case "":
-		return b.writeLabel(p.BlockID, p.Chunk, p.VersionID, label)
-	case searchindex.ClassAttachment, searchindex.ClassChaincode:
+		return fmt.Errorf("%w: html blocks were removed in 3.5", ErrStaleHeads)
+	case searchindex.ClassPuck, searchindex.ClassAttachment, searchindex.ClassChaincode:
 	default:
 		return invalidInput("a piece's class is puck, attachment or chain code")
 	}
 	tx, err := b.s.store.db.writing()
 	if err != nil {
 		return err
+	}
+	if p.Class == searchindex.ClassPuck {
+		return b.writeBoardLabel(tx, p, label)
 	}
 	key := p.OwnerID
 	if p.Class == searchindex.ClassAttachment {
@@ -224,95 +229,26 @@ func CheckLabel(label string) error {
 	return nil
 }
 
-// UnlabelledPuckPieces lists the oldest puck pieces with no current label,
-// leaving out those in skip (by item ID and block version, "item@version":
-// an edited block's pieces are new text), as many as fit maxBytes of input (measured
-// as JSON) and at most limit.
-func (s *Service) UnlabelledPuckPieces(limit, maxBytes int, skip map[string]bool) ([]Piece, error) {
-	if s.store.db == nil {
-		return nil, errors.New("pucks need a signet.db signet")
-	}
-	return readTx(s.store.db, func(q querier) ([]Piece, error) {
-		rows, err := q.QueryContext(bg, `SELECT s.item_id, s.owner_id, s.chunk, s.summary, s.body,
-			(SELECT v.version_id FROM block_versions v WHERE v.block_id = s.owner_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id))
-			FROM search_items s WHERE s.class = 'puck' AND s.label IS NULL ORDER BY s.rowid`)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var out []Piece
-		size := 0
-		for rows.Next() {
-			var p Piece
-			if err := rows.Scan(&p.ItemID, &p.BlockID, &p.Chunk, &p.Title, &p.Text, &p.VersionID); err != nil {
-				return nil, err
-			}
-			if skip[p.ItemID+"@"+p.VersionID] {
-				continue
-			}
-			if len(out) == limit {
-				break
-			}
-			// Measured as it travels, JSON-escaped, so a claim fits.
-			raw, _ := json.Marshal(p)
-			if size += len(raw); size > maxBytes && len(out) > 0 {
-				break
-			}
-			out = append(out, p)
-		}
-		return out, rows.Err()
-	})
-}
-
-// UnlabelledPuckPieceCount counts the puck pieces with no current label.
-func (s *Service) UnlabelledPuckPieceCount() (int, error) {
-	if s.store.db == nil {
-		return 0, nil
-	}
-	var n int
-	err := s.store.db.db.Reader().QueryRowContext(bg, "SELECT count(*) FROM search_items WHERE class = 'puck' AND label IS NULL").Scan(&n)
-	return n, err
-}
-
-// LabelPuckPiece labels a puck piece, as the batch's author, if its block
-// is still at versionID and the piece still exists; otherwise it is
-// ErrStaleHeads. The label reaches search in the same transaction.
-func (b *Batch) LabelPuckPiece(blockID string, chunk int, versionID, label string) error {
-	if err := CheckLabel(label); err != nil {
-		return err
-	}
-	return b.writeLabel(blockID, chunk, versionID, label)
-}
-
-// ClearPuckPieceLabel withdraws a piece's label (an empty one), if its
-// block is still at versionID: the piece waits for a new label.
-func (b *Batch) ClearPuckPieceLabel(blockID string, chunk int, versionID string) error {
-	return b.writeLabel(blockID, chunk, versionID, "")
-}
-
-func (b *Batch) writeLabel(blockID string, chunk int, versionID, label string) error {
-	tx, err := b.s.store.db.writing()
-	if err != nil {
-		return err
-	}
-	var current string
-	err = tx.QueryRowContext(bg, `SELECT v.version_id FROM block_versions v WHERE v.block_id = ?
-		AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)`, blockID).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && current != versionID {
-		return fmt.Errorf("%w: the block changed since", ErrStaleHeads)
-	}
-	if err != nil {
-		return err
-	}
-	// A new label needs the piece in the index now; withdrawing one doesn't
-	// (an archived puck's pieces are out of the index, and its labels
-	// return with it when it is unarchived).
+// writeBoardLabel labels a board piece if its text is still the text
+// offered: the key names a piece of the board's elements as they stand,
+// rebuilt or not. A withdrawal needs no piece (its text may have moved on
+// or the puck been archived); a new label also needs the board's puck
+// unarchived, so the piece is searchable. The label reaches search in the
+// same transaction, which rebuilds the board's pieces.
+func (b *Batch) writeBoardLabel(tx *signetdb.Tx, p Piece, label string) error {
 	if label != "" {
-		var exists int
-		if err := tx.QueryRowContext(bg, "SELECT count(*) FROM search_items WHERE class = 'puck' AND owner_id = ? AND chunk = ?", blockID, chunk).Scan(&exists); err != nil {
+		keys, err := searchindex.BoardPieceKeys(bg, tx, p.OwnerID)
+		if err != nil {
 			return err
 		}
-		if exists == 0 {
+		if !keys[p.VersionID] {
+			return fmt.Errorf("%w: the board changed since", ErrStaleHeads)
+		}
+		var searchable int
+		if err := tx.QueryRowContext(bg, "SELECT count(*) FROM search_items WHERE class = 'puck' AND owner_id = ?", p.OwnerID).Scan(&searchable); err != nil {
+			return err
+		}
+		if searchable == 0 {
 			return fmt.Errorf("%w: the piece isn't searchable now", ErrStaleHeads)
 		}
 	}
@@ -320,8 +256,19 @@ func (b *Batch) writeLabel(blockID string, chunk int, versionID, label string) e
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(bg, "INSERT INTO context_labels (owner_id, chunk, label, write_id) VALUES (?, ?, ?, ?)", blockID, chunk, label, write); err != nil {
+	if _, err := tx.ExecContext(bg, "INSERT INTO context_labels (owner_id, chunk, label, write_id) VALUES (?, 0, ?, ?)", p.VersionID, label, write); err != nil {
 		return err
 	}
-	return searchindex.IndexPuckBlock(bg, tx, blockID)
+	return searchindex.IndexBoard(bg, tx, p.OwnerID)
+}
+
+// BoardPieceCurrent says whether a board piece's text, by its key, is
+// still one of the board's pieces.
+func (b *Batch) BoardPieceCurrent(blockID, key string) (bool, error) {
+	tx, err := b.s.store.db.writing()
+	if err != nil {
+		return false, err
+	}
+	keys, err := searchindex.BoardPieceKeys(bg, tx, blockID)
+	return keys[key], err
 }

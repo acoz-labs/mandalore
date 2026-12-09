@@ -120,3 +120,7 @@ func inRange(s string, most, lo, hi int) bool {
 	v, err := strconv.Atoi(s)
 	return err == nil && v >= lo && v <= hi
 }
+
+// IsRecordID reports whether s is a record ID a board link can name: the
+// record preview's path takes exactly these (#419).
+func IsRecordID(s string) bool { return recordID.MatchString(s) }

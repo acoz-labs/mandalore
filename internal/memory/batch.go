@@ -93,6 +93,16 @@ func (b *Batch) Query(query string, args ...any) (*sql.Rows, error) {
 	return tx.QueryContext(bg, query, args...)
 }
 
+// PuckRef is the puck link a revision was saved with, its element
+// included, for a change that carries it on to a new revision (#419).
+func (b *Batch) PuckRef(revisionID string) (*PuckLink, error) {
+	tx, err := b.s.store.db.writing()
+	if err != nil {
+		return nil, err
+	}
+	return puckRefOf(tx, revisionID)
+}
+
 // WriteID is the batch's writes row, recorded for the service's author
 // if no write has made it yet: what a proposal's created_write or
 // decided_write names.

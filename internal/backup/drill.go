@@ -66,6 +66,7 @@ var governingWrite = map[string]string{
 	"record_links":                     "T.write_id",
 	"link_events":                      "T.write_id",
 	"chaincode_hides":                  "T.write_id",
+	"puck_ref_elements":                "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
 }
 
 // stateTables change in place (state and mirror tables); the drill

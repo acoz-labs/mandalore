@@ -1,7 +1,6 @@
 package droid
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -268,15 +267,3 @@ func noteText(a Action) string {
 
 // isKind reports whether kind is one of kinds.
 func isKind(kind string, kinds ...string) bool { return slices.Contains(kinds, kind) }
-
-// puckRef is the puck a revision's takeaway came from, if any.
-func puckRef(b *memory.Batch, revisionID string) (*memory.PuckLink, error) {
-	var p memory.PuckLink
-	var block sql.NullString
-	err := b.QueryRow("SELECT puck_id, block_id FROM puck_refs WHERE revision_id = ?", revisionID).Scan(&p.PuckID, &block)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	p.BlockID = block.String
-	return &p, err
-}

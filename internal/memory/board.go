@@ -12,6 +12,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
@@ -159,7 +160,8 @@ func sameAsSent(have, sent string, indexed bool) bool {
 }
 
 // putElement writes one element's new version: the mirror row and its
-// history row, at the puck change seq.
+// history row, at the puck change seq, and marks the board's text for
+// rebuilding.
 func putElement(tx *signetdb.Tx, blockID string, seq int64, id string, version, nonce int64, deleted bool, raw string) error {
 	if _, err := tx.ExecContext(bg, `INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq)
 		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (block_id, element_id) DO UPDATE SET version = excluded.version,
@@ -167,9 +169,12 @@ func putElement(tx *signetdb.Tx, blockID string, seq int64, id string, version, 
 		blockID, id, version, nonce, deleted, raw, seq); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(bg, `INSERT INTO board_changes (block_id, seq, element_id, version, element, write_id) VALUES (?, ?, ?, ?, ?, ?)`,
-		blockID, seq, id, version, raw, tx.WriteID)
-	return err
+	if _, err := tx.ExecContext(bg, `INSERT INTO board_changes (block_id, seq, element_id, version, element, write_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		blockID, seq, id, version, raw, tx.WriteID); err != nil {
+		return err
+	}
+	// Its search pieces are rebuilt once edits settle (#419).
+	return searchindex.MarkBoard(bg, tx, blockID, time.Now().UnixNano())
 }
 
 // mergeAgent merges the scene an agent wants into a board, by the note's

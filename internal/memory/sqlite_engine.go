@@ -3,10 +3,12 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -273,11 +275,54 @@ func (s *Store) DB() *signetdb.Store {
 // Close releases a SQLite signet's connections.
 func (s *Service) Close() error { return s.store.Close() }
 
+// flushBoards rebuilds the search pieces of boards marked at or before
+// before, in one transaction that records no write, when any are marked.
+func (b *sqliteStore) flushBoards(before int64) error {
+	n, err := readTx(b, func(q querier) (int, error) {
+		var n int
+		err := q.QueryRowContext(bg, "SELECT count(*) FROM board_text_dirty WHERE since <= ?", before).Scan(&n)
+		return n, err
+	})
+	if err != nil || n == 0 {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.db.Transact(bg, func(tx *signetdb.Tx) error {
+		_, err := searchindex.FlushBoards(bg, tx, before)
+		return err
+	})
+}
+
+// FlushBoardText rebuilds the search pieces of boards whose first
+// unindexed change is older than searchindex.BoardTextSettle at now
+// (#419): upkeep's settle-then-reindex.
+func (s *Service) FlushBoardText(now time.Time) error {
+	if s.store.db == nil {
+		return nil
+	}
+	return s.store.db.flushBoards(now.Add(-searchindex.BoardTextSettle).UnixNano())
+}
+
+// FlushAllBoardText rebuilds the search pieces of every marked board,
+// settled or not: before the index check compares them.
+func (s *Service) FlushAllBoardText() error {
+	if s.store.db == nil {
+		return nil
+	}
+	return s.store.db.flushBoards(math.MaxInt64)
+}
+
 // ensureIndex rebuilds the search index when it differs from the one
 // history derives, or search_fts disagrees with search_items, in one
 // transaction that records no write: the index is derived data
 // (docs/design/3.0/02-retrieval.md).
 func (b *sqliteStore) ensureIndex() error {
+	// Boards marked by a server that stopped before their edits settled
+	// are rebuilt first (#419).
+	if err := b.flushBoards(math.MaxInt64); err != nil && !signetdb.IsBusy(err) {
+		return err
+	}
 	diffs, err := readTx(b, func(q querier) ([]string, error) { return searchindex.Check(bg, q) })
 	if err != nil {
 		return err

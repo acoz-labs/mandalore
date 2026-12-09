@@ -129,11 +129,15 @@ type Block struct {
 	Removed bool `json:"removed,omitempty"`
 }
 
-// Takeaway is a record revision saved with this puck as its source.
+// Takeaway is a record revision saved with this puck as its source, with
+// the board element (a frame or any element) it came from, if given;
+// Deleted marks an element since deleted from the board (#419).
 type Takeaway struct {
 	RecordID   string `json:"record_id"`
 	RevisionID string `json:"revision_id"`
 	BlockID    string `json:"block_id,omitempty"`
+	Element    string `json:"element,omitempty"`
+	Deleted    bool   `json:"deleted,omitempty"`
 }
 
 // PuckSummary is a puck in a bounty's list.
@@ -143,11 +147,16 @@ type PuckSummary struct {
 	Seq    int64  `json:"seq"`
 }
 
-// PuckLink is memory_save's puck: the puck, and optionally the block, a
-// record's takeaway came from.
+// PuckLink is memory_save's puck: the puck, and optionally the block and
+// the board element (a frame or any element, #419), a record's takeaway
+// came from.
 type PuckLink struct {
 	PuckID  string `json:"puck_id"`
 	BlockID string `json:"block_id,omitempty"`
+	Element string `json:"element,omitempty" jsonschema:"A frame's or element's ID on the puck's board (as get shows them) the takeaway came from."`
+	// carried marks a link copied from an earlier revision (a restore, a
+	// droid's change): its element may since have been deleted.
+	carried bool
 }
 
 // StaleBlockError is a change named against a block version that is no
@@ -441,11 +450,12 @@ func (s *Service) savePuck(in PuckWrite) (PuckReceipt, error) {
 	if !changed {
 		return PuckReceipt{}, invalidInput("the save changes nothing: give a title, archived or blocks that differ")
 	}
-	// A block's search pieces carry the puck's title and go while it is
-	// archived: a retitle or an archive change reindexes every block.
+	// A board's search pieces carry the puck's title and go while it is
+	// archived: a retitle or an archive change rebuilds them now. An
+	// element change marks the board for upkeep instead (putElement).
 	for _, blk := range p.Blocks {
-		if reindexAll || touched[blk.BlockID] {
-			if err := searchindex.IndexPuckBlock(bg, tx, blk.BlockID); err != nil {
+		if reindexAll && blk.Type == "board" {
+			if err := searchindex.IndexBoard(bg, tx, blk.BlockID); err != nil {
 				return PuckReceipt{}, err
 			}
 		}
@@ -758,15 +768,14 @@ func (s *Service) Puck(id string) (Puck, error) {
 		if err := q.QueryRowContext(bg, "SELECT count(*) FROM puck_refs WHERE puck_id = ?", id).Scan(&p.TakeawayCount); err != nil {
 			return p, err
 		}
-		rows, err := q.QueryContext(bg, `SELECT r.record_id, f.revision_id, COALESCE(f.block_id, '') FROM puck_refs f
-			JOIN revisions r ON r.revision_id = f.revision_id WHERE f.puck_id = ? ORDER BY r.rowid DESC LIMIT ?`, id, MaxTakeaways)
+		rows, err := q.QueryContext(bg, sqlTakeaways, id, MaxTakeaways)
 		if err != nil {
 			return p, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var t Takeaway
-			if err := rows.Scan(&t.RecordID, &t.RevisionID, &t.BlockID); err != nil {
+			if err := rows.Scan(&t.RecordID, &t.RevisionID, &t.BlockID, &t.Element, &t.Deleted); err != nil {
 				return p, err
 			}
 			p.Takeaways = append(p.Takeaways, t)
@@ -855,8 +864,37 @@ func (s *Service) SearchPucks(query string, scope *Scope, limit int) ([]PuckHit,
 	})
 }
 
-// putPuckRef links a revision to the puck (and block) its takeaway came
-// from, in the revision's transaction.
+// sqlTakeaways lists a puck's takeaways, newest first, with the element
+// each came from and whether the board has since deleted it (or never
+// held it: an imported archive is not checked for that).
+const sqlTakeaways = `SELECT r.record_id, f.revision_id, COALESCE(f.block_id, ''), COALESCE(e.element_id, ''),
+	COALESCE((SELECT be.is_deleted FROM board_elements be WHERE be.block_id = f.block_id AND be.element_id = e.element_id), e.element_id IS NOT NULL)
+	FROM puck_refs f JOIN revisions r ON r.revision_id = f.revision_id
+	LEFT JOIN puck_ref_elements e ON e.revision_id = f.revision_id AND e.puck_id = f.puck_id
+	WHERE f.puck_id = ? ORDER BY r.rowid DESC LIMIT ?`
+
+// puckRefOf is the puck link a revision was saved with, element included,
+// or nil: a restore or a droid's direct change carries it on (#419).
+func puckRefOf(q querier, revisionID string) (*PuckLink, error) {
+	var l PuckLink
+	var block, element sql.NullString
+	err := q.QueryRowContext(bg, `SELECT f.puck_id, f.block_id, e.element_id FROM puck_refs f
+		LEFT JOIN puck_ref_elements e ON e.revision_id = f.revision_id AND e.puck_id = f.puck_id
+		WHERE f.revision_id = ?`, revisionID).Scan(&l.PuckID, &block, &element)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	l.BlockID, l.Element, l.carried = block.String, element.String, true
+	return &l, err
+}
+
+// maxElementIDBytes is the longest board element ID (the board's rule).
+const maxElementIDBytes = 64
+
+// putPuckRef links a revision to the puck (and block, and board element)
+// its takeaway came from, in the revision's transaction. An element names
+// one live element of the given block, or of the puck's live board when
+// no block is given, which the ref then names too.
 func putPuckRef(tx *signetdb.Tx, revisionID string, l PuckLink) error {
 	var n int
 	if err := tx.QueryRowContext(bg, "SELECT count(*) FROM pucks WHERE puck_id = ?", l.PuckID).Scan(&n); err != nil {
@@ -876,6 +914,37 @@ func putPuckRef(tx *signetdb.Tx, revisionID string, l PuckLink) error {
 		}
 		block = l.BlockID
 	}
-	_, err := tx.ExecContext(bg, "INSERT INTO puck_refs (revision_id, puck_id, block_id) VALUES (?, ?, ?)", revisionID, l.PuckID, block)
+	if l.Element != "" {
+		if len(l.Element) > maxElementIDBytes {
+			return invalidInput("puck.element is at most %d bytes", maxElementIDBytes)
+		}
+		if block == nil {
+			var board string
+			err := tx.QueryRowContext(bg, `SELECT b.block_id FROM puck_blocks b
+				JOIN block_versions v ON v.block_id = b.block_id AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id)
+				WHERE b.puck_id = ? AND b.type = 'board' AND v.removed = 0 ORDER BY v.position LIMIT 1`, l.PuckID).Scan(&board)
+			if errors.Is(err, sql.ErrNoRows) {
+				return invalidInput("puck.element needs a board, and that puck has none")
+			}
+			if err != nil {
+				return err
+			}
+			block = board
+		}
+		var found, deleted int
+		if err := tx.QueryRowContext(bg, "SELECT count(*), COALESCE(max(is_deleted), 0) FROM board_elements WHERE block_id = ? AND element_id = ?", block, l.Element).Scan(&found, &deleted); err != nil {
+			return err
+		}
+		if found == 0 || deleted == 1 && !l.carried {
+			return invalidInput("puck.element isn't a live element of that board")
+		}
+	}
+	if _, err := tx.ExecContext(bg, "INSERT INTO puck_refs (revision_id, puck_id, block_id) VALUES (?, ?, ?)", revisionID, l.PuckID, block); err != nil {
+		return err
+	}
+	if l.Element == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(bg, "INSERT INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES (?, ?, ?)", revisionID, l.PuckID, l.Element)
 	return err
 }

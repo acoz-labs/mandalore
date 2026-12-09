@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/klauspost/compress/zstd"
@@ -53,6 +54,7 @@ var LeftOut = map[string]string{
 	"item_ids":          "derived: rebuilt from history on import",
 	"search_items":      "derived: the search index, rebuilt",
 	"search_fts":        "derived: the search index, rebuilt",
+	"board_text_dirty":  "derived: the search index, rebuilt",
 	"embeddings":        "derived: recomputed",
 	"embed_queue":       "derived: requeued",
 	"blob_unreferenced": "derived: the blob sweep marks again",
@@ -534,6 +536,11 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 	if m.SchemaVersion < signetdb.OneCanvasStep {
 		if _, err := signetdb.OneCanvas(ctx, tx); err != nil {
 			return invalid("the pucks don't migrate to one canvas a bounty: %v", err)
+		}
+		// The merge changed boards the rebuild above indexed; the signet's
+		// open rebuilds their text.
+		if err := searchindex.MarkAllBoards(ctx, tx); err != nil {
+			return err
 		}
 	}
 	// A save checks only its own record (#301), so an archive of a signet

@@ -80,8 +80,18 @@ the requester's, and the reproductions below settle these.
   costly, growing with the board. The search index's own check
   (`searchindex.Check`, run by the database check) derives the index from
   history, so it reindexes boards marked dirty before comparing; the
-  droid's staleness check reads a hash of the piece's text. The droid's staleness check moves from the block version
-  to a hash of the piece's text.
+  droid's staleness check moves from the block version to a hash of the
+  piece's text.
+  As built (PR 3): the mark is a `board_text_dirty` row (step 12, derived,
+  left out of exports). An upkeep task runs every minute and rebuilds
+  boards marked at least 30 s before, so a board's text is searchable 30
+  to 90 s after its last edit and rebuilt at most once a minute. The
+  index check leaves marked boards out of both sides instead of
+  rebuilding them, so an edit landing during a check can't read as a
+  mismatch and trigger a whole-index rebuild; the search index's own
+  upkeep rebuilds every marked board before its check, and opening a
+  signet rebuilds any left marked when its server stopped. A retitle or an
+  archive change rebuilds the board's pieces in its own write.
 - **The HTML sanitizer (H4):** its link rule is the one other user (board
   element links, through `board.Check`). The rule moves, unchanged, into
   the board package and gains record IDs (`rec-…`, and `record-…` from
@@ -395,7 +405,8 @@ from it.
   `internal/memory`: frame filter and paging, frame render, element refs,
   the record preview path.
 - `internal/signetdb/schema.go`: step 12 adds `puck_ref_elements`, a
-  history table, with the same wiring as any (review L1): its key guard
+  history table, and `board_text_dirty`, the derived findability mark
+  (as built), with the same wiring as any (review L1): its key guard
   (`AddKeyGuard`) and place in the history-table list
   (`TestEveryGuardedTableRefusesReplace`), `tablesAddedBy[12]`,
   `stepIndexes` and `rollBack`, and the backup drill's hand rollback.
@@ -403,6 +414,9 @@ from it.
   pieces, the hash-based staleness check, the job's text.
 - `web/holotable/board.jsx`: record links open the preview panel; other
   links keep opening in a new tab without an opener.
+- `internal/holotable/assets/page.js` and `page.css` (as built): the
+  preview panel itself, which the record links need, ships here rather
+  than with PR 4's page work; PR 4 restyles it with the full-window page.
 
 **PR 4, the page and the release:**
 

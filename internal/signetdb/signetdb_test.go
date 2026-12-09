@@ -165,7 +165,7 @@ func TestLinkTables(t *testing.T) {
 	refused(t, s, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-two', 'lnk-one', 'lev-one', 'erase', '', '$W')", "CHECK constraint failed")
 	refused(t, s, "REPLACE INTO record_links (link_id, from_record, to_record, type, write_id, created_at) VALUES ('lnk-one', 'rec-two', 'rec-one', 'because', '$W', 1)", "record_links: a stored row is never replaced")
 	refused(t, s, "INSERT OR IGNORE INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-three', 'lnk-one', 'lev-one', 'restore', '', '$W'), ('lev-four', 'lnk-one', 'lev-one', 'restore', '', '$W')", "link_events: a stored row is never replaced")
-	if got := TablesAddedAfter(8); !slices.Equal(got, []string{"record_links", "link_events", "chaincode_hides"}) {
+	if got := TablesAddedAfter(8); !slices.Equal(got, []string{"record_links", "link_events", "chaincode_hides", "puck_ref_elements", "board_text_dirty"}) {
 		t.Errorf("tables added after 8: %v", got)
 	}
 	if got := TablesAddedAfter(len(Kind.Steps)); len(got) != 0 {
@@ -187,8 +187,30 @@ func TestChaincodeHideTable(t *testing.T) {
 	refused(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-three', 'cc-one', 'hide-two', 'purge', 'r', '$W')", "CHECK constraint failed")
 	refused(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-four', 'cc-one', 'hide-one', 'hide', 'r', '$W')", "chaincode_hides: a stored row is never replaced")
 	refused(t, s, "REPLACE INTO chaincode_hides (event_id, chaincode_id, action, reason, write_id) VALUES ('hide-one', 'cc-one', 'unhide', 'r', '$W')", "chaincode_hides: a stored row is never replaced")
-	if got := TablesAddedAfter(9); !slices.Equal(got, []string{"chaincode_hides"}) {
+	if got := TablesAddedAfter(9); !slices.Equal(got, []string{"chaincode_hides", "puck_ref_elements", "board_text_dirty"}) {
 		t.Errorf("tables added after 9: %v", got)
+	}
+}
+
+// Step 12's element refs (#419) are append-only, refuse a replaced row
+// and a row with no puck_refs row beside it, and are what an archive from
+// 3.4 (schema 10) and 3.5's step 11 lack, with board_text_dirty.
+func TestPuckRefElementTable(t *testing.T) {
+	s := newStore(t, Options{})
+	exec(t, s,
+		"INSERT INTO scopes (scope, kind, id, created_write) VALUES ('project:garden', 'project', 'garden', '$W')",
+		"INSERT INTO records (record_id, kind, saved_scope, created_write) VALUES ('rec-one', 'fact', 'project:garden', '$W')",
+		`INSERT INTO revisions (revision_id, record_id, summary, body, sensitivity, volatility, basis, confidence, effective_from, change_reason, origin_schema, write_id)
+			VALUES ('rev-one', 'rec-one', 's', 'b', 'private', 'stable', 'observation', 'medium', 1, 'r', 2, '$W')`,
+		"INSERT INTO pucks (puck_id, scope, created_write) VALUES ('puck-one', 'project:garden', '$W')",
+		"INSERT INTO puck_refs (revision_id, puck_id) VALUES ('rev-one', 'puck-one')",
+		"INSERT INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES ('rev-one', 'puck-one', 'frame-a')")
+	refused(t, s, "UPDATE puck_ref_elements SET element_id = 'x'", "puck_ref_elements is append-only")
+	refused(t, s, "DELETE FROM puck_ref_elements", "puck_ref_elements is append-only")
+	refused(t, s, "REPLACE INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES ('rev-one', 'puck-one', 'frame-b')", "puck_ref_elements: a stored row is never replaced")
+	refused(t, s, "INSERT INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES ('rev-one', 'puck-two', 'frame-a')", "FOREIGN KEY")
+	if got := TablesAddedAfter(11); !slices.Equal(got, []string{"puck_ref_elements", "board_text_dirty"}) {
+		t.Errorf("tables added after 11: %v", got)
 	}
 }
 

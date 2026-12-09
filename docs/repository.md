@@ -589,6 +589,16 @@ Document any required deviation in `docs/development.md`.
 - Excalidraw's `restoreElements(…, {repairBindings: true})` changes
   elements in place at the same version; the page restores without it
   and the server applies the label pair rule instead (#419).
+- A board's search pieces are built only after its edits settle (an
+  upkeep task, 30 s after the board's mark), so a test that searches or
+  labels board text calls `FlushAllBoardText` after the save; the index
+  check leaves marked boards out, so `indexExact` passes either way
+  (#419 PR 3).
+- Excalidraw hits a shape without a fill only on its outline, so a
+  browser test that clicks a shape's middle to select it gives the shape
+  a solid fill first, or the click selects nothing (#419's record
+  preview). A selected element with a link shows its link popup
+  (`.excalidraw-hyperlinkContainer-link`) once the pointer moves over it.
 
 ## Current delivery
 
