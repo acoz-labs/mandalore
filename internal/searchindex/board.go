@@ -23,7 +23,8 @@ import (
 // Building pieces reads the board's elements, which costs too much to do
 // on every page edit (plan step 1: 2 to 4 times the edit). A write that
 // changes a board's elements marks it in board_text_dirty instead, and
-// upkeep rebuilds a marked board once its edits settle (FlushBoards). A
+// upkeep rebuilds a marked board once its mark, the first unindexed edit,
+// is BoardTextSettle old (FlushBoards). A
 // retitle or an archive change rebuilds at once (IndexBoard).
 
 // BoardTextSettle is how long a board's first unindexed change waits

@@ -9,6 +9,46 @@ sign-in, updates live over server-sent events and sends the human's edits
 back. Agent-written HTML runs no script; all behaviour comes from
 Mandalore's own page code.
 
+## 3.5: one canvas per bounty (#419)
+
+The sections after this one describe pucks as 3.0 to 3.4 built them;
+where they differ from this section, this section describes 3.5. What
+changed:
+
+- **A puck is a bounty's canvas:** one unarchived puck per bounty, holding
+  exactly one live Excalidraw board. `puck_save` creates it on first use
+  and returns it after (`existing: true`). HTML and record blocks are
+  gone; schema step 11 retired them in existing signets (archiving extra
+  pucks, removing every block but the first board, and moving the
+  retired blocks' citations to the canvas's board), and the HTML
+  sanitizer went with them. Board element links keep its link rule.
+- **Frames and links.** Agents group work in named frames; `get` and
+  `puck_render` take `frame`, and boards page by element `cursor`. An
+  element whose `link` is a record ID opens that record in a preview
+  panel on the page (`GET /p/<puck>/records/<record-id>`, owner session
+  only, the puck's own signet only, JSON shown as text). Other links open
+  in a new tab without an opener.
+- **Takeaways name their element:** `memory_save`'s `puck.element`
+  (`puck_ref_elements`, schema step 12).
+- **Search** indexes a board's text, one piece per frame and one for text
+  outside frames, rebuilt by an upkeep task that runs every minute once
+  the board's first unindexed edit is 30 s old: an edit is searchable
+  within about 90 s, and a board is rebuilt at most once a minute.
+- **Agents' element order and labels:** an element without an index keeps
+  its stored one or gets one above the board's highest; an invalid or
+  taken index is replaced; the server keeps a label's `containerId` and
+  its container's `boundElements` paired and lists the elements it
+  repaired in the receipt.
+- **The page** is the canvas filling the window under a title bar, with
+  Excalidraw's toolbar, zoom, library and export as image. Off: opening
+  or saving a scene file, export to Excalidraw's backend, AI tools and
+  embeds; the library's "Browse libraries" and "Publish library" are
+  patched out of the build, and installing a library from a link is
+  refused. The library is kept in the browser's local storage, never
+  sent to the server. Excalidraw's help and social links stay; they open
+  its sites in a new tab without a referrer. The page policy is
+  unchanged.
+
 ## Decision
 
 ### What a puck is
@@ -50,10 +90,12 @@ Mandalore's own page code.
   a reconnect sends `Last-Event-ID` and gets what it missed. `POST
   /p/<puck>/edits` takes the page's element changes, batched about every
   150 ms, with the session's CSRF token, and merges them by the same rule.
-- **Restore on the page.** The page runs Excalidraw's `restoreElements` on
-  every agent-written element before `updateScene`, which fills defaults and
-  fixes ordering keys and bindings. The page also keeps the two fixes the
-  prototype needed: a scene pushed while Excalidraw mounts is queued and
+- **Restore on the page.** The page puts the server's elements in
+  fractional-index order, then runs Excalidraw's `restoreElements` on the
+  live ones before `updateScene`, which fills defaults, without binding
+  repair: the server keeps labels and their containers paired (#419).
+  Tombstones are applied to the page's own copy without being restored.
+  The page also keeps the two fixes the prototype needed: a scene pushed while Excalidraw mounts is queued and
   applied after mount, and local edits are flushed before applying a push.
 - **Render.** `puck_render` (for agents, over MCP with their token) and
   `GET /p/<puck>/render.(svg|png)` (for the page, with the owner session)

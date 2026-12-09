@@ -66,6 +66,10 @@ var dutiesByVersion = map[int][]string{
 	// Version 11 (#415): the droid applies its changes; no proposals duty.
 	11: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
 		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
+	// Version 12 (#419): the show duty's call is the same; its guidance
+	// changes to one canvas a bounty, frames and element references.
+	12: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
 }
 
 func TestDutiesPinnedToVersion(t *testing.T) {

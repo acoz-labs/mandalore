@@ -54,10 +54,10 @@
 //     again, until an answer carries its stored copy.
 //   - Links on elements open in a new tab, never in the page's own.
 import "./asset-path.js";
-import { createElement as h, useEffect } from "react";
+import { createElement as h, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { setNonce } from "get-nonce";
-import { CaptureUpdateAction, Excalidraw, reconcileElements, restoreElements } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, reconcileElements, restoreElements, useHandleLibrary } from "@excalidraw/excalidraw";
 
 const BATCH_MS = 150;
 const RETRY_MS = 2000;
@@ -112,6 +112,25 @@ function imageData(f) {
 // RECORD_ID is a record ID a link names (the server's board link rule,
 // internal/holotable/board/link.go): the page previews it (#419).
 const RECORD_ID = /^(rec-[0-9a-hjkmnp-tv-z]{26}|record-[a-z0-9-]{1,121})$/;
+
+// The library is the browser's own (#419): kept in this origin's local
+// storage, shared by every board this browser opens, never sent to the
+// server. Excalidraw's install-from-URL (#addLibrary=…) is refused for
+// every URL, so nothing is fetched from its library site.
+const LIBRARY_KEY = "mandalore-library";
+const libraryAdapter = {
+  load: async () => {
+    try {
+      const raw = window.localStorage.getItem(LIBRARY_KEY);
+      return raw ? { libraryItems: JSON.parse(raw) } : null;
+    } catch {
+      return null;
+    }
+  },
+  save: async ({ libraryItems }) => {
+    try { window.localStorage.setItem(LIBRARY_KEY, JSON.stringify(libraryItems)); } catch { /* full or blocked: the items stay for this visit */ }
+  },
+};
 
 // openLink opens an element's link: a record ID in the page's preview
 // (openRecord), anything else in a new tab, without this page as its
@@ -402,9 +421,14 @@ function mount(container, { send, say, nonce, openRecord }) {
 
   function Board() {
     useEffect(() => () => clearTimeout(timer), []);
+    const [libraryAPI, setLibraryAPI] = useState(null);
+    useHandleLibrary({ excalidrawAPI: libraryAPI, adapter: libraryAdapter, validateLibraryUrl: () => false });
     return h(Excalidraw, {
       excalidrawAPI: (a) => {
-        if (!api && a) api = a;
+        if (!api && a) {
+          api = a;
+          setLibraryAPI(a);
+        }
       },
       onChange: (_elements, appState) => {
         if (!api) return;
@@ -424,7 +448,12 @@ function mount(container, { send, say, nonce, openRecord }) {
       validateEmbeddable: () => false,
       onLinkOpen: (element, event) => openLink(element, event, openRecord),
       UIOptions: {
-        canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
+        // 3.5's full UI (#419): export as image on; the scene-file menu
+        // (open and save an .excalidraw file) and its export dialog stay
+        // off, and with no onExportToBackend nothing goes to Excalidraw's
+        // backend. The library's browse and publish entries are patched
+        // out in build.mjs.
+        canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: true },
         tools: { image: true },
       },
     });
@@ -446,6 +475,9 @@ function mount(container, { send, say, nonce, openRecord }) {
       return { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom.value };
     },
     held: () => [...heldIds],
+    // For the browser test: put items in the browser's own library, so
+    // every library menu entry shows.
+    testLibrary: (items) => api.updateLibrary({ libraryItems: items, merge: true }),
     // For the browser test: add an element as if drawn, and change one as
     // an owner's edit would (a new version, here with a chosen nonce).
     testAdd: (raw) => {
