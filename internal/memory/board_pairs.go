@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
-
-	"github.com/acoz-labs/mandalore/internal/holotable/board"
 )
+
+// BoardListItems is the board checker's bound on a container's
+// boundElements (holotable/board.MaxListItems). memory doesn't import
+// the checker; a test in holotable/board keeps the two equal.
+const BoardListItems = 256
 
 // A label is a text element inside a shape or on an arrow: its
 // containerId names the container, and the container lists it in its
@@ -189,7 +192,7 @@ func boardPairs(stored map[string]storedElement, writes []boardWrite) ([]boardWr
 		case listed && stale:
 			err = relist(false)
 		case listed:
-		case other || len(keep) >= board.MaxListItems:
+		case other || len(keep) >= BoardListItems:
 			// Another label stands, or the container's list is full.
 			if err = set(id, func(m map[string]any) map[string]any { m["isDeleted"] = true; return m }); err == nil && stale {
 				err = relist(false)
