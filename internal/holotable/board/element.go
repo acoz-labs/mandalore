@@ -55,7 +55,15 @@ type Element struct {
 	// dropped, a colour or link rewritten. The page must then adopt the
 	// stored form, so the merge stores it as a new version.
 	Normalized bool
+	// FontFilled says the element is a live text sent without fontFamily,
+	// given DefaultFontFamily (#425): the merge then reads a stored text
+	// without a font as that font, while an explicit one compares as sent.
+	FontFilled bool
 }
+
+// DefaultFontFamily is the font a live text saved without one is given:
+// Excalifont, the hand-drawn font the page draws human text in (#425).
+const DefaultFontFamily = 5
 
 // Linker checks a link URL (Links, the link rule).
 type Linker interface {
@@ -218,12 +226,18 @@ func Check(raw []byte, links Linker) (Element, error) {
 		}
 		out[key] = val
 	}
+	e := Element{ID: id, Type: typ}
+	if typ == "text" && out["isDeleted"] != true {
+		if _, ok := out["fontFamily"]; !ok {
+			out["fontFamily"] = int64(DefaultFontFamily)
+			e.FontFilled = true
+		}
+	}
 	for _, need := range []string{"x", "y"} {
 		if _, ok := out[need]; !ok {
 			return Element{}, fmt.Errorf("%w: element %s needs %s", ErrInvalid, id, need)
 		}
 	}
-	e := Element{ID: id, Type: typ}
 	if v, ok := out["version"].(int64); ok {
 		e.Version = v
 	}

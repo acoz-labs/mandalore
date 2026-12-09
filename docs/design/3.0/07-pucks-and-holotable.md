@@ -32,9 +32,10 @@ changed:
   (`puck_ref_elements`, schema step 12).
 - **Search** indexes a board's text, one piece per frame and one for text
   outside frames, rebuilt by an upkeep task once the board's first
-  unindexed edit is 30 s old. The task runs every one to two minutes,
-  so an edit is searchable after about 30 s plus up to 2 minutes, and a
-  board is rebuilt every one to two minutes while it is being edited.
+  unindexed edit is 30 s old. On 3.5 the task ran every one to two
+  minutes, so an edit took up to about two and a half minutes; from 3.6
+  it runs every minute (below), and an edit is searchable within about
+  90 s.
 - **Agents' element order and labels:** an element without an index keeps
   its stored one or gets one above the board's highest; an invalid or
   taken index is replaced; the server keeps a label's `containerId` and
@@ -49,6 +50,41 @@ changed:
   sent to the server. Excalidraw's help and social links stay; they open
   its sites in a new tab without a referrer. The page policy is
   unchanged.
+
+## 3.6: structured boards (#425)
+
+Where this section and the ones after it differ, this one describes 3.6.
+
+- **Pairs.** A board's structure is pairs, each stored in both halves:
+  a label's `containerId` and its container's `boundElements` entry, and
+  an arrow's `startBinding` or `endBinding` and the bound element's
+  entry. The server keeps both kinds whole on every agent and page write
+  (`boardPairs`, `internal/memory/board_pairs.go`), judging only the
+  elements a write touches and the ones they name, and lists what it
+  changed in the receipt's `repaired`. It never changes geometry: arrow
+  points are the agent's to send touching the shapes, and Excalidraw
+  re-routes a bound arrow when the owner moves a shape. Arrow pairs
+  stored inconsistent before 3.6 are repaired on the next write that
+  touches them, never on page open; a page repairs label pairs when it
+  opens, as on 3.5.
+- **The page applies only the label rule.** It holds the scene as
+  Excalidraw keeps it, which already sets both halves of a binding it
+  draws, and never writes an arrow repair; two open pages therefore
+  can't trade repairs, and an idle page sends nothing.
+- **Connections** are derived on read, never stored: `get` lists each
+  arrow with a live binding, its ends and their labels, and its caption.
+- **Hints** name free text an agent saved wholly inside a shape, read
+  from the board as the write leaves it; the text is stored as sent.
+- **Font.** A live text without `fontFamily` is stored with 5
+  (Excalifont), so it draws the same on the page and in `puck_render`.
+- **Upkeep timing.** The scheduler counts a task due when its next run
+  is within half a tick, and sets the next run from the check that
+  found it due, so a one-minute task runs on every tick
+  (`internal/upkeep`). Scheduling from each run's measured start had
+  slipped a tick about half the time.
+- **The page** opens fitted to its content below the toolbar on the
+  first load, has no Web Embed or Mermaid entry, and takes library links
+  out of the address with a note.
 
 ## Decision
 

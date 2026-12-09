@@ -14,3 +14,11 @@ func TestLabelRuleListBound(t *testing.T) {
 		t.Fatalf("memory.BoardListItems %d, board.MaxListItems %d", memory.BoardListItems, board.MaxListItems)
 	}
 }
+
+// The merge reads a stored text without a font as the checker's default,
+// so the two must agree (#425).
+func TestDefaultFontAgrees(t *testing.T) {
+	if memory.BoardDefaultFont != board.DefaultFontFamily {
+		t.Fatalf("memory.BoardDefaultFont %d, board.DefaultFontFamily %d", memory.BoardDefaultFont, board.DefaultFontFamily)
+	}
+}

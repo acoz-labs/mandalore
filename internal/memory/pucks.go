@@ -89,10 +89,18 @@ type BlockReceipt struct {
 	// whole scene, or sent with isDeleted); DeletedCount counts them all.
 	Deleted      []string `json:"deleted,omitempty"`
 	DeletedCount int      `json:"deleted_count,omitempty"`
-	// Repaired lists elements the save stored differently to keep labels
-	// and their shapes consistent: a label freed, deleted or listed by its
-	// shape (#419). Read them again before the next save.
-	Repaired []string `json:"repaired,omitempty"`
+	// Repaired lists the first 100 elements the save stored differently
+	// to keep pairs consistent: a label freed, deleted or listed by its
+	// shape (#419), an arrow's binding listed, moved or dropped, a list
+	// entry removed (#425). RepairedCount counts them all. Read them again
+	// before the next save.
+	Repaired      []string `json:"repaired,omitempty"`
+	RepairedCount int      `json:"repaired_count,omitempty"`
+	// Hints lists the first 100 free texts the save placed wholly inside a
+	// shape, each with the shape and a nudge to bind it as its label; the
+	// save stored them as sent (#425). HintCount counts them all.
+	Hints     []BoardHint `json:"hints,omitempty"`
+	HintCount int         `json:"hint_count,omitempty"`
 	// DroppedCitations names chain codes the version's carried citations
 	// left out because they were removed since.
 	DroppedCitations []string `json:"dropped_citations,omitempty"`
@@ -627,7 +635,8 @@ func (s *Service) mergeBoard(tx *signetdb.Tx, p *Puck, blockID string, baseSeq i
 	if err != nil {
 		return err
 	}
-	r.ElementsApplied, r.Conflicts, r.Deleted, r.DeletedCount, r.Repaired = &m.Applied, m.Conflicts, m.Deleted, m.DeletedCount, m.Repaired
+	r.ElementsApplied, r.Conflicts, r.Deleted, r.DeletedCount, r.Repaired, r.RepairedCount = &m.Applied, m.Conflicts, m.Deleted, m.DeletedCount, m.Repaired, m.RepairedCount
+	r.Hints, r.HintCount = m.Hints, m.HintCount
 	return checkBoard(tx, blockID)
 }
 

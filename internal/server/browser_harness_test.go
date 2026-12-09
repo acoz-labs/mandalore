@@ -68,7 +68,7 @@ func TestServeForBrowser(t *testing.T) {
 		t.Fatalf("MANDALORE_BROWSER_MODE is both, policy, escaping or neither, not %q", mode)
 	}
 	sig := testfixture.NewServerSignet(t, "browser")
-	nameBounties(t, sig, "board", "edits", "labels", "preview")
+	nameBounties(t, sig, "board", "edits", "labels", "preview", "bindings", "fit-empty", "fit-wide")
 	e := startOAuth(t, sig)
 	var mu sync.Mutex
 	hits := map[string]int{}

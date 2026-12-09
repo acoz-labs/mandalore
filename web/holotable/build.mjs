@@ -22,6 +22,11 @@
 //     Excalidraw 0.18.1 has no option for either.
 //   - Mermaid import (its own large dependency) and every language but
 //     English are left out; the board runs in English.
+//   - the toolbar's "more tools" menu has no "Web Embed" (embeds are
+//     refused) and no "Mermaid to Excalidraw" (its import is left out),
+//     nor the "Generate" heading that only Mermaid stood under (#425).
+//     Both entries carry data-testid "toolbar-embeddable" in 0.18.1; the
+//     command palette's Mermaid entry is already off with aiEnabled.
 import * as esbuild from "esbuild";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -40,6 +45,9 @@ const patches = [
   { file: /image-blob-reduce[\\/]dist[\\/]image-blob-reduce\.esm\.mjs$/, from: "features: ['js', 'wasm', 'ww'],", to: "features: ['js']," },
   { file: /prod[\\/]index\.js$/, from: 'return eS("a",{className:"library-menu-browse-button"', to: 'return null;eS("a",{className:"library-menu-browse-button"' },
   { file: /prod[\\/]index\.js$/, from: "h&&Mt(Ce.Item,{icon:Cb,onSelect:()=>T(!0)", to: "!1&&Mt(Ce.Item,{icon:Cb,onSelect:()=>T(!0)" },
+  { file: /prod[\\/]index\.js$/, from: 'Me(Ce.Item,{onSelect:()=>t.setActiveTool({type:"embeddable"})', to: '!1&&Me(Ce.Item,{onSelect:()=>t.setActiveTool({type:"embeddable"})' },
+  { file: /prod[\\/]index\.js$/, from: 'Me(Ce.Item,{onSelect:()=>t.setOpenDialog({name:"ttd",tab:"mermaid"})', to: '!1&&Me(Ce.Item,{onSelect:()=>t.setOpenDialog({name:"ttd",tab:"mermaid"})' },
+  { file: /prod[\\/]index\.js$/, from: 'Me("div",{style:{margin:"6px 0",fontSize:14,fontWeight:600},children:"Generate"})', to: '!1&&Me("div",{style:{margin:"6px 0",fontSize:14,fontWeight:600},children:"Generate"})' },
 ];
 const applied = new Map();
 

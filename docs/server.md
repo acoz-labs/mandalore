@@ -1281,7 +1281,8 @@ for the warn threshold warns. The `backup` check's message names the
 destination, how long it has been unshipped and, while it is failing, the
 class of its latest error, as the log does: `backup to offsite failing for
 12m0s: network (connection closed)`. A failure that clears within a minute
-never shows there, since the check runs every one to two minutes; the log shows it. The adoption-sources threshold (3 runs) is
+never shows there, since the check runs every minute (every one to two
+minutes before 3.6); the log shows it. The adoption-sources threshold (3 runs) is
 fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
 tools](interface.md#the-30-mcp-tools)).
@@ -1679,11 +1680,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.5.0 tag below builds
-the 3.5.0 server.
+from that source; `VERSION` stamps its version. The v3.6.0 tag below builds
+the 3.6.0 server.
 
 ```sh
-git clone --branch v3.5.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.6.0 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \

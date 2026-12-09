@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
@@ -46,6 +47,10 @@ type BoardElement struct {
 	// colour or link rewritten): a page's element is then stored as a new
 	// version, so the page adopts the stored form.
 	Normalized bool `json:"-"`
+	// FontFilled says the checker gave a live text sent without a font the
+	// default one (board.DefaultFontFamily): the merge then compares a
+	// stored text without a font as having it (fontAsSent).
+	FontFilled bool `json:"-"`
 }
 
 // Element is the element's own JSON, as Excalidraw reads it.
@@ -145,6 +150,33 @@ func sameContent(a, b string) bool {
 	return strip(a) == strip(b)
 }
 
+// BoardDefaultFont is board.DefaultFontFamily; memory doesn't import the
+// checker, and a test in holotable/board keeps the two equal.
+const BoardDefaultFont = 5
+
+// fontAsSent is a stored element as the merge compares it with an agent's
+// element whose font the checker filled (#425): a live text stored without
+// a font, as 3.5 stored agents' text, reads as having the default one. An
+// element sent with an explicit font compares with the stored copy as it
+// is, so sending fontFamily 5 on such a text is a change.
+func fontAsSent(stored string, filled bool) string {
+	if !filled || !strings.Contains(stored, `"type":"text"`) || strings.Contains(stored, `"fontFamily":`) {
+		return stored
+	}
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader([]byte(stored)))
+	dec.UseNumber()
+	if dec.Decode(&m) != nil || m["type"] != "text" || m["isDeleted"] == true {
+		return stored
+	}
+	m["fontFamily"] = BoardDefaultFont
+	out, err := json.Marshal(m)
+	if err != nil {
+		return stored
+	}
+	return string(out)
+}
+
 // sameAsSent is sameContent for an agent's element, where an index the
 // agent left out, or one agentIndexes replaced (indexed), isn't a
 // difference.
@@ -198,8 +230,10 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 	}
 	// sent is the elements as the agent sent them; want, with indexes.
 	sent := map[string]string{}
+	filled := map[string]bool{}
 	for _, e := range want {
 		sent[e.ID] = e.JSON
+		filled[e.ID] = e.FontFilled
 	}
 	want = slices.Clone(want)
 	indexed, err := agentIndexes(stored, want)
@@ -252,7 +286,7 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			if err := put(e.ID, e.JSON, 1, false); err != nil {
 				return out, err
 			}
-		case st.deleted == e.IsDeleted && sameContent(st.json, e.JSON):
+		case st.deleted == e.IsDeleted && sameContent(fontAsSent(st.json, e.FontFilled), e.JSON):
 			if st.seq > baseSeq {
 				since = append(since, e)
 			}
@@ -298,7 +332,7 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			}
 		}
 		for _, e := range later {
-			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameAsSent(b.json, sent[e.ID], indexed[e.ID]) {
+			if b, ok := base[e.ID]; ok && b.deleted == e.IsDeleted && sameAsSent(fontAsSent(b.json, filled[e.ID]), sent[e.ID], indexed[e.ID]) {
 				continue // sent back as it was at base_seq: not the agent's change
 			}
 			out.Conflicts = append(out.Conflicts, BoardConflict{ElementID: e.ID, Seq: stored[e.ID].seq})
@@ -315,9 +349,15 @@ func mergeAgent(tx *signetdb.Tx, blockID string, seq, baseSeq int64, want []Boar
 			out.deleted(id)
 		}
 	}
-	if writes, out.Repaired, err = boardPairs(stored, writes); err != nil {
+	var repaired []string
+	if writes, repaired, err = boardPairs(stored, writes, false); err != nil {
 		return out, err
 	}
+	out.RepairedCount = len(repaired)
+	out.Repaired = repaired[:min(len(repaired), maxListedDeletes)]
+	hints := freeTextHints(stored, writes)
+	out.HintCount = len(hints)
+	out.Hints = hints[:min(len(hints), maxListedDeletes)]
 	return out, putWrites(tx, blockID, seq, writes)
 }
 
@@ -370,8 +410,14 @@ type agentMerge struct {
 	Conflicts    []BoardConflict
 	Deleted      []string // the first maxListedDeletes
 	DeletedCount int
-	// Repaired lists the elements the pair rule changed (boardPairs).
-	Repaired []string
+	// Repaired lists the first maxListedDeletes elements the pair rules
+	// changed (boardPairs); RepairedCount counts them all.
+	Repaired      []string
+	RepairedCount int
+	// Hints lists the first maxListedDeletes free texts the write placed
+	// inside a shape (freeTextHints); HintCount counts them all.
+	Hints     []BoardHint
+	HintCount int
 }
 
 const maxListedDeletes = 100
@@ -429,7 +475,7 @@ func putPage(tx *signetdb.Tx, blockID string, seq int64, stored map[string]store
 		writes = append(writes, boardWrite{id: e.ID, version: version, nonce: n, deleted: e.IsDeleted, raw: raw})
 		applied = append(applied, e.ID)
 	}
-	writes, _, err := boardPairs(stored, writes)
+	writes, _, err := boardPairs(stored, writes, true)
 	if err != nil {
 		return nil, err
 	}

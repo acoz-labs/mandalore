@@ -15,7 +15,7 @@ container image yet: operators build it from `packaging/server`, and a published
 [server image](delivery.md#server-image) will follow in #188. The 2.x Claude
 plugin was never a release asset; it installed from the repository's
 marketplace and was removed after 3.0.0 (#229). The latest release is
-[3.5.0](releases/3.5.0.md), and the [release records](releases/) keep the
+[3.6.0](releases/3.6.0.md), and the [release records](releases/) keep the
 1.x and 2.x history, when 1.x releases also shipped native plugin packages. Publication does
 not automatically update an existing installation.
 

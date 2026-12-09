@@ -53,6 +53,14 @@
 //     but its stored copy didn't fit the answer) stays unsaved and goes
 //     again, until an answer carries its stored copy.
 //   - Links on elements open in a new tab, never in the page's own.
+//   - The first connect's scene opens fitted to the window below the
+//     toolbar (#425); a reconnect leaves the owner's view as it is.
+//   - Arrow pairs (a binding and the bound element's list entry) are
+//     repaired by the server on the next write that touches them, never
+//     here on open (#425): pairs() keeps the label rule only.
+//   - A library link (#addLibrary= or ?addLibrary=) is taken from the URL
+//     before Excalidraw sees it, with a fixed note; nothing is fetched
+//     (#425).
 import "./asset-path.js";
 import { createElement as h, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -118,6 +126,30 @@ const RECORD_ID = /^(rec-[0-9a-hjkmnp-tv-z]{26}|record-[a-z0-9-]{1,121})$/;
 // server. Excalidraw's install-from-URL (#addLibrary=…) is refused for
 // every URL, so nothing is fetched from its library site.
 const LIBRARY_KEY = "mandalore-library";
+const LIBRARY_NOTE = "Library links aren't opened here; this board's library stays in your browser.";
+
+// takeLibraryLink removes a library link (addLibrary, with its token) from
+// the URL's hash and query, keeping anything else there, and reports
+// whether there was one. Excalidraw reads either form and its own refusal
+// quotes the URL, so the page takes it first (#425).
+function takeLibraryLink() {
+  const url = new URL(window.location.href);
+  const hash = new URLSearchParams(url.hash.slice(1));
+  let found = false;
+  for (const params of [hash, url.searchParams]) {
+    if (params.has("addLibrary")) {
+      found = true;
+      params.delete("addLibrary");
+      params.delete("token");
+    }
+  }
+  if (found) {
+    const h = hash.toString();
+    url.hash = h ? "#" + h : "";
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  }
+  return found;
+}
 const libraryAdapter = {
   load: async () => {
     try {
@@ -156,7 +188,8 @@ function readDataURL(blob) {
 }
 
 // pairs applies the server's pair rule for labels (internal/memory,
-// boardPairs) to a scene, each repair as the owner's change one version
+// boardPairs), not its arrow rule (#425: stored arrow pairs are repaired
+// on the next write, never on open), to a scene, each repair as the owner's change one version
 // on: a live label whose container is deleted or missing is freed; one
 // whose live container lists another live label naming it is deleted; one
 // whose container lists none is added to the container's list.
@@ -173,6 +206,14 @@ function byIndex(elements) {
     if (x === null || y === null) return x === y ? i - j : x === null ? 1 : -1;
     return x < y ? -1 : x > y ? 1 : i - j;
   }).map(([e]) => e);
+}
+
+// The view's top edge: below Excalidraw's top bar (its toolbar), in the
+// board's own pixels.
+function toolbarBottom(container) {
+  const bar = container.querySelector(".App-menu_top, .App-top-bar"); // desktop, mobile
+  if (!bar) return 0;
+  return Math.max(0, bar.getBoundingClientRect().bottom - container.getBoundingClientRect().top) + 8;
 }
 
 function pairs(elements) {
@@ -206,7 +247,20 @@ function pairs(elements) {
 // Excalidraw's popovers add; openRecord(id) shows a record a link names.
 function mount(container, { send, say, nonce, openRecord }) {
   if (nonce) setNonce(nonce);
+  // A library link is taken before Excalidraw mounts (on load), and ahead
+  // of its own hashchange listener, registered later, after. On load the
+  // note waits for the first scene: the page clears its status line when
+  // the stream opens.
+  let libraryNote = takeLibraryLink();
+  window.addEventListener("hashchange", (event) => {
+    if (takeLibraryLink()) {
+      event.stopImmediatePropagation();
+      say(LIBRARY_NOTE);
+    }
+  });
   let api = null;
+  // fitted: the first connect's scene has been fitted to the window.
+  let fitted = false;
   let ready = false;
   const queue = [];
   // What the server holds, as far as this page knows: each element's
@@ -415,6 +469,19 @@ function mount(container, { send, say, nonce, openRecord }) {
       if (repaired.changed) { next = repaired.elements; rebased = true; }
     }
     api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
+    if (libraryNote) {
+      libraryNote = false;
+      say(LIBRARY_NOTE);
+    }
+    if (whole && !fitted) {
+      // Only the first connect: a reconnect keeps the owner's view.
+      fitted = true;
+      const live = next.filter((e) => !e.isDeleted);
+      if (live.length) {
+        api.scrollToContent(live, { fitToViewport: true, viewportZoomFactor: 0.9, maxZoom: 1, animate: false,
+          canvasOffsets: { top: toolbarBottom(container), right: 0, bottom: 0, left: 0 } });
+      }
+    }
     if (rebased) schedule(); // the reapplied changes go out in the next batch
     loadFiles(data.files);
   }
@@ -472,7 +539,7 @@ function mount(container, { send, say, nonce, openRecord }) {
     // For the browser test: where the scene sits in the board's box.
     viewport: () => {
       const s = api.getAppState();
-      return { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom.value };
+      return { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom.value, width: s.width, height: s.height, top: toolbarBottom(container) };
     },
     held: () => [...heldIds],
     // For the browser test: put items in the browser's own library, so
@@ -484,6 +551,8 @@ function mount(container, { send, say, nonce, openRecord }) {
       const [e] = restoreElements([raw], null);
       api.updateScene({ elements: [...api.getSceneElementsIncludingDeleted(), e], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
     },
+    // For the browser test: give the page an image file, as an insert does.
+    testFile: (id, dataURL) => api.addFiles([{ id, mimeType: dataURL.slice(5, dataURL.indexOf(";")), dataURL, created: Date.now() }]),
     testEdit: (id, props, nonce) => {
       const next = api.getSceneElementsIncludingDeleted().map((e) =>
         e.id === id ? { ...e, ...props, version: e.version + 1, versionNonce: nonce, updated: Date.now() } : e);

@@ -43,6 +43,11 @@ type Scheduler struct {
 	MaxYield time.Duration
 	Now      func() time.Time
 	Logf     func(format string, args ...any)
+	// Tick is how often Due is called (Run sets it). A task is due once
+	// its next run is within half a tick, so a check that wakes a little
+	// sooner after its tick than the one before doesn't skip a run
+	// (#425). Zero, for a direct Due, allows no slack.
+	Tick time.Duration
 
 	mu      sync.Mutex
 	running map[string]bool
@@ -74,6 +79,7 @@ func (s *Scheduler) logf(format string, args ...any) {
 // Run checks for due tasks every tick until ctx ends, then waits for the
 // tasks it started.
 func (s *Scheduler) Run(ctx context.Context, tick time.Duration) {
+	s.Tick = tick
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	for {
@@ -88,16 +94,20 @@ func (s *Scheduler) Run(ctx context.Context, tick time.Duration) {
 }
 
 // Due starts every due task that isn't already running and returns without
-// waiting for them.
+// waiting for them. A task is due when its next run is within half a tick
+// of now; each one started is next due Every after now, so a task with
+// the tick's interval runs on every tick (#425: scheduled from its start,
+// a few milliseconds after the tick, it waited for the tick after next).
 func (s *Scheduler) Due(ctx context.Context) {
 	now := s.now()
+	slack := s.Tick / 2
 	for _, t := range s.Tasks {
 		next, err := s.nextRun(ctx, t)
 		if err != nil {
 			s.logf("upkeep: cannot read the schedule")
 			return
 		}
-		if next > now.UnixNano() {
+		if next > now.Add(slack).UnixNano() {
 			continue
 		}
 		s.mu.Lock()
@@ -118,7 +128,7 @@ func (s *Scheduler) Due(ctx context.Context) {
 				delete(s.running, key(t))
 				s.mu.Unlock()
 			}()
-			s.run(ctx, t)
+			s.run(ctx, t, now)
 		}()
 	}
 }
@@ -126,7 +136,9 @@ func (s *Scheduler) Due(ctx context.Context) {
 // Wait returns once every task Due started has finished.
 func (s *Scheduler) Wait() { s.wg.Wait() }
 
-func (s *Scheduler) run(ctx context.Context, t Task) {
+// run runs a task found due at the check at due, and schedules it Every
+// after that check.
+func (s *Scheduler) run(ctx context.Context, t Task, due time.Time) {
 	if t.Heavy {
 		s.heavy.Lock()
 		defer s.heavy.Unlock()
@@ -135,7 +147,6 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 	if ctx.Err() != nil {
 		return
 	}
-	started := s.now()
 	r := s.call(ctx, t)
 	if ctx.Err() != nil {
 		return // stopped mid-task: it runs again at the next start
@@ -145,10 +156,10 @@ func (s *Scheduler) run(ctx context.Context, t Task) {
 			s.logf("upkeep: cannot record %s health for %s", t.Name, t.Scope)
 		}
 	}
-	next := started.Add(t.Every)
+	next := due.Add(t.Every)
 	if r != nil && r.State == serverdb.HealthFail && t.Every > RetryFailed {
 		// A failure retries within the hour, not at the next day or week.
-		next = started.Add(RetryFailed)
+		next = due.Add(RetryFailed)
 	}
 	if err := schedule(ctx, s.State, t.Name, t.Scope, next); err != nil {
 		s.logf("upkeep: cannot schedule %s for %s", t.Name, t.Scope)

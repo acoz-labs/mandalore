@@ -314,7 +314,12 @@ func TestBoardPairsDecodeOnlyWhatTheyJudge(t *testing.T) {
 		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
 			return err
 		}
-		return putElement(tx, block, 1, "loose", 1, 1, false, label("loose", "r7", 1, 1, false).JSON)
+		if err := putElement(tx, block, 1, "loose", 1, 1, false, label("loose", "r7", 1, 1, false).JSON); err != nil {
+			return err
+		}
+		// An arrow binding r9, which doesn't list it, as 3.5 could store
+		// it (#425).
+		return putElement(tx, block, 1, "bound", 1, 1, false, arrowEl("bound", "arrow", "r9", "", nil).JSON)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +342,15 @@ func TestBoardPairsDecodeOnlyWhatTheyJudge(t *testing.T) {
 	}
 	if p := pairsOf(t, s, block); p["loose"].ContainerID != nil || p["loose"].IsDeleted {
 		t.Fatalf("the label naming the deleted shape: %+v", p["loose"])
+	}
+	// Deleting the shape an unlisted arrow binds finds the arrow by the
+	// stored JSON's elementId bytes, decoding only it (#425).
+	unbind := edit(el("r9", "rectangle", st["r9"].Version+1, 2, true, nil))
+	if unbind > move+3 || unbind > 10 {
+		t.Fatalf("a delete that unbinds decoded %d elements, a move %d", unbind, move)
+	}
+	if a := arrowsOf(t, s, block)["bound"]; a.start() != "" {
+		t.Fatalf("the arrow binding the deleted shape: %+v", a)
 	}
 }
 

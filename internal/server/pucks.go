@@ -71,7 +71,7 @@ func (s *signet) checkBoard(i int, b *memory.BlockWrite) (api.Envelope, bool) {
 		if err != nil {
 			return boardFailure(fmt.Sprintf("blocks[%d].elements[%d]", i, j), err), false
 		}
-		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized})
+		b.Board = append(b.Board, memory.BoardElement{ID: e.ID, Version: e.Version, Nonce: e.Nonce, IsDeleted: e.IsDeleted, FileID: e.FileID, JSON: string(e.JSON), Normalized: e.Normalized, FontFilled: e.FontFilled})
 	}
 	ids := make([]string, 0, len(b.Files))
 	for id := range b.Files {
@@ -212,7 +212,12 @@ type BlockView struct {
 	// the next page of elements starts (get's cursor), absent on the last.
 	Frame      string `json:"frame,omitempty"`
 	NextCursor string `json:"next_cursor,omitempty"`
-	Link       string `json:"link"`
+	// Connections are the bound arrows among this page's elements, what
+	// each joins and its labels, derived from the whole board on read
+	// (#425; board.Connector): on every page of a live board, possibly
+	// empty.
+	Connections *[]board.Connection `json:"connections,omitempty"`
+	Link        string              `json:"link"`
 	// Citations are the current version's, paged from citation_offset.
 	Citations *memory.CitationPage `json:"citations,omitempty"`
 }
@@ -239,6 +244,11 @@ func (s *signet) getBlock(id string, page boardPage, citationOffset int) api.Env
 		return api.Failure("store.unavailable", "Cannot read the block.", true)
 	}
 	b, els, files := read.Block, read.Elements, read.Files
+	whole := make(map[string]json.RawMessage, len(els))
+	for _, e := range els {
+		whole[e.ID] = e.Element()
+	}
+	connector := board.NewConnector(func(id string) (json.RawMessage, bool) { r, ok := whole[id]; return r, ok })
 	view := &BlockView{Block: b, PuckID: read.PuckID, Seq: read.Seq, Link: s.puckLink(read.PuckID)}
 	if !b.Removed {
 		// As many of the version's citations as fit beside the block
@@ -300,13 +310,32 @@ func (s *signet) getBlock(id string, page boardPage, citationOffset int) api.Env
 	// at most 64 bytes.
 	view.NextOffset, view.NextCursor = &next, strings.Repeat("x", 64)
 	view.Elements = []json.RawMessage{}
+	conns := []board.Connection{}
+	view.Connections = &conns
 	base, err := json.Marshal(api.Success(GetResult{Type: "block", Block: view}))
 	if err != nil {
 		return api.Failure("output.invalid", "Cannot encode the board.", false)
 	}
+	// Each element costs its JSON, and an arrow's its connection's too.
+	cost := func(e memory.BoardElement) (int, *board.Connection) {
+		n := len(e.JSON) + 1
+		c, ok := connector.Of(e.ID)
+		if !ok {
+			return n, nil
+		}
+		raw, _ := json.Marshal(c)
+		return n + len(raw) + 1, &c
+	}
 	size, end := len(base), offset
-	for end < len(els) && size+len(els[end].JSON)+1 <= getPuckBytes {
-		size += len(els[end].JSON) + 1
+	for end < len(els) {
+		n, c := cost(els[end])
+		if size+n > getPuckBytes {
+			break
+		}
+		size += n
+		if c != nil {
+			conns = append(conns, *c)
+		}
 		end++
 	}
 	if end == offset && offset < len(els) {
