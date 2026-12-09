@@ -199,3 +199,121 @@ func TestPanickingTaskFails(t *testing.T) {
 		t.Fatalf("health %+v: %v", h, err)
 	}
 }
+
+// ticks drives a scheduler as Run does, one Due a tick, each check waking
+// delay(k) after its tick, and returns when each run of the named task
+// was found due.
+func ticks(t *testing.T, s *Scheduler, c *clock, start time.Time, n int, delay func(k int) time.Duration) {
+	t.Helper()
+	for k := range n {
+		c.mu.Lock()
+		c.t = start.Add(time.Duration(k)*s.Tick + delay(k))
+		c.mu.Unlock()
+		s.Due(context.Background())
+		s.Wait()
+	}
+}
+
+// A minute task runs on every minute tick, whichever way the checks'
+// wake-up delays move (#425 plan review H1): a check that wakes sooner
+// after its tick than the one before used to find it just short of due.
+func TestMinuteTaskRunsEveryTick(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	for name, delay := range map[string]func(int) time.Duration{
+		"sooner each tick": func(k int) time.Duration { return time.Duration(5000-k) * time.Millisecond },
+		"later each tick":  func(k int) time.Duration { return time.Duration(k) * time.Millisecond },
+		"alternating":      func(k int) time.Duration { return time.Duration(k%2) * 3 * time.Second },
+		"random to 20 s": func(k int) time.Duration {
+			return time.Duration((k*7919)%20_000) * time.Millisecond
+		},
+	} {
+		c := &clock{t: start}
+		var runs atomic.Int32
+		s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{{Name: "board text", Scope: "a", Every: time.Minute,
+			Run: func(context.Context) *Result { runs.Add(1); return nil }}}}
+		ticks(t, s, c, start, 1000, delay)
+		if runs.Load() != 1000 {
+			t.Errorf("%s: ran %d times in 1,000 ticks", name, runs.Load())
+		}
+	}
+}
+
+// Board text is built within 100 s of an edit (#425 acceptance 7): an edit
+// settles 30 s after it is made, and the next run of the minute task
+// after that builds it. Simulated over 1,000 ticks with checks waking up
+// to 5 s late (real checks wake within milliseconds), edits at every
+// second of the minute.
+func TestBoardTextBoundHolds(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	c := &clock{t: start}
+	var mu sync.Mutex
+	var ranAt []time.Time
+	s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{{Name: "board text", Scope: "a", Every: time.Minute,
+		Run: func(context.Context) *Result { mu.Lock(); ranAt = append(ranAt, c.now()); mu.Unlock(); return nil }}}}
+	ticks(t, s, c, start, 1000, func(k int) time.Duration { return time.Duration((k*7919)%5_000) * time.Millisecond })
+	const settle, bound = 30 * time.Second, 100 * time.Second
+	worst := time.Duration(0)
+	for e := start.Add(time.Minute); e.Before(start.Add(900 * time.Minute)); e = e.Add(time.Second) {
+		i := 0
+		for i < len(ranAt) && ranAt[i].Before(e.Add(settle)) {
+			i++
+		}
+		worst = max(worst, ranAt[i].Sub(e))
+	}
+	// 30 s settle, up to a minute to the next tick, up to 5 s late.
+	if worst > settle+time.Minute+5*time.Second || worst >= bound {
+		t.Fatalf("an edit waited %v to be built; the bound is %v", worst, bound)
+	}
+	t.Logf("the longest wait for an edit's text: %v", worst)
+}
+
+// A minute task slower than a minute is never run twice at once, runs
+// again at the first tick after it ends, and the other tasks keep their
+// schedule meanwhile (#425 plan review L5).
+func TestSlowTaskKeepsOthersOnTime(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	c := &clock{t: start}
+	release := make(chan struct{})
+	var slow, fast atomic.Int32
+	s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{
+		{Name: "slow", Scope: "a", Every: time.Minute, Run: func(context.Context) *Result {
+			if slow.Add(1) == 1 {
+				<-release
+			}
+			return nil
+		}},
+		{Name: "fast", Scope: "a", Every: time.Minute, Run: func(context.Context) *Result { fast.Add(1); return nil }},
+	}}
+	for k := range 3 {
+		c.mu.Lock()
+		c.t = start.Add(time.Duration(k) * time.Minute)
+		c.mu.Unlock()
+		s.Due(context.Background())
+		// Until the fast run has finished, its schedule written.
+		for deadline := time.Now().Add(10 * time.Second); ; runtime.Gosched() {
+			s.mu.Lock()
+			busy := s.running[key(s.Tasks[1])]
+			s.mu.Unlock()
+			if fast.Load() == int32(k+1) && !busy {
+				break
+			}
+			if time.Now().After(deadline) {
+				close(release)
+				t.Fatalf("tick %d: fast ran %d times", k, fast.Load())
+			}
+		}
+	}
+	if slow.Load() != 1 {
+		t.Fatalf("the slow task started %d times while running", slow.Load())
+	}
+	close(release)
+	s.Wait()
+	c.mu.Lock()
+	c.t = start.Add(3 * time.Minute)
+	c.mu.Unlock()
+	s.Due(context.Background())
+	s.Wait()
+	if slow.Load() != 2 || fast.Load() != 4 {
+		t.Fatalf("after the slow run: slow %d, fast %d", slow.Load(), fast.Load())
+	}
+}
