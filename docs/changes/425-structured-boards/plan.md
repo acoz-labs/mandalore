@@ -22,8 +22,8 @@ Release target 3.6.0 with Creed version 13.
 ## Decisions
 
 The requester's rulings (R1–R6, relayed by the lead on 2026-12-09), the
-reviewer's read-only prep (P1–P15), plan review round 1 (H1–H2, M1–M5,
-L1–L5) and the lead's rulings settle these.
+reviewer's read-only prep (P1–P15), plan review rounds 1 and 2 (H1–H2,
+M1–M6, L1–L8) and the lead's rulings settle these.
 
 - **Creed version 13 and release 3.6.0 (P1).** The Creed's own rule
   (`internal/creed/creed.go`) raises `Version` when a duty, its call or a
@@ -47,16 +47,24 @@ L1–L5) and the lead's rulings settle these.
   - A page write of a 3.5 text without a font is normalized and stored a
     version on, and the page adopts that copy.
 
-  A text stored by 3.5 without a font needs one more step (review M2).
-  The merge's content comparisons (`sameContent` and `sameAsSent` in
-  `internal/memory/board.go`) treat a missing `fontFamily` on a live text
-  as 5. Without that, an agent that read such a text at `base_seq` and
-  sent it back unchanged after someone else changed it would get a
-  conflict it didn't cause. An unchanged re-send of a 3.5 text that
-  nobody else touched still matches by that comparison, so it is no
-  change and keeps its version; the font is stored the next time the
-  text really changes (the lazy repair, R2). A test covers both on a
-  fixture holding a font-less text.
+  A text stored by 3.5 without a font needs one more step (review M2,
+  M6). The checker records whether it filled the font (`FontFilled` on
+  `board.Element`, carried to the merge as `Normalized` is). Where the
+  sent font was filled, the merge's content comparisons (`sameContent`
+  and `sameAsSent` in `internal/memory/board.go`) treat a missing
+  `fontFamily` on the stored or base copy as 5:
+  - An agent that read such a text at `base_seq` and sent it back
+    without a font, after someone else changed it, gets no conflict it
+    didn't cause.
+  - An unchanged re-send without a font of a 3.5 text that nobody else
+    touched is no change and keeps its version. The font is stored the
+    next time the text really changes (the lazy repair, R2).
+
+  An explicit `fontFamily: 5` sent on such a text isn't filled, so it
+  compares as sent. It counts as a change, takes a new version and
+  stores the font: this is how an agent fixes an old text's serif
+  fallback, and the 3.6.0 notes say so. Tests on a fixture holding a
+  font-less text cover all three cases.
 
   A tombstone gets no font. Text stored without a font stays as it is
   until a write touches it: `get` returns it without `fontFamily`, and
@@ -219,9 +227,10 @@ copies with a new nonce. "Reported" means the element is listed in
 |---|---|---|
 | A live arrow binds to a live bindable element that doesn't list it | The arrow entry `{id, type: "arrow"}` is added to the element's `boundElements` | The element |
 | A live element lists an arrow that binds to it at neither end | The entry is removed. A binding is never invented | The element |
-| A binding names a deleted element, or one on another block | The binding is set to `null` | The arrow |
+| A binding names a deleted element (a stored tombstone; nothing deletes `board_elements` rows) | The binding is set to `null` | The arrow |
+| A binding names an element on another block, in an agent write | The binding is set to `null` (to the rule, which reads only this block, it is missing) | The arrow |
 | A binding names an element missing from the block, in an agent write | The binding is set to `null` | The arrow |
-| A binding names an element this block has never stored, in a page write | Kept as sent (review M5): the page holds aside an element the server refused or that is over its bounds, so its target may simply not have arrived. Once the element arrives, the pair is judged as usual; if it is deleted, the binding is dropped | No |
+| A binding names an element this block has never stored, in a page write | Kept as sent (review M5): the page holds aside an element the server refused or that is over its bounds, so its target may simply not have arrived. Once the element arrives listing the arrow, the pair is judged as usual; if it is deleted, the binding is dropped. An ID stored only on another block looks the same to the rule, so a page write keeps that binding too: kept, never followed (review L7) | No |
 | A binding names an element that can't be bound: a line, an arrow (itself included), freedraw | The binding is set to `null` | The arrow |
 | A binding names a label (a text with `containerId`) | The binding moves to the label's container if that is live and bindable; otherwise it is dropped (R3) | The arrow, and the container if its list changed |
 | A line has `startBinding` or `endBinding` (the checker accepts them; Excalidraw 0.18 never binds lines) | Set to `null` | The line |
@@ -292,6 +301,17 @@ the stored copy keep the binding. When the owner brings the image within
 bounds, the page sends it with its list naming the arrow, and the pair is
 complete. A browser case covers this.
 
+Two edge cases stay as they are (review L6). Both are rare, since page
+IDs are random, and the owner can redraw what they lose:
+- A target that arrives with that ID but doesn't list the arrow (an
+  agent choosing that ID, or a page copy whose list was trimmed) isn't
+  in the judged set. The half-pair stays unrepaired until a write
+  touches the arrow, and `connections` reports the arrow as joined.
+  Finding it would mean scanning the whole board on every create.
+- An agent write that touches the arrow before the target arrives drops
+  the kept binding, by the agent-write row, and lists the arrow in
+  `repaired`.
+
 ## Files that change
 
 - `internal/holotable/board/element.go`: a live text without
@@ -359,11 +379,14 @@ complete. A browser case covers this.
 - `docs/releases/3.5.0.md`: #424 already corrected its board-text known
   issue. This change only adds a "fixed in 3.6.0" pointer to each known
   issue 3.6 fixes: board text, the two toolbar entries, the silent
-  library link, the opening view, and the serif fallback.
+  library link, the opening view, and the serif fallback. The closing
+  "All four are left for a later release", already off by one under
+  five issues, is replaced by those pointers (review L8).
 - `docs/releases/3.6.0.md`: new, with owner steps (refit to Creed 13, and
-  no new public path, so no WAF change). Its known issues: text stored
-  without a font keeps the fallback until a write changes it, and stored
-  pairs are repaired on their next write.
+  no new public path, so no WAF change). It says that re-sending a text
+  with `fontFamily: 5` fixes an old text's font (review M6). Its known
+  issues: text stored without a font keeps the fallback until a write
+  changes it, and stored pairs are repaired on their next write.
 - `VERSION`: 3.6.0.
 - `docs/repository.md`: #424's upkeep timing lesson ("An upkeep task runs
   every `Every` to `Every` plus one tick") is updated in place rather
@@ -464,8 +487,10 @@ All boards are synthetic. Receipt test commands run with
   `repaired`, `repaired_count` and both directions plus the dropped
   binding.
 - **Acceptance 3:** a checker test (a live text without `fontFamily` gets
-  5; a tombstone doesn't), merge tests (a re-send without a font is not a
-  conflict, on 3.6 text and on a fixture's 3.5 text without a font),
+  5 and is marked filled; an explicit 5 isn't; a tombstone gets none),
+  merge tests on 3.6 text and on a fixture's 3.5 text without a font (a
+  re-send without a font is not a conflict and, unchanged, keeps its
+  version; an explicit `fontFamily: 5` is applied and stored),
   and the render comparison test. In Chrome, agent text saved without a
   font renders in Excalifont, read from the computed `font` of the
   canvas text measurement, and every element the page sends carries
