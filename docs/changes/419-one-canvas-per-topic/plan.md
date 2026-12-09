@@ -401,6 +401,21 @@ from it.
 
 **PR 3, frames, links and findability:**
 
+- As built, PR 2's review L1 (the requester's ruling, option 1), changed
+  in step 11 itself, which no released signet has run: in a surviving
+  canvas, the citations of the blocks the step retires move to a new
+  version of the board, beside the board's own, the same chain code and
+  locator once, so no chain code cited there changes cited state; a
+  board the step adds takes them on its first version. A removed chain
+  code's citations are dropped, as carrying drops them. The citations of
+  the pucks the step archives stay with their blocks and stop counting;
+  the counts give both numbers (`citations_carried`,
+  `citations_archived`), and PR 4's release notes give the archived one.
+  The 3.4.0 pucks fixture, rebuilt by v3.4.0's own code, gains chain
+  codes cited each way; after an upgrade and after an import, one cited
+  only by a retired block in a canvas stays cited and isn't a removal
+  candidate 8 days on.
+
 - `internal/server` (`get`, `puck_render`, `memory_save`), and
   `internal/memory`: frame filter and paging, frame render, element refs,
   the record preview path.
