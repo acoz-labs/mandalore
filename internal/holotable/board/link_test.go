@@ -69,6 +69,26 @@ func TestLinkRule(t *testing.T) {
 	}
 }
 
+// A server with a second address (#433) refuses absolute links to either.
+func TestLinkRuleWithTwoAddresses(t *testing.T) {
+	z, err := NewLinks("http://localhost:8730", "https://host.tailnet.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]bool{
+		"http://localhost:8730/x": false, "https://LOCALHOST./x": false,
+		"https://host.tailnet.example/x": false, "http://Host.Tailnet.example.:81/x": false,
+		"https://other.tailnet.example/x": true, "/creed": true,
+	} {
+		if _, ok := z.Link(in); ok != want {
+			t.Errorf("Link(%q) kept %t, want %t", in, ok, want)
+		}
+	}
+	if _, err := NewLinks("http://localhost:8730", "nowhere"); err == nil {
+		t.Error("a second address without a host was taken")
+	}
+}
+
 // A kept link is a fixed point of the rule: what the board stores passes
 // again unchanged, so a stored element never changes on a later check.
 func FuzzLink(f *testing.F) {

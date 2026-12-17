@@ -576,14 +576,21 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	servers := []*http.Server{s.httpServer()}
-	listeners := []net.Listener{listener}
-	if s.config.PagesListen != "" {
-		pages, err := net.Listen("tcp", s.config.PagesListen)
-		if err != nil {
-			listener.Close()
-			return fmt.Errorf("%w: %v", ErrPagesListen, err)
-		}
+	if s.config.PagesListen == "" {
+		return s.serveOn(ctx, listener, nil)
+	}
+	pages, err := net.Listen("tcp", s.config.PagesListen)
+	if err != nil {
+		listener.Close()
+		return fmt.Errorf("%w: %v", ErrPagesListen, err)
+	}
+	return s.serveOn(ctx, listener, pages)
+}
+
+// serveOn is Run on open listeners: listen's, and pages_listen's or nil.
+func (s *Server) serveOn(ctx context.Context, listener, pages net.Listener) error {
+	servers, listeners := []*http.Server{s.httpServer()}, []net.Listener{listener}
+	if pages != nil {
 		servers, listeners = append(servers, newHTTPServer(s.pagesHandler())), append(listeners, pages)
 	}
 	delivery, stop := context.WithCancel(context.Background())
@@ -594,16 +601,15 @@ func (s *Server) Run(ctx context.Context) error {
 		go func() { served <- server.Serve(listeners[i]) }()
 	}
 	s.log.Printf("serving %d signet(s) on %s", len(s.signets), s.config.Listen)
-	if s.config.PagesListen != "" {
+	if pages != nil {
 		s.log.Printf("serving the owner's pages for %s on %s", s.config.PagesURL, s.config.PagesListen)
 	}
+	var err error
 	select {
 	case err = <-served:
 		// One port without the other isn't served.
-		if len(servers) > 1 {
-			for _, server := range servers {
-				_ = server.Close()
-			}
+		for _, server := range servers {
+			_ = server.Close()
 		}
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

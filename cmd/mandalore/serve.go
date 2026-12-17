@@ -94,7 +94,7 @@ func runServe(ctx context.Context, args []string, out, errout io.Writer) int {
 	}
 	if err := s.Run(ctx); err != nil {
 		if errors.Is(err, server.ErrPagesListen) {
-			return emit(out, api.Failure("server.failed", "Server not started: it can't listen on pages_listen. Another program may hold that port and be answering at pages_url: stop the proxy there at once, then find that program.", false))
+			return emit(out, api.Failure("server.failed", "Server not started: it can't listen on pages_listen ("+c.PagesListen+"). Another program may hold that port and be answering at pages_url: stop the proxy there at once, then find that program.", false))
 		}
 		return emit(out, api.Failure("server.failed", "Server stopped unexpectedly; inspect the listen address.", false))
 	}
