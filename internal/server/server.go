@@ -244,10 +244,14 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			return fail(errors.New("backup server: cannot prepare the spool"))
 		}
 	}
-	if c.auth() == AuthOAuth {
+	// Under loopback-trust an IP public_url can't hold a passkey, so the
+	// server runs without owner pages, as before 3.7.
+	if c.auth() == AuthOAuth || (c.auth() == AuthLoopbackTrust && c.passkeyHost()) {
 		if s.owner, err = newOwnerServer(c, state, time.Now); err != nil {
 			return fail(err)
 		}
+	}
+	if c.auth() == AuthOAuth {
 		s.oauth = newAuthServer(c, s.owner, bySlug, state, s.log)
 	}
 	return s, nil
@@ -436,16 +440,13 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		if s.config.auth() == AuthLoopbackTrust && ownerPath(r.URL.Path) && !s.admitOwner(w, r) {
+			return
+		}
 		if pagePath(r.URL.Path) {
-			if !s.hosts[strings.ToLower(r.Host)] {
-				http.Error(w, "not found", http.StatusNotFound)
-				return
+			if s.sameServer(w, r) {
+				s.servePages(w, r)
 			}
-			if origins := r.Header.Values("Origin"); len(origins) > 1 || (len(origins) == 1 && !s.origins[origins[0]]) {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			s.servePages(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, ingestPrefix) {

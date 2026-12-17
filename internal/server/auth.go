@@ -76,21 +76,25 @@ func forwarded(h http.Header) bool {
 	return false
 }
 
+// directLoopback reports a request from a process on this host that no proxy
+// relayed.
+func directLoopback(r *http.Request) bool {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(peer)
+	return err == nil && ip != nil && ip.IsLoopback() && !forwarded(r.Header)
+}
+
 // loopbackTrust accepts a direct loopback peer addressing the server by a
 // loopback name as the single client "local". Any local process can use it;
 // a request carrying proxy forwarding headers is refused.
 type loopbackTrust struct{ scope Scope }
 
 func (a loopbackTrust) Authenticate(r *http.Request) (Client, error) {
-	if forwarded(r.Header) {
-		return Client{}, ErrUnauthenticated
-	}
-	peer, _, err := net.SplitHostPort(r.RemoteAddr)
-	host, _, hostErr := net.SplitHostPort(r.Host)
-	if hostErr != nil {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
 		host = r.Host
 	}
-	if ip := net.ParseIP(peer); err != nil || ip == nil || !ip.IsLoopback() || (host != "127.0.0.1" && host != "localhost") {
+	if !directLoopback(r) || (host != "127.0.0.1" && host != "localhost") {
 		return Client{}, ErrUnauthenticated
 	}
 	return Client{ID: "local", Kind: "local", Scope: a.scope}, nil

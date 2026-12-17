@@ -24,6 +24,8 @@ import (
 )
 
 const (
+	// sessionCookie is the owner session's cookie, except on plain-http
+	// loopback (ownerCookie).
 	sessionCookie = "__Host-mandalore-owner"
 	sessionTTL    = 12 * time.Hour
 	ceremonyTTL   = 5 * time.Minute
@@ -48,7 +50,12 @@ type ceremony struct {
 // loopback-trust, #428) has no client endpoint and can't put bearer
 // protection on MCP; authServer adds those.
 type ownerServer struct {
-	owner     string // the passkey's display name
+	owner  string      // the passkey's display name
+	origin string      // public_url
+	cookie http.Cookie // the session cookie's name and Secure attribute
+	// trusted says MCP on this origin takes loopback requests with no token
+	// (auth loopback-trust), so the pages' policies keep their script off it.
+	trusted   bool
 	store     *oauthStore
 	state     *serverdb.Store // owner sessions
 	webauthn  *webauthn.WebAuthn
@@ -69,7 +76,7 @@ func newOwnerServer(c Config, state *serverdb.Store, now func() time.Time) (*own
 	if err != nil {
 		return nil, errors.New("public_url cannot serve passkeys")
 	}
-	o := &ownerServer{owner: c.Owner.Name, store: store, state: state, webauthn: w, now: now, ceremonies: map[string]*ceremony{}}
+	o := &ownerServer{owner: c.Owner.Name, origin: c.origin(), cookie: ownerCookie(public), trusted: c.auth() == AuthLoopbackTrust, store: store, state: state, webauthn: w, now: now, ceremonies: map[string]*ceremony{}}
 	o.endpoints = map[string]http.Handler{
 		"/owner/enroll":          http.HandlerFunc(o.enrollPage),
 		"/owner/register/begin":  http.HandlerFunc(o.registerBegin),
@@ -79,6 +86,45 @@ func newOwnerServer(c Config, state *serverdb.Store, now func() time.Time) (*own
 		"/creed":                 http.HandlerFunc(o.creedPageHandler),
 	}
 	return o, nil
+}
+
+// ownerCookie is the session cookie's name and Secure attribute for a
+// public_url. Safari keeps no Secure cookie from http://localhost (#428), so
+// plain http on loopback, and only that, goes without Secure and the __Host-
+// prefix that needs it. Browsers send a localhost cookie to every port, so
+// the name carries this server's: two servers don't sign each other out.
+func ownerCookie(public *url.URL) http.Cookie {
+	if public.Scheme != "http" || !loopbackHost(public.Hostname()) {
+		return http.Cookie{Name: sessionCookie, Secure: true}
+	}
+	name := "mandalore-owner"
+	if port := public.Port(); port != "" {
+		name += "-" + port
+	}
+	return http.Cookie{Name: name}
+}
+
+// connectTo is an owner page's connect-src. Where MCP needs no token, the
+// page's script may reach only the paths it uses, never /mcp on the same
+// origin; 'self' can't carry a path, so each source names the origin.
+func (o *ownerServer) connectTo(paths ...string) string {
+	if !o.trusted {
+		return "'self'"
+	}
+	sources := make([]string, len(paths))
+	for i, p := range paths {
+		sources[i] = o.origin + p
+	}
+	return strings.Join(sources, " ")
+}
+
+// isolate cuts a page off from windows it opens, where MCP needs no token:
+// script on the page could otherwise open a response on this origin that has
+// no policy, such as net/http's own 431, and call /mcp from that window.
+func (o *ownerServer) isolate(h http.Header) {
+	if o.trusted {
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	}
 }
 
 // ownerUser is the single owner as a WebAuthn user.
@@ -100,8 +146,11 @@ func EnrollOwner(c Config, replace bool) (string, time.Time, error) {
 	if err := c.Validate(); err != nil {
 		return "", time.Time{}, err
 	}
-	if c.auth() != AuthOAuth {
-		return "", time.Time{}, errors.New("owner passkeys exist only with auth oauth")
+	if c.auth() == AuthInsecureTest {
+		return "", time.Time{}, errors.New("owner passkeys exist only with auth oauth or loopback-trust")
+	}
+	if !c.passkeyHost() {
+		return "", time.Time{}, fmt.Errorf("a passkey needs a host name, not an IP address: set public_url to %s, restart the server, then run this again", c.localhostURL())
 	}
 	db, err := openServerDB(c)
 	if err != nil {
@@ -137,6 +186,30 @@ func (o *ownerServer) user() (ownerUser, error) {
 	return u, err
 }
 
+// enrolled reports whether a passkey for public_url's host is enrolled, and
+// whether one is only for another host, as after public_url moved. A passkey
+// keeps its registration's client data, which names the origin; one without
+// it counts as enrolled.
+func (o *ownerServer) enrolled() (here, elsewhere bool, err error) {
+	public, _ := url.Parse(o.origin)
+	err = o.store.view(func(st *oauthState) error {
+		for _, c := range st.Owner.Credentials {
+			var data struct {
+				Origin string `json:"origin"`
+			}
+			_ = json.Unmarshal(c.Attestation.ClientDataJSON, &data)
+			u, err := url.Parse(data.Origin)
+			if err != nil || u.Hostname() == "" || strings.EqualFold(u.Hostname(), public.Hostname()) {
+				here = true
+			} else {
+				elsewhere = true
+			}
+		}
+		return nil
+	})
+	return here, elsewhere, err
+}
+
 // csrfFor derives a session's CSRF token from its cookie value, so a
 // restarted server can render it; server.db holds only hashes of both.
 func csrfFor(cookie string) string { return hashSecret("csrf\x00" + cookie) }
@@ -144,18 +217,21 @@ func csrfFor(cookie string) string { return hashSecret("csrf\x00" + cookie) }
 // session returns the owner session named by the request's cookie, if any.
 // Sessions live in server.db, so they outlast a restart.
 func (o *ownerServer) session(r *http.Request) *ownerSession {
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return nil
+	// On http loopback another localhost server can set a cookie with this
+	// name and a longer path, which the browser sends first: try each.
+	for _, cookie := range r.CookiesNamed(o.cookie.Name) {
+		if len(cookie.Value) != secretLen {
+			continue
+		}
+		csrf := csrfFor(cookie.Value)
+		var expires int64
+		err := o.state.DB.Reader.QueryRowContext(bg, "SELECT expires_at FROM owner_sessions WHERE session_hash = ? AND csrf_hash = ?",
+			hashSecret(cookie.Value), hashSecret(csrf)).Scan(&expires)
+		if err == nil && o.now().Before(time.Unix(0, expires)) {
+			return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
+		}
 	}
-	csrf := csrfFor(cookie.Value)
-	var expires int64
-	err = o.state.DB.Reader.QueryRowContext(bg, "SELECT expires_at FROM owner_sessions WHERE session_hash = ? AND csrf_hash = ?",
-		hashSecret(cookie.Value), hashSecret(csrf)).Scan(&expires)
-	if err != nil || !o.now().Before(time.Unix(0, expires)) {
-		return nil
-	}
-	return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
+	return nil
 }
 
 // errPasskeyGone refuses a session for a passkey that a replacement removed
@@ -190,7 +266,7 @@ func (o *ownerServer) startSession(w http.ResponseWriter, credential []byte) err
 	if err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: int(sessionTTL.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: o.cookie.Name, Value: value, Path: "/", MaxAge: int(sessionTTL.Seconds()), Secure: o.cookie.Secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	return nil
 }
 
@@ -359,7 +435,7 @@ func (o *ownerServer) enrollPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	o.page(w, http.StatusOK, enrollPage{})
+	o.page(w, http.StatusOK, enrollPage{Pages: o.trusted})
 }
 
 func (a *authServer) loginPage(w http.ResponseWriter, client *oauthClient) {
@@ -383,7 +459,7 @@ func (a *authServer) consentPage(w http.ResponseWriter, req *authRequest, id, cs
 
 type (
 	errorPage  struct{ Message string }
-	enrollPage struct{}
+	enrollPage struct{ Pages bool } // the passkey opens pages and approves no client
 	creedPage  struct {
 		Text          string
 		Installations []installationRow
@@ -401,7 +477,8 @@ func (o *ownerServer) page(w http.ResponseWriter, status int, data any) {
 	nonce := secret()
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src "+o.connectTo("/owner/")+"; base-uri 'none'; frame-ancestors 'none'")
+	o.isolate(h)
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -493,7 +570,7 @@ for (const [id, fn] of [["enroll", enroll], ["login", login]]) {
 {{end}}</table>{{else}}<p>No calls seen yet.</p>{{end}}{{end}}
 
 {{define "enroll"}}<h1>Register the owner passkey</h1>
-<p>This one-time link adds a passkey that approves applications for this Mandalore server.</p>
+<p>This one-time link adds a passkey that {{if .Pages}}opens this Mandalore server's pages{{else}}approves applications for this Mandalore server{{end}}.</p>
 <button id="enroll" class="primary">Create passkey</button><p id="status" role="status"></p>{{end}}
 
 {{define "login"}}<h1>Owner sign-in</h1>

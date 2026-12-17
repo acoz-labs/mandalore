@@ -74,6 +74,10 @@ var dutiesByVersion = map[int][]string{
 	// adds the drawing rules (bound labels, bound arrows, captions).
 	13: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
 		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
+	// Version 14 (#428): the show duty's call is the same; it passes on a
+	// result's link_note.
+	14: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
 }
 
 func TestDutiesPinnedToVersion(t *testing.T) {

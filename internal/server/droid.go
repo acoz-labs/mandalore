@@ -382,15 +382,24 @@ func (s *signet) bountyPrime(raw []byte) api.Envelope {
 		return api.Failure("store.unavailable", "Cannot read the bounty's attachments; retry.", true)
 	}
 	pucks := s.bountyPucks(in.Scope)
+	linkNote := ""
+	if len(pucks) > 0 {
+		linkNote = s.server.linkNote()
+	}
 	answer := func(p memory.PrimePacket, k memory.PrimeExtras) api.Envelope {
+		note := linkNote
+		if k.Pucks == 0 {
+			note = ""
+		}
 		// Embedded, so the packet's own fields keep their order.
 		return api.Success(struct {
 			memory.PrimePacket
 			// Only while proposals from before 3.4 remain open (#415).
 			Proposals   []droid.Proposal           `json:"proposals,omitempty"`
 			Pucks       []PuckSummaryView          `json:"pucks"`
+			LinkNote    string                     `json:"link_note,omitempty"`
 			Attachments []memory.AttachmentReceipt `json:"attachments"`
-		}{p, proposals(k.Proposals), pucks[:k.Pucks], attachments[:k.Attachments]})
+		}{p, proposals(k.Proposals), pucks[:k.Pucks], note, attachments[:k.Attachments]})
 	}
 	budget := 8192
 	if in.BudgetBytes != nil {

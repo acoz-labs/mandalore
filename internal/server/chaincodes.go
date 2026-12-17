@@ -53,6 +53,7 @@ type ChaincodeCaptureReceipt struct {
 	Truncated bool              `json:"truncated,omitempty"`
 	Pages     int               `json:"pages,omitempty"`
 	Link      string            `json:"link"`
+	LinkNote  string            `json:"link_note,omitempty"`
 	Durable   bool              `json:"durable"`
 	Backup    any               `json:"backup"`
 }
@@ -226,7 +227,7 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 		return saveFailure(err)
 	} else if ok {
 		return api.Success(ChaincodeCaptureReceipt{SignetID: s.memory.ID(), ChaincodeReceipt: r, Headings: s.headingsOf(r.ChaincodeID),
-			Link: s.origin + "/b/" + r.SHA256, Durable: true, Backup: s.wrote()})
+			Link: s.origin + "/b/" + r.SHA256, LinkNote: s.server.linkNote(), Durable: true, Backup: s.wrote()})
 	}
 	if !s.server.captures.allow(c.device() + "\x00" + s.config.Slug) {
 		return api.Failure("limit.exceeded", "This installation has made 30 captures in the last hour; nothing was saved.", false)
@@ -335,7 +336,7 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 		s.storageBytes.Add(int64(r.Size))
 	}
 	out := ChaincodeCaptureReceipt{SignetID: m.ID(), ChaincodeReceipt: r, Truncated: text.Truncated, Pages: text.Pages,
-		Link: s.origin + "/b/" + r.SHA256, Durable: true, Backup: s.wrote()}
+		Link: s.origin + "/b/" + r.SHA256, LinkNote: s.server.linkNote(), Durable: true, Backup: s.wrote()}
 	if r.Deduplicated {
 		out.Headings = s.headingsOf(r.ChaincodeID)
 	} else {
@@ -440,10 +441,12 @@ func captureTitle(in ChaincodeCaptureInput, w memory.ChaincodeWrite, text extrac
 type ChaincodeView struct {
 	memory.ChaincodeView
 	Link           *string `json:"link,omitempty"`
+	LinkNote       string  `json:"link_note,omitempty"`
 	NextTextOffset *int    `json:"next_text_offset,omitempty"`
 }
 
 func (s *signet) getChaincode(id string, limit, textOffset int) api.Envelope {
+	note := s.server.linkNote()
 	for budget := getPageBytes / 2; budget >= 1024; budget /= 2 {
 		v, err := s.memory.GetChaincode(id, limit, textOffset, budget)
 		if err != nil {
@@ -452,7 +455,7 @@ func (s *signet) getChaincode(id string, limit, textOffset int) api.Envelope {
 		out := ChaincodeView{ChaincodeView: v}
 		if v.SHA256 != nil && !v.Removed {
 			l := s.origin + "/b/" + *v.SHA256
-			out.Link = &l
+			out.Link, out.LinkNote = &l, note
 		}
 		if v.Text != nil && v.TextOffset+len(*v.Text) < v.TextBytes {
 			next := v.TextOffset + len(*v.Text)

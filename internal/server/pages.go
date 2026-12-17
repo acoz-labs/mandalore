@@ -11,6 +11,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/holotable/board"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -40,6 +41,78 @@ func pagePath(p string) bool {
 	return strings.HasPrefix(p, "/p/") || strings.HasPrefix(p, "/b/") || strings.HasPrefix(p, "/h/") || strings.HasPrefix(p, "/c/")
 }
 
+// ownerPath reports whether a path is the owner's: the pages, passkey
+// enrollment and sign-in, and /creed.
+func ownerPath(p string) bool {
+	return pagePath(p) || strings.HasPrefix(p, "/owner/") || p == "/creed"
+}
+
+// admitOwner admits a request for an owner path under loopback-trust, or
+// answers it and returns false. Like MCP there, the pages take only direct
+// loopback requests: one a proxy relayed isn't the local user's.
+func (s *Server) admitOwner(w http.ResponseWriter, r *http.Request) bool {
+	if !directLoopback(r) {
+		http.Error(w, "forbidden: with auth loopback-trust, owner pages take only direct requests from this machine", http.StatusForbidden)
+		return false
+	}
+	if !s.sameServer(w, r) {
+		return false
+	}
+	if s.owner == nil {
+		http.Error(w, "not found: owner pages need a passkey, which needs public_url to be "+s.config.localhostURL(), http.StatusNotFound)
+		return false
+	}
+	// A passkey works only on public_url's host, so a page opened on another
+	// loopback name goes there. The parsed path and query follow the
+	// configured origin; the raw request target could name another host.
+	public, _ := url.Parse(s.config.PublicURL)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.EqualFold(r.Host, public.Host) {
+		to := s.config.origin() + r.URL.EscapedPath()
+		if r.URL.RawQuery != "" {
+			to += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+		return false
+	}
+	return true
+}
+
+// sameServer refuses a request for a Host this server doesn't have, or from
+// another origin.
+func (s *Server) sameServer(w http.ResponseWriter, r *http.Request) bool {
+	if !s.hosts[strings.ToLower(r.Host)] {
+		http.Error(w, "not found", http.StatusNotFound)
+		return false
+	}
+	if origins := r.Header.Values("Origin"); len(origins) > 1 || (len(origins) == 1 && !s.origins[origins[0]]) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+// linkNote says why the owner can't open a page link yet, or is empty when
+// they can: under loopback-trust, where agents work before any passkey
+// exists (#428). Tool results carry it beside their links. One call reads
+// server.db's state once, reloaded only when it changed.
+func (s *Server) linkNote() string {
+	if s.config.auth() != AuthLoopbackTrust {
+		return ""
+	}
+	const enroll = "run `mandalore server owner enroll --config FILE` on the server's machine and open the link it prints"
+	if s.owner == nil {
+		return "This link can't open yet: the page needs owner enrollment, and a passkey needs a host name. Set public_url to " + s.config.localhostURL() + " and restart the server, then " + enroll + ". Then ask for the page's link again: its host changes."
+	}
+	enrolled, elsewhere, err := s.owner.enrolled()
+	switch {
+	case err != nil || enrolled:
+		return ""
+	case elsewhere:
+		return "This link can't open yet: the owner's passkey was enrolled for another host name. To add one for this host, " + enroll + "."
+	}
+	return "This link can't open yet: the page needs owner enrollment. To enroll a passkey, " + enroll + "."
+}
+
 // Limits on the edit endpoint and the event stream.
 const (
 	maxEditBytes = 12 << 20 // up to two 5 MiB images as base64, with elements
@@ -52,9 +125,12 @@ var heartbeat = 25 * time.Second
 
 // pagePolicy is a puck page's content security policy (the plan's
 // "Script in the owner's signed-in origin", layer 2).
-func pagePolicy(nonce string) string {
+func pagePolicy(nonce string) string { return pagePolicyTo(nonce, "'self'") }
+
+// pagePolicyTo is pagePolicy with the connect-src given.
+func pagePolicyTo(nonce, connect string) string {
 	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; img-src 'self' data: blob:; " +
-		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		"connect-src " + connect + "; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }
 
 // filePolicy is a stored file's or an asset's: nothing runs, even opened
@@ -195,7 +271,10 @@ func (s *Server) puckPage(w http.ResponseWriter, r *http.Request, session *owner
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", pagePolicy(p.Nonce))
+	// The page streams and edits under /p/, reads board images from /b/ and,
+	// to export, its fonts from /h/.
+	h.Set("Content-Security-Policy", pagePolicyTo(p.Nonce, s.owner.connectTo("/p/", "/b/", "/h/")))
+	s.owner.isolate(h)
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
 	_, _ = w.Write(body.Bytes())
@@ -960,6 +1039,7 @@ func (s *Server) chaincodePage(w http.ResponseWriter, r *http.Request, session *
 	if policy := chaincodePolicyFor(); policy != "" {
 		h.Set("Content-Security-Policy", policy)
 	}
+	s.owner.isolate(h)
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
 	_, _ = w.Write(body.Bytes())
