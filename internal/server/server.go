@@ -611,6 +611,10 @@ func (s *Server) serveOn(ctx context.Context, listener, pages net.Listener) erro
 		for _, server := range servers {
 			_ = server.Close()
 		}
+		// Each has closed its port once its Serve returns.
+		for range servers[1:] {
+			<-served
+		}
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		// Open pages' event streams never go idle by themselves.
