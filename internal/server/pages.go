@@ -107,10 +107,12 @@ func (s *Server) linkNote() string {
 	if s.owner == nil {
 		return "This link can't open yet: the page needs owner enrollment, and a passkey needs a host name. Set public_url to " + s.config.localhostURL() + " and restart the server, then " + enroll + ". Then ask for the page's link again: its host changes."
 	}
-	enrolled, elsewhere, err := s.owner.enrolled()
+	here, elsewhere, unknown, err := s.owner.enrolled()
 	switch {
-	case err != nil || enrolled:
+	case err != nil || here || (unknown && s.config.PagesURL == ""):
 		return ""
+	case unknown:
+		return "This link may not open yet: the owner's passkey doesn't record which host it is for. If it doesn't work there, " + enroll + " to add one for this host."
 	case elsewhere:
 		return "This link can't open yet: the owner's passkey was enrolled for another host name. To add one for this host, " + enroll + "."
 	}
