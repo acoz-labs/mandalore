@@ -369,8 +369,9 @@ events or real Serve.
 - `internal/server/signet.go`, `internal/holotable/board/link.go`: link
   addresses, and a link rule that takes more than one own host.
 - `cmd/mandalore/serve.go`: it replaces every error from `Run` with one fixed
-  message. When `pages_listen` can't be opened, the message names that setting.
-  Every other message stays as it is, so with the settings unset nothing changes.
+  message. When `pages_listen` can't be opened, the message names that setting
+  and its address. Every other message stays as it is, so with the settings unset
+  nothing changes.
 - New tests in `internal/server/pages_url_test.go`, rows in `config_test.go`,
   `link_test.go` and `cmd/mandalore/serve_test.go`. No existing case is edited.
 - `web/holotable/loopback-test.mjs`: a run behind a TLS proxy, and one against

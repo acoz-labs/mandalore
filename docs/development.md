@@ -382,7 +382,10 @@ vendored Excalidraw changes, and post its output in the PR.
   signet on a free port, and enrolls through a virtual authenticator, which
   stands in for a real passkey. It checks sign-in, edits both ways, images,
   fonts and export, and that page script can't reach `/mcp`, with a control
-  for each route. `--screenshot=FILE` keeps a picture of the board.
+  for each route. `--screenshot=FILE` keeps a picture of the board. With
+  `--proxy` it tests `pages_url` behind a TLS proxy of its own (simulated, not
+  Tailscale Serve; it needs `openssl`), and with `--address=https://NAME` at a
+  real proxy, which you aim at the `pages_listen` it prints.
 - `bin/holotable-browser-test both --only=NAME` runs one of the board
   pages (`board`, `edits`, `labels`, `snapshot`, `preview`, the record
   preview, or `page`, the full-window page's export and library) and the chain-code page, for development; the PR posts a full

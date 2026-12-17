@@ -191,7 +191,8 @@ chain code's snapshot and locator.
 
 Puck links are `public_url/p/<puck-id>` and need the owner's session, the
 same passkey sign-in as OAuth consent, under `loopback-trust` too from 3.7
-(#428). Without one, the page sends the
+(#428). From 3.8 they can open at one private HTTPS address, `pages_url`,
+through a port that serves only the owner's paths (#433). Without one, the page sends the
 browser to sign in and back. A link grants nothing by itself: anyone who
 learns it still needs the passkey. Edits from the page are written as the
 owner, with `via = 'page'`.

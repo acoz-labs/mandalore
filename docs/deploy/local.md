@@ -53,7 +53,7 @@ request that carries proxy forwarding headers.
 passkey, and a passkey needs a host name. With `http://127.0.0.1:8730` the
 server still serves MCP, but no page opens. MCP works on both names.
 
-To use OAuth instead, see [Switching to OAuth](#6-switching-to-oauth).
+To use OAuth instead, see [Switching to OAuth](#7-switching-to-oauth).
 
 ## 3. Run it as a service
 
@@ -140,9 +140,119 @@ can pass while one of them holds the port.
 sudo lsof -nP -iTCP:8730 -sTCP:LISTEN
 ```
 
-## 6. Switching to OAuth
+## 6. Open the pages from another device
 
-Drop `auth` and `local_scope`, keep `public_url` on `http://localhost:8730`,
+From 3.8, your pages can open at one private HTTPS address, such as a
+Tailscale Serve name, behind your passkey. MCP stays on loopback without a
+token and has no route at that address. Skip this section if you open pages only
+on the server's machine.
+
+**Before you start:**
+
+- **Serve nothing else at this name.** Browsers send your session cookie to
+  every port of a host name, so any other HTTPS service at
+  `HOST.TAILNET.ts.net` can use your session until it ends. A service on
+  another path of the address is worse: its pages can act as you. Look at what
+  the machine already serves first.
+- **Never use Tailscale Funnel**, which puts the address on the public
+  internet.
+- **A push client or monitor that reaches this server through a proxy** stops
+  working: with these settings on, relayed `/healthz` and `/ingest/` requests
+  get 404. Point it at `http://127.0.0.1:8730` directly first.
+- Tailscale's HTTPS certificates publish the machine's name in public
+  certificate logs.
+
+### Turn it on
+
+1. Add both settings to `server.json`, keeping `public_url` as it is:
+
+   ```json
+   "pages_url": "https://HOST.TAILNET.ts.net",
+   "pages_listen": "127.0.0.1:8731"
+   ```
+
+   `pages_listen` is a second loopback port that serves only the owner's
+   pages and sign-in. Pick one nothing else uses.
+2. Restart Mandalore.
+3. Start Serve, in HTTPS mode, pointed at `pages_listen`:
+
+   ```sh
+   tailscale serve --bg --https=443 http://127.0.0.1:8731
+   ```
+
+   `--bg` keeps it running after you close the terminal. Tailscale says it also
+   comes back after a reboot; we haven't tested that. Without `--bg`, Serve runs until you press Ctrl-C.
+
+   **Never use `--tcp` or `--tls-terminated-tcp`, and never point Serve at
+   `listen`.** A TCP forward to `listen` (`8730` here) lets every device that
+   can reach the address read your memory, and write it if `local_scope`
+   allows, with no token and no passkey. Mandalore can't tell such a request
+   from a local one.
+4. Check it, with `listen`'s port in the `Host` header:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: localhost:8730' \
+     https://HOST.TAILNET.ts.net/healthz
+   ```
+
+   **It must print 404. If it prints anything else, stop Serve at once.** 200
+   means your memory is open to the tailnet, and 000 can mean the same through
+   `--tcp`. The check covers only the address it calls. Forward no other port
+   to `listen`: each would need its own check.
+5. Run `mandalore server owner enroll --config FILE` and open the link it
+   prints within 10 minutes, on the device you want to use. A passkey works
+   only at the address it was enrolled for, so the one for `localhost` doesn't
+   work here. Without `--replace` it is kept, for when you turn this off.
+
+The first page can take most of a minute while Tailscale gets the certificate.
+Each device needs a passkey it can use: one that syncs to it, or its own from
+another `owner enroll`.
+
+**Pages then open only at `pages_url`.** On the server's machine,
+`http://localhost:8730/p/…` goes there. A `localhost` link in an old chat
+doesn't work on another device; ask the agent for the link again. If Serve is
+down, no page opens anywhere, and agents are unaffected.
+
+### What other devices can reach
+
+Anyone your tailnet lets reach the address can see the sign-in and enrollment
+pages and your passkeys' credential IDs, which aren't secret and don't sign
+anyone in. They can't see boards, titles, files or whether a link is real. A
+peer who keeps starting sign-ins can stop you signing in; sessions already
+signed in keep working. The remedies are your tailnet's access rules and
+stopping Serve.
+
+### Stopping, restarting and turning it off
+
+- **Before removing the settings, or leaving Mandalore stopped,** stop Serve
+  first. Otherwise another program on the machine can take the port, answer at
+  your address and receive your session.
+- **For a restart, an update or a reboot,** Serve can stay up. Afterwards,
+  check that Mandalore is running and a page opens. Only a restart of Mandalore
+  has been tested.
+- **If Mandalore won't start and names `pages_listen`,** another program has
+  the port and may be answering at your address. Stop Serve at once, and find
+  that program before starting again. If you opened a page meanwhile, run
+  `mandalore server owner enroll --replace` once Mandalore and Serve are back:
+  registering the new passkey ends every session.
+
+To turn it off:
+
+1. Stop Serve: `tailscale serve --https=443 off`, or Ctrl-C if you started it
+   without `--bg`.
+2. Check that the address no longer answers. With Mandalore still running,
+   `curl https://HOST.TAILNET.ts.net/owner/enroll` must fail to connect. An
+   error page is still an answer: 502 means Serve is up and Mandalore isn't.
+   Don't go by Tailscale's status commands. `serve status` says "No serve
+   config" while Serve runs in a terminal, and `funnel status` also lists a
+   Serve that only your tailnet can reach.
+3. Remove both settings and restart. Pages are on `localhost` again, with the
+   passkey enrolled there.
+
+## 7. Switching to OAuth
+
+Drop `auth` and `local_scope`, and `pages_url` and `pages_listen` if you set
+them (stop Serve first), keep `public_url` on `http://localhost:8730`,
 and restart. Enroll the owner as above if you haven't. Every client then needs
 the owner's approval, at `http://localhost:8730/mcp`.
 
