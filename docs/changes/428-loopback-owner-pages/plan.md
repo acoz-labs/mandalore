@@ -413,3 +413,23 @@ http://localhost:PORT` is valid on 3.6.0, and an enrolled passkey stays in
 `server.db` for a later upgrade. An owner using OAuth on http loopback signs
 in again, because the cookie name differs, and Safari again can't keep a
 session there. Refit harnesses to Creed version 13.
+
+## Release record
+
+3.7.0 is published, tagged `v3.7.0` at `121a50b`, the merge of
+[#429](https://github.com/acoz-labs/mandalore/pull/429). Every step in Order of work is done, but **the Safari parts of
+criteria 1 to 3 aren't confirmed**: enrolling, signing in with a passkey and
+editing a board. The owner approved releasing with that gap, and a person
+checks the passkey steps after the release.
+
+- The plan passed review in two rounds, and the code in two of the four
+  budgeted.
+- Criteria 1 to 3 passed in Chrome, with a virtual authenticator, and criteria
+  4 to 9 in black-box checks, all on the candidate's darwin/arm64 binary. The
+  black-box checks also passed natively on linux/arm64.
+- The upgrade from 3.6.0 and the rollback to it ran on macOS and arm64 Linux.
+- The amd64 binaries weren't run natively, and the linux/amd64 server image
+  wasn't built.
+
+The [3.7.0 release notes](../../releases/3.7.0.md#evidence-and-scope) link each
+review, receipt and comment.
