@@ -406,7 +406,8 @@ events or real Serve.
   and its address. Every other message stays as it is, so with the settings unset
   nothing changes.
 - New tests in `internal/server/pages_url_test.go`, rows in `config_test.go`,
-  `link_test.go` and `cmd/mandalore/serve_test.go`. No existing case is edited.
+  `link_test.go` and `cmd/mandalore/serve_test.go`. No existing test of product
+  behaviour is edited.
 - `web/holotable/loopback-test.mjs`: a run behind a TLS proxy, and one against
   an address given on the command line for real Serve.
 - `docs/deploy/local.md`: setting up Serve at `pages_listen`, in the right
@@ -423,6 +424,14 @@ events or real Serve.
   `docs/development.md`, and design notes 04 and 07.
 - `bin/ci`: its check for real host names in deployment docs refuses any `.net`
   name. It gains one exact exception, the placeholder `HOST.TAILNET.ts.net`.
+  It also runs `internal/memory`'s race tests in two halves, as
+  `internal/server`'s already are, because the one step took 583 s of its 600 s
+  limit on a busy machine. The limit stays.
+- `internal/memory/race_step_test.go`, new: both halves must use one pattern, so
+  each test runs in exactly one. `TestRaceStepSplitsThisPackage` in
+  `internal/server/plainbuild_test.go` is the one existing check edited. It
+  describes `bin/ci`'s layout and allowed only `internal/server` outside the
+  shared step; it now requires exactly that package and `internal/memory`.
 - `docs/repository.md`: this job's lessons, and the accepted GO-2026-5932 entry
   removed, since `govulncheck` no longer reports it.
 - `VERSION`, `docs/releases/3.8.0.md` with the owner's steps (both settings, the
@@ -467,8 +476,9 @@ one new loopback port, opened only when configured.
   MCP keeps working, and removing the two settings restores 3.7.0's behaviour.
 - **Another service at the same name takes the owner's session.** Only the owner
   can prevent it, so the setup steps and the release notes say it first.
-- **The race steps' time.** `internal/memory` took 525 s of its 600 s limit on a
-  busy machine. This change adds no test there; I'll read every step's time.
+- **The race steps' time.** `internal/memory` took 525 s, then 583 s, of its
+  600 s limit on a busy machine, so its step is split in two (253.6 s and
+  239.9 s). I'll read every step's time.
 
 ## Proof
 
@@ -484,7 +494,7 @@ one new loopback port, opened only when configured.
 | e, localhost | With the settings on, GET and HEAD for an owner path at `localhost`, `127.0.0.1` and `[::1]` redirect to the same path and query at `pages_url`. Every other method gets 403, and `login/begin` returns no challenge |
 | f | Through a TLS and HTTP/2 reverse proxy: an agent's save reaches an open stream, an idle stream outlives two heartbeats, a 12 MiB edit saves, and a stored file and an asset load |
 | g | Documentation checks, and each documented claim matched to a result |
-| h | The rows above; existing tests unedited |
+| h | The rows above; existing tests of product behaviour unedited |
 | Second listener | Either port taken: the start fails and leaves the other port free; `mandalore serve` names `pages_listen` for the pages port and prints 3.7.0's message for `listen`. A stop with an event stream open on the pages port returns in time and frees both. A slow header, a slow body and an oversized body are refused on the pages port as on the main one. Unset: only `listen` is open |
 
 **Each refusal has a control:** the same request with one thing changed that

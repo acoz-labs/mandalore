@@ -187,8 +187,10 @@ Document any required deviation in `docs/development.md`.
   package under that 600 s limit and read each race step's time in its
   log, not only the exit status (#415: 265–267 s a half). On #429's final
   review run, with other work on the machine, the halves took 386.8 s and
-  310.6 s and `internal/memory` 525.5 s, so `internal/memory` is now the
-  closest to the limit (426.9 s at 3.7.0's acceptance).
+  310.6 s and `internal/memory` 525.5 s (426.9 s at 3.7.0's acceptance). It
+  reached 583 s on a busy machine on #433, which split that step in two as
+  well: 253.6 s and 239.9 s, at load averages between 5 and 20 with other test
+  suites running, against 495.0 s whole.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
