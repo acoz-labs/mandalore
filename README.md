@@ -129,7 +129,7 @@ steps are in [the 2.5.1 record](docs/releases/2.5.1.md#installing-251).
   [My Friday's transition](docs/migration.md) (2.x)
   and the [release records](docs/releases/)
 
-Run `mise exec go@1.26.11 -- bin/ci`, or `bin/container bin/ci` with Docker.
+Run `mise exec go@1.26.12 -- bin/ci`, or `bin/container bin/ci` with Docker.
 The managed workflow uses issues, design and implementation PRs, independent
 review, exact-candidate acceptance and GitHub Releases. See
 [SDLC](docs/operations/sdlc.md).
