@@ -8,6 +8,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -620,4 +621,65 @@ func TestStagingIsDurable(t *testing.T) {
 	if mode < 2 { // 0 OFF, 1 NORMAL, 2 FULL, 3 EXTRA
 		t.Fatalf("staging synchronous = %d, want FULL (2) or more", mode)
 	}
+}
+
+// One source's runs ending while another source's pending commit is looked
+// up never fail the lookup (#434). The runs begin and end straight in
+// staging: through Begin and Abort, writes to signet.db come between, and
+// most lookups miss the race. Staging has one connection, so the lookups
+// and the runs take turns on it: a reused run ID, or a pending run of the
+// asking source, settles into an order that never shows the race.
+func TestPendingWhileAnotherSourcesRunsEnd(t *testing.T) {
+	const lookups = 100
+	f := newFixture(t)
+	stop, stopped := make(chan struct{}), make(chan error, 1)
+	var ended atomic.Int64
+	go func() {
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				stopped <- nil
+				return
+			default:
+			}
+			id := fmt.Sprintf("run-%06d", n)
+			err := f.run.stage.begin(bg, stagedRun{RunID: id, SourceID: "ending", Generation: 1})
+			if err == nil {
+				err = f.run.stage.drop(bg, id)
+			}
+			if err != nil {
+				stopped <- err
+				return
+			}
+			ended.Add(1)
+		}
+	}()
+	for ended.Load() == 0 && len(stopped) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	before, failed := ended.Load(), 0
+	var first error
+	for range lookups {
+		id, pending, err := f.run.Pending(bg, "asking")
+		if err == nil && pending {
+			err = fmt.Errorf("run %s is pending", id)
+		}
+		if err != nil {
+			if failed++; first == nil {
+				first = err
+			}
+		}
+	}
+	during := ended.Load() - before
+	close(stop)
+	if err := <-stopped; err != nil {
+		t.Fatalf("ending the other source's runs: %v", err)
+	}
+	if failed > 0 {
+		t.Fatalf("%d of %d lookups failed while %d runs of another source ended; first: %v", failed, lookups, during, first)
+	}
+	if during == 0 {
+		t.Fatalf("no run ended during %d lookups", lookups)
+	}
+	t.Logf("%d lookups while %d runs of another source ended", lookups, during)
 }
