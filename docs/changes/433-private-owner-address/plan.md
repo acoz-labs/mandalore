@@ -158,7 +158,17 @@ answers, then remove both settings and restart. If the settings go first,
 nothing of ours holds the pages port while Serve still relays to it. Any local
 program that takes the port would then answer at the owner's address and receive
 the session cookie. The same is true while Mandalore is stopped and Serve runs.
-The docs will say both.
+The docs will say:
+
+- **Before removing the settings, or leaving Mandalore stopped,** stop Serve
+  first.
+- **For a restart, an update or a reboot,** Serve can stay up. Afterwards, check
+  that Mandalore is running and a page opens.
+- **If Mandalore won't start and names `pages_listen`,** another program has the
+  port and may be answering at your address. Stop Serve at once, and find that
+  program before starting again. If you opened a page meanwhile, run `owner
+  enroll --replace` once Mandalore and Serve are back: registering the new
+  passkey ends every session.
 
 **Forwarding headers grant nothing.** `directLoopback` stays as it is, and stays
 the only thing MCP's authenticator and the 3.7.0 page gate call. The pages port
@@ -349,9 +359,11 @@ events or real Serve.
 
 - `internal/server/config.go`: both fields, their validation and
   `pagesOrigin()`.
+- `internal/server/pages_url.go`, new: the pages port's handler and the main
+  port's first decision.
 - `internal/server/server.go`, `unauthenticated.go`, `auth.go`, `pages.go`: the
-  pages port's handler, the second listener's life, the main port's first
-  decision, the peer helper, the redirect, the edit's `Origin` and `link_note`.
+  second listener's life, the peer helper, the redirect, the edit's `Origin` and
+  `link_note`.
 - `internal/server/owner.go`, `oauth.go`: the owner origin, the session binding
   and passkey state.
 - `internal/server/signet.go`, `internal/holotable/board/link.go`: link
