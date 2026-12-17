@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,12 +59,14 @@ func startPages(t *testing.T, c Config) *pagesEnv {
 	}))
 	t.Cleanup(pages.Close)
 	to, _ := url.Parse(pages.URL)
-	proxy := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+	proxy := httptest.NewUnstartedServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(to)
 		r.Out.Host = r.In.Host
 		r.SetXForwarded()
 		r.Out.Header.Set("Tailscale-User-Login", "peer@example.com")
 	}})
+	proxy.EnableHTTP2 = true
+	proxy.StartTLS()
 	t.Cleanup(proxy.Close)
 
 	view := func(base, addr string, transport *http.Transport) *loopbackEnv {
@@ -79,6 +82,7 @@ func startPages(t *testing.T, c Config) *pagesEnv {
 	e.port = view("http://"+pagesHost, pages.Listener.Addr().String(), &http.Transport{})
 	trusting := proxy.Client().Transport.(*http.Transport).Clone()
 	trusting.TLSClientConfig.ServerName = "example.com" // the test certificate's
+	trusting.ForceAttemptHTTP2 = true
 	e.away = view(pagesAddr, proxy.Listener.Addr().String(), trusting)
 	return e
 }
@@ -116,7 +120,7 @@ var pagesSpellings = []string{pagesHost + ":443", pagesHost + ".", pagesHost + "
 // Criteria b and d on pages_listen: whatever the Host or method, nothing but
 // the owner's paths has a route there.
 func TestPagesPortServesOnlyOwnerPaths(t *testing.T) {
-	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagesroutes")))
+	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagesroutes"), testfixture.NewServerSignet(t, "pagesroutesb")))
 	hosts := append([]string{pagesHost, "localhost:8730", "127.0.0.1:8730", "localhost:8731", "127.0.0.1:8731", "localhost"}, pagesSpellings...)
 	for _, host := range hosts {
 		for _, path := range []string{"/mcp", "/s/a/mcp", "/healthz", "/ingest/pushed", "/register", "/authorize", "/consent", "/token", "/revoke",
@@ -128,14 +132,34 @@ func TestPagesPortServesOnlyOwnerPaths(t *testing.T) {
 			}
 		}
 	}
+	// No header or Host a proxy passes on opens a route either.
+	for _, h := range append([]string{"Tailscale-User-Login", "Authorization"}, forwardingHeaders...) {
+		for _, path := range []string{"/s/a/mcp", "/s/b/mcp", "/healthz", "/ingest/pushed", "/token"} {
+			if resp, _ := e.port.do(t, http.MethodPost, path, "{}", h, "127.0.0.1"); resp.StatusCode != http.StatusNotFound {
+				t.Errorf("%s with %s: %d", path, h, resp.StatusCode)
+			}
+		}
+	}
 	// The controls: the owner's paths answer, and MCP does on listen.
 	for _, path := range []string{"/owner/enroll", "/p/x"} {
 		if resp, _ := e.port.do(t, http.MethodGet, path, ""); (resp.StatusCode == http.StatusOK) != (path == "/owner/enroll") {
 			t.Errorf("control %s: %d", path, resp.StatusCode)
 		}
 	}
-	if status, _ := e.mcp(t, "/mcp", "bounty_list", map[string]any{}); status != http.StatusOK {
-		t.Errorf("control: MCP on listen: %d", status)
+	for _, path := range []string{"/s/a/mcp", "/s/b/mcp"} {
+		if status, _ := e.mcp(t, path, "bounty_list", map[string]any{}); status != http.StatusOK {
+			t.Errorf("control: %s on listen: %d", path, status)
+		}
+	}
+	// loopback-trust has no OAuth endpoint anywhere; under oauth the same
+	// requests find them.
+	c := e.config
+	c.PagesURL, c.PagesListen, c.Auth, c.LocalScope = "", "", AuthOAuth, ""
+	e.serve(t, c)
+	for _, path := range []string{"/register", "/authorize", "/consent", "/token", "/revoke", "/.well-known/oauth-authorization-server"} {
+		if resp, _ := e.do(t, http.MethodPost, path, ""); resp.StatusCode == http.StatusNotFound {
+			t.Errorf("control: %s is missing under oauth", path)
+		}
 	}
 }
 
@@ -402,6 +426,57 @@ func TestOwnerThroughTheProxy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Criterion f: an idle stream lives on its heartbeats, the largest edit
+// saves and an asset loads, over HTTP/2 to the proxy.
+func TestLongAndLargeThroughTheProxy(t *testing.T) {
+	shorten(t, &heartbeat, 100*time.Millisecond)
+	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pageslong")))
+	puck, block := pagePuck(t, e.oauthEnv)
+	e.enroll(t, false)
+	resp, page := e.away.do(t, http.MethodGet, "/p/"+puck, "")
+	if resp.ProtoMajor != 2 {
+		t.Errorf("the proxy answered with %s", resp.Proto)
+	}
+	_, asset, _ := strings.Cut(page, `"/h/`)
+	asset, _, _ = strings.Cut(asset, `"`)
+	if resp, _ := e.away.do(t, http.MethodGet, "/h/"+asset, ""); asset == "" || resp.StatusCode != http.StatusOK {
+		t.Errorf("asset %q: %d", asset, resp.StatusCode)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, pagesAddr+"/p/"+puck+"/events", nil)
+	stream, err := e.away.client.Do(req)
+	if err != nil || stream.StatusCode != http.StatusOK {
+		t.Fatalf("events: %v %v", stream, err)
+	}
+	defer stream.Body.Close()
+	lines := bufio.NewScanner(stream.Body)
+	lines.Buffer(make([]byte, 1<<20), 1<<20)
+	until := func(what string, ok func(string) bool) {
+		t.Helper()
+		for lines.Scan() {
+			if ok(lines.Text()) {
+				return
+			}
+		}
+		t.Fatalf("the stream ended before %s: %v", what, lines.Err())
+	}
+	beats := 0
+	until("three heartbeats", func(l string) bool {
+		if strings.HasPrefix(l, ":") {
+			beats++
+		}
+		return beats == 3
+	})
+	edit := e.edit(block, "largest")
+	edit += strings.Repeat(" ", maxEditBytes-len(edit))
+	if resp, text := e.away.do(t, http.MethodPost, "/p/"+puck+"/edits", edit, e.away.editHeader(t)...); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("a 12 MiB edit: %d %s", resp.StatusCode, text)
+	}
+	until("the edit", func(l string) bool { return strings.HasPrefix(l, "data: ") && strings.Contains(l, "largest") })
 }
 
 // Criterion f: a stored file opens through the proxy, at the address a tool
