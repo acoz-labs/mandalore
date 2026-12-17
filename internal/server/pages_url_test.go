@@ -761,10 +761,18 @@ func TestRunServesBothPorts(t *testing.T) {
 	if sent, _ := trickle(t, c.PagesListen, "GET /owner/enroll HTTP/1.1\r\nHost: "+pagesHost+"\r\nX-Slow: ", body, 20*time.Millisecond); sent >= body/4 {
 		t.Errorf("the pages port read %d of %d trickled header bytes", sent, body)
 	}
-	for _, path := range []string{"/owner/login/begin", "/p/x", "/nothing"} {
+	for _, path := range []string{"/owner/register/begin", "/p/x", "/nothing"} {
 		head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", path, pagesHost, body)
 		if sent, _ := trickle(t, c.PagesListen, head, body, 20*time.Millisecond); sent >= body/4 {
 			t.Errorf("%s: the pages port read %d of %d trickled bytes", path, sent, body)
+		}
+	}
+
+	// The cap cuts the body short, so its JSON is malformed; a body under it
+	// is read and its token refused.
+	for size, want := range map[int]int{2 * maxFormBytes: http.StatusBadRequest, maxFormBytes / 2: http.StatusForbidden} {
+		if resp, text := browser.do(t, http.MethodPost, "/owner/register/begin", `{"token":"`+strings.Repeat("x", size)+`"}`, "Content-Type", "application/json"); resp.StatusCode != want {
+			t.Errorf("a %d-byte body: %d %s, want %d", size, resp.StatusCode, text, want)
 		}
 	}
 
