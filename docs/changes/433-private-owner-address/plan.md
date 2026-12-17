@@ -353,9 +353,9 @@ When the owner then opens the link, Chrome loads the page afresh.
 Both checks rely on headers the browser sends. A browser that sends none gets no
 protection from them, and its requests are answered as before.
 
-One case remains, untested and accepted as low: another site's page can open
-`/events` or a render as a whole tab or window. The owner would see it, and the
-page could read nothing.
+One case remains, accepted as low: another site's page can open `/events` or a
+render as a visible tab or window, and the request is answered. The owner would
+see it, and the page could read nothing.
 
 **Serve nothing else at this name.** Browsers send the session cookie to every
 port of a host name, so any other HTTPS service at `HOST.TAILNET.ts.net`
@@ -607,3 +607,32 @@ refuses a configuration with an unknown field. Nothing else needs restoring, and
 there is no schema change. On 3.7.0, or on 3.8.0 with both removed, pages are on
 localhost again. The owner signs in again with a passkey enrolled for localhost,
 or enrolls one. A passkey for the private address stays in `server.db`, unused.
+
+## Release record
+
+3.8.0 is published, tagged `v3.8.0` at `26fa39f`, the merge of
+[#437](https://github.com/acoz-labs/mandalore/pull/437). Criteria a to h passed
+on the candidate's own files.
+
+- The plan passed review in two rounds. The code was approved within its four
+  budgeted rounds, and the separate security review ended clear.
+- The black-box checks passed natively on darwin/arm64, linux/arm64 and
+  linux/amd64, and the server image passed on both Linux platforms.
+- Real Tailscale Serve passed in HTTPS mode, in the foreground and with `--bg`,
+  with the build machine as its own client.
+- The upgrade from 3.7.0 and the rollback to it ran on macOS and arm64 Linux.
+- The published files match the accepted ones, and the public install passed on
+  macOS arm64, fresh and over 3.7.0. It wasn't run on Linux.
+
+**Two lows are accepted:**
+
+- Another site can open the event stream or a render as a visible tab or window.
+- A browser that sends no `Sec-Fetch-*` or `Sec-Purpose` headers gets no
+  protection from the checks that read them.
+
+**Not covered:** a second physical device, Safari and phone passkeys, Serve's
+real TCP modes, userspace Tailscale on a real tailnet, Funnel, a reboot with
+`--bg`, and darwin/amd64 beyond its hash.
+
+The [3.8.0 release notes](../../releases/3.8.0.md#evidence-and-scope) link each
+review, receipt and comment.
