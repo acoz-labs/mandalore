@@ -28,7 +28,9 @@ OAuth endpoints and bearer protection in one constructor. It splits in two:
   metadata, and `g.protected`. Its constructor takes a built `ownerServer`.
 
 Embedding keeps `s.oauth.now`, `s.oauth.store` and `s.oauth.startSession`
-working, so the existing tests compile unedited. The shared `prune` splits:
+working, so the existing tests compile unedited. `authServer` keeps its own
+`state` field, because `TestRoleReadFailsClosed` sets it in a literal and Go
+doesn't allow that for a promoted field. The shared `prune` splits:
 the owner side prunes ceremonies, the OAuth side codes and requests.
 
 `Server` gets `owner *ownerServer` beside `oauth *authServer`:
@@ -125,17 +127,14 @@ only in Safari, which keeps no session on http loopback today.
   not that grant; `server clients revoke` does. The docs will say to run
   only trusted servers on `localhost`, or to use https.
 
-**Provisional: no fresh passkey check for approving a client** in `oauth` on
-http loopback in 3.7.0. The risk is documented and a follow-up offered. This
-awaits the owner's decision, and the PR doesn't merge without it. A "yes"
-would change:
-
-- **Code:** `oauth.go` and the consent page in `owner.go`. On http loopback
-  only, each approval needs a passkey check tied to that request. So does
-  `/authorize` where it issues a code to an already approved client without
-  the consent page.
-- **Tests:** new ones for both paths, with a stolen session refused. The
-  existing OAuth tests all use an https `public_url`, so none should change.
+**No fresh passkey check for approving a client** in 3.7.0, by the owner's
+decision of 2026-12-16. The follow-up is
+[#430](https://github.com/acoz-labs/mandalore/issues/430). `docs/server.md`
+and the 3.7.0 release notes will say that with `oauth` on
+`http://localhost`, a stolen owner cookie can approve a new client whose
+access outlasts the session. https isn't affected. Neither is
+`loopback-trust`, which has no clients to approve, until a switch to `oauth`
+(section 8).
 
 ### 5. One gate for owner paths (A3)
 
@@ -151,8 +150,9 @@ serves through tunnels.
 shows the sign-in page, then "This is an invalid domain" (shown). In
 `loopback-trust` mode, after the gate, Host and Origin checks, a GET or HEAD
 to an owner path on an allowed host other than `public_url`'s gets a 302 to
-the same path and query on `public_url`. The target's origin comes from the
-configuration, never the request. MCP paths aren't touched.
+the same path and query on `public_url`. The target is the configured origin
+plus the parsed URL's escaped path and query, never the raw request target,
+which can be a full URL naming another host. MCP paths aren't touched.
 
 **Another program on `::1`.** Chrome can resolve `localhost` to `::1` first.
 Mandalore listens on `127.0.0.1`, so a program on the same port of `::1`
@@ -174,15 +174,26 @@ origin, because `'self'` can't carry a path:
 | Sign-in, enrollment, `/creed` | `ORIGIN/owner/` |
 | Chain code | `'none'`, unchanged |
 
-`oauth` mode keeps `'self'`. The Chrome run must show live edits, images,
-fonts and export still working, and a script's call to `/mcp` blocked. If
-they can't all hold, the policy stays as it is and this plan and the docs
-say why.
+`oauth` mode keeps `'self'`. The Chrome run must show the owner's edits, a
+live agent edit, images, fonts and export working under these policies and
+the header below. If they can't all hold, I'll bring that back to the lead
+before changing the design.
 
-This blocks the direct call, not every route. Injected script might still
-open a same-origin response that has no policy, such as a 404, in a new tab
-and call from there. I'll test that and state the result. MCP doesn't start
-refusing requests by browser headers: criterion 4 keeps it as it is.
+Narrowing `connect-src` blocks only the direct call. Injected script could
+still open a same-origin response that has no policy, such as a 404, and
+call `/mcp` from that window (shown). A policy on every handler response
+would miss the 431 that `net/http` sends by itself (shown). So in
+`loopback-trust` mode every owner HTML page (board, chain code, sign-in,
+enrollment, `/creed`) also sends `Cross-Origin-Opener-Policy: same-origin`,
+which cuts the opener's access to any response without that header. A window
+that has the header also has a narrowed policy. `oauth` mode doesn't send
+it. The Chrome run tries the call directly and through a 404, `/healthz`, an
+over-long URL (431), the sign-in page and `about:blank`, from a board page
+and from the sign-in page. Each must fail, while the same call under
+`connect-src 'self'` without the header succeeds. This limits what an
+injection could do; it isn't the defence against one. Safari's behaviour
+here is untested and the evidence will say so. MCP doesn't start refusing
+requests by browser headers: criterion 4 keeps it as it is.
 
 ### 7. Links that can't open yet (A2)
 
@@ -190,8 +201,8 @@ refusing requests by browser headers: criterion 4 keeps it as it is.
 Existing clients see no removed or retyped field. One helper,
 `Server.linkNote()`, returns:
 
-- **nothing** in `oauth` and `insecure-test` modes, or once a passkey is
-  enrolled on a host name;
+- **nothing** in `oauth` and `insecure-test` modes, or once a passkey for
+  `public_url`'s host is enrolled;
 - **no passkey yet:** the page needs owner enrollment; run `mandalore server
   owner enroll --config FILE` and open the link it prints;
 - **an IP `public_url`:** set it to `http://localhost:PORT` and restart
@@ -227,13 +238,19 @@ helper reads the store, which checks `server.db`'s version and reloads on
 change, so no restart is needed and changes by another process are seen. If
 the state can't be read, the result carries no note.
 
-**A passkey enrolled for another host isn't detected.** Stored passkeys
-don't record their host, so a server moved from `https://memory.example.com`
-to `http://localhost:PORT` returns a plain link that nobody can sign in to.
-The docs will give the fix: enroll again. Plain `owner enroll` adds a
-passkey for the new host, and `--replace` also removes the old one and ends
-its sessions. A test moves a server this way and covers both. There is no
-schema change.
+**A passkey enrolled for another host doesn't count.** The stored credential
+keeps its registration's client data, which names the origin. The helper
+counts a passkey as enrolled when that origin's host name is `public_url`'s;
+the port doesn't matter, since a passkey binds to the host. If there are
+passkeys but none for this host, the note says so and names `owner enroll`.
+A passkey whose stored data is missing or unreadable, as one migrated from
+2.x may be, counts as enrolled, and the docs cover that case. Plain `owner
+enroll` adds a passkey for the new host and keeps the old one; `--replace`
+removes the old one and ends its sessions. A test moves a server from an
+https host to `http://localhost:PORT` and checks the note before enrolling,
+that it goes after, sign-in with the new passkey, and both forms of the
+command. Another changes only the port and expects no note. Another has no
+client data and expects no note. There is no schema change.
 
 ### 8. The same passkey after switching to oauth
 
@@ -258,22 +275,24 @@ removed in #229, so nothing moves there.
 ## Files that change
 
 - `internal/server/owner.go`, `oauth.go`, `server.go`, `pages.go`,
-  `auth.go`: the split, cookie, gate, redirect, page policies and wiring.
+  `auth.go`: the split, cookie, gate, redirect, page headers and wiring.
 - `internal/server/pucks.go`, `render.go`, `tools3.go`, `droid.go`,
   `chaincodes.go`, `items4.go`: `link_note`; tool descriptions mention it.
 - `internal/creed/creed.go`, `creed.md`, `creed_test.go`, and the version
   pins in `internal/server/creed_test.go`.
 - New tests in `internal/server/loopback_pages_test.go`, and the
   `owner enroll` cases in `cmd/mandalore/serve_test.go`.
-- `web/holotable/loopback-test.mjs`, run by `bin/holotable-browser-test
-  loopback`: the new mode in Chrome against a built binary.
+- `web/holotable/loopback-test.mjs`, the new mode in Chrome against a built
+  binary, and `bin/holotable-browser-test`, which passes its arguments to
+  `browser-test.mjs` today and will run the new script for `loopback`.
 - `docs/deploy/local.md`: `public_url` becomes `http://localhost:8730`, with
   an enrollment step, the cookie exposure, the `::1` case and a mode-switch
   section. MCP stays on `127.0.0.1`.
 - `docs/server.md`: the `public_url`, `auth`, `local_scope` and `/owner/*`
   rows, the session cookie (line 228), the wrong sentence about `Secure` on
   `http://localhost` (lines 252-253), "The pages exist only with `auth:
-  oauth`", the page policy, and a passkey from another host.
+  oauth`", the page headers, client approval with
+  a stolen cookie, and a passkey from another host.
 - `docs/interface.md` (`link_note`), `docs/architecture.md` (the modes),
   `docs/development.md` (the browser run), design notes 04 (the cookie,
   line 209) and 07 (page sign-in and policy). `docs/decisions/` doesn't
@@ -327,6 +346,20 @@ There is no schema step, configuration field, secret or new public path.
 | 8. `link_note` | Every result in section 7, in three states: IP, no passkey, enrolled; budgets hold | |
 | 9. OAuth unchanged | Existing OAuth and page tests, no edits | Full existing browser test |
 
+**Each refusal has a control.** Gate tests use a live owner session and
+otherwise valid requests (right Host, Origin, CSRF token and body). Each is
+sent once without the forwarding header and succeeds, then with it, or from
+a non-loopback peer, and gets 403. The gate's response text differs from the
+other 403s and the test checks it. They cover the board, its events, edits,
+both renders and record preview, `/c/`, `/b/`, `/h/`, every `/owner/`
+endpoint and `/creed`. After a refused edit the board's sequence number is
+unchanged. The Origin, CSRF and no-session refusals each change one thing
+from a request that succeeds. Criterion 5's requests use the same Host as a
+request to `/owner/enroll` that answers 200. Criterion 4 also reads the
+response for a tool result, not only its status. The Chrome check of a
+blocked `/mcp` call requires the policy-violation event for the direct call,
+and a fetch under `/p/` that succeeds from the same page.
+
 Also tested:
 
 - **Cookie:** exact attributes for http loopback in both modes and for
@@ -334,8 +367,10 @@ Also tested:
   `__Host-` name is refused on http loopback.
 - **Gate:** the same proxied page request is still accepted in `oauth` mode.
 - **Redirect:** each owner path on `127.0.0.1` and `[::1]` goes to
-  `public_url`; a POST, an MCP call and `oauth` mode don't redirect.
-- **Page policies:** exact text in both modes.
+  `public_url`; so does a request target that is a full URL naming another
+  host. A POST, an MCP call and `oauth` mode don't redirect.
+- **Page policies and the opener header:** exact text in both modes, with no
+  opener header in `oauth`.
 - **Moves:** the mode switch in section 8, and the host change in section 7.
 
 A4 allows editing a test that asserts the old cookie on http loopback. I
@@ -345,9 +380,9 @@ version pins do change.
 **Browsers.** Chrome is the installed Google Chrome with a virtual
 authenticator, named as such in the evidence. It drives the built binary
 with a throwaway database, configuration and port. Beyond criteria 1 to 3 it
-checks the redirect from `127.0.0.1`, the narrowed policies (edits, images,
-fonts, export, and a blocked call to `/mcp`), and that a second localhost
-server receives the cookie, as the docs will say.
+checks the redirect from `127.0.0.1`, everything section 6 asks of the
+narrowed policies and opener header, and that a second localhost server
+receives the cookie, as the docs will say.
 
 **What can't be covered here.** I know of no way to drive a passkey in
 Safari unattended. It is agreed that a person runs the passkey steps
