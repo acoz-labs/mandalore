@@ -16,6 +16,7 @@
 //   - a page opened on 127.0.0.1 goes to public_url, MCP needs no token on
 //     either name, and another localhost port receives the session cookie
 //     (the exposure docs/server.md states).
+// --binary=FILE tests that binary instead of building one.
 // --screenshot=FILE keeps a picture of the board after the agent's edit.
 //
 // With --proxy the owner's pages are at pages_url (#433), behind a TLS and
@@ -33,7 +34,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, request } from "node:http";
 import { createSecureServer } from "node:http2";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import puppeteer from "puppeteer-core";
@@ -42,6 +43,7 @@ const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const screenshot = (process.argv.find((a) => a.startsWith("--screenshot=")) || "").slice("--screenshot=".length);
 const address = (process.argv.find((a) => a.startsWith("--address=")) || "").slice("--address=".length);
+const built = (process.argv.find((a) => a.startsWith("--binary=")) || "").slice("--binary=".length);
 const simulated = process.argv.includes("--proxy");
 const remote = simulated || Boolean(address);
 const name = simulated ? "host.tailnet.example" : address && new URL(address).hostname;
@@ -102,7 +104,8 @@ const startTLSProxy = async (port, toPages, neighbourPort) => {
 let server, browser, neighbour, proxy;
 const tlsProxies = [];
 try {
-  execFileSync("go", ["build", "-o", binary, "./cmd/mandalore"], { cwd: repo, stdio: ["ignore", "inherit", "inherit"] });
+  if (built) copyFileSync(built, binary);
+  else execFileSync("go", ["build", "-o", binary, "./cmd/mandalore"], { cwd: repo, stdio: ["ignore", "inherit", "inherit"] });
   const port = await freePort();
   const local = `http://localhost:${port}`;
   const pagesPort = remote && await freePort();
