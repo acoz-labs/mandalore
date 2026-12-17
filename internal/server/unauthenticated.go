@@ -35,8 +35,11 @@ var (
 const maxHeaderBytes = 16384
 
 // httpServer is the server Run listens with.
-func (s *Server) httpServer() *http.Server {
-	return &http.Server{Handler: s.Handler(), ReadHeaderTimeout: headerDeadline, IdleTimeout: idleDeadline, MaxHeaderBytes: maxHeaderBytes}
+func (s *Server) httpServer() *http.Server { return newHTTPServer(s.Handler()) }
+
+// newHTTPServer bounds one of Run's listeners.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: headerDeadline, IdleTimeout: idleDeadline, MaxHeaderBytes: maxHeaderBytes}
 }
 
 // boundUnauthenticated gives a request without a credential its read
