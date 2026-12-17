@@ -132,10 +132,12 @@ it prints: registering the new passkey ends them.
 **Check that nothing else listens on the port.** A browser can resolve
 `localhost` to `::1` before `127.0.0.1`. Mandalore listens only on
 `127.0.0.1`, so another program on port 8730 of `::1` would receive your link,
-your session and your enrollment link. This should list only Mandalore:
+your session and your enrollment link. This should list only Mandalore. Use
+`sudo`: without it, macOS leaves out other accounts' programs, so the check
+can pass while one of them holds the port.
 
 ```sh
-lsof -nP -iTCP:8730 -sTCP:LISTEN
+sudo lsof -nP -iTCP:8730 -sTCP:LISTEN
 ```
 
 ## 6. Switching to OAuth
