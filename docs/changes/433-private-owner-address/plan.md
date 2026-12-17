@@ -86,7 +86,7 @@ the host from it, not from the header, so each check uses that one value.
   names `pages_listen`; for `listen` it stays 3.7.0's. The server never runs with
   MCP up and the pages silently missing.
 - If either listener fails while serving, the server stops as it does today for
-  its one listener.
+  its one listener, and both ports are closed before `Run` returns.
 - A stop ends open event streams, then shuts both down within the same 10 s.
 - Both use one constructor for the header, idle and size limits, and the same
   wrapper that bounds bodies and closes refused connections. Limits that are
@@ -123,8 +123,18 @@ and `/healthz` answer as in 3.7.0. No client that depends on this is known, but
 the owner's machine hasn't been checked. The docs, the 3.8.0 release notes and
 the owner's steps will name the change, with the check to make first.
 
-**One hazard remains: a TCP forward aimed at `listen`** still reaches MCP
-without a token, as in 3.7.0. The server can't prevent it. The docs say to point
+**Two hazards remain, both as in 3.7.0, and the server can't prevent either.**
+
+**Tailscale in userspace mode** passes every tailnet connection to the same port
+on `127.0.0.1`, with or without Serve. Any device the tailnet policy lets reach
+`listen`'s port then gets MCP without a token, and the check below can't show it,
+since it tests only Serve's address. This comes from Tailscale's source (1.104.1)
+and a simulation of that forwarding, not a real userspace node. Tailscale's
+container image runs this way by default. The docs say to check first that
+`tailscale status --json` shows `"TUN": true`, and not to run `loopback-trust`
+beside a Tailscale that shows `false`.
+
+**A TCP forward aimed at `listen`** reaches MCP without a token. The docs say to point
 Serve only at `pages_listen`, and give a check that shows the mistake:
 
 > HTTPS mode only, pointed at `pages_listen`. With the reason first: `--tcp` or
@@ -339,10 +349,15 @@ both exposures plainly and say to look first.
 **A separate Tailscale name for Mandalore is left out of the docs.** A
 [Tailscale Service](https://tailscale.com/kb/1552/tailscale-services) has its
 own name, but its host needs a tag, and [a tag must already be in the policy
-file](https://tailscale.com/docs/features/tags). A second node (a container, or
-`tailscaled` in userspace mode) would need its own sign-in or auth key, perhaps
-device approval, and state that outlives restarts. Tailscale's pages don't show
-one beside the Mac app, and it wasn't run.
+file](https://tailscale.com/docs/features/tags). A second node on the same
+machine in userspace mode must not be used: it opens the first hazard in section
+3. Tailscale's pages don't show a second node beside the Mac app, and none was
+run.
+
+**The container image doesn't support `pages_url`.** `pages_listen` is a loopback
+port inside the container, so publishing it reaches nothing (shown). A Tailscale
+container that shares Mandalore's network opens the same hazard. The docs say to
+run the binary instead.
 
 ### 8. Live events, edits and files through the proxy
 

@@ -147,6 +147,17 @@ Tailscale Serve name, behind your passkey. MCP stays on loopback without a
 token and has no route at that address. Skip this section if you open pages only
 on the server's machine.
 
+**Check how Tailscale runs first:** `tailscale status --json` must show
+`"TUN": true`. If it shows `false`, Tailscale is in userspace mode, as its
+container image is by default. Every device your tailnet policy lets reach
+`listen`'s port can then use memory with no token and no passkey, even without
+Serve. Don't run `loopback-trust` beside it.
+
+`pages_url` isn't for the container image. `pages_listen` is a loopback port
+inside the container, so publishing it with `-p` reaches nothing. Run the
+`mandalore` binary on the machine instead. Don't join a Tailscale container to
+Mandalore's network: by default it gives the tailnet MCP with no token.
+
 **Before you start:**
 
 - **Serve nothing else at this name.** Browsers send your session cookie to
@@ -171,6 +182,7 @@ on the server's machine.
    "pages_listen": "127.0.0.1:8731"
    ```
 
+   Write your machine's real name, in lower case, with no slash at the end.
    `pages_listen` is a second loopback port that serves only the owner's
    pages and sign-in. Pick one nothing else uses.
 2. Restart Mandalore.
@@ -181,7 +193,8 @@ on the server's machine.
    ```
 
    `--bg` keeps it running after you close the terminal. Tailscale says it also
-   comes back after a reboot; we haven't tested that. Without `--bg`, Serve runs until you press Ctrl-C.
+   comes back after a reboot; we haven't tested that. Without `--bg`, Serve runs
+   until you press Ctrl-C.
 
    **Never use `--tcp` or `--tls-terminated-tcp`, and never point Serve at
    `listen`.** A TCP forward to `listen` (`8730` here) lets every device that
@@ -256,8 +269,8 @@ them (stop Serve first), keep `public_url` on `http://localhost:8730`,
 and restart. Enroll the owner as above if you haven't. Every client then needs
 the owner's approval, at `http://localhost:8730/mcp`.
 
-Your passkey carries over, and so does a signed-in session, which can now
-approve clients. If another local server may have received your session,
+Your passkey for `localhost` carries over, and so does a session signed in
+there, which can now approve clients. One from `pages_url` doesn't. If another local server may have received your session,
 enroll with `--replace` before you switch. Do the same right after moving the
 server's state to an https address: a session taken on `http://localhost`
 keeps working there until it expires.

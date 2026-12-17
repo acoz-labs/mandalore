@@ -133,7 +133,8 @@ From 3.8, with `loopback-trust`, `pages_url` and `pages_listen` open the
 owner's pages at one private HTTPS address behind a proxy such as Tailscale
 Serve. [Setting it up](deploy/local.md#6-open-the-pages-from-another-device)
 has the steps, the order and a check to run. **The proxy must point only at
-`pages_listen`:** a TCP forward to `listen` opens MCP with no token.
+`pages_listen`:** a TCP forward to `listen` opens MCP with no token. So does
+Tailscale in userspace mode on the same machine, even without Serve.
 
 **`pages_listen`** serves the owner's paths and nothing else: `/p/`, `/c/`,
 `/b/`, `/h/`, the `/owner/` endpoints and `/creed`. It has no route to MCP,
@@ -1803,6 +1804,10 @@ docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp
 - To reach it from the host, listen on `0.0.0.0:8730` inside the container and
   publish the port on the host's loopback only. `loopback-trust` then reaches
   only processes inside the container, so a published server uses OAuth.
+- `pages_url` isn't for the container image. `pages_listen` is a loopback port
+  inside the container, so publishing it with `-p` reaches nothing. Run the
+  `mandalore` binary on the machine instead. Don't join a Tailscale container to
+  Mandalore's network: by default it gives the tailnet MCP with no token.
 - `/state` must be writable by UID 10001. A named volume is, from the image; a
   bind mount needs `chown 10001:10001`. SQLite needs a local filesystem behind
   `/state`, not a network share.

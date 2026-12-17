@@ -647,6 +647,10 @@ Document any required deviation in `docs/development.md`.
   header and lets the remote peer choose `Host`, so `loopback-trust` can't tell
   it from a local process. What a proxy may reach gets a listener of its own
   with no other route, never a Host check on `listen` (#433 plan review 1).
+- Tailscale in userspace mode (`"TUN": false` in `tailscale status --json`, the
+  default in its container image) passes tailnet connections to the same port on
+  `127.0.0.1` without Serve, so it opens a `loopback-trust` MCP. Advice that puts
+  Tailscale beside Mandalore starts with that check (#433).
 - `tailscale serve status` says "No serve config" while a foreground Serve
   runs, and `funnel status` lists a tailnet-only Serve. The proof that Serve is
   off is the address refusing connections while Mandalore still answers on
@@ -662,6 +666,9 @@ Document any required deviation in `docs/development.md`.
   with a failure the other run's edit caused. A guard whose test still passes
   may be hidden by an earlier refusal: the pages port's body cap was, until its
   test used a route that reads the body (#433).
+- An unrelated test failing once in a guard run can be a real race: closing an
+  `http.Server` that hasn't begun `Serve` frees its port only once `Serve` runs,
+  so wait for each `Serve` to return (#433).
 - Chrome refuses passkeys on a page with a certificate error, so a browser test
   with its own certificate trusts that key with
   `--ignore-certificate-errors-spki-list` (#433).
