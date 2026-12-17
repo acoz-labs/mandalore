@@ -154,8 +154,9 @@ stops if either fails.
 | --- | --- |
 | For `pages_url`'s host, in any spelling, or with `Tailscale-Funnel-Request` | 404 |
 | `/healthz` or `/ingest/`, with a proxy forwarding header or from another machine | 404 |
-| GET or HEAD for an owner's page | a redirect to `pages_url` |
-| Any other method on an owner's path | 403 naming `pages_url` |
+| Sent directly: GET or HEAD for an owner's path | a redirect to `pages_url` |
+| Sent directly: any other method on an owner's path | 403 naming `pages_url` |
+| An owner's path, with a proxy forwarding header or from another machine | 403 |
 
 MCP on loopback is unchanged, and `pages_url` isn't among the origins it
 accepts. Without the settings, relayed `/healthz` and `/ingest/` requests

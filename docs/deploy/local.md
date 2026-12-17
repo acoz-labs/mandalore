@@ -49,6 +49,11 @@ the laptop can use it; that is the trade-off for skipping OAuth. The server
 refuses it unless both `listen` and `public_url` are loopback, and refuses any
 MCP or page request on `listen` that carries proxy forwarding headers.
 
+**If Tailscale runs on this machine,** `tailscale status --json` must show
+`"TUN": true`. If it shows `false`, every device your tailnet policy lets reach
+`listen`'s port can use memory with no token. Don't use `loopback-trust` there;
+[use OAuth](#7-switching-to-oauth).
+
 `public_url` is `http://localhost:8730` because the owner's pages need a
 passkey, and a passkey needs a host name. With `http://127.0.0.1:8730` the
 server still serves MCP, but no page opens. MCP works on both names.
@@ -210,10 +215,11 @@ Mandalore's network: by default it gives the tailnet MCP with no token.
 
    **It must print 404. If it prints anything else, stop Serve at once.** 200
    means your memory is open to the tailnet, and 000 can mean the same through
-   `--tcp`. To stop it, run the command you started it with again, with `off` in
-   place of the target. `--https=443 off` doesn't stop a `--tcp` forward. If
-   you're not sure, `tailscale serve reset` clears everything this machine
-   serves. Then check that the address refuses connections, as in
+   `--tcp`. If it runs in a terminal, press Ctrl-C. Otherwise, run the command
+   you started it with again, with `off` in place of the target; `--https=443 off`
+   doesn't stop a `--tcp` forward. If you're not sure, `tailscale serve reset`
+   clears everything this machine serves in the background. Then check that the
+   address refuses connections, as in
    [turning it off](#stopping-restarting-and-turning-it-off).
 
    The check covers only the address it calls. Forward no other port to
