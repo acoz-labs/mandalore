@@ -4,6 +4,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -327,7 +328,9 @@ func (c Config) validatePages() error {
 	_, listen, _ := net.SplitHostPort(c.Listen)
 	taken, _ := net.LookupPort("tcp", listen)
 	public, _ := url.Parse(c.PublicURL)
-	if port == strconv.Itoa(taken) || port == public.Port() {
+	// A URL with no port uses its scheme's: http's 80, https's 443.
+	named, _ := net.LookupPort("tcp", cmp.Or(public.Port(), public.Scheme))
+	if own, _ := strconv.Atoi(port); own == taken || own == named {
 		return errors.New("pages_listen needs a port of its own, not the one in listen or public_url")
 	}
 	return nil

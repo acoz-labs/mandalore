@@ -233,7 +233,10 @@ func TestPagesSettingsValidation(t *testing.T) {
 		"listen's port by its name": func(c *Config) {
 			c.Listen, c.PublicURL, c.PagesListen = "127.0.0.1:http", "http://localhost:8730", "127.0.0.1:80"
 		},
-		"public_url's port": func(c *Config) { c.PublicURL = "http://localhost:8731" },
+		"public_url's port":                  func(c *Config) { c.PublicURL = "http://localhost:8731" },
+		"public_url's port, a leading zero":  func(c *Config) { c.PublicURL = "http://localhost:08731" },
+		"public_url's default port":          func(c *Config) { c.PublicURL, c.PagesListen = "http://localhost", "127.0.0.1:80" },
+		"public_url's default port on https": func(c *Config) { c.PublicURL, c.PagesListen = "https://localhost", "127.0.0.1:443" },
 	} {
 		refused[name] = refusal{mutate, own}
 	}
