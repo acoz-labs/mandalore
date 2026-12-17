@@ -37,8 +37,11 @@ type Server struct {
 	signets map[string]*signet // by MCP path
 	hosts   map[string]bool
 	origins map[string]bool
-	oauth   *authServer
-	state   *serverdb.Store
+	// owner serves passkey sign-in and the owner's pages; oauth, on top of
+	// it, the OAuth clients. Each is nil where the mode has none.
+	owner *ownerServer
+	oauth *authServer
+	state *serverdb.Store
 	// upkeep is the server's operational state (upkeep.db): backup
 	// bookkeeping, the upkeep schedule and health.
 	upkeep *serverdb.Store
@@ -242,11 +245,10 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		}
 	}
 	if c.auth() == AuthOAuth {
-		a, err := newAuthServer(c, bySlug, state, s.log, time.Now)
-		if err != nil {
+		if s.owner, err = newOwnerServer(c, state, time.Now); err != nil {
 			return fail(err)
 		}
-		s.oauth = a
+		s.oauth = newAuthServer(c, s.owner, bySlug, state, s.log)
 	}
 	return s, nil
 }
@@ -451,8 +453,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var endpoint http.Handler
-		if s.oauth != nil {
-			endpoint = s.oauth.endpoints[r.URL.Path]
+		if s.owner != nil {
+			endpoint = s.owner.endpoints[r.URL.Path]
+		}
+		if endpoint == nil && s.oauth != nil {
+			endpoint = s.oauth.clients[r.URL.Path]
 		}
 		g, ok := s.signets[r.URL.Path]
 		if (!ok && endpoint == nil) || !s.hosts[strings.ToLower(r.Host)] {

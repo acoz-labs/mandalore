@@ -65,11 +65,11 @@ func (s *Server) servePages(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store, no-transform")
 	h.Set("X-Content-Type-Options", "nosniff")
-	if s.oauth == nil {
+	if s.owner == nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	session := s.oauth.session(r)
+	session := s.owner.session(r)
 	if session == nil && !boundUnauthenticated(w, r) {
 		return
 	}
@@ -164,7 +164,7 @@ func (s *Server) puckPage(w http.ResponseWriter, r *http.Request, session *owner
 		return
 	}
 	if session == nil {
-		s.oauth.page(w, http.StatusOK, loginPage{})
+		s.owner.page(w, http.StatusOK, loginPage{})
 		return
 	}
 	g, err := s.findPuck(id)
@@ -359,7 +359,7 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 		case <-expiry.C:
 			return
 		case <-beat.C:
-			if s.oauth.session(r) == nil {
+			if s.owner.session(r) == nil {
 				return // revoked
 			}
 			// A write by another process (an admin command) wakes no
@@ -373,7 +373,7 @@ func (s *Server) puckEvents(w http.ResponseWriter, r *http.Request, session *own
 			}
 			flusher.Flush()
 		case <-sub.Wake:
-			if s.oauth.session(r) == nil {
+			if s.owner.session(r) == nil {
 				return
 			}
 			if !update(false) {
@@ -897,7 +897,7 @@ func (s *Server) chaincodePage(w http.ResponseWriter, r *http.Request, session *
 		return
 	}
 	if session == nil {
-		s.oauth.page(w, http.StatusOK, loginPage{})
+		s.owner.page(w, http.StatusOK, loginPage{})
 		return
 	}
 	g, err := s.findItem(id, "chaincode")
