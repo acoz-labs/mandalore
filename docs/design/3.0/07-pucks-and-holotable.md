@@ -167,7 +167,9 @@ Where this section and the ones after it differ, this one describes 3.6.
   `data:` and `blob:` URLs, which the board draws with; `connect-src
   'self'`; `frame-src`, `object-src` and `form-action` `'none'`;
   `frame-ancestors 'none'`; `base-uri 'none'`. No `worker-src`: the page
-  starts no worker (#312 PR 4 and PR 6). Sanitized HTML is inserted into
+  starts no worker (#312 PR 4 and PR 6). Under `loopback-trust`, where MCP on
+  the same origin needs no token, `connect-src` names only the page's own
+  paths and an opener policy cuts off windows it opens (#428). Sanitized HTML is inserted into
   the page as data, never evaluated.
 - **Serving stored files.** Blobs (board images, attachments) are served at
   `/b/<sha256>` with the owner session, `X-Content-Type-Options: nosniff`,
@@ -188,7 +190,8 @@ chain code's snapshot and locator.
 ### Link auth for the human
 
 Puck links are `public_url/p/<puck-id>` and need the owner's session, the
-same passkey sign-in as OAuth consent. Without one, the page sends the
+same passkey sign-in as OAuth consent, under `loopback-trust` too from 3.7
+(#428). Without one, the page sends the
 browser to sign in and back. A link grants nothing by itself: anyone who
 learns it still needs the passkey. Edits from the page are written as the
 owner, with `via = 'page'`.

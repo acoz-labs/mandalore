@@ -459,6 +459,15 @@ reachable from the CLI through `mandalore call`:
 | `upkeep_changes` | read | From 3.4, what the droid changed since `since` (RFC 3339): each change's time, job, kind, record or chain code, before and after, reason, evidence and `reverted_by`, oldest first, in pages of at least 100 with a `cursor` ([the droid](server.md#the-droid)) |
 | `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job of the types named, and report its actions at once ([the droid](server.md#the-droid)); from 3.3, `link` jobs too ([link jobs](server.md#link-jobs)); from 3.3.2, a lease of a type not named doesn't stop a claim, and `droid_report` with `release: true` gives a job back unfinished |
 
+From 3.7, a result that carries an owner-page link (`/p/…` or `/b/…`) can also
+carry `link_note`: why the link can't open yet and what to do, which is to
+enroll the owner's passkey, or first to set `public_url` to a `localhost`
+address. `link` itself is unchanged. The note sits beside `link` in
+`puck_save`, `puck_render`, `chaincode_capture`, `attachment_save` and `get`,
+and once at the top of `search` (with puck hits) and `bounty_prime` (with
+pucks). It appears only under `loopback-trust`, until a passkey for
+`public_url`'s host is enrolled, and counts against every byte budget.
+
 A session start that names its `bounty` also gets a line for that
 bounty's open upkeep proposals, and one for the signet-wide ones, while
 any from before 3.4 remain open.

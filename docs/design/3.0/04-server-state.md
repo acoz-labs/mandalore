@@ -207,7 +207,9 @@ and a revoked DCR client that registers again gets a new client ID anyway.
 - **Owner sessions persist.** Sessions move from memory to `server.db` so a
   restart doesn't sign the owner out of open pucks. Still 12 hours,
   `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Lax`, and revoked by
-  `server owner enroll --replace`.
+  `server owner enroll --replace`. From 3.7, plain http on loopback uses
+  `mandalore-owner-PORT` without `Secure`, which Safari needs (#428,
+  [the tradeoff](../../server.md#the-session-cookie)).
 - **Admin CLI** opens the same file. SQLite's locking replaces 2.x's state
   file lock and "reread when changed": a revoke commits and the next request
   reads it.

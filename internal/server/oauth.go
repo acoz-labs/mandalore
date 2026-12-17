@@ -18,10 +18,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
@@ -42,27 +40,24 @@ const (
 	lastUsedEvery = time.Minute
 )
 
-// authServer is the built-in OAuth 2.1 authorization server. Clients,
+// authServer is the built-in OAuth 2.1 authorization server, on top of the
+// owner's side (ownerServer), whose endpoints it leaves alone. Clients,
 // grants, token hashes, passkeys and owner sessions live in server.db;
 // authorization codes, consent requests and passkey ceremonies live in
 // memory.
 type authServer struct {
+	*ownerServer
 	issuer    string
-	owner     string
-	store     *oauthStore
-	state     *serverdb.Store // owner sessions
+	state     *serverdb.Store // installations' roles
 	documents *documents
-	webauthn  *webauthn.WebAuthn
 	signets   map[string]*signet // by slug
 	resources map[string]string  // resource URL → slug
 	log       *log.Logger
-	now       func() time.Time
-	endpoints map[string]http.Handler
+	clients   map[string]http.Handler // the OAuth endpoints, by path
 
-	mu         sync.Mutex
+	// ownerServer's mu guards these too.
 	codes      map[string]*authCode
 	requests   map[string]*authRequest
-	ceremonies map[string]*ceremony
 	registered []time.Time          // registrations within the last registerWindow
 	touched    map[string]time.Time // installation → last attempt to save its last_used
 }
@@ -85,32 +80,19 @@ type authRequest struct {
 	expires           time.Time
 }
 
-func newAuthServer(c Config, signets map[string]*signet, state *serverdb.Store, logger *log.Logger, now func() time.Time) (*authServer, error) {
-	store, err := openOAuthStore(state, now)
-	if err != nil {
-		return nil, err
-	}
-	public, _ := url.Parse(c.PublicURL)
-	w, err := webauthn.New(&webauthn.Config{RPID: public.Hostname(), RPDisplayName: "Mandalore", RPOrigins: []string{c.origin()}})
-	if err != nil {
-		return nil, errors.New("public_url cannot serve passkeys")
-	}
-	a := &authServer{issuer: c.origin(), owner: c.Owner.Name, store: store, state: state, documents: &documents{client: documentClient(), now: now, cache: map[string]document{}},
-		webauthn: w, signets: signets, resources: map[string]string{}, log: logger, now: now,
-		codes: map[string]*authCode{}, requests: map[string]*authRequest{}, ceremonies: map[string]*ceremony{}, touched: map[string]time.Time{}}
-	a.endpoints = map[string]http.Handler{
+// newAuthServer adds OAuth to the owner's side: the client endpoints and
+// metadata, and bearer protection on every signet's MCP endpoint.
+func newAuthServer(c Config, owner *ownerServer, signets map[string]*signet, state *serverdb.Store, logger *log.Logger) *authServer {
+	a := &authServer{ownerServer: owner, issuer: c.origin(), state: state, documents: &documents{client: documentClient(), now: owner.now, cache: map[string]document{}},
+		signets: signets, resources: map[string]string{}, log: logger,
+		codes: map[string]*authCode{}, requests: map[string]*authRequest{}, touched: map[string]time.Time{}}
+	a.clients = map[string]http.Handler{
 		"/.well-known/oauth-authorization-server": http.HandlerFunc(a.metadata),
-		"/register":              http.HandlerFunc(a.register),
-		"/authorize":             http.HandlerFunc(a.authorize),
-		"/consent":               http.HandlerFunc(a.consent),
-		"/token":                 http.HandlerFunc(a.token),
-		"/revoke":                http.HandlerFunc(a.revoke),
-		"/owner/enroll":          http.HandlerFunc(a.enrollPage),
-		"/owner/register/begin":  http.HandlerFunc(a.registerBegin),
-		"/owner/register/finish": http.HandlerFunc(a.registerFinish),
-		"/owner/login/begin":     http.HandlerFunc(a.loginBegin),
-		"/owner/login/finish":    http.HandlerFunc(a.loginFinish),
-		"/creed":                 http.HandlerFunc(a.creedPageHandler),
+		"/register":  http.HandlerFunc(a.register),
+		"/authorize": http.HandlerFunc(a.authorize),
+		"/consent":   http.HandlerFunc(a.consent),
+		"/token":     http.HandlerFunc(a.token),
+		"/revoke":    http.HandlerFunc(a.revoke),
 	}
 	for _, sc := range c.Signets {
 		resource := a.issuer + c.mcpPath(sc.Slug)
@@ -119,14 +101,14 @@ func newAuthServer(c Config, signets map[string]*signet, state *serverdb.Store, 
 			ScopesSupported: []string{scopeRead, scopeWrite}, BearerMethodsSupported: []string{"header"}, ResourceName: "Mandalore " + sc.Slug})
 		// RFC 9728 inserts the well-known path before the resource path. One
 		// signet also answers at the bare well-known path it advertises.
-		a.endpoints["/.well-known/oauth-protected-resource"+c.mcpPath(sc.Slug)] = prm
+		a.clients["/.well-known/oauth-protected-resource"+c.mcpPath(sc.Slug)] = prm
 		if len(c.Signets) == 1 {
-			a.endpoints["/.well-known/oauth-protected-resource"] = prm
+			a.clients["/.well-known/oauth-protected-resource"] = prm
 		}
 		g := signets[sc.Slug]
 		g.protected = invalidToken(auth.RequireBearerToken(a.verifier(sc.Slug), &auth.RequireBearerTokenOptions{ResourceMetadataURL: a.issuer + resourceMetadataPath(c, sc.Slug)})(g.authorized()))
 	}
-	return a, nil
+	return a
 }
 
 // resourceMetadataPath is the protected resource metadata a signet's 401
@@ -535,12 +517,11 @@ func pkceValue(v string) bool {
 	return true
 }
 
-// prune drops expired in-memory state. The caller holds mu.
+// prune drops expired codes and consent requests. The caller holds mu.
 func (a *authServer) prune() {
 	now := a.now()
 	maps.DeleteFunc(a.codes, func(_ string, c *authCode) bool { return !now.Before(c.expires) })
 	maps.DeleteFunc(a.requests, func(_ string, r *authRequest) bool { return !now.Before(r.expires) })
-	maps.DeleteFunc(a.ceremonies, func(_ string, c *ceremony) bool { return !now.Before(c.expires) })
 }
 
 // makeRoom bounds an in-memory map before an insert by dropping the entry

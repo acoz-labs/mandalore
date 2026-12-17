@@ -189,8 +189,7 @@ func (c Config) Validate() error {
 	}
 	switch c.auth() {
 	case AuthOAuth:
-		// A passkey binds to a host name, never to an IP address.
-		if net.ParseIP(u.Hostname()) != nil {
+		if !c.passkeyHost() {
 			return errors.New("auth oauth needs a public_url host name, such as http://localhost:8730 on loopback")
 		}
 	case AuthLoopbackTrust, AuthInsecureTest:
@@ -330,6 +329,23 @@ func (c Config) mcpPath(slug string) string {
 		return "/mcp"
 	}
 	return "/s/" + slug + "/mcp"
+}
+
+// passkeyHost reports whether public_url can hold a passkey, which binds to
+// a host name, never to an IP address.
+func (c Config) passkeyHost() bool {
+	u, _ := url.Parse(c.PublicURL)
+	return net.ParseIP(u.Hostname()) == nil
+}
+
+// localhostURL is public_url with its IP address replaced by localhost,
+// which can hold a passkey.
+func (c Config) localhostURL() string {
+	u, _ := url.Parse(c.PublicURL)
+	if u.Port() == "" {
+		return u.Scheme + "://localhost"
+	}
+	return u.Scheme + "://localhost:" + u.Port()
 }
 
 func (c Config) origin() string {

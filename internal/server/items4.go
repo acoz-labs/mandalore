@@ -46,9 +46,10 @@ type AttachmentSaveInput struct {
 type AttachmentSaveReceipt struct {
 	SignetID string `json:"signet_id"`
 	memory.AttachmentReceipt
-	Link    *string `json:"link,omitempty"`
-	Durable bool    `json:"durable"`
-	Backup  any     `json:"backup"`
+	Link     *string `json:"link,omitempty"`
+	LinkNote string  `json:"link_note,omitempty"`
+	Durable  bool    `json:"durable"`
+	Backup   any     `json:"backup"`
 }
 
 // blobLink is the owner's download link for a stored file.
@@ -123,7 +124,11 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 	if err != nil {
 		return itemFailure(err)
 	}
-	return api.Success(AttachmentSaveReceipt{SignetID: m.ID(), AttachmentReceipt: r, Link: s.blobLink(r.SHA256), Durable: true, Backup: s.wrote()})
+	out := AttachmentSaveReceipt{SignetID: m.ID(), AttachmentReceipt: r, Link: s.blobLink(r.SHA256), Durable: true, Backup: s.wrote()}
+	if out.Link != nil {
+		out.LinkNote = s.server.linkNote()
+	}
+	return api.Success(out)
 }
 
 // rawString keeps a JSON string value's bytes as the decoder hands them
@@ -254,8 +259,9 @@ func (s *signet) attachmentText(ctx context.Context, w memory.AttachmentWrite) (
 // and the file itself as base64 when it fits a page.
 type AttachmentView struct {
 	memory.AttachmentView
-	Link    *string `json:"link,omitempty"`
-	Content *string `json:"content,omitempty"`
+	Link     *string `json:"link,omitempty"`
+	LinkNote string  `json:"link_note,omitempty"`
+	Content  *string `json:"content,omitempty"`
 	// NextTextOffset is where the next page of text starts, if any.
 	NextTextOffset *int `json:"next_text_offset,omitempty"`
 }
@@ -265,12 +271,16 @@ type AttachmentView struct {
 const maxInlineContent = 16 << 10
 
 func (s *signet) getAttachment(id string, offset, limit, textOffset int) api.Envelope {
+	note := s.server.linkNote()
 	for budget := getPageBytes / 2; budget >= 1024; budget /= 2 {
 		v, err := s.memory.GetAttachment(id, offset, limit, textOffset, budget)
 		if err != nil {
 			return api.Failure("input.invalid", err.Error(), false)
 		}
 		out := AttachmentView{AttachmentView: v, Link: s.blobLink(v.Current.SHA256)}
+		if out.Link != nil {
+			out.LinkNote = note
+		}
 		if v.Text != nil && v.TextOffset+len(*v.Text) < v.TextBytes {
 			next := v.TextOffset + len(*v.Text)
 			out.NextTextOffset = &next

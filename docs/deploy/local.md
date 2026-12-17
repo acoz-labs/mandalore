@@ -26,7 +26,7 @@ for absolute paths of your choice.
 ```json
 {
   "listen": "127.0.0.1:8730",
-  "public_url": "http://127.0.0.1:8730",
+  "public_url": "http://localhost:8730",
   "state_dir": "/example/mandalore/state",
   "owner": {"name": "Owner"},
   "auth": "loopback-trust",
@@ -49,10 +49,11 @@ the laptop can use it; that is the trade-off for skipping OAuth. The server
 refuses it unless both `listen` and `public_url` are loopback, and refuses any
 request that carries proxy forwarding headers.
 
-To use OAuth instead, drop `auth` and `local_scope`, set `public_url` to
-`http://localhost:8730` (a passkey needs a host name, not an IP address) and
-enroll the owner with `mandalore server owner enroll --config FILE`. The MCP URL
-is then `http://localhost:8730/mcp`.
+`public_url` is `http://localhost:8730` because the owner's pages need a
+passkey, and a passkey needs a host name. With `http://127.0.0.1:8730` the
+server still serves MCP, but no page opens. MCP works on both names.
+
+To use OAuth instead, see [Switching to OAuth](#6-switching-to-oauth).
 
 ## 3. Run it as a service
 
@@ -105,3 +106,50 @@ claude mcp add --transport http mandalore http://127.0.0.1:8730/mcp
 
 With OAuth, use `http://localhost:8730/mcp`; Claude Code opens the owner sign-in
 and consent page in the browser on first use.
+
+## 5. Open the owner's pages
+
+From 3.7, boards, chain codes, files and the Creed page open in your browser
+behind your passkey, while agents keep working without a token. With the
+server running:
+
+1. Run `mandalore server owner enroll --config ~/.config/mandalore/server.json`
+   and open the link it prints within 10 minutes. It saves a passkey for
+   `localhost` and signs you in for 12 hours.
+2. Open the link an agent gives you (`http://localhost:8730/p/…`). Signed out,
+   it shows the sign-in page first.
+
+Until then, a tool result with a page link also carries a `link_note` saying
+what is missing.
+
+**Run only servers you trust on `localhost`.** Browsers send a `localhost`
+cookie to every port, so any local server you open in the same browser
+receives your owner session. With it, that server can read and edit your
+boards as you until the session ends, even with `local_scope: read`. To end
+every session, run `mandalore server owner enroll --replace` and open the link
+it prints: registering the new passkey ends them.
+
+**Check that nothing else listens on the port.** A browser can resolve
+`localhost` to `::1` before `127.0.0.1`. Mandalore listens only on
+`127.0.0.1`, so another program on port 8730 of `::1` would receive your link,
+your session and your enrollment link. This should list only Mandalore. Use
+`sudo`: without it, macOS leaves out other accounts' programs, so the check
+can pass while one of them holds the port.
+
+```sh
+sudo lsof -nP -iTCP:8730 -sTCP:LISTEN
+```
+
+## 6. Switching to OAuth
+
+Drop `auth` and `local_scope`, keep `public_url` on `http://localhost:8730`,
+and restart. Enroll the owner as above if you haven't. Every client then needs
+the owner's approval, at `http://localhost:8730/mcp`.
+
+Your passkey carries over, and so does a signed-in session, which can now
+approve clients. If another local server may have received your session,
+enroll with `--replace` before you switch. Do the same right after moving the
+server's state to an https address: a session taken on `http://localhost`
+keeps working there until it expires.
+[The session cookie](../server.md#the-session-cookie) covers the risk of OAuth
+on `http://localhost`.

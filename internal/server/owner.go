@@ -9,18 +9,23 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/creed"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 const (
+	// sessionCookie is the owner session's cookie, except on plain-http
+	// loopback (ownerCookie).
 	sessionCookie = "__Host-mandalore-owner"
 	sessionTTL    = 12 * time.Hour
 	ceremonyTTL   = 5 * time.Minute
@@ -37,6 +42,89 @@ type ceremony struct {
 	data       webauthn.SessionData
 	enrollment string
 	expires    time.Time
+}
+
+// ownerServer is the owner's side of the server: passkey enrollment and
+// sign-in, the owner session, and the pages' shared rendering. It knows no
+// signet and no OAuth client, so a server built with it alone (auth
+// loopback-trust, #428) has no client endpoint and can't put bearer
+// protection on MCP; authServer adds those.
+type ownerServer struct {
+	owner  string      // the passkey's display name
+	origin string      // public_url
+	cookie http.Cookie // the session cookie's name and Secure attribute
+	// trusted says MCP on this origin takes loopback requests with no token
+	// (auth loopback-trust), so the pages' policies keep their script off it.
+	trusted   bool
+	store     *oauthStore
+	state     *serverdb.Store // owner sessions
+	webauthn  *webauthn.WebAuthn
+	now       func() time.Time
+	endpoints map[string]http.Handler
+
+	mu         sync.Mutex
+	ceremonies map[string]*ceremony
+}
+
+func newOwnerServer(c Config, state *serverdb.Store, now func() time.Time) (*ownerServer, error) {
+	store, err := openOAuthStore(state, now)
+	if err != nil {
+		return nil, err
+	}
+	public, _ := url.Parse(c.PublicURL)
+	w, err := webauthn.New(&webauthn.Config{RPID: public.Hostname(), RPDisplayName: "Mandalore", RPOrigins: []string{c.origin()}})
+	if err != nil {
+		return nil, errors.New("public_url cannot serve passkeys")
+	}
+	o := &ownerServer{owner: c.Owner.Name, origin: c.origin(), cookie: ownerCookie(public), trusted: c.auth() == AuthLoopbackTrust, store: store, state: state, webauthn: w, now: now, ceremonies: map[string]*ceremony{}}
+	o.endpoints = map[string]http.Handler{
+		"/owner/enroll":          http.HandlerFunc(o.enrollPage),
+		"/owner/register/begin":  http.HandlerFunc(o.registerBegin),
+		"/owner/register/finish": http.HandlerFunc(o.registerFinish),
+		"/owner/login/begin":     http.HandlerFunc(o.loginBegin),
+		"/owner/login/finish":    http.HandlerFunc(o.loginFinish),
+		"/creed":                 http.HandlerFunc(o.creedPageHandler),
+	}
+	return o, nil
+}
+
+// ownerCookie is the session cookie's name and Secure attribute for a
+// public_url. Safari keeps no Secure cookie from http://localhost (#428), so
+// plain http on loopback, and only that, goes without Secure and the __Host-
+// prefix that needs it. Browsers send a localhost cookie to every port, so
+// the name carries this server's: two servers don't sign each other out.
+func ownerCookie(public *url.URL) http.Cookie {
+	if public.Scheme != "http" || !loopbackHost(public.Hostname()) {
+		return http.Cookie{Name: sessionCookie, Secure: true}
+	}
+	name := "mandalore-owner"
+	if port := public.Port(); port != "" {
+		name += "-" + port
+	}
+	return http.Cookie{Name: name}
+}
+
+// connectTo is an owner page's connect-src. Where MCP needs no token, the
+// page's script may reach only the paths it uses, never /mcp on the same
+// origin; 'self' can't carry a path, so each source names the origin.
+func (o *ownerServer) connectTo(paths ...string) string {
+	if !o.trusted {
+		return "'self'"
+	}
+	sources := make([]string, len(paths))
+	for i, p := range paths {
+		sources[i] = o.origin + p
+	}
+	return strings.Join(sources, " ")
+}
+
+// isolate cuts a page off from windows it opens, where MCP needs no token:
+// script on the page could otherwise open a response on this origin that has
+// no policy, such as net/http's own 431, and call /mcp from that window.
+func (o *ownerServer) isolate(h http.Header) {
+	if o.trusted {
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	}
 }
 
 // ownerUser is the single owner as a WebAuthn user.
@@ -58,8 +146,11 @@ func EnrollOwner(c Config, replace bool) (string, time.Time, error) {
 	if err := c.Validate(); err != nil {
 		return "", time.Time{}, err
 	}
-	if c.auth() != AuthOAuth {
-		return "", time.Time{}, errors.New("owner passkeys exist only with auth oauth")
+	if c.auth() == AuthInsecureTest {
+		return "", time.Time{}, errors.New("owner passkeys exist only with auth oauth or loopback-trust")
+	}
+	if !c.passkeyHost() {
+		return "", time.Time{}, fmt.Errorf("a passkey needs a host name, not an IP address: set public_url to %s, restart the server, then run this again", c.localhostURL())
 	}
 	db, err := openServerDB(c)
 	if err != nil {
@@ -85,14 +176,38 @@ func EnrollOwner(c Config, replace bool) (string, time.Time, error) {
 	return c.origin() + "/owner/enroll#" + token, expires, err
 }
 
-func (a *authServer) user() (ownerUser, error) {
+func (o *ownerServer) user() (ownerUser, error) {
 	var u ownerUser
-	err := a.store.view(func(st *oauthState) error {
-		u = ownerUser{state: st.Owner, name: a.owner}
+	err := o.store.view(func(st *oauthState) error {
+		u = ownerUser{state: st.Owner, name: o.owner}
 		u.state.Credentials = append([]webauthn.Credential(nil), st.Owner.Credentials...)
 		return nil
 	})
 	return u, err
+}
+
+// enrolled reports whether a passkey for public_url's host is enrolled, and
+// whether one is only for another host, as after public_url moved. A passkey
+// keeps its registration's client data, which names the origin; one without
+// it counts as enrolled.
+func (o *ownerServer) enrolled() (here, elsewhere bool, err error) {
+	public, _ := url.Parse(o.origin)
+	err = o.store.view(func(st *oauthState) error {
+		for _, c := range st.Owner.Credentials {
+			var data struct {
+				Origin string `json:"origin"`
+			}
+			_ = json.Unmarshal(c.Attestation.ClientDataJSON, &data)
+			u, err := url.Parse(data.Origin)
+			if err != nil || u.Hostname() == "" || strings.EqualFold(u.Hostname(), public.Hostname()) {
+				here = true
+			} else {
+				elsewhere = true
+			}
+		}
+		return nil
+	})
+	return here, elsewhere, err
 }
 
 // csrfFor derives a session's CSRF token from its cookie value, so a
@@ -101,19 +216,22 @@ func csrfFor(cookie string) string { return hashSecret("csrf\x00" + cookie) }
 
 // session returns the owner session named by the request's cookie, if any.
 // Sessions live in server.db, so they outlast a restart.
-func (a *authServer) session(r *http.Request) *ownerSession {
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return nil
+func (o *ownerServer) session(r *http.Request) *ownerSession {
+	// On http loopback another localhost server can set a cookie with this
+	// name and a longer path, which the browser sends first: try each.
+	for _, cookie := range r.CookiesNamed(o.cookie.Name) {
+		if len(cookie.Value) != secretLen {
+			continue
+		}
+		csrf := csrfFor(cookie.Value)
+		var expires int64
+		err := o.state.DB.Reader.QueryRowContext(bg, "SELECT expires_at FROM owner_sessions WHERE session_hash = ? AND csrf_hash = ?",
+			hashSecret(cookie.Value), hashSecret(csrf)).Scan(&expires)
+		if err == nil && o.now().Before(time.Unix(0, expires)) {
+			return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
+		}
 	}
-	csrf := csrfFor(cookie.Value)
-	var expires int64
-	err = a.state.DB.Reader.QueryRowContext(bg, "SELECT expires_at FROM owner_sessions WHERE session_hash = ? AND csrf_hash = ?",
-		hashSecret(cookie.Value), hashSecret(csrf)).Scan(&expires)
-	if err != nil || !a.now().Before(time.Unix(0, expires)) {
-		return nil
-	}
-	return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
+	return nil
 }
 
 // errPasskeyGone refuses a session for a passkey that a replacement removed
@@ -124,10 +242,10 @@ var errPasskeyGone = errors.New("the passkey was replaced")
 // after dropping expired ones and, at the bound, the one closest to expiry.
 // The passkey must still be enrolled in the same transaction, so a sign-in
 // racing a passkey replacement gets no session.
-func (a *authServer) startSession(w http.ResponseWriter, credential []byte) error {
+func (o *ownerServer) startSession(w http.ResponseWriter, credential []byte) error {
 	value := secret()
-	now := a.now()
-	err := a.state.DB.Transact(bg, func(tx *sql.Tx) error {
+	now := o.now()
+	err := o.state.DB.Transact(bg, func(tx *sql.Tx) error {
 		var n int
 		if err := tx.QueryRowContext(bg, "SELECT count(*) FROM passkeys WHERE credential_id = ?", credential).Scan(&n); err != nil {
 			return err
@@ -148,28 +266,29 @@ func (a *authServer) startSession(w http.ResponseWriter, credential []byte) erro
 	if err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: int(sessionTTL.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: o.cookie.Name, Value: value, Path: "/", MaxAge: int(sessionTTL.Seconds()), Secure: o.cookie.Secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	return nil
 }
 
-func (a *authServer) startCeremony(c *ceremony) string {
+func (o *ownerServer) startCeremony(c *ceremony) string {
 	id := secret()
-	c.expires = a.now().Add(ceremonyTTL)
-	a.mu.Lock()
-	a.prune()
-	makeRoom(a.ceremonies, func(c *ceremony) time.Time { return c.expires })
-	a.ceremonies[id] = c
-	a.mu.Unlock()
+	c.expires = o.now().Add(ceremonyTTL)
+	o.mu.Lock()
+	now := o.now()
+	maps.DeleteFunc(o.ceremonies, func(_ string, c *ceremony) bool { return !now.Before(c.expires) })
+	makeRoom(o.ceremonies, func(c *ceremony) time.Time { return c.expires })
+	o.ceremonies[id] = c
+	o.mu.Unlock()
 	return id
 }
 
-func (a *authServer) takeCeremony(r *http.Request) *ceremony {
+func (o *ownerServer) takeCeremony(r *http.Request) *ceremony {
 	id := r.URL.Query().Get("ceremony")
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	c := a.ceremonies[id]
-	delete(a.ceremonies, id)
-	if c == nil || !a.now().Before(c.expires) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	c := o.ceremonies[id]
+	delete(o.ceremonies, id)
+	if c == nil || !o.now().Before(c.expires) {
 		return nil
 	}
 	return c
@@ -185,7 +304,7 @@ func ownerPost(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (a *authServer) registerBegin(w http.ResponseWriter, r *http.Request) {
+func (o *ownerServer) registerBegin(w http.ResponseWriter, r *http.Request) {
 	if !ownerPost(w, r) {
 		return
 	}
@@ -196,13 +315,13 @@ func (a *authServer) registerBegin(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "malformed request")
 		return
 	}
-	u, err := a.user()
+	u, err := o.user()
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
 	hash := hashSecret(in.Token)
-	if u.state.Enrollment == "" || subtle.ConstantTimeCompare([]byte(hash), []byte(u.state.Enrollment)) != 1 || !a.now().Before(u.state.EnrollmentExpires) {
+	if u.state.Enrollment == "" || subtle.ConstantTimeCompare([]byte(hash), []byte(u.state.Enrollment)) != 1 || !o.now().Before(u.state.EnrollmentExpires) {
 		oauthError(w, http.StatusForbidden, "access_denied", "this enrollment link is invalid, used or expired; run mandalore server owner enroll again")
 		return
 	}
@@ -210,33 +329,33 @@ func (a *authServer) registerBegin(w http.ResponseWriter, r *http.Request) {
 	for _, c := range u.state.Credentials {
 		exclude = append(exclude, c.Descriptor())
 	}
-	options, data, err := a.webauthn.BeginRegistration(u, webauthn.WithExclusions(exclude),
+	options, data, err := o.webauthn.BeginRegistration(u, webauthn.WithExclusions(exclude),
 		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{ResidentKey: protocol.ResidentKeyRequirementRequired, UserVerification: protocol.VerificationRequired}))
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", "cannot start passkey registration")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ceremony": a.startCeremony(&ceremony{data: *data, enrollment: hash}), "options": options})
+	writeJSON(w, http.StatusOK, map[string]any{"ceremony": o.startCeremony(&ceremony{data: *data, enrollment: hash}), "options": options})
 }
 
-func (a *authServer) registerFinish(w http.ResponseWriter, r *http.Request) {
+func (o *ownerServer) registerFinish(w http.ResponseWriter, r *http.Request) {
 	if !ownerPost(w, r) {
 		return
 	}
-	c := a.takeCeremony(r)
-	u, err := a.user()
+	c := o.takeCeremony(r)
+	u, err := o.user()
 	if c == nil || c.enrollment == "" || err != nil {
 		oauthError(w, http.StatusForbidden, "access_denied", "passkey registration expired; open the enrollment link again")
 		return
 	}
-	credential, err := a.webauthn.FinishRegistration(u, c.data, r)
+	credential, err := o.webauthn.FinishRegistration(u, c.data, r)
 	if err != nil {
 		oauthError(w, http.StatusBadRequest, "access_denied", "the passkey could not be verified")
 		return
 	}
-	err = a.store.update(func(st *oauthState) error {
+	err = o.store.update(func(st *oauthState) error {
 		// The link is single-use: whichever ceremony finishes first consumes it.
-		if st.Owner.Enrollment != c.enrollment || !a.now().Before(st.Owner.EnrollmentExpires) {
+		if st.Owner.Enrollment != c.enrollment || !o.now().Before(st.Owner.EnrollmentExpires) {
 			return errors.New("this enrollment link was already used or expired")
 		}
 		if st.Owner.EnrollmentReplaces {
@@ -253,46 +372,46 @@ func (a *authServer) registerFinish(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusForbidden, "access_denied", err.Error())
 		return
 	}
-	if err := a.startSession(w, credential.ID); err != nil {
+	if err := o.startSession(w, credential.ID); err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the owner session could not be saved; sign in again")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *authServer) loginBegin(w http.ResponseWriter, r *http.Request) {
+func (o *ownerServer) loginBegin(w http.ResponseWriter, r *http.Request) {
 	if !ownerPost(w, r) {
 		return
 	}
-	u, err := a.user()
+	u, err := o.user()
 	if err != nil || len(u.state.Credentials) == 0 {
 		oauthError(w, http.StatusForbidden, "access_denied", "no owner passkey is enrolled; run mandalore server owner enroll on the server")
 		return
 	}
-	options, data, err := a.webauthn.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired))
+	options, data, err := o.webauthn.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", "cannot start passkey sign-in")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ceremony": a.startCeremony(&ceremony{data: *data}), "options": options})
+	writeJSON(w, http.StatusOK, map[string]any{"ceremony": o.startCeremony(&ceremony{data: *data}), "options": options})
 }
 
-func (a *authServer) loginFinish(w http.ResponseWriter, r *http.Request) {
+func (o *ownerServer) loginFinish(w http.ResponseWriter, r *http.Request) {
 	if !ownerPost(w, r) {
 		return
 	}
-	c := a.takeCeremony(r)
-	u, err := a.user()
+	c := o.takeCeremony(r)
+	u, err := o.user()
 	if c == nil || c.enrollment != "" || err != nil {
 		oauthError(w, http.StatusForbidden, "access_denied", "passkey sign-in expired; try again")
 		return
 	}
-	credential, err := a.webauthn.FinishLogin(u, c.data, r)
+	credential, err := o.webauthn.FinishLogin(u, c.data, r)
 	if err != nil {
 		oauthError(w, http.StatusForbidden, "access_denied", "the passkey could not be verified")
 		return
 	}
-	_ = a.store.update(func(st *oauthState) error {
+	_ = o.store.update(func(st *oauthState) error {
 		for i := range st.Owner.Credentials {
 			if string(st.Owner.Credentials[i].ID) == string(credential.ID) {
 				st.Owner.Credentials[i].Authenticator = credential.Authenticator
@@ -300,7 +419,7 @@ func (a *authServer) loginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	if err := a.startSession(w, credential.ID); err != nil {
+	if err := o.startSession(w, credential.ID); err != nil {
 		if errors.Is(err, errPasskeyGone) {
 			oauthError(w, http.StatusForbidden, "access_denied", "this passkey was replaced; sign in with a current one")
 			return
@@ -311,12 +430,12 @@ func (a *authServer) loginFinish(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *authServer) enrollPage(w http.ResponseWriter, r *http.Request) {
+func (o *ownerServer) enrollPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	a.page(w, http.StatusOK, enrollPage{})
+	o.page(w, http.StatusOK, enrollPage{Pages: o.trusted})
 }
 
 func (a *authServer) loginPage(w http.ResponseWriter, client *oauthClient) {
@@ -340,7 +459,7 @@ func (a *authServer) consentPage(w http.ResponseWriter, req *authRequest, id, cs
 
 type (
 	errorPage  struct{ Message string }
-	enrollPage struct{}
+	enrollPage struct{ Pages bool } // the passkey opens pages and approves no client
 	creedPage  struct {
 		Text          string
 		Installations []installationRow
@@ -354,11 +473,12 @@ type (
 
 // page renders an owner-facing HTML page with a strict content security
 // policy. Pages may not be framed, so consent can't be clickjacked.
-func (a *authServer) page(w http.ResponseWriter, status int, data any) {
+func (o *ownerServer) page(w http.ResponseWriter, status int, data any) {
 	nonce := secret()
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src "+o.connectTo("/owner/")+"; base-uri 'none'; frame-ancestors 'none'")
+	o.isolate(h)
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -450,7 +570,7 @@ for (const [id, fn] of [["enroll", enroll], ["login", login]]) {
 {{end}}</table>{{else}}<p>No calls seen yet.</p>{{end}}{{end}}
 
 {{define "enroll"}}<h1>Register the owner passkey</h1>
-<p>This one-time link adds a passkey that approves applications for this Mandalore server.</p>
+<p>This one-time link adds a passkey that {{if .Pages}}opens this Mandalore server's pages{{else}}approves applications for this Mandalore server{{end}}.</p>
 <button id="enroll" class="primary">Create passkey</button><p id="status" role="status"></p>{{end}}
 
 {{define "login"}}<h1>Owner sign-in</h1>
@@ -485,30 +605,30 @@ type installationRow struct {
 // its calls or duty sightings show, session-start marked when a first
 // prompt last covered it (#368). /creed is a new public
 // path, so the 3.0.0 release adds it to the firewall allowlist.
-func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
+func (o *ownerServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if a.session(r) == nil {
-		a.page(w, http.StatusForbidden, errorPage{Message: "Sign in as the owner to read this page."})
+	if o.session(r) == nil {
+		o.page(w, http.StatusForbidden, errorPage{Message: "Sign in as the owner to read this page."})
 		return
 	}
 	data := creedPage{Text: creed.Text()}
 	// Read before the observations query: its rows hold a read connection
 	// until closed, and a second one taken meanwhile can exhaust the pool.
-	sightings, err := a.dutySightings(r.Context(), a.now().Add(-observeWindow).UnixNano())
+	sightings, err := o.dutySightings(r.Context(), o.now().Add(-observeWindow).UnixNano())
 	if err != nil {
-		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+		o.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
 		return
 	}
-	since := a.now().Add(-observeWindow).UTC().Format(time.DateOnly)
-	rows, err := a.state.DB.Reader.QueryContext(r.Context(), `SELECT o.installation_id, o.signet_slug, sum(o.calls), sum(o.errors),
+	since := o.now().Add(-observeWindow).UTC().Format(time.DateOnly)
+	rows, err := o.state.DB.Reader.QueryContext(r.Context(), `SELECT o.installation_id, o.signet_slug, sum(o.calls), sum(o.errors),
 		group_concat(DISTINCT o.tool || CASE WHEN o.event <> '' THEN ':' || o.event ELSE '' END), f.creed_version
 		FROM client_observations o LEFT JOIN installation_fit f ON f.installation_id = o.installation_id AND f.signet_slug = o.signet_slug
 		WHERE o.day >= ? GROUP BY o.installation_id, o.signet_slug ORDER BY o.installation_id, o.signet_slug`, since)
 	if err != nil {
-		a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+		o.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
 		return
 	}
 	for rows.Next() {
@@ -517,7 +637,7 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 		var version sql.NullInt64
 		if err := rows.Scan(&row.Installation, &row.Signet, &row.Calls, &row.Errors, &tools, &version); err != nil {
 			rows.Close()
-			a.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
+			o.page(w, http.StatusInternalServerError, errorPage{Message: "The observations couldn't be read."})
 			return
 		}
 		row.Creed = "none reported"
@@ -540,13 +660,13 @@ func (a *authServer) creedPageHandler(w http.ResponseWriter, r *http.Request) {
 		data.Installations = append(data.Installations, row)
 	}
 	rows.Close()
-	a.page(w, http.StatusOK, data)
+	o.page(w, http.StatusOK, data)
 }
 
 // dutySightings reads the flushed duty sightings since a time (Unix
 // nanoseconds), by installation and signet.
-func (a *authServer) dutySightings(ctx context.Context, since int64) (map[fitKey]map[string]DutySeen, error) {
-	rows, err := a.state.DB.Reader.QueryContext(ctx, "SELECT installation_id, signet_slug, duty, seen_at, via_first_prompt FROM installation_duties WHERE seen_at >= ?", since)
+func (o *ownerServer) dutySightings(ctx context.Context, since int64) (map[fitKey]map[string]DutySeen, error) {
+	rows, err := o.state.DB.Reader.QueryContext(ctx, "SELECT installation_id, signet_slug, duty, seen_at, via_first_prompt FROM installation_duties WHERE seen_at >= ?", since)
 	if err != nil {
 		return nil, err
 	}

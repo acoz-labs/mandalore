@@ -123,9 +123,10 @@ type RenderResult struct {
 	Bytes    int    `json:"bytes"`
 	// Partial says a bound left part of the board undrawn; the render
 	// says so too.
-	Partial bool   `json:"partial,omitempty"`
-	Link    string `json:"link"`
-	SVG     string `json:"svg,omitempty"`
+	Partial  bool   `json:"partial,omitempty"`
+	Link     string `json:"link"`
+	LinkNote string `json:"link_note,omitempty"`
+	SVG      string `json:"svg,omitempty"`
 }
 
 var puckIDPattern = regexp.MustCompile(`^puck-[0-9a-hjkmnp-tv-z]{26}$`)
@@ -165,7 +166,7 @@ func (s *signet) puckRender(ctx context.Context, raw []byte) *sdk.CallToolResult
 		}
 		return result(api.Failure("store.unavailable", "Cannot read the board.", true))
 	}
-	out := RenderResult{SignetID: s.memory.ID(), PuckID: read.PuckID, BlockID: read.Block.BlockID, Frame: in.Frame, Seq: read.Seq, Elements: len(read.Elements), Format: in.Format, Link: s.puckLink(read.PuckID)}
+	out := RenderResult{SignetID: s.memory.ID(), PuckID: read.PuckID, BlockID: read.Block.BlockID, Frame: in.Frame, Seq: read.Seq, Elements: len(read.Elements), Format: in.Format, Link: s.puckLink(read.PuckID), LinkNote: s.server.linkNote()}
 	if in.Format == "svg" {
 		svg, err := draw(ctx, scene, "svg", in.MaxSide)
 		if err != nil {

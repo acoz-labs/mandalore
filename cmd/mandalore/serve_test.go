@@ -282,3 +282,33 @@ func TestServerOAuthAdminCommands(t *testing.T) {
 		t.Fatalf("revoke client: %d %v", code, v)
 	}
 }
+
+// Under loopback-trust, owner enroll prints a link on a localhost
+// public_url and, on an IP one, the address to set first (#428). Clients
+// still exist only with auth oauth.
+func TestOwnerEnrollUnderLoopbackTrust(t *testing.T) {
+	s := testfixture.NewServerSignet(t, "loopenroll")
+	dir := t.TempDir()
+	cli := func(public string, args ...string) (int, string) {
+		raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8731", "public_url": public, "state_dir": filepath.Join(dir, "state"), "owner": map[string]any{"name": "Example"},
+			"auth": "loopback-trust", "local_scope": "read", "signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}}})
+		path := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errout bytes.Buffer
+		code := run(context.Background(), append(args, "--config", path), strings.NewReader(""), &out, &errout)
+		return code, out.String()
+	}
+	if code, out := cli("http://localhost:8731", "server", "owner", "enroll"); code != 0 || !strings.Contains(out, "http://localhost:8731/owner/enroll#") {
+		t.Errorf("localhost: %d %s", code, out)
+	}
+	for _, public := range []string{"http://127.0.0.1:8731", "http://[::1]:8731"} {
+		if code, out := cli(public, "server", "owner", "enroll"); code == 0 || !strings.Contains(out, "set public_url to http://localhost:8731") {
+			t.Errorf("%s: %d %s", public, code, out)
+		}
+	}
+	if code, out := cli("http://localhost:8731", "server", "clients", "list"); code == 0 {
+		t.Errorf("clients list ran without oauth: %s", out)
+	}
+}

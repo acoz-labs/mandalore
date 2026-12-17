@@ -57,11 +57,11 @@ placeholders for your own.
 | Field | Meaning |
 | --- | --- |
 | `listen` | Host and port to listen on. |
-| `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). With `oauth` it must be a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. |
+| `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). The owner's pages need a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. `oauth` refuses an IP address; `loopback-trust` starts with one and serves MCP, but no page. |
 | `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule and health. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
-| `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. |
+| `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. It doesn't limit the signed-in owner, who can edit boards either way ([the session cookie](#the-session-cookie)). |
 | `test_clients` | `insecure-test` only: `id`, `kind`, `scope`, bearer `token` (16+ bytes) and the `signets` slugs it may use. |
 | `canon_refresh_minutes` | How often a canon adoption source is pulled, 1–1440 minutes; default 10. |
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
@@ -117,7 +117,10 @@ scope. Its writes record a harness made from the name and the kind
   request carrying proxy forwarding headers (`Forwarded`, `X-Forwarded-*`,
   `X-Real-IP`, `CF-Connecting-IP`, `CF-Ray`, `True-Client-IP`, `X-Client-IP`,
   `Via`) gets `401`, so a same-host proxy or tunnel that rewrites Host can't relay
-  internet traffic as the local client.
+  internet traffic as the local client. The owner's pages (`/p/`, `/c/`,
+  `/b/`, `/h/`, `/owner/*` and `/creed`) need the owner's passkey and take only
+  direct loopback requests too, answering `403` to any other. Opened on
+  another loopback name, a page goes to `public_url`, where the passkey works.
 - `insecure-test`: static bearer tokens from `test_clients`. It exists only in
   the server package's test builds; a release binary refuses it at config load.
 
@@ -152,7 +155,7 @@ provider. All endpoints are on `public_url`:
 | `POST /consent` | The owner's approve or deny decision. |
 | `POST /token` | Form-encoded `authorization_code` and `refresh_token` grants. RFC 6749 error codes; a refresh from an unknown or revoked client gets `400 invalid_grant`. If the OAuth state can't be read or saved, it answers `500 server_error` and issues nothing; an authorization code or refresh token that failed that way can be retried. |
 | `POST /revoke` | RFC 7009 revocation, form-encoded, so a client's logout ends its server tokens. The client names itself with `client_id`, as at `/token`. Revoking either token of a pair ends the authorization's whole token family, and it stays dead. The client's own expired token still ends its family until it is pruned. A token that is unknown or another client's gets the same empty 200 and changes nothing. `token_type_hint` is ignored. With no `client_id`, it answers `400 invalid_request`; with an unknown one, `401 invalid_client`. If the OAuth state can't be read or saved, it answers `503 temporarily_unavailable` and revokes nothing. |
-| `/owner/*` | Passkey enrollment and sign-in. |
+| `/owner/*` | Passkey enrollment and sign-in. Served under `loopback-trust` too; no other endpoint in this table is. |
 
 **Request bounds.** Every request's header must arrive within 5 s, at most
 16 KiB (net/http allows 4 KiB of slack), and an idle connection closes
@@ -225,8 +228,8 @@ There is one owner, who signs in with a passkey (WebAuthn, through
    enrollment adds a passkey; `--replace` makes the new one the only one and ends
    existing sessions, which is how a lost passkey is recovered. Shell access to
    the server is the root of trust.
-2. The owner session is a `__Host-` cookie (`Secure`, `HttpOnly`,
-   `SameSite=Lax`, 12 hours) kept in `server.db`, so it survives a restart. Consent forms carry the session's CSRF token; a POST without the cookie
+2. The owner session is a cookie ([below](#the-session-cookie)) lasting 12
+   hours and kept in `server.db`, so it survives a restart. Consent forms carry the session's CSRF token; a POST without the cookie
    or the token, or from another origin, is refused.
 3. Every authorization needs the owner session; without one the browser gets
    the sign-in page. Every authorization of a metadata-document client, and a
@@ -249,8 +252,46 @@ There is one owner, who signs in with a passkey (WebAuthn, through
    ever issued without the owner. For a metadata-document client the page also names the host that
    publishes the document, since the client chooses its own name.
 
-Browsers treat `http://localhost` as a secure context, so passkeys and the
-`Secure` cookie work there; an IP address can't hold a passkey.
+Browsers treat `http://localhost` as a secure context, so passkeys work
+there; an IP address can't hold a passkey.
+
+**After `public_url` moves to another host name,** the old passkey no longer
+signs in. Under `loopback-trust`, page links then carry a `link_note` saying
+so. `owner enroll` adds a passkey for the new host and keeps the old one;
+`--replace` removes the old one. A new port on the same host needs nothing.
+A passkey migrated from 2.x may not say which host it was for; it counts as
+enrolled, so there is no note, and the remedy is the same.
+
+### The session cookie
+
+| `public_url` | Cookie | Attributes |
+| --- | --- | --- |
+| https | `__Host-mandalore-owner` | `Secure`, `HttpOnly`, `SameSite=Lax` |
+| http on a loopback host | `mandalore-owner-PORT` | `HttpOnly`, `SameSite=Lax` |
+
+The second exists because Safari keeps no `Secure` cookie from
+`http://localhost`.
+
+**On `http://localhost`, run only local servers you trust.** Browsers don't
+separate cookies by port, so every local server the owner opens in the same
+browser receives this cookie. Page script can't read it, and another server's
+page can't act with it from the browser, but that server itself can use it
+until the session ends:
+
+- **Under `loopback-trust`** it can read and edit boards as the owner. Any
+  local process can already use MCP there, so this adds most with
+  `local_scope: read`, where MCP can't write and the owner's session can.
+- **Under `oauth`** it can also approve a new client, whose access outlasts
+  the session. End such access with `mandalore server clients revoke`.
+  Approval doesn't ask for the passkey again yet
+  ([#430](https://github.com/acoz-labs/mandalore/issues/430)).
+
+A session created on https isn't exposed this way, and `loopback-trust` has no
+clients to approve. But sessions stay in `server.db` when the mode or the
+address changes. One stolen on `http://localhost` can approve clients after a
+switch to `oauth`, and stays usable after a move to https, until it expires.
+Enroll with `mandalore server owner enroll --replace` before such a switch and
+right after such a move: registering the new passkey ends every session.
 
 ## Tools
 
@@ -707,7 +748,10 @@ design](design/3.0/07-pucks-and-holotable.md)). It needs the owner's
 passkey session, the one OAuth consent uses. Without one, the page path
 shows the sign-in page at the same URL and reloads after sign-in; it looks
 the same whether or not the puck exists. The other paths below answer 401
-without a session. The pages exist only with `auth: oauth`.
+without a session. The pages exist with `auth: oauth` and, from 3.7, with
+`loopback-trust` on a `localhost` `public_url`
+([setup](deploy/local.md#5-open-the-owners-pages)). On an IP `public_url`
+every page path answers 404 with the address to set.
 
 | Path | Method | What |
 | --- | --- | --- |
@@ -728,6 +772,13 @@ object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action
 'none'`. Stored files and assets carry `default-src 'none'; sandbox`,
 `nosniff` and `Cross-Origin-Resource-Policy: same-origin`. Nothing is
 cached but the assets, and nothing may be transformed (`no-transform`).
+
+Under `loopback-trust`, MCP on the same origin needs no token, so the pages
+keep their own script away from it. `connect-src` names only the paths a page
+uses: `/p/`, `/b/` and `/h/` for a board, `/owner/` for sign-in, enrollment
+and `/creed`. Each page also sends `Cross-Origin-Opener-Policy: same-origin`,
+so its script can't reach MCP through a window it opens. This limits what
+injected script could do; the nonce policy above is what stops it running.
 
 A puck ID is looked up in every signet the server serves, so the link
 keeps working when a second signet is added. If two signets hold the same
@@ -1680,11 +1731,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.6.0 tag below builds
-the 3.6.0 server.
+from that source; `VERSION` stamps its version. The v3.7.0 tag below builds
+the 3.7.0 server.
 
 ```sh
-git clone --branch v3.6.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.7.0 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \

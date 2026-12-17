@@ -37,8 +37,11 @@ type Server struct {
 	signets map[string]*signet // by MCP path
 	hosts   map[string]bool
 	origins map[string]bool
-	oauth   *authServer
-	state   *serverdb.Store
+	// owner serves passkey sign-in and the owner's pages; oauth, on top of
+	// it, the OAuth clients. Each is nil where the mode has none.
+	owner *ownerServer
+	oauth *authServer
+	state *serverdb.Store
 	// upkeep is the server's operational state (upkeep.db): backup
 	// bookkeeping, the upkeep schedule and health.
 	upkeep *serverdb.Store
@@ -241,12 +244,15 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			return fail(errors.New("backup server: cannot prepare the spool"))
 		}
 	}
-	if c.auth() == AuthOAuth {
-		a, err := newAuthServer(c, bySlug, state, s.log, time.Now)
-		if err != nil {
+	// Under loopback-trust an IP public_url can't hold a passkey, so the
+	// server runs without owner pages, as before 3.7.
+	if c.auth() == AuthOAuth || (c.auth() == AuthLoopbackTrust && c.passkeyHost()) {
+		if s.owner, err = newOwnerServer(c, state, time.Now); err != nil {
 			return fail(err)
 		}
-		s.oauth = a
+	}
+	if c.auth() == AuthOAuth {
+		s.oauth = newAuthServer(c, s.owner, bySlug, state, s.log)
 	}
 	return s, nil
 }
@@ -434,16 +440,13 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		if s.config.auth() == AuthLoopbackTrust && ownerPath(r.URL.Path) && !s.admitOwner(w, r) {
+			return
+		}
 		if pagePath(r.URL.Path) {
-			if !s.hosts[strings.ToLower(r.Host)] {
-				http.Error(w, "not found", http.StatusNotFound)
-				return
+			if s.sameServer(w, r) {
+				s.servePages(w, r)
 			}
-			if origins := r.Header.Values("Origin"); len(origins) > 1 || (len(origins) == 1 && !s.origins[origins[0]]) {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			s.servePages(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, ingestPrefix) {
@@ -451,8 +454,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var endpoint http.Handler
-		if s.oauth != nil {
-			endpoint = s.oauth.endpoints[r.URL.Path]
+		if s.owner != nil {
+			endpoint = s.owner.endpoints[r.URL.Path]
+		}
+		if endpoint == nil && s.oauth != nil {
+			endpoint = s.oauth.clients[r.URL.Path]
 		}
 		g, ok := s.signets[r.URL.Path]
 		if (!ok && endpoint == nil) || !s.hosts[strings.ToLower(r.Host)] {

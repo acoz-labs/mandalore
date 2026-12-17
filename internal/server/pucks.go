@@ -26,9 +26,10 @@ type PuckSaveInput struct {
 type PuckSaveReceipt struct {
 	SignetID string `json:"signet_id"`
 	memory.PuckReceipt
-	Link    string `json:"link"`
-	Durable bool   `json:"durable"`
-	Backup  string `json:"backup"`
+	Link     string `json:"link"`
+	LinkNote string `json:"link_note,omitempty"`
+	Durable  bool   `json:"durable"`
+	Backup   string `json:"backup"`
 }
 
 // puckLink is a puck's page: public_url/p/<puck-id>, the one form for
@@ -56,7 +57,7 @@ func (s *signet) puckSave(c Client, m *memory.Service, raw []byte) api.Envelope 
 	if err != nil {
 		return saveFailure(err)
 	}
-	return api.Success(PuckSaveReceipt{SignetID: m.ID(), PuckReceipt: r, Link: s.puckLink(r.PuckID), Durable: true, Backup: s.wrote()})
+	return api.Success(PuckSaveReceipt{SignetID: m.ID(), PuckReceipt: r, Link: s.puckLink(r.PuckID), LinkNote: s.server.linkNote(), Durable: true, Backup: s.wrote()})
 }
 
 // checkBoard checks a block write's board elements and images, filling
@@ -112,7 +113,8 @@ func itoa(i int) string {
 // PuckView is a puck as get returns it, with its page link.
 type PuckView struct {
 	memory.Puck
-	Link string `json:"link"`
+	Link     string `json:"link"`
+	LinkNote string `json:"link_note,omitempty"`
 	// NextOffset is where the next page of blocks starts; absent on the
 	// last page.
 	NextOffset *int `json:"next_offset,omitempty"`
@@ -139,7 +141,7 @@ func (s *signet) getPuck(id string, offset, limit int) api.Envelope {
 		p.Takeaways = nil
 	}
 	p.Blocks = []memory.Block{}
-	view := &PuckView{Puck: p, Link: s.puckLink(p.PuckID)}
+	view := &PuckView{Puck: p, Link: s.puckLink(p.PuckID), LinkNote: s.server.linkNote()}
 	next := len(all)
 	view.NextOffset = &next // room for the field while sizing
 	base, err := json.Marshal(api.Success(GetResult{Type: "puck", Puck: view}))
@@ -218,6 +220,7 @@ type BlockView struct {
 	// empty.
 	Connections *[]board.Connection `json:"connections,omitempty"`
 	Link        string              `json:"link"`
+	LinkNote    string              `json:"link_note,omitempty"`
 	// Citations are the current version's, paged from citation_offset.
 	Citations *memory.CitationPage `json:"citations,omitempty"`
 }
@@ -249,7 +252,7 @@ func (s *signet) getBlock(id string, page boardPage, citationOffset int) api.Env
 		whole[e.ID] = e.Element()
 	}
 	connector := board.NewConnector(func(id string) (json.RawMessage, bool) { r, ok := whole[id]; return r, ok })
-	view := &BlockView{Block: b, PuckID: read.PuckID, Seq: read.Seq, Link: s.puckLink(read.PuckID)}
+	view := &BlockView{Block: b, PuckID: read.PuckID, Seq: read.Seq, Link: s.puckLink(read.PuckID), LinkNote: s.server.linkNote()}
 	if !b.Removed {
 		// As many of the version's citations as fit beside the block
 		// (#330 PR 6 attacker M2); a block's HTML leaves room for one.
