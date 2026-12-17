@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -411,7 +412,7 @@ func TestLoopbackPageRefusals(t *testing.T) {
 	}
 	jar := l.client.Jar
 	l.signOut()
-	if resp, _ := l.do(t, http.MethodPost, path, body, header...); resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+	if resp, _ := l.do(t, http.MethodPost, path, body, header...); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("no session: %d", resp.StatusCode)
 	}
 	if now := l.boardSeq(t, puck); now != before {
@@ -431,13 +432,25 @@ func TestLoopbackReadScopeOwnerEdits(t *testing.T) {
 	l := startLoopback(t, c)
 	puck, block := pagePuck(t, l.oauthEnv)
 	l.enroll(t, false)
-	resp, text := l.do(t, http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"puck_save","arguments":{}}}`,
-		"Content-Type", "application/json", "Accept", "application/json, text/event-stream", "Mcp-Protocol-Version", "2025-11-25")
-	if strings.Contains(text, `\"ok\":true`) {
-		t.Errorf("a read-only local client wrote: %d %s", resp.StatusCode, text)
+	save := func(id string) string {
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "puck_save", "arguments": map[string]any{
+			"request_id": "loopback-read-00000" + id, "puck": map[string]any{"puck_id": puck, "title": "Renamed " + id}}}})
+		_, text := l.do(t, http.MethodPost, "/mcp", string(body), "Content-Type", "application/json",
+			"Accept", "application/json, text/event-stream", "Mcp-Protocol-Version", "2025-11-25")
+		return text
+	}
+	before := l.boardSeq(t, puck)
+	if text := save("1"); !strings.Contains(text, `unknown tool`) || l.boardSeq(t, puck) != before {
+		t.Errorf("a read-only local client's save: %s", text)
 	}
 	if resp, text := l.do(t, http.MethodPost, "/p/"+puck+"/edits", l.edit(block, "owner"), l.editHeader(t)...); resp.StatusCode != http.StatusNoContent {
 		t.Errorf("owner edit: %d %s", resp.StatusCode, text)
+	}
+	// The control: the same save with read-write.
+	c.LocalScope = ScopeReadWrite
+	l.serve(t, c)
+	if text := save("2"); !strings.Contains(text, `\"ok\":true`) {
+		t.Errorf("the same save with read-write: %s", text)
 	}
 }
 
@@ -791,6 +804,51 @@ func TestLinkNoteFitsTheBudgets(t *testing.T) {
 	}
 	if noted == 0 {
 		t.Error("no packet held the note")
+	}
+	// Results that fill their page: search's puck hits, and a board read.
+	call := func(name string, args map[string]any) (string, map[string]any) {
+		raw, _ := json.Marshal(args)
+		text := textOf(l.server.signets["/mcp"].call(context.Background(), pageAgent, name, raw))
+		_, r, _ := envelope(t, text)
+		return text, r
+	}
+	var full map[string]any
+	for part := range 2 {
+		var many []any
+		for i := range 150 {
+			id := part*150 + i
+			many = append(many, map[string]any{"id": fmt.Sprintf("many-%d", id), "type": "text", "x": id, "y": 10, "width": 200, "height": 30, "text": fmt.Sprintf("Scion %d %s", id, strings.Repeat("scion wood ", 12))})
+		}
+		full = tool(t, l.oauthEnv, "puck_save", map[string]any{"request_id": fmt.Sprintf("budget-board-%06d", part), "puck": map[string]any{"scope": orchardScope, "title": "Grafting plan",
+			"blocks": []any{map[string]any{"type": "board", "elements": many}}}})
+	}
+	for i := range 12 {
+		scope := map[string]any{"kind": "project", "id": fmt.Sprintf("row-%d", i)}
+		tool(t, l.oauthEnv, "bounty_save", map[string]any{"request_id": fmt.Sprintf("budget-bounty-%06d", i), "label": map[string]any{"scope": scope, "name": fmt.Sprintf("Row %d", i), "description": "A synthetic bounty.", "reason": "Test"}})
+		tool(t, l.oauthEnv, "puck_save", map[string]any{"request_id": fmt.Sprintf("budget-puck-%08d", i), "puck": map[string]any{"scope": scope, "title": fmt.Sprintf("Espalier row %d", i),
+			"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "e", "type": "text", "x": 1, "y": 1, "width": 200, "height": 30, "text": fmt.Sprintf("Espalier row %d", i)}}}}}})
+	}
+	if err := l.server.signets["/mcp"].memory.FlushAllBoardText(); err != nil {
+		t.Fatal(err)
+	}
+	cut := 0
+	for budget := 1024; budget <= 8192; budget += 61 {
+		_, r := call("search", map[string]any{"query": "Espalier", "in": []string{"puck"}, "limit": 50, "budget_bytes": budget})
+		pucks, _ := r["pucks"].([]any)
+		raw, _ := json.Marshal(r)
+		if len(raw) > budget || (r["link_note"] != nil) != (len(pucks) > 0) {
+			t.Errorf("search budget %d: %d bytes, %d pucks, note %v", budget, len(raw), len(pucks), r["link_note"])
+		}
+		if r["truncated"] == true && len(pucks) > 0 {
+			cut++
+		}
+	}
+	if cut == 0 {
+		t.Error("no search filled its budget with noted hits")
+	}
+	block := tool(t, l.oauthEnv, "get", map[string]any{"id": full["puck_id"]})["puck"].(map[string]any)["blocks"].([]any)[0].(map[string]any)["block_id"]
+	if text, r := call("get", map[string]any{"id": block}); len(text) > getPuckBytes || r["block"].(map[string]any)["link_note"] == nil || r["block"].(map[string]any)["next_offset"] == nil {
+		t.Errorf("get on a board of two pages: %d bytes of %d", len(text), getPuckBytes)
 	}
 	big := tool(t, l.oauthEnv, "attachment_save", map[string]any{"request_id": "budget-attach-00001", "attachment": map[string]any{"scope": orchardScope,
 		"name": "long.md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("Graft in spring. ", 8000)))}})

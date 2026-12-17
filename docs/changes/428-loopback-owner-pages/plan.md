@@ -338,9 +338,9 @@ There is no schema step, configuration field, secret or new public path.
 
 | Criterion | Automated | Browser |
 | --- | --- | --- |
-| 1. Enroll | CLI prints the link; a software passkey registers over plain http | Chrome; Safari by hand |
-| 2. Sign in, edit | Signed-out sign-in page, then the board | Chrome; Safari by hand |
-| 3. Live both ways | Agent save reaches the event stream; page edit read by `get` and `puck_render` | Chrome, with a screenshot; Safari by hand |
+| 1. Enroll | CLI prints the link; a software passkey registers over plain http | Chrome; Safari not yet confirmed |
+| 2. Sign in, edit | Signed-out sign-in page, then the board | Chrome; Safari not yet confirmed |
+| 3. Live both ways | Agent save reaches the event stream; page edit read by `get` and `puck_render` | Chrome, with a screenshot; Safari editing not yet confirmed |
 | 4. MCP without a token | `tools/call` on both hosts, one signet and several, before and after enrollment; metadata 404 | |
 | 5. Client endpoints | 404 for each, GET and POST | |
 | 6. Refusals | Foreign Origin, unknown Host, every forwarding header, non-loopback peer, no session, wrong CSRF; board unchanged | |
@@ -388,14 +388,12 @@ narrowed policies and opener header, and that a second localhost server
 receives the cookie, as the docs will say.
 
 **What can't be covered here.** I know of no way to drive a passkey in
-Safari unattended. It is agreed that a person runs the passkey steps
-(enroll, sign in, edit) in real Safari on another Mac after merge, on the
-kept candidate, from a handoff the reviewer prepares. Until that run is
-reported, criteria 1 to 3 stay open for Safari. Before merge I can check in
-real Safari here, with its settings unchanged, that the cookie is kept and a
-signed-in board opens, using a test server that starts the session through
-the product's own code. A1's finding was on Safari 26.6.2 and this machine
-has 27.0.1, so the evidence records the version tested.
+Safari unattended, so a person checks the passkey steps after the release.
+
+- **Confirmed in real Safari 27.0.1:** it keeps the new cookie and opens a
+  signed-in board, using a session the test server made.
+- **Not yet confirmed:** enrolling and signing in with a passkey in Safari
+  (criteria 1 and 2), and editing in Safari (criterion 3).
 
 Every test instance uses a throwaway port, never 8730.
 
@@ -403,8 +401,9 @@ Every test instance uses a throwaway port, never 8730.
 configuration on another port, call MCP without a token on both hosts, try
 every path in section 5 with a forwarding header, and repeat the Chrome run.
 
-After merge the candidate is built and kept. Nomination waits for the
-owner's go, and there is no deploy step.
+The owner gave the go for the whole release on 2026-12-16: once #431 is in,
+this branch is rebased, reviewed and green, it is merged and released as
+3.7.0. There is no deploy step.
 
 ## Rollback
 

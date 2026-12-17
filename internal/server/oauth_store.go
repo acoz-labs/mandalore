@@ -482,10 +482,10 @@ func (st *oauthState) revokeInstallations(match func(*installation) bool) int {
 	return n
 }
 
-// secret returns a random URL-safe token of 32 bytes.
 // secretLen is the length of every secret's text.
 var secretLen = base64.RawURLEncoding.EncodedLen(32)
 
+// secret returns a random URL-safe token of 32 bytes.
 func secret() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)

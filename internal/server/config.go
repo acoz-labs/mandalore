@@ -338,14 +338,14 @@ func (c Config) passkeyHost() bool {
 	return net.ParseIP(u.Hostname()) == nil
 }
 
-// localhostURL is the loopback public_url that can hold a passkey, on
-// public_url's port.
+// localhostURL is public_url with its IP address replaced by localhost,
+// which can hold a passkey.
 func (c Config) localhostURL() string {
 	u, _ := url.Parse(c.PublicURL)
 	if u.Port() == "" {
-		return "http://localhost"
+		return u.Scheme + "://localhost"
 	}
-	return "http://localhost:" + u.Port()
+	return u.Scheme + "://localhost:" + u.Port()
 }
 
 func (c Config) origin() string {
