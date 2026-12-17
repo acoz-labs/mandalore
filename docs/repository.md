@@ -190,7 +190,10 @@ Document any required deviation in `docs/development.md`.
   310.6 s and `internal/memory` 525.5 s (426.9 s at 3.7.0's acceptance). It
   reached 583 s on a busy machine on #433, which split that step in two as
   well: 253.6 s and 239.9 s, at load averages between 5 and 20 with other test
-  suites running, against 495.0 s whole.
+  suites running, against 495.0 s whole. On #437's receipt, at a load average
+  under 4, they took 176.0 s and 239.7 s, and `internal/server`'s halves 323.3 s
+  and 308.8 s; at 3.8.0's acceptance, 168.6 s and 231.1 s, and 346.5 s and
+  311.0 s.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -276,7 +279,8 @@ Document any required deviation in `docs/development.md`.
   local release copy, after the reset, or with an authenticated read.
   The public install over the previous version runs `install.sh` against
   GitHub too: on 3.6.0 it hit the quota after the publication checks and
-  stopped at preflight with nothing changed (#425). Run it last, or after
+  stopped at preflight with nothing changed (#425), and on 3.8.0 it hit it
+  again, with the old version left in place (#433). Run it last, or after
   the reset.
 - A browser run on a reviewed head counts for the candidate only when the
   merge commit's tree equals that head's tree (`git rev-parse
@@ -674,6 +678,19 @@ Document any required deviation in `docs/development.md`.
 - Chrome refuses passkeys on a page with a certificate error, so a browser test
   with its own certificate trusts that key with
   `--ignore-certificate-errors-spki-list` (#433).
+- Hosts of one tailnet are the same site to a browser, so another host's page
+  sends the owner's `SameSite` cookie on a GET, with no `Origin`. A rule on
+  `Sec-Fetch-Mode: navigate` alone lets frames through: check that
+  `Sec-Fetch-Dest` is `document` too. Chrome's prefetch and prerender send
+  `Sec-Fetch-Site: none`, like a typed address, and only `Sec-Purpose` tells them
+  apart (`bin/holotable-browser-test loopback`, #433).
+- Put a warning where everyone it applies to will read it. The one about
+  userspace Tailscale first sat in a section, and release steps, that owners
+  without `pages_url` were told to skip, though they were exposed too (#433 code
+  review 1).
+- linux/amd64 can be accepted natively: the binary and the server image ran on
+  a standard GitHub-hosted x86_64 machine for 3.8.0, after 3.7.0 shipped with
+  both as gaps (#433).
 
 ## Current delivery
 

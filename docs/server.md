@@ -145,9 +145,10 @@ Another site's page, other tailnet hosts included, can link to the owner's
 pages. When its browser says, in `Sec-Fetch-*` and `Sec-Purpose`, that the page
 is fetching, embedding, framing, prefetching or prerendering them, the request
 gets 403. This relies on headers the browser sends: one that sends none gets no
-protection from it. Such a page can't read the answer either way. Forwarding and identity headers are neither needed nor trusted: the passkey is
-what signs the owner in. The server starts only if it can open both ports, and
-stops if either fails.
+protection from it. Such a page can't read the answer either way. Forwarding and
+identity headers are neither needed nor trusted: the passkey is what signs the
+owner in. The server starts only if it can open both ports, and stops if either
+fails.
 
 **`listen`** changes while the settings are on:
 
