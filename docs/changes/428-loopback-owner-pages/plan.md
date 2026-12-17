@@ -132,9 +132,11 @@ decision of 2026-12-16. The follow-up is
 [#430](https://github.com/acoz-labs/mandalore/issues/430). `docs/server.md`
 and the 3.7.0 release notes will say that with `oauth` on
 `http://localhost`, a stolen owner cookie can approve a new client whose
-access outlasts the session. https isn't affected. Neither is
-`loopback-trust`, which has no clients to approve, until a switch to `oauth`
-(section 8).
+access outlasts the session. A session created on https isn't affected. One
+stolen on `http://localhost` stays usable after a move to https until it
+expires, so the docs recommend `owner enroll --replace` right after such a
+move too. `loopback-trust` isn't affected either, having no clients to
+approve, until a switch to `oauth` (section 8).
 
 ### 5. One gate for owner paths (A3)
 
@@ -367,8 +369,9 @@ Also tested:
   `__Host-` name is refused on http loopback.
 - **Gate:** the same proxied page request is still accepted in `oauth` mode.
 - **Redirect:** each owner path on `127.0.0.1` and `[::1]` goes to
-  `public_url`; so does a request target that is a full URL naming another
-  host. A POST, an MCP call and `oauth` mode don't redirect.
+  `public_url`; so does a request target that is a full URL naming
+  `127.0.0.1:PORT`, with the path appearing once. One naming a host that
+  isn't allowed gets 404. A POST, an MCP call and `oauth` mode don't redirect.
 - **Page policies and the opener header:** exact text in both modes, with no
   opener header in `oauth`.
 - **Moves:** the mode switch in section 8, and the host change in section 7.

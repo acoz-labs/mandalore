@@ -377,6 +377,12 @@ vendored Excalidraw changes, and post its output in the PR.
 - It starts the Go harness `TestServeForBrowser` (`internal/server`), which
   runs only with `MANDALORE_BROWSER_HARNESS=1`, serves the pages from a TLS
   test server on loopback, and ends when the browser test is done.
+- `bin/holotable-browser-test loopback` tests the owner's pages under
+  `auth: loopback-trust` instead. It builds the binary, serves a throwaway
+  signet on a free port, and enrolls through a virtual authenticator, which
+  stands in for a real passkey. It checks sign-in, edits both ways, images,
+  fonts and export, and that page script can't reach `/mcp`, with a control
+  for each route. `--screenshot=FILE` keeps a picture of the board.
 - `bin/holotable-browser-test both --only=NAME` runs one of the board
   pages (`board`, `edits`, `labels`, `snapshot`, `preview`, the record
   preview, or `page`, the full-window page's export and library) and the chain-code page, for development; the PR posts a full

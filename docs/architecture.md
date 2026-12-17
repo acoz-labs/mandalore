@@ -150,7 +150,10 @@ measured history-growth costs and the evidence required before adding an index.
 
 MCP is served only by the server over Streamable HTTP, behind its built-in
 OAuth 2.1 authorization server with owner passkey approval (see
-[server](server.md#oauth)). Every client reads the server's `signet.db`, so
+[server](server.md#oauth)), or on loopback without a token
+(`loopback-trust`). The owner's pages need the owner's passkey in both modes:
+`ownerServer` holds passkeys, sessions and the page wrapper, and `authServer`
+adds the OAuth endpoints and bearer protection in `oauth` mode only. Every client reads the server's `signet.db`, so
 reads are current without syncing. Git remotes remain explicit dependencies
 of 2.x checkouts and canon sources.
 Clients fail open: an unreachable server means no memory for that turn, and
