@@ -260,13 +260,13 @@ func TestPagesHostIsRefusedOnListen(t *testing.T) {
 // Criteria b and c on listen: a relayed request reaches nothing, whatever
 // Host its sender chose, and MCP and the pages keep 3.7's own refusals.
 func TestRelayedRequestsOnListen(t *testing.T) {
-	c := pagesConfig(t, testfixture.NewServerSignet(t, "pagesrelay"))
+	c := pagesConfig(t, testfixture.NewServerSignet(t, "pagesrelay"), testfixture.NewServerSignet(t, "pagesrelayb"))
 	e := startPages(t, c)
 	health := func(extra ...string) int {
 		resp, _ := e.do(t, http.MethodGet, "/healthz", "", extra...)
 		return resp.StatusCode
 	}
-	relays := [][]string{{"X-Some-Proxy-Forwarded-Thing", "x"}}
+	relays := [][]string{{"X-Some-Proxy-Forwarded-Thing", "x"}, {peerField, "192.0.2.1:50000"}}
 	for _, h := range forwardingHeaders {
 		relays = append(relays, []string{h, "203.0.113.9"})
 	}
@@ -277,14 +277,16 @@ func TestRelayedRequestsOnListen(t *testing.T) {
 		if resp, _ := e.do(t, http.MethodPost, "/ingest/pushed", "{}", extra...); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("ingest with %s: %d, want 404", extra[0], resp.StatusCode)
 		}
-		if status, _ := e.mcp(t, "/mcp", "bounty_list", map[string]any{}, extra...); status != http.StatusUnauthorized {
-			t.Errorf("MCP with %s: %d, want 401", extra[0], status)
+		for _, path := range []string{"/s/a/mcp", "/s/b/mcp"} {
+			if status, _ := e.mcp(t, path, "bounty_list", map[string]any{}, extra...); status != http.StatusUnauthorized {
+				t.Errorf("%s with %s: %d, want 401", path, extra[0], status)
+			}
 		}
 		if resp, text := e.do(t, http.MethodGet, "/creed", "", extra...); resp.StatusCode != http.StatusForbidden || !strings.Contains(text, gateText) {
 			t.Errorf("/creed with %s: %d %s", extra[0], resp.StatusCode, text)
 		}
 	}
-	for _, path := range []string{"/mcp", "/healthz", "/creed", "/ingest/pushed"} {
+	for _, path := range []string{"/s/a/mcp", "/healthz", "/creed", "/ingest/pushed"} {
 		if resp, _ := e.do(t, http.MethodPost, path, "{}", funnelHeader, "?1"); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s through Funnel: %d, want 404", path, resp.StatusCode)
 		}
@@ -294,7 +296,7 @@ func TestRelayedRequestsOnListen(t *testing.T) {
 	if got := health(); got != http.StatusOK {
 		t.Errorf("control: /healthz: %d", got)
 	}
-	if status, _ := e.mcp(t, "/mcp", "bounty_list", map[string]any{}); status != http.StatusOK {
+	if status, _ := e.mcp(t, "/s/b/mcp", "bounty_list", map[string]any{}); status != http.StatusOK {
 		t.Errorf("control: MCP: %d", status)
 	}
 	c.PagesURL, c.PagesListen = "", ""
@@ -322,6 +324,9 @@ func TestRelayedPushOnListen(t *testing.T) {
 	}
 	if got := push("a", "X-Forwarded-For", "100.64.0.9"); got != http.StatusNotFound {
 		t.Errorf("relayed: %d, want 404", got)
+	}
+	if got := push("a", peerField, "192.0.2.1:50000"); got != http.StatusNotFound {
+		t.Errorf("from another machine: %d, want 404", got)
 	}
 	if got := push("b"); got != http.StatusOK {
 		t.Errorf("direct: %d", got)

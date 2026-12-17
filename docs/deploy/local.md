@@ -47,7 +47,7 @@ Without one, the signet lives only on the laptop and save receipts say
 `127.0.0.1` or `localhost` the client `local`, with `local_scope`. Any process on
 the laptop can use it; that is the trade-off for skipping OAuth. The server
 refuses it unless both `listen` and `public_url` are loopback, and refuses any
-request that carries proxy forwarding headers.
+MCP or page request on `listen` that carries proxy forwarding headers.
 
 `public_url` is `http://localhost:8730` because the owner's pages need a
 passkey, and a passkey needs a host name. With `http://127.0.0.1:8730` the
@@ -126,8 +126,8 @@ what is missing.
 cookie to every port, so any local server you open in the same browser
 receives your owner session. With it, that server can read and edit your
 boards as you until the session ends, even with `local_scope: read`. To end
-every session, run `mandalore server owner enroll --replace` and open the link
-it prints: registering the new passkey ends them.
+every session, run `mandalore server owner enroll --replace --config FILE` and
+open the link it prints: registering the new passkey ends them.
 
 **Check that nothing else listens on the port.** A browser can resolve
 `localhost` to `::1` before `127.0.0.1`. Mandalore listens only on
@@ -210,8 +210,14 @@ Mandalore's network: by default it gives the tailnet MCP with no token.
 
    **It must print 404. If it prints anything else, stop Serve at once.** 200
    means your memory is open to the tailnet, and 000 can mean the same through
-   `--tcp`. The check covers only the address it calls. Forward no other port
-   to `listen`: each would need its own check.
+   `--tcp`. To stop it, run the command you started it with again, with `off` in
+   place of the target. `--https=443 off` doesn't stop a `--tcp` forward. If
+   you're not sure, `tailscale serve reset` clears everything this machine
+   serves. Then check that the address refuses connections, as in
+   [turning it off](#stopping-restarting-and-turning-it-off).
+
+   The check covers only the address it calls. Forward no other port to
+   `listen`: each would need its own check.
 5. Run `mandalore server owner enroll --config FILE` and open the link it
    prints within 10 minutes, on the device you want to use. A passkey works
    only at the address it was enrolled for, so the one for `localhost` doesn't
@@ -246,8 +252,9 @@ stopping Serve.
 - **If Mandalore won't start and names `pages_listen`,** another program has
   the port and may be answering at your address. Stop Serve at once, and find
   that program before starting again. If you opened a page meanwhile, run
-  `mandalore server owner enroll --replace` once Mandalore and Serve are back:
-  registering the new passkey ends every session.
+  `mandalore server owner enroll --replace --config FILE` once Mandalore and
+  Serve are back, and open the link: registering the new passkey ends every
+  session.
 
 To turn it off:
 
@@ -259,8 +266,9 @@ To turn it off:
    Don't go by Tailscale's status commands. `serve status` says "No serve
    config" while Serve runs in a terminal, and `funnel status` also lists a
    Serve that only your tailnet can reach.
-3. Remove both settings and restart. Pages are on `localhost` again, with the
-   passkey enrolled there.
+3. Remove both settings and restart. Pages are on `localhost` again, if
+   `public_url` names it. Sign in with the passkey enrolled there; if you never
+   enrolled one, or used `--replace` since, run `owner enroll` again.
 
 ## 7. Switching to OAuth
 
