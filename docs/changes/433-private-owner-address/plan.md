@@ -9,16 +9,18 @@ target 3.8.0. It starts from released 3.7.0.
 
 ## Decisions
 
-"Shown" below means the reviewer ran it before planning, on prototypes. "Shown
-on Serve" means through real Tailscale Serve 1.104.1, with the build machine as
-its own peer. Other statements about 3.7.0 come from reading its code. The Proof
-section repeats all of it on the candidate.
+"Shown" below means the reviewer ran it on throwaway prototypes. "Shown on
+Serve" means through real Tailscale Serve 1.104.1, with the build machine as its
+own peer and the pages still on the main port. Other statements about 3.7.0 come
+from reading its code. The Proof section repeats all of it on the candidate.
 
-### 1. The setting
+### 1. The settings
 
-`pages_url`, optional, for example `https://HOST.TAILNET.ts.net`. It must
-already be in the form a browser sends as `Origin`, so every later comparison is
-an exact string match and nothing is normalised:
+`pages_url` holds the address and `pages_listen` the port that serves it. Both
+are optional, and each is refused without the other. `pages_url` is, for
+example, `https://HOST.TAILNET.ts.net`. It must already be in the form a browser
+sends as `Origin`, so every later comparison is an exact string match and
+nothing is normalised:
 
 | Refused | Why |
 | --- | --- |
@@ -37,104 +39,148 @@ loopback names. A public name that resolves to `127.0.0.1` can't be detected
 without a lookup. It does no harm, since the routing below never adds it to the
 MCP hosts. `listen` and `public_url` keep their 3.7.0 rules.
 
-### 2. One decision by Host, before any route
+`pages_listen` is an explicit loopback host and port, for example
+`127.0.0.1:8731`. There is no default, so nothing opens a port the owner didn't
+name. The port must be a number from 1 to 65535, and differ from `listen`'s port
+and from any port in `public_url`. Comparing ports alone also refuses the same
+port on another loopback address, where a wrong `::1` or `127.0.0.1` would be
+hard to see. Criterion a asks for one setting that holds the origin; `pages_url`
+still does, and `pages_listen` holds only where to listen.
 
-`Handler` decides first, before `/healthz`:
+### 2. The pages get their own loopback port
 
-1. **The request's host name is `pages_url`'s**, in any spelling (any case, a
-   trailing dot, any port). A separate function answers it and always returns,
-   so no later route can see it.
-2. **Any other host, relayed** (a forwarding header, or a peer that isn't
-   loopback), while `pages_url` is set. Only MCP and owner paths continue, to
-   the same 401 and 403 refusals as in 3.7.0. Everything else gets 404.
-3. **Anything else** continues exactly as in 3.7.0.
-
-The function for the new host is an allowlist. In order, it requires:
+Serve points at `pages_listen`, never at `listen`. The handler there is built
+from the pages and `ownerServer`'s endpoints only. It has no route to MCP,
+ingest, `/healthz` or OAuth, so no `Host`, header or proxy mode can reach them
+through it. In order, it requires:
 
 | Check | Otherwise |
 | --- | --- |
 | `Host`, lower-cased, equals `pages_url`'s host and port | 404 |
-| an owner path: `/p/`, `/c/`, `/b/`, `/h/`, `/owner/`, `/creed` | 404 |
 | a loopback peer | 403 |
-| a forwarding header (section 3) | 403 |
 | no `Tailscale-Funnel-Request` header (section 3) | 403 |
 | no `Origin`, or exactly one that equals `pages_url` | 403 |
+| the path is a page's (`/p/`, `/c/`, `/b/`, `/h/`), or exactly one of `ownerServer`'s endpoints (`/owner/…`, `/creed`) | 404 |
 
-Then it calls the pages, or the endpoint that `ownerServer` has for that exact
-path, else 404. `ownerServer` knows no signet and no OAuth client, so a path
-that gets this far still can't reach MCP. A `Host` with `:443` or a trailing dot
-gets 404. Serve passes `:443` on when a client writes it (shown on Serve), but a
-browser drops it, and criterion c asks for the exact `Host`. A trailing dot is
-another origin, where neither passkey nor cookie would work. When the request
-target is a full URL, `net/http` takes the host from it, not from the header, so
-the decision uses the one value everything else uses.
+The last row isn't a list to maintain: the handler calls one of those two or
+answers 404.
 
-**Step 2 closes a gap that checking only the new host would leave.** Serve picks
-its site by the TLS server name, not by `Host`. A peer can therefore connect to
-the new address and send `Host: localhost:PORT`, which arrives as sent (shown on
-Serve). MCP and the pages refuse that because of the forwarding headers. 3.7.0's
-`/healthz` checks only the peer, and ingest checks only `Host` and its own
-token. Relayed with `Host: localhost:PORT`, `/healthz` answered 200 and ingest
-reached its token check, while MCP refused with 401 (shown on Serve). With
-`pages_url` set, both refuse every relayed request, on every host.
+**Why a port of its own.** A TCP forward (`tailscale serve --tcp` or
+`--tls-terminated-tcp`) adds no header and lets the remote peer choose `Host`.
+On one shared port, `Host: localhost:PORT` through either kind of forward
+returned an MCP result with no token (shown, simulated forwards). The server
+can't tell that request from a local one. With a second port, the same forwards
+got 404 for `/mcp` and `/healthz`, and the enrollment page still answered
+(shown).
 
-**This can break an existing proxied client, and only when `pages_url` is set.**
-A push client or a monitor that reaches a `loopback-trust` server through a
-proxy today gets 404 once the setting is on, and must call loopback directly.
-Unset, relayed ingest and `/healthz` answer as in 3.7.0. No client that depends
-on this is known, but the owner's machine hasn't been checked. The docs, the
-3.8.0 release notes and the owner's steps will name the change, with the check
-to make before turning the setting on.
+`Host` with `:443` or a trailing dot gets 404. Serve passes `:443` on when a
+client writes it (shown on Serve), but a browser drops it, and criterion c asks
+for the exact `Host`. A trailing dot is another origin, where neither passkey
+nor cookie would work. When the request target is a full URL, `net/http` takes
+the host from it, not from the header, so each check uses that one value.
 
-**Order matters.** Turning it on: set `pages_url`, restart the server, then
-start Serve. Turning it off: stop Serve and check that the address no longer
-answers, then remove `pages_url` and restart. In any other order there is a time
-when Serve runs without the relayed-request rule. The setup steps and the
-owner's steps will give both orders.
+**Starting and stopping.**
 
-`net/http` still answers some malformed requests itself (400, 431, and `OPTIONS
-*`) before any handler, at every host, with no content.
+- `Run` opens both ports before it starts backups, upkeep or anything else. If
+  either is taken, it closes the other and fails. For the pages port the message
+  names `pages_listen`; for `listen` it stays 3.7.0's. The server never runs with
+  MCP up and the pages silently missing.
+- If either listener fails while serving, the server stops as it does today for
+  its one listener.
+- A stop ends open event streams, then shuts both down within the same 10 s.
+- Both use one constructor for the header, idle and size limits, and the same
+  wrapper that bounds bodies and closes refused connections. Limits that are
+  server-wide, such as edit places and event streams, stay shared.
+- With the settings unset there is no second listener.
 
-### 3. Forwarding headers
+### 3. The main port when the settings are on
 
-`directLoopback` stays as it is, and stays the only thing MCP's authenticator
-and the 3.7.0 page gate call. The new host gets its own check beside it. Both
-use one extracted helper for "is the peer loopback". No parameter or flag on
-`directLoopback` can loosen it for MCP, and `loopbackTrust.Authenticate` still
-accepts only the hosts `127.0.0.1` and `localhost`.
+`Handler` on `listen` decides first, before `/healthz`:
 
-**The new host requires a forwarding header.** The criteria don't ask for this.
-A TCP forward adds no header and lets the remote peer choose `Host`, so `Host:
-localhost:PORT` would reach MCP without a token. The server can't tell such a
-request from a local one, and 3.7.0 has the same hazard. But if the pages worked
-in that mode, the owner would see nothing wrong:
+1. **The request's host name is `pages_url`'s**, in any spelling (any case, a
+   trailing dot, any port): 404 for every path. A Serve pointed at the wrong
+   port then shows no pages, so the mistake is visible.
+2. **It carries `Tailscale-Funnel-Request`:** 404 for every path, before MCP,
+   whose own check doesn't know that header.
+3. **It is relayed** (a forwarding header, or a peer that isn't loopback): MCP
+   and owner paths continue, to the same 401 and 403 refusals as in 3.7.0.
+   Everything else gets 404.
+4. **Anything else** continues as in 3.7.0, except that owner pages redirect
+   (section 4).
 
-- **`--tls-terminated-tcp`:** with this rule the pages answer 403. The text
-  names the hazard: the proxy must be an HTTPS one that adds `X-Forwarded-For`;
-  stop this one now, since it can let other devices reach memory without a
-  token.
-- **`--tcp`:** a browser's TLS reaches a server that speaks plain HTTP, which
-  answers 400. A peer that sends plain HTTP still reaches MCP.
+**Step 3 closes a gap for a Serve aimed here.** Serve picks its site by the TLS
+server name, not by `Host`, so a peer can send `Host: localhost:PORT`, which
+arrives as sent (shown on Serve). MCP and the pages refuse that because of the
+forwarding headers. 3.7.0's `/healthz` checks only the peer, and ingest checks
+only `Host` and its own token: `/healthz` answered 200 and ingest reached its
+token check, while MCP refused with 401 (shown on Serve). With the settings on,
+both refuse every relayed request.
 
-The rule is a warning, not a defence: a process can add the header itself. The
-docs carry the rule "HTTPS mode only", and name `--http` too. There the sign-in
-page loads but the passkey fails, since a browser needs https for it. These
-statements about the TCP and HTTP modes come from reading, not from a run.
+**This can break an existing proxied client, and only when the settings are
+on.** A push client or a monitor that reaches a `loopback-trust` server through
+a proxy today gets 404, and must call loopback directly. Unset, relayed ingest
+and `/healthz` answer as in 3.7.0. No client that depends on this is known, but
+the owner's machine hasn't been checked. The docs, the 3.8.0 release notes and
+the owner's steps will name the change, with the check to make first.
 
-**A request marked as Funnel's is refused.** Tailscale's software contains the
-header name `Tailscale-Funnel-Request`. The new host refuses a request that
-carries it. This is an extra guard that was never tested against real Funnel,
-only with a forged header. The docs won't rely on it: their rule stays "never
-Funnel". The check sits only in the new host's function, because adding the name
-to the shared header list would change behaviour with the setting unset.
+**One hazard remains: a TCP forward aimed at `listen`** still reaches MCP
+without a token, as in 3.7.0. The server can't prevent it. The docs say to point
+Serve only at `pages_listen`, and give a check that shows the mistake:
 
-Nothing reads a forwarding header's value. Only whether one is present counts,
-`Tailscale-User-*` included, and it never grants identity.
+> HTTPS mode only, pointed at `pages_listen`. With the reason first: `--tcp` or
+> `--tls-terminated-tcp` pointed at `listen` lets every device that can reach
+> the address read memory, and write it if `local_scope` allows, with no token
+> and no passkey. After starting Serve, check it: `curl -s -o /dev/null -w
+> '%{http_code}\n' -H 'Host: localhost:PORT'
+> https://HOST.TAILNET.ts.net/healthz`, with `listen`'s port, must print 404. If
+> it prints anything else, stop Serve at once: 200 means memory is open to the
+> tailnet, and 000 can mean the same through `--tcp`. The check covers only the
+> address it calls. Forward no other port to `listen`: each would need its own
+> check.
+
+On one shared port, that request got 200 through the simulated TLS-terminated
+forward and was refused through real HTTPS Serve (shown). An HTTPS Serve aimed
+at `listen` also prints 404, but there the pages answer 404 too. A `--tcp`
+forward to `listen` has no TLS at its end, so this request prints 000, while
+plain HTTP still gets 200 from `/healthz` and an MCP answer without a token. That
+is why anything but 404 means stop. Aimed at `pages_listen`, the TLS-terminated
+forward prints 404 and the raw one 000, where plain HTTP gets 404 (all shown,
+simulated forwards).
+
+At `pages_listen` no mode exposes anything else. With `--tls-terminated-tcp` the
+pages work, with `--tcp` a browser shows a connection error, and with `--http`
+the sign-in page loads but the passkey fails, since a browser needs https for it
+(from reading, not run).
+
+**Order matters.** Turning it on: set both settings, restart, then start Serve
+and run the check. Turning it off: stop Serve, check that the address no longer
+answers, then remove both settings and restart. If the settings go first,
+nothing of ours holds the pages port while Serve still relays to it. Any local
+program that takes the port would then answer at the owner's address and receive
+the session cookie. The same is true while Mandalore is stopped and Serve runs.
+The docs will say both.
+
+**Forwarding headers grant nothing.** `directLoopback` stays as it is, and stays
+the only thing MCP's authenticator and the 3.7.0 page gate call. The pages port
+doesn't call it and reads no forwarding header, except to refuse Funnel's. It
+shares one extracted helper for "is the peer loopback". `Tailscale-User-*` never
+grants identity on either port, and `loopbackTrust.Authenticate` still accepts
+only the hosts `127.0.0.1` and `localhost`.
 
 Serve replaces a peer's `X-Forwarded-For`, `-Host` and `-Proto`, and naming them
-in `Connection` doesn't strip them (shown on Serve), so a peer can't make a
-relayed request look direct. `X-Real-Ip` and `Via` arrive as the peer wrote
-them, so nothing may ever read an address from those two.
+in `Connection` doesn't strip them (shown on Serve), so through HTTPS Serve a
+peer can't make a relayed request look direct on the main port. `X-Real-Ip` and
+`Via` arrive as the peer wrote them, so nothing may ever read an address from
+those two.
+
+**Funnel's header** is an extra guard. Tailscale's software contains the name
+`Tailscale-Funnel-Request`, but it was only tested as a forged header, never
+against real Funnel. The docs won't rely on it: their rule stays "never Funnel".
+It isn't added to the shared header list, because that would change behaviour
+with the settings unset.
+
+`net/http` still answers some malformed requests itself (400, 431, and `OPTIONS
+*`) before any handler, on both ports, with no content.
 
 ### 4. One owner origin
 
@@ -155,8 +201,8 @@ When `pages_url` is set it is the only owner origin. One method,
 
 These stay on `public_url`: the MCP host and origin lists, ingest and the OAuth
 issuer. **The new origin never enters `s.hosts` or `s.origins`.** In the other
-direction, a localhost `Origin` is refused at the new host, since no page of
-ours is served from localhost while the setting is on.
+direction, the pages port refuses a localhost `Origin`, since no page of ours is
+served from localhost while the settings are on.
 
 `public_url` may be an IP address with the setting on. MCP works as before and
 the pages work at `pages_url`.
@@ -173,8 +219,8 @@ a challenge (shown). I compared this with two alternatives:
   forms, and keeps the `localhost` cookie that any local server can receive.
 
 **When the proxy is down,** pages don't open anywhere, and agents on loopback
-are unaffected. To get them back without the proxy, the owner removes
-`pages_url`, restarts, and uses a passkey enrolled for localhost, or enrolls
+are unaffected. To get them back without the proxy, the owner stops it, removes
+both settings, restarts, and uses a passkey enrolled for localhost, or enrolls
 one. The docs will recommend plain `owner enroll` over `--replace` when adding
 the new address, so that passkey survives.
 
@@ -235,7 +281,8 @@ need no refit.
 | `/p/ID/…`, `/b/…`, `/h/…` (the embedded assets) | 401, before any lookup |
 | `/creed` | 403, "Sign in as the owner" |
 | `/owner/enroll` | the enrollment page, useless without the one-time token |
-| `/owner/login/begin` | a challenge and every passkey's credential ID, as at an https server today |
+| `/owner/login/begin` | a challenge and every passkey's credential ID, as at an https server today; 403 while no passkey is enrolled |
+| `/owner/login/finish`, `/owner/register/…` | 403 without a valid ceremony or one-time token |
 | anything else | 404 |
 
 The issue says "the sign-in page only". The docs will use this fuller list. No
@@ -279,62 +326,73 @@ Nobody has checked what else is served at the owner's machine name, so the docs,
 the release notes and the owner's steps assume something might be. They state
 both exposures plainly and say to look first.
 
-**A separate Tailscale name for Mandalore is left out of the docs.** Tailscale's
-documentation shows no way that clearly avoids a tailnet policy change. A
-[Tailscale Service](https://tailscale.com/kb/1552/tailscale-services) has its own
-name, but its host must use a tag, and [a tag must first exist in the policy
-file](https://tailscale.com/docs/features/tags). A second Tailscale node also has
-its own name, but the pages read don't show one running Serve for a program on
-the same Mac beside the Tailscale app.
+**A separate Tailscale name for Mandalore is left out of the docs.** A
+[Tailscale Service](https://tailscale.com/kb/1552/tailscale-services) has its
+own name, but its host needs a tag, and [a tag must already be in the policy
+file](https://tailscale.com/docs/features/tags). A second node (a container, or
+`tailscaled` in userspace mode) would need its own sign-in or auth key, perhaps
+device approval, and state that outlives restarts. Tailscale's pages don't show
+one beside the Mac app, and it wasn't run.
 
 ### 8. Live events, edits and files through the proxy
 
-No code change is expected. Events already flush each update, send a comment
-every 25 s and set `X-Accel-Buffering: no`. Edits and files have deadlines sized
-to their length. HTTP/2 from the browser ends at the proxy, and a body without a
-length is already handled. Edits streamed back within 1.5 s, a 4 MiB image came
-back byte for byte, and one stream stayed open 108 s with 4 keep-alives and then
-delivered an agent's edit (shown on Serve).
+No change to events, edits or files is expected. Events already flush each
+update, send a comment every 25 s and set `X-Accel-Buffering: no`. Edits and
+files have deadlines sized to their length. HTTP/2 from the browser ends at the
+proxy, and a body without a length is already handled. Edits streamed back
+within 1.5 s, a 4 MiB image came back byte for byte, and one stream stayed open
+108 s with 4 keep-alives and then delivered an agent's edit (shown on Serve).
+The second port uses the same code, and hasn't yet been run with passkeys,
+events or real Serve.
 
 ## Files that change
 
-- `internal/server/config.go`: the field, its validation and `pagesOrigin()`.
-- `internal/server/server.go`, `auth.go`, `pages.go`: the Host decision, the new
-  host's allowlist, the peer helper, the redirect, the edit's `Origin` and
-  `link_note`.
+- `internal/server/config.go`: both fields, their validation and
+  `pagesOrigin()`.
+- `internal/server/server.go`, `unauthenticated.go`, `auth.go`, `pages.go`: the
+  pages port's handler, the second listener's life, the main port's first
+  decision, the peer helper, the redirect, the edit's `Origin` and `link_note`.
 - `internal/server/owner.go`, `oauth.go`: the owner origin, the session binding
   and passkey state.
 - `internal/server/signet.go`, `internal/holotable/board/link.go`: link
   addresses, and a link rule that takes more than one own host.
+- `cmd/mandalore/serve.go`: it replaces every error from `Run` with one fixed
+  message. When `pages_listen` can't be opened, the message names that setting.
+  Every other message stays as it is, so with the settings unset nothing changes.
 - New tests in `internal/server/pages_url_test.go`, rows in `config_test.go`,
   `link_test.go` and `cmd/mandalore/serve_test.go`. No existing case is edited.
 - `web/holotable/loopback-test.mjs`: a run behind a TLS proxy, and one against
   an address given on the command line for real Serve.
-- `docs/deploy/local.md`: setting up Serve, in the right order; HTTPS mode only,
-  never Funnel; nothing else at the same name; what peers reach, the credential
-  ID included; how a peer can block sign-in; turning it off, with a check that
-  the address stopped answering; the proxy being down; that the first load may
-  be slow (37 s on one run, 0.3 s on the next); and that issuing the certificate
-  publishes the machine's name in public certificate logs.
-- `docs/server.md` (the field, authentication, sessions, passkeys, pages, the
+- `docs/deploy/local.md`: setting up Serve at `pages_listen`, in the right
+  order, with section 3's warning and check; never Funnel; nothing else at the
+  same name; what peers reach, the credential ID included; how a peer can block
+  sign-in; turning it off, with a check that the address stopped answering, as a
+  step of its own because a background Serve resumes after a reboot; the proxy
+  being down; that the first load may be slow (37 s on one run, 0.3 s on the
+  next); and that issuing the certificate publishes the machine's name in public
+  certificate logs.
+- `docs/server.md` (both fields, authentication, sessions, passkeys, pages, the
   https cookie statement, and relayed `/healthz` and ingest refused only with
-  `pages_url` set), `docs/architecture.md`, `docs/interface.md` (`link_note`),
+  the settings on), `docs/architecture.md`, `docs/interface.md` (`link_note`),
   `docs/development.md`, and design notes 04 and 07.
 - `bin/ci`: its check for real host names in deployment docs refuses any `.net`
   name. It gains one exact exception, the placeholder `HOST.TAILNET.ts.net`.
 - `docs/repository.md`: this job's lessons, and the accepted GO-2026-5932 entry
   removed, since `govulncheck` no longer reports it.
-- `VERSION`, `docs/releases/3.8.0.md` with the owner's steps (the order, the
-  whole name for Mandalore, a proxied push client or monitor), the last two in
-  the notes themselves as well, and the current-release pointers in `README.md`, `docs/setup.md`, `docs/deployment.md`
-  and `docs/server.md`.
+- `VERSION`, `docs/releases/3.8.0.md` with the owner's steps (both settings, the
+  order, the TCP warning and its check, the whole name for Mandalore, a proxied
+  push client or monitor), the last three in the notes themselves as well, and
+  the current-release pointers in `README.md`, `docs/setup.md`,
+  `docs/deployment.md` and `docs/server.md`.
 
-There is no schema step, new secret, new dependency or new public path.
+There is no schema step, new secret, new dependency or new public path. There is
+one new loopback port, opened only when configured.
 
 ## Order of work
 
-1. Add the setting and its validation, with no effect yet.
-2. Add the Host decision, the allowlist and the relayed-request refusals.
+1. Add both settings and their validation, with no effect yet.
+2. Add the pages port, its handler and its life, then the main port's first
+   decision.
 3. Move the owner side to `pagesOrigin()`: passkey, cookie, policies, links,
    redirect and enrollment.
 4. Bind sessions and correct the note.
@@ -346,17 +404,21 @@ There is no schema step, new secret, new dependency or new public path.
 
 ## Risks
 
-- **MCP becomes reachable through the new address.** The new host's function
-  never reaches the MCP code, MCP's own check is untouched, and the origin isn't
-  in MCP's lists. The tests try each of the three alone.
-- **A route added later answers at the new host.** The allowlist refuses it by
-  default, and so does step 2 for relayed requests on other hosts.
-- **The owner sets up a TCP forward.** The server can't prevent it. The pages
-  fail visibly, and the docs warn.
+- **MCP becomes reachable through the new address.** The pages port has no route
+  to it, whatever the proxy sends. On the main port the new host gets 404, MCP's
+  own check is untouched, and the origin isn't in MCP's lists.
+- **A route added later answers at the new address.** The pages handler calls
+  only the pages and `ownerServer`'s endpoints.
+- **The owner aims Serve at the main port.** In HTTPS mode the pages answer 404
+  and nothing else is exposed. In a TCP mode MCP is exposed, which the server
+  can't prevent; the docs warn and give the check.
+- **The second listener changes how the server starts or stops.** It opens
+  before any background work, and the tests cover a taken port and a stop with a
+  page open.
 - **Behaviour changes with the setting unset.** Every new branch tests the
-  setting first. The Proof section compares the two binaries.
+  settings first. The Proof section compares the two binaries.
 - **The owner is locked out of the pages** by a wrong name or a stopped proxy.
-  MCP keeps working, and removing one line restores 3.7.0's behaviour.
+  MCP keeps working, and removing the two settings restores 3.7.0's behaviour.
 - **Another service at the same name takes the owner's session.** Only the owner
   can prevent it, so the setup steps and the release notes say it first.
 - **The race steps' time.** `internal/memory` took 525 s of its 600 s limit on a
@@ -366,29 +428,51 @@ There is no schema step, new secret, new dependency or new public path.
 
 | Criterion | Automated |
 | --- | --- |
-| a | Every row of section 1's table, in each `auth` mode; a valid address with a `localhost` and with an IP `public_url` |
-| b | At the new host, every owner path answers; MCP (one signet and several), ingest with a valid token, `/healthz` and every OAuth endpoint get 404, by GET and POST, with no forwarding header and with each one |
-| c | `Host` with `:443`, another port, upper case, a trailing dot and a full-URL target; a peer that isn't loopback, by a forged `RemoteAddr`; each forwarding header on every other host; a forged `Tailscale-Funnel-Request` at the new host; a `Tailscale-User-Login` with no session shows the sign-in page |
-| d | The new origin on MCP is refused and on an edit accepted; a localhost origin at the new host, a foreign one and two at once are refused |
+| a | Every row of section 1's table, in each `auth` mode; each setting without the other; `pages_listen` not loopback, without a port, port 0, a named port, and on `listen`'s or `public_url`'s port; a valid pair with a `localhost` and with an IP `public_url` |
+| b, pages port | Every owner path answers; MCP (one signet and several), ingest with a valid token, `/healthz`, every OAuth endpoint and an unknown path get 404, by GET and POST, with no forwarding header, with each one, and with `Host: localhost` naming either port |
+| b, main port | The new host in every spelling gets 404 for every path, `/healthz` and an owner page sent directly among them |
+| c, pages port | `Host` with `:443`, another port, upper case, a trailing dot and a full-URL target; a peer that isn't loopback, by a forged `RemoteAddr`; a forged `Tailscale-Funnel-Request`; a `Tailscale-User-Login` with no session shows the sign-in page |
+| c, main port | On every other host, with each forwarding header: MCP (one signet and several), ingest with a valid token, `/healthz`, an owner page and an unknown path are refused, and each answers as in 3.7.0 when sent directly. The same with only `Tailscale-Funnel-Request`, and from a peer that isn't loopback |
+| d | The new origin on MCP is refused and on an edit accepted; a localhost origin on the pages port, a foreign one and two at once are refused |
 | e | Cookie attributes, RP ID, links, the enrollment link, every row of section 6, a session value replayed in both directions and between two values of the setting, and the old value put back |
+| e, localhost | With the settings on, GET and HEAD for an owner path at `localhost`, `127.0.0.1` and `[::1]` redirect to the same path and query at `pages_url`. Every other method gets 403, and `login/begin` returns no challenge |
 | f | Through a TLS and HTTP/2 reverse proxy: an agent's save reaches an open stream, an idle stream outlives two heartbeats, a 12 MiB edit saves, and a stored file and an asset load |
 | g | Documentation checks, and each documented claim matched to a result |
 | h | The rows above; existing tests unedited |
+| Second listener | Either port taken: the start fails and leaves the other port free; `mandalore serve` names `pages_listen` for the pages port and prints 3.7.0's message for `listen`. A stop with an event stream open on the pages port returns in time and frees both. A slow header, a slow body and an oversized body are refused on the pages port as on the main one. Unset: only `listen` is open |
 
 **Each refusal has a control:** the same request with one thing changed that
 succeeds, on the same server. The MCP control reads a tool result. The ingest
 control saves an item directly and is refused when relayed under each host. The
 replay control shows the same session value working at the address that issued
-it.
+it. The OAuth paths' control is a second server in `oauth` mode, since
+`loopback-trust` has none of them.
+
+**Each guard is proved on its own.** In a scratch copy, each one is removed in
+turn, and at least one named test must fail each time. The PR lists the guard
+and the test:
+
+- on the pages port: the `Host`, peer, Funnel and `Origin` checks, and the 404
+  for a path that isn't the owner's, replaced by a call to the main handler;
+- on the main port: the 404 for the new host, the Funnel 404, the
+  relayed-request rule, the redirect and the 403 on localhost;
+- the origin in the session hash, and the second host in the link rule;
+- the different-port rule in validation, and opening both ports before other
+  work.
 
 **Unset is 3.7.0.** The existing loopback, OAuth and page tests pass unedited. A
-script also sends one list of requests to the released 3.7.0 binary and to the
-candidate, each with its own copy of the same state. The 3.7.0 binary is
-downloaded from the published `v3.7.0` and checked against that release's
-`SHA256SUMS` before it runs; a local build of the tag doesn't count. The full
-list is sent in `loopback-trust` and again in `oauth` mode, and covers each
-route, host form, method, origin and forwarding header. Status, headers and body
-must match after masking nonces, ceremony values and dates.
+script also sends one list of requests to 3.7.0 and to the candidate, each with
+its own copy of the same state. The full list is sent in `loopback-trust` and
+again in `oauth` mode, and covers each route, host form, method, origin and
+forwarding header. Status, headers and body must match after masking nonces,
+ceremony values and dates.
+
+The independent reviewer runs it, in both modes, with the published binary
+checked against that release's `SHA256SUMS`, on the exact head and again on the
+candidate. The same list first compares 3.7.0 with itself, to show the masking
+hides nothing unstable. While coding, the author may run it against 3.7.0 built
+from the `v3.7.0` tag, labelled "built from the tag"; that run isn't the
+evidence.
 
 **Chrome** is the installed Google Chrome with a virtual authenticator, named as
 such. Behind a local TLS proxy, labelled simulated, it enrolls, signs in,
@@ -398,10 +482,11 @@ address, that a second server on another port of the same name receives the
 session cookie, and that a page on another path of the origin can read a board.
 
 **Real Tailscale Serve,** on the build machine with a synthetic signet, in the
-foreground with a time limit, after telling the lead:
+foreground with a time limit, pointed at `pages_listen`, after telling the lead:
 
 - the same Chrome run at the real address;
-- MCP, ingest, `/healthz` and the OAuth paths refused there;
+- MCP, ingest, `/healthz` and the OAuth paths refused there, and the documented
+  `curl` check printing 404;
 - `Host: localhost:PORT` and `127.0.0.1:PORT` sent to the real address;
 - `Connection: X-Forwarded-For`, recording which headers still reach the server;
 - an event stream left idle for at least 95 s and three keep-alives, read by a
@@ -411,14 +496,21 @@ foreground with a time limit, after telling the lead:
   `serve status` isn't the proof: it says "No serve config" even while a
   foreground Serve runs.
 
+**The check is also run where it must fail:** through a plain local
+TLS-terminated forward aimed at `listen`, where it must print 200, and through a
+raw one, where it must print 000 while plain HTTP reaches MCP. The same
+TLS-terminated forward aimed at `pages_listen` must print 404. All are labelled
+simulated.
+
 **`tailscale serve --bg`,** which an owner will use daily, gets one run on the
 built binary during code review, at a time agreed with the lead:
 
 1. start it, then check the pages and the refusals above;
 2. close the terminal that started it and check both again;
 3. record what `serve status` shows for it;
-4. turn it off with the exact command the docs will give, and prove it is off
-   because the address stops answering.
+4. turn it off with the exact command the docs will give, and prove it is off:
+   with Mandalore still running and answering on loopback, a connection to the
+   address is refused. An error page from Serve is still an answer.
 
 The docs give the background command and the command that turns it off only if
 this run passes. Otherwise they give the foreground command, which the run above
@@ -430,23 +522,22 @@ The real address, tailnet and machine names are replaced with
 **Not covered.** The Serve run uses the build machine as its own client, so a
 second physical device isn't exercised. Passkeys in real Safari, and on a phone,
 need a person. Funnel is never run. Serve's TCP and HTTP modes aren't run
-either; a plain local TCP forward shows the hazard and the 403, labelled
-simulated. The release notes will list these as unconfirmed.
+either; plain local forwards show the hazard, labelled simulated. The release
+notes will list these as unconfirmed.
 
 **The independent verifier** should run the built binary behind a proxy of their
-own, try every path in section 2 with each `Host` form, repeat the session
+own, try every path on both ports with each `Host` form, repeat the session
 replay in both directions, and compare the unset binary with 3.7.0.
 
 A fresh reviewer then does the separate security review of the exposure.
 
 ## Rollback
 
-Stop Serve first and check that the address no longer answers: until then 3.7.0
-answers `/healthz`, and ingest with a valid token, through it. MCP and the pages
-refuse such requests.
+Stop Serve first and check that the address no longer answers. Otherwise it
+keeps relaying to a port that Mandalore no longer holds (section 3).
 
-**Then remove `pages_url` before starting 3.7.0,** which refuses a configuration
-with an unknown field. Nothing else needs restoring, and there is no schema
-change. On 3.7.0, or on 3.8.0 with the setting removed, pages are on localhost
-again. The owner signs in again with a passkey enrolled for localhost, or
-enrolls one. A passkey for the private address stays in `server.db`, unused.
+**Then remove `pages_url` and `pages_listen` before starting 3.7.0,** which
+refuses a configuration with an unknown field. Nothing else needs restoring, and
+there is no schema change. On 3.7.0, or on 3.8.0 with both removed, pages are on
+localhost again. The owner signs in again with a passkey enrolled for localhost,
+or enrolls one. A passkey for the private address stays in `server.db`, unused.
