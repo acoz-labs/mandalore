@@ -62,16 +62,20 @@ func (s *Server) admitOwner(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "not found: owner pages need a passkey, which needs public_url to be "+s.config.localhostURL(), http.StatusNotFound)
 		return false
 	}
-	// A passkey works only on public_url's host, so a page opened on another
-	// loopback name goes there. The parsed path and query follow the
+	// A passkey works only on the owner origin's host, so a page opened on
+	// another loopback name goes there. The parsed path and query follow the
 	// configured origin; the raw request target could name another host.
-	public, _ := url.Parse(s.config.PublicURL)
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.EqualFold(r.Host, public.Host) {
-		to := s.config.origin() + r.URL.EscapedPath()
+	own, _ := url.Parse(s.config.pagesOrigin())
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.EqualFold(r.Host, own.Host) {
+		to := s.config.pagesOrigin() + r.URL.EscapedPath()
 		if r.URL.RawQuery != "" {
 			to += "?" + r.URL.RawQuery
 		}
 		http.Redirect(w, r, to, http.StatusFound)
+		return false
+	}
+	if s.config.PagesURL != "" {
+		http.Error(w, "forbidden: the owner's pages are at "+s.config.PagesURL, http.StatusForbidden)
 		return false
 	}
 	return true
@@ -489,7 +493,7 @@ func (s *Server) puckEdits(w http.ResponseWriter, r *http.Request, session *owne
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if r.Header.Get("Origin") != s.config.origin() {
+	if r.Header.Get("Origin") != s.config.pagesOrigin() {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

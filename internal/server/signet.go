@@ -135,12 +135,12 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// validated graph between writes; a write by another process (the admin
 	// CLI) is noticed by the store's version.
 	m.CacheReads()
-	links, err := board.NewLinks(c.PublicURL)
+	links, err := board.NewLinks(c.PublicURL, c.pagesOrigin())
 	if err != nil {
 		m.Close()
 		return nil, err
 	}
-	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state, origin: c.origin(), links: links, device: device,
+	s := &signet{config: sc, owner: c.Owner.Name, log: logger, timing: t, memory: m, state: state, origin: c.pagesOrigin(), links: links, device: device,
 		devices: map[string]string{}, handlers: map[string]http.Handler{}, contexts: contextSessions{now: time.Now}, kick: make(chan struct{}, 1)}
 	switch c.auth() {
 	case AuthLoopbackTrust:
