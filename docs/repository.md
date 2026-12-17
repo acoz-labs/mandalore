@@ -187,7 +187,10 @@ Document any required deviation in `docs/development.md`.
   back at 514–523 s of the 600 s (#393's receipts). #407 split the
   package's race step in two. Run `bin/ci` after every test added to a
   package under that 600 s limit and read each race step's time in its
-  log, not only the exit status (#415: 265–267 s a half).
+  log, not only the exit status (#415: 265–267 s a half). On #429's final
+  review run, with other work on the machine, the halves took 386.8 s and
+  310.6 s and `internal/memory` 525.5 s, so `internal/memory` is now the
+  closest to the limit (426.9 s at 3.7.0's acceptance).
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -628,6 +631,20 @@ Document any required deviation in `docs/development.md`.
   build's patches to Excalidraw's minified code match exact text and
   fail the build unless each applies once; on a new Excalidraw version,
   find each target again in `dist/prod`.
+- To check that page script can't reach a path, try every window route in
+  Chrome, not only the direct call. With `connect-src` narrowed, script on a
+  board page still called `/mcp` from a window it opened on a 404, `/healthz`
+  or the 431 that `net/http` sends before any handler runs, so a policy on
+  every handler's response isn't enough; `Cross-Origin-Opener-Policy` closed
+  them all. Give each route a control that reaches the path without the
+  protection (`bin/holotable-browser-test loopback`, #428).
+- macOS `lsof` leaves out other accounts' programs without `sudo`, so a clean
+  `lsof -iTCP:PORT` doesn't show that a port is free. Use `sudo lsof`, or
+  `netstat -an`, which showed the ones it missed (#428 code review 1).
+- Exporting a board with text (PNG, then SVG) reports two policy violations,
+  `script-src eval` and `style-src-attr inline`. They aren't new: the page's
+  policy under `oauth` gives the same two. A browser check allows exactly those
+  two, and only after the export, rather than asserting none (#428).
 
 ## Current delivery
 
