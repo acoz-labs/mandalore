@@ -288,6 +288,30 @@ func TestPagesPortRefusesOtherSites(t *testing.T) {
 	}
 }
 
+// Another site's page can have Chrome load a page early, as the owner and as if
+// the address were typed; only Sec-Purpose tells it apart.
+func TestPagesPortRefusesSpeculativeLoads(t *testing.T) {
+	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagesprefetch")))
+	puck, _ := pagePuckAt(t, e.loopbackEnv, "/mcp")
+	e.enroll(t, false)
+	typed := []string{"Sec-Fetch-Site", "none", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"}
+	for _, path := range []string{"/p/" + puck, "/p/" + puck + "/render.png"} {
+		for purpose, want := range map[string]int{"": 200, "prefetch": 403, "prefetch;prerender": 403, "Prefetch": 403, "prefetch;anonymous-client-ip": 403} {
+			header := typed
+			if purpose != "" {
+				header = append(append([]string{}, typed...), "Sec-Purpose", purpose)
+			}
+			if resp, _ := e.away.do(t, http.MethodGet, path, "", header...); resp.StatusCode != want {
+				t.Errorf("%s, Sec-Purpose %q: %d, want %d", path, purpose, resp.StatusCode, want)
+			}
+		}
+	}
+	// The main port keeps 3.7's answers: here, its redirect.
+	if resp, _ := e.do(t, http.MethodGet, "/p/"+puck, "", "Sec-Purpose", "prefetch"); resp.StatusCode != http.StatusFound {
+		t.Errorf("a prefetch on listen: %d, want 302", resp.StatusCode)
+	}
+}
+
 // Criterion b on listen: pages_url's host is nowhere there, however it is
 // spelled, so a proxy aimed at the wrong port shows no pages.
 func TestPagesHostIsRefusedOnListen(t *testing.T) {

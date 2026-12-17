@@ -36,7 +36,7 @@ func (s *Server) pagesHandler() http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if fromAnotherSite(r) {
+		if fromAnotherSite(r) || speculative(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -65,6 +65,14 @@ func fromAnotherSite(r *http.Request) bool {
 	site, dest := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Dest")
 	opened := r.Header.Get("Sec-Fetch-Mode") == "navigate" && (dest == "document" || dest == "")
 	return site != "" && site != "same-origin" && site != "none" && !opened
+}
+
+// speculative reports whether the browser is loading a page before anyone
+// opens it. Another site's page can ask for that, and Chrome then sends the
+// owner's cookie with Sec-Fetch-Site: none, as for a typed address. Refused,
+// the page loads afresh when the owner does open it.
+func speculative(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(strings.Join(r.Header.Values("Sec-Purpose"), ",")), "prefetch")
 }
 
 // besidePages admits a request on listen while pages_url is set, or answers

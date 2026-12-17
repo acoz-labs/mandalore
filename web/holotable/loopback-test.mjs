@@ -26,8 +26,9 @@
 //   - script on a board page reaches MCP at neither address, and with the
 //     page's policy off its own address has no MCP to reach;
 //   - a page on another host of the same site can start none of the board's
-//     requests as the owner, by fetch, image or frame, and its links to the
-//     page, directly or through localhost, still open the board;
+//     requests as the owner, by fetch, image, frame, prefetch or prerender, and
+//     its links to the page still open the board: directly, through localhost,
+//     and after the page's prefetch or prerender was refused;
 //   - a service on another port of the name receives the session cookie, and
 //     one on another path reads a board (the exposures the docs state).
 // With --address=https://NAME the pages are at a real proxy's address instead,
@@ -85,7 +86,7 @@ const startTLSProxy = async (port, toPages, neighbourPort) => {
     const headers = Object.fromEntries(Object.entries(q.headers).filter(([k]) => !k.startsWith(":")));
     const target = !toPages || q.url.startsWith("/other/") ? neighbourPort : toPages;
     const up = request({ host: "127.0.0.1", port: target, method: q.method, path: q.url, headers: { ...headers, host, "x-forwarded-for": "100.64.0.9", "x-forwarded-host": host, "x-forwarded-proto": "https", "tailscale-user-login": "peer@example.com" } }, (a) => {
-      if (target === toPages) passed.push({ path: q.url, status: a.statusCode, cookie: Boolean(headers.cookie), site: headers["sec-fetch-site"], mode: headers["sec-fetch-mode"], dest: headers["sec-fetch-dest"] });
+      if (target === toPages) passed.push({ path: q.url, status: a.statusCode, cookie: Boolean(headers.cookie), site: headers["sec-fetch-site"], mode: headers["sec-fetch-mode"], dest: headers["sec-fetch-dest"], purpose: headers["sec-purpose"] });
       const reply = { ...a.headers };
       for (const h of ["connection", "keep-alive", "transfer-encoding"]) delete reply[h];
       r.writeHead(a.statusCode, reply);
@@ -335,18 +336,35 @@ try {
     console.log("from another host of the site: " + tried.map((r) => `${r.path.slice(`/p/${puck}`.length)} ${r.site} ${r.mode} ${r.dest} ${r.status}`).join("; "));
     check(tried.length === 6 && tried.every((r) => r.cookie && r.site === "same-site"), "the other host's requests didn't all carry the owner's cookie, so they show nothing");
     check(tried.every((r) => r.status === 403), "a page on another host of the site started a request as the owner");
-    for (const [what, url] of [["the page", link], ["the page on localhost", `${local}/p/${puck}`]]) {
+    // Speculation rules: Chrome loads these as the owner, as if typed.
+    const ahead = (how, url) => other.evaluate((how, url) => document.head.append(Object.assign(document.createElement("script"), { type: "speculationrules", textContent: JSON.stringify({ [how]: [{ source: "list", urls: [url], eagerness: "immediate" }] }) })), how, url);
+    const early = [];
+    for (const how of ["prefetch", "prerender"]) for (const path of ["/events", "/render.png"]) {
       await visit();
+      const url = `${link}${path}?ahead=${how}`;
+      await ahead(how, url);
+      if (await until(`Chrome never sent the ${how} of ${path}`, () => passed.some((r) => url.endsWith(r.path)), 8000)) early.push(...passed.filter((r) => url.endsWith(r.path)));
+    }
+    console.log("loaded early: " + early.map((r) => `${r.path.slice(`/p/${puck}`.length)} ${r.site} ${r.purpose} ${r.status}`).join("; "));
+    check(early.every((r) => r.cookie && /prefetch/.test(r.purpose || "")), "the early loads didn't carry the owner's cookie and Sec-Purpose, so they show nothing");
+    check(early.every((r) => r.status === 403), "another host's page had Chrome start a request early as the owner");
+    for (const [what, url, how] of [["the page", link], ["the page on localhost", `${local}/p/${puck}`], ["a page it prefetched", `${link}?opened=prefetch`, "prefetch"], ["a page it prerendered", `${link}?opened=prerender`, "prerender"]]) {
+      await visit();
+      if (how) {
+        await ahead(how, url);
+        await until(`the ${how} before the click wasn't refused`, () => passed.some((r) => url.endsWith(r.path) && /prefetch/.test(r.purpose || "") && r.status === 403), 8000);
+        await sleep(500);
+      }
       await other.evaluate((href) => document.body.append(Object.assign(document.createElement("a"), { id: "go", href, textContent: "open" })), url);
       await Promise.all([other.waitForNavigation(), other.click("#go")]);
-      const opened = other.url() === link && !(await other.$("#login"));
+      const opened = other.url() === (how ? url : link) && !(await other.$("#login"));
       check(opened, `another host's link to ${what} didn't open the board`);
       if (opened) await other.waitForFunction(() => window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0]?.handle?.elements().length >= 3, { timeout: 30000 }).catch(() => check(false, `the board opened from ${what} never drew`));
     }
     await other.close();
-    const refused = passed.filter((r) => r.site === "same-origin" && r.status === 403);
+    const refused = passed.filter((r) => r.site === "same-origin" && r.status === 403 && !r.purpose);
     check(!refused.length, "the page's own requests were refused: " + JSON.stringify(refused));
-    console.log("its links to the page, directly and through localhost, open the board signed in");
+    console.log("its links open the board signed in: directly, through localhost, and after a refused prefetch or prerender");
   }
 
   // Page script and /mcp. The control is the same server behind a relay

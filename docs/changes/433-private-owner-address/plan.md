@@ -61,7 +61,7 @@ through it. In order, it requires:
 | a loopback peer | 403 |
 | no `Tailscale-Funnel-Request` header (section 3) | 403 |
 | no `Origin`, or exactly one that equals `pages_url` | 403 |
-| not sent by another site's page, unless it opens a link (section 7) | 403 |
+| not sent by another site's page, unless it opens a link, and not a prefetch or prerender, as far as the browser's headers say (section 7) | 403 |
 | the path is a page's (`/p/`, `/c/`, `/b/`, `/h/`), or exactly one of `ownerServer`'s endpoints (`/owner/…`, `/creed`) | 404 |
 
 The last row isn't a list to maintain: the handler calls one of those two or
@@ -341,9 +341,17 @@ knew a board's ID could send the owner's cookie on a GET with no `Origin`, and
 so close the owner's live streams and hold the render place agents share. The
 pages port therefore answers 403 when `Sec-Fetch-Site` is present and neither
 `same-origin` nor `none`, unless `Sec-Fetch-Mode` is `navigate` and
-`Sec-Fetch-Dest` is `document` or absent. Checking the mode alone isn't enough: a frame's load is a
-navigation too, and in Chrome it still started both. Links from other sites keep
-working, and so does a request without these headers.
+`Sec-Fetch-Dest` is `document` or absent. Checking the mode alone isn't enough: a
+frame's load is a navigation too, and in Chrome it still started both. Links from
+other sites keep working.
+
+It also answers 403 when `Sec-Purpose` contains `prefetch`, which covers
+`prefetch;prerender`. A page's speculation rules make Chrome load an address
+early with the owner's cookie and `Sec-Fetch-Site: none`, as if it were typed.
+When the owner then opens the link, Chrome loads the page afresh.
+
+Both checks rely on headers the browser sends. A browser that sends none gets no
+protection from them, and its requests are answered as before.
 
 One case remains, untested and accepted as low: another site's page can open
 `/events` or a render as a whole tab or window. The owner would see it, and the
@@ -509,9 +517,9 @@ it. The OAuth paths' control is a second server in `oauth` mode, since
 turn, and at least one named test must fail each time. The PR lists the guard
 and the test:
 
-- on the pages port: the `Host`, peer, Funnel, `Origin` and other-site checks,
-  and the 404 for a path that isn't the owner's, replaced by a call to the main
-  handler;
+- on the pages port: the `Host`, peer, Funnel, `Origin`, other-site and prefetch
+  checks, and the 404 for a path that isn't the owner's, replaced by a call to
+  the main handler;
 - on the main port: the 404 for the new host, the Funnel 404, the
   relayed-request rule, the redirect and the 403 on localhost;
 - the origin in the session hash, and the second host in the link rule;

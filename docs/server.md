@@ -141,10 +141,11 @@ Tailscale in userspace mode on the same machine, even without Serve.
 `/ingest/`, `/healthz` or an OAuth endpoint, whatever the proxy sends. A
 request needs `pages_url`'s exact host (else 404), and a loopback peer, no
 `Tailscale-Funnel-Request` header, and no `Origin` but `pages_url` (else 403).
-Another site's page, other tailnet hosts included, can link to the owner's pages
-but not fetch, embed or frame them: by the browser's `Sec-Fetch-*` headers, such
-a request gets 403.
-Forwarding and identity headers are neither needed nor trusted: the passkey is
+Another site's page, other tailnet hosts included, can link to the owner's
+pages. When its browser says, in `Sec-Fetch-*` and `Sec-Purpose`, that the page
+is fetching, embedding, framing, prefetching or prerendering them, the request
+gets 403. This relies on headers the browser sends: one that sends none gets no
+protection from it. Such a page can't read the answer either way. Forwarding and identity headers are neither needed nor trusted: the passkey is
 what signs the owner in. The server starts only if it can open both ports, and
 stops if either fails.
 
