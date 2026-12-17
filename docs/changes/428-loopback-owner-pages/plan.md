@@ -402,7 +402,7 @@ configuration on another port, call MCP without a token on both hosts, try
 every path in section 5 with a forwarding header, and repeat the Chrome run.
 
 The owner gave the go for the whole release on 2026-12-16: once #431 is in,
-this branch is rebased, reviewed and green, it is merged and released as
+main is merged into this branch, and it is reviewed and green, it is merged and released as
 3.7.0. There is no deploy step.
 
 ## Rollback
