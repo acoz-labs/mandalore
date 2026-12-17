@@ -36,6 +36,10 @@ func (s *Server) pagesHandler() http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		if fromAnotherSite(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if pagePath(r.URL.Path) {
 			s.servePages(w, r)
 			return
@@ -49,6 +53,18 @@ func (s *Server) pagesHandler() http.Handler {
 			endpoint.ServeHTTP(w, r)
 		}
 	})
+}
+
+// fromAnotherSite reports whether another site's page made the browser send
+// this, other than by opening a link. Other tailnet hosts are the same site,
+// so the owner's cookie comes with it; the page could read nothing, but could
+// close the owner's event streams and hold a render place agents share. A
+// frame's load is a navigation too, told apart by its destination. Browsers
+// set these headers, and page script can't.
+func fromAnotherSite(r *http.Request) bool {
+	site, dest := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Dest")
+	opened := r.Header.Get("Sec-Fetch-Mode") == "navigate" && (dest == "document" || dest == "")
+	return (site == "same-site" || site == "cross-site") && !opened
 }
 
 // besidePages admits a request on listen while pages_url is set, or answers

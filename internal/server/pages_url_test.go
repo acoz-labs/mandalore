@@ -239,6 +239,51 @@ func TestPagesPortRefusals(t *testing.T) {
 	}
 }
 
+// Another tailnet host is the same site, so a page there sends the owner's
+// cookie: it may link to a page, and start nothing else.
+func TestPagesPortRefusesOtherSites(t *testing.T) {
+	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagessites")))
+	puck, _ := pagePuckAt(t, e.loopbackEnv, "/mcp")
+	e.enroll(t, false)
+	for _, c := range []struct {
+		site, mode, dest string
+		want             int
+	}{
+		{"", "", "", 200},
+		{"none", "navigate", "document", 200},
+		{"same-origin", "cors", "empty", 200},
+		{"same-origin", "no-cors", "image", 200},
+		{"same-site", "navigate", "document", 200},
+		{"cross-site", "navigate", "document", 200},
+		{"cross-site", "navigate", "", 200},
+		{"same-site", "no-cors", "empty", 403},
+		{"same-site", "no-cors", "image", 403},
+		{"cross-site", "no-cors", "image", 403},
+		{"same-site", "cors", "empty", 403},
+		{"same-site", "", "", 403},
+		{"same-site", "navigate", "iframe", 403},
+		{"cross-site", "navigate", "iframe", 403},
+		{"same-site", "navigate", "object", 403},
+	} {
+		var header []string
+		for name, value := range map[string]string{"Sec-Fetch-Site": c.site, "Sec-Fetch-Mode": c.mode, "Sec-Fetch-Dest": c.dest} {
+			if value != "" {
+				header = append(header, name, value)
+			}
+		}
+		for _, path := range []string{"/p/" + puck, "/p/" + puck + "/render.png"} {
+			if resp, _ := e.away.do(t, http.MethodGet, path, "", header...); resp.StatusCode != c.want {
+				t.Errorf("%s, %q %q %q: %d, want %d", path, c.site, c.mode, c.dest, resp.StatusCode, c.want)
+			}
+		}
+	}
+	// A link on another site to the page's localhost address still goes there.
+	resp, _ := e.do(t, http.MethodGet, "/p/"+puck, "", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document")
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != pagesAddr+"/p/"+puck {
+		t.Errorf("a link through localhost: %d to %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
 // Criterion b on listen: pages_url's host is nowhere there, however it is
 // spelled, so a proxy aimed at the wrong port shows no pages.
 func TestPagesHostIsRefusedOnListen(t *testing.T) {

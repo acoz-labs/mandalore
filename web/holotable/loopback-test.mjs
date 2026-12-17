@@ -25,6 +25,9 @@
 //   - a page opened on localhost goes to pages_url;
 //   - script on a board page reaches MCP at neither address, and with the
 //     page's policy off its own address has no MCP to reach;
+//   - a page on another host of the same site can start none of the board's
+//     requests as the owner, by fetch, image or frame, and its links to the
+//     page, directly or through localhost, still open the board;
 //   - a service on another port of the name receives the session cookie, and
 //     one on another path reads a board (the exposures the docs state).
 // With --address=https://NAME the pages are at a real proxy's address instead,
@@ -82,6 +85,7 @@ const startTLSProxy = async (port, toPages, neighbourPort) => {
     const headers = Object.fromEntries(Object.entries(q.headers).filter(([k]) => !k.startsWith(":")));
     const target = !toPages || q.url.startsWith("/other/") ? neighbourPort : toPages;
     const up = request({ host: "127.0.0.1", port: target, method: q.method, path: q.url, headers: { ...headers, host, "x-forwarded-for": "100.64.0.9", "x-forwarded-host": host, "x-forwarded-proto": "https", "tailscale-user-login": "peer@example.com" } }, (a) => {
+      if (target === toPages) passed.push({ path: q.url, status: a.statusCode, cookie: Boolean(headers.cookie), site: headers["sec-fetch-site"], mode: headers["sec-fetch-mode"], dest: headers["sec-fetch-dest"] });
       const reply = { ...a.headers };
       for (const h of ["connection", "keep-alive", "transfer-encoding"]) delete reply[h];
       r.writeHead(a.statusCode, reply);
@@ -102,6 +106,8 @@ const startTLSProxy = async (port, toPages, neighbourPort) => {
 };
 
 let server, browser, neighbour, proxy;
+const sibling = "other.tailnet.example"; // another host of name's site
+const passed = []; // what the TLS proxy passed to the pages, with its answer
 const tlsProxies = [];
 try {
   if (built) copyFileSync(built, binary);
@@ -145,7 +151,7 @@ try {
   };
   await serve(local);
 
-  const trust = simulated ? [`--host-resolver-rules=MAP ${name} 127.0.0.1`, "--ignore-certificate-errors-spki-list=" + tlsProxies.map((x) => x.spki).join(",")] : [];
+  const trust = simulated ? [`--host-resolver-rules=MAP ${name} 127.0.0.1, MAP ${sibling} 127.0.0.1`, "--ignore-certificate-errors-spki-list=" + tlsProxies.map((x) => x.spki).join(",")] : [];
   browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-first-run", "--no-default-browser-check", ...trust] });
   console.log(`browser: ${await browser.version()}, headless, with a virtual authenticator${simulated ? ", behind a simulated proxy" : ""}`);
   const page = await browser.newPage();
@@ -296,6 +302,7 @@ try {
     console.log(`script on the board page, shipped: ${JSON.stringify(shipped)}; with its policy off: ${JSON.stringify(bare)}; nothing was saved`);
     check((await mcp("creed_get", {})).ok, "MCP without a token failed on loopback");
     if (!simulated) return;
+    await fromASibling();
     received = "";
     await page.goto(`https://${name}:${tlsProxies[1].port}/`);
     check(received.startsWith("__Host-mandalore-owner="), "another port of the name didn't receive the cookie: correct the docs");
@@ -303,6 +310,43 @@ try {
     const read = await page.evaluate((path) => fetch(path).then((r) => r.text()), `/p/${puck}`);
     check(read.includes("csrf-token") && !read.includes('id="login"'), "a page on another path couldn't read the board: correct the docs");
     console.log("another port of the name received the session cookie, and a page on another path read the board, as documented");
+  }
+
+  // A page on another host of the site, with the owner signed in.
+  async function fromASibling() {
+    const other = await browser.newPage();
+    const visit = () => other.goto(`https://${sibling}:${tlsProxies[1].port}/`);
+    await visit();
+    passed.length = 0;
+    await other.evaluate(async (base) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (const path of ["/events", "/render.png"]) {
+        const stop = new AbortController();
+        fetch(`${base + path}?by=fetch`, { mode: "no-cors", credentials: "include", signal: stop.signal }).catch(() => {});
+        new Image().src = `${base + path}?by=image`;
+        const frame = Object.assign(document.createElement("iframe"), { src: `${base + path}?by=frame` });
+        document.body.append(frame);
+        await wait(1500);
+        stop.abort();
+        frame.remove();
+      }
+    }, link);
+    const tried = passed.filter((r) => r.path.includes("?by="));
+    console.log("from another host of the site: " + tried.map((r) => `${r.path.slice(`/p/${puck}`.length)} ${r.site} ${r.mode} ${r.dest} ${r.status}`).join("; "));
+    check(tried.length === 6 && tried.every((r) => r.cookie && r.site === "same-site"), "the other host's requests didn't all carry the owner's cookie, so they show nothing");
+    check(tried.every((r) => r.status === 403), "a page on another host of the site started a request as the owner");
+    for (const [what, url] of [["the page", link], ["the page on localhost", `${local}/p/${puck}`]]) {
+      await visit();
+      await other.evaluate((href) => document.body.append(Object.assign(document.createElement("a"), { id: "go", href, textContent: "open" })), url);
+      await Promise.all([other.waitForNavigation(), other.click("#go")]);
+      const opened = other.url() === link && !(await other.$("#login"));
+      check(opened, `another host's link to ${what} didn't open the board`);
+      if (opened) await other.waitForFunction(() => window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0]?.handle?.elements().length >= 3, { timeout: 30000 }).catch(() => check(false, `the board opened from ${what} never drew`));
+    }
+    await other.close();
+    const refused = passed.filter((r) => r.site === "same-origin" && r.status === 403);
+    check(!refused.length, "the page's own requests were refused: " + JSON.stringify(refused));
+    console.log("its links to the page, directly and through localhost, open the board signed in");
   }
 
   // Page script and /mcp. The control is the same server behind a relay
