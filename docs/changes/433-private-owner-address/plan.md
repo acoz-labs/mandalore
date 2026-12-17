@@ -42,7 +42,8 @@ MCP hosts. `listen` and `public_url` keep their 3.7.0 rules.
 `pages_listen` is an explicit loopback host and port, for example
 `127.0.0.1:8731`. There is no default, so nothing opens a port the owner didn't
 name. The port must be a number from 1 to 65535, and differ from `listen`'s port
-and from any port in `public_url`. Comparing ports alone also refuses the same
+and from `public_url`'s, where a URL with no port has its scheme's default. Ports
+are compared as numbers, so `:08731` is 8731. Comparing ports alone also refuses the same
 port on another loopback address, where a wrong `::1` or `127.0.0.1` would be
 hard to see. Criterion a asks for one setting that holds the origin; `pages_url`
 still does, and `pages_listen` holds only where to listen.
@@ -60,6 +61,7 @@ through it. In order, it requires:
 | a loopback peer | 403 |
 | no `Tailscale-Funnel-Request` header (section 3) | 403 |
 | no `Origin`, or exactly one that equals `pages_url` | 403 |
+| not sent by another site's page, unless it opens a link (section 7) | 403 |
 | the path is a page's (`/p/`, `/c/`, `/b/`, `/h/`), or exactly one of `ownerServer`'s endpoints (`/owner/…`, `/creed`) | 404 |
 
 The last row isn't a list to maintain: the handler calls one of those two or
@@ -322,13 +324,29 @@ changed.
 s, 5 s for a header, 60 s idle. Event streams and edits need a session, so a
 peer can't hold one. A peer can still load the server with plain requests. The
 remedy is the tailnet's own access rules, or stopping Serve, and the docs will
-say so.
+say so. Both ports share one process, so that load can slow or interrupt agents.
+With the open-file limit lowered to 96, 120 held requests cut `listen` off for
+6.3 s; at the normal limit, 200 held connections did no harm (the security
+review's runs).
 
 **Other machines on the tailnet are the same site** to a browser, so
 `SameSite=Lax` doesn't separate them. The `__Host-` prefix stops them setting
 the cookie. The exact `Origin` check, the CSRF token, `X-Frame-Options` and
 `Cross-Origin-Resource-Policy` on files and renders stop their pages acting or
 reading through the owner's browser.
+
+Those don't stop a request from starting. A page on another tailnet host that
+knew a board's ID could send the owner's cookie on a GET with no `Origin`, and
+so close the owner's live streams and hold the render place agents share. The
+pages port therefore answers 403 when `Sec-Fetch-Site` is `same-site` or
+`cross-site`, unless `Sec-Fetch-Mode` is `navigate` and `Sec-Fetch-Dest` is
+`document` or absent. Checking the mode alone isn't enough: a frame's load is a
+navigation too, and in Chrome it still started both. Links from other sites keep
+working, and so does a request without these headers.
+
+One case remains, untested and accepted as low: another site's page can open
+`/events` or a render as a whole tab or window. The owner would see it, and the
+page could read nothing.
 
 **Serve nothing else at this name.** Browsers send the session cookie to every
 port of a host name, so any other HTTPS service at `HOST.TAILNET.ts.net`
@@ -461,7 +479,7 @@ one new loopback port, opened only when configured.
 | b, main port | The new host in every spelling gets 404 for every path, `/healthz` and an owner page sent directly among them |
 | c, pages port | `Host` with `:443`, another port, upper case, a trailing dot and a full-URL target; a peer that isn't loopback, by a forged `RemoteAddr`; a forged `Tailscale-Funnel-Request`; a `Tailscale-User-Login` with no session shows the sign-in page |
 | c, main port | On every other host, with each forwarding header: MCP (one signet and several), ingest with a valid token, `/healthz`, an owner page and an unknown path are refused, and each answers as in 3.7.0 when sent directly. The same with only `Tailscale-Funnel-Request`, and from a peer that isn't loopback |
-| d | The new origin on MCP is refused and on an edit accepted; a localhost origin on the pages port, a foreign one and two at once are refused |
+| d | The new origin on MCP is refused and on an edit accepted; a localhost origin on the pages port, a foreign one and two at once are refused. A page on another host of the site can't start a stream or a render by fetch, image or frame, and its links open the board (in Chrome too) |
 | e | Cookie attributes, RP ID, links, the enrollment link, every row of section 6, a session value replayed in both directions and between two values of the setting, and the old value put back |
 | e, localhost | With the settings on, GET and HEAD for an owner path at `localhost`, `127.0.0.1` and `[::1]` redirect to the same path and query at `pages_url`. Every other method gets 403, and `login/begin` returns no challenge |
 | f | Through a TLS and HTTP/2 reverse proxy: an agent's save reaches an open stream, an idle stream outlives two heartbeats, a 12 MiB edit saves, and a stored file and an asset load |
@@ -480,8 +498,9 @@ it. The OAuth paths' control is a second server in `oauth` mode, since
 turn, and at least one named test must fail each time. The PR lists the guard
 and the test:
 
-- on the pages port: the `Host`, peer, Funnel and `Origin` checks, and the 404
-  for a path that isn't the owner's, replaced by a call to the main handler;
+- on the pages port: the `Host`, peer, Funnel, `Origin` and other-site checks,
+  and the 404 for a path that isn't the owner's, replaced by a call to the main
+  handler;
 - on the main port: the 404 for the new host, the Funnel 404, the
   relayed-request rule, the redirect and the 403 on localhost;
 - the origin in the session hash, and the second host in the link rule;

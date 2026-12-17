@@ -141,6 +141,9 @@ Tailscale in userspace mode on the same machine, even without Serve.
 `/ingest/`, `/healthz` or an OAuth endpoint, whatever the proxy sends. A
 request needs `pages_url`'s exact host (else 404), and a loopback peer, no
 `Tailscale-Funnel-Request` header, and no `Origin` but `pages_url` (else 403).
+Another site's page, other tailnet hosts included, can link to the owner's pages
+but not fetch, embed or frame them: by the browser's `Sec-Fetch-*` headers, such
+a request gets 403.
 Forwarding and identity headers are neither needed nor trusted: the passkey is
 what signs the owner in. The server starts only if it can open both ports, and
 stops if either fails.
@@ -163,7 +166,12 @@ or not; 401 for the other page paths and 403 for `/creed`; the enrollment page,
 useless without a one-time token; and from `/owner/login/begin` a challenge
 with the passkeys' credential IDs. At most 64 sign-ins are kept at once and a
 new one drops the oldest, so a peer can keep cancelling the owner's; sessions
-already signed in are unaffected.
+already signed in are unaffected. Both ports share one process, so a peer can
+also load the server with requests, which can slow or interrupt agents on
+`listen`: with the open-file limit lowered to 96 for a test, 120 held requests
+cut `listen` off for 6.3 s, while at the normal limit 200 held connections did
+no harm. The remedies for both are the tailnet's access rules and stopping the
+proxy.
 
 ### A new signet
 

@@ -238,8 +238,9 @@ Anyone your tailnet lets reach the address can see the sign-in and enrollment
 pages and your passkeys' credential IDs, which aren't secret and don't sign
 anyone in. They can't see boards, titles, files or whether a link is real. A
 peer who keeps starting sign-ins can stop you signing in; sessions already
-signed in keep working. The remedies are your tailnet's access rules and
-stopping Serve.
+signed in keep working. A peer can also load the server with requests, which can
+slow or interrupt your agents, since they use the same process. The remedies for
+both are your tailnet's access rules and stopping Serve.
 
 ### Stopping, restarting and turning it off
 
