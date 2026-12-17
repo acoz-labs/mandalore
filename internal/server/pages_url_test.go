@@ -264,6 +264,10 @@ func TestPagesPortRefusesOtherSites(t *testing.T) {
 		{"same-site", "navigate", "iframe", 403},
 		{"cross-site", "navigate", "iframe", 403},
 		{"same-site", "navigate", "object", 403},
+		{"cross-site", "cors", "empty", 403},
+		{"cross-site", "", "", 403},
+		{"cross-site", "navigate", "object", 403},
+		{"a-new-value", "cors", "empty", 403},
 	} {
 		var header []string
 		for name, value := range map[string]string{"Sec-Fetch-Site": c.site, "Sec-Fetch-Mode": c.mode, "Sec-Fetch-Dest": c.dest} {
@@ -915,6 +919,37 @@ func TestRunEndsWhenOneListenerFails(t *testing.T) {
 				t.Error("the other port still answers")
 			}
 		})
+	}
+}
+
+// A server closed before its Serve began keeps its port until Serve runs, so
+// closeRest waits for that.
+func TestCloseRestWaitsForALateServe(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	late := &http.Server{}
+	served, closed := make(chan error, 1), make(chan struct{})
+	go func() {
+		closeRest([]*http.Server{{}, late}, served)
+		close(closed)
+	}()
+	// late's Serve begins only after closeRest has had a second to return.
+	select {
+	case <-closed:
+		t.Fatalf("returned before the other server's Serve; its port still answers: %v", listening(ln.Addr().String()))
+	case <-time.After(time.Second):
+	}
+	go func() { served <- late.Serve(ln) }()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("didn't return once Serve had")
+	}
+	if listening(ln.Addr().String()) {
+		t.Error("the port still answers")
 	}
 }
 

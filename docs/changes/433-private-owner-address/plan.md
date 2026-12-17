@@ -88,7 +88,8 @@ the host from it, not from the header, so each check uses that one value.
   names `pages_listen`; for `listen` it stays 3.7.0's. The server never runs with
   MCP up and the pages silently missing.
 - If either listener fails while serving, the server stops as it does today for
-  its one listener, and both ports are closed before `Run` returns.
+  its one listener, and both ports are closed before `Run` returns. A test
+  starts one server late to force that order.
 - A stop ends open event streams, then shuts both down within the same 10 s.
 - Both use one constructor for the header, idle and size limits, and the same
   wrapper that bounds bodies and closes refused connections. Limits that are
@@ -338,9 +339,9 @@ reading through the owner's browser.
 Those don't stop a request from starting. A page on another tailnet host that
 knew a board's ID could send the owner's cookie on a GET with no `Origin`, and
 so close the owner's live streams and hold the render place agents share. The
-pages port therefore answers 403 when `Sec-Fetch-Site` is `same-site` or
-`cross-site`, unless `Sec-Fetch-Mode` is `navigate` and `Sec-Fetch-Dest` is
-`document` or absent. Checking the mode alone isn't enough: a frame's load is a
+pages port therefore answers 403 when `Sec-Fetch-Site` is present and neither
+`same-origin` nor `none`, unless `Sec-Fetch-Mode` is `navigate` and
+`Sec-Fetch-Dest` is `document` or absent. Checking the mode alone isn't enough: a frame's load is a
 navigation too, and in Chrome it still started both. Links from other sites keep
 working, and so does a request without these headers.
 

@@ -64,7 +64,7 @@ func (s *Server) pagesHandler() http.Handler {
 func fromAnotherSite(r *http.Request) bool {
 	site, dest := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Dest")
 	opened := r.Header.Get("Sec-Fetch-Mode") == "navigate" && (dest == "document" || dest == "")
-	return (site == "same-site" || site == "cross-site") && !opened
+	return site != "" && site != "same-origin" && site != "none" && !opened
 }
 
 // besidePages admits a request on listen while pages_url is set, or answers

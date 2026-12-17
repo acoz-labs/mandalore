@@ -587,6 +587,18 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.serveOn(ctx, listener, pages)
 }
 
+// closeRest closes the servers once one's Serve has returned, and waits for
+// the others' to. Closing a server whose Serve hasn't begun doesn't close its
+// port; Serve does, when it runs.
+func closeRest(servers []*http.Server, served <-chan error) {
+	for _, server := range servers {
+		_ = server.Close()
+	}
+	for range servers[1:] {
+		<-served
+	}
+}
+
 // serveOn is Run on open listeners: listen's, and pages_listen's or nil.
 func (s *Server) serveOn(ctx context.Context, listener, pages net.Listener) error {
 	servers, listeners := []*http.Server{s.httpServer()}, []net.Listener{listener}
@@ -608,13 +620,7 @@ func (s *Server) serveOn(ctx context.Context, listener, pages net.Listener) erro
 	select {
 	case err = <-served:
 		// One port without the other isn't served.
-		for _, server := range servers {
-			_ = server.Close()
-		}
-		// Each has closed its port once its Serve returns.
-		for range servers[1:] {
-			<-served
-		}
+		closeRest(servers, served)
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		// Open pages' event streams never go idle by themselves.
