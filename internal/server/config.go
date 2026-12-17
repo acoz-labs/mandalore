@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,8 +28,13 @@ const maxConfigBytes = 65536
 type Config struct {
 	Listen    string `json:"listen"`
 	PublicURL string `json:"public_url"`
-	StateDir  string `json:"state_dir"`
-	Owner     Owner  `json:"owner"`
+	// PagesURL is the private https origin that serves the owner's pages to
+	// other devices, and PagesListen the loopback address its proxy relays
+	// to. They go together, and only with loopback-trust (#433).
+	PagesURL    string `json:"pages_url,omitempty"`
+	PagesListen string `json:"pages_listen,omitempty"`
+	StateDir    string `json:"state_dir"`
+	Owner       Owner  `json:"owner"`
 	// Auth selects the authenticator: oauth (the default), or loopback-trust
 	// on a loopback listener. insecure-test is accepted only by test builds.
 	Auth        string       `json:"auth,omitempty"`
@@ -210,6 +216,9 @@ func (c Config) Validate() error {
 	if (c.Auth == AuthLoopbackTrust) != c.LocalScope.valid() {
 		return errors.New("local_scope (read or read-write) is required with loopback-trust and only there")
 	}
+	if err := c.validatePages(); err != nil {
+		return err
+	}
 	if len(c.Signets) == 0 || len(c.Signets) > 16 {
 		return errors.New("signets requires 1–16 entries")
 	}
@@ -287,6 +296,49 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// pagesURLForm is pages_url's one accepted form, the one browsers send as
+// Origin: lower case, a name with a dot, no path, and no :443. A last label
+// that starts with a letter is never part of an IPv4 address.
+var (
+	pagesURLForm = regexp.MustCompile(`^https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([1-9][0-9]{0,4}))?$`)
+	portForm     = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+)
+
+func (c Config) validatePages() error {
+	if c.PagesURL == "" && c.PagesListen == "" {
+		return nil
+	}
+	if c.PagesURL == "" || c.PagesListen == "" {
+		return errors.New("pages_url and pages_listen are set together")
+	}
+	if c.Auth != AuthLoopbackTrust {
+		return errors.New("pages_url and pages_listen need auth loopback-trust")
+	}
+	m := pagesURLForm.FindStringSubmatch(c.PagesURL)
+	if m == nil || len(m[1]) > 253 || strings.HasSuffix(m[1], ".localhost") || m[2] == "443" || !validPort(m[2]) {
+		return errors.New("pages_url must be an https origin as a browser writes it, such as https://pages.example.com: a lower-case host name, not an IP address or localhost, with no path, trailing slash or :443")
+	}
+	host, port, err := net.SplitHostPort(c.PagesListen)
+	if err != nil || !loopbackHost(host) || !portForm.MatchString(port) || !validPort(port) {
+		return errors.New("pages_listen requires an explicit loopback host and port, such as 127.0.0.1:8731")
+	}
+	// By port alone: the same port on another loopback address would be easy
+	// to mistake for this one, and listen serves MCP without a token.
+	_, listen, _ := net.SplitHostPort(c.Listen)
+	taken, _ := net.LookupPort("tcp", listen)
+	public, _ := url.Parse(c.PublicURL)
+	if port == strconv.Itoa(taken) || port == public.Port() {
+		return errors.New("pages_listen needs a port of its own, not the one in listen or public_url")
+	}
+	return nil
+}
+
+// validPort reports whether a run of digits is a port, or empty.
+func validPort(digits string) bool {
+	n, err := strconv.Atoi(digits)
+	return digits == "" || (err == nil && n <= 65535)
+}
+
 func (c Config) auth() string {
 	if c.Auth == "" {
 		return AuthOAuth
@@ -331,10 +383,10 @@ func (c Config) mcpPath(slug string) string {
 	return "/s/" + slug + "/mcp"
 }
 
-// passkeyHost reports whether public_url can hold a passkey, which binds to
-// a host name, never to an IP address.
+// passkeyHost reports whether the owner's origin can hold a passkey, which
+// binds to a host name, never to an IP address.
 func (c Config) passkeyHost() bool {
-	u, _ := url.Parse(c.PublicURL)
+	u, _ := url.Parse(c.pagesOrigin())
 	return net.ParseIP(u.Hostname()) == nil
 }
 
@@ -346,6 +398,14 @@ func (c Config) localhostURL() string {
 		return u.Scheme + "://localhost"
 	}
 	return u.Scheme + "://localhost:" + u.Port()
+}
+
+// pagesOrigin is the owner's one origin: their pages, passkey and session.
+func (c Config) pagesOrigin() string {
+	if c.PagesURL != "" {
+		return c.PagesURL
+	}
+	return c.origin()
 }
 
 func (c Config) origin() string {

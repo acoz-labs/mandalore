@@ -161,3 +161,87 @@ func TestStatusChangesNothing(t *testing.T) {
 		t.Fatalf("status created server.db: %v", err)
 	}
 }
+
+// pages_url takes only the form a browser sends as Origin, and pages_listen
+// only a loopback port of its own (#433).
+func TestPagesSettingsValidation(t *testing.T) {
+	valid := func() Config {
+		c := validConfig()
+		c.Auth, c.TestClients, c.LocalScope = AuthLoopbackTrust, nil, ScopeReadWrite
+		c.PublicURL = "http://localhost:8730"
+		c.PagesURL, c.PagesListen = "https://host.tailnet.example", "127.0.0.1:8731"
+		return c
+	}
+	for name, mutate := range map[string]func(*Config){
+		"both":                     func(*Config) {},
+		"neither":                  func(c *Config) { c.PagesURL, c.PagesListen = "", "" },
+		"another https port":       func(c *Config) { c.PagesURL = "https://host.tailnet.example:8443" },
+		"a punycode name":          func(c *Config) { c.PagesURL = "https://xn--bcher-kva.example" },
+		"digits in a label":        func(c *Config) { c.PagesURL = "https://1.2.3.4.example" },
+		"an IP public_url":         func(c *Config) { c.PublicURL = "http://127.0.0.1:8730" },
+		"public_url with no port":  func(c *Config) { c.PublicURL = "http://localhost" },
+		"pages_listen on ::1":      func(c *Config) { c.PagesListen = "[::1]:8731" },
+		"pages_listen, localhost":  func(c *Config) { c.PagesListen = "localhost:8731" },
+		"the highest port":         func(c *Config) { c.PagesURL, c.PagesListen = "https://host.example:65535", "127.0.0.1:65535" },
+		"a 63-character DNS label": func(c *Config) { c.PagesURL = "https://" + strings.Repeat("a", 63) + ".example" },
+	} {
+		c := valid()
+		mutate(&c)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	const form, port, own, mode = "pages_url must be", "pages_listen requires", "port of its own", "need auth loopback-trust"
+	type refusal struct {
+		mutate func(*Config)
+		want   string
+	}
+	refused := map[string]refusal{
+		"pages_url alone":    {func(c *Config) { c.PagesListen = "" }, "set together"},
+		"pages_listen alone": {func(c *Config) { c.PagesURL = "" }, "set together"},
+		"oauth": {func(c *Config) {
+			c.Auth, c.LocalScope = AuthOAuth, ""
+		}, mode},
+		"the default auth": {func(c *Config) { c.Auth, c.LocalScope = "", "" }, mode},
+		"insecure-test": {func(c *Config) {
+			c.Auth, c.LocalScope, c.TestClients = AuthInsecureTest, "", validConfig().TestClients
+		}, mode},
+	}
+	for _, u := range []string{
+		"http://host.tailnet.example", "HTTPS://host.tailnet.example", "host.tailnet.example", "wss://host.tailnet.example",
+		"https://host.tailnet.example/", "https://host.tailnet.example/pages", "https://host.tailnet.example?", "https://host.tailnet.example?a=b",
+		"https://host.tailnet.example#", "https://user@host.tailnet.example", "https://user:pass@host.tailnet.example",
+		"https://127.0.0.1", "https://192.0.2.1", "https://127.1", "https://2130706433", "https://0x7f.1", "https://0x7f.0x1", "https://[::1]", "https://[::ffff:192.0.2.1]",
+		"https://localhost", "https://localhost:8731", "https://pages.localhost", "https://host", "https://",
+		"https://Host.tailnet.example", "https://host.tailnet.example.", "https://*.tailnet.example", "https://host..example", "https://-host.example", "https://host-.example", "https://ho_st.example",
+		"https://bücher.example", "https://host.tailnet.example\n", " https://host.tailnet.example", "https://host.tailnet.example\\",
+		"https://host.tailnet.example:", "https://host.tailnet.example:443", "https://host.tailnet.example:0", "https://host.tailnet.example:65536", "https://host.tailnet.example:08443", "https://host.tailnet.example:https",
+		"https://" + strings.Repeat("a", 64) + ".example", "https://" + strings.Repeat("a.", 125) + "example",
+	} {
+		refused["pages_url "+u] = refusal{func(c *Config) { c.PagesURL = u }, form}
+	}
+	for _, l := range []string{"8731", ":8731", "127.0.0.1", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:08731", "127.0.0.1:65536", "127.0.0.1:http", "127.0.0.1:+8731",
+		"0.0.0.0:8731", "[::]:8731", "192.0.2.1:8731", "host.tailnet.example:8731"} {
+		refused["pages_listen "+l] = refusal{func(c *Config) { c.PagesListen = l }, port}
+	}
+	for name, mutate := range map[string]func(*Config){
+		"listen's address":     func(c *Config) { c.PagesListen = "127.0.0.1:8730" },
+		"listen's port on ::1": func(c *Config) { c.PagesListen = "[::1]:8730" },
+		"listen's port, public_url off": func(c *Config) {
+			c.Listen, c.PublicURL, c.PagesListen = "127.0.0.1:8732", "http://localhost", "127.0.0.1:8732"
+		},
+		"listen's port by its name": func(c *Config) {
+			c.Listen, c.PublicURL, c.PagesListen = "127.0.0.1:http", "http://localhost:8730", "127.0.0.1:80"
+		},
+		"public_url's port": func(c *Config) { c.PublicURL = "http://localhost:8731" },
+	} {
+		refused[name] = refusal{mutate, own}
+	}
+	for name, r := range refused {
+		c := valid()
+		r.mutate(&c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), r.want) {
+			t.Errorf("%s: %v, want %q", name, err, r.want)
+		}
+	}
+}
