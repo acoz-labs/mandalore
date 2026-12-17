@@ -450,7 +450,9 @@ func (r *Runner) releaseCommit() { <-r.committing }
 
 // Sweep fails every run still staging past its deadline (a push client
 // that went away, a pull that never committed), unless its source's run
-// lock is held: that run ends itself.
+// lock is held: that run ends itself. Each run is read again under the
+// lock: since the listing it may have ended, or started a commit and left
+// it pending, which only its staging can finish (#434).
 func (r *Runner) Sweep(ctx context.Context) error {
 	runs, err := r.stage.runs(ctx)
 	if err != nil {
@@ -465,13 +467,26 @@ func (r *Runner) Sweep(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		err := r.end(run.RunID, "failed", CodeDeadline, nil)
+		err := r.expire(ctx, run.RunID)
 		unlock()
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// expire fails a run past its deadline, under its source's run lock,
+// unless it has ended or is committing.
+func (r *Runner) expire(ctx context.Context, runID string) error {
+	run, err := r.stage.run(ctx, runID)
+	if errors.Is(err, errNoStagedRun) || err == nil && run.Committing {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return r.end(runID, "failed", CodeDeadline, nil)
 }
 
 // Pending reports whether a source has a commit to finish.

@@ -678,6 +678,14 @@ Document any required deviation in `docs/development.md`.
 - Chrome refuses passkeys on a page with a certificate error, so a browser test
   with its own certificate trusts that key with
   `--ignore-certificate-errors-spki-list` (#433).
+- Code that lists staged adoption runs and then acts on one reads it again
+  under its source's run lock: since the listing it may have ended, or left a
+  commit pending that only its staging can finish (#434).
+- Adoption's staging database has one connection. A query run while another's
+  rows are open deadlocks, and two goroutines' queries take strict turns, so a
+  race test can settle into an order that never shows the race: #434's first
+  version of its listing test passed 30 of 30 runs without the fix. Run such a
+  test many times with the fix removed, not once.
 - Hosts of one tailnet are the same site to a browser, so another host's page
   sends the owner's `SameSite` cookie on a GET, with no `Origin`. A rule on
   `Sec-Fetch-Mode: navigate` alone lets frames through: check that

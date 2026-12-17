@@ -113,43 +113,40 @@ func (s *staging) begin(ctx context.Context, r stagedRun) error {
 
 var errNoStagedRun = errors.New("no staged run")
 
-func (s *staging) run(ctx context.Context, runID string) (stagedRun, error) {
+const stagedRunColumns = "run_id, source_id, generation, deadline, committing, items, bytes, refused, skipped, pin_algorithm, pin"
+
+func scanStagedRun(scan func(...any) error) (stagedRun, error) {
 	var r stagedRun
-	err := s.db.QueryRowContext(ctx, `SELECT run_id, source_id, generation, deadline, committing, items, bytes, refused, skipped, pin_algorithm, pin
-		FROM runs WHERE run_id = ?`, runID).Scan(&r.RunID, &r.SourceID, &r.Generation, &r.Deadline, &r.Committing, &r.Items, &r.Bytes, &r.Refused, &r.Skipped,
+	err := scan(&r.RunID, &r.SourceID, &r.Generation, &r.Deadline, &r.Committing, &r.Items, &r.Bytes, &r.Refused, &r.Skipped,
 		&r.PinAlgorithm, &r.Pin)
+	return r, err
+}
+
+func (s *staging) run(ctx context.Context, runID string) (stagedRun, error) {
+	r, err := scanStagedRun(s.db.QueryRowContext(ctx, "SELECT "+stagedRunColumns+" FROM runs WHERE run_id = ?", runID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, errNoStagedRun
 	}
 	return r, err
 }
 
+// runs lists the staged runs in one query: other sources' runs end at any
+// time, and one that ends during the listing must not fail it (#434).
 func (s *staging) runs(ctx context.Context) ([]stagedRun, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT run_id FROM runs ORDER BY run_id")
+	rows, err := s.db.QueryContext(ctx, "SELECT "+stagedRunColumns+" FROM runs ORDER BY run_id")
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
+	defer rows.Close()
 	var out []stagedRun
-	for _, id := range ids {
-		r, err := s.run(ctx, id)
+	for rows.Next() {
+		r, err := scanStagedRun(rows.Scan)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // stage adds items to a run in one transaction, replacing an item staged

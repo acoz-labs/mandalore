@@ -8,6 +8,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -620,4 +621,194 @@ func TestStagingIsDurable(t *testing.T) {
 	if mode < 2 { // 0 OFF, 1 NORMAL, 2 FULL, 3 EXTRA
 		t.Fatalf("staging synchronous = %d, want FULL (2) or more", mode)
 	}
+}
+
+// One source's runs ending while another source's pending commit is looked
+// up never fail the lookup (#434). The runs begin and end straight in
+// staging: through Begin and Abort, writes to signet.db come between, and
+// most lookups miss the race. Staging has one connection, so the lookups
+// and the runs take turns on it: a reused run ID, or a pending run of the
+// asking source, settles into an order that never shows the race.
+func TestPendingWhileAnotherSourcesRunsEnd(t *testing.T) {
+	const lookups = 100
+	f := newFixture(t)
+	stop, stopped := make(chan struct{}), make(chan error, 1)
+	var ended atomic.Int64
+	go func() {
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				stopped <- nil
+				return
+			default:
+			}
+			id := fmt.Sprintf("run-%06d", n)
+			err := f.run.stage.begin(bg, stagedRun{RunID: id, SourceID: "ending", Generation: 1})
+			if err == nil {
+				err = f.run.stage.drop(bg, id)
+			}
+			if err != nil {
+				stopped <- err
+				return
+			}
+			ended.Add(1)
+		}
+	}()
+	for ended.Load() == 0 && len(stopped) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	before, failed := ended.Load(), 0
+	var first error
+	for range lookups {
+		id, pending, err := f.run.Pending(bg, "asking")
+		if err == nil && pending {
+			err = fmt.Errorf("run %s is pending", id)
+		}
+		if err != nil {
+			if failed++; first == nil {
+				first = err
+			}
+		}
+	}
+	during := ended.Load() - before
+	close(stop)
+	if err := <-stopped; err != nil {
+		t.Fatalf("ending the other source's runs: %v", err)
+	}
+	if failed > 0 {
+		t.Fatalf("%d of %d lookups failed while %d runs of another source ended; first: %v", failed, lookups, during, first)
+	}
+	if during == 0 {
+		t.Fatalf("no run ended during %d lookups", lookups)
+	}
+	t.Logf("%d lookups while %d runs of another source ended", lookups, during)
+}
+
+// The sweep reads a listed run again under its source's lock (#434): what
+// happens between its listing and the lock decides. Sweep reads the clock
+// in between, so the test's clock runs that step.
+func TestSweepReadsTheRunAgainUnderTheLock(t *testing.T) {
+	sweep := func(t *testing.T, f *fixture, between func()) error {
+		t.Helper()
+		f.run.Now = func() time.Time {
+			f.run.Now = time.Now
+			between()
+			return time.Now().Add(DefaultLimits.PullDeadline + time.Minute)
+		}
+		err := f.run.Sweep(bg)
+		unlock, ok := f.run.TryLock("docs")
+		if !ok {
+			t.Fatal("the sweep kept the source's lock")
+		}
+		unlock()
+		return err
+	}
+	begin := func(t *testing.T) (*fixture, string) {
+		t.Helper()
+		f := newFixture(t)
+		f.fullReplace(t, "docs", doc("a.md", "apple"), doc("b.md", "banana"))
+		run, err := f.run.Begin(bg, "docs", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.run.Stage(bg, run.RunID, []Item{doc("a.md", "apricot"), doc("b.md", "blueberry")}, 0); err != nil {
+			t.Fatal(err)
+		}
+		return f, run.RunID
+	}
+
+	t.Run("a commit left pending", func(t *testing.T) {
+		f, id := begin(t)
+		f.run.SliceItems = 1
+		f.run.SliceFault = func(n int) error {
+			if n > 0 {
+				return errors.New("disk full")
+			}
+			return nil
+		}
+		if err := sweep(t, f, func() {
+			unlock, ok := f.run.TryLock("docs")
+			if !ok {
+				t.Fatal("the source is locked")
+			}
+			defer unlock()
+			if _, err := f.run.Commit(bg, id); !errors.Is(err, ErrCommitPending) {
+				t.Fatalf("commit: %v, want it left pending", err)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := [2]int{len(f.search(t, "apricot")), len(f.search(t, "blueberry"))}; got != [2]int{1, 0} {
+			t.Fatalf("new items found %v, want the first slice only", got)
+		}
+		if state, code := f.runState(t, id); state != "running" {
+			t.Fatalf("the sweep ended a half-applied commit: %s %s", state, code)
+		}
+		f.run.SliceFault = nil
+		if _, err := f.run.Finish(bg, id); err != nil {
+			t.Fatal(err)
+		}
+		if state, _ := f.runState(t, id); state != "done" || len(f.search(t, "blueberry")) != 1 || len(f.search(t, "banana")) != 0 {
+			t.Fatalf("after finishing: %s, %s", state, f.dump(t))
+		}
+	})
+	// The run turns committing only once the sweep has the lock: until then
+	// a transaction holds staging's one connection, so a read before the
+	// lock waits for it and the lock is never seen.
+	t.Run("a commit marked just before the lock", func(t *testing.T) {
+		f, id := begin(t)
+		marked := make(chan error, 1)
+		if err := sweep(t, f, func() {
+			tx, err := f.run.stage.db.BeginTx(bg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				defer tx.Rollback()
+				locked := func() bool {
+					f.run.mu.Lock()
+					defer f.run.mu.Unlock()
+					return f.run.locks["docs"]
+				}
+				for deadline := time.Now().Add(10 * time.Second); !locked(); time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						marked <- errors.New("the sweep read the run before it took the source's lock")
+						return
+					}
+				}
+				_, err := tx.Exec("UPDATE runs SET committing = 1 WHERE run_id = ?", id)
+				marked <- errors.Join(err, tx.Commit())
+			}()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-marked; err != nil {
+			t.Fatal(err)
+		}
+		if state, code := f.runState(t, id); state != "running" {
+			t.Fatalf("the sweep ended a committing run: %s %s", state, code)
+		}
+	})
+	t.Run("a run that ended", func(t *testing.T) {
+		f, id := begin(t)
+		if err := sweep(t, f, func() {
+			if err := f.run.Abort(bg, id, "aborted", CodeAborted, nil); err != nil {
+				t.Fatal(err)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if state, code := f.runState(t, id); state != "aborted" || code != CodeAborted {
+			t.Fatalf("%s %s", state, code)
+		}
+	})
+	t.Run("staging can't be read", func(t *testing.T) {
+		f, id := begin(t)
+		if err := sweep(t, f, func() { f.run.stage.close() }); err == nil {
+			t.Fatal("the sweep hid a failed read")
+		}
+		if state, _ := f.runState(t, id); state != "running" {
+			t.Fatalf("the run is %s", state)
+		}
+	})
 }
