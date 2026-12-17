@@ -15,17 +15,24 @@ import (
 // host is refused, since a link that leaves the page for the server's own
 // paths is one only the forms above may make.
 type Links struct {
-	host string // lower case, no port, no trailing dot
+	own map[string]bool // host names: lower case, no port, no trailing dot
 }
 
-// NewLinks returns the link rule for a server at publicURL.
-func NewLinks(publicURL string) (*Links, error) {
-	u, err := url.Parse(publicURL)
-	if err != nil || u.Hostname() == "" {
-		return nil, errors.New("board: public URL needs a host")
+// NewLinks returns the link rule for a server at publicURL, and at any
+// other address of its own.
+func NewLinks(publicURL string, others ...string) (*Links, error) {
+	z := &Links{own: map[string]bool{}}
+	for _, v := range append([]string{publicURL}, others...) {
+		u, err := url.Parse(v)
+		if err != nil || u.Hostname() == "" {
+			return nil, errors.New("board: public URL needs a host")
+		}
+		z.own[ownName(u.Hostname())] = true
 	}
-	return &Links{host: strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")}, nil
+	return z, nil
 }
+
+func ownName(host string) string { return strings.TrimSuffix(strings.ToLower(host), ".") }
 
 // idAlphabet is a new typed ID's body: 26 digits of lowercase Crockford
 // base32 (internal/signetdb/ids.go).
@@ -69,7 +76,7 @@ func (z *Links) Link(v string) (string, bool) {
 	} else if !hostName.MatchString(host) || !plainIPv4(host) {
 		return "", false
 	}
-	if strings.TrimSuffix(strings.ToLower(host), ".") == z.host {
+	if z.own[ownName(host)] {
 		return "", false // the server's own paths: only the forms above
 	}
 	if p := u.Port(); p != "" && !inRange(p, 5, 0, 65535) {

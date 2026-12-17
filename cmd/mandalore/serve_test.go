@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -310,5 +311,61 @@ func TestOwnerEnrollUnderLoopbackTrust(t *testing.T) {
 	}
 	if code, out := cli("http://localhost:8731", "server", "clients", "list"); code == 0 {
 		t.Errorf("clients list ran without oauth: %s", out)
+	}
+}
+
+// A taken pages_listen stops the start and is named with its address: the
+// program there may be answering at pages_url (#433). A taken listen keeps
+// 3.7's message.
+func TestServeNamesATakenPagesListen(t *testing.T) {
+	s := testfixture.NewServerSignet(t, "pagestaken")
+	dir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, open := ln.Addr().String(), free.Addr().String()
+	free.Close()
+	serve := func(listen, pages string) string {
+		raw, _ := json.Marshal(map[string]any{"listen": listen, "public_url": "http://localhost", "pages_url": "https://host.tailnet.example", "pages_listen": pages,
+			"state_dir": filepath.Join(dir, "state"), "owner": map[string]any{"name": "Example"}, "auth": "loopback-trust", "local_scope": "read",
+			"signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}}})
+		path := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errout bytes.Buffer
+		if code := run(context.Background(), []string{"serve", "--config", path}, strings.NewReader(""), &out, &errout); code == 0 {
+			t.Error("served with a port taken")
+		}
+		return out.String()
+	}
+	if out := serve(open, taken); !strings.Contains(out, "pages_listen ("+taken+")") {
+		t.Errorf("pages_listen taken: %s", out)
+	}
+	if out := serve(taken, open); !strings.Contains(out, "Server stopped unexpectedly; inspect the listen address.") {
+		t.Errorf("listen taken: %s", out)
+	}
+}
+
+// owner enroll prints a link at pages_url, whatever public_url is (#433).
+func TestOwnerEnrollAtPagesURL(t *testing.T) {
+	s := testfixture.NewServerSignet(t, "pagesenroll")
+	dir := t.TempDir()
+	raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:8731", "public_url": "http://127.0.0.1:8731", "pages_url": "https://host.tailnet.example", "pages_listen": "127.0.0.1:8732",
+		"state_dir": filepath.Join(dir, "state"), "owner": map[string]any{"name": "Example"}, "auth": "loopback-trust", "local_scope": "read",
+		"signets": []any{map[string]any{"slug": "primary", "database": s.Database, "signet_id": s.SignetID}}})
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errout bytes.Buffer
+	if code := run(context.Background(), []string{"server", "owner", "enroll", "--config", path}, strings.NewReader(""), &out, &errout); code != 0 || !strings.Contains(out.String(), "https://host.tailnet.example/owner/enroll#") {
+		t.Errorf("%d %s", code, out.String())
 	}
 }

@@ -58,6 +58,7 @@ placeholders for your own.
 | --- | --- |
 | `listen` | Host and port to listen on. |
 | `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). The owner's pages need a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. `oauth` refuses an IP address; `loopback-trust` starts with one and serves MCP, but no page. |
+| `pages_url`, `pages_listen` | From 3.8, only with `loopback-trust`, and only together. `pages_url` is the one private HTTPS origin where the owner's pages open from other devices, written as a browser sends it: lower case, a host name with a dot, no path, trailing slash or `:443`. `pages_listen` is the loopback address a proxy relays it to, with a port other than `listen`'s and `public_url`'s ([private address](#the-private-address)). |
 | `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule and health. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
@@ -121,8 +122,58 @@ scope. Its writes record a harness made from the name and the kind
   `/b/`, `/h/`, `/owner/*` and `/creed`) need the owner's passkey and take only
   direct loopback requests too, answering `403` to any other. Opened on
   another loopback name, a page goes to `public_url`, where the passkey works.
+  With `pages_url` set the pages are there instead
+  ([below](#the-private-address)).
 - `insecure-test`: static bearer tokens from `test_clients`. It exists only in
   the server package's test builds; a release binary refuses it at config load.
+
+### The private address
+
+From 3.8, with `loopback-trust`, `pages_url` and `pages_listen` open the
+owner's pages at one private HTTPS address behind a proxy such as Tailscale
+Serve. [Setting it up](deploy/local.md#6-open-the-pages-from-another-device)
+has the steps, the order and a check to run. **The proxy must point only at
+`pages_listen`:** a TCP forward to `listen` opens MCP with no token. So does
+Tailscale in userspace mode on the same machine, even without Serve.
+
+**`pages_listen`** serves the owner's paths and nothing else: `/p/`, `/c/`,
+`/b/`, `/h/`, the `/owner/` endpoints and `/creed`. It has no route to MCP,
+`/ingest/`, `/healthz` or an OAuth endpoint, whatever the proxy sends. A
+request needs `pages_url`'s exact host (else 404), and a loopback peer, no
+`Tailscale-Funnel-Request` header, and no `Origin` but `pages_url` (else 403).
+Another site's page, other tailnet hosts included, can link to the owner's
+pages. When its browser says, in `Sec-Fetch-*` and `Sec-Purpose`, that the page
+is fetching, embedding, framing, prefetching or prerendering them, the request
+gets 403. This relies on headers the browser sends: one that sends none gets no
+protection from it. Such a page can't read the answer either way. Forwarding and identity headers are neither needed nor trusted: the passkey is
+what signs the owner in. The server starts only if it can open both ports, and
+stops if either fails.
+
+**`listen`** changes while the settings are on:
+
+| Request on `listen` | Answer |
+| --- | --- |
+| For `pages_url`'s host, in any spelling, or with `Tailscale-Funnel-Request` | 404 |
+| `/healthz` or `/ingest/`, with a proxy forwarding header or from another machine | 404 |
+| Sent directly: GET or HEAD for an owner's path | a redirect to `pages_url` |
+| Sent directly: any other method on an owner's path | 403 naming `pages_url` |
+| An owner's path, with a proxy forwarding header or from another machine | 403 |
+
+MCP on loopback is unchanged, and `pages_url` isn't among the origins it
+accepts. Without the settings, relayed `/healthz` and `/ingest/` requests
+answer as before.
+
+**A signed-out peer** gets the sign-in page for any `/p/` or `/c/` link, real
+or not; 401 for the other page paths and 403 for `/creed`; the enrollment page,
+useless without a one-time token; and from `/owner/login/begin` a challenge
+with the passkeys' credential IDs. At most 64 sign-ins are kept at once and a
+new one drops the oldest, so a peer can keep cancelling the owner's; sessions
+already signed in are unaffected. Both ports share one process, so a peer can
+also load the server with requests, which can slow or interrupt agents on
+`listen`: with the open-file limit lowered to 96 for a test, 120 held requests
+cut `listen` off for 6.3 s, while at the normal limit 200 held connections did
+no harm. The remedies for both are the tailnet's access rules and stopping the
+proxy.
 
 ### A new signet
 
@@ -224,7 +275,8 @@ There is one owner, who signs in with a passkey (WebAuthn, through
 1. On the server, `mandalore server owner enroll --config FILE` prints a
    one-time link, valid for 10 minutes. The secret is in the URL fragment, which
    browsers don't send to the server or any proxy. Opening the link registers a
-   passkey for `public_url`'s host name and signs the browser in. Each
+   passkey for `public_url`'s host name (`pages_url`'s, when set) and signs
+   the browser in. Each
    enrollment adds a passkey; `--replace` makes the new one the only one and ends
    existing sessions, which is how a lost passkey is recovered. Shell access to
    the server is the root of trust.
@@ -260,11 +312,13 @@ signs in. Under `loopback-trust`, page links then carry a `link_note` saying
 so. `owner enroll` adds a passkey for the new host and keeps the old one;
 `--replace` removes the old one. A new port on the same host needs nothing.
 A passkey migrated from 2.x may not say which host it was for; it counts as
-enrolled, so there is no note, and the remedy is the same.
+enrolled, so there is no note, and the remedy is the same. Setting, changing or
+removing `pages_url` moves the host in the same way. With it set, a passkey that
+doesn't say its host gets a note that the link may not open.
 
 ### The session cookie
 
-| `public_url` | Cookie | Attributes |
+| `public_url`, or `pages_url` when set | Cookie | Attributes |
 | --- | --- | --- |
 | https | `__Host-mandalore-owner` | `Secure`, `HttpOnly`, `SameSite=Lax` |
 | http on a loopback host | `mandalore-owner-PORT` | `HttpOnly`, `SameSite=Lax` |
@@ -286,8 +340,16 @@ until the session ends:
   Approval doesn't ask for the passkey again yet
   ([#430](https://github.com/acoz-labs/mandalore/issues/430)).
 
-A session created on https isn't exposed this way, and `loopback-trust` has no
-clients to approve. But sessions stay in `server.db` when the mode or the
+**On https, run nothing else at the same host name.** The cookie goes to every
+port of that name too, so another HTTPS service there can use the session. Other
+host names don't receive it. A service on another path of the same address can
+read and edit boards from its own pages while the owner is signed in.
+
+**A session created at `pages_url` works only there.** It ends when the setting
+is added, changed or removed, and works again if the old value comes back before
+it expires. It can't approve clients after a switch to `oauth`.
+
+`loopback-trust` has no clients to approve. But other sessions stay in `server.db` when the mode or the
 address changes. One stolen on `http://localhost` can approve clients after a
 switch to `oauth`, and stays usable after a move to https, until it expires.
 Enroll with `mandalore server owner enroll --replace` before such a switch and
@@ -742,8 +804,8 @@ written: run it again.
 
 ## Puck pages
 
-A puck (`puck_save`) has a page at `public_url/p/<puck-id>`, the link the
-receipt returns, for the owner's browser ([the
+A puck (`puck_save`) has a page at `public_url/p/<puck-id>` (or under
+`pages_url`, when set), the link the receipt returns, for the owner's browser ([the
 design](design/3.0/07-pucks-and-holotable.md)). It needs the owner's
 passkey session, the one OAuth consent uses. Without one, the page path
 shows the sign-in page at the same URL and reloads after sign-in; it looks
@@ -751,7 +813,8 @@ the same whether or not the puck exists. The other paths below answer 401
 without a session. The pages exist with `auth: oauth` and, from 3.7, with
 `loopback-trust` on a `localhost` `public_url`
 ([setup](deploy/local.md#5-open-the-owners-pages)). On an IP `public_url`
-every page path answers 404 with the address to set.
+every page path answers 404 with the address to set, unless `pages_url` is set
+([from 3.8](#the-private-address)).
 
 | Path | Method | What |
 | --- | --- | --- |
@@ -1731,11 +1794,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.7.0 tag below builds
-the 3.7.0 server.
+from that source; `VERSION` stamps its version. The v3.8.0 tag below builds
+the 3.8.0 server.
 
 ```sh
-git clone --branch v3.7.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v3.8.0 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \
@@ -1751,6 +1814,10 @@ docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp
 - To reach it from the host, listen on `0.0.0.0:8730` inside the container and
   publish the port on the host's loopback only. `loopback-trust` then reaches
   only processes inside the container, so a published server uses OAuth.
+- `pages_url` isn't for the container image. `pages_listen` is a loopback port
+  inside the container, so publishing it with `-p` reaches nothing. Run the
+  `mandalore` binary on the machine instead. Don't join a Tailscale container to
+  Mandalore's network: by default it gives the tailnet MCP with no token.
 - `/state` must be writable by UID 10001. A named volume is, from the image; a
   bind mount needs `chown 10001:10001`. SQLite needs a local filesystem behind
   `/state`, not a network share.

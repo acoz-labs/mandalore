@@ -43,11 +43,9 @@ Document any required deviation in `docs/development.md`.
   `{"version": "<version>", "conforms": true}`.
 - `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` needs no install and
   runs in every 2.x review. Main has no reachable standard-library
-  advisories, so any reachable finding on a PR is new and blocks. GO-2026-5932
-  (`x/crypto/openpgp`) is not called; it is known and accepted. Its fix
-  exists only as a pseudo-version (`v0.58.1-0.2026…`), not a release.
-  `x/crypto` is a direct dependency on main (SSH, for SFTP backup), so
-  take the next tagged release rather than a pseudo-version.
+  advisories, so any reachable finding on a PR is new and blocks.
+  `x/crypto` is a direct dependency on main (SSH, for SFTP backup): take
+  tagged releases, not pseudo-versions.
 - `bin/eval-baseline` regenerates the v2.5.1 evaluation baseline after any
   change to `internal/server/testdata/context-eval.json`; `bin/ci` refuses
   a set file whose hash differs from the baseline's. Healthy: prints
@@ -189,8 +187,10 @@ Document any required deviation in `docs/development.md`.
   package under that 600 s limit and read each race step's time in its
   log, not only the exit status (#415: 265–267 s a half). On #429's final
   review run, with other work on the machine, the halves took 386.8 s and
-  310.6 s and `internal/memory` 525.5 s, so `internal/memory` is now the
-  closest to the limit (426.9 s at 3.7.0's acceptance).
+  310.6 s and `internal/memory` 525.5 s (426.9 s at 3.7.0's acceptance). It
+  reached 583 s on a busy machine on #433, which split that step in two as
+  well: 253.6 s and 239.9 s, at load averages between 5 and 20 with other test
+  suites running, against 495.0 s whole.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -645,6 +645,35 @@ Document any required deviation in `docs/development.md`.
   `script-src eval` and `style-src-attr inline`. They aren't new: the page's
   policy under `oauth` gives the same two. A browser check allows exactly those
   two, and only after the export, rather than asserting none (#428).
+- A TCP forward (`tailscale serve --tcp`, `--tls-terminated-tcp`) adds no
+  header and lets the remote peer choose `Host`, so `loopback-trust` can't tell
+  it from a local process. What a proxy may reach gets a listener of its own
+  with no other route, never a Host check on `listen` (#433 plan review 1).
+- Tailscale in userspace mode (`"TUN": false` in `tailscale status --json`, the
+  default in its container image) passes tailnet connections to the same port on
+  `127.0.0.1` without Serve, so it opens a `loopback-trust` MCP. Advice that puts
+  Tailscale beside Mandalore starts with that check (#433).
+- `tailscale serve status` says "No serve config" while a foreground Serve
+  runs, and `funnel status` lists a tailnet-only Serve. The proof that Serve is
+  off is the address refusing connections while Mandalore still answers on
+  loopback; 502 means Serve is up and Mandalore isn't (#433).
+- A check that waits on a command (`spawnSync`) blocks its own process's timers
+  and proxies: a Serve run stayed up past its time limit while `curl` waited for
+  a relay in the same process. Run the command asynchronously with a timeout,
+  and start a separate watchdog before any `--bg` Serve (#433).
+- `https://HOST.TAILNET.ts.net` is the one `.net` name `bin/ci` lets the
+  deployment docs use. Real tailnet names stay out of the repository (#433).
+- When each guard is removed in turn to prove its test, run the removals one at
+  a time in a worktree of their own: two runs in one worktree credited a test
+  with a failure the other run's edit caused. A guard whose test still passes
+  may be hidden by an earlier refusal: the pages port's body cap was, until its
+  test used a route that reads the body (#433).
+- An unrelated test failing once in a guard run can be a real race: closing an
+  `http.Server` that hasn't begun `Serve` frees its port only once `Serve` runs,
+  so wait for each `Serve` to return (#433).
+- Chrome refuses passkeys on a page with a certificate error, so a browser test
+  with its own certificate trusts that key with
+  `--ignore-certificate-errors-spki-list` (#433).
 
 ## Current delivery
 

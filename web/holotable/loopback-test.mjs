@@ -16,10 +16,29 @@
 //   - a page opened on 127.0.0.1 goes to public_url, MCP needs no token on
 //     either name, and another localhost port receives the session cookie
 //     (the exposure docs/server.md states).
+// --binary=FILE tests that binary instead of building one.
 // --screenshot=FILE keeps a picture of the board after the agent's edit.
+//
+// With --proxy the owner's pages are at pages_url (#433), behind a TLS and
+// HTTP/2 proxy this script runs for a made-up name: simulated, not Tailscale
+// Serve. The same drawing, live edits and exports run there, and then:
+//   - a page opened on localhost goes to pages_url;
+//   - script on a board page reaches MCP at neither address, and with the
+//     page's policy off its own address has no MCP to reach;
+//   - a page on another host of the same site can start none of the board's
+//     requests as the owner, by fetch, image, frame, prefetch or prerender, and
+//     its links to the page still open the board: directly, through localhost,
+//     and after the page's prefetch or prerender was refused;
+//   - a service on another port of the name receives the session cookie, and
+//     one on another path reads a board (the exposures the docs state).
+// With --address=https://NAME the pages are at a real proxy's address instead,
+// and the last line is skipped. The script prints the pages_listen to aim the
+// proxy at and waits for it. It prints the address as HOST.TAILNET.ts.net.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer, request } from "node:http";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createSecureServer } from "node:http2";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import puppeteer from "puppeteer-core";
@@ -27,6 +46,12 @@ import puppeteer from "puppeteer-core";
 const repo = new URL("../../", import.meta.url).pathname;
 const chrome = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const screenshot = (process.argv.find((a) => a.startsWith("--screenshot=")) || "").slice("--screenshot=".length);
+const address = (process.argv.find((a) => a.startsWith("--address=")) || "").slice("--address=".length);
+const built = (process.argv.find((a) => a.startsWith("--binary=")) || "").slice("--binary=".length);
+const simulated = process.argv.includes("--proxy");
+const remote = simulated || Boolean(address);
+const name = simulated ? "host.tailnet.example" : address && new URL(address).hostname;
+const say = (text) => (address ? String(text).replaceAll(name, "HOST.TAILNET.ts.net") : String(text));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 const check = (ok, what) => { if (!ok) failures.push(what); return ok; };
@@ -50,17 +75,61 @@ const stop = async () => {
   await exited;
 };
 
+// A TLS proxy for name, over HTTP/2 to the browser: Host passes through and
+// the headers Tailscale Serve sets are added. Requests under /other/ go to
+// the neighbour, as a second service mounted on the same name would.
+const startTLSProxy = async (port, toPages, neighbourPort) => {
+  const [key, cert] = ["key.pem", "cert.pem"].map((f) => join(dir, f));
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", `/CN=${name}`, "-addext", `subjectAltName=DNS:${name}`, "-keyout", key, "-out", cert], { stdio: "ignore" });
+  const s = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert), allowHTTP1: true }, (q, r) => {
+    const host = q.headers[":authority"] || q.headers.host;
+    const headers = Object.fromEntries(Object.entries(q.headers).filter(([k]) => !k.startsWith(":")));
+    const target = !toPages || q.url.startsWith("/other/") ? neighbourPort : toPages;
+    const up = request({ host: "127.0.0.1", port: target, method: q.method, path: q.url, headers: { ...headers, host, "x-forwarded-for": "100.64.0.9", "x-forwarded-host": host, "x-forwarded-proto": "https", "tailscale-user-login": "peer@example.com" } }, (a) => {
+      if (target === toPages) passed.push({ path: q.url, status: a.statusCode, cookie: Boolean(headers.cookie), site: headers["sec-fetch-site"], mode: headers["sec-fetch-mode"], dest: headers["sec-fetch-dest"], purpose: headers["sec-purpose"] });
+      const reply = { ...a.headers };
+      for (const h of ["connection", "keep-alive", "transfer-encoding"]) delete reply[h];
+      r.writeHead(a.statusCode, reply);
+      a.pipe(r);
+    });
+    up.on("error", () => r.destroy());
+    r.on("close", () => up.destroy());
+    q.pipe(up);
+  });
+  const open = new Set();
+  s.on("session", (x) => { open.add(x); x.on("close", () => open.delete(x)); });
+  s.on("sessionError", () => {});
+  await new Promise((r) => s.listen(port, "127.0.0.1", r));
+  // Chrome refuses passkeys on a page with a certificate error, so it is told
+  // to trust this one key.
+  const spki = execFileSync("sh", ["-c", `openssl x509 -in "${cert}" -pubkey -noout | openssl pkey -pubin -outform der`]);
+  return { spki: createHash("sha256").update(spki).digest("base64"), port: s.address().port, stop: () => { for (const x of open) x.destroy(); s.close(); } };
+};
+
 let server, browser, neighbour, proxy;
+const sibling = "other.tailnet.example"; // another host of name's site
+const passed = []; // what the TLS proxy passed to the pages, with its answer
+const tlsProxies = [];
 try {
-  execFileSync("go", ["build", "-o", binary, "./cmd/mandalore"], { cwd: repo, stdio: ["ignore", "inherit", "inherit"] });
+  if (built) copyFileSync(built, binary);
+  else execFileSync("go", ["build", "-o", binary, "./cmd/mandalore"], { cwd: repo, stdio: ["ignore", "inherit", "inherit"] });
   const port = await freePort();
-  const origin = `http://localhost:${port}`;
+  const local = `http://localhost:${port}`;
+  const pagesPort = remote && await freePort();
+  let received = "";
+  neighbour = createServer((q, r) => { received = q.headers.cookie || received; r.setHeader("Content-Type", "text/html"); r.end("neighbour"); });
+  await new Promise((r) => neighbour.listen(0, "127.0.0.1", r));
+  if (simulated) {
+    tlsProxies.push(await startTLSProxy(0, pagesPort, neighbour.address().port));
+    tlsProxies.push(await startTLSProxy(0, 0, neighbour.address().port));
+  }
+  const origin = simulated ? `https://${name}:${tlsProxies[0].port}` : address || local;
   mkdirSync(join(dir, "state", "signet"), { recursive: true, mode: 0o700 });
   const database = join(dir, "state", "signet", "signet.db");
   const signet = run("signet", "create", "--to", database, "--name", "Example", "--device-label", "server").result.signet_id;
   const serve = async (publicURL) => {
     writeFileSync(config, JSON.stringify({ listen: `127.0.0.1:${port}`, public_url: publicURL, state_dir: join(dir, "state"), owner: { name: "Example" },
-      auth: "loopback-trust", local_scope: "read-write", signets: [{ slug: "example", database, signet_id: signet }] }), { mode: 0o600 });
+      auth: "loopback-trust", local_scope: "read-write", ...(remote && { pages_url: origin, pages_listen: `127.0.0.1:${pagesPort}` }), signets: [{ slug: "example", database, signet_id: signet }] }), { mode: 0o600 });
     server = spawn(binary, ["serve", "--config", config], { stdio: "ignore" });
     await until("the server never answered", () => http("GET", `localhost:${port}`, "/healthz").then((r) => r.status === 200, () => false));
   };
@@ -81,11 +150,17 @@ try {
     const line = r.text.split("\n").find((l) => l.startsWith("data: "));
     return JSON.parse(JSON.parse(line ? line.slice(6) : r.text).result.content[0].text);
   };
-  await serve(origin);
+  await serve(local);
 
-  browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-first-run", "--no-default-browser-check"] });
-  console.log(`browser: ${await browser.version()}, headless, with a virtual authenticator`);
+  const trust = simulated ? [`--host-resolver-rules=MAP ${name} 127.0.0.1, MAP ${sibling} 127.0.0.1`, "--ignore-certificate-errors-spki-list=" + tlsProxies.map((x) => x.spki).join(",")] : [];
+  browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-first-run", "--no-default-browser-check", ...trust] });
+  console.log(`browser: ${await browser.version()}, headless, with a virtual authenticator${simulated ? ", behind a simulated proxy" : ""}`);
   const page = await browser.newPage();
+  if (address) {
+    console.log(`aim the proxy at http://127.0.0.1:${pagesPort}`);
+    page.setDefaultNavigationTimeout(90000);
+    await until("the address never answered", () => page.goto(origin + "/owner/enroll").then((r) => r.status() === 200, () => false), 180000);
+  }
   await page.setViewport({ width: 1280, height: 900 });
   const cdp = await page.createCDPSession();
   await cdp.send("WebAuthn.enable");
@@ -128,10 +203,10 @@ try {
   await page.waitForFunction(() => /Passkey saved/.test(document.getElementById("status").textContent), { timeout: 10000 });
   check(!(await mcp("get", { id: puck })).result.puck.link_note, "after enrollment: link_note is still there");
   const cookies = (await cdp.send("Network.getAllCookies")).cookies;
-  check(cookies.length === 1 && cookies[0].name === `mandalore-owner-${port}` && !cookies[0].secure && cookies[0].httpOnly && cookies[0].sameSite === "Lax" && cookies[0].domain === "localhost", "the session cookie: " + JSON.stringify(cookies.map(({ value, ...c }) => c)));
+  check(cookies.length === 1 && cookies[0].name === (remote ? "__Host-mandalore-owner" : `mandalore-owner-${port}`) && cookies[0].secure === remote && cookies[0].httpOnly && cookies[0].sameSite === "Lax" && cookies[0].domain === new URL(origin).hostname, "the session cookie: " + JSON.stringify(cookies.map(({ value, ...c }) => c)));
   await cdp.send("Network.clearBrowserCookies");
-  await page.goto(link.replace("localhost", "127.0.0.1"));
-  check(page.url() === link, "a page on 127.0.0.1 didn't go to public_url");
+  await page.goto(`${remote ? local : `http://127.0.0.1:${port}`}/p/${puck}`);
+  check(page.url() === link, "a page on another name didn't go to the owner's address");
   check(await page.$("#login"), "signed out, the link shows no sign-in page");
   await page.click("#login");
   const ready = () => page.waitForFunction(() => {
@@ -139,7 +214,7 @@ try {
     return b && b.handle && b.handle.elements().length >= 3;
   }, { timeout: 30000 });
   await ready();
-  console.log("enrolled, signed out, redirected from 127.0.0.1 and signed in: the board is open");
+  console.log(`enrolled, signed out, redirected from ${remote ? "localhost" : "127.0.0.1"} and signed in: the board is open`);
 
   // The page under both headers.
   await page.evaluate(() => { window.__sameLoad = true; });
@@ -203,8 +278,98 @@ try {
   check(!others.length && !problems.length, "problems on the page: " + [...others, ...problems].join("; "));
   console.log(`under both headers: owner edit, dropped image, live agent edit, fonts, exports ${readdirSync(downloads).map((f) => f.split(".").pop()).join(" and ")}; no policy violation, except on export: ${violations.join(", ") || "none"}`);
 
+  if (remote) await behindProxy();
+  else await onLocalhost();
+
+  // Script on a board page at pages_url, then the name's exposures.
+  async function behindProxy() {
+    const save = (id) => mcpBody("bounty_save", { request_id: `pages-script-${id}`, label: { scope: { kind: "project", id }, name: id, description: "Saved by page script.", reason: "Browser test" } });
+    const calls = async (p, id) => p.evaluate(async (local, headers, body) => {
+      const go = (url, init) => fetch(url, init).then((r) => "answered " + (r.status || r.type), () => "blocked");
+      return { own: await go("/mcp", { method: "POST", headers, body }), local: await go(local + "/mcp", { method: "POST", headers, body }),
+        simple: await go(local + "/mcp", { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body }) };
+    }, local, mcpHeaders, save(id));
+    const shipped = await calls(page, "shipped");
+    check(Object.values(shipped).every((v) => v === "blocked"), "script on the board page reached a server: " + JSON.stringify(shipped));
+    const open = await browser.newPage();
+    await open.setBypassCSP(true);
+    await open.goto(link);
+    check(!(await open.$("#login")), "the page without its policy isn't signed in");
+    const bare = await calls(open, "bare");
+    check(bare.own === "answered 404" && bare.local === "blocked", "with the policy off: " + JSON.stringify(bare));
+    await open.close();
+    const bounties = JSON.stringify((await mcp("bounty_list", {})).result);
+    check(bounties.includes("orchard") && !bounties.includes("Saved by page script"), "page script saved through MCP");
+    console.log(`script on the board page, shipped: ${JSON.stringify(shipped)}; with its policy off: ${JSON.stringify(bare)}; nothing was saved`);
+    check((await mcp("creed_get", {})).ok, "MCP without a token failed on loopback");
+    if (!simulated) return;
+    await fromASibling();
+    received = "";
+    await page.goto(`https://${name}:${tlsProxies[1].port}/`);
+    check(received.startsWith("__Host-mandalore-owner="), "another port of the name didn't receive the cookie: correct the docs");
+    await page.goto(`${origin}/other/`);
+    const read = await page.evaluate((path) => fetch(path).then((r) => r.text()), `/p/${puck}`);
+    check(read.includes("csrf-token") && !read.includes('id="login"'), "a page on another path couldn't read the board: correct the docs");
+    console.log("another port of the name received the session cookie, and a page on another path read the board, as documented");
+  }
+
+  // A page on another host of the site, with the owner signed in.
+  async function fromASibling() {
+    const other = await browser.newPage();
+    const visit = () => other.goto(`https://${sibling}:${tlsProxies[1].port}/`);
+    await visit();
+    passed.length = 0;
+    await other.evaluate(async (base) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (const path of ["/events", "/render.png"]) {
+        const stop = new AbortController();
+        fetch(`${base + path}?by=fetch`, { mode: "no-cors", credentials: "include", signal: stop.signal }).catch(() => {});
+        new Image().src = `${base + path}?by=image`;
+        const frame = Object.assign(document.createElement("iframe"), { src: `${base + path}?by=frame` });
+        document.body.append(frame);
+        await wait(1500);
+        stop.abort();
+        frame.remove();
+      }
+    }, link);
+    const tried = passed.filter((r) => r.path.includes("?by="));
+    console.log("from another host of the site: " + tried.map((r) => `${r.path.slice(`/p/${puck}`.length)} ${r.site} ${r.mode} ${r.dest} ${r.status}`).join("; "));
+    check(tried.length === 6 && tried.every((r) => r.cookie && r.site === "same-site"), "the other host's requests didn't all carry the owner's cookie, so they show nothing");
+    check(tried.every((r) => r.status === 403), "a page on another host of the site started a request as the owner");
+    // Speculation rules: Chrome loads these as the owner, as if typed.
+    const ahead = (how, url) => other.evaluate((how, url) => document.head.append(Object.assign(document.createElement("script"), { type: "speculationrules", textContent: JSON.stringify({ [how]: [{ source: "list", urls: [url], eagerness: "immediate" }] }) })), how, url);
+    const early = [];
+    for (const how of ["prefetch", "prerender"]) for (const path of ["/events", "/render.png"]) {
+      await visit();
+      const url = `${link}${path}?ahead=${how}`;
+      await ahead(how, url);
+      if (await until(`Chrome never sent the ${how} of ${path}`, () => passed.some((r) => url.endsWith(r.path)), 8000)) early.push(...passed.filter((r) => url.endsWith(r.path)));
+    }
+    console.log("loaded early: " + early.map((r) => `${r.path.slice(`/p/${puck}`.length)} ${r.site} ${r.purpose} ${r.status}`).join("; "));
+    check(early.every((r) => r.cookie && /prefetch/.test(r.purpose || "")), "the early loads didn't carry the owner's cookie and Sec-Purpose, so they show nothing");
+    check(early.every((r) => r.status === 403), "another host's page had Chrome start a request early as the owner");
+    for (const [what, url, how] of [["the page", link], ["the page on localhost", `${local}/p/${puck}`], ["a page it prefetched", `${link}?opened=prefetch`, "prefetch"], ["a page it prerendered", `${link}?opened=prerender`, "prerender"]]) {
+      await visit();
+      if (how) {
+        await ahead(how, url);
+        await until(`the ${how} before the click wasn't refused`, () => passed.some((r) => url.endsWith(r.path) && /prefetch/.test(r.purpose || "") && r.status === 403), 8000);
+        await sleep(500);
+      }
+      await other.evaluate((href) => document.body.append(Object.assign(document.createElement("a"), { id: "go", href, textContent: "open" })), url);
+      await Promise.all([other.waitForNavigation(), other.click("#go")]);
+      const opened = other.url() === (how ? url : link) && !(await other.$("#login"));
+      check(opened, `another host's link to ${what} didn't open the board`);
+      if (opened) await other.waitForFunction(() => window.__mandaloreBoards && [...window.__mandaloreBoards.values()][0]?.handle?.elements().length >= 3, { timeout: 30000 }).catch(() => check(false, `the board opened from ${what} never drew`));
+    }
+    await other.close();
+    const refused = passed.filter((r) => r.site === "same-origin" && r.status === 403 && !r.purpose);
+    check(!refused.length, "the page's own requests were refused: " + JSON.stringify(refused));
+    console.log("its links open the board signed in: directly, through localhost, and after a refused prefetch or prerender");
+  }
+
   // Page script and /mcp. The control is the same server behind a relay
   // that puts each page back to connect-src 'self' with no opener header.
+  async function onLocalhost() {
   const call = mcpBody("creed_get", {});
   const routes = { "a 404": "/nothing-here", "/healthz": "/healthz", "a 431": "/" + "x".repeat(30000), "the sign-in page": `/p/${puck}?other`, "GET /mcp": "/mcp", "about:blank": "about:blank" };
   const session = (await cdp.send("Network.getAllCookies")).cookies[0].value;
@@ -274,16 +439,16 @@ try {
 
   // MCP as before, and the cookie's exposure to other localhost ports.
   for (const host of ["127.0.0.1", "localhost"]) check((await mcp("creed_get", {}, `${host}:${port}`)).ok, `MCP without a token failed on ${host}`);
-  let received = "";
-  neighbour = createServer((q, r) => { received = q.headers.cookie || received; r.end("neighbour"); });
-  await new Promise((r) => neighbour.listen(0, "127.0.0.1", r));
+  received = "";
   await page.goto(`http://localhost:${neighbour.address().port}/`);
   check(received.startsWith(`mandalore-owner-${port}=`), "another localhost port didn't receive the cookie: correct docs/server.md");
   console.log("MCP needs no token on either name; another localhost port receives the session cookie, as documented");
+  }
 } catch (e) {
   failures.push(e.stack);
 } finally {
   if (browser) await browser.close();
+  for (const x of tlsProxies) x.stop();
   if (neighbour) neighbour.close();
   if (proxy) {
     proxy.closeAllConnections();
@@ -292,6 +457,6 @@ try {
   await stop();
   rmSync(dir, { recursive: true, force: true });
 }
-for (const f of failures) console.error("FAIL " + f);
+for (const f of failures) console.error("FAIL " + say(f));
 console.log(failures.length ? "loopback browser test FAILED" : "loopback browser test passed");
 process.exit(failures.length ? 1 : 0);

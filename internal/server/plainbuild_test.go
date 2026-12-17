@@ -106,8 +106,8 @@ func TestRaceStepSplitsThisPackage(t *testing.T) {
 	}
 	// Every other package still runs under -race, and only this one is
 	// left out of that step.
-	all := regexp.MustCompile(`(?m)^packages=\$\(go list \./\.\.\. \| grep -vx 'github\.com/acoz-labs/mandalore/internal/server'\)\ngo test -race \$packages$`)
+	all := regexp.MustCompile(`(?m)^packages=\$\(go list \./\.\.\. \| grep -vx -e 'github\.com/acoz-labs/mandalore/internal/server' -e 'github\.com/acoz-labs/mandalore/internal/memory'\)\ngo test -race \$packages$`)
 	if !all.Match(ci) || regexp.MustCompile(`(?m)^go test -race \./\.\.\.`).Match(ci) {
-		t.Error("bin/ci must run every package but internal/server in one -race step")
+		t.Error("bin/ci must run every package but internal/server and internal/memory in one -race step")
 	}
 }

@@ -76,12 +76,18 @@ func forwarded(h http.Header) bool {
 	return false
 }
 
+// loopbackPeer reports a request whose connection comes from this host: from
+// a local process, or from a proxy here that may be relaying anyone's.
+func loopbackPeer(r *http.Request) bool {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(peer)
+	return err == nil && ip != nil && ip.IsLoopback()
+}
+
 // directLoopback reports a request from a process on this host that no proxy
 // relayed.
 func directLoopback(r *http.Request) bool {
-	peer, _, err := net.SplitHostPort(r.RemoteAddr)
-	ip := net.ParseIP(peer)
-	return err == nil && ip != nil && ip.IsLoopback() && !forwarded(r.Header)
+	return loopbackPeer(r) && !forwarded(r.Header)
 }
 
 // loopbackTrust accepts a direct loopback peer addressing the server by a

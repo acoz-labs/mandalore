@@ -466,7 +466,9 @@ address. `link` itself is unchanged. The note sits beside `link` in
 `puck_save`, `puck_render`, `chaincode_capture`, `attachment_save` and `get`,
 and once at the top of `search` (with puck hits) and `bounty_prime` (with
 pucks). It appears only under `loopback-trust`, until a passkey for
-`public_url`'s host is enrolled, and counts against every byte budget.
+`public_url`'s host is enrolled, and counts against every byte budget. From
+3.8, with `pages_url` set, links and the passkey's host are `pages_url`'s, and
+a passkey that doesn't record its host gets a note that the link may not open.
 
 A session start that names its `bounty` also gets a line for that
 bounty's open upkeep proposals, and one for the signet-wide ones, while

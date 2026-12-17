@@ -51,8 +51,9 @@ type ceremony struct {
 // protection on MCP; authServer adds those.
 type ownerServer struct {
 	owner  string      // the passkey's display name
-	origin string      // public_url
+	origin string      // Config.pagesOrigin
 	cookie http.Cookie // the session cookie's name and Secure attribute
+	bound  string      // pages_url, which its sessions' hashes cover, or empty
 	// trusted says MCP on this origin takes loopback requests with no token
 	// (auth loopback-trust), so the pages' policies keep their script off it.
 	trusted   bool
@@ -71,12 +72,12 @@ func newOwnerServer(c Config, state *serverdb.Store, now func() time.Time) (*own
 	if err != nil {
 		return nil, err
 	}
-	public, _ := url.Parse(c.PublicURL)
-	w, err := webauthn.New(&webauthn.Config{RPID: public.Hostname(), RPDisplayName: "Mandalore", RPOrigins: []string{c.origin()}})
+	own, _ := url.Parse(c.pagesOrigin())
+	w, err := webauthn.New(&webauthn.Config{RPID: own.Hostname(), RPDisplayName: "Mandalore", RPOrigins: []string{c.pagesOrigin()}})
 	if err != nil {
 		return nil, errors.New("public_url cannot serve passkeys")
 	}
-	o := &ownerServer{owner: c.Owner.Name, origin: c.origin(), cookie: ownerCookie(public), trusted: c.auth() == AuthLoopbackTrust, store: store, state: state, webauthn: w, now: now, ceremonies: map[string]*ceremony{}}
+	o := &ownerServer{owner: c.Owner.Name, origin: c.pagesOrigin(), cookie: ownerCookie(own), bound: c.PagesURL, trusted: c.auth() == AuthLoopbackTrust, store: store, state: state, webauthn: w, now: now, ceremonies: map[string]*ceremony{}}
 	o.endpoints = map[string]http.Handler{
 		"/owner/enroll":          http.HandlerFunc(o.enrollPage),
 		"/owner/register/begin":  http.HandlerFunc(o.registerBegin),
@@ -88,17 +89,17 @@ func newOwnerServer(c Config, state *serverdb.Store, now func() time.Time) (*own
 	return o, nil
 }
 
-// ownerCookie is the session cookie's name and Secure attribute for a
-// public_url. Safari keeps no Secure cookie from http://localhost (#428), so
+// ownerCookie is the session cookie's name and Secure attribute for an
+// owner origin. Safari keeps no Secure cookie from http://localhost (#428), so
 // plain http on loopback, and only that, goes without Secure and the __Host-
 // prefix that needs it. Browsers send a localhost cookie to every port, so
 // the name carries this server's: two servers don't sign each other out.
-func ownerCookie(public *url.URL) http.Cookie {
-	if public.Scheme != "http" || !loopbackHost(public.Hostname()) {
+func ownerCookie(own *url.URL) http.Cookie {
+	if own.Scheme != "http" || !loopbackHost(own.Hostname()) {
 		return http.Cookie{Name: sessionCookie, Secure: true}
 	}
 	name := "mandalore-owner"
-	if port := public.Port(); port != "" {
+	if port := own.Port(); port != "" {
 		name += "-" + port
 	}
 	return http.Cookie{Name: name}
@@ -173,7 +174,7 @@ func EnrollOwner(c Config, replace bool) (string, time.Time, error) {
 	})
 	// The token travels in the fragment, which browsers never send to the
 	// server or a proxy in front of it.
-	return c.origin() + "/owner/enroll#" + token, expires, err
+	return c.pagesOrigin() + "/owner/enroll#" + token, expires, err
 }
 
 func (o *ownerServer) user() (ownerUser, error) {
@@ -186,12 +187,12 @@ func (o *ownerServer) user() (ownerUser, error) {
 	return u, err
 }
 
-// enrolled reports whether a passkey for public_url's host is enrolled, and
-// whether one is only for another host, as after public_url moved. A passkey
-// keeps its registration's client data, which names the origin; one without
-// it counts as enrolled.
-func (o *ownerServer) enrolled() (here, elsewhere bool, err error) {
-	public, _ := url.Parse(o.origin)
+// enrolled reports whether a passkey for the owner origin's host is
+// enrolled, and whether one is only for another host, as after the origin
+// moved. A passkey keeps its registration's client data, which names the
+// origin; one without it may be for either.
+func (o *ownerServer) enrolled() (here, elsewhere, unknown bool, err error) {
+	own, _ := url.Parse(o.origin)
 	err = o.store.view(func(st *oauthState) error {
 		for _, c := range st.Owner.Credentials {
 			var data struct {
@@ -199,20 +200,33 @@ func (o *ownerServer) enrolled() (here, elsewhere bool, err error) {
 			}
 			_ = json.Unmarshal(c.Attestation.ClientDataJSON, &data)
 			u, err := url.Parse(data.Origin)
-			if err != nil || u.Hostname() == "" || strings.EqualFold(u.Hostname(), public.Hostname()) {
+			switch {
+			case err != nil || u.Hostname() == "":
+				unknown = true
+			case strings.EqualFold(u.Hostname(), own.Hostname()):
 				here = true
-			} else {
+			default:
 				elsewhere = true
 			}
 		}
 		return nil
 	})
-	return here, elsewhere, err
+	return here, elsewhere, unknown, err
 }
 
 // csrfFor derives a session's CSRF token from its cookie value, so a
 // restarted server can render it; server.db holds only hashes of both.
 func csrfFor(cookie string) string { return hashSecret("csrf\x00" + cookie) }
+
+// sessionHash is a session's key in server.db. With pages_url set it covers
+// that origin, so a cookie value taken at one origin opens nothing at
+// another. Unset, it is 3.7's, and its sessions continue.
+func (o *ownerServer) sessionHash(cookie string) string {
+	if o.bound == "" {
+		return hashSecret(cookie)
+	}
+	return hashSecret(o.bound + "\x00" + cookie)
+}
 
 // session returns the owner session named by the request's cookie, if any.
 // Sessions live in server.db, so they outlast a restart.
@@ -226,7 +240,7 @@ func (o *ownerServer) session(r *http.Request) *ownerSession {
 		csrf := csrfFor(cookie.Value)
 		var expires int64
 		err := o.state.DB.Reader.QueryRowContext(bg, "SELECT expires_at FROM owner_sessions WHERE session_hash = ? AND csrf_hash = ?",
-			hashSecret(cookie.Value), hashSecret(csrf)).Scan(&expires)
+			o.sessionHash(cookie.Value), hashSecret(csrf)).Scan(&expires)
 		if err == nil && o.now().Before(time.Unix(0, expires)) {
 			return &ownerSession{csrf: csrf, expires: time.Unix(0, expires)}
 		}
@@ -260,7 +274,7 @@ func (o *ownerServer) startSession(w http.ResponseWriter, credential []byte) err
 			return err
 		}
 		_, err := tx.ExecContext(bg, "INSERT INTO owner_sessions (session_hash, csrf_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
-			hashSecret(value), hashSecret(csrfFor(value)), now.UnixNano(), now.Add(sessionTTL).UnixNano())
+			o.sessionHash(value), hashSecret(csrfFor(value)), now.UnixNano(), now.Add(sessionTTL).UnixNano())
 		return err
 	})
 	if err != nil {

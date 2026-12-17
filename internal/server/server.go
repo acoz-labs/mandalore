@@ -412,16 +412,27 @@ func (s *Server) wait() {
 	s.observing.Wait()
 }
 
-func (s *Server) Handler() http.Handler {
+// bounded wraps a listener's routes: a refusal closes a connection whose
+// body it left unread, and nothing is cached unless a route says so.
+func bounded(routes http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := &readMark{ReadCloser: r.Body}
 		r.Body = body
 		// A request has a body to drain if it declares one or sends it
 		// chunked; GETs and the like don't.
 		refusal := &closeOnRefusal{ResponseWriter: w, body: body, hasBody: r.ContentLength != 0}
-		w = refusal
 		defer refusal.finish()
-		w.Header().Set("Cache-Control", "no-store")
+		refusal.Header().Set("Cache-Control", "no-store")
+		routes(refusal, r)
+	})
+}
+
+// Handler serves listen.
+func (s *Server) Handler() http.Handler {
+	return bounded(func(w http.ResponseWriter, r *http.Request) {
+		if s.config.PagesURL != "" && !s.besidePages(w, r) {
+			return
+		}
 		if r.URL.Path == "/healthz" {
 			if !boundUnauthenticated(w, r) {
 				return
@@ -565,20 +576,62 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.config.PagesListen == "" {
+		return s.serveOn(ctx, listener, nil)
+	}
+	pages, err := net.Listen("tcp", s.config.PagesListen)
+	if err != nil {
+		listener.Close()
+		return fmt.Errorf("%w: %v", ErrPagesListen, err)
+	}
+	return s.serveOn(ctx, listener, pages)
+}
+
+// closeRest closes the servers once one's Serve has returned, and waits for
+// the others' to. Closing a server whose Serve hasn't begun doesn't close its
+// port; Serve does, when it runs.
+func closeRest(servers []*http.Server, served <-chan error) {
+	for _, server := range servers {
+		_ = server.Close()
+	}
+	for range servers[1:] {
+		<-served
+	}
+}
+
+// serveOn is Run on open listeners: listen's, and pages_listen's or nil.
+func (s *Server) serveOn(ctx context.Context, listener, pages net.Listener) error {
+	servers, listeners := []*http.Server{s.httpServer()}, []net.Listener{listener}
+	if pages != nil {
+		servers, listeners = append(servers, newHTTPServer(s.pagesHandler())), append(listeners, pages)
+	}
 	delivery, stop := context.WithCancel(context.Background())
 	defer stop()
 	s.Start(delivery)
-	server := s.httpServer()
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
+	served := make(chan error, len(servers))
+	for i, server := range servers {
+		go func() { served <- server.Serve(listeners[i]) }()
+	}
 	s.log.Printf("serving %d signet(s) on %s", len(s.signets), s.config.Listen)
+	if pages != nil {
+		s.log.Printf("serving the owner's pages for %s on %s", s.config.PagesURL, s.config.PagesListen)
+	}
+	var err error
 	select {
 	case err = <-served:
+		// One port without the other isn't served.
+		closeRest(servers, served)
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		// Open pages' event streams never go idle by themselves.
 		s.pages.CloseAll()
-		err = server.Shutdown(shutdown)
+		errs := make([]error, len(servers))
+		var ending sync.WaitGroup
+		for i, server := range servers {
+			ending.Go(func() { errs[i] = server.Shutdown(shutdown) })
+		}
+		ending.Wait()
+		err = errors.Join(errs...)
 		cancel()
 	}
 	stop()

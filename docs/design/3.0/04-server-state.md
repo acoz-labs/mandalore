@@ -33,7 +33,7 @@ CREATE TABLE owner_enrollments (      -- pending one-time enrollment links
 ) STRICT;
 
 CREATE TABLE owner_sessions (
-  session_hash TEXT PRIMARY KEY,      -- sha256 of the cookie value
+  session_hash TEXT PRIMARY KEY,      -- sha256 of the cookie value; from 3.8, with pages_url set, of both
   csrf_hash    TEXT NOT NULL,
   created_at   INTEGER NOT NULL,
   expires_at   INTEGER NOT NULL
