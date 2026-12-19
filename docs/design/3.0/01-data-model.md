@@ -1,5 +1,10 @@
 # 1. Data model
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 Each signet becomes one SQLite database, `signet.db`, holding every kind of
 item in typed tables, with history kept as append-only rows and one
 provenance row behind every write. Server state (OAuth, installations,

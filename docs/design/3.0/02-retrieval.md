@@ -1,5 +1,10 @@
 # 2. Retrieval
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 3.0 searches every item two ways, keyword search with SQLite FTS5 and
 meaning search with a local embedding model, and fuses the two lists by
 reciprocal rank fusion (*as built, adopted items are keyword-only and

@@ -7,6 +7,11 @@ source: 'acoz-labs/mandalore at 4978055 (2.5.1)'
 
 # Mandalore 3.0 design
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 Mandalore 3.0 replaces the Git-backed signet with one SQLite database per
 signet and widens it from memory into everything agents share with their
 user: memory, bounties and their working files, pages for the human

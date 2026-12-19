@@ -1,5 +1,10 @@
 # 12. Chain codes
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 A chain code is a read-only snapshot of an outside source an answer relied
 on (a web page, a file, a PDF, a screenshot) with its provenance, kept so
 records and pucks can cite it. Agents capture one with `chaincode_capture`,

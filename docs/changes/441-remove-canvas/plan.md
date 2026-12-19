@@ -461,6 +461,25 @@ Exceptions to criterion 7 are listed under Proof.
 - `bin/check-current-docs`: any rule about plugin or board wording that
   becomes moot is reviewed. No rule is loosened.
 - `docs/releases/4.0.0.md` (new) and `VERSION` 4.0.0.
+- As built (stage D): the server reference's board-page section becomes
+  "Owner pages", covering `/c/` and `/b/` and their policies; the
+  development guide's browser-test and vendored-Excalidraw sections go
+  with the tools they described; the tunnel guide drops `/p/` and `/h/`
+  from its allowlist rule. The version mentions that 3.8.0's release PR
+  moved (README, setup, deployment, the server's Docker tag) name 4.0.0.
+  The roadmap's link to the GitHub Project says "project", not "board",
+  so the sweep needs no new filter phrase. Lessons go when they only
+  taught the canvas (Excalidraw's behaviour, the board page's sync, the
+  board text timing and browser checks); lessons that still teach
+  something lose their canvas detail (the window-route check, the
+  rasterizer budget, the golden-file transform, now `withoutPucks`). The
+  hand-rollback and `tablesAddedBy` lessons are rewritten for
+  `signettest.RollBack` and `CreateAt`, and three lessons from this job
+  are added: run a step that writes authored items through `CheckDB`,
+  order migration output by content rather than same-millisecond IDs, and
+  check the licence of the exact font file shipped.
+  The release notes' evidence section is filled from posted evidence
+  after acceptance, as for 3.8.0.
 
 ## Order of work
 

@@ -17,7 +17,7 @@ fits itself from the Creed, the server's own description of what it offers
 and when to call it. If the server is unreachable, agents carry on without
 memory (fail open).
 
-The latest release is [3.8.0](docs/releases/3.8.0.md). It is the
+The latest release is [4.0.0](docs/releases/4.0.0.md). It is the
 memory-only successor to [My Friday](https://github.com/acoz-labs/my-friday);
 the [release records](docs/releases/) keep the history of 1.x and 2.x.
 
@@ -25,16 +25,14 @@ the [release records](docs/releases/) keep the history of 1.x and 2.x.
 
 - **Mandalore**: the application and its CLI and server, `mandalore`.
 - **Signet**: your private memory bank, one `signet.db`, which also holds
-  its journal, bounties, pucks, attachments, chain codes and adopted items.
+  its journal, bounties, attachments, chain codes and adopted items.
   `signet` is a suggested name, not a required one.
 - **Record** and **journal**: a remembered fact, preference, decision or
   procedure, with its revisions; and short entries on what happened, the
   **mission log**.
 - **Bounty**: a named topic an agent primes on in one call.
-- **Puck**: a bounty's canvas, one Excalidraw board you and your agents
-  draw on together, shown to you live on the **holotable**.
 - **Chain code**: a read-only snapshot of an outside source that a record
-  or puck cites.
+  cites.
 - **Foundling**: an outside knowledge source; adopting one brings its items
   into the signet, read-only.
 - **The Creed**: Mandalore's description of itself and of what a harness
@@ -58,15 +56,15 @@ portability is not included.
 
 ## Install
 
-The [3.8.0 release notes](docs/releases/3.8.0.md#installing-380) repeat
+The [4.0.0 release notes](docs/releases/4.0.0.md#installing-400) repeat
 these install steps and the connection steps below.
 
 1. **Get `mandalore`** with the release's bootstrap, which checks the
    binary against the release's checksums before running it:
 
    ```sh
-   curl -fsSLO https://github.com/acoz-labs/mandalore/releases/download/v3.8.0/install.sh
-   sh install.sh 3.8.0
+   curl -fsSLO https://github.com/acoz-labs/mandalore/releases/download/v4.0.0/install.sh
+   sh install.sh 4.0.0
    ```
 
    Or build the server image from `packaging/server`
