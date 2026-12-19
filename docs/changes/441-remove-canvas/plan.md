@@ -34,49 +34,104 @@ rest.
   - **`<name>.md`, always written.** It has a title line and a line naming
     the old puck ID, plus "archived" when the puck was archived. Then
     comes a heading per block in position order:
-    - an html block's HTML, in a fenced `html` block;
+    - an html block's HTML, in a fenced `html` block whose fence is one
+      backtick longer than the longest run of backticks in the HTML, and
+      at least three (L4);
     - a record block's record ID and the summary of its latest revision;
-    - a board's file name;
+    - a board's file name, then the board's text: each live text
+      element's text, each frame's name and each element's link, in index
+      order (L1). This is what keeps a converted board findable: the
+      Markdown file's text is stored as its attachment text, which search
+      indexes, while `.excalidraw` isn't a type text extraction reads;
+    - for a split board (see Size cap), a table of each image's fileId
+      and the attachment that holds it, and how to put them back: in
+      Excalidraw, open the `.excalidraw` file and drop each image onto
+      its placeholder, or add the image to the file's `files` map under
+      its fileId as a data URL;
     - under each block, the citations of the version converted, each with
       its chain code ID, title, locator and quote. Block citations go with
       the citations rebuild, so the Markdown is where their locators and
-      quotes survive.
+      quotes survive;
+    - a final section listing every attachment made from the puck, each
+      with its ID and name (the journal entry points here, M3).
   - **`<name>.excalidraw`**, Excalidraw's own file format: `type`
     `excalidraw`, `version` 2, the live elements in fractional `index`
     order and a `files` map. Media type `application/vnd.excalidraw+json`.
     An empty board still gets a file, so a converted canvas always shows
     up.
   - **A retired board** becomes `<name> (board <block ID>, retired).excalidraw`.
-- **Size cap (ruling round 1, 4).** Images are embedded in the
-  `.excalidraw` file as data URLs while the whole file stays within the
-  attachment tool's 8 MiB (`MaxAttachmentBytes`). Past that, each image
-  the board uses becomes an attachment of its own,
-  `<name> image <fileId>.<ext>`, with the image's own media type. The
-  `.excalidraw` file then omits those images from `files`. Each image
-  element instead carries `customData.mandalore_attachment`, holding that
-  attachment's ID and name, and the Markdown file names it too. The
-  image's bytes are already in the store, so this adds no new bytes.
-  - A full board's elements alone can reach 8 MiB (the store's
-    `MaxBoardBytes`), so the elements-only file can pass 8 MiB by its
-    wrapper. The 8 MiB is what the tool carries in one request, not a
-    store limit. Migration-made files are bounded by the store's blob
-    limit (25 MiB by default) instead.
-  - A file over that is impossible under 3.x's caps. If one is found
+- **Size cap (ruling round 1, 4; review M1).** The bound is
+  `DefaultMaxBlobBytes`, 25 MiB. A schema step receives only the
+  transaction and can't see an owner's configured blob limit, so it uses
+  this fixed bound, and the tests test it. The 8 MiB `MaxAttachmentBytes`
+  is what the attachment tool carries in one request, not a store limit,
+  so it plays no part.
+  - **Embedded up to the bound.** A board's `.excalidraw` file holds its
+    images as data URLs in `files` while the whole file is at most 25 MiB.
+  - **Split past it.** Past 25 MiB, each image the board uses is stored as
+    an attachment instead, and the file's `files` map omits it. Each image
+    element keeps its fileId, position, crop and other fields, and gains
+    `customData.mandalore_attachment` with that attachment's ID and name
+    (any other `customData` is kept). Excalidraw 0.18 draws an image
+    element whose file is missing as a placeholder. The Markdown file maps
+    fileIds to attachments and says how to put them back.
+  - **One image attachment per (puck, fileId).** Excalidraw derives a
+    fileId from the image's content, so a live and a retired board of one
+    puck can hold the same image. The step makes one image attachment for
+    each fileId a puck's split boards use, and every split board of that
+    puck refers to it. Pucks are converted separately, so boards in
+    different pucks get different attachments (and different names,
+    because the names start from the puck's).
+  - **The media type comes from the bytes.** `board_files` stores none, so
+    the step sniffs each image with the same detection `/b/` uses
+    (PNG, JPEG, GIF or WebP), and the extension follows: `.png`, `.jpg`,
+    `.gif`, `.webp`. 3.x refused any other image (`board.CheckFile`), so
+    other bytes can only come from a damaged or hand-edited signet. They
+    are kept as `application/octet-stream` with `.bin`, and `/b/` serves
+    them as a download. Embedded data URLs use the sniffed type too.
+  - **No new bytes.** An image attachment names the image's existing blob.
+  - **The elements alone past the bound** can't happen under 3.x's caps:
+    `MaxBoardBytes` holds a board's live elements to 8 MiB. If it happens
     anyway, the step fails, naming the puck, and nothing is dropped,
     because the step is one transaction.
-  - Nothing is ever truncated.
+  - **Nothing is ever truncated.**
+  - **Proof that Excalidraw takes a split file.** Excalidraw leaves the
+    repository in step 3, so this check runs at push A, while the vendored
+    package is still present: a split `.excalidraw` made by the step goes
+    through its `restoreElements`, and the image elements and their
+    `customData` survive. The script and its output are posted on the PR.
+    The check can't stay in `bin/ci`, because 4.0 removes Excalidraw.
 
   The PR states this choice.
-- **File names (ruling round 1, 4).**
+- **File names (ruling round 1, 4; review M2).**
   - A name starts from the puck's title. Control, format and separator
     characters are dropped, as attachment names refuse them, and
-    `/ \ : * ? " < > |` become spaces. Runs of spaces collapse, leading
-    and trailing dots and spaces go, and the result is cut at 200 bytes
-    on a UTF-8 boundary.
+    `/ \ : * ? " < > |` become spaces. Runs of spaces collapse, and
+    leading and trailing dots and spaces go.
   - An empty result falls back to the puck ID.
   - When two pucks in one bounty end with the same name (compared without
-    case), each gets ` (<puck ID>)` appended.
-  - Tests cover a title that empties and a shared title.
+    case, before the cut below), each gets ` (<puck ID>)` appended.
+  - Each file adds a suffix to that stem:
+    - `.md`;
+    - `.excalidraw`;
+    - ` (board <block ID>, retired).excalidraw`;
+    - ` image <fileId>.<ext>`, where a fileId is at most 128 bytes, as
+      3.x accepted;
+    - ` source <chain code ID><ext>`.
+  - **The 256-byte budget comes first.** For each puck, the step takes the
+    longest suffix any of its files needs, the ` (<puck ID>)` part
+    included, and cuts the title part to 256 bytes minus that, on a UTF-8
+    boundary. With a 128-byte fileId the title part keeps at least 80
+    bytes. Every name is then checked with the attachment name rules, and
+    a failure fails the step, naming the puck. That can't happen once the
+    budget holds, but the step never writes a name the API would refuse.
+  - Tests cover:
+    - a title that empties;
+    - a shared title;
+    - the worst case: a 256-byte multibyte title on a deduplicated puck,
+      with a retired board, a split board with a 128-byte fileId and a
+      source copy. Every name is at most 256 bytes, passes the attachment
+      name rules and is distinct.
 - **Chain codes cited only by a puck (ruling round 2, 3).** Each chain
   code that meets all three conditions below is copied into the puck's
   bounty as an attachment, `<name> source <chain code ID><ext>`:
@@ -85,18 +140,38 @@ rest.
   - no current, non-withdrawn record revision cites it (the record half
     of `citedBy`).
 
+  A hidden chain code (`chaincode_hides`) is copied the same way (L5).
   The attachment holds the chain code's captured file (its blob and media
-  type) with its extracted text as the attachment's text. A chain code
-  with text and no file gets a `.txt` attachment instead. The Markdown
+  type) with its extracted text as the attachment's text. The extension
+  comes from a fixed table of the media types a capture can have, and
+  `.bin` otherwise. A chain code with text and no file gets a `.txt`
+  attachment instead. A chain code with neither, such as a bare bookmark,
+  gets no attachment: the Markdown file names it with its title and URL
+  (L5). The Markdown
   file and the journal entry name each copy. The chain code itself is
   left to the normal audit rules, with no special case. It reuses the
   stored blob, so the size cap can't bite. The test uses a chain code
   that only a board cites.
-- **Journal entry per puck (criterion 3, ruling round 1, 4).** Each puck
-  gets one entry in the puck's scope, of kind `canvas_removed`. It names
-  the old puck ID and title, says whether the puck was archived, and lists
-  every attachment made from the puck with ID and name: retired blocks,
-  separate images and source copies included.
+- **Journal entry per puck (criterion 3, rulings round 1, 4 and Q5;
+  review M3).**
+  Each puck gets one entry in the puck's scope, of kind
+  `canvas_removed`, whose summary always fits the 4,096-byte cap
+  (`MaxJournalSummaryBytes`):
+  - It names the old puck ID, the title (cut to 200 bytes on a UTF-8
+    boundary) and whether the puck was archived.
+  - It lists every attachment made from the puck by ID only, the Markdown
+    file first: retired blocks, separate images and source copies
+    included. The Markdown file gives each ID with its name. IDs are about
+    31 bytes, so about 120 fit.
+  - If the full list doesn't fit, the entry lists the Markdown file, the
+    boards and the source copies by ID, and gives the number of image
+    attachments, saying each is listed by ID and name in the Markdown file.
+    So it stays one entry within the cap, and every attachment is reached
+    from it. The requester approved this form (question 5). No entry is
+    ever written over 4,096 bytes.
+  - Tests cover a board with 40 images (the full list) and one with 200
+    (the short form). Both are within 4,096 bytes and read through the
+    journal API.
 - **Schema (ruling round 2, 1).**
   - `citations` is rebuilt without `block_version_id`: a column whose
     foreign key names a dropped table is a trap. Only revision citations
@@ -160,8 +235,10 @@ Exceptions to criterion 7 are listed under Proof.
   - Step 1's blob trigger keeps its frozen definition, as `liveBlobV1`.
   - A current `liveBlob` without the board clause serves the sweep, the
     served-blob check and step 13's recreated trigger.
-  - `HistoryTables()` and `TablesAddedAfter` drop the canvas tables, and
-    the canvas ID prefixes go from `ids.go`'s list for new IDs.
+  - `HistoryTables()` and `TablesAddedAfter` drop the canvas tables.
+  - `ids.go` drops the `puck` prefix. It keeps `blk`, `pv` and `bv`,
+    because steps 7 and 11 still make those IDs when a 3.x signet
+    upgrades; their comment says so without naming the canvas.
 - `internal/signetdb/blobs.go`: the sweep and `ServedBlob` stop naming
   `board_files` and `board_elements`.
 - `internal/signetdb/one_canvas.go`: kept as 3.x migration code. Step 11
@@ -197,10 +274,13 @@ Exceptions to criterion 7 are listed under Proof.
       puck;
     - an archived puck and its successor sharing a title in one bounty;
     - a title made only of characters a file name can't hold.
-  - The droid half, also at v3.8.0, builds the board text, queues a
-    findability job through v3.8.0's planner, leases one and reports a
-    board label on another. The fixture then holds a queued job, a leased
-    job and a puck label row.
+  - The droid half, also at v3.8.0, builds the board text, then queues,
+    leases and reports a findability job that labels one board piece, and
+    a day later queues and leases a second one. The fixture then holds a
+    finished job, a leased job and a board label row. v3.8.0 queues one
+    findability job at a time, so a queued job can't stand beside the
+    leased one. The step 13 tests cover a queued job by setting the leased
+    job back to queued in a copy of the fixture, labelled as planted.
   - It then exports with v3.8.0's `signet export`.
 - `internal/signetdb/testdata/v3.8.0-pucks/` (new): the generator tests,
   `signet.db.gz`, `ids.json` and `signet.tar.zst`, all synthetic.
@@ -306,24 +386,34 @@ push C step 5, push D step 6.
 2. **Conversion.** `RemoveCanvas` and its tests at the signetdb level,
    exported like `OneCanvas` but not yet in `Kind.Steps`. Inside its one
    transaction it works in this order:
-   1. Read the pucks and blocks; build the files.
+   1. Read the pucks and blocks; build the files. With no pucks, nothing in
+      steps 2 and 3 runs, and the step reads no `server_device_id` (L3):
+      `Create` runs step 13 on a new signet before `signet_meta` has one,
+      as `retireTodoBlocks` already allows for.
    2. Insert blobs, attachments, versions, attachment text and item IDs,
       under one system write.
    3. Write the journal entries.
    4. Expire the findability jobs.
    5. Delete puck search rows (with their FTS deletes), embeddings,
-      embed-queue entries, puck and block item IDs, `puck_save` requests,
-      and board and html label rows.
-   6. Rebuild `citations`.
-   7. Mark the board images no attachment names as unreferenced, so the
+      embed-queue entries, puck and block item IDs, and `puck_save`
+      requests.
+   6. Delete the board and html label rows from `context_labels`. It is a
+      step 1 history table, so its `no_delete` trigger is dropped for the
+      delete and recreated with its exact step 1 text straight after (M5).
+   7. Rebuild `citations`, recreating its indexes, its `no_update` and
+      `no_delete` triggers and its key guard.
+   8. Mark the board images no attachment names as unreferenced, so the
       30-day sweep clock starts.
-   8. Recreate `blobs_sweep_only` with the current `liveBlob`, and drop
+   9. Recreate `blobs_sweep_only` with the current `liveBlob`, and drop
       the board mark triggers.
-   9. Drop each canvas table's triggers, indexes and table, children
-      first: `board_text_dirty`, `puck_ref_elements`, `puck_refs`,
-      `board_files`, `board_changes`, `board_elements`, `puck_sequences`,
-      `block_versions`, `puck_blocks`, `puck_versions`, `pucks`.
-   10. Record the counts in `signet_meta`.
+   10. Drop each canvas table's triggers, indexes and table, children
+       first: `board_text_dirty`, `puck_ref_elements`, `puck_refs`,
+       `board_files`, `board_changes`, `board_elements`, `puck_sequences`,
+       `block_versions`, `puck_blocks`, `puck_versions`, `pucks`.
+   11. Record the counts in `signet_meta`.
+
+   Push A also carries the Excalidraw check on a split file (Decisions,
+   Size cap), run while the vendored package is still present.
 3. **Server surface.** Remove the tools, routes and output. Move `/c/` out
    of the holotable package and retarget the criterion 2 tests. Delete the
    holotable, `web/holotable`, the bin scripts, their `bin/ci` steps, the
@@ -388,9 +478,9 @@ From the reviewer's prep, each by name:
    stylesheet is inlined. The page policy may tighten, never loosen. The
    browser harness and `TestChaincodePage` follow the move.
 4. **Cookie, loopback-trust, `pages_url` and link-note tests target `/p/`**
-   or use `puck_save`. Each is retargeted to `/c/`, `/b/` or `/owner/`;
-   Proof lists them. A test that only covered a canvas route is deleted,
-   and the PR names it.
+   or use `puck_save`. The table under Proof, criterion 2, maps each one to
+   its new route, or names it for deletion with the reason. The code review
+   checks the diff against that table.
 5. **Chain codes cited only by a puck** are copied as attachments, as the
    round 2 ruling says.
 6. **Queued or leased findability jobs** with puck items are expired. A
@@ -408,9 +498,9 @@ Others:
   `user_version` is 13. Each attempt writes a full-size snapshot, which
   the release notes say.
 - **Memory and time in one transaction.** One board's files are built at a
-  time. The largest possible board (8 MiB of elements, embedded images up
-  to 8 MiB) holds tens of MiB at once. Step 5 times the fixture's
-  migration, and the oversized-board test's.
+  time. The largest embedded file is 25 MiB, so a board holds a few times
+  that at once, while its images are read and encoded. Step 5 times the
+  fixture's migration and the oversized-board test's.
 - **Readers opened before the step** keep the old schema. The upgrade runs
   before the server serves, as today.
 - **Downgrade.** 3.8.0 refuses a schema 13 signet as newer. Rollback is
@@ -432,7 +522,15 @@ Others:
   - migration-made attachment names pass `checkAttachmentName`, and a
     hostile title can't make a path;
   - copied HTML lands only inside a Markdown fence and is never served as
-    HTML. Attachments download from `/b/` with the file policy.
+    HTML. `/b/` shows only bytes that sniff as PNG, JPEG, GIF or WebP
+    inline, and serves everything else as an `application/octet-stream`
+    download under the file policy, so converted HTML, Markdown,
+    `.excalidraw` files and HTML chain-code snapshots can't run on the
+    owner's origin. This stays as it is;
+  - image media types come from sniffing the bytes, never from a stored
+    or claimed type;
+  - every history table keeps refusing UPDATE and DELETE after step 13,
+    and every guarded table keeps refusing replacement (M5).
 - **Hidden dependents of the dropped tables.** The FK check, a sweep, a
   drill, an export, an import and `CheckDB` all run on the migrated
   fixture. So does a `sqlite_master` scan for the dropped table names,
@@ -456,28 +554,51 @@ synthetic.
     citations it held before.
   - The referencing records keep their text and revisions, and their
     revision citations stay.
-  - `CheckDB` is clean, a blob sweep runs, an export runs, and the
-    converted text is found by `search`.
+  - `CheckDB` is clean, a blob sweep runs, and an export runs.
+  - `search` finds a converted board by its label text and by a frame's
+    name, through the Markdown file's attachment text (L1).
+  - After step 13, every table `HistoryTables()` lists refuses UPDATE and
+    DELETE, and every guarded table refuses a replacing INSERT, including
+    `citations` and `context_labels` (M5).
 - **Criterion 3, the 3.4.0 fixture** through steps 11, 12 and 13.
 - **Criterion 3, a planted todos block** in a copy of the fixture,
   labelled as planted in the test.
 - **Criterion 3, oversized board.** A board planted in a copy of the
-  fixture with elements and images totalling over 8 MiB, labelled as
-  planted. Every image survives as its own attachment, byte for byte, and
-  each image element names its attachment.
-- **Criterion 3, failure.** A test hook lowers the limit so the elements
-  alone don't fit. The open fails, naming the puck, and the signet is left
+  fixture, labelled as planted, whose elements and images come to more
+  than `DefaultMaxBlobBytes` (25 MiB) once embedded. It shares one image
+  with a retired board of the same puck. Then:
+  - every image survives byte for byte, as one attachment per fileId for
+    the puck, with its sniffed media type;
+  - each image element keeps its fields and names its attachment in
+    `customData`;
+  - the Markdown file maps each fileId to its attachment.
+
+  A board just under the bound stays embedded.
+- **Criterion 3, failure.** A board planted with more than 25 MiB of
+  elements alone fails the open, naming the puck, and leaves the signet
   at schema 12 with every canvas row intact.
+- **Journal entries.** A puck with a 40-image split board gets the full ID
+  list, and one with 200 images gets the short form. Both are at most
+  4,096 bytes and read through the journal API.
+- **Markdown fences.** An html block whose HTML holds a run of four
+  backticks is fenced with five, and the file renders it intact (L4).
+- **New signet.** `Create` runs step 13 with no pucks and no
+  `server_device_id` and succeeds. No trigger, index or view in the new
+  signet names a dropped table (L3).
 - **Criterion 3, rerun and interruption.** A run cancelled partway, by a
   hook that fails after the drops begin, leaves schema 12 intact. The next
   open converts exactly once: one journal entry per puck, no duplicate
   attachments. Opening the converted signet again changes nothing.
 - **File names.** A title that empties falls back to the puck ID, a shared
   title in one bounty gives distinct names, and a hostile title
-  (`../`, controls, bidi marks) gives a valid relative name.
+  (`../`, controls, bidi marks) gives a valid relative name. The worst
+  case under Decisions, File names, keeps every name within 256 bytes,
+  valid and distinct (M2).
 - **Chain code cited only by a board** gets a source copy named in the
   Markdown and the journal entry. A chain code also cited by a record
-  doesn't.
+  doesn't. A hidden one cited only by a board is copied too. A bookmark
+  with no text and no file gets no attachment and is named in the
+  Markdown with its URL (L5).
 - **Criterion 4.** A 4.0 export has no canvas table. Importing the 3.8.0
   and 3.4.0 exports converts them, matching the in-place upgrade.
 - **Criterion 6.** A queued or leased puck job is expired, and a held
@@ -498,21 +619,60 @@ synthetic.
   - `/p/…` and `/h/…` return 404 on both listeners, signed in and signed
     out, including the old `/events`, `/edits`, `/render.svg`,
     `/render.png` and `/records/` paths.
-  - These keep or gain tests:
-    - `/b/`: `TestBlobDownloads` and `TestStoredFileThroughTheProxy`;
-    - `/c/`: `TestChaincodePage`, retargeted from the holotable template
-      with its policy asserted;
-    - `/owner/*`: the oauth owner tests;
-    - `/creed`: `TestCreedPage`;
-    - the plain-http localhost cookie and the planted cookie:
-      `TestOwnerCookieRule` and `TestPlantedCookieDoesNotSignOut`, on
-      `/c/`;
-    - loopback-trust: `TestLoopbackOwnerPages` and its siblings, on `/c/`
-      and `/b/`;
-    - `pages_url` and `pages_listen`: the pages-port tests that used
-      `/p/`, on `/c/` and `/b/`;
-    - link notes on returned `/b/` and `/c/` links: the link-note table,
-      driven by `attachment_save` and chain-code saves.
+  - What stays keeps its tests: `/b/` (`TestBlobDownloads`,
+    `TestStoredFileThroughTheProxy`), `/c/` (`TestChaincodePage`, its
+    policy asserted exactly), `/owner/*` (the oauth owner tests) and
+    `/creed` (`TestCreedPage`), each run as in 3.8.0.
+  - Every test in `internal/server` that touched `/p/` or `/h/` or used
+    `puck_save` is in this table (M4), with its new route or its deletion
+    and the reason. The helper `signedIn`, which opened a `/p/` page,
+    opens a `/c/` page instead. It is how the plain-http localhost
+    cookie's sign-in is exercised. `TestOwnerCookieRule` is a unit test of
+    the cookie rule that never used a page, and stays as it is.
+
+    | Test | After 4.0 |
+    |---|---|
+    | `TestLoopbackOwnerPages` | `/c/` and `/b/`, signed in through `signedIn` over plain http on localhost: the 3.7.0 cookie |
+    | `TestLoopbackOwnerGate` | `/c/` and `/b/` |
+    | `TestLoopbackPageRefusals` | GETs on `/c/`; the refused POSTs move from `/p/…/edits` to `/owner/register/begin` |
+    | `TestLoopbackPageHeaders` | the `/owner`, `/creed` and `/c/` rows stay; the board page's row goes, with its page |
+    | `TestLoopbackRedirect` | `/c/` |
+    | `TestLoopbackIPPublicURL` | `/c/` |
+    | `TestPlantedCookieDoesNotSignOut` | `/c/` |
+    | `TestSwitchLoopbackToOAuth` | `/c/` |
+    | `TestLinkNoteFitsTheBudgets` | `attachment_save`'s `/b/` link and a cited chain code's `/c/` link |
+    | `TestLoopbackReadScopeOwnerEdits` | deleted: it proved a read-only `local_scope` doesn't block the owner's board edits, and no owner edit of content remains |
+    | `TestPagesPortServesOnlyOwnerPaths` | the `/p/x` row asserts 404; the other rows stay |
+    | `TestPagesPortHost` | `/c/x` in place of `/p/x` |
+    | `TestPagesPortRefusals` | `/c/<chain code>` in place of `/p/<puck>` |
+    | `TestPagesPortRefusesOtherSites` | `/c/` and `/b/` |
+    | `TestPagesPortRefusesSpeculativeLoads` | `/c/` |
+    | `TestPagesHostIsRefusedOnListen` | `/c/x` in place of `/p/x` |
+    | `TestOwnerPagesOnListenRedirect` | the `/b/x`, `/c/x` and `/owner/*` rows stay; the `/h/x` and `/p/…` rows assert 404 |
+    | `TestOwnerThroughTheProxy` | `/c/` and `/b/` through the proxy, and a POST to `/owner/register/begin` in place of the `/p/…/edits` POST |
+    | `TestSignedOutPeer` | `/c/` |
+    | `TestSessionBelongsToItsAddress` | `/c/` |
+    | `TestLinkNoteAtPagesURL` | `/b/` and `/c/` links from `attachment_save` and a chain-code citation |
+    | `TestRunServesBothPorts` | `/c/` in place of `/p/` and its `/events` stream |
+    | `TestLongAndLargeThroughTheProxy` | deleted: it carried the board page's long-lived event stream and large edit bodies, and no route left streams or takes a large owner body; a large download through the proxy stays covered by `TestStoredFileThroughTheProxy` |
+    | `TestBoardLinksToOwnAddresses` | deleted: the board element link rule goes with boards |
+    | `unauthenticatedRequests` (`unauthenticated_test.go`) | "page, signed out" and "page, forged" become GETs of `/c/<chain code>`; "edits, forged" becomes a forged-cookie POST to `/owner/register/begin` with the `Origin` header; "edits, signed out" is already covered by the owner enrollment rows and goes; two new rows assert 404 for `/p/…` and `/h/…` |
+    | `TestTricklingOwnerEditIsCutOff`, `TestTricklingOwnerEditCutOffWithinTheDeadline`, `TestEditDeadlineEndsWithTheBody`, `TestOversizedEditIsRefusedAndChunkedIsRead` (`edits_deadline_test.go`) | deleted: they bound the owner's board edit bodies; a trickled body on every remaining route stays covered by `TestTricklingUnauthenticatedBodyIsCutOff` |
+    | `edits_reply_test.go` (all) | deleted: the board edit replies go |
+    | `TestBlobDownloads` | stays; any board image it served is replaced by an attachment |
+    | `TestRevokedSessionEndsTheStream` | becomes a check that a revoked session is refused on `/c/` and `/b/`, as no stream remains |
+    | `TestHostileTextOnThePage` | moves to `/c/`: a chain code's hostile title and text are escaped |
+    | `TestDuplicatePuckAcrossSignets` | deleted; `TestDuplicateChaincodeAcrossSignets` keeps the shared lookup's duplicate check, under the renamed sentinel |
+    | `TestPuckPageSessionAndPolicy`, `TestEventsResumeFromLastEventID`, `TestFutureResumePointStillGetsChanges`, `TestEditBatchIsCheckedFirst`, `TestPageEditRefusals`, `TestPageEditsQueueWithAgentSaves` | deleted: the board page, its stream and its edits go; session and policy checks on the staying pages are the rows above |
+    | `TestCitationsPageInGet`, `TestDroppedCitationsInReceipts` | `memory_save` citations in place of `puck_save` cites |
+    | `TestNoPageEditMakesATodo` | deleted with page edits; `TestNoTodoIsServed` and `TestNoWritePathMakesATodo` stay |
+    | `TestServeForBrowser` (`browser_harness_test.go`) | deleted with `web/holotable`, whose scripts drove it; the `/c/` page's policy stays asserted exactly by `TestChaincodePage` |
+    | `board_test.go`, `board_connections_test.go`, `board_text_timing_test.go`, `frame_test.go`, `pucks_test.go`, `render_test.go`, `preview_test.go` | deleted: canvas features only (board merge and connections, board-text latency, frames and cursors, `puck_save`, `puck_render`, the record preview at `/p/…/records/`) |
+
+    Tool-surface tests that mention pucks but no route (`creed_test.go`,
+    `context_test.go`, `named_scope_test.go`, `hybrid_test.go`,
+    `prime_budget_test.go`, `unchanged_droid_test.go`) change with the
+    tools under criterion 1, and the goldens as Files that change says.
 - **Criterion 5.** `creed_get` reports version 15. `memory_context` with
   `creed_version` 14 gets the refit notice. `dutiesByVersion` has version
   15 without `show`.
@@ -520,28 +680,47 @@ synthetic.
   nothing:
 
   ```sh
-  git grep -Pn '(?i)\bpucks?\b|puck_|puck-|holotable|excalidraw|\bboards?\b|board_|block_version|\bcanvas(es)?\b|"/p/|"/h/|/p/\{|/h/\{' -- . \
+  git grep -Pn '(?i)\bpucks?\b|puck_|puck-|holotable|excalidraw|\bboards?\b|board_|block_version|\bcanvas(es)?\b|(?<![\w.~-])/[ph]/' -- . \
     ':!docs/changes' ':!docs/evidence' ':!docs/history' ':!docs/plans' ':!docs/discovery' ':!docs/decisions' \
-    ':!docs/design/3.0' ':!docs/releases/[0-3]*' ':!**/testdata/v3.*' \
-    ':!internal/signetdb/schema.go' ':!internal/signetdb/one_canvas.go' \
-    ':!internal/signetdb/remove_canvas.go' ':!internal/signetdb/remove_canvas_test.go' \
+    ':!docs/design/3.0' ':!docs/releases/[0-3]*' ':!docs/releases/4.0.0.md' ':!**/testdata/v3.*' \
+    ':!internal/signetdb/one_canvas.go' ':!internal/signetdb/remove_canvas.go' ':!internal/signetdb/remove_canvas_test.go' \
+    ':!internal/signetdb/canvas_fixture_test.go' ':!internal/memory/canvas_removal_test.go' \
+    ':!internal/memory/schema_upgrade_test.go' ':!internal/backup/upgrade_drill_test.go' \
+    ':!internal/droid/upgrade_test.go' ':!internal/droid/canvas_removal_test.go' \
+    ':!internal/portable/canvas_import_test.go' ':!internal/server/route_removal_test.go' \
     ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
   | grep -viE 'project board|board status|the board now has|[|] Board [|]'
   ```
 
-  The allowed exceptions:
+  The bare `/p/` and `/h/` alternative catches docs that write a route in
+  backticks (L2). The sweep's output must be empty except for two files
+  the PR lists line by line:
+  - `internal/signetdb/schema.go`: every remaining hit must lie inside
+    steps 1–12 or `liveBlobV1`. The file isn't exempt whole, because
+    `HistoryTables`, `TablesAddedAfter` and the current `liveBlob` are
+    current code (L2).
+  - `docs/repository.md`: lessons about 3.x migration code that stays
+    (steps 7, 11 and 13, the fixtures).
+
+  The excluded paths, each allowed as a whole:
   - historical records: past plans, evidence, decisions, discovery and
     the 3.0 design docs, with their banners;
-  - release notes up to 3.8.0;
+  - release notes up to 3.8.0, and the 4.0.0 notes, which describe the
+    removal;
   - the 3.x fixtures and their generators;
-  - the 3.x migration code: steps 1–12 in `schema.go`, `one_canvas.go`,
-    step 13 and its tests;
-  - SDLC wording about the GitHub Project board;
-  - the `search_items` CHECK's `'puck'`, in step 1's schema text.
+  - the 3.x migration code: `one_canvas.go`, step 13 and its tests;
+  - the tests of upgrades from 3.x: the fixture shape test, the end-to-end
+    step 13 test, the schema upgrade test (`rollBack`), the backup drill's
+    upgrade test, the droid upgrade tests, the 3.x import tests;
+  - the 404 test for the removed routes;
+  - SDLC wording about the GitHub Project board, filtered by the final
+    `grep`.
 
-  The PR lists any other line the sweep allows, each by file, together
-  with the final pattern. The 4.0.0 release notes describe the removal,
-  so they are listed too.
+  `ids.go` needs no exception: its comment on the kept `blk`, `pv` and
+  `bv` prefixes names the steps, not the canvas. The `search_items` CHECK's
+  `'puck'` is in step 1's text in `schema.go`. If a new test file is needed
+  for an upgrade, it joins this list in the same commit, and the PR shows
+  the final pattern.
 - **Criterion 8.**
   - `bin/ci` passes, with its race step times stated, along with
     `bin/sdlc check` and govulncheck.
@@ -550,6 +729,24 @@ synthetic.
     3.8.0 fixture: the tool list, the converted attachments through `get`,
     and `/p/` and `/h/` 404.
   - The release follows the repository's local release path.
+  - The 4.0.0 notes (L6) say, in this order where the order matters:
+    - first, that 4.0.0 removes the canvas (pucks, boards, Excalidraw,
+      the holotable);
+    - what happens to existing pucks: the attachments, the Markdown file,
+      the journal entry, retired blocks, split images and source copies;
+    - that the Creed is now version 15, with the refit step;
+    - that the owner pages remain for files (`/b/`) and sources (`/c/`),
+      with sign-in, enrollment and `/creed`;
+    - that `/p/` and `/h/` should be dropped from the Cloudflare WAF
+      allowlist, and that old `/p/` links now 404;
+    - the `signet.db.pre-v13-*` snapshot: that it holds the full canvas
+      history, and when it can be removed (once the 4.0 server is
+      accepted);
+    - that each failed start leaves another full-size snapshot;
+    - the one-off search-index rebuild at first start, with its measured
+      time;
+    - rollback by the snapshot, and that writes made on 4.0 are lost by
+      it.
 - **Independent verifier.** Runs the release binary on a copy of the
   fixture and a 3.8.0-exported archive: the upgrade, the conversion, the
   journal, the routes and `creed_get`.
