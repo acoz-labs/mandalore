@@ -109,8 +109,10 @@ rest.
     `/ \ : * ? " < > |` become spaces. Runs of spaces collapse, and
     leading and trailing dots and spaces go.
   - An empty result falls back to the puck ID.
-  - When two pucks in one bounty end with the same name (compared without
-    case, before the cut below), each gets ` (<puck ID>)` appended.
+  - Deduplication compares the final stems, after the cut below, without
+    case (review 2, N2). When two pucks in one bounty share one, each gets
+    ` (<puck ID>)` appended, inside the same 256-byte budget. A test uses
+    two titles that share their first 250 bytes and differ after.
   - Each file adds a suffix to that stem:
     - `.md`;
     - `.excalidraw`;
@@ -152,7 +154,7 @@ rest.
   left to the normal audit rules, with no special case. It reuses the
   stored blob, so the size cap can't bite. The test uses a chain code
   that only a board cites.
-- **Journal entry per puck (criterion 3, rulings round 1, 4 and Q5;
+- **Journal entry per puck (criterion 3, rulings round 1, 4, Q5 and 4;
   review M3).**
   Each puck gets one entry in the puck's scope, of kind
   `canvas_removed`, whose summary always fits the 4,096-byte cap
@@ -163,15 +165,23 @@ rest.
     file first: retired blocks, separate images and source copies
     included. The Markdown file gives each ID with its name. IDs are about
     31 bytes, so about 120 fit.
-  - If the full list doesn't fit, the entry lists the Markdown file, the
-    boards and the source copies by ID, and gives the number of image
+  - If the full list doesn't fit, the short form lists the Markdown file,
+    the boards and the source copies by ID, and gives the number of image
     attachments, saying each is listed by ID and name in the Markdown file.
-    So it stays one entry within the cap, and every attachment is reached
-    from it. The requester approved this form (question 5). No entry is
-    ever written over 4,096 bytes.
-  - Tests cover a board with 40 images (the full list) and one with 200
-    (the short form). Both are within 4,096 bytes and read through the
-    journal API.
+    The requester approved this form (question 5).
+  - The short form isn't bounded either (review 2, N1): 3.4 allowed 200
+    blocks a puck, each could be a board, retired blocks stay, and each
+    block version could cite 20 chain codes. If the short form doesn't fit
+    either, the count form names only the Markdown file's ID, gives the
+    number of each kind (boards, images, source copies), and says each is
+    listed by ID and name in the Markdown file. It is far under the cap
+    whatever the counts. The requester approved this form (ruling 4).
+  - The step picks the first form that fits, so every entry is one entry
+    per puck, every attachment is reached from it, and no entry is ever
+    written over 4,096 bytes. That is ruling 4's standing rule for any
+    further size case: one entry per puck, always under the limit, with
+    every attachment findable from it through the Markdown file.
+  - Tests cover each form (Proof, Journal entries).
 - **Schema (ruling round 2, 1).**
   - `citations` is rebuilt without `block_version_id`: a column whose
     foreign key names a dropped table is a trap. Only revision citations
@@ -280,7 +290,11 @@ Exceptions to criterion 7 are listed under Proof.
     finished job, a leased job and a board label row. v3.8.0 queues one
     findability job at a time, so a queued job can't stand beside the
     leased one. The step 13 tests cover a queued job by setting the leased
-    job back to queued in a copy of the fixture, labelled as planted.
+    job back to queued in a copy of the fixture, labelled as planted. The
+    planted row looks exactly like a queued row v3.8.0 writes: no lease
+    holder, no lease time, no finish time or outcome, and the lease count
+    a never-claimed job has. Expiring it then matches what a real queued
+    job gets.
   - It then exports with v3.8.0's `signet export`.
 - `internal/signetdb/testdata/v3.8.0-pucks/` (new): the generator tests,
   `signet.db.gz`, `ids.json` and `signet.tar.zst`, all synthetic.
@@ -577,9 +591,12 @@ synthetic.
 - **Criterion 3, failure.** A board planted with more than 25 MiB of
   elements alone fails the open, naming the puck, and leaves the signet
   at schema 12 with every canvas row intact.
-- **Journal entries.** A puck with a 40-image split board gets the full ID
-  list, and one with 200 images gets the short form. Both are at most
-  4,096 bytes and read through the journal API.
+- **Journal entries.** Each form is tested, and each entry is at most
+  4,096 bytes and reads through the journal API:
+  - a puck with a 40-image split board gets the full ID list;
+  - one with 200 images gets the short form;
+  - a planted puck with 200 boards, live and retired, and over 100 source
+    copies gets the count form.
 - **Markdown fences.** An html block whose HTML holds a run of four
   backticks is fenced with five, and the file renders it intact (L4).
 - **New signet.** `Create` runs step 13 with no pucks and no
@@ -680,7 +697,7 @@ synthetic.
   nothing:
 
   ```sh
-  git grep -Pn '(?i)\bpucks?\b|puck_|puck-|holotable|excalidraw|\bboards?\b|board_|block_version|\bcanvas(es)?\b|(?<![\w.~-])/[ph]/' -- . \
+  git grep -IPn '(?i)\bpucks?\b|puck_|puck-|holotable|excalidraw|\bboards?\b|board_|block_version|\bcanvas(es)?\b|(?<![\w.~-])/[ph]/' -- . \
     ':!docs/changes' ':!docs/evidence' ':!docs/history' ':!docs/plans' ':!docs/discovery' ':!docs/decisions' \
     ':!docs/design/3.0' ':!docs/releases/[0-3]*' ':!docs/releases/4.0.0.md' ':!**/testdata/v3.*' \
     ':!internal/signetdb/one_canvas.go' ':!internal/signetdb/remove_canvas.go' ':!internal/signetdb/remove_canvas_test.go' \
@@ -689,8 +706,15 @@ synthetic.
     ':!internal/droid/upgrade_test.go' ':!internal/droid/canvas_removal_test.go' \
     ':!internal/portable/canvas_import_test.go' ':!internal/server/route_removal_test.go' \
     ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
-  | grep -viE 'project board|board status|the board now has|[|] Board [|]'
+    ':!internal/extract/testdata/pages/divsoup-bread.html' \
+  | grep -viE 'project board|board status|the board now has|[|] Board [|]|report board|board is closed'
   ```
+
+  `-I` leaves out binary files (the bundled pdfium WebAssembly matched).
+  The filter's last two phrases are `docs/runbook.md`'s GitHub Projects
+  "Report board" and `docs/migration.md`'s note about another project's
+  closed board. The recipe page fixture is excluded for a `/p/41` link it
+  holds (review 2, N3).
 
   The bare `/p/` and `/h/` alternative catches docs that write a route in
   backticks (L2). The sweep's output must be empty except for two files
@@ -713,8 +737,9 @@ synthetic.
     step 13 test, the schema upgrade test (`rollBack`), the backup drill's
     upgrade test, the droid upgrade tests, the 3.x import tests;
   - the 404 test for the removed routes;
-  - SDLC wording about the GitHub Project board, filtered by the final
-    `grep`.
+  - SDLC wording about the GitHub Project board and the two unrelated
+    boards above, filtered by the final `grep`;
+  - the extraction test's recipe page fixture.
 
   `ids.go` needs no exception: its comment on the kept `blk`, `pv` and
   `bv` prefixes names the steps, not the canvas. The `search_items` CHECK's
