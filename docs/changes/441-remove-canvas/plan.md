@@ -208,11 +208,16 @@ rest.
 - **Droid (criterion 6).**
   - The findability job stays for attachments and chain codes. Only the
     puck class goes.
-  - Step 13 expires every queued or leased findability job whose items
+  - Step 13 ends every queued or leased findability job whose items
     include a puck piece or a class-less one: class-less items are html
-    pieces from jobs queued before 3.5. Expiring is what a lapsed lease
-    does, so a droid holding such a job across the upgrade has its report
-    refused as a lapsed lease rather than failing on an unknown class.
+    pieces from jobs queued before 3.5. It ends them as a job's third
+    lapsed lease does, failed (`state = 'failed'`, a finish time, no lease
+    holder or lease time), with the outcome `{"failed": "the canvas was
+    removed in 4.0"}`. 3.8.0 never uses the schema's `expired` state (a
+    lapsed lease goes back to the queue), and a queued job going back to
+    the queue would offer the puck pieces again. A droid holding such a
+    job across the upgrade has its report refused as not leased, as for a
+    lapsed lease, rather than failing on an unknown class.
   - Finished jobs stay as history. A revert of a 3.x board label is
     refused with a message saying the board was removed in 4.0.
 - **Stored receipts.** `puck_save`'s stored requests (`tool = 'puck'`) are
@@ -293,7 +298,7 @@ Exceptions to criterion 7 are listed under Proof.
     job back to queued in a copy of the fixture, labelled as planted. The
     planted row looks exactly like a queued row v3.8.0 writes: no lease
     holder, no lease time, no finish time or outcome, and the lease count
-    a never-claimed job has. Expiring it then matches what a real queued
+    a never-claimed job has. Ending it then matches what a real queued
     job gets.
   - It then exports with v3.8.0's `signet export`.
 - `internal/signetdb/testdata/v3.8.0-pucks/` (new): the generator tests,
@@ -407,7 +412,7 @@ push C step 5, push D step 6.
    2. Insert blobs, attachments, versions, attachment text and item IDs,
       under one system write.
    3. Write the journal entries.
-   4. Expire the findability jobs.
+   4. End the findability jobs that offer canvas pieces.
    5. Delete puck search rows (with their FTS deletes), embeddings,
       embed-queue entries, puck and block item IDs, and `puck_save`
       requests.
@@ -497,7 +502,8 @@ From the reviewer's prep, each by name:
    checks the diff against that table.
 5. **Chain codes cited only by a puck** are copied as attachments, as the
    round 2 ruling says.
-6. **Queued or leased findability jobs** with puck items are expired. A
+6. **Queued or leased findability jobs** with puck items are ended as
+   failed (Decisions, Droid). A
    test leases a job on the 3.8.0 fixture before the upgrade and reports
    it after, and the report is refused as a lapsed lease. Reporting a
    fresh 4.0 job still works.
@@ -618,8 +624,8 @@ synthetic.
   Markdown with its URL (L5).
 - **Criterion 4.** A 4.0 export has no canvas table. Importing the 3.8.0
   and 3.4.0 exports converts them, matching the in-place upgrade.
-- **Criterion 6.** A queued or leased puck job is expired, and a held
-  lease's report is refused as lapsed. Upkeep and status counts have no
+- **Criterion 6.** A queued or leased puck job ends failed with the
+  canvas reason, and a held lease's report is refused as not leased. Upkeep and status counts have no
   puck field. A 3.x board label's revert is refused clearly.
 - **Ruling round 2, 6.** A 3.x backup generation restored with a 4.0
   binary opens and is converted.

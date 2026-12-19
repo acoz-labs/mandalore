@@ -558,19 +558,32 @@ func elementFileID(e string) string {
 	return fmt.Sprintf("(CASE WHEN json_valid(%[1]s.element) THEN json_extract(%[1]s.element, '$.fileId') END)", e)
 }
 
+// appendOnlyTrigger is a history table's trigger refusing an UPDATE or a
+// DELETE (event "update" or "delete"), as step 1 creates it.
+func appendOnlyTrigger(table, event string) string {
+	return fmt.Sprintf("CREATE TRIGGER %[1]s_no_%[2]s BEFORE %[3]s ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n",
+		table, event, strings.ToUpper(event))
+}
+
+// blobsSweepOnly is the trigger that lets the sweep alone delete a blob,
+// and only one unreferenced for 30 days, with live as its liveness test.
+func blobsSweepOnly(live string) string {
+	return fmt.Sprintf(`CREATE TRIGGER blobs_sweep_only BEFORE DELETE ON blobs
+WHEN %s OR NOT EXISTS (SELECT 1 FROM blob_unreferenced u WHERE u.sha256 = OLD.sha256 AND u.since <= %s - %d)
+BEGIN SELECT RAISE(ABORT, 'blobs: only a blob unreferenced for 30 days may be deleted'); END;
+`, live, nowNanos, blobSweepAge)
+}
+
 func triggersV1() string {
 	var b strings.Builder
 	for _, t := range historyTablesV1 {
-		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n", t)
-		fmt.Fprintf(&b, "CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;\n", t)
+		b.WriteString(appendOnlyTrigger(t, "update"))
+		b.WriteString(appendOnlyTrigger(t, "delete"))
 	}
 	// blobs: never updated; deleted only when dead for more than 30 days
 	// by SQLite's clock. The sweep is the only code that deletes.
 	b.WriteString("CREATE TRIGGER blobs_no_update BEFORE UPDATE ON blobs BEGIN SELECT RAISE(ABORT, 'blobs is append-only'); END;\n")
-	fmt.Fprintf(&b, `CREATE TRIGGER blobs_sweep_only BEFORE DELETE ON blobs
-WHEN %s OR NOT EXISTS (SELECT 1 FROM blob_unreferenced u WHERE u.sha256 = OLD.sha256 AND u.since <= %s - %d)
-BEGIN SELECT RAISE(ABORT, 'blobs: only a blob unreferenced for 30 days may be deleted'); END;
-`, liveBlob("OLD.sha256"), nowNanos, blobSweepAge)
+	b.WriteString(blobsSweepOnly(liveBlob("OLD.sha256")))
 	// A blob that becomes live again loses its unreferenced mark at once, in
 	// the database, so a sweep can't act on a mark older than the blob's
 	// last use. Storing the bytes again also clears it.
