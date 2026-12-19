@@ -2398,9 +2398,8 @@ type Backlog struct {
 	// leased.
 	Unclaimed int `json:"unclaimed_3_days"`
 	Open      int `json:"open_proposals"`
-	// Unlabelled counts puck pieces waiting for a findability label;
-	// UnlabelledByClass counts every class's (puck, attachment, chaincode).
-	Unlabelled        int            `json:"unlabelled_puck_pieces"`
+	// UnlabelledByClass counts pieces waiting for a findability label, by
+	// class (attachment, chaincode).
 	UnlabelledByClass map[string]int `json:"unlabelled_pieces"`
 	// OpenByType counts queued and leased jobs by type, with the oldest's
 	// age; LinkHeldBack counts records held back after failed link jobs
@@ -2460,7 +2459,6 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 		return b, err
 	}
 	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()
-	b.Unlabelled = b.UnlabelledByClass["puck"]
 	return b, err
 }
 

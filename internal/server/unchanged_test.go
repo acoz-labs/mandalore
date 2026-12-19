@@ -48,6 +48,11 @@ func normalise(text string, seen map[string]string) string {
 // Re-recorded for #419, one canvas a bounty: everyToolCall's puck_save
 // saves a board, and its later puck_save in the same bounty returns that
 // canvas, so puck_render draws it and bounty_prime lists it alone.
+// Re-recorded for #441, as 4.0 has no canvas: the puck_save and
+// puck_render calls and answers are gone; both bounty_prime answers
+// lose their pucks list; get's unknown-ID message no longer names a
+// puck; and every placeholder after the removed puck_save is three
+// lower, the IDs its puck, block and version took.
 func TestCallsUnchangedFromBase(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "unchanged")
 	nameBounties(t, sig, "garden")

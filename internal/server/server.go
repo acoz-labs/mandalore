@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/acoz-labs/mandalore/internal/extract"
 	"github.com/acoz-labs/mandalore/internal/fetch"
-	"github.com/acoz-labs/mandalore/internal/holotable"
 	"io"
 	"log"
 	"net"
@@ -28,9 +27,6 @@ import (
 )
 
 type Server struct {
-	// pages wakes open puck pages after a write; assets are their files.
-	pages   *holotable.Hub
-	assets  *holotable.Assets
 	config  Config
 	timing  timing
 	log     *log.Logger
@@ -186,10 +182,6 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if s.extractor, err = extract.NewRunner(exe, c.ExtractBuild, c.ExtractCacheDir()); err != nil {
 		s.log.Printf("text extraction off: %v", err)
 		s.extractor = nil
-	}
-	s.pages = &holotable.Hub{}
-	if s.assets, err = holotable.LoadAssets(); err != nil {
-		return nil, fmt.Errorf("page assets: %w", err)
 	}
 	state, err := openServerDB(c)
 	if err != nil {
@@ -623,8 +615,6 @@ func (s *Server) serveOn(ctx context.Context, listener, pages net.Listener) erro
 		closeRest(servers, served)
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		// Open pages' event streams never go idle by themselves.
-		s.pages.CloseAll()
 		errs := make([]error, len(servers))
 		var ending sync.WaitGroup
 		for i, server := range servers {

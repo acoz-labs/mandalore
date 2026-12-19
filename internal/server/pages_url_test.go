@@ -1,8 +1,8 @@
 package server
 
 import (
-	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,7 +124,7 @@ func TestPagesPortServesOnlyOwnerPaths(t *testing.T) {
 	hosts := append([]string{pagesHost, "localhost:8730", "127.0.0.1:8730", "localhost:8731", "127.0.0.1:8731", "localhost"}, pagesSpellings...)
 	for _, host := range hosts {
 		for _, path := range []string{"/mcp", "/s/a/mcp", "/healthz", "/ingest/pushed", "/register", "/authorize", "/consent", "/token", "/revoke",
-			"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp", "/", "/owner/", "/owner/other", "/owner/enroll/", "/creed/", "/P/x", "/px"} {
+			"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp", "/", "/owner/", "/owner/other", "/owner/enroll/", "/creed/", "/px", removedPageEdit, removedPageAsset} {
 			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodOptions} {
 				if resp, text := e.port.do(t, method, path, "", "Host", host); resp.StatusCode != http.StatusNotFound {
 					t.Errorf("%s %s on %s: %d %.80s", method, path, host, resp.StatusCode, text)
@@ -141,7 +141,7 @@ func TestPagesPortServesOnlyOwnerPaths(t *testing.T) {
 		}
 	}
 	// The controls: the owner's paths answer, and MCP does on listen.
-	for _, path := range []string{"/owner/enroll", "/p/x"} {
+	for _, path := range []string{"/owner/enroll", "/c/x"} {
 		if resp, _ := e.port.do(t, http.MethodGet, path, ""); (resp.StatusCode == http.StatusOK) != (path == "/owner/enroll") {
 			t.Errorf("control %s: %d", path, resp.StatusCode)
 		}
@@ -168,7 +168,7 @@ func TestPagesPortServesOnlyOwnerPaths(t *testing.T) {
 func TestPagesPortHost(t *testing.T) {
 	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pageshost")))
 	for _, host := range append([]string{"localhost:8730", "127.0.0.1:8731", "other.tailnet.example", "x." + pagesHost}, pagesSpellings...) {
-		for _, path := range []string{"/owner/enroll", "/creed", "/p/x", "/owner/login/begin"} {
+		for _, path := range []string{"/owner/enroll", "/creed", "/c/x", "/owner/login/begin"} {
 			if resp, _ := e.port.do(t, http.MethodGet, path, "", "Host", host); resp.StatusCode != http.StatusNotFound {
 				t.Errorf("%s on %s: %d, want 404", path, host, resp.StatusCode)
 			}
@@ -221,7 +221,7 @@ func TestPagesPortRefusals(t *testing.T) {
 		"a null Origin":                 {[]string{"Origin", "null"}, 403},
 		"an empty Origin":               {[]string{"Origin", ""}, 403},
 	} {
-		for _, path := range []string{"/owner/enroll", "/p/puck-0123456789abcdefghjkmnpqrs"} {
+		for _, path := range []string{"/owner/enroll", "/c/chc-0123456789abcdefghjkmnpqrs"} {
 			if resp, text := e.port.do(t, http.MethodGet, path, "", c.header...); resp.StatusCode != c.want {
 				t.Errorf("%s: %s: %d %.80s, want %d", name, path, resp.StatusCode, text, c.want)
 			}
@@ -243,7 +243,7 @@ func TestPagesPortRefusals(t *testing.T) {
 // cookie: it may link to a page, and start nothing else.
 func TestPagesPortRefusesOtherSites(t *testing.T) {
 	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagessites")))
-	puck, _ := pagePuckAt(t, e.loopbackEnv, "/mcp")
+	page, file := sourcePage(t, e.oauthEnv, "pages-chain-0000001")
 	e.enroll(t, false)
 	for _, c := range []struct {
 		site, mode, dest string
@@ -275,15 +275,15 @@ func TestPagesPortRefusesOtherSites(t *testing.T) {
 				header = append(header, name, value)
 			}
 		}
-		for _, path := range []string{"/p/" + puck, "/p/" + puck + "/render.png"} {
+		for _, path := range []string{page, file} {
 			if resp, _ := e.away.do(t, http.MethodGet, path, "", header...); resp.StatusCode != c.want {
 				t.Errorf("%s, %q %q %q: %d, want %d", path, c.site, c.mode, c.dest, resp.StatusCode, c.want)
 			}
 		}
 	}
 	// A link on another site to the page's localhost address still goes there.
-	resp, _ := e.do(t, http.MethodGet, "/p/"+puck, "", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document")
-	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != pagesAddr+"/p/"+puck {
+	resp, _ := e.do(t, http.MethodGet, page, "", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document")
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != pagesAddr+page {
 		t.Errorf("a link through localhost: %d to %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }
@@ -292,10 +292,10 @@ func TestPagesPortRefusesOtherSites(t *testing.T) {
 // the address were typed; only Sec-Purpose tells it apart.
 func TestPagesPortRefusesSpeculativeLoads(t *testing.T) {
 	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagesprefetch")))
-	puck, _ := pagePuckAt(t, e.loopbackEnv, "/mcp")
+	page, file := sourcePage(t, e.oauthEnv, "pages-chain-0000001")
 	e.enroll(t, false)
 	typed := []string{"Sec-Fetch-Site", "none", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"}
-	for _, path := range []string{"/p/" + puck, "/p/" + puck + "/render.png"} {
+	for _, path := range []string{page, file} {
 		for purpose, want := range map[string]int{"": 200, "prefetch": 403, "prefetch;prerender": 403, "Prefetch": 403, "prefetch;anonymous-client-ip": 403} {
 			header := typed
 			if purpose != "" {
@@ -307,7 +307,7 @@ func TestPagesPortRefusesSpeculativeLoads(t *testing.T) {
 		}
 	}
 	// The main port keeps 3.7's answers: here, its redirect.
-	if resp, _ := e.do(t, http.MethodGet, "/p/"+puck, "", "Sec-Purpose", "prefetch"); resp.StatusCode != http.StatusFound {
+	if resp, _ := e.do(t, http.MethodGet, page, "", "Sec-Purpose", "prefetch"); resp.StatusCode != http.StatusFound {
 		t.Errorf("a prefetch on listen: %d, want 302", resp.StatusCode)
 	}
 }
@@ -318,7 +318,7 @@ func TestPagesHostIsRefusedOnListen(t *testing.T) {
 	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pageswrongport")))
 	proxied := []string{"X-Forwarded-For", "100.64.0.9", "X-Forwarded-Host", pagesHost, "X-Forwarded-Proto", "https"}
 	for _, host := range append([]string{pagesHost, strings.ToUpper(pagesHost)}, pagesSpellings...) {
-		for _, path := range []string{"/mcp", "/healthz", "/ingest/pushed", "/owner/enroll", "/owner/login/begin", "/creed", "/p/x", "/nothing"} {
+		for _, path := range []string{"/mcp", "/healthz", "/ingest/pushed", "/owner/enroll", "/owner/login/begin", "/creed", "/c/x", "/nothing"} {
 			for _, method := range []string{http.MethodGet, http.MethodPost} {
 				for _, extra := range [][]string{nil, proxied} {
 					if resp, text := e.do(t, method, path, "", append([]string{"Host", host}, extra...)...); resp.StatusCode != http.StatusNotFound {
@@ -416,7 +416,7 @@ func TestRelayedPushOnListen(t *testing.T) {
 func TestOwnerPagesOnListenRedirect(t *testing.T) {
 	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagesredir")))
 	for _, host := range []string{"localhost:8730", "127.0.0.1:8730", "[::1]:8730"} {
-		for _, path := range []string{"/p/puck-x?at=a%2Fb", "/c/x", "/b/x", "/h/x", "/owner/enroll", "/creed", "/p//other.example/x"} {
+		for _, path := range []string{"/c/chc-x?at=a%2Fb", "/c/x", "/b/x", "/owner/enroll", "/creed", "/c//other.example/x"} {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				resp, _ := e.do(t, method, path, "", "Host", host)
 				if got := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || got != pagesAddr+path {
@@ -424,7 +424,7 @@ func TestOwnerPagesOnListenRedirect(t *testing.T) {
 				}
 			}
 		}
-		for _, path := range []string{"/owner/login/begin", "/owner/register/begin", "/p/puck-0123456789abcdefghjkmnpqrs/edits"} {
+		for _, path := range []string{"/owner/login/begin", "/owner/register/begin"} {
 			resp, text := e.do(t, http.MethodPost, path, "{}", "Host", host, "Content-Type", "application/json")
 			if resp.StatusCode != http.StatusForbidden || !strings.Contains(text, pagesAddr) {
 				t.Errorf("POST %s on %s: %d %s", path, host, resp.StatusCode, text)
@@ -445,54 +445,49 @@ func TestOwnerPagesOnListenRedirect(t *testing.T) {
 	}
 }
 
-// Criteria d, e and f: the owner enrolls, signs in, watches and edits a
-// board through the proxy while an agent uses MCP on loopback with no token.
-// An IP public_url is no obstacle.
+// Criteria d, e and f: the owner enrolls, signs in and reads a source and
+// its file through the proxy while an agent uses MCP on loopback with no
+// token. An IP public_url is no obstacle.
 func TestOwnerThroughTheProxy(t *testing.T) {
 	for _, public := range []string{localURL, "http://127.0.0.1:8730"} {
 		t.Run(public, func(t *testing.T) {
 			c := pagesConfig(t, testfixture.NewServerSignet(t, "pagesowner"))
 			c.PublicURL = public
 			e := startPages(t, c)
-			puck, block := pagePuckAt(t, e.loopbackEnv, "/mcp")
+			_, r := e.mcp(t, "/mcp", "chaincode_capture", map[string]any{"request_id": "pages-chain-0000001", "content": base64.StdEncoding.EncodeToString([]byte("Graft in early spring.")),
+				"media_type": "text/plain"})
+			page, file := "/c/"+r["chaincode_id"].(string), "/b/"+r["sha256"].(string)
+			if r["link"] != pagesAddr+file {
+				t.Errorf("the capture's link %v", r["link"])
+			}
 			e.enroll(t, false)
 			e.away.signOut()
-			if e.away.signedIn(t, "/p/"+puck) {
-				t.Fatal("a board opened signed out")
+			if e.away.signedIn(t, page) {
+				t.Fatal("a source page opened signed out")
 			}
 			set := e.away.signIn(t).Header.Get("Set-Cookie")
 			if name, rest, _ := strings.Cut(set, "="); name != sessionCookie || rest[secretLen:] != "; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax" {
 				t.Errorf("session cookie: %s", strings.ReplaceAll(set, rest[:min(secretLen, len(rest))], "…"))
 			}
-			resp, _ := e.away.do(t, http.MethodGet, "/p/"+puck, "")
-			if policy := resp.Header.Get("Content-Security-Policy"); !e.away.signedIn(t, "/p/"+puck) || !strings.Contains(policy, "connect-src "+pagesAddr+"/p/ "+pagesAddr+"/b/ "+pagesAddr+"/h/;") {
-				t.Errorf("the board: %d, policy %s", resp.StatusCode, policy)
+			resp, _ := e.away.do(t, http.MethodGet, page, "")
+			if policy := resp.Header.Get("Content-Security-Policy"); !e.away.signedIn(t, page) || policy != chaincodePolicy {
+				t.Errorf("the source page: %d, policy %s", resp.StatusCode, policy)
+			}
+			if resp, text := e.away.do(t, http.MethodGet, file, ""); resp.StatusCode != http.StatusOK || text != "Graft in early spring." {
+				t.Errorf("the file: %d %q", resp.StatusCode, text)
+			}
+			_, r = e.mcp(t, "/mcp", "get", map[string]any{"id": r["chaincode_id"]})
+			if ch := r["chaincode"].(map[string]any); ch["link"] != pagesAddr+file || ch["link_note"] != nil {
+				t.Errorf("get's link %v, note %v", ch["link"], ch["link_note"])
 			}
 
-			stream := e.away.events(t, puck)
-			stream.next(t, eventIs("scene", "r1"))
-			_, r := e.mcp(t, "/mcp", "puck_save", map[string]any{"request_id": "pages-live-0000001", "puck": map[string]any{"puck_id": puck,
-				"blocks": []any{map[string]any{"block_id": block, "base_seq": e.boardSeqAt(t, "/mcp", puck), "partial": true, "elements": []any{rect("agent-live", 300)}}}}})
-			if r["link"] != pagesAddr+"/p/"+puck || r["link_note"] != nil {
-				t.Errorf("the save's link %v, note %v", r["link"], r["link_note"])
+			// An owner POST through the proxy takes pages_url's Origin only.
+			begin, js := "/owner/login/begin", []string{"Content-Type", "application/json"}
+			if resp, _ := e.away.do(t, http.MethodPost, begin, "{}", append(append([]string{}, js...), "Origin", public)...); resp.StatusCode != http.StatusForbidden {
+				t.Errorf("sign-in begin with public_url's Origin: %d", resp.StatusCode)
 			}
-			stream.next(t, eventIs("elements", "agent-live"))
-
-			edits, header := "/p/"+puck+"/edits", e.away.editHeader(t)
-			for name, change := range map[string][]string{"public_url's Origin": {"Origin", public}, "no CSRF token": {"X-CSRF-Token", ""}} {
-				if resp, _ := e.away.do(t, http.MethodPost, edits, e.edit(block, "refused"), append(append([]string{}, header...), change...)...); resp.StatusCode != http.StatusForbidden {
-					t.Errorf("an edit with %s: %d", name, resp.StatusCode)
-				}
-			}
-			if resp, _ := e.away.do(t, http.MethodPost, edits, e.edit(block, "refused"), "Content-Type", "application/json", "X-CSRF-Token", csrfFor(e.away.cookie(t).Value)); resp.StatusCode != http.StatusForbidden {
-				t.Errorf("an edit with no Origin: %d", resp.StatusCode)
-			}
-			if resp, text := e.away.do(t, http.MethodPost, edits, e.edit(block, "owner-live"), header...); resp.StatusCode != http.StatusNoContent {
-				t.Fatalf("owner edit: %d %s", resp.StatusCode, text)
-			}
-			_, r = e.mcp(t, "/mcp", "get", map[string]any{"id": block})
-			if raw, _ := json.Marshal(r); !strings.Contains(string(raw), "owner-live") || strings.Contains(string(raw), "refused") {
-				t.Error("an agent's get lacks the owner's edit, or has a refused one")
+			if resp, text := e.away.do(t, http.MethodPost, begin, "{}", append(append([]string{}, js...), "Origin", pagesAddr)...); resp.StatusCode != http.StatusOK {
+				t.Errorf("control: sign-in begin with pages_url's Origin: %d %s", resp.StatusCode, text)
 			}
 
 			// MCP takes neither the new origin nor the owner's session.
@@ -504,57 +499,6 @@ func TestOwnerThroughTheProxy(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Criterion f: an idle stream lives on its heartbeats, the largest edit
-// saves and an asset loads, over HTTP/2 to the proxy.
-func TestLongAndLargeThroughTheProxy(t *testing.T) {
-	shorten(t, &heartbeat, 100*time.Millisecond)
-	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pageslong")))
-	puck, block := pagePuck(t, e.oauthEnv)
-	e.enroll(t, false)
-	resp, page := e.away.do(t, http.MethodGet, "/p/"+puck, "")
-	if resp.ProtoMajor != 2 {
-		t.Errorf("the proxy answered with %s", resp.Proto)
-	}
-	_, asset, _ := strings.Cut(page, `"/h/`)
-	asset, _, _ = strings.Cut(asset, `"`)
-	if resp, _ := e.away.do(t, http.MethodGet, "/h/"+asset, ""); asset == "" || resp.StatusCode != http.StatusOK {
-		t.Errorf("asset %q: %d", asset, resp.StatusCode)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, pagesAddr+"/p/"+puck+"/events", nil)
-	stream, err := e.away.client.Do(req)
-	if err != nil || stream.StatusCode != http.StatusOK {
-		t.Fatalf("events: %v %v", stream, err)
-	}
-	defer stream.Body.Close()
-	lines := bufio.NewScanner(stream.Body)
-	lines.Buffer(make([]byte, 1<<20), 1<<20)
-	until := func(what string, ok func(string) bool) {
-		t.Helper()
-		for lines.Scan() {
-			if ok(lines.Text()) {
-				return
-			}
-		}
-		t.Fatalf("the stream ended before %s: %v", what, lines.Err())
-	}
-	beats := 0
-	until("three heartbeats", func(l string) bool {
-		if strings.HasPrefix(l, ":") {
-			beats++
-		}
-		return beats == 3
-	})
-	edit := e.edit(block, "largest")
-	edit += strings.Repeat(" ", maxEditBytes-len(edit))
-	if resp, text := e.away.do(t, http.MethodPost, "/p/"+puck+"/edits", edit, e.away.editHeader(t)...); resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("a 12 MiB edit: %d %s", resp.StatusCode, text)
-	}
-	until("the edit", func(l string) bool { return strings.HasPrefix(l, "data: ") && strings.Contains(l, "largest") })
 }
 
 // Criterion f: a stored file opens through the proxy, at the address a tool
@@ -580,7 +524,6 @@ func TestStoredFileThroughTheProxy(t *testing.T) {
 // shows whether an ID exists.
 func TestSignedOutPeer(t *testing.T) {
 	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pagespeer")))
-	puck, _ := pagePuck(t, e.oauthEnv)
 	chain := captureText(t, e.oauthEnv, "pages-chain-0000001", "Graft in early spring.")
 	const nobody = "0123456789abcdefghjkmnpqrs"
 	js := []string{"Content-Type", "application/json"}
@@ -593,13 +536,8 @@ func TestSignedOutPeer(t *testing.T) {
 		method, real, made string
 		want               int
 	}{
-		{"GET", "/p/" + puck, "/p/puck-" + nobody, 200},
 		{"GET", "/c/" + chain["chaincode_id"].(string), "/c/chc-" + nobody, 200},
-		{"GET", "/p/" + puck + "/events", "/p/puck-" + nobody + "/events", 401},
-		{"POST", "/p/" + puck + "/edits", "/p/puck-" + nobody + "/edits", 401},
-		{"GET", "/p/" + puck + "/render.svg", "/p/puck-" + nobody + "/render.svg", 401},
 		{"GET", strings.TrimPrefix(chain["link"].(string), pagesAddr), "/b/" + strings.Repeat("0", 64), 401},
-		{"GET", "/h/" + e.server.assets.Digest + "/page.js", "/h/0123456789abcdef/x", 401},
 	} {
 		var texts []string
 		for _, path := range []string{row.real, row.made} {
@@ -635,7 +573,7 @@ func TestSessionBelongsToItsAddress(t *testing.T) {
 	moved := on
 	moved.PagesURL = "https://other.tailnet.example"
 	e := startPages(t, off)
-	puck, _ := pagePuck(t, e.oauthEnv)
+	page, _ := sourcePage(t, e.oauthEnv, "pages-chain-0000001")
 	e.loopbackEnv.enroll(t, false)
 	local := e.cookie(t).Value
 	var stored int
@@ -645,16 +583,16 @@ func TestSessionBelongsToItsAddress(t *testing.T) {
 
 	opens := func(value, host string) bool {
 		t.Helper()
-		return e.port.signedIn(t, "/p/"+puck, "Host", host, "Cookie", sessionCookie+"="+value)
+		return e.port.signedIn(t, page, "Host", host, "Cookie", sessionCookie+"="+value)
 	}
 	e.serve(t, on)
 	if opens(local, pagesHost) {
-		t.Error("a localhost session opened a board at pages_url")
+		t.Error("a localhost session opened a page at pages_url")
 	}
 	e.enroll(t, false)
 	away := e.away.cookie(t).Value
 	if !opens(away, pagesHost) {
-		t.Fatal("control: its own session doesn't open the board")
+		t.Fatal("control: its own session doesn't open the page")
 	}
 	e.serve(t, moved)
 	if opens(away, "other.tailnet.example") {
@@ -663,10 +601,10 @@ func TestSessionBelongsToItsAddress(t *testing.T) {
 	e.serve(t, off)
 	name := e.server.owner.cookie.Name
 	e.signOut()
-	if e.signedIn(t, "/p/"+puck, "Cookie", name+"="+away) {
-		t.Error("a pages_url session opened a board on localhost")
+	if e.signedIn(t, page, "Cookie", name+"="+away) {
+		t.Error("a pages_url session opened a page on localhost")
 	}
-	if !e.signedIn(t, "/p/"+puck, "Cookie", name+"="+local) {
+	if !e.signedIn(t, page, "Cookie", name+"="+local) {
 		t.Error("control: the localhost session ended")
 	}
 	e.serve(t, on)
@@ -717,34 +655,6 @@ func TestLinkNoteAtPagesURL(t *testing.T) {
 	note("replaced", "")
 	e.serve(t, off)
 	note("turned off after replace", "enrolled for another host name")
-}
-
-// A board keeps no absolute link to either of the server's addresses; its
-// own page paths work at both.
-func TestBoardLinksToOwnAddresses(t *testing.T) {
-	e := startPages(t, pagesConfig(t, testfixture.NewServerSignet(t, "pageslinks")))
-	puck, block := pagePuck(t, e.oauthEnv)
-	links := map[string]bool{pagesAddr + "/p/" + puck: false, "http://" + pagesHost + ":81/x": false, localURL + "/p/" + puck: false, "/p/" + puck: true, "https://other.tailnet.example/x": true}
-	i, found := 0, 0
-	for link, kept := range links {
-		i++
-		el := rect(fmt.Sprintf("linked-%d", i), 400)
-		el["link"] = link
-		tool(t, e.oauthEnv, "puck_save", map[string]any{"request_id": fmt.Sprintf("pages-link-%07d", i), "puck": map[string]any{"puck_id": puck,
-			"blocks": []any{map[string]any{"block_id": block, "base_seq": e.boardSeq(t, puck), "partial": true, "elements": []any{el}}}}})
-		for _, v := range tool(t, e.oauthEnv, "get", map[string]any{"id": block})["block"].(map[string]any)["elements"].([]any) {
-			stored := v.(map[string]any)
-			if stored["id"] != el["id"] {
-				continue
-			}
-			if found++; (stored["link"] == link) != kept {
-				t.Errorf("%s: stored as %v, want it kept: %t", link, stored["link"], kept)
-			}
-		}
-	}
-	if found != len(links) {
-		t.Errorf("found %d of %d elements", found, len(links))
-	}
 }
 
 // openPort returns a loopback port nothing uses.
@@ -809,8 +719,7 @@ func runConfig(t *testing.T) Config {
 	return c
 }
 
-// Run serves both ports with the same bounds and stops both, an open event
-// stream among them.
+// Run serves both ports with the same bounds and stops both.
 func TestRunServesBothPorts(t *testing.T) {
 	shorten(t, &headerDeadline, 300*time.Millisecond)
 	shorten(t, &unauthBodyDeadline, 300*time.Millisecond)
@@ -839,7 +748,7 @@ func TestRunServesBothPorts(t *testing.T) {
 	if sent, _ := trickle(t, c.PagesListen, "GET /owner/enroll HTTP/1.1\r\nHost: "+pagesHost+"\r\nX-Slow: ", body, 20*time.Millisecond); sent >= body/4 {
 		t.Errorf("the pages port read %d of %d trickled header bytes", sent, body)
 	}
-	for _, path := range []string{"/owner/register/begin", "/p/x", "/nothing"} {
+	for _, path := range []string{"/owner/register/begin", "/c/x", "/nothing"} {
 		head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", path, pagesHost, body)
 		if sent, _ := trickle(t, c.PagesListen, head, body, 20*time.Millisecond); sent >= body/4 {
 			t.Errorf("%s: the pages port read %d of %d trickled bytes", path, sent, body)
@@ -855,26 +764,18 @@ func TestRunServesBothPorts(t *testing.T) {
 	}
 
 	// Sign in with a session planted as startSession stores it.
-	puck, _ := pagePuck(t, browser.oauthEnv)
+	page, _ := sourcePage(t, browser.oauthEnv, "pages-chain-0000001")
 	value := secret()
 	now := time.Now()
 	if _, err := s.state.DB.Writer.Exec("INSERT INTO owner_sessions (session_hash, csrf_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
 		s.owner.sessionHash(value), hashSecret(csrfFor(value)), now.UnixNano(), now.Add(time.Hour).UnixNano()); err != nil {
 		t.Fatal(err)
 	}
-	req, _ := http.NewRequest(http.MethodGet, "http://"+pagesHost+"/p/"+puck+"/events", nil)
-	req.Header.Set("Cookie", sessionCookie+"="+value)
-	stream, err := client.Do(req)
-	if err != nil || stream.StatusCode != http.StatusOK {
-		t.Fatalf("events: %v %v", stream, err)
+	if !browser.signedIn(t, page, "Cookie", sessionCookie+"="+value) {
+		t.Fatal("the planted session doesn't open a source page on pages_listen")
 	}
-	defer stream.Body.Close()
-	began := time.Now()
 	if err := stop(); err != nil {
 		t.Errorf("stop: %v", err)
-	}
-	if took := time.Since(began); took > 9*time.Second {
-		t.Errorf("the stop took %v: an open stream held it", took)
 	}
 	if listening(c.Listen) || listening(c.PagesListen) {
 		t.Error("a port still answers after the stop")

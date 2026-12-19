@@ -68,20 +68,20 @@ func TestCreedGetAndResource(t *testing.T) {
 // The served Creed names Mandalore's themed terms with their tools (#381),
 // and the initialize instructions point at them. A harness fitted to the
 // current version is not told to refit, at session start or on its first
-// prompt; one fitted to version 13 is, since version 14 changed the show
-// duty (#428).
+// prompt; one fitted to version 14 is, since version 15 dropped the show
+// duty (#441).
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 14 || creed.Revision != 0 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 14; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 15 || creed.Revision != 0 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 15; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
 	session := connect(t, h, "/mcp", writeToken)
-	if got := session.InitializeResult().Instructions; got != creed.Instructions(true) || !strings.Contains(got, "Themed names (signet, mission log, bounty, puck, …) are defined in the Creed's Names section.") {
+	if got := session.InitializeResult().Instructions; got != creed.Instructions(true) || !strings.Contains(got, "Themed names (signet, mission log, bounty, …) are defined in the Creed's Names section.") {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(14) || r["revision"] != float64(0) {
+	if r["creed_version"] != float64(15) || r["revision"] != float64(0) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -97,7 +97,6 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		{"**signet**", []string{"memory_save", "search", "get", "memory_compile", "signet_status"}},
 		{"**mission log**", []string{"journal_add", "search"}},
 		{"**bounty**", []string{"bounty_list", "bounty_prime", "bounty_save", "attachment_save"}},
-		{"**puck**", []string{"puck_save"}},
 		{"**chain code**", []string{"chaincode_capture"}},
 		{"**foundling**", []string{"search", "get", "signet_status"}},
 		{"**the droid**", nil},
@@ -114,27 +113,27 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"**holotable**", `in: ["journal"]`, "Accept either name from the user, and answer in whichever the user uses."} {
+	for _, want := range []string{`in: ["journal"]`, "Accept either name from the user, and answer in whichever the user uses."} {
 		if !strings.Contains(text[start:end], want) {
 			t.Errorf("the Names section lacks %s", want)
 		}
 	}
-	fitted := map[string]any{"shape": "text", "creed_version": 14}
+	fitted := map[string]any{"shape": "text", "creed_version": 15}
 	for _, in := range []map[string]any{{"event": "session-start"}, {"event": "prompt", "prompt": "check the mission log", "session": "names-session-1"}} {
 		for k, v := range fitted {
 			in[k] = v
 		}
 		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
-			t.Errorf("%v: a harness fitted to version 14 was told about the Creed:\n%s", in["event"], got)
+			t.Errorf("%v: a harness fitted to version 15 was told about the Creed:\n%s", in["event"], got)
 		}
 	}
 	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
 		t.Errorf("fit: %v", fit)
 	}
-	// The positive control: a harness fitted to version 13 refits on
-	// upgrade (#428), as one fitted to 12 did on 3.6 (#425).
-	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 13}); !strings.Contains(got, "Mandalore's Creed changed (v13 → v14); refit this harness: call creed_get.") {
-		t.Errorf("version 13 wasn't told to refit:\n%s", got)
+	// The positive control: a harness fitted to version 14 refits on
+	// upgrade (#441), as one fitted to 13 did on 3.7 (#428).
+	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 14}); !strings.Contains(got, "Mandalore's Creed changed (v14 → v15); refit this harness: call creed_get.") {
+		t.Errorf("version 14 wasn't told to refit:\n%s", got)
 	}
 }
 
@@ -274,7 +273,7 @@ func TestSignetStatus(t *testing.T) {
 	if got := asJSON(fit["duties_observed"]); got != `["session-start","decision"]` {
 		t.Errorf("observed %s", got)
 	}
-	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","show","derive","cite"]` {
+	if got := asJSON(fit["duties_missing"]); got != `["prompt","pre-compact","work-outcome","derive","cite"]` {
 		t.Errorf("missing %s", got)
 	}
 	if fit["calls"].(map[string]any)["memory_save"] != float64(1) {
@@ -536,11 +535,6 @@ func TestHarnessFittedFromTheCreedAlone(t *testing.T) {
 	}
 	name, args = duty("work-outcome", map[string]any{"request_id": "acc3-request-0000003", "entry": map[string]any{"kind": "outcome", "summary": "Set the pruning plan", "scope": bounty}})
 	okResult(t, session, name, args)
-	name, args = duty("show", map[string]any{"request_id": "acc3-request-0000004", "puck": map[string]any{"scope": bounty, "title": "Pruning plan",
-		"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "plums", "type": "text", "x": 0, "y": 0, "text": "Plums: prune in summer."}}}}}})
-	if r := okResult(t, session, name, args); !strings.HasPrefix(r["link"].(string), "https://memory.example.com/p/puck-") {
-		t.Fatalf("show: %v", r)
-	}
 	name, args = duty("cite", map[string]any{"request_id": "acc3-request-0000005", "content": base64.StdEncoding.EncodeToString([]byte("Plums are pruned in summer to avoid silver leaf.")),
 		"media_type": "text/plain", "url": "https://example.com/plums"})
 	source := okResult(t, session, name, args)
@@ -668,9 +662,6 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		{"proposal_decide", func() map[string]any {
 			return map[string]any{"proposal_id": proposeWithdrawal(t, srv.signets["/mcp"], rec, memory.Scope{Kind: "project", ID: "allotment"}), "decision": "decline"}
 		}, false},
-		{"puck_save", func() map[string]any {
-			return map[string]any{"request_id": "acc4-request-0000011", "puck": map[string]any{"scope": garden, "title": "Beds", "blocks": []any{map[string]any{"type": "board"}}}}
-		}, false},
 		{"attachment_save", func() map[string]any {
 			return map[string]any{"request_id": "acc4-request-0000014", "attachment": map[string]any{"scope": garden, "name": "beds.md", "media_type": "text/markdown", "content": "IyBCZWRz"}}
 		}, false},
@@ -682,11 +673,6 @@ func everyToolCall(t *testing.T, srv *Server, session *sdk.ClientSession) []tool
 		{"memory_link", func() map[string]any {
 			to := okResult(t, session, "memory_save", saveArgs("acc4-request-0000016", "Cedar lasts ten years"))["record_id"]
 			return map[string]any{"request_id": "acc4-request-0000017", "from": rec, "to": to, "type": "because"}
-		}, false},
-		{"puck_render", func() map[string]any {
-			r := okResult(t, session, "puck_save", map[string]any{"request_id": "acc4-request-0000012", "puck": map[string]any{"scope": garden, "title": "Layout",
-				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "bed1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20}}}}}})
-			return map[string]any{"puck_id": r["puck_id"]}
 		}, false},
 		// After memory_link, so the compile follows the link (#393).
 		{"memory_compile", func() map[string]any { return map[string]any{"seeds": []any{rec}} }, false},

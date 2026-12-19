@@ -446,7 +446,11 @@ push C step 5, push D step 6.
    of the holotable package and retarget the criterion 2 tests. Delete the
    holotable, `web/holotable`, the bin scripts, their `bin/ci` steps, the
    dependencies and the NOTICE entries. The tables still exist; nothing
-   reads them from the server.
+   reads them from the server. Creed version 15 lands here, not in step 6:
+   the Creed names the tools, and its tests list the served tools, so it
+   changes in the same commit as they do. The droid backlog's
+   `unlabelled_puck_pieces` field goes here too, because `signet_status`
+   shows it and criterion 1's test reads that answer.
 4. **Internals.** Remove the memory, searchindex and droid canvas code, the
    citation block branches, the item rules and the puck reference. After
    this, no code outside the migration reads a canvas table.
@@ -667,39 +671,42 @@ synthetic.
     |---|---|
     | `TestLoopbackOwnerPages` | `/c/` and `/b/`, signed in through `signedIn` over plain http on localhost: the 3.7.0 cookie |
     | `TestLoopbackOwnerGate` | `/c/` and `/b/` |
-    | `TestLoopbackPageRefusals` | GETs on `/c/`; the refused POSTs move from `/p/…/edits` to `/owner/register/begin` |
+    | `TestLoopbackPageRefusals` | GETs on `/c/`; the refused POSTs move from `/p/…/edits` to `/owner/login/begin`, whose control answers 200 once a passkey is enrolled (`/owner/register/begin` refuses without an enrollment token, so its control couldn't pass) |
     | `TestLoopbackPageHeaders` | the `/owner`, `/creed` and `/c/` rows stay; the board page's row goes, with its page |
     | `TestLoopbackRedirect` | `/c/` |
     | `TestLoopbackIPPublicURL` | `/c/` |
     | `TestPlantedCookieDoesNotSignOut` | `/c/` |
     | `TestSwitchLoopbackToOAuth` | `/c/` |
-    | `TestLinkNoteFitsTheBudgets` | `attachment_save`'s `/b/` link and a cited chain code's `/c/` link |
+    | `TestLinkNoteFitsTheBudgets` | `get` on a long attachment and on a long chain code, each with its `/b/` link and `link_note` within `get`'s page budget: no tool returns a `/c/` link (only `puck_save` did) |
     | `TestLoopbackReadScopeOwnerEdits` | deleted: it proved a read-only `local_scope` doesn't block the owner's board edits, and no owner edit of content remains |
-    | `TestPagesPortServesOnlyOwnerPaths` | the `/p/x` row asserts 404; the other rows stay |
+    | `TestPagesPortServesOnlyOwnerPaths` | the `/p/x` and `/h/x` rows become the removed paths `route_removal_test.go` names, still asserting 404; the `/P/x` row, which tested the board route's letter case, goes; the other rows stay |
     | `TestPagesPortHost` | `/c/x` in place of `/p/x` |
     | `TestPagesPortRefusals` | `/c/<chain code>` in place of `/p/<puck>` |
     | `TestPagesPortRefusesOtherSites` | `/c/` and `/b/` |
     | `TestPagesPortRefusesSpeculativeLoads` | `/c/` |
     | `TestPagesHostIsRefusedOnListen` | `/c/x` in place of `/p/x` |
-    | `TestOwnerPagesOnListenRedirect` | the `/b/x`, `/c/x` and `/owner/*` rows stay; the `/h/x` and `/p/…` rows assert 404 |
-    | `TestOwnerThroughTheProxy` | `/c/` and `/b/` through the proxy, and a POST to `/owner/register/begin` in place of the `/p/…/edits` POST |
+    | `TestOwnerPagesOnListenRedirect` | the `/b/x`, `/c/x` and `/owner/*` rows stay; the `/h/x` and `/p/…` rows move to `TestRemovedPageRoutesAreNotFound`, which asserts their plain 404 on listen's local Hosts |
+    | `TestOwnerThroughTheProxy` | `/c/` and `/b/` through the proxy, and a POST to `/owner/login/begin` in place of the `/p/…/edits` POST: refused with `public_url`'s Origin, answered with `pages_url`'s (the control) |
     | `TestSignedOutPeer` | `/c/` |
     | `TestSessionBelongsToItsAddress` | `/c/` |
-    | `TestLinkNoteAtPagesURL` | `/b/` and `/c/` links from `attachment_save` and a chain-code citation |
+    | `TestLinkNoteAtPagesURL` | unchanged: it tests `linkNote`'s wording as enrollment and `pages_url` change, and never opened a page |
     | `TestRunServesBothPorts` | `/c/` in place of `/p/` and its `/events` stream |
     | `TestLongAndLargeThroughTheProxy` | deleted: it carried the board page's long-lived event stream and large edit bodies, and no route left streams or takes a large owner body; a large download through the proxy stays covered by `TestStoredFileThroughTheProxy` |
     | `TestBoardLinksToOwnAddresses` | deleted: the board element link rule goes with boards |
-    | `unauthenticatedRequests` (`unauthenticated_test.go`) | "page, signed out" and "page, forged" become GETs of `/c/<chain code>`; "edits, forged" becomes a forged-cookie POST to `/owner/register/begin` with the `Origin` header; "edits, signed out" is already covered by the owner enrollment rows and goes; two new rows assert 404 for `/p/…` and `/h/…` |
+    | `unauthenticatedRequests` (`unauthenticated_test.go`) | as the next sentence says, with the two 404 rows' paths named in `route_removal_test.go` (`removedPageEdit`, `removedPageAsset`), so this file stays out of the sweep: "page, signed out" and "page, forged" become GETs of `/c/<chain code>`; "edits, forged" becomes a forged-cookie POST to `/owner/register/begin` with the `Origin` header; "edits, signed out" is already covered by the owner enrollment rows and goes; two new rows assert 404 for `/p/…` and `/h/…` |
     | `TestTricklingOwnerEditIsCutOff`, `TestTricklingOwnerEditCutOffWithinTheDeadline`, `TestEditDeadlineEndsWithTheBody`, `TestOversizedEditIsRefusedAndChunkedIsRead` (`edits_deadline_test.go`) | deleted: they bound the owner's board edit bodies; a trickled body on every remaining route stays covered by `TestTricklingUnauthenticatedBodyIsCutOff` |
     | `edits_reply_test.go` (all) | deleted: the board edit replies go |
     | `TestBlobDownloads` | stays; any board image it served is replaced by an attachment |
-    | `TestRevokedSessionEndsTheStream` | becomes a check that a revoked session is refused on `/c/` and `/b/`, as no stream remains |
+    | `TestRevokedSessionEndsTheStream` | renamed `TestRevokedSessionIsRefused`; becomes a check that a revoked session is refused on `/c/` and `/b/`, as no stream remains |
     | `TestHostileTextOnThePage` | moves to `/c/`: a chain code's hostile title and text are escaped |
     | `TestDuplicatePuckAcrossSignets` | deleted; `TestDuplicateChaincodeAcrossSignets` keeps the shared lookup's duplicate check, under the renamed sentinel |
     | `TestPuckPageSessionAndPolicy`, `TestEventsResumeFromLastEventID`, `TestFutureResumePointStillGetsChanges`, `TestEditBatchIsCheckedFirst`, `TestPageEditRefusals`, `TestPageEditsQueueWithAgentSaves` | deleted: the board page, its stream and its edits go; session and policy checks on the staying pages are the rows above |
     | `TestCitationsPageInGet`, `TestDroppedCitationsInReceipts` | `memory_save` citations in place of `puck_save` cites |
     | `TestNoPageEditMakesATodo` | deleted with page edits; `TestNoTodoIsServed` and `TestNoWritePathMakesATodo` stay |
     | `TestServeForBrowser` (`browser_harness_test.go`) | deleted with `web/holotable`, whose scripts drove it; the `/c/` page's policy stays asserted exactly by `TestChaincodePage` |
+    | `TestPagePolicyIsExact` | deleted with the board page, whose policy it asserted; `TestChaincodePage` asserts the `/c/` page's exactly |
+    | `TestRemovedPageRoutesAreNotFound` (new, `route_removal_test.go`) | `/p/…` and `/h/…`, the old sub-paths included, answer a plain-text 404 with no redirect for GET, HEAD and POST on listen and through `pages_url`, signed out and signed in, with a `/c/` page as the signed-in control; on listen with `pages_url` set they don't redirect where `/c/x` does |
+    | `TestToolSurfaceHasNoCanvas` (new, `route_removal_test.go`) | criterion 1: the writer's, reader's and droid's tool lists and the instructions, walked for the canvas words; `memory_save` with `puck` refused, with the same save without it as the control; `get` with the removed types and `search` with the removed class refused; `bounty_prime`, `get`, `search` and `signet_status` answers without `puck` |
     | `board_test.go`, `board_connections_test.go`, `board_text_timing_test.go`, `frame_test.go`, `pucks_test.go`, `render_test.go`, `preview_test.go` | deleted: canvas features only (board merge and connections, board-text latency, frames and cursors, `puck_save`, `puck_render`, the record preview at `/p/…/records/`) |
 
     Tool-surface tests that mention pucks but no route (`creed_test.go`,
@@ -723,7 +730,10 @@ synthetic.
     ':!internal/portable/canvas_import_test.go' ':!internal/server/route_removal_test.go' \
     ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
     ':!internal/extract/testdata/pages/divsoup-bread.html' \
-  | grep -viE 'project board|board status|the board now has|[|] Board [|]|report board|board is closed'
+    ':!internal/creed/creed_test.go' ':!internal/server/testdata/prime-from-base.golden' \
+    ':!internal/server/prime_budget_test.go' ':!internal/server/unchanged_test.go' \
+    ':!internal/server/unchanged_droid_test.go' \
+  | grep -viE 'project board|board status|the board now has|[|] Board [|]|report board|board is closed|release board'
   ```
 
   `-I` leaves out binary files (the bundled pdfium WebAssembly matched).
@@ -755,7 +765,16 @@ synthetic.
   - the 404 test for the removed routes;
   - SDLC wording about the GitHub Project board and the two unrelated
     boards above, filtered by the final `grep`;
-  - the extraction test's recipe page fixture.
+  - the extraction test's recipe page fixture;
+  - the records of past releases' answers that tests compare with, which
+    can't be re-recorded (repository lessons): the Creed's duty history
+    (`dutiesByVersion` keeps versions 3 to 14's `show:puck_save`), the
+    `bounty_prime` base recording and the transform that takes its pucks
+    out (`withoutPucks`), and the two re-recorded goldens' tests, whose
+    comments name each re-recording's changed spans, #419's and #441's;
+  - the evaluation set's "release board", a synthetic note about a release
+    plan, filtered by the final `grep`: changing it would change the set's
+    hash and the v2.5.1 baseline.
 
   `ids.go` needs no exception: its comment on the kept `blk`, `pv` and
   `bv` prefixes names the steps, not the canvas. The `search_items` CHECK's

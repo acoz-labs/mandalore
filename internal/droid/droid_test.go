@@ -1413,7 +1413,7 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	}
 	chain := fixtureChaincode(t, f, "findability-chc-01", "Mulch keeps moisture in.")
 	b, err := Queue(f.m, f.now)
-	if err != nil || b.UnlabelledByClass["puck"] != 1 || b.UnlabelledByClass["attachment"] != 1 || b.UnlabelledByClass["chaincode"] != 1 || b.Unlabelled != 1 {
+	if err != nil || b.UnlabelledByClass["puck"] != 1 || b.UnlabelledByClass["attachment"] != 1 || b.UnlabelledByClass["chaincode"] != 1 {
 		t.Fatalf("backlog %+v %v", b, err)
 	}
 	var tr Triggers

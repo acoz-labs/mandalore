@@ -1,24 +1,20 @@
 package server
 
 import (
-	"bufio"
-	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
-// pageAgent is an MCP client writing pucks and records in page tests.
+// pageAgent is an MCP client writing records and sources in page tests.
 var pageAgent = Client{ID: "page-agent", Name: "Synthetic Agent", Kind: "claude-code", Scope: ScopeReadWrite}
 
 // tool calls a tool on the first signet as pageAgent and returns its result.
@@ -48,340 +44,46 @@ func get(t *testing.T, c *http.Client, path string, header ...string) (*http.Res
 	return resp, string(body)
 }
 
-// pagePuck saves the orchard bounty's canvas, a board with one
-// rectangle, and returns the puck's ID and the board's.
-func pagePuck(t *testing.T, e *oauthEnv) (puck, board string) {
-	t.Helper()
-	r := tool(t, e, "puck_save", map[string]any{"request_id": "page-puck-000000001", "puck": map[string]any{"scope": orchardScope, "title": "Autumn <work>", "blocks": []any{
-		map[string]any{"type": "board", "elements": []any{rect("r1", 10)}},
-	}}})
-	return r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
-}
+func orchard() memory.Scope { return memory.Scope{Kind: "project", ID: "orchard"} }
 
-// pageRect is a rectangle as the page sends it, with Excalidraw's own
-// version and nonce.
-func pageRect(id string, x, version int) map[string]any {
-	r := rect(id, x)
-	r["version"], r["versionNonce"] = version, version
-	return r
-}
-
-// A puck page needs the owner's session: without one, the page path shows
-// the sign-in page (the same for a puck that doesn't exist), and every
-// other page path answers 401. Signed in, the page carries the exact
-// policy, the escaped title and the board's block.
-func TestPuckPageSessionAndPolicy(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pagepolicy")
-	e := startOAuth(t, sig)
-	puck, _ := pagePuck(t, e)
-	e.enrollOwner(t)
-	anon := e.agent
-	missing := "puck-01jdq5x8k2m4n6p8r0s2t4v6w8"
-	r1, b1 := get(t, anon, "/p/"+puck)
-	r2, b2 := get(t, anon, "/p/"+missing)
-	strip := func(s string) string {
-		if i := strings.Index(s, "nonce="); i >= 0 {
-			return s[:i]
-		}
-		return s
-	}
-	if r1.StatusCode != 200 || r2.StatusCode != 200 || strip(b1) != strip(b2) || strings.Contains(b1, "Autumn") || !strings.Contains(b1, "Sign in with your owner passkey to open this page") {
-		t.Fatalf("unsigned page: %d %d %q", r1.StatusCode, r2.StatusCode, b1)
-	}
-	for _, p := range []string{"/p/" + puck + "/events", "/b/" + strings.Repeat("a", 64), e.server.assets.Base() + "page.js"} {
-		if r, _ := get(t, anon, p); r.StatusCode != http.StatusUnauthorized {
-			t.Errorf("unsigned %s: %d", p, r.StatusCode)
-		}
-	}
-	if r, _ := e.postJSON(t, anon, "/p/"+puck+"/edits", map[string]any{}); r.StatusCode != http.StatusForbidden && r.StatusCode != http.StatusUnauthorized {
-		t.Errorf("unsigned edits: %d", r.StatusCode)
-	}
-	resp, page := get(t, e.browser, "/p/"+puck)
-	if resp.StatusCode != 200 {
-		t.Fatalf("signed page: %d %s", resp.StatusCode, page)
-	}
-	csp := resp.Header.Get("Content-Security-Policy")
-	m := regexp.MustCompile(`'nonce-([^']+)'`).FindStringSubmatch(csp)
-	if m == nil {
-		t.Fatalf("no nonce in %s", csp)
-	}
-	nonce := m[1]
-	if csp != pagePolicy(nonce) || resp.Header.Get("X-Frame-Options") != "DENY" || resp.Header.Get("Cache-Control") != "no-store, no-transform" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("headers: %v", resp.Header)
-	}
-	if !strings.Contains(csp, "form-action 'none'") || strings.Contains(csp, "unsafe") {
-		t.Fatalf("policy: %s", csp)
-	}
-	for _, want := range []string{"Autumn &lt;work&gt;", "Loading the board (1 elements)", `data-type="board"`, `nonce="` + nonce + `"`} {
-		if !strings.Contains(page, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-	for _, bad := range []string{"<work>"} {
-		if strings.Contains(page, bad) {
-			t.Errorf("page holds %q", bad)
-		}
-	}
-	if r, _ := get(t, e.browser, "/p/"+missing); r.StatusCode != http.StatusNotFound {
-		t.Errorf("signed, missing puck: %d", r.StatusCode)
-	}
-	for _, p := range []string{"/p/" + puck + "/x", "/p/puck-x", "/b/" + strings.Repeat("A", 64), "/h/0000000000000000/page.js", e.server.assets.Base() + "nope.js"} {
-		if r, _ := get(t, e.browser, p); r.StatusCode != http.StatusNotFound {
-			t.Errorf("%s: %d", p, r.StatusCode)
-		}
-	}
-	// Assets: their type from the table, nosniff, immutable.
-	r, js := get(t, e.browser, e.server.assets.Base()+"page.js")
-	if r.StatusCode != 200 || r.Header.Get("Content-Type") != "text/javascript; charset=utf-8" || r.Header.Get("X-Content-Type-Options") != "nosniff" ||
-		!strings.Contains(r.Header.Get("Cache-Control"), "immutable") || !strings.Contains(js, "EventSource") {
-		t.Fatalf("asset: %d %v", r.StatusCode, r.Header)
-	}
-	if req, _ := http.NewRequest(http.MethodPost, publicURL+"/p/"+puck, nil); true {
-		if resp, err := e.browser.Do(req); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
-			t.Errorf("POST page: %v %v", resp, err)
-		}
-	}
-}
-
-// A title holding script payloads shows as literal text (rows 53–56 of
-// the hostile table).
+// A chain code's title and text holding script payloads show as literal
+// text on its page (rows 53–56 of the hostile table).
 func TestHostileTextOnThePage(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagehostile")
 	e := startOAuth(t, sig)
 	payload := `<script>fetch('/canary/s/53')</script><img src=x onerror="fetch('/canary/s/53')"><a href="javascript:fetch(1)">x</a>`
-	r := tool(t, e, "puck_save", map[string]any{"request_id": "page-hostile-000002", "puck": map[string]any{"scope": orchardScope, "title": payload}})
+	r := tool(t, e, "chaincode_capture", map[string]any{"request_id": "page-hostile-000002", "content": base64.StdEncoding.EncodeToString([]byte(payload)),
+		"media_type": "text/plain", "title": payload})
 	e.enrollOwner(t)
-	_, page := get(t, e.browser, "/p/"+r["puck_id"].(string))
-	if strings.Contains(page, "<script>fetch") || strings.Contains(page, "<img") || strings.Contains(page, `href="javascript`) || !strings.Contains(page, "&lt;script&gt;fetch") {
+	_, page := get(t, e.browser, "/c/"+r["chaincode_id"].(string))
+	if strings.Contains(page, "<script>fetch") || strings.Contains(page, "<img") || strings.Contains(page, `href="javascript`) || strings.Count(page, "&lt;script&gt;fetch") < 2 {
 		t.Fatalf("hostile text reached the page as markup")
 	}
 }
 
-// sse reads an event stream.
-type sse struct {
-	events chan sseEvent
-	cancel context.CancelFunc
-}
-
-type sseEvent struct{ Event, ID, Data string }
-
-func openEvents(t *testing.T, e *oauthEnv, puck string, header ...string) *sse {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/p/"+puck+"/events", nil)
-	for i := 0; i+1 < len(header); i += 2 {
-		req.Header.Set(header[i], header[i+1])
-	}
-	resp, err := e.browser.Do(req)
-	if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
-		cancel()
-		t.Fatalf("events: %v %v", resp, err)
-	}
-	s := &sse{events: make(chan sseEvent, 64), cancel: cancel}
-	t.Cleanup(cancel)
-	go func() {
-		defer resp.Body.Close()
-		defer close(s.events)
-		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 1<<20), 1<<20)
-		var ev sseEvent
-		for sc.Scan() {
-			line := sc.Text()
-			switch {
-			case line == "":
-				if ev.Event != "" {
-					s.events <- ev
-				}
-				ev = sseEvent{}
-			case strings.HasPrefix(line, "event: "):
-				ev.Event = line[7:]
-			case strings.HasPrefix(line, "id: "):
-				ev.ID = line[4:]
-			case strings.HasPrefix(line, "data: "):
-				ev.Data = line[6:]
-			}
-		}
-	}()
-	return s
-}
-
-// next waits for an event matching ok, within a bound.
-func (s *sse) next(t *testing.T, ok func(sseEvent) bool) sseEvent {
-	t.Helper()
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case ev, open := <-s.events:
-			if !open {
-				t.Fatal("the stream ended")
-			}
-			if ok(ev) {
-				return ev
-			}
-		case <-deadline:
-			t.Fatal("no matching event within 5 s")
-		}
-	}
-}
-
-func eventIs(name, contains string) func(sseEvent) bool {
-	return func(ev sseEvent) bool { return ev.Event == name && strings.Contains(ev.Data, contains) }
-}
-
-func orchard() memory.Scope { return memory.Scope{Kind: "project", ID: "orchard"} }
-
-func blockOf(t *testing.T, e *oauthEnv, puck, typ string) string {
-	t.Helper()
-	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {
-		if b.(map[string]any)["type"] == typ {
-			return b.(map[string]any)["block_id"].(string)
-		}
-	}
-	t.Fatalf("no %s block", typ)
-	return ""
-}
-
-// blockVersion is a block's current version, as get reads it.
-func blockVersion(t *testing.T, e *oauthEnv, puck, block string) string {
-	t.Helper()
-	for _, b := range tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["blocks"].([]any) {
-		if b.(map[string]any)["block_id"] == block {
-			return b.(map[string]any)["version_id"].(string)
-		}
-	}
-	t.Fatalf("no block %s", block)
-	return ""
-}
-
-// pageEdit posts edits as the signed-in page does.
-func pageEdit(t *testing.T, e *oauthEnv, puck string, body any, header ...string) *http.Response {
-	t.Helper()
-	raw, _ := json.Marshal(body)
-	req, _ := http.NewRequest(http.MethodPost, publicURL+"/p/"+puck+"/edits", strings.NewReader(string(raw)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", publicURL)
-	req.Header.Set("X-CSRF-Token", e.csrf(t, puck))
-	for i := 0; i+1 < len(header); i += 2 {
-		if header[i+1] == "" {
-			req.Header.Del(header[i])
-		} else {
-			req.Header.Set(header[i], header[i+1])
-		}
-	}
-	resp, err := e.browser.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The body, read now so the connection is freed, stays readable.
-	got, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(got))
-	return resp
-}
-
-// csrf reads the CSRF token a signed-in page carries.
-func (e *oauthEnv) csrf(t *testing.T, puck string) string {
-	t.Helper()
-	_, page := get(t, e.browser, "/p/"+puck)
-	const meta = `<meta name="csrf-token" content="`
-	i := strings.Index(page, meta)
-	if i < 0 {
-		t.Fatalf("no CSRF token on the page")
-	}
-	rest := page[i+len(meta):]
-	return rest[:strings.IndexByte(rest, '"')]
-}
-
-// The edit endpoint refuses anything but the signed-in page's own JSON.
-func TestPageEditRefusals(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pageedits")
-	e := startOAuth(t, sig)
-	puck, block := pagePuck(t, e)
-	e.enrollOwner(t)
-	ok := map[string]any{"edit_id": "edit-refusal-0000001", "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{pageRect("p1", 20, 1)}}}}
-	for name, c := range map[string]struct {
-		header []string
-		want   int
-	}{
-		"no CSRF":      {[]string{"X-CSRF-Token", ""}, http.StatusForbidden},
-		"wrong CSRF":   {[]string{"X-CSRF-Token", "nope"}, http.StatusForbidden},
-		"no Origin":    {[]string{"Origin", ""}, http.StatusForbidden},
-		"other Origin": {[]string{"Origin", "https://evil.example"}, http.StatusForbidden},
-		"form body":    {[]string{"Content-Type", "application/x-www-form-urlencoded"}, http.StatusUnsupportedMediaType},
-		"text body":    {[]string{"Content-Type", "text/plain"}, http.StatusUnsupportedMediaType},
-	} {
-		if r := pageEdit(t, e, puck, ok, c.header...); r.StatusCode != c.want {
-			t.Errorf("%s: %d, want %d", name, r.StatusCode, c.want)
-		}
-	}
-	for name, body := range map[string]any{
-		"short edit_id": map[string]any{"edit_id": "x", "ops": []any{map[string]any{"op": "elements"}}},
-		// To-dos aren't part of 3.0 (#366): a tick is no edit at all.
-		"tick":          map[string]any{"edit_id": "edit-refusal-0000006", "ops": []any{map[string]any{"op": "tick", "block_id": block, "todo_id": "todo-x", "base_version": "x"}}},
-		"no ops":        map[string]any{"edit_id": "edit-refusal-0000002", "ops": []any{}},
-		"unknown op":    map[string]any{"edit_id": "edit-refusal-0000003", "ops": []any{map[string]any{"op": "delete", "block_id": block}}},
-		"unknown field": map[string]any{"edit_id": "edit-refusal-0000004", "ops": []any{}, "x": 1},
-		"unknown block": map[string]any{"edit_id": "edit-refusal-0000005", "ops": []any{map[string]any{"op": "elements", "block_id": "blk-01jdq5x8k2m4n6p8r0s2t4v6w8", "elements": []any{pageRect("p2", 20, 1)}}}},
-		// The html op went with html blocks (#419).
-		"html":         map[string]any{"edit_id": "edit-refusal-0000007", "ops": []any{map[string]any{"op": "html", "block_id": block, "html": "<p>x</p>"}}},
-		"base_version": map[string]any{"edit_id": "edit-refusal-0000008", "ops": []any{map[string]any{"op": "elements", "block_id": block, "base_version": "x", "elements": []any{}}}},
-	} {
-		if r := pageEdit(t, e, puck, body); r.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: %d", name, r.StatusCode)
-		}
-	}
-}
-
-// Last-Event-ID resumes a stream with every block change after it and
-// nothing before; the last event of a batch carries the new number.
-func TestEventsResumeFromLastEventID(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pageresume")
-	e := startOAuth(t, sig)
-	puck, board := pagePuck(t, e)
-	e.enrollOwner(t)
-	// Cites make a new version of the board while the page is away.
-	tool(t, e, "puck_save", map[string]any{"request_id": "page-resume-0000001", "puck": map[string]any{"puck_id": puck, "title": "Renamed", "blocks": []any{
-		map[string]any{"block_id": board, "base_version": blockVersion(t, e, puck, board), "cites": []any{}}}}})
-	s := openEvents(t, e, puck, "Last-Event-ID", "1")
-	block := s.next(t, func(ev sseEvent) bool { return ev.Event == "block" })
-	if !strings.Contains(block.Data, board) || !strings.Contains(block.Data, blockVersion(t, e, puck, board)) || block.ID != "" {
-		t.Fatalf("block event: %+v", block)
-	}
-	p := s.next(t, func(ev sseEvent) bool { return ev.Event == "puck" })
-	if p.ID != "2" || !strings.Contains(p.Data, "Renamed") {
-		t.Fatalf("puck event: %+v", p)
-	}
-	// Resuming from the current number sends no block again.
-	s.cancel()
-	again := openEvents(t, e, puck, "Last-Event-ID", "2")
-	ev := again.next(t, func(ev sseEvent) bool { return ev.Event == "scene" || ev.Event == "block" })
-	if ev.Event == "block" {
-		t.Fatalf("a block was repeated: %+v", ev)
-	}
-}
-
-// A revoked session ends its streams.
-func TestRevokedSessionEndsTheStream(t *testing.T) {
+// A revoked session is refused on every page: the source page shows the
+// sign-in page again, and a stored file answers 401.
+func TestRevokedSessionIsRefused(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "pagerevoke")
 	e := startOAuth(t, sig)
-	puck, _ := pagePuck(t, e)
+	c := tool(t, e, "chaincode_capture", map[string]any{"request_id": "page-revoke-0000001", "content": base64.StdEncoding.EncodeToString([]byte("Graft in spring.")),
+		"media_type": "text/plain"})
+	page, file := "/c/"+c["chaincode_id"].(string), "/b/"+c["sha256"].(string)
 	e.enrollOwner(t)
-	s := openEvents(t, e, puck)
-	s.next(t, eventIs("scene", ""))
+	if _, body := get(t, e.browser, page); strings.Contains(body, `id="login"`) {
+		t.Fatal("control: the source page didn't open signed in")
+	}
+	if r, _ := get(t, e.browser, file); r.StatusCode != http.StatusOK {
+		t.Fatalf("control: the stored file: %d", r.StatusCode)
+	}
 	if _, err := e.server.state.DB.Writer.Exec("DELETE FROM owner_sessions"); err != nil {
 		t.Fatal(err)
 	}
-	e.server.pages.Notify()
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case _, open := <-s.events:
-			if !open {
-				return
-			}
-		case <-deadline:
-			t.Fatal("the stream outlived its session")
-		}
+	if _, body := get(t, e.browser, page); !strings.Contains(body, `id="login"`) {
+		t.Error("the source page opened with a revoked session")
+	}
+	if r, _ := get(t, e.browser, file); r.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the stored file with a revoked session: %d", r.StatusCode)
 	}
 }
 
@@ -429,124 +131,5 @@ func TestBlobDownloads(t *testing.T) {
 	}
 	if r, _ := get(t, e.browser, "/b/"+strings.Repeat("0", 64)); r.StatusCode != http.StatusNotFound {
 		t.Errorf("unknown blob: %d", r.StatusCode)
-	}
-}
-
-// A puck ID in two served signets is refused with 409 and a health line,
-// signed in; unsigned, it gets the same sign-in page as any ID. MCP tools
-// resolve pucks only in their own signet.
-func TestDuplicatePuckAcrossSignets(t *testing.T) {
-	a, b := testfixture.NewServerSignet(t, "pagedupa"), testfixture.NewServerSignet(t, "pagedupb")
-	e := startOAuth(t, a, b)
-	g := e.server.signets["/s/a/mcp"]
-	raw, _ := json.Marshal(map[string]any{"request_id": "page-dup-0000000001", "puck": map[string]any{"scope": orchardScope, "title": "Dup"}})
-	res := g.call(context.Background(), pageAgent, "puck_save", raw)
-	_, r, _ := envelope(t, textOf(res))
-	puck := r["puck_id"].(string)
-	other := e.server.signets["/s/b/mcp"]
-	getRaw, _ := json.Marshal(map[string]any{"id": puck})
-	if res := other.call(context.Background(), pageAgent, "get", getRaw); !res.IsError {
-		t.Fatalf("signet b's get found signet a's puck: %s", textOf(res))
-	}
-	store, _ := other.memory.Store()
-	if _, err := store.DB().Writer().Exec("INSERT INTO item_ids (id, type) VALUES (?, 'puck')", puck); err != nil {
-		t.Fatal(err)
-	}
-	r1, b1 := get(t, e.agent, "/p/"+puck)
-	if r1.StatusCode != 200 || !strings.Contains(b1, "open this page") {
-		t.Fatalf("unsigned duplicate: %d", r1.StatusCode)
-	}
-	e.enrollOwner(t)
-	if r, _ := get(t, e.browser, "/p/"+puck); r.StatusCode != http.StatusConflict {
-		t.Fatalf("signed duplicate: %d", r.StatusCode)
-	}
-	rows, _ := e.server.upkeep.Health(context.Background())
-	found := false
-	for _, h := range rows {
-		if h.Check == "puck links" && strings.Contains(h.Message, "signets a and b") || h.Check == "puck links" && strings.Contains(h.Message, "signets b and a") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no health line: %+v", rows)
-	}
-}
-
-// #312 PR 4 attack review L2: a resume point past the puck's sequence
-// number resumes from now, so later changes still arrive.
-func TestFutureResumePointStillGetsChanges(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pagefuture")
-	e := startOAuth(t, sig)
-	puck, _ := pagePuck(t, e)
-	e.enrollOwner(t)
-	s := openEvents(t, e, puck, "Last-Event-ID", "999999999")
-	s.next(t, eventIs("scene", ""))
-	tool(t, e, "puck_save", map[string]any{"request_id": "page-future-0000001", "puck": map[string]any{"puck_id": puck, "title": "Later"}})
-	s.next(t, eventIs("puck", "Later"))
-}
-
-// #323 review M1: page edits queue on the signet's lock with agents' tool
-// calls, so an owner's edit while an agent saves is never refused as busy.
-func TestPageEditsQueueWithAgentSaves(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pagequeue")
-	e := startOAuth(t, sig)
-	puck, block := pagePuck(t, e)
-	e.enrollOwner(t)
-	const n = 20
-	csrf := e.csrf(t, puck)
-	done := make(chan error, 1)
-	go func() {
-		for i := range n {
-			raw, _ := json.Marshal(map[string]any{"request_id": fmt.Sprintf("queue-agent-%08d", i), "record": map[string]any{
-				"kind": "fact", "summary": fmt.Sprintf("Agent note %d", i), "body": "x", "basis": "observation", "reason": "Synthetic", "scope": orchardScope}})
-			if res := e.server.signets["/mcp"].call(context.Background(), pageAgent, "memory_save", raw); res.IsError {
-				done <- fmt.Errorf("agent save %d: %s", i, textOf(res))
-				return
-			}
-		}
-		done <- nil
-	}()
-	for i := range n {
-		r := pageEdit(t, e, puck, map[string]any{"edit_id": fmt.Sprintf("edit-queue-%010d", i), "ops": []any{map[string]any{"op": "elements", "block_id": block,
-			"elements": []any{pageRect("queued", 20+i, i+1)}}}}, "X-CSRF-Token", csrf)
-		if r.StatusCode != http.StatusNoContent {
-			t.Fatalf("edit %d while an agent saves: %d", i, r.StatusCode)
-		}
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-}
-
-// #323 review L2: every op of a batch is checked before any is written, so
-// a batch with an op refused on its face writes nothing.
-func TestEditBatchIsCheckedFirst(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "pagebatch")
-	e := startOAuth(t, sig)
-	puck, board := pagePuck(t, e)
-	e.enrollOwner(t)
-	before := tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["seq"]
-	r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-batch-0000000001", "ops": []any{
-		map[string]any{"op": "elements", "block_id": board, "elements": []any{pageRect("fine", 20, 1)}},
-		map[string]any{"op": "elements", "block_id": "blk-01jdq5x8k2m4n6p8r0s2t4v6w8", "elements": []any{pageRect("elsewhere", 30, 1)}},
-	}})
-	if r.StatusCode != http.StatusBadRequest {
-		t.Fatalf("batch: %d", r.StatusCode)
-	}
-	if now := tool(t, e, "get", map[string]any{"id": puck})["puck"].(map[string]any)["seq"]; now != before {
-		t.Fatalf("a refused batch wrote its first op: seq %v, was %v", now, before)
-	}
-}
-
-// The page policy, word for word (the plan's layer 2, with what PR 6's
-// browser test showed the real Excalidraw needs: data: images, for its
-// stylesheet and for board images, which it draws from data URLs, and
-// blob: images, for an image the owner inserts). No worker-src: the bundle
-// never starts a worker.
-func TestPagePolicyIsExact(t *testing.T) {
-	want := "default-src 'none'; script-src 'nonce-N'; style-src 'self' 'nonce-N'; font-src 'self'; img-src 'self' data: blob:; " +
-		"connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-	if got := pagePolicy("N"); got != want {
-		t.Fatalf("page policy:\n got %s\nwant %s", got, want)
 	}
 }

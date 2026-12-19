@@ -823,18 +823,11 @@ type packItem struct {
 // limitClasses applies the per-prompt limits for items that aren't the
 // signet's own records (02-retrieval.md, the per-prompt context), keeping
 // order: adopted items take at most a quarter of budget and three lines;
-// puck text at most one line, and only when no own record is as relevant;
 // journal entries, attachments and chain codes never appear. Adopted items
-// join through it (#349 PR 5); puck text has no caller yet.
+// join through it (#349 PR 5).
 func limitClasses(items []packItem, budget int) []packItem {
-	bestRecord := 0.0
-	for _, it := range items {
-		if it.Class == searchindex.ClassRecord {
-			bestRecord = max(bestRecord, it.Relevance)
-		}
-	}
 	var out []packItem
-	adoptedLines, adoptedBytes, puckLines := 0, 0, 0
+	adoptedLines, adoptedBytes := 0, 0
 	for _, it := range items {
 		switch it.Class {
 		case searchindex.ClassRecord:
@@ -843,11 +836,6 @@ func limitClasses(items []packItem, budget int) []packItem {
 				continue
 			}
 			adoptedLines, adoptedBytes = adoptedLines+1, adoptedBytes+len(it.Line)
-		case classPuck:
-			if puckLines == 1 || it.Relevance <= bestRecord {
-				continue
-			}
-			puckLines++
 		default:
 			continue
 		}
@@ -894,8 +882,6 @@ func adoptedText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// Classes the later builds index (01-data-model.md, search_items).
-const (
-	classAdopted = "adopted"
-	classPuck    = "puck"
-)
+// classAdopted is adopted items' search class (01-data-model.md,
+// search_items).
+const classAdopted = "adopted"

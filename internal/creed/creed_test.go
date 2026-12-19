@@ -78,6 +78,9 @@ var dutiesByVersion = map[int][]string{
 	// result's link_note.
 	14: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
 		"show:puck_save", "derive:memory_save", "cite:chaincode_capture"},
+	// Version 15 (#441): the show duty goes with the tools it called.
+	15: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"derive:memory_save", "cite:chaincode_capture"},
 }
 
 func TestDutiesPinnedToVersion(t *testing.T) {

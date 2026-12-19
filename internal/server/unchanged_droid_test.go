@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -29,6 +30,13 @@ const goldenUnchanged32 = "testdata/unchanged-from-3.2.golden"
 // applied, and no proposal IDs are minted. Re-recorded for #419: the
 // puck is a board holding the same text, so the differences are the
 // puck_save input and the findability piece's block and version.
+// Re-recorded for #441: 4.0 has no pucks, so the same text is an
+// attachment, Watering.md; the differences are the attachment_save call
+// and its answer in place of puck_save's; the findability piece's
+// class, owner and version, which are the attachment's; findability's
+// instructions, which no longer name puck text; and, as the attachment
+// takes two IDs where the puck took three, every later placeholder one
+// lower.
 func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "unchanged32")
 	nameBounties(t, sig, "garden")
@@ -81,14 +89,9 @@ func TestDroidAndLinkCallsUnchangedFromBase(t *testing.T) {
 		run("agent", "journal_add", map[string]any{"request_id": fmt.Sprintf("unchanged32-journal-%02d", i), "entry": map[string]any{
 			"kind": "outcome", "summary": fmt.Sprintf("Oiled bed %d", i), "scope": garden}})
 	}
-	run("agent", "puck_save", map[string]any{"request_id": "unchanged32-request-08", "puck": map[string]any{
-		"scope": garden, "title": "Watering", "blocks": []any{map[string]any{"type": "board", "elements": []any{
-			map[string]any{"id": "drip", "type": "text", "x": 0, "y": 0, "text": "Run the drip line at dawn."}}}}}})
+	run("agent", "attachment_save", map[string]any{"request_id": "unchanged32-request-08", "attachment": map[string]any{
+		"scope": garden, "name": "Watering.md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte("Run the drip line at dawn."))}})
 	g := s.signets["/mcp"]
-	// The board's search pieces are built once its edits settle (#419).
-	if err := g.memory.FlushAllBoardText(); err != nil {
-		t.Fatal(err)
-	}
 	s.droidUpkeep(context.Background(), g)
 	g.mu.Lock()
 	_, err := droid.Enqueue(g.memory, droid.TypeTidy, "project:garden", map[string]any{}, time.Now())

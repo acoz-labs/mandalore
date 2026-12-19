@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -97,17 +96,11 @@ func (l *loopbackEnv) do(t *testing.T, method, path, body string, header ...stri
 			req.Header.Set(header[i], header[i+1])
 		}
 	}
-	// An event stream never ends by itself: its headers are the answer.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	resp, err := l.client.Do(req.WithContext(ctx))
+	resp, err := l.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK && strings.HasSuffix(path, "/events") {
-		return resp, ""
-	}
 	text, _ := io.ReadAll(resp.Body)
 	return resp, string(text)
 }
@@ -205,27 +198,21 @@ func (l *loopbackEnv) mcp(t *testing.T, path, name string, args any, header ...s
 	return resp.StatusCode, r
 }
 
-// edit is one owner edit that adds a rectangle, as the page sends it.
-func (l *loopbackEnv) edit(block, id string) string {
-	raw, _ := json.Marshal(map[string]any{"edit_id": "loopback-edit-" + id, "ops": []any{map[string]any{"op": "elements", "block_id": block, "elements": []any{pageRect(id, 40, 1)}}}})
-	return string(raw)
+// sourcePage saves a chain code through an agent and returns its owner
+// page's path, /c/<chain code>, and its snapshot's, /b/<sha256>.
+func sourcePage(t *testing.T, e *oauthEnv, key string) (page, file string) {
+	t.Helper()
+	c := captureText(t, e, key, "Graft in early spring.")
+	return "/c/" + c["chaincode_id"].(string), "/b/" + c["sha256"].(string)
 }
 
-func (l *loopbackEnv) editHeader(t *testing.T) []string {
-	return []string{"Content-Type", "application/json", "Origin", l.config.PublicURL, "X-CSRF-Token", csrfFor(l.cookie(t).Value)}
-}
-
-func (l *loopbackEnv) boardSeq(t *testing.T, puck string) any {
-	return tool(t, l.oauthEnv, "get", map[string]any{"id": puck})["puck"].(map[string]any)["seq"]
-}
-
-// Criteria 1 to 5: the owner enrolls, signs in, reads and edits a board
-// that an agent reads and edits with no token, before and after; and no
-// endpoint for clients exists.
+// Criteria 1 to 5: the owner enrolls, signs in over plain http on
+// localhost and reads what an agent saved with no token, before and after;
+// and no endpoint for clients exists.
 func TestLoopbackOwnerPages(t *testing.T) {
 	a, b := testfixture.NewServerSignet(t, "loopa"), testfixture.NewServerSignet(t, "loopb")
 	l := startLoopback(t, loopbackConfig(t, a, b))
-	puck, block := pagePuckAt(t, l, "/s/a/mcp")
+	page, file := sourcePage(t, l.oauthEnv, "loopback-chain-00001")
 	mcpWorks := func(when string) {
 		for _, host := range []string{"127.0.0.1:8730", "localhost:8730"} {
 			for _, path := range []string{"/s/a/mcp", "/s/b/mcp"} {
@@ -239,39 +226,27 @@ func TestLoopbackOwnerPages(t *testing.T) {
 		}
 	}
 	mcpWorks("before enrollment")
-	if l.signedIn(t, "/p/"+puck) {
-		t.Fatal("a board opened with no passkey enrolled")
+	if l.signedIn(t, page) {
+		t.Fatal("a source page opened with no passkey enrolled")
 	}
 	l.enroll(t, false)
 	mcpWorks("after enrollment")
 	l.signOut()
-	if l.signedIn(t, "/p/"+puck) {
-		t.Fatal("a board opened signed out")
+	if l.signedIn(t, page) {
+		t.Fatal("a source page opened signed out")
+	}
+	if resp, _ := l.do(t, http.MethodGet, file, ""); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a stored file signed out: %d", resp.StatusCode)
 	}
 	got := l.signIn(t).Header.Get("Set-Cookie")
 	if name, rest, _ := strings.Cut(got, "="); name != "mandalore-owner-8730" || rest[secretLen:] != "; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax" {
 		t.Errorf("session cookie: %s", strings.ReplaceAll(got, rest[:min(secretLen, len(rest))], "…"))
 	}
-	if !l.signedIn(t, "/p/"+puck) {
-		t.Fatal("the board didn't open after sign-in")
+	if !l.signedIn(t, page) {
+		t.Fatal("the source page didn't open after sign-in")
 	}
-
-	// Live both ways. The stream opens with the owner's cookie.
-	stream := l.events(t, puck)
-	stream.next(t, eventIs("scene", "r1"))
-	seq := l.boardSeqAt(t, "/s/a/mcp", puck)
-	l.mcp(t, "/s/a/mcp", "puck_save", map[string]any{"request_id": "loopback-live-000001", "puck": map[string]any{"puck_id": puck,
-		"blocks": []any{map[string]any{"block_id": block, "base_seq": seq, "partial": true, "elements": []any{rect("agent-live", 300)}}}}})
-	stream.next(t, eventIs("elements", "agent-live"))
-	if resp, text := l.do(t, http.MethodPost, "/p/"+puck+"/edits", l.edit(block, "owner-live"), l.editHeader(t)...); resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("owner edit: %d %s", resp.StatusCode, text)
-	}
-	_, r := l.mcp(t, "/s/a/mcp", "get", map[string]any{"id": block})
-	if raw, _ := json.Marshal(r); !strings.Contains(string(raw), "owner-live") {
-		t.Error("an agent's get lacks the owner's edit")
-	}
-	if _, r := l.mcp(t, "/s/a/mcp", "puck_render", map[string]any{"puck_id": puck, "format": "svg"}); r["element_count"] != float64(3) {
-		t.Errorf("puck_render shows %v elements, want 3", r["element_count"])
+	if resp, text := l.do(t, http.MethodGet, file, ""); resp.StatusCode != http.StatusOK || text != "Graft in early spring." {
+		t.Fatalf("the stored file after sign-in: %d %q", resp.StatusCode, text)
 	}
 
 	// Criterion 5, on the Host that serves the owner's endpoints.
@@ -288,33 +263,6 @@ func TestLoopbackOwnerPages(t *testing.T) {
 	}
 }
 
-func pagePuckAt(t *testing.T, l *loopbackEnv, path string) (puck, block string) {
-	t.Helper()
-	_, r := l.mcp(t, path, "puck_save", map[string]any{"request_id": "loopback-puck-0000001", "puck": map[string]any{"scope": orchardScope, "title": "Orchard",
-		"blocks": []any{map[string]any{"type": "board", "elements": []any{rect("r1", 10)}}}}})
-	return r["puck_id"].(string), r["blocks"].([]any)[0].(map[string]any)["block_id"].(string)
-}
-
-func (l *loopbackEnv) boardSeqAt(t *testing.T, path, puck string) any {
-	t.Helper()
-	_, r := l.mcp(t, path, "get", map[string]any{"id": puck})
-	return r["puck"].(map[string]any)["seq"]
-}
-
-// events opens a page's stream on public_url; openEvents dials https.
-func (l *loopbackEnv) events(t *testing.T, puck string) *sse {
-	t.Helper()
-	base := l.client.Transport
-	e := &oauthEnv{browser: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
-		r = r.Clone(r.Context())
-		r.URL, _ = url.Parse(l.config.PublicURL + r.URL.Path)
-		r.Host = ""
-		r.AddCookie(l.cookie(t))
-		return base.RoundTrip(r)
-	})}}
-	return openEvents(t, e, puck)
-}
-
 // ownerRequests is one request the signed-in owner can make to each kind of
 // owner path, with the status it gets.
 type ownerRequest struct {
@@ -323,30 +271,14 @@ type ownerRequest struct {
 	want               int
 }
 
-func (l *loopbackEnv) ownerRequests(t *testing.T) (puck string, reqs []ownerRequest) {
+func (l *loopbackEnv) ownerRequests(t *testing.T) (reqs []ownerRequest) {
 	t.Helper()
-	puck, block := pagePuck(t, l.oauthEnv)
-	chain := captureText(t, l.oauthEnv, "loopback-chain-00001", "Graft in early spring.")
-	record := tool(t, l.oauthEnv, "memory_save", map[string]any{"request_id": "loopback-record-0001", "record": map[string]any{
-		"kind": "decision", "summary": "Graft in spring", "body": "Whip and tongue.", "basis": "user-direction", "reason": "Synthetic", "scope": orchardScope}})
+	page, file := sourcePage(t, l.oauthEnv, "loopback-chain-00001")
 	l.enroll(t, false)
-	_, page := l.do(t, http.MethodGet, "/p/"+puck, "")
-	_, asset, ok := strings.Cut(page, `"/h/`)
-	asset, _, _ = strings.Cut(asset, `"`)
-	if !ok {
-		t.Fatal("the board page names no asset")
-	}
 	jsonBody := []string{"Content-Type", "application/json"}
-	reqs = []ownerRequest{
-		{"GET", "/p/" + puck, "", nil, 200},
-		{"GET", "/p/" + puck + "/events", "", nil, 200},
-		{"GET", "/p/" + puck + "/render.svg", "", nil, 200},
-		{"GET", "/p/" + puck + "/render.png", "", nil, 200},
-		{"GET", "/p/" + puck + "/records/" + record["record_id"].(string), "", nil, 200},
-		{"POST", "/p/" + puck + "/edits", l.edit(block, "gate-edit"), l.editHeader(t), 204},
-		{"GET", "/c/" + chain["chaincode_id"].(string), "", nil, 200},
-		{"GET", strings.TrimPrefix(chain["link"].(string), localURL), "", nil, 200},
-		{"GET", "/h/" + asset, "", nil, 200},
+	return []ownerRequest{
+		{"GET", page, "", nil, 200},
+		{"GET", file, "", nil, 200},
 		{"GET", "/creed", "", nil, 200},
 		{"GET", "/owner/enroll", "", nil, 200},
 		{"POST", "/owner/login/begin", "{}", jsonBody, 200},
@@ -355,7 +287,6 @@ func (l *loopbackEnv) ownerRequests(t *testing.T) (puck string, reqs []ownerRequ
 		{"POST", "/owner/register/begin", "{}", jsonBody, 403},
 		{"POST", "/owner/register/finish", "{}", jsonBody, 403},
 	}
-	return puck, reqs
 }
 
 // Criterion 6: a proxied request, or one from another machine, is refused
@@ -363,8 +294,7 @@ func (l *loopbackEnv) ownerRequests(t *testing.T) (puck string, reqs []ownerRequ
 // same request sent directly.
 func TestLoopbackOwnerGate(t *testing.T) {
 	l := startLoopback(t, loopbackConfig(t, testfixture.NewServerSignet(t, "loopgate")))
-	puck, reqs := l.ownerRequests(t)
-	before := l.boardSeq(t, puck)
+	reqs := l.ownerRequests(t)
 	refusals := [][]string{{peerField, "192.0.2.1:50000"}, {"X-Some-Proxy-Forwarded-Thing", "x"}}
 	for _, h := range forwardingHeaders {
 		refusals = append(refusals, []string{h, "203.0.113.9"})
@@ -377,80 +307,41 @@ func TestLoopbackOwnerGate(t *testing.T) {
 			}
 		}
 	}
-	if now := l.boardSeq(t, puck); now != before {
-		t.Errorf("a refused edit moved the board from %v to %v", before, now)
-	}
 	for _, r := range reqs {
 		if resp, text := l.do(t, r.method, r.path, r.body, r.header...); resp.StatusCode != r.want || strings.Contains(text, gateText) {
 			t.Errorf("control %s %s: %d, want %d: %.120s", r.method, r.path, resp.StatusCode, r.want, text)
 		}
 	}
-	if l.boardSeq(t, puck) == before {
-		t.Error("the control edit changed nothing")
-	}
 }
 
-// Criterion 6's other refusals, each one change from an edit that works.
+// Criterion 6's other refusals, each one change from a request that works:
+// a source page's GET, and the owner's sign-in POST.
 func TestLoopbackPageRefusals(t *testing.T) {
 	l := startLoopback(t, loopbackConfig(t, testfixture.NewServerSignet(t, "looprefuse")))
-	puck, block := pagePuck(t, l.oauthEnv)
+	page, _ := sourcePage(t, l.oauthEnv, "loopback-chain-00001")
 	l.enroll(t, false)
-	before := l.boardSeq(t, puck)
-	path, body, header := "/p/"+puck+"/edits", l.edit(block, "refused"), l.editHeader(t)
-	for name, c := range map[string]struct {
+	login := []string{"Content-Type", "application/json", "Origin", l.config.PublicURL}
+	changes := map[string]struct {
 		change []string
 		want   int
 	}{
 		"another localhost port's Origin": {[]string{"Origin", "http://localhost:9999"}, 403},
 		"foreign Origin":                  {[]string{"Origin", "https://other.example"}, 403},
 		"unknown Host":                    {[]string{"Host", "other.example"}, 404},
-		"wrong CSRF token":                {[]string{"X-CSRF-Token", "nope"}, 403},
-	} {
-		if resp, text := l.do(t, http.MethodPost, path, body, append(append([]string{}, header...), c.change...)...); resp.StatusCode != c.want || strings.Contains(text, gateText) {
-			t.Errorf("%s: %d %s, want %d", name, resp.StatusCode, text, c.want)
+	}
+	for name, c := range changes {
+		if resp, text := l.do(t, http.MethodGet, page, "", c.change...); resp.StatusCode != c.want || strings.Contains(text, gateText) {
+			t.Errorf("GET %s: %d %s, want %d", name, resp.StatusCode, text, c.want)
+		}
+		if resp, text := l.do(t, http.MethodPost, "/owner/login/begin", "{}", append(append([]string{}, login...), c.change...)...); resp.StatusCode != c.want || strings.Contains(text, gateText) {
+			t.Errorf("POST %s: %d %s, want %d", name, resp.StatusCode, text, c.want)
 		}
 	}
-	jar := l.client.Jar
-	l.signOut()
-	if resp, _ := l.do(t, http.MethodPost, path, body, header...); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("no session: %d", resp.StatusCode)
+	if !l.signedIn(t, page) {
+		t.Error("control: the source page didn't answer as to the owner")
 	}
-	if now := l.boardSeq(t, puck); now != before {
-		t.Errorf("a refused edit moved the board from %v to %v", before, now)
-	}
-	l.client.Jar = jar
-	if resp, text := l.do(t, http.MethodPost, path, body, header...); resp.StatusCode != http.StatusNoContent {
-		t.Errorf("control: %d %s", resp.StatusCode, text)
-	}
-}
-
-// With local_scope read, MCP can't write and the signed-in owner still can
-// (the owner's decision of 2026-12-16, stated in docs/server.md).
-func TestLoopbackReadScopeOwnerEdits(t *testing.T) {
-	c := loopbackConfig(t, testfixture.NewServerSignet(t, "loopread"))
-	c.LocalScope = ScopeRead
-	l := startLoopback(t, c)
-	puck, block := pagePuck(t, l.oauthEnv)
-	l.enroll(t, false)
-	save := func(id string) string {
-		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "puck_save", "arguments": map[string]any{
-			"request_id": "loopback-read-00000" + id, "puck": map[string]any{"puck_id": puck, "title": "Renamed " + id}}}})
-		_, text := l.do(t, http.MethodPost, "/mcp", string(body), "Content-Type", "application/json",
-			"Accept", "application/json, text/event-stream", "Mcp-Protocol-Version", "2025-11-25")
-		return text
-	}
-	before := l.boardSeq(t, puck)
-	if text := save("1"); !strings.Contains(text, `unknown tool`) || l.boardSeq(t, puck) != before {
-		t.Errorf("a read-only local client's save: %s", text)
-	}
-	if resp, text := l.do(t, http.MethodPost, "/p/"+puck+"/edits", l.edit(block, "owner"), l.editHeader(t)...); resp.StatusCode != http.StatusNoContent {
-		t.Errorf("owner edit: %d %s", resp.StatusCode, text)
-	}
-	// The control: the same save with read-write.
-	c.LocalScope = ScopeReadWrite
-	l.serve(t, c)
-	if text := save("2"); !strings.Contains(text, `\"ok\":true`) {
-		t.Errorf("the same save with read-write: %s", text)
+	if resp, text := l.do(t, http.MethodPost, "/owner/login/begin", "{}", login...); resp.StatusCode != http.StatusOK {
+		t.Errorf("control: sign-in begin: %d %s", resp.StatusCode, text)
 	}
 }
 
@@ -459,7 +350,7 @@ func TestLoopbackReadScopeOwnerEdits(t *testing.T) {
 func TestLoopbackRedirect(t *testing.T) {
 	l := startLoopback(t, loopbackConfig(t, testfixture.NewServerSignet(t, "loopredir")))
 	for _, host := range []string{"127.0.0.1:8730", "[::1]:8730"} {
-		for _, path := range []string{"/p/puck-x?at=a%2Fb", "/c/x", "/b/x", "/h/x", "/owner/enroll", "/creed", "/p/a%2Fb", "/p//other.example/x"} {
+		for _, path := range []string{"/c/chc-x?at=a%2Fb", "/c/x", "/b/x", "/owner/enroll", "/creed", "/c/a%2Fb", "/c//other.example/x"} {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				resp, _ := l.do(t, method, path, "", "Host", host)
 				if got := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || got != localURL+path {
@@ -479,10 +370,10 @@ func TestLoopbackRedirect(t *testing.T) {
 		l.server.Handler().ServeHTTP(w, r)
 		return w.Code, w.Header().Get("Location")
 	}
-	if code, to := raw("http://127.0.0.1:8730/p/x?y=1"); code != http.StatusFound || to != localURL+"/p/x?y=1" {
+	if code, to := raw("http://127.0.0.1:8730/c/x?y=1"); code != http.StatusFound || to != localURL+"/c/x?y=1" {
 		t.Errorf("a full URL on an allowed host: %d to %q", code, to)
 	}
-	if code, to := raw("http://other.example/p/x"); code != http.StatusNotFound || to != "" {
+	if code, to := raw("http://other.example/c/x"); code != http.StatusNotFound || to != "" {
 		t.Errorf("a full URL naming another host: %d to %q, want 404 from the Host check", code, to)
 	}
 	if status, _ := l.mcp(t, "/mcp", "bounty_list", map[string]any{}, "Host", "127.0.0.1:8730"); status != http.StatusOK {
@@ -507,7 +398,7 @@ func TestLoopbackIPPublicURL(t *testing.T) {
 		if status, _ := l.mcp(t, "/mcp", "bounty_list", map[string]any{}, "Host", "127.0.0.1:8730"); status != http.StatusOK {
 			t.Errorf("%s: MCP: %d", public, status)
 		}
-		for _, path := range []string{"/p/x", "/c/x", "/b/x", "/h/x", "/owner/enroll", "/owner/login/begin", "/creed"} {
+		for _, path := range []string{"/c/x", "/b/x", "/owner/enroll", "/owner/login/begin", "/creed"} {
 			if resp, text := l.do(t, http.MethodGet, path, ""); resp.StatusCode != http.StatusNotFound || !strings.Contains(text, "public_url to be "+localURL) {
 				t.Errorf("%s%s: %d %s", public, path, resp.StatusCode, text)
 			}
@@ -526,10 +417,9 @@ func TestLoopbackIPPublicURL(t *testing.T) {
 // there: auth oauth's headers stay as they were.
 func TestLoopbackPageHeaders(t *testing.T) {
 	l := startLoopback(t, loopbackConfig(t, testfixture.NewServerSignet(t, "loopheaders")))
-	puck, _ := pagePuck(t, l.oauthEnv)
-	chain := "/c/" + captureText(t, l.oauthEnv, "loopback-chain-00001", "Graft in early spring.")["chaincode_id"].(string)
+	chain, _ := sourcePage(t, l.oauthEnv, "loopback-chain-00001")
 	l.enroll(t, false)
-	check := func(mode, board, owner, opener string) {
+	check := func(mode, owner, opener string) {
 		t.Helper()
 		connect := func(path string) string {
 			resp, _ := l.do(t, http.MethodGet, path, "")
@@ -540,23 +430,23 @@ func TestLoopbackPageHeaders(t *testing.T) {
 			rest, _, _ = strings.Cut(rest, ";")
 			return rest
 		}
-		for path, want := range map[string]string{"/p/" + puck: board, "/owner/enroll": owner, "/creed": owner, chain: "'none'"} {
+		for path, want := range map[string]string{"/owner/enroll": owner, "/creed": owner, chain: "'none'"} {
 			if got := connect(path); got != want {
 				t.Errorf("%s %s: connect-src %q, want %q", mode, path, got, want)
 			}
 		}
 		jar := l.client.Jar
 		l.signOut()
-		if got := connect("/p/" + puck); got != owner {
+		if got := connect(chain); got != owner {
 			t.Errorf("%s sign-in page: connect-src %q, want %q", mode, got, owner)
 		}
 		l.client.Jar = jar
 	}
-	check("loopback-trust", localURL+"/p/ "+localURL+"/b/ "+localURL+"/h/", localURL+"/owner/", "same-origin")
+	check("loopback-trust", localURL+"/owner/", "same-origin")
 	c := l.config
 	c.Auth, c.LocalScope = AuthOAuth, ""
 	l.serve(t, c)
-	check("oauth", "'self'", "'self'", "")
+	check("oauth", "'self'", "")
 }
 
 // A1's cookie rule: only plain http on loopback goes without Secure.
@@ -580,7 +470,7 @@ func TestOwnerCookieRule(t *testing.T) {
 // the https one among them, is no session here.
 func TestPlantedCookieDoesNotSignOut(t *testing.T) {
 	l := startLoopback(t, loopbackConfig(t, testfixture.NewServerSignet(t, "loopplant")))
-	puck, _ := pagePuck(t, l.oauthEnv)
+	page, _ := sourcePage(t, l.oauthEnv, "loopback-chain-00001")
 	l.enroll(t, false)
 	c := l.cookie(t)
 	l.signOut()
@@ -595,7 +485,7 @@ func TestPlantedCookieDoesNotSignOut(t *testing.T) {
 		"the https name":        {sessionCookie + "=" + c.Value, false},
 		"another server's port": {"mandalore-owner-9999=" + c.Value, false},
 	} {
-		if got := l.signedIn(t, "/p/"+puck, "Cookie", tc.cookie); got != tc.want {
+		if got := l.signedIn(t, page, "Cookie", tc.cookie); got != tc.want {
 			t.Errorf("%s: signed in %t, want %t", name, got, tc.want)
 		}
 	}
@@ -607,18 +497,18 @@ func TestPlantedCookieDoesNotSignOut(t *testing.T) {
 // session (the docs' advice before a switch).
 func TestSwitchLoopbackToOAuth(t *testing.T) {
 	l := startLoopback(t, loopbackConfig(t, testfixture.NewServerSignet(t, "loopswitch")))
-	puck, _ := pagePuck(t, l.oauthEnv)
+	page, _ := sourcePage(t, l.oauthEnv, "loopback-chain-00001")
 	l.enroll(t, false)
 	c := l.config
 	c.Auth, c.LocalScope = AuthOAuth, ""
 	l.serve(t, c)
-	if !l.signedIn(t, "/p/"+puck) {
+	if !l.signedIn(t, page) {
 		t.Error("the session didn't carry over; correct docs/server.md")
 	}
 	if got := l.signIn(t).Header.Get("Set-Cookie"); strings.Contains(got, "Secure") || !strings.HasPrefix(got, "mandalore-owner-8730=") {
 		t.Error("oauth on http loopback sets another cookie than loopback-trust")
 	}
-	if !l.signedIn(t, "/p/"+puck, "X-Forwarded-For", "203.0.113.9") {
+	if !l.signedIn(t, page, "X-Forwarded-For", "203.0.113.9") {
 		t.Error("auth oauth refused a proxied page request")
 	}
 	if status, _ := l.mcp(t, "/mcp", "bounty_list", map[string]any{}); status != http.StatusUnauthorized {
@@ -626,11 +516,11 @@ func TestSwitchLoopbackToOAuth(t *testing.T) {
 	}
 	old := l.cookie(t)
 	l.enroll(t, true)
-	if !l.signedIn(t, "/p/"+puck) {
+	if !l.signedIn(t, page) {
 		t.Error("the new passkey's session isn't signed in")
 	}
 	l.signOut()
-	if l.signedIn(t, "/p/"+puck, "Cookie", old.Name+"="+old.Value) {
+	if l.signedIn(t, page, "Cookie", old.Name+"="+old.Value) {
 		t.Error("a session from before --replace still works")
 	}
 }
@@ -641,19 +531,11 @@ func (l *loopbackEnv) linkNotes(t *testing.T, run string) map[string]string {
 	t.Helper()
 	e, notes := l.oauthEnv, map[string]string{}
 	note := func(name string, r map[string]any) {
-		if _, ok := r["link"].(string); !ok && name != "search" && name != "bounty_prime" {
+		if _, ok := r["link"].(string); !ok {
 			t.Errorf("%s: no link", name)
 		}
 		notes[name], _ = r["link_note"].(string)
 	}
-	puck := tool(t, e, "puck_save", map[string]any{"request_id": "note-puck-000000" + run, "puck": map[string]any{"scope": orchardScope, "title": "Grafting plan",
-		"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "t" + run, "type": "text", "x": 10, "y": 10, "width": 200, "height": 30, "text": "Grafting plan " + run}}}}}})
-	note("puck_save", puck)
-	id := puck["puck_id"].(string)
-	read := tool(t, e, "get", map[string]any{"id": id})["puck"].(map[string]any)
-	note("get puck", read)
-	note("get block", tool(t, e, "get", map[string]any{"id": read["blocks"].([]any)[0].(map[string]any)["block_id"]})["block"].(map[string]any))
-	note("puck_render", tool(t, e, "puck_render", map[string]any{"puck_id": id, "format": "svg"}))
 	chain := captureText(t, e, "note-chain-00000"+run, "Graft in early spring, run "+run)
 	note("chaincode_capture", chain)
 	note("chaincode_capture replay", captureText(t, e, "note-chain-00000"+run, "Graft in early spring, run "+run))
@@ -662,23 +544,6 @@ func (l *loopbackEnv) linkNotes(t *testing.T, run string) map[string]string {
 		"name": "notes" + run + ".md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte("Grafting notes " + run))}})
 	note("attachment_save", att)
 	note("get attachment", tool(t, e, "get", map[string]any{"id": att["attachment_id"]})["attachment"].(map[string]any))
-	if err := l.server.signets["/mcp"].memory.FlushAllBoardText(); err != nil {
-		t.Fatal(err)
-	}
-	found := tool(t, e, "search", map[string]any{"query": "Grafting plan", "in": []string{"puck"}})
-	if hits, _ := found["pucks"].([]any); len(hits) == 0 {
-		t.Error("search found no puck")
-	}
-	note("search", found)
-	prime := tool(t, e, "bounty_prime", map[string]any{"scope": orchardScope})
-	if pucks, _ := prime["pucks"].([]any); len(pucks) == 0 {
-		t.Error("bounty_prime lists no puck")
-	}
-	note("bounty_prime", prime)
-	// No page link, no note.
-	if r := tool(t, e, "search", map[string]any{"query": "Grafting plan"}); r["link_note"] != nil {
-		t.Error("a search with no puck hits has a link_note")
-	}
 	return notes
 }
 
@@ -776,85 +641,24 @@ func TestLinkNoteAfterAMove(t *testing.T) {
 	}
 }
 
-// The note counts against every byte budget.
+// The note counts against every byte budget: a get that fills its page
+// with an attachment's or a chain code's text still holds the note.
 func TestLinkNoteFitsTheBudgets(t *testing.T) {
 	c := loopbackConfig(t, testfixture.NewServerSignet(t, "loopbudget"))
 	c.PublicURL = "http://127.0.0.1:8730" // the longest note
 	l := startLoopback(t, c)
-	l.linkNotes(t, "0001")
-	for i := range 12 {
-		tool(t, l.oauthEnv, "journal_add", map[string]any{"request_id": "budget-journal-000" + string(rune('a'+i)), "entry": map[string]any{
-			"kind": "outcome", "scope": orchardScope, "summary": "Grafting day " + string(rune('a'+i)) + ": " + strings.Repeat("whip and tongue, ", 15)}})
+	get := func(id any) string {
+		raw, _ := json.Marshal(map[string]any{"id": id})
+		return textOf(l.server.signets["/mcp"].call(context.Background(), pageAgent, "get", raw))
 	}
-	noted := 0
-	for budget := 1024; budget <= 8192; budget += 97 {
-		raw, _ := json.Marshal(map[string]any{"scope": orchardScope, "budget_bytes": budget})
-		text := textOf(l.server.signets["/mcp"].call(context.Background(), pageAgent, "bounty_prime", raw))
-		ok, r, _ := envelope(t, text)
-		if !ok {
-			continue // too small for the bounty itself
-		}
-		pucks, _ := r["pucks"].([]any)
-		if len(text) > budget || (r["link_note"] != nil) != (len(pucks) > 0) {
-			t.Errorf("budget %d: %d bytes, %d pucks, note %v", budget, len(text), len(pucks), r["link_note"])
-		}
-		if r["link_note"] != nil {
-			noted++
-		}
-	}
-	if noted == 0 {
-		t.Error("no packet held the note")
-	}
-	// Results that fill their page: search's puck hits, and a board read.
-	call := func(name string, args map[string]any) (string, map[string]any) {
-		raw, _ := json.Marshal(args)
-		text := textOf(l.server.signets["/mcp"].call(context.Background(), pageAgent, name, raw))
-		_, r, _ := envelope(t, text)
-		return text, r
-	}
-	var full map[string]any
-	for part := range 2 {
-		var many []any
-		for i := range 150 {
-			id := part*150 + i
-			many = append(many, map[string]any{"id": fmt.Sprintf("many-%d", id), "type": "text", "x": id, "y": 10, "width": 200, "height": 30, "text": fmt.Sprintf("Scion %d %s", id, strings.Repeat("scion wood ", 12))})
-		}
-		full = tool(t, l.oauthEnv, "puck_save", map[string]any{"request_id": fmt.Sprintf("budget-board-%06d", part), "puck": map[string]any{"scope": orchardScope, "title": "Grafting plan",
-			"blocks": []any{map[string]any{"type": "board", "elements": many}}}})
-	}
-	for i := range 12 {
-		scope := map[string]any{"kind": "project", "id": fmt.Sprintf("row-%d", i)}
-		tool(t, l.oauthEnv, "bounty_save", map[string]any{"request_id": fmt.Sprintf("budget-bounty-%06d", i), "label": map[string]any{"scope": scope, "name": fmt.Sprintf("Row %d", i), "description": "A synthetic bounty.", "reason": "Test"}})
-		tool(t, l.oauthEnv, "puck_save", map[string]any{"request_id": fmt.Sprintf("budget-puck-%08d", i), "puck": map[string]any{"scope": scope, "title": fmt.Sprintf("Espalier row %d", i),
-			"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "e", "type": "text", "x": 1, "y": 1, "width": 200, "height": 30, "text": fmt.Sprintf("Espalier row %d", i)}}}}}})
-	}
-	if err := l.server.signets["/mcp"].memory.FlushAllBoardText(); err != nil {
-		t.Fatal(err)
-	}
-	cut := 0
-	for budget := 1024; budget <= 8192; budget += 61 {
-		_, r := call("search", map[string]any{"query": "Espalier", "in": []string{"puck"}, "limit": 50, "budget_bytes": budget})
-		pucks, _ := r["pucks"].([]any)
-		raw, _ := json.Marshal(r)
-		if len(raw) > budget || (r["link_note"] != nil) != (len(pucks) > 0) {
-			t.Errorf("search budget %d: %d bytes, %d pucks, note %v", budget, len(raw), len(pucks), r["link_note"])
-		}
-		if r["truncated"] == true && len(pucks) > 0 {
-			cut++
-		}
-	}
-	if cut == 0 {
-		t.Error("no search filled its budget with noted hits")
-	}
-	block := tool(t, l.oauthEnv, "get", map[string]any{"id": full["puck_id"]})["puck"].(map[string]any)["blocks"].([]any)[0].(map[string]any)["block_id"]
-	if text, r := call("get", map[string]any{"id": block}); len(text) > getPuckBytes || r["block"].(map[string]any)["link_note"] == nil || r["block"].(map[string]any)["next_offset"] == nil {
-		t.Errorf("get on a board of two pages: %d bytes of %d", len(text), getPuckBytes)
-	}
+	long := strings.Repeat("Graft in spring. ", 8000)
 	big := tool(t, l.oauthEnv, "attachment_save", map[string]any{"request_id": "budget-attach-00001", "attachment": map[string]any{"scope": orchardScope,
-		"name": "long.md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("Graft in spring. ", 8000)))}})
-	raw, _ := json.Marshal(map[string]any{"id": big["attachment_id"]})
-	text := textOf(l.server.signets["/mcp"].call(context.Background(), pageAgent, "get", raw))
-	if len(text) > getPageBytes || !strings.Contains(text, "link_note") {
+		"name": "long.md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte(long))}})
+	if text := get(big["attachment_id"]); len(text) > getPageBytes || !strings.Contains(text, "link_note") || !strings.Contains(text, "next_text_offset") {
 		t.Errorf("get on a long attachment: %d bytes of %d", len(text), getPageBytes)
+	}
+	chain := captureText(t, l.oauthEnv, "budget-chain-000001", long)
+	if text := get(chain["chaincode_id"]); len(text) > getPageBytes || !strings.Contains(text, "link_note") || !strings.Contains(text, "next_text_offset") {
+		t.Errorf("get on a long chain code: %d bytes of %d", len(text), getPageBytes)
 	}
 }
