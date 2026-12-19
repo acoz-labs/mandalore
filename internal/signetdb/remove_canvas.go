@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
 // RemoveCanvasStep is the schema step that removes the canvas.
@@ -59,7 +61,8 @@ type canvasPuck struct {
 	id, scope, title string
 	archived         bool
 	blocks           []canvasBlock
-	stem             string // its file names' stem
+	stem             string   // its file names' stem
+	hidden           []string // chain codes only it cites that 3.x's audit hid
 }
 
 // canvasBlock is one block of a puck's latest version: its type, its
@@ -85,6 +88,7 @@ type canvasSource struct {
 	id, title, kind string
 	url, media      sql.NullString
 	blob, text      sql.NullString
+	hidden          bool // hidden by 3.x's organisation-audit
 }
 
 // schemaRemoveCanvas (#441, step 13) removes the canvas: every puck
@@ -448,6 +452,14 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 		if !only {
 			continue
 		}
+		// Ruling 5: a chain code 3.x's audit hid isn't copied. 4.0 can't
+		// delete its content (no 4.0 code writes chaincode_removals, and a
+		// hide keeps text and snapshot), so naming it loses nothing, and a
+		// copy would undo the hide by making it searchable and served.
+		if src.hidden {
+			p.hidden = append(p.hidden, src.id)
+			continue
+		}
 		base := p.stem + " source " + src.id
 		switch {
 		case src.blob.Valid:
@@ -471,13 +483,16 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 		imageFiles = append(imageFiles, *split[id])
 	}
 	files = append(append(append([]canvasFile{mdFile}, boards...), imageFiles...), copies...)
-	if len(copies) > 0 || len(unattached) > 0 {
+	if len(copies) > 0 || len(unattached) > 0 || len(p.hidden) > 0 {
 		md.WriteString("\n## Sources\n\nChain codes only this puck cited, copied here so their content stays with the bounty:\n\n")
 		for _, f := range copies {
 			fmt.Fprintf(&md, "- %s (%s)\n", f.id, f.name)
 		}
 		for _, s := range unattached {
 			fmt.Fprintf(&md, "- %s (%s), with no captured content: %s\n", s.id, mdLine(s.title), s.url.String)
+		}
+		for _, id := range p.hidden {
+			fmt.Fprintf(&md, "- %s, hidden in 3.x: not copied; the chain code keeps its content, and `upkeep revert` on the job that hid it unhides it\n", id)
 		}
 	}
 	md.WriteString("\n## Attachments\n\nEvery attachment made from this puck:\n\n")
@@ -687,7 +702,8 @@ func blockCitations(ctx context.Context, tx *sql.Tx, version string) ([]blockCit
 
 // canvasSourceOf reads a chain code, and whether only blocks cite it: it
 // has no removal and no current revision of a record that isn't withdrawn
-// cites it (the record half of citedBy). A hidden one counts too.
+// cites it (the record half of citedBy). A hidden one counts too, and says
+// so: ruling 5 names it rather than copy it.
 func canvasSourceOf(ctx context.Context, tx *sql.Tx, id string) (canvasSource, bool, error) {
 	var s canvasSource
 	var only bool
@@ -697,8 +713,9 @@ func canvasSourceOf(ctx context.Context, tx *sql.Tx, id string) (canvasSource, b
 		AND NOT EXISTS (SELECT 1 FROM citations x JOIN revisions v ON v.revision_id = x.revision_id
 			JOIN record_state s ON s.record_id = v.record_id
 			WHERE x.chaincode_id = c.chaincode_id AND s.visibility <> 'withdrawn'
-			AND EXISTS (SELECT 1 FROM json_each(s.heads) h WHERE h.value = x.revision_id))
-		FROM chaincodes c WHERE c.chaincode_id = ?`, id).Scan(&s.id, &s.title, &s.kind, &s.url, &s.media, &s.blob, &s.text, &only)
+			AND EXISTS (SELECT 1 FROM json_each(s.heads) h WHERE h.value = x.revision_id)),
+		`+searchindex.HiddenChaincode("c.chaincode_id")+`
+		FROM chaincodes c WHERE c.chaincode_id = ?`, id).Scan(&s.id, &s.title, &s.kind, &s.url, &s.media, &s.blob, &s.text, &only, &s.hidden)
 	if err == nil && s.blob.Valid {
 		// A swept blob leaves its name behind: only text, if any, is copied.
 		var n int
@@ -802,18 +819,26 @@ func canvasSummary(p *canvasPuck, files []canvasFile) string {
 	for i, f := range files {
 		ids[i] = f.id
 	}
+	// Chain codes hidden in 3.x are named, not copied (ruling 5): by ID
+	// while the entry has room, otherwise by count, each named in the
+	// Markdown file.
+	hiddenIDs, hiddenCount := "", ""
+	if len(p.hidden) > 0 {
+		hiddenIDs = fmt.Sprintf(" Hidden in 3.x, not copied: %s.", strings.Join(p.hidden, ", "))
+		hiddenCount = fmt.Sprintf(" %d chain codes hidden in 3.x weren't copied; each is named in %s.", len(p.hidden), md.id)
+	}
 	full := fmt.Sprintf("%s became %d attachments: %s (Markdown, listing each by name).", head, len(files), strings.Join(ids, ", "))
-	if len(full) <= canvasSummaryBytes {
-		return full
+	if len(full+hiddenIDs) <= canvasSummaryBytes {
+		return full + hiddenIDs
 	}
 	listed := append(append([]string{md.id}, boards...), sources...)
 	short := fmt.Sprintf("%s became %d attachments: %s (Markdown first), and %d images, each listed by ID and name in %s.",
 		head, len(files), strings.Join(listed, ", "), len(images), md.id)
-	if len(short) <= canvasSummaryBytes {
-		return short
+	if len(short+hiddenIDs) <= canvasSummaryBytes {
+		return short + hiddenIDs
 	}
 	return fmt.Sprintf("%s became %d attachments: %d boards, %d images and %d source copies, each listed by ID and name in its Markdown file %s.",
-		head, len(files), len(boards), len(images), len(sources), md.id)
+		head, len(files), len(boards), len(images), len(sources), md.id) + hiddenCount
 }
 
 // insertCanvasFile stores one attachment under the step's write.

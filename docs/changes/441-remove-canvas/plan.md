@@ -153,7 +153,24 @@ rest.
   - no current, non-withdrawn record revision cites it (the record half
     of `citedBy`).
 
-  A hidden chain code (`chaincode_hides`) is copied the same way (L5).
+  A chain code the audit hid (`chaincode_hides`) isn't copied
+  (requester ruling 5, which replaces L5's copy). The ruling asked first
+  whether 4.0 can ever delete a hidden chain code's content, and it
+  can't, so its first branch applies:
+  - The audit only hides: organisation-audit calls `HideChaincode`, and a
+    hide keeps text and snapshot (`internal/memory/chaincode_hide.go`).
+  - No 4.0 code writes `chaincode_removals`; the last writer was an accepted
+    removal proposal, before 3.4.
+  - The `chaincode_text_removal_only` trigger refuses to delete a chain
+    code's text without a removal row (`internal/signetdb/schema.go`,
+    step 1's triggers).
+  - The blob sweep's `liveBlob` keeps any chain code's snapshot that has
+    no removal, hidden or not (`internal/signetdb/remove_canvas.go`).
+
+  So the Markdown file names each hidden one as "hidden in 3.x", not
+  copied, with how to unhide it. The journal entry names them by ID while
+  the entry has room, and by count in the count form. A copy would have
+  undone the hide, making the text searchable and the snapshot served.
   The attachment holds the chain code's captured file (its blob and media
   type) with its extracted text as the attachment's text. The extension
   comes from a fixed table of the media types a capture can have, and

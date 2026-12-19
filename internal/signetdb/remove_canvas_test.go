@@ -503,7 +503,8 @@ func anyWrite(t *testing.T, db *sql.DB) string {
 }
 
 // Planted rows the fixture can't hold: a todos block, an html block with a
-// run of backticks, a hidden chain code and a bookmark with no content,
+// run of backticks, a hidden chain code (named, not copied: ruling 5)
+// and a bookmark with no content,
 // each cited only by the garden board.
 func TestRemoveCanvasPlantedBlocksAndSources(t *testing.T) {
 	path, raw := rawFixture(t)
@@ -536,8 +537,33 @@ func TestRemoveCanvasPlantedBlocksAndSources(t *testing.T) {
 			t.Errorf("Garden map.md lacks %q:\n%s", want, md)
 		}
 	}
-	if _, ok := atts["Garden map source "+ids["chaincode:board"]+".txt"]; !ok {
-		t.Error("the hidden chain code wasn't copied")
+	// Ruling 5: the hidden chain code is named, not copied, and stays as
+	// it was: hidden, its text kept.
+	hidden := ids["chaincode:board"]
+	if !strings.Contains(md, "- "+hidden+", hidden in 3.x: not copied") {
+		t.Errorf("Garden map.md doesn't name the hidden chain code:\n%s", md)
+	}
+	var hiddenText string
+	if err := s.Reader().QueryRow("SELECT text FROM chaincode_text WHERE chaincode_id = ?", hidden).Scan(&hiddenText); err != nil || hiddenText == "" {
+		t.Fatalf("the hidden chain code's text: %q %v", hiddenText, err)
+	}
+	for name, a := range atts {
+		if strings.Contains(name, hidden) {
+			t.Errorf("the hidden chain code was copied as %s", name)
+		}
+		if a.text.Valid && strings.Contains(a.text.String, hiddenText) {
+			t.Errorf("%s holds the hidden chain code's text", name)
+		}
+	}
+	var summary string
+	if err := s.Reader().QueryRow("SELECT summary FROM journal_entries WHERE kind = 'canvas_removed' AND summary LIKE ?", "%"+garden+"%").Scan(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, "Hidden in 3.x, not copied: "+hidden+".") {
+		t.Errorf("the garden entry doesn't name the hidden chain code: %s", summary)
+	}
+	if n := count(t, s, "SELECT count(*) FROM chaincode_hides WHERE chaincode_id = ? AND action = 'hide' AND NOT EXISTS (SELECT 1 FROM chaincode_hides c WHERE c.parent_id = chaincode_hides.event_id)", hidden); n != 1 {
+		t.Error("the chain code is no longer hidden")
 	}
 	for name := range atts {
 		if strings.Contains(name, "chc-plantedbookmark") {
@@ -742,22 +768,41 @@ func TestCanvasSummaryForms(t *testing.T) {
 		}
 		return files
 	}
+	hiddenIDs := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = NewID("chc")
+		}
+		return out
+	}
 	for name, c := range map[string]struct {
-		files []canvasFile
-		every bool
-		want  string
+		files  []canvasFile
+		hidden []string
+		every  bool
+		want   string
 	}{
-		"40 images":                  {build(1, 40, 0), true, "became 42 attachments: "},
-		"200 images":                 {build(1, 200, 0), false, "and 200 images, each listed by ID and name in"},
-		"200 boards and 110 sources": {build(200, 5, 110), false, "200 boards, 5 images and 110 source copies"},
+		"40 images":                  {build(1, 40, 0), nil, true, "became 42 attachments: "},
+		"200 images":                 {build(1, 200, 0), nil, false, "and 200 images, each listed by ID and name in"},
+		"200 boards and 110 sources": {build(200, 5, 110), nil, false, "200 boards, 5 images and 110 source copies"},
+		// Ruling 5: hidden chain codes are named by ID while the entry has
+		// room, and by count in the count form.
+		"40 images and 2 hidden":                 {build(1, 40, 0), hiddenIDs(2), true, "Hidden in 3.x, not copied: "},
+		"200 boards, 110 sources and 150 hidden": {build(200, 5, 110), hiddenIDs(150), false, "150 chain codes hidden in 3.x weren't copied"},
 	} {
-		got := canvasSummary(p, c.files)
+		p := *p
+		p.hidden = c.hidden
+		got := canvasSummary(&p, c.files)
 		if len(got) > canvasSummaryBytes || !strings.Contains(got, c.want) || !strings.Contains(got, "(archived)") || !strings.Contains(got, c.files[0].id) {
 			t.Errorf("%s: %d bytes: %.300s", name, len(got), got)
 		}
 		for _, f := range c.files {
 			if c.every && !strings.Contains(got, f.id) {
 				t.Errorf("%s: %s missing", name, f.id)
+			}
+		}
+		for _, id := range c.hidden {
+			if c.every && !strings.Contains(got, id) {
+				t.Errorf("%s: hidden %s missing", name, id)
 			}
 		}
 	}
