@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Regenerate internal/signetdb/testdata/v3.8.0-pucks/{signet.db.gz,ids.json,
+# signet.tar.zst}: a schema 12 signet made by v3.8.0's own code, for the 4.0
+# canvas removal's tests (#441). The memory half opens the v3.4.0-made puck
+# fixture with v3.8.0 (its step 11 retires the HTML and record blocks) and
+# adds boards, references and citations through v3.8.0's writes; the droid
+# half queues, leases and reports findability jobs on it; v3.8.0's own
+# `signet export` then writes the archive. It checks v3.8.0 out in a
+# temporary worktree, copies in only the two generator tests, edits no
+# v3.8.0 file, and runs them there. All content is synthetic.
+set -euo pipefail
+
+tag=v3.8.0
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+dir=internal/signetdb/testdata/v3.8.0-pucks
+git worktree add --quiet --detach "$tree" "$tag"
+cp "$dir/zz_canvas_fixture_test.go" "$tree/internal/memory/"
+cp "$dir/zz_canvas_droid_fixture_test.go" "$tree/internal/droid/"
+if [ -n "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
+  echo "canvas-removal-fixture: $tag files changed" >&2
+  exit 1
+fi
+mkdir -p "$work/out"
+(cd "$tree" && GOFLAGS=-count=1 MANDALORE_CANVAS_OUT="$work/out" \
+  go test ./internal/memory -run '^TestWriteCanvasFixture$' >/dev/null)
+(cd "$tree" && GOFLAGS=-count=1 MANDALORE_CANVAS_OUT="$work/out" \
+  go test ./internal/droid -run '^TestWriteCanvasDroidFixture$' >/dev/null)
+(cd "$tree" && go run ./cmd/mandalore signet export "$work/out/signet.db" --out "$work/out/signet.tar.zst" >/dev/null)
+gzip -9 -n -c "$work/out/signet.db" >"$dir/signet.db.gz"
+cp "$work/out/ids.json" "$work/out/signet.tar.zst" "$dir/"
+chmod 644 "$dir/signet.tar.zst"
+echo "wrote $dir from $tag ($(git -C "$tree" rev-parse HEAD))"

@@ -65,6 +65,12 @@ Document any required deviation in `docs/development.md`.
   export, with pucks in every shape 3.4 allowed) from v3.4.0's own code in
   a temporary worktree, for the one-canvas migration's tests (#419). Its
   generator test lives in that testdata folder, which Go doesn't build.
+- `bin/canvas-removal-fixture` regenerates the 3.8.0 canvas fixture
+  (`internal/signetdb/testdata/v3.8.0-pucks`: a schema 12 signet and its
+  export) from v3.8.0's own code in a temporary worktree, for 4.0's
+  canvas removal (#441). It opens the 3.4.0 fixture with v3.8.0, adds
+  3.8-era boards, references, citations and findability jobs, and keeps
+  its two generator tests in that testdata folder.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and
   silently misses matches.
 - List ignored or untracked files with the pathspec `':!.mandalore'`, which
