@@ -242,6 +242,25 @@ func IsBusy(err error) bool {
 	return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
 }
 
+// IsEnvironment reports whether err came from the environment rather than
+// the data: a cancelled or expired context, or SQLite's busy, locked, full,
+// I/O, memory, open, read-only or interrupt refusal.
+func IsEnvironment(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_NOMEM,
+		sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_INTERRUPT:
+		return true
+	}
+	return false
+}
+
 // Close closes the store.
 func (s *Store) Close() error { return s.db.Close() }
 

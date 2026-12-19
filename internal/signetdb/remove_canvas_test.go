@@ -765,21 +765,45 @@ func TestCanvasSummaryForms(t *testing.T) {
 
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
 
-// A withdrawn record behind a record block is named, not quoted: the
-// Markdown file is searchable, and the owner withdrew the record.
-func TestRemoveCanvasKeepsAWithdrawnRecordOut(t *testing.T) {
+// A record behind a record block is quoted only while it is visible: the
+// Markdown file is searchable attachment text, and search withholds a
+// withdrawn record and one in a visibility conflict (self-review M1).
+func TestRemoveCanvasKeepsAHiddenRecordOut(t *testing.T) {
+	for visibility, named := range map[string]string{"withdrawn": "(withdrawn)", "conflict": "(in a visibility conflict)"} {
+		t.Run(visibility, func(t *testing.T) {
+			path, raw := rawFixture(t)
+			ids := canvasFixtureIDs(t)
+			// planted: the record the retired record block shows, hidden.
+			plant(t, raw, "UPDATE record_state SET visibility = '"+visibility+"' WHERE record_id = '"+ids["record"]+"'")
+			raw.Close()
+			s, _, err := removeCanvas(t, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			md := string(canvasAttachments(t, s)["Orchard plan.md"].data)
+			if !strings.Contains(md, "Record "+ids["record"]+" "+named) || strings.Contains(md, "Quince trees fruit in their third year") {
+				t.Errorf("Orchard plan.md:\n%s", md)
+			}
+		})
+	}
+}
+
+// 3.3 and 3.4 keyed an html piece's label by its bare block ID
+// (writeLabel); step 13 drops those with the 3.5 board labels (self-review
+// M2).
+func TestRemoveCanvasDropsA34PieceLabel(t *testing.T) {
 	path, raw := rawFixture(t)
 	ids := canvasFixtureIDs(t)
-	// planted: the record the retired record block shows, withdrawn.
-	plant(t, raw, "UPDATE record_state SET visibility = 'withdrawn' WHERE record_id = '"+ids["record"]+"'")
+	w := anyWrite(t, raw)
+	// planted: a label as v3.4.0's writeLabel wrote it, on a fixture block.
+	plant(t, raw, "INSERT INTO context_labels (owner_id, chunk, label, write_id) VALUES ('"+ids["block:htmlonly:0"]+"', 0, 'Planted 3.4 label', '"+w+"')")
 	raw.Close()
 	s, _, err := removeCanvas(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	md := string(canvasAttachments(t, s)["Orchard plan.md"].data)
-	if !strings.Contains(md, "Record "+ids["record"]+" (withdrawn)") || strings.Contains(md, "Quince trees fruit in their third year") {
-		t.Errorf("Orchard plan.md:\n%s", md)
+	if n := count(t, s, "SELECT count(*) FROM context_labels"); n != 0 {
+		t.Errorf("%d piece labels remain", n)
 	}
 }
 

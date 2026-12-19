@@ -425,3 +425,40 @@ func TestTransactionRecordsOneProvenance(t *testing.T) {
 		t.Fatalf("one transaction, one write: %v", err)
 	}
 }
+
+// IsEnvironment tells a failure of the environment from a refusal of the
+// data, so import doesn't call a cancelled or failed run an invalid archive
+// (self-review L5).
+func TestIsEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	s, err := Create(context.Background(), path, CreateInput{Name: "Synthetic", DeviceID: "device-test", DeviceLabel: "Test"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	_, readOnly := ro.Exec("INSERT INTO signet_meta (key, value) VALUES ('planted', 'x')")
+	_, refused := ro.Exec("SELECT no_such_column FROM signet_meta")
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"a cancelled context", fmt.Errorf("step 13: %w", context.Canceled), true},
+		{"an expired context", context.DeadlineExceeded, true},
+		{"a read-only database", readOnly, true},
+		{"a bad query", refused, false},
+		{"a step's own refusal", errors.New("puck puck-x: a name the attachment rules refuse"), false},
+	} {
+		if c.err == nil {
+			t.Fatalf("%s: no error to test", c.name)
+		}
+		if got := IsEnvironment(c.err); got != c.want {
+			t.Errorf("%s (%v): %v, want %v", c.name, c.err, got, c.want)
+		}
+	}
+}

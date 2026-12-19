@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,9 +51,10 @@ func TestPre4FindabilityPieces(t *testing.T) {
 	if err != nil || out.Stale != 2 || len(out.Labels) != 0 {
 		t.Fatalf("report: %+v %v", out, err)
 	}
-	// The outcome as 3.8 left it after labelling the board piece.
+	// The outcome as 3.8 left it after labelling the board piece, and as
+	// 3.4 left one that labelled an html piece.
 	store, _ := f.m.Store()
-	if _, err := store.DB().Writer().Exec("UPDATE droid_jobs SET outcome = json_set(COALESCE(outcome, '{}'), '$.labels', json_array(?)) WHERE job_id = ?", board.ItemID, job.ID); err != nil {
+	if _, err := store.DB().Writer().Exec("UPDATE droid_jobs SET outcome = json_set(COALESCE(outcome, '{}'), '$.labels', json_array(?, ?)) WHERE job_id = ?", board.ItemID, html.ItemID, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	counts := func() (labels, writes int) {
@@ -64,12 +66,13 @@ func TestPre4FindabilityPieces(t *testing.T) {
 		return
 	}
 	labels, writes := counts()
-	want := Reverted{Kind: "context-label", Item: board.ItemID, Note: signetdb.RemovedIn4Reason + ": its label is left as it is"}
+	note := signetdb.RemovedIn4Reason + ": its label went with it"
+	want := []Reverted{{Kind: "context-label", Item: board.ItemID, Note: note}, {Kind: "context-label", Item: html.ItemID, Note: note}}
 	_, outcome := f.outcome(job.ID)
-	if r, err := revertPieceLabels(f.m, job.ID, outcome); err != nil || len(r) != 1 || r[0] != want {
+	if r, err := revertPieceLabels(f.m, job.ID, outcome); err != nil || !slices.Equal(r, want) {
 		t.Fatalf("revert the labels: %+v %v", r, err)
 	}
-	if r, err := Revert(f.owner(), job.ID); err != nil || len(r) != 1 || r[0] != want {
+	if r, err := Revert(f.owner(), job.ID); err != nil || !slices.Equal(r, want) {
 		t.Fatalf("revert the job: %+v %v", r, err)
 	}
 	if l, w := counts(); l != labels || w != writes {

@@ -38,9 +38,11 @@ rest.
       backtick longer than the longest run of backticks in the HTML, and
       at least three (L4);
     - a record block's record ID and the summary of its latest revision,
-      or, for a withdrawn record, its ID and "(withdrawn)" with no summary,
-      since the Markdown file is searchable attachment text (stage A
-      attack M2);
+      or, for a record that isn't visible, its ID and its state
+      ("withdrawn", or "in a visibility conflict") with no summary, since
+      the Markdown file is searchable attachment text and search withholds
+      both (stage A attack M2; the self-review's M1 found the conflict
+      case);
     - a board's file name, then the board's text: each live text
       element's text, each frame's name and each element's link, in index
       order (L1). This is what keeps a converted board findable: the
@@ -441,8 +443,10 @@ Exceptions to criterion 7 are listed under Proof.
   tables show as well.
 - A findability job's stored inputs from before 4.0 can name a board
   piece (class `puck`). It still decodes; labelling it is refused as
-  stale, and reverting its label leaves the label and says
-  `signetdb.RemovedIn4Reason`. The droid's failed count, which health
+  stale. Step 13 drops the label with the canvas, so reverting that job
+  writes nothing for it and says `signetdb.RemovedIn4Reason`: "its label
+  went with it". The same goes for a class-less html piece from a job
+  before 3.5. The droid's failed count, which health
   and `signet_status` show, leaves out jobs step 13 ended with that
   reason (stage A attack, M3).
 
@@ -480,6 +484,19 @@ Exceptions to criterion 7 are listed under Proof.
   check the licence of the exact font file shipped.
   The release notes' evidence section is filled from posted evidence
   after acceptance, as for 3.8.0.
+- The self-review (a fresh context, before review) added:
+  - an end-to-end count-form test, `TestCanvasCountFormThroughARealOpen`:
+    the garden puck planted with 200 boards and 100 captured chain codes
+    only its board cites, opened for real; its entry takes the count
+    form, read through the journal, and its Markdown file names all 302
+    attachments (ruling 4's size case; the self-review's M3);
+  - the owner pages that stay, in the release notes (criterion 8);
+  - `signetdb.IsEnvironment`: import reports a cancelled context or a
+    SQLite busy, full, I/O, memory, open, read-only or interrupt failure
+    inside a later step as it is, and only a refusal of the archive's
+    rows as an invalid archive;
+  - the removal of the page-edit slots in `bodies.go`, which nothing
+    called once the board page went, and of stale comments naming it.
 
 ## Order of work
 
@@ -505,7 +522,10 @@ push C step 5, push D step 6.
    5. Delete puck search rows (with their FTS deletes), embeddings,
       embed-queue entries, puck and block item IDs, and `puck_save`
       requests.
-   6. Delete the board and html label rows from `context_labels`. It is a
+   6. Delete the piece label rows from `context_labels`: a board's
+      (`<block>@<hash>`, 3.5 on), a block version's, and the bare block ID
+      that 3.3's and 3.4's `writeLabel` keyed an html piece's label by
+      (the self-review's M2). It is a
       step 1 history table, so its `no_delete` trigger is dropped for the
       delete and recreated with its exact step 1 text straight after (M5).
    7. Rebuild `citations`, recreating its indexes, its `no_update` and
@@ -569,8 +589,13 @@ these breaks:
   type. Without one they open badly.
 - **The search index rebuilds on first start.** `ensureIndex` finds the
   new attachments missing from the index and rebuilds the whole index once.
-  Step 5 measures how long that takes on the fixture, and whether
-  embeddings are kept or queued again, and the release notes state it.
+  Embeddings are a separate table keyed by item and content hash, so the
+  rebuild keeps them; step 13 deletes only the puck pieces' embeddings.
+  On the fixtures the upgrade and rebuild take well under a second, which
+  says nothing about a real signet, so the release notes say the rebuild
+  happens once, inside opening the signet, and grows with its searchable
+  text, with no figure; acceptance can time it on a large synthetic
+  signet.
 
 From the reviewer's prep, each by name:
 
@@ -885,8 +910,8 @@ synthetic.
       history, and when it can be removed (once the 4.0 server is
       accepted);
     - that each failed start leaves another full-size snapshot;
-    - the one-off search-index rebuild at first start, with its measured
-      time;
+    - the one-off search-index rebuild at first start (no figure: see
+      Risks);
     - rollback by the snapshot, and that writes made on 4.0 are lost by
       it.
 - **Independent verifier.** Runs the release binary on a copy of the

@@ -387,14 +387,22 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 			fence := mdFence(b.html.String)
 			fmt.Fprintf(&md, "\n## HTML block %s%s\n\n%shtml\n%s\n%s\n", b.id, retired, fence, b.html.String, fence)
 		case "record":
-			// A withdrawn record's text stays out: the Markdown file is
-			// searchable attachment text.
+			// Only a visible record's text is quoted: the Markdown file is
+			// searchable attachment text, and search withholds a record
+			// that is withdrawn or in a visibility conflict.
 			var visibility sql.NullString
 			if err := tx.QueryRowContext(ctx, "SELECT visibility FROM record_state WHERE record_id = ?", b.recordID.String).Scan(&visibility); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, 0, 0, err
 			}
-			if visibility.String == "withdrawn" {
-				fmt.Fprintf(&md, "\n## Record block %s%s\n\nRecord %s (withdrawn)\n", b.id, retired, b.recordID.String)
+			if visibility.String != "visible" {
+				state := "not visible"
+				switch visibility.String {
+				case "withdrawn":
+					state = "withdrawn"
+				case "conflict":
+					state = "in a visibility conflict"
+				}
+				fmt.Fprintf(&md, "\n## Record block %s%s\n\nRecord %s (%s)\n", b.id, retired, b.recordID.String, state)
 				break
 			}
 			summary := ""
@@ -889,13 +897,15 @@ DELETE FROM requests WHERE tool = 'puck';
 `); err != nil {
 		return 0, fmt.Errorf("derived rows: %w", err)
 	}
-	// Board piece labels (keyed "<block>@<hash>") and html piece labels
-	// from before 3.5 (keyed by block version). context_labels is history:
+	// Piece labels: a board's (keyed "<block>@<hash>", from 3.5), a block
+	// version's, and the bare block ID that 3.3's and 3.4's writeLabel
+	// keyed an html piece's label by. context_labels is history:
 	// its delete trigger is lifted for this delete alone and put back as
 	// step 1 made it.
 	if _, err := tx.ExecContext(ctx, `DROP TRIGGER context_labels_no_delete;
 DELETE FROM context_labels WHERE (instr(owner_id, '@') > 1 AND substr(owner_id, 1, instr(owner_id, '@') - 1) IN (SELECT block_id FROM puck_blocks))
-  OR owner_id IN (SELECT version_id FROM block_versions);
+  OR owner_id IN (SELECT version_id FROM block_versions)
+  OR owner_id IN (SELECT block_id FROM puck_blocks);
 `+appendOnlyTrigger("context_labels", "delete")); err != nil {
 		return 0, fmt.Errorf("labels: %w", err)
 	}

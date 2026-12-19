@@ -1900,7 +1900,9 @@ func revertHide(m *memory.Service, event, chaincode, reason string) (Reverted, e
 // revertPieceLabels withdraws each context label a findability job wrote
 // (an empty label, so the piece waits for a new one), while it is still
 // its piece's latest; a piece labelled again since, or whose text
-// changed, is left as it is, as is a 3.x piece of a kind 4.0 removed.
+// changed, is left as it is. A 3.x piece of a kind 4.0 removed (a board's,
+// or before 3.5 an html block's, which has no class) has nothing to
+// withdraw: step 13 dropped its label with the canvas.
 func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, error) {
 	var o struct {
 		Labels []string `json:"labels"`
@@ -1930,9 +1932,9 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 		if !ok {
 			p = memory.Piece{ItemID: item, BlockID: owner, Chunk: chunk}
 		}
-		// A 3.x piece of a kind 4.0 removed keeps its label.
-		if p.Class == memory.RemovedPieceClass {
-			out = append(out, Reverted{Kind: "context-label", Item: item, Note: signetdb.RemovedIn4Reason + ": its label is left as it is"})
+		// A 3.x piece of a kind 4.0 removed: its label went with it.
+		if p.Class == memory.RemovedPieceClass || (ok && p.Class == "") {
+			out = append(out, Reverted{Kind: "context-label", Item: item, Note: signetdb.RemovedIn4Reason + ": its label went with it"})
 			continue
 		}
 		// The label's key: an attachment piece's version, a chain-code

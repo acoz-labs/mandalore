@@ -468,8 +468,9 @@ func Import(ctx context.Context, archive io.Reader, path string) (Manifest, erro
 	db, err := sqlstore.CreateAt(ctx, path, signetdb.Kind, m.SchemaVersion,
 		func(ctx context.Context, tx *sql.Tx) error { return load(ctx, tx, m, stage) },
 		func(ctx context.Context, tx *sql.Tx) error { return finish(ctx, tx, m.SignetID) })
-	// A later step that refuses the archive's rows refuses the archive.
-	if step := (sqlstore.StepError{}); errors.As(err, &step) {
+	// A later step that refuses the archive's rows refuses the archive; a
+	// failure of the environment inside a step is reported as it is.
+	if step := (sqlstore.StepError{}); errors.As(err, &step) && !signetdb.IsEnvironment(err) {
 		return m, invalid("%v", err)
 	}
 	if err != nil {
