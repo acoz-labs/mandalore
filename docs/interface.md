@@ -488,6 +488,9 @@ writes as the configuration's `owner.name` on the signet's server device
 (`server_device_id`), with the harness `mandalore-cli`, recorded as `via:
 cli`; no operation input can set any of them. The server records each
 client's installation and kind instead ([who wrote it](server.md#who-wrote-it)).
+The 4.0 upgrade's own write, which makes a 3.x puck's attachments and journal
+entry, is the system's: actor `Mandalore`, harness `mandalore`, recorded as
+`via: system` ([4.0.0](releases/4.0.0.md#upgrading)).
 
 ## Failure and retry
 

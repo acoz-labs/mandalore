@@ -484,7 +484,7 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 	}
 	files = append(append(append([]canvasFile{mdFile}, boards...), imageFiles...), copies...)
 	if len(copies) > 0 || len(unattached) > 0 || len(p.hidden) > 0 {
-		md.WriteString("\n## Sources\n\nChain codes only this puck cited, copied here so their content stays with the bounty:\n\n")
+		md.WriteString("\n## Sources\n\nChain codes only this puck cited, copied here so their content stays with the bounty, unless 3.x hid them:\n\n")
 		for _, f := range copies {
 			fmt.Fprintf(&md, "- %s (%s)\n", f.id, f.name)
 		}
