@@ -1,6 +1,6 @@
 # Software delivery
 
-Standard version: `2026.11.05.9`.
+Standard version: `2026.11.05.12`.
 
 Issues, the Project board and in-repo docs coordinate work; chat and local notes
 do not replace them.
@@ -133,6 +133,38 @@ out-of-line one, or while "latest" is off the default branch: correct the tag
 or "latest", then rerun `finalize`. The default branch must not release in
 that major once the maintenance branch is declared.
 
+Git-built services: a service its host builds from git (Render, for example)
+has no retained image, so its release is recorded by the accepted commit
+instead. Declare it on the default branch in a reviewed PR:
+`"git_release": {"url": "https://<host>/up"}` in `.sdlc/config.json`, with
+exactly that shape (`https`, no port, path `/up`), on a `service` profile. The
+declaration is read only from the default branch, with the same review checks
+as maintenance branches. Once the key is there, the artifact is the candidate's
+full 40-character commit sha and a sha256 artifact is refused; without it, a
+commit sha is refused. The release tool reads the declared URL three times, ten
+seconds apart, and each answer must be 200 with one `x-release-commit` header
+equal to the full sha (not a prefix); start it after the host reports the
+deploy live, and rerun it when it fails. The host's deploy id is recorded when
+the release supplies one. The route is runner-free only, and can't be combined
+with a maintenance branch or a pre-adoption transition.
+
+The declaration sticks. Once any commit reachable from the default branch's
+head has declared `git_release`, the release tool refuses sha256 artifacts for
+good, whatever the candidate, even after the key is removed. To go back to
+sha256 releases, retire the route in a reviewed PR whose one commit both
+removes `git_release` and adds `"git_release_retired": {"issue": N}` (the issue
+that decided it); a PR that splits the two over commits must be squashed. Leave
+the retirement in place; a later declaration needs its own retirement with a new
+issue number. The tool reads that history from the clone it runs in (`--root`,
+default the current folder), which must be a full, unfiltered clone with the
+default branch fetched: a shallow or partial clone, a graft file, or a missing
+or altered object refuses. Two ways round it remain, accepted on the free plan:
+force-pushing or resetting the default branch to a history that never declared
+it, which the main-branch audit refuses where it runs, and making another branch
+the default, which nothing flags yet (#55). The Actions release path doesn't
+apply this rule (#54); #54 must land before any repository that declares
+`git_release` turns on `SDLC_ACTIONS_ENABLED`.
+
 Exercise migrations, config, permissions and integrations in isolation when
 relevant, never destructively on production data. Release-bearing PRs say `Refs
 #N` and the issue stays open until delivered; `Closes #N` only when merge
@@ -169,7 +201,8 @@ Progress. Migrating old states keeps the next action and evidence.
 ## Standards maintenance
 
 Record the change once, update and validate the template, cascade to every
-active org repository and verify conformity. No pilots or waves: it is
+active org repository and verify conformity; `bin/sdlc behind` shows any repo
+still behind the template. No pilots or waves: it is
 incomplete while any active target is unresolved; recheck archive status at the
 end. Repo checks still run. Preserve product content and resolve conflicts in
 the same task. Change generated distributions at their source. Maintenance never
