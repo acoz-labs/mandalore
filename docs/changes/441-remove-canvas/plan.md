@@ -1,0 +1,569 @@
+# Plan: Mandalore 4.0.0 removes the canvas
+
+## Issue
+
+Refs #441. Mandalore 4.0.0 removes pucks, boards, Excalidraw and the
+holotable, so the product is memory only. On first start, a schema step
+turns every existing puck into attachments on its bounty, with one journal
+entry per puck, and then drops the canvas tables. Release target 4.0.0
+with Creed version 15.
+
+## Decisions
+
+These come from the issue's criteria and the requester's rulings of
+2026-12-19, rounds 1 and 2, posted on the issue. The reviewer's read-only
+prep and a throwaway prototype of the migration (see Risks) settle the
+rest.
+
+- **What is converted.** Every puck is converted, archived or not. For
+  each block in the puck's latest version, in position order:
+  - The live board becomes `<name>.excalidraw`.
+  - Retired blocks are converted too, each marked as retired in an earlier
+    version: html and record blocks go into the Markdown file, and a
+    retired board becomes its own `.excalidraw` file.
+  - A todos block can't be made by any released version, because 3.0.0
+    already shipped the step that retires it. If one is found, the
+    Markdown file lists it as a to-do list block whose to-dos were removed
+    in 3.0.
+  - A retired block contributes the content of its last live version.
+
+  Nothing else of the puck survives the drop except in the pre-upgrade
+  snapshot: puck version history, board change logs and tombstoned
+  elements.
+- **Files per puck.**
+  - **`<name>.md`, always written.** It has a title line and a line naming
+    the old puck ID, plus "archived" when the puck was archived. Then
+    comes a heading per block in position order:
+    - an html block's HTML, in a fenced `html` block;
+    - a record block's record ID and the summary of its latest revision;
+    - a board's file name;
+    - under each block, the citations of the version converted, each with
+      its chain code ID, title, locator and quote. Block citations go with
+      the citations rebuild, so the Markdown is where their locators and
+      quotes survive.
+  - **`<name>.excalidraw`**, Excalidraw's own file format: `type`
+    `excalidraw`, `version` 2, the live elements in fractional `index`
+    order and a `files` map. Media type `application/vnd.excalidraw+json`.
+    An empty board still gets a file, so a converted canvas always shows
+    up.
+  - **A retired board** becomes `<name> (board <block ID>, retired).excalidraw`.
+- **Size cap (ruling round 1, 4).** Images are embedded in the
+  `.excalidraw` file as data URLs while the whole file stays within the
+  attachment tool's 8 MiB (`MaxAttachmentBytes`). Past that, each image
+  the board uses becomes an attachment of its own,
+  `<name> image <fileId>.<ext>`, with the image's own media type. The
+  `.excalidraw` file then omits those images from `files`. Each image
+  element instead carries `customData.mandalore_attachment`, holding that
+  attachment's ID and name, and the Markdown file names it too. The
+  image's bytes are already in the store, so this adds no new bytes.
+  - A full board's elements alone can reach 8 MiB (the store's
+    `MaxBoardBytes`), so the elements-only file can pass 8 MiB by its
+    wrapper. The 8 MiB is what the tool carries in one request, not a
+    store limit. Migration-made files are bounded by the store's blob
+    limit (25 MiB by default) instead.
+  - A file over that is impossible under 3.x's caps. If one is found
+    anyway, the step fails, naming the puck, and nothing is dropped,
+    because the step is one transaction.
+  - Nothing is ever truncated.
+
+  The PR states this choice.
+- **File names (ruling round 1, 4).**
+  - A name starts from the puck's title. Control, format and separator
+    characters are dropped, as attachment names refuse them, and
+    `/ \ : * ? " < > |` become spaces. Runs of spaces collapse, leading
+    and trailing dots and spaces go, and the result is cut at 200 bytes
+    on a UTF-8 boundary.
+  - An empty result falls back to the puck ID.
+  - When two pucks in one bounty end with the same name (compared without
+    case), each gets ` (<puck ID>)` appended.
+  - Tests cover a title that empties and a shared title.
+- **Chain codes cited only by a puck (ruling round 2, 3).** Each chain
+  code that meets all three conditions below is copied into the puck's
+  bounty as an attachment, `<name> source <chain code ID><ext>`:
+  - the converted version of one of the puck's blocks cites it;
+  - it has no removal;
+  - no current, non-withdrawn record revision cites it (the record half
+    of `citedBy`).
+
+  The attachment holds the chain code's captured file (its blob and media
+  type) with its extracted text as the attachment's text. A chain code
+  with text and no file gets a `.txt` attachment instead. The Markdown
+  file and the journal entry name each copy. The chain code itself is
+  left to the normal audit rules, with no special case. It reuses the
+  stored blob, so the size cap can't bite. The test uses a chain code
+  that only a board cites.
+- **Journal entry per puck (criterion 3, ruling round 1, 4).** Each puck
+  gets one entry in the puck's scope, of kind `canvas_removed`. It names
+  the old puck ID and title, says whether the puck was archived, and lists
+  every attachment made from the puck with ID and name: retired blocks,
+  separate images and source copies included.
+- **Schema (ruling round 2, 1).**
+  - `citations` is rebuilt without `block_version_id`: a column whose
+    foreign key names a dropped table is a trap. Only revision citations
+    are copied. The table's indexes, append-only triggers and key guard
+    are recreated.
+  - The `search_items` CHECK keeps `'puck'` (and 3.0's `'todo'`), listed
+    in the PR as an allowed exception. The search tables are derived, but
+    rebuilding them buys nothing.
+- **Routes (criterion 2, ruling round 2, 4).** Every `/p/…` and `/h/…`
+  path answers a plain 404, signed in or not, on the main listener and on
+  `pages_listen`, with no redirect to sign-in. Old links in record text are
+  not rewritten. The release notes tell the owner to drop `/p/` and `/h/`
+  from the Cloudflare WAF allowlist.
+- **3.0 design docs (ruling round 2, 2).** They count as history. Each page
+  under `docs/design/3.0/` that mentions the canvas gets a banner saying
+  the canvas was removed in 4.0, and the criterion 7 sweep exempts the
+  folder.
+- **Snapshots (ruling round 2, 5).** Pruning doesn't change. The release
+  notes name `signet.db.pre-v13-*`, say that it holds the full canvas
+  history, and say it can be removed once the 4.0 server is accepted.
+  They also say that every failed start leaves another full-size snapshot.
+- **3.x backups (ruling round 2, 6).** A 3.x backup generation restored by
+  a 4.0 binary upgrades at start like any signet. One test covers it.
+- **Droid (criterion 6).**
+  - The findability job stays for attachments and chain codes. Only the
+    puck class goes.
+  - Step 13 expires every queued or leased findability job whose items
+    include a puck piece or a class-less one: class-less items are html
+    pieces from jobs queued before 3.5. Expiring is what a lapsed lease
+    does, so a droid holding such a job across the upgrade has its report
+    refused as a lapsed lease rather than failing on an unknown class.
+  - Finished jobs stay as history. A revert of a 3.x board label is
+    refused with a message saying the board was removed in 4.0.
+- **Stored receipts.** `puck_save`'s stored requests (`tool = 'puck'`) are
+  deleted, as step 7 did for `todo_save`: they no longer decode. A stored
+  `memory_save` receipt that carries the retired `puck` key keeps decoding,
+  with the key ignored. A retry of that request then returns its first
+  receipt instead of failing or saving twice.
+- **Creed version 15 (criterion 5).**
+  - The `show` duty goes, with the drawing rules, `puck_render` and
+    `memory_save`'s puck, and so do the cite duty's mention of
+    `puck_save`'s cites and the puck and holotable names in `creed.md` and
+    the MCP server instructions.
+  - `Version` becomes 15, and `dutiesByVersion` gets a version 15 entry
+    without `show`.
+  - An older harness sends `creed_version` 14 to `memory_context` and gets
+    the existing notice "Mandalore's Creed changed (v14 → v15); refit this
+    harness". A harness that sends none gets the daily nudge.
+  - The release notes include the refit step.
+
+## Files that change
+
+Exceptions to criterion 7 are listed under Proof.
+
+**Migration, schema 12 to 13**
+- `internal/signetdb/remove_canvas.go` (new): step 13, `RemoveCanvas`. It
+  converts, writes the journal entries, and clears and drops everything in
+  the order under Order of work, step 2.
+- `internal/signetdb/signetdb.go`: appends the step to `Kind.Steps`.
+- `internal/signetdb/schema.go`: steps 1–12 stay exactly as merged.
+  - Step 1's blob trigger keeps its frozen definition, as `liveBlobV1`.
+  - A current `liveBlob` without the board clause serves the sweep, the
+    served-blob check and step 13's recreated trigger.
+  - `HistoryTables()` and `TablesAddedAfter` drop the canvas tables, and
+    the canvas ID prefixes go from `ids.go`'s list for new IDs.
+- `internal/signetdb/blobs.go`: the sweep and `ServedBlob` stop naming
+  `board_files` and `board_elements`.
+- `internal/signetdb/one_canvas.go`: kept as 3.x migration code. Step 11
+  still runs when a 3.4 signet upgrades.
+- `internal/sqlstore/sqlstore.go`: a way to create a database at an
+  earlier step, load it, then run the remaining steps in the same
+  transaction, for import.
+- `internal/portable/portable.go`: import creates the signet at the
+  archive's schema, loads and checks the tables against that schema, runs
+  the later steps (11, 12 and 13 as needed) through the same step
+  functions, then rebuilds derived state and validates. This replaces the
+  `OneCanvas` plus `MarkAllBoards` special case. 4.0 exports carry no
+  canvas tables, because the tables no longer exist.
+- `internal/backup/drill.go` and `upgrade_drill_test.go`: canvas tables
+  leave `governingWrite` and `stateTables`. The hand rollback and
+  `rollBack` learn step 13, so a rollback below 13 puts the dropped tables
+  back.
+- `internal/memory/item_checks.go`: the four canvas rules go.
+
+**Fixture**
+- `bin/canvas-removal-fixture` (new), modelled on
+  `bin/puck-migration-fixture`. It runs at tag v3.8.0 in a temporary
+  worktree, copies in only its generator tests, and edits no v3.8.0 file.
+  - The memory half opens the committed v3.4.0 fixture with v3.8.0's code,
+    whose step 11 retires the html and record blocks and the extra boards
+    and archives pucks. It then adds, through v3.8.0's own writes:
+    - a board as Excalidraw 0.18.1 made it (shapes, a bound label, an
+      arrow with its caption, free text, a line, a freedraw, a frame and
+      two images), then a partial edit that moves one element and deletes
+      another;
+    - a block citation of a chain code that nothing else cites;
+    - two record-to-puck references, one at the frame and one at the
+      puck;
+    - an archived puck and its successor sharing a title in one bounty;
+    - a title made only of characters a file name can't hold.
+  - The droid half, also at v3.8.0, builds the board text, queues a
+    findability job through v3.8.0's planner, leases one and reports a
+    board label on another. The fixture then holds a queued job, a leased
+    job and a puck label row.
+  - It then exports with v3.8.0's `signet export`.
+- `internal/signetdb/testdata/v3.8.0-pucks/` (new): the generator tests,
+  `signet.db.gz`, `ids.json` and `signet.tar.zst`, all synthetic.
+
+**Server surface**
+- `internal/server`:
+  - These go: `pucks.go`, `render.go`, `preview.go`, the hub, assets and
+    links fields, and the canvas routes in `pages.go`: `/p/` with
+    `/events`, `/edits`, `/render.*` and `/records/`, plus `/h/`.
+  - In `tools.go` and `tools3.go`, `puck_save` and `puck_render` go, and
+    so do `memory_save`'s `puck`, `get`'s puck and block types, offsets,
+    frames and cursor, and `search`'s `puck` class.
+  - `bounty_prime`'s pucks go from `droid.go`, `unlabelled_puck_pieces`
+    and the `show` duty evidence from `creed.go`, the board-text upkeep
+    task and health line from `upkeep.go`, and the puck class from
+    `context.go`.
+  - Kept, from `pages.go`: `pagePath` and `ownerPath` (now `/b/` and `/c/`
+    only), `admitOwner`, `sameServer`, `linkNote`, the session and header
+    handling, and `connectTo`. `pages_url.go`'s `pagesHandler` and
+    `besidePages` lose `/p/` and `/h/`. `errDuplicatePuck` is renamed,
+    because `/c/` uses it.
+- `internal/server/chaincode_page.go` (new): the `/c/` template, its render
+  function and a stylesheet move out of the holotable package. The
+  stylesheet is inlined with a per-response nonce or hash, or served from
+  a `/c/` asset route; the plan's choice is inline, so no `/h/` route
+  survives. The page's policy may tighten, never loosen. `TestChaincodePage`
+  asserts it exactly.
+- These go whole: `internal/holotable/` and `web/holotable/`, plus
+  `bin/vendor-holotable`, `bin/check-holotable-assets` and
+  `bin/holotable-browser-test`.
+- `bin/ci`: the asset check, the renderer timing bounds, and the canvas
+  tests in the plain-build patterns go. The patterns are checked by
+  `TestPlainBuildStepRunsEverySkippedTest` and
+  `TestPlainStepRunsTheRaceSkippedTests`.
+- `go.mod`, `go.sum`: `github.com/srwiley/rasterx` goes. So does
+  `golang.org/x/image`, provided the only other importer, the extraction
+  test page generator (`internal/extract/testdata/pages/gen`, its own
+  module), keeps its own requirement. It loads fonts from the holotable
+  assets, so it gets its own copy of the one font it needs or a system
+  font. The PR names which.
+- `NOTICE`: the Excalidraw, fonts, React, rasterx and x/image entries go.
+- `mise.toml`: Node goes if nothing else needs it.
+
+**Memory, search and droid internals**
+- `internal/memory`:
+  - These go whole: `pucks.go`, `board*.go`, and `page.go`'s board
+    functions.
+  - In `citations.go`, the block branches of `citeOwner`, `putCitations`
+    and `checkCitations` go. `chaincode_removal.go`'s `citedBy` loses its
+    puck half.
+  - `restore_revision.go` and `batch.go` stop carrying a puck reference.
+    Citation copying stays.
+  - `labels.go` loses the puck class and `writeBoardLabel`, and `prime.go`
+    its puck extras.
+  - `sqlite.go`'s `derivedItemIDs` loses puck and block, and its
+    `putPuckRef` goes.
+  - `idempotency.go` drops the receipt's `puck` field and ignores the key
+    on decode.
+  - `memory.go` and `service.go` lose `Write.Puck` and `Revision.Puck`.
+- `internal/searchindex`: `board.go` goes. `puckChunkBytes` is renamed,
+  because attachments, chain codes and adopted items use it.
+  `MarkAllBoards` and `FlushBoardText` go.
+- `internal/droid`: the puck label apply and revert paths and the
+  `Unlabelled` count go. The findability job keeps the attachment and
+  chain-code classes.
+- Tests: canvas tests go with their code. Tests of things that stay are
+  retargeted, not deleted (Proof, criterion 2).
+  - `prime-from-base.golden` can't be re-recorded, so it gets a named
+    transform, `withoutPucks`, beside `asOneCanvas`.
+  - The `unchanged-from-*.golden` files are re-recorded, with each changed
+    span named in the test's comment.
+  - The 3.3.2 proposals fixture (its html block is a record's source) now
+    runs through step 13 in the droid upgrade tests.
+- `one_canvas_migration_test.go` goes. The step-13 tests take the 3.4.0
+  fixture through steps 11, 12 and 13 and check what comes out.
+
+**Creed, docs, release**
+- `internal/creed`: `creed.go` (version 15, tools, instructions),
+  `creed.md`, `creed_test.go` (`dutiesByVersion` version 15).
+- `README.md` and every current page that mentions the canvas:
+  `docs/architecture.md`, `server.md`, `interface.md`, `development.md`,
+  `roadmap.md`, `runbook.md`, `migration.md`, `docs/deploy/*` and
+  `docs/operations/*`, except the hash-pinned
+  `local-verification.md`, which has no canvas text.
+- `docs/repository.md`: the canvas lessons that no longer apply go, and
+  this job's lessons are added. Lessons about the 3.x migration code that
+  stays are kept.
+- `docs/design/3.0/*`: the banner on each page that mentions the canvas.
+- `bin/check-current-docs`: any rule about plugin or board wording that
+  becomes moot is reviewed. No rule is loosened.
+- `docs/releases/4.0.0.md` (new) and `VERSION` 4.0.0.
+
+## Order of work
+
+Each step is a commit that leaves `bin/ci` passing. Pushes come in stages
+so the reviewer can attack each one: push A is steps 1–2, push B steps 3–4,
+push C step 5, push D step 6.
+
+1. **Fixture.** `bin/canvas-removal-fixture` and
+   `internal/signetdb/testdata/v3.8.0-pucks/`. A test only checks the
+   fixture's shape: schema 12, every block type, retired blocks,
+   references, citations, images and droid jobs.
+2. **Conversion.** `RemoveCanvas` and its tests at the signetdb level,
+   exported like `OneCanvas` but not yet in `Kind.Steps`. Inside its one
+   transaction it works in this order:
+   1. Read the pucks and blocks; build the files.
+   2. Insert blobs, attachments, versions, attachment text and item IDs,
+      under one system write.
+   3. Write the journal entries.
+   4. Expire the findability jobs.
+   5. Delete puck search rows (with their FTS deletes), embeddings,
+      embed-queue entries, puck and block item IDs, `puck_save` requests,
+      and board and html label rows.
+   6. Rebuild `citations`.
+   7. Mark the board images no attachment names as unreferenced, so the
+      30-day sweep clock starts.
+   8. Recreate `blobs_sweep_only` with the current `liveBlob`, and drop
+      the board mark triggers.
+   9. Drop each canvas table's triggers, indexes and table, children
+      first: `board_text_dirty`, `puck_ref_elements`, `puck_refs`,
+      `board_files`, `board_changes`, `board_elements`, `puck_sequences`,
+      `block_versions`, `puck_blocks`, `puck_versions`, `pucks`.
+   10. Record the counts in `signet_meta`.
+3. **Server surface.** Remove the tools, routes and output. Move `/c/` out
+   of the holotable package and retarget the criterion 2 tests. Delete the
+   holotable, `web/holotable`, the bin scripts, their `bin/ci` steps, the
+   dependencies and the NOTICE entries. The tables still exist; nothing
+   reads them from the server.
+4. **Internals.** Remove the memory, searchindex and droid canvas code, the
+   citation block branches, the item rules and the puck reference. After
+   this, no code outside the migration reads a canvas table.
+5. **Wire the step.**
+   - Append step 13 to `Kind.Steps`.
+   - Split `liveBlob` and update the sweep and `ServedBlob`.
+   - Make import create at the archive's schema.
+   - Update the backup drill and its rollback.
+   - Add the end-to-end tests: the fixture through a real
+     `OpenServiceDB`, then `CheckDB`, search, get, `bounty_prime`, the
+     droid and import.
+6. **Creed, docs, release.** Creed version 15, the server instructions,
+   docs, the design banners, repository lessons, the 4.0.0 release notes
+   and `VERSION`.
+
+If the work departs from this plan, `plan.md` changes in the same PR.
+
+## Risks
+
+The prototype ran a draft step 13 on the 3.8.0 fixture before this plan
+was pushed. It converted all 13 pucks into 27 attachments plus 4 source
+copies, with `foreign_key_check` and `integrity_check` clean, and found
+these breaks:
+
+- **The blob sweep fails after the drop** with "no such table:
+  board_files". Recreating the trigger isn't enough: the Go sweep query and
+  `ServedBlob` build the same `liveBlob` text. Step 5 splits it into the
+  frozen step 1 definition and a current one, and a test runs a sweep on
+  the migrated fixture.
+- **Block citations' locators and quotes would be lost.** Rebuilding
+  `citations` drops them, which is why the Markdown file carries them.
+- **Journal entry IDs use memory's ID scheme** (`event-` and hex), not
+  signetdb's ULID prefixes. Step 13 makes them the memory way, and a test
+  checks that the converted entries read through the journal API.
+- **Source copies need a file extension** from the chain code's media
+  type. Without one they open badly.
+- **The search index rebuilds on first start.** `ensureIndex` finds the
+  new attachments missing from the index and rebuilds the whole index once.
+  Step 5 measures how long that takes on the fixture, and whether
+  embeddings are kept or queued again, and the release notes state it.
+
+From the reviewer's prep, each by name:
+
+1. **The blob-sweep trigger** reads `board_files` and `board_elements`.
+   Step 13 recreates it without them, and step 1 keeps its original text,
+   because `Create` still runs step 1 first. A test creates a fresh 4.0
+   signet and checks that no trigger, index or view names a dropped table.
+2. **Portable import** creates the signet at the latest schema and wants an
+   exact table match, so a 3.x export with pucks would be refused. Import
+   creates at the archive's schema, loads, then runs the later steps
+   (Order of work, step 5). Tests import the 3.8.0 and 3.4.0 fixtures'
+   exports and compare the result with the same signets upgraded in place:
+   the same attachments (names, media types, bytes) and journal entries,
+   up to IDs.
+3. **`/c/` pages render through the holotable package**, with `page.css`
+   from `/h/`. The template moves into `internal/server` and the
+   stylesheet is inlined. The page policy may tighten, never loosen. The
+   browser harness and `TestChaincodePage` follow the move.
+4. **Cookie, loopback-trust, `pages_url` and link-note tests target `/p/`**
+   or use `puck_save`. Each is retargeted to `/c/`, `/b/` or `/owner/`;
+   Proof lists them. A test that only covered a canvas route is deleted,
+   and the PR names it.
+5. **Chain codes cited only by a puck** are copied as attachments, as the
+   round 2 ruling says.
+6. **Queued or leased findability jobs** with puck items are expired. A
+   test leases a job on the 3.8.0 fixture before the upgrade and reports
+   it after, and the report is refused as a lapsed lease. Reporting a
+   fresh 4.0 job still works.
+
+Others:
+
+- **Interrupted or failed upgrade.** The step runs inside
+  `sqlstore.upgrade`'s one transaction, after the snapshot. It uses only
+  SQL on that transaction: no store API, no files, no embedder. A failure
+  leaves schema 12 with every table and row intact, and the next start
+  redoes the step from scratch. A rerun after success is a no-op, because
+  `user_version` is 13. Each attempt writes a full-size snapshot, which
+  the release notes say.
+- **Memory and time in one transaction.** One board's files are built at a
+  time. The largest possible board (8 MiB of elements, embedded images up
+  to 8 MiB) holds tens of MiB at once. Step 5 times the fixture's
+  migration, and the oversized-board test's.
+- **Readers opened before the step** keep the old schema. The upgrade runs
+  before the server serves, as today.
+- **Downgrade.** 3.8.0 refuses a schema 13 signet as newer. Rollback is
+  the snapshot (see Rollback).
+- **Older clients.** A harness that cached `puck_save` gets an
+  unknown-tool error, and the Go SDK client closes its session after one.
+  The Creed notice tells it to refit.
+- **Old `/p/` links** in record text and in clients' history now 404.
+  That's ruled, and the release notes say it.
+- **Race-step time.** `internal/server` and `internal/memory` run near Go's
+  600 s limit under `go test -race`. Removing code should help. Every
+  `bin/ci` receipt states each race step's time from its log.
+- **Security pass.** The PR's validation covers it:
+  - `/p/` and `/h/` 404 on both listeners, signed in and out, with no
+    redirect;
+  - the `/c/` policy is equal or stricter;
+  - Cross-Origin-Opener-Policy and the owner protections are unchanged;
+  - no removed route leaves a handler reachable through `pages_listen`;
+  - migration-made attachment names pass `checkAttachmentName`, and a
+    hostile title can't make a path;
+  - copied HTML lands only inside a Markdown fence and is never served as
+    HTML. Attachments download from `/b/` with the file policy.
+- **Hidden dependents of the dropped tables.** The FK check, a sweep, a
+  drill, an export, an import and `CheckDB` all run on the migrated
+  fixture. So does a `sqlite_master` scan for the dropped table names,
+  where only the `search_items` CHECK may name `puck`.
+
+## Proof
+
+All of these are new or retargeted tests in `bin/ci`. The fixture is
+synthetic.
+
+- **Criterion 3, conversion (the 3.8.0 fixture through a real open).**
+  - Every puck's live board becomes an `.excalidraw` file whose elements
+    equal the board's live elements, in index order, with each image's
+    bytes. Every retired board, html block and record block is present
+    and marked retired. The citations' locators and quotes appear in the
+    Markdown.
+  - Each puck has one journal entry in its scope, naming the old puck ID,
+    its archived state and every attachment made.
+  - The canvas tables are gone, along with every derived row listed under
+    Order of work, step 2. `citations` holds exactly the revision
+    citations it held before.
+  - The referencing records keep their text and revisions, and their
+    revision citations stay.
+  - `CheckDB` is clean, a blob sweep runs, an export runs, and the
+    converted text is found by `search`.
+- **Criterion 3, the 3.4.0 fixture** through steps 11, 12 and 13.
+- **Criterion 3, a planted todos block** in a copy of the fixture,
+  labelled as planted in the test.
+- **Criterion 3, oversized board.** A board planted in a copy of the
+  fixture with elements and images totalling over 8 MiB, labelled as
+  planted. Every image survives as its own attachment, byte for byte, and
+  each image element names its attachment.
+- **Criterion 3, failure.** A test hook lowers the limit so the elements
+  alone don't fit. The open fails, naming the puck, and the signet is left
+  at schema 12 with every canvas row intact.
+- **Criterion 3, rerun and interruption.** A run cancelled partway, by a
+  hook that fails after the drops begin, leaves schema 12 intact. The next
+  open converts exactly once: one journal entry per puck, no duplicate
+  attachments. Opening the converted signet again changes nothing.
+- **File names.** A title that empties falls back to the puck ID, a shared
+  title in one bounty gives distinct names, and a hostile title
+  (`../`, controls, bidi marks) gives a valid relative name.
+- **Chain code cited only by a board** gets a source copy named in the
+  Markdown and the journal entry. A chain code also cited by a record
+  doesn't.
+- **Criterion 4.** A 4.0 export has no canvas table. Importing the 3.8.0
+  and 3.4.0 exports converts them, matching the in-place upgrade.
+- **Criterion 6.** A queued or leased puck job is expired, and a held
+  lease's report is refused as lapsed. Upkeep and status counts have no
+  puck field. A 3.x board label's revert is refused clearly.
+- **Ruling round 2, 6.** A 3.x backup generation restored with a 4.0
+  binary opens and is converted.
+- **Criterion 1.**
+  - The tool list has no `puck_save` or `puck_render`.
+  - A walk of every tool's name, description and argument schema finds no
+    `puck`, `holotable`, `board` or `excalidraw`, and neither do the
+    server instructions.
+  - `memory_save` refuses a `puck` argument as unknown.
+  - `get` and `search` refuse the removed types and class.
+  - `bounty_prime`, `get`, `search` and `signet_status` output have no
+    puck field.
+- **Criterion 2.**
+  - `/p/…` and `/h/…` return 404 on both listeners, signed in and signed
+    out, including the old `/events`, `/edits`, `/render.svg`,
+    `/render.png` and `/records/` paths.
+  - These keep or gain tests:
+    - `/b/`: `TestBlobDownloads` and `TestStoredFileThroughTheProxy`;
+    - `/c/`: `TestChaincodePage`, retargeted from the holotable template
+      with its policy asserted;
+    - `/owner/*`: the oauth owner tests;
+    - `/creed`: `TestCreedPage`;
+    - the plain-http localhost cookie and the planted cookie:
+      `TestOwnerCookieRule` and `TestPlantedCookieDoesNotSignOut`, on
+      `/c/`;
+    - loopback-trust: `TestLoopbackOwnerPages` and its siblings, on `/c/`
+      and `/b/`;
+    - `pages_url` and `pages_listen`: the pages-port tests that used
+      `/p/`, on `/c/` and `/b/`;
+    - link notes on returned `/b/` and `/c/` links: the link-note table,
+      driven by `attachment_save` and chain-code saves.
+- **Criterion 5.** `creed_get` reports version 15. `memory_context` with
+  `creed_version` 14 gets the refit notice. `dutiesByVersion` has version
+  15 without `show`.
+- **Criterion 7.** This sweep, run at the repository root, must print
+  nothing:
+
+  ```sh
+  git grep -Pn '(?i)\bpucks?\b|puck_|puck-|holotable|excalidraw|\bboards?\b|board_|block_version|\bcanvas(es)?\b|"/p/|"/h/|/p/\{|/h/\{' -- . \
+    ':!docs/changes' ':!docs/evidence' ':!docs/history' ':!docs/plans' ':!docs/discovery' ':!docs/decisions' \
+    ':!docs/design/3.0' ':!docs/releases/[0-3]*' ':!**/testdata/v3.*' \
+    ':!internal/signetdb/schema.go' ':!internal/signetdb/one_canvas.go' \
+    ':!internal/signetdb/remove_canvas.go' ':!internal/signetdb/remove_canvas_test.go' \
+    ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
+  | grep -viE 'project board|board status|the board now has|[|] Board [|]'
+  ```
+
+  The allowed exceptions:
+  - historical records: past plans, evidence, decisions, discovery and
+    the 3.0 design docs, with their banners;
+  - release notes up to 3.8.0;
+  - the 3.x fixtures and their generators;
+  - the 3.x migration code: steps 1–12 in `schema.go`, `one_canvas.go`,
+    step 13 and its tests;
+  - SDLC wording about the GitHub Project board;
+  - the `search_items` CHECK's `'puck'`, in step 1's schema text.
+
+  The PR lists any other line the sweep allows, each by file, together
+  with the final pattern. The 4.0.0 release notes describe the removal,
+  so they are listed too.
+- **Criterion 8.**
+  - `bin/ci` passes, with its race step times stated, along with
+    `bin/sdlc check` and govulncheck.
+  - Before merge, the binary is checked over MCP (loopback-trust,
+    `local_scope` read-write, `listen 127.0.0.1`) against a copy of the
+    3.8.0 fixture: the tool list, the converted attachments through `get`,
+    and `/p/` and `/h/` 404.
+  - The release follows the repository's local release path.
+- **Independent verifier.** Runs the release binary on a copy of the
+  fixture and a 3.8.0-exported archive: the upgrade, the conversion, the
+  journal, the routes and `creed_get`.
+
+## Rollback
+
+- **Before release:** revert the PR.
+- **After release**, the 4.0 schema step is one-way. 3.8.0 refuses schema
+  13, and a 4.0 export can't be imported by 3.8.0.
+  - To go back: stop the 4.0 server and restore the
+    `signet.db.pre-v13-*` snapshot the upgrade wrote. It is the exact
+    schema 12 signet, canvas history included. Then run 3.8.0.
+  - Writes made on 4.0 after the upgrade are lost unless they are redone.
+    The release notes say so and tell the owner to keep the snapshot until
+    the 4.0 server is accepted.
+  - The Cloudflare allowlist change and the harness refit are undone by
+    hand.
