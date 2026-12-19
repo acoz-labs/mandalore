@@ -36,12 +36,20 @@ type RemoveCanvasCounts struct {
 // store's configured blob limit, so a migration-made file is held to the
 // default one.
 const (
-	canvasFileBytes      = DefaultMaxBlobBytes
-	canvasNameBytes      = 256  // the attachment name limit
-	canvasSummaryBytes   = 4096 // the journal summary limit
-	canvasTitleBytes     = 200  // a title quoted in a journal entry
-	canvasJobEndedReason = "the canvas was removed in 4.0"
+	canvasFileBytes    = DefaultMaxBlobBytes
+	canvasNameBytes    = 256  // the attachment name limit
+	canvasSummaryBytes = 4096 // the journal summary limit
+	canvasTitleBytes   = 200  // a title quoted in a journal entry
 )
+
+// RemovedIn4Reason is the outcome of the droid jobs step 13 ends, and why a
+// 4.0 server refuses to label or revert a 3.x board piece. Health leaves
+// jobs failed with it out of its count of failures.
+const RemovedIn4Reason = "the canvas was removed in 4.0"
+
+// RemovedPieceClass is the search class of a board's text pieces, which a
+// findability job's inputs from before 4.0 can still name.
+const RemovedPieceClass = "puck"
 
 // canvasPuck is a puck as the step reads it.
 type canvasPuck struct {
@@ -850,7 +858,7 @@ func dropCanvas(ctx context.Context, tx *sql.Tx) (int, error) {
 		WHERE type = 'findability' AND state IN ('queued', 'leased')
 		AND EXISTS (SELECT 1 FROM json_each(inputs, '$.items') i
 		  WHERE json_extract(i.value, '$.class') IS NULL OR json_extract(i.value, '$.class') = 'puck')`,
-		time.Now().UnixNano(), canvasJobEndedReason)
+		time.Now().UnixNano(), RemovedIn4Reason)
 	if err != nil {
 		return 0, fmt.Errorf("droid jobs: %w", err)
 	}

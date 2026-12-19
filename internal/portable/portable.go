@@ -34,7 +34,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
-	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/klauspost/compress/zstd"
@@ -536,11 +535,6 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 	if m.SchemaVersion < signetdb.OneCanvasStep {
 		if _, err := signetdb.OneCanvas(ctx, tx); err != nil {
 			return invalid("the pucks don't migrate to one canvas a bounty: %v", err)
-		}
-		// The merge changed boards the rebuild above indexed; the signet's
-		// open rebuilds their text.
-		if err := searchindex.MarkAllBoards(ctx, tx); err != nil {
-			return err
 		}
 	}
 	// A save checks only its own record (#301), so an archive of a signet

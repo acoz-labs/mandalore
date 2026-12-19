@@ -311,17 +311,12 @@ func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 	}
 }
 
-// A schema 2 signet.db with pucks upgrades to schema 3: a snapshot first,
-// the puck indexes appear, no row changes, and a schema 2 binary then
+// A schema 2 signet.db upgrades to schema 3: a snapshot first, the puck
+// indexes appear, no row changes, and a schema 2 binary then
 // refuses it, so rollback is the snapshot (the plan's Rollback).
 func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	// A canvas, which step 11 (#419) leaves as it is.
-	if _, err := s.Typed().SavePuckIdempotent("schema-three-puck", PuckWrite{Scope: &Scope{Kind: "project", ID: "orchard"}, Title: str("Pucks"),
-		Blocks: []BlockWrite{{Type: "board"}}}); err != nil {
-		t.Fatal(err)
-	}
 	path := s.Root()
 	s.store.Close()
 	before := rollBack(t, path, 2)

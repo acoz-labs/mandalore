@@ -9,8 +9,7 @@ import (
 
 // Removal of uncited chain codes (12-chain-codes.md, Removal; the plan's
 // deviation on "cited"). A chain code is cited while a record's current,
-// unwithdrawn head cites it, or the current version of a live block in an
-// unarchived puck does. One no current version cites, at least
+// unwithdrawn head cites it. One no current version cites, at least
 // RemovalAge old, is a candidate: organisation-audit hides it (#415;
 // chaincode_hide.go). Before 3.4 an accepted proposal removed it, deleting
 // its text; those removals stay as they were.
@@ -28,14 +27,7 @@ func citedBy(ref string) string {
 		JOIN revisions cited_r ON cited_r.revision_id = cited_c.revision_id
 		JOIN record_state cited_s ON cited_s.record_id = cited_r.record_id
 		WHERE cited_c.chaincode_id = ` + ref + ` AND cited_s.visibility <> 'withdrawn'
-		AND EXISTS (SELECT 1 FROM json_each(cited_s.heads) cited_h WHERE cited_h.value = cited_c.revision_id))
-	OR EXISTS (SELECT 1 FROM citations cited_c
-		JOIN block_versions cited_v ON cited_v.version_id = cited_c.block_version_id
-		JOIN puck_blocks cited_b ON cited_b.block_id = cited_v.block_id
-		WHERE cited_c.chaincode_id = ` + ref + ` AND cited_v.removed = 0
-		AND NOT EXISTS (SELECT 1 FROM block_versions cited_n WHERE cited_n.parent_id = cited_v.version_id)
-		AND EXISTS (SELECT 1 FROM puck_versions cited_p WHERE cited_p.puck_id = cited_b.puck_id AND cited_p.archived = 0
-			AND NOT EXISTS (SELECT 1 FROM puck_versions cited_q WHERE cited_q.parent_id = cited_p.version_id))))`
+		AND EXISTS (SELECT 1 FROM json_each(cited_s.heads) cited_h WHERE cited_h.value = cited_c.revision_id)))`
 }
 
 // sqlCurrentlyCited is 1 when a current version cites chain code ?1

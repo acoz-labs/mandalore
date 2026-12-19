@@ -98,8 +98,8 @@ type Authorship struct {
 	// JobID names the droid job a write was made for (writes.job_id,
 	// 11-droid.md); it isn't part of a document.
 	JobID string `json:"-"`
-	// Via overrides the store's surface for this author's writes: the
-	// owner's edits from a puck page are 'page' (07-pucks-and-holotable.md).
+	// Via overrides the store's surface for this author's writes (3.x's
+	// owner edits from a page were 'page').
 	Via signetdb.Via `json:"-"`
 }
 type Evidence struct {
@@ -108,9 +108,6 @@ type Evidence struct {
 	SourceRefs []string `json:"source_refs"`
 }
 type Revision struct {
-	// Puck is the puck a new revision's takeaway came from; stored in
-	// puck_refs, not in the revision.
-	Puck *PuckLink `json:"-"`
 	// cite is a save's citations, applied in the revision's transaction;
 	// nil for writes that don't make citations (imports, migration).
 	cite *citeSpec

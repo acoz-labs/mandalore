@@ -3,6 +3,7 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,3 +143,17 @@ func count(t *testing.T, s *Service, table string) int {
 	}
 	return n
 }
+
+// orchard is the synthetic bounty many tests write into.
+var orchard = Scope{Kind: "project", ID: "orchard"}
+
+// indexExact checks the search index equals one rebuilt from history.
+func indexExact(t *testing.T, s *Service) {
+	t.Helper()
+	if diffs, err := searchindex.Check(bg, s.store.db.db.Reader()); err != nil || len(diffs) != 0 {
+		t.Fatalf("index differs from history: %v %v", diffs, err)
+	}
+}
+
+// str is a pointer to s, for optional string fields.
+func str(s string) *string { return &s }

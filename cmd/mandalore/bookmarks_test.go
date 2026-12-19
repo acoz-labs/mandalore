@@ -106,7 +106,7 @@ func TestImportBookmarksCommand(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].Summary != "Bookmarks imported from synthetic-bookmarks.html on "+page.Items[0].RecordedAt[:10] || strings.Contains(page.Items[0].Body, dir) {
 		t.Fatalf("record %+v %v", page.Items, err)
 	}
-	cites, err := m.Typed().CitationsPage(r["revision_id"].(string), false, 0, 20)
+	cites, err := m.Typed().CitationsPage(r["revision_id"].(string), 0, 20)
 	if err != nil || cites.Count != 2 {
 		t.Fatalf("citations %+v %v", cites, err)
 	}

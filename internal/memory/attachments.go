@@ -184,6 +184,14 @@ const (
 			WHERE a.scope = ? AND v.blob_sha256 IS NOT NULL ORDER BY w.rowid DESC LIMIT ?`
 )
 
+// ErrLimitExceeded marks a write over a size or count limit
+// (limit.exceeded).
+var ErrLimitExceeded = errors.New("limit.exceeded")
+
+// ErrItemStale marks a write named against a version that is no longer
+// current (item.stale).
+var ErrItemStale = errors.New("item.stale")
+
 // LimitError is input over a size limit (limit.exceeded).
 type LimitError struct{ Message string }
 
@@ -547,4 +555,14 @@ func (s *Service) BountyAttachments(scope Scope, limit int) ([]AttachmentReceipt
 		}
 		return out, rows.Err()
 	})
+}
+
+// Blob reads a stored file by its hash to serve it; a swept or unknown one
+// is an error, and one only removed chain codes name is
+// signetdb.ErrSnapshotRemoved.
+func (s *Service) Blob(hash string) ([]byte, error) {
+	if s.store.db == nil {
+		return nil, errors.New("blobs need a signet.db signet")
+	}
+	return s.store.db.db.ServedBlob(bg, hash)
 }

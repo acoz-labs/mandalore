@@ -280,7 +280,12 @@ Exceptions to criterion 7 are listed under Proof.
   leave `governingWrite` and `stateTables`. The hand rollback and
   `rollBack` learn step 13, so a rollback below 13 puts the dropped tables
   back.
-- `internal/memory/item_checks.go`: the four canvas rules go.
+- `internal/memory/item_checks.go`: the four canvas rules go. The three
+  one-canvas rules go with the internals; the todos-block rule stays until
+  import runs step 13 (Order of work, step 5), because until then it is
+  what refuses a forged archive's live todos block. After that, step 13
+  retires such a block, and `TestNoMigrationOrImportMakesATodo` checks it
+  is retired and makes no todo.
 
 **Fixture**
 - `bin/canvas-removal-fixture` (new), modelled on
@@ -346,9 +351,11 @@ Exceptions to criterion 7 are listed under Proof.
 - `go.mod`, `go.sum`: `github.com/srwiley/rasterx` goes. So does
   `golang.org/x/image`, provided the only other importer, the extraction
   test page generator (`internal/extract/testdata/pages/gen`, its own
-  module), keeps its own requirement. It loads fonts from the holotable
-  assets, so it gets its own copy of the one font it needs or a system
-  font. The PR names which.
+  module), keeps its own requirement for the PDFs it draws with the Go
+  fonts. Its Chrome-printed pages (`gen/print`) load three fonts from the
+  holotable assets, so they get their own copies of those three
+  (Liberation Sans, Assistant regular and bold) in `gen/print/fonts`,
+  byte for byte as the holotable vendored them, with a NOTICE entry.
 - `NOTICE`: the Excalidraw, fonts, React, rasterx and x/image entries go.
 - `mise.toml`: Node goes if nothing else needs it.
 
@@ -377,13 +384,26 @@ Exceptions to criterion 7 are listed under Proof.
 - Tests: canvas tests go with their code. Tests of things that stay are
   retargeted, not deleted (Proof, criterion 2).
   - `prime-from-base.golden` can't be re-recorded, so it gets a named
-    transform, `withoutPucks`, beside `asOneCanvas`.
+    transform, `withoutPucks`. It replaces `asOneCanvas`, which kept a
+    bounty's first puck: with every puck gone it has nothing left to do.
   - The `unchanged-from-*.golden` files are re-recorded, with each changed
     span named in the test's comment.
   - The 3.3.2 proposals fixture (its html block is a record's source) now
     runs through step 13 in the droid upgrade tests.
 - `one_canvas_migration_test.go` goes. The step-13 tests take the 3.4.0
   fixture through steps 11, 12 and 13 and check what comes out.
+- Upgrade tests of earlier steps that seeded pucks with `puck_save`
+  can't any more. Step 7's test (`TestStepSevenDropsTodos`) plants its two
+  pucks as rows shaped as 3.x's `puck_save` left them, as it already
+  planted its todos blocks (`plantPucks`). Step 3's test seeded a puck
+  only in passing and now seeds none: the step adds indexes, which empty
+  tables show as well.
+- A findability job's stored inputs from before 4.0 can name a board
+  piece (class `puck`). It still decodes; labelling it is refused as
+  stale, and reverting its label leaves the label and says
+  `signetdb.RemovedIn4Reason`. The droid's failed count, which health
+  and `signet_status` show, leaves out jobs step 13 ended with that
+  reason (stage A attack, M3).
 
 **Creed, docs, release**
 - `internal/creed`: `creed.go` (version 15, tools, instructions),
@@ -725,7 +745,7 @@ synthetic.
     ':!docs/design/3.0' ':!docs/releases/[0-3]*' ':!docs/releases/4.0.0.md' ':!**/testdata/v3.*' \
     ':!internal/signetdb/one_canvas.go' ':!internal/signetdb/remove_canvas.go' ':!internal/signetdb/remove_canvas_test.go' \
     ':!internal/signetdb/canvas_fixture_test.go' ':!internal/memory/canvas_removal_test.go' \
-    ':!internal/memory/schema_upgrade_test.go' ':!internal/backup/upgrade_drill_test.go' \
+    ':!internal/memory/schema_upgrade_test.go' ':!internal/memory/drop_todos_test.go' ':!internal/backup/upgrade_drill_test.go' \
     ':!internal/droid/upgrade_test.go' ':!internal/droid/canvas_removal_test.go' \
     ':!internal/portable/canvas_import_test.go' ':!internal/server/route_removal_test.go' \
     ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
@@ -760,7 +780,8 @@ synthetic.
   - the 3.x fixtures and their generators;
   - the 3.x migration code: `one_canvas.go`, step 13 and its tests;
   - the tests of upgrades from 3.x: the fixture shape test, the end-to-end
-    step 13 test, the schema upgrade test (`rollBack`), the backup drill's
+    step 13 test, the schema upgrade test (`rollBack`), step 7's upgrade
+    test (`drop_todos_test.go`, which plants 3.x pucks), the backup drill's
     upgrade test, the droid upgrade tests, the 3.x import tests;
   - the 404 test for the removed routes;
   - SDLC wording about the GitHub Project board and the two unrelated

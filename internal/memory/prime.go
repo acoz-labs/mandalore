@@ -91,10 +91,10 @@ const (
 )
 
 // PrimeExtras is how many items each section a caller adds to the prime
-// holds: bounty_prime's open proposals, pucks and attachments. Packing
+// holds: bounty_prime's open proposals and attachments. Packing
 // keeps a count of each, and the caller keeps that many of the newest.
 type PrimeExtras struct {
-	Proposals, Pucks, Attachments int
+	Proposals, Attachments int
 }
 
 // Prime returns a scope's prime within budgetBytes of the packet's JSON
@@ -117,7 +117,7 @@ func (s *Service) Prime(scope Scope, budgetBytes int) (PrimePacket, error) {
 // State and current items are newest first by recorded_at, then revision
 // ID, as 3.1.0; linked records in compile order. Packing priority (plan
 // R3): names, descriptions, state, conflicts, proposals, the newest
-// journal entries, current, pucks, attachments, linked, the rest of the
+// journal entries, current, attachments, linked, the rest of the
 // journal. Whole items are omitted, never clipped, and always the oldest
 // of a section.
 func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, size func(PrimePacket, PrimeExtras) int) (PrimePacket, PrimeExtras, error) {
@@ -263,7 +263,6 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 		r := current[i]
 		p.Current = append(p.Current, PrimeItem{ID: r.ID, RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary, RecordedAt: r.RecordedAt, Basis: r.Evidence.Basis, Confidence: r.Evidence.Confidence, Links: links[r.RecordID]})
 	}, func() { p.Current = p.Current[:len(p.Current)-1] })
-	count("pucks", extras.Pucks, &kept.Pucks)
 	count("attachments", extras.Attachments, &kept.Attachments)
 	fill("linked", len(linked), func(i int) { p.Linked = append(p.Linked, linked[i]) }, func() { p.Linked = p.Linked[:len(p.Linked)-1] })
 	fill("journal", len(journal)-len(p.Journal), addJournal, undoJournal)

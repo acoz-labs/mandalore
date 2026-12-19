@@ -12,13 +12,12 @@ import (
 
 // recordState is everything about a record a revert must put back, with
 // no IDs a new write changes: its head's content and evidence, its
-// citations (chain code, locator, quote), its puck reference, its source's
-// external origin, its visibility and where it is (#415 code review prep).
+// citations (chain code, locator, quote), its source's external origin,
+// its visibility and where it is (#415 code review prep).
 type recordState struct {
 	Kind, Summary, Body, Basis, Confidence, Volatility, Sensitivity string
 	Extensions                                                      string
 	Citations                                                       []string
-	Puck                                                            string
 	Origin                                                          string
 	Visibility                                                      string
 	Placement                                                       memory.Scope
@@ -34,15 +33,14 @@ func readRecordState(t *testing.T, m *memory.Service, record string) recordState
 	store, _ := m.Store()
 	db := store.DB().Reader()
 	var s recordState
-	var ext, origin, puck sql.NullString
+	var ext, origin sql.NullString
 	if err := db.QueryRow(`SELECT r.kind, v.summary, v.body, v.basis, v.confidence, v.volatility, v.sensitivity, v.extensions,
-		(SELECT p.puck_id || '#' || COALESCE(p.block_id, '') || '#' || COALESCE(e.element_id, '') FROM puck_refs p LEFT JOIN puck_ref_elements e ON e.revision_id = p.revision_id AND e.puck_id = p.puck_id WHERE p.revision_id = v.revision_id),
 		(SELECT s.external_origin FROM revision_sources rs JOIN evidence_sources s ON s.source_ref = rs.source_ref WHERE rs.revision_id = v.revision_id AND s.external_origin IS NOT NULL)
 		FROM revisions v JOIN records r ON r.record_id = v.record_id WHERE v.revision_id = ?`, head).
-		Scan(&s.Kind, &s.Summary, &s.Body, &s.Basis, &s.Confidence, &s.Volatility, &s.Sensitivity, &ext, &puck, &origin); err != nil {
+		Scan(&s.Kind, &s.Summary, &s.Body, &s.Basis, &s.Confidence, &s.Volatility, &s.Sensitivity, &ext, &origin); err != nil {
 		t.Fatal(err)
 	}
-	s.Extensions, s.Puck, s.Origin = ext.String, puck.String, origin.String
+	s.Extensions, s.Origin = ext.String, origin.String
 	cs, err := m.RevisionCitations([]string{head})
 	if err != nil {
 		t.Fatal(err)

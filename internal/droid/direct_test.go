@@ -227,24 +227,21 @@ func TestSignetDailyLimit(t *testing.T) {
 }
 
 // A revision of the user's own record, made on evidence, keeps the
-// user's basis, citations, puck reference and source, the board element
-// it names included even once the board deleted it (#419); revert puts
-// the record back exactly, and a second revert says so.
+// user's basis, citations and source; revert puts the record back
+// exactly, and a second revert says so.
 func TestRevertRestoresARevisionExactly(t *testing.T) {
 	f := newFixture(t)
 	f.nameGarden()
 	chc := fixtureChaincode(t, f, "exact-chc", "Turn compost weekly.")
-	puck, block := f.puck("exact-puck", "Compost", "<p>Turn the compost each Sunday.</p><p>Bins by the shed.</p>")
 	quote := "Turn compost weekly."
 	cites := []memory.CiteWrite{{ChaincodeID: chc, Quote: &quote}}
 	user, err := f.m.Typed().RememberIdempotent("exact-user", memory.Write{Kind: "fact", Scope: &garden, Summary: "Compost each Sunday", Body: "The user turns compost each Sunday.",
-		Basis: "user-direction", Confidence: "high", Volatility: "stable", Sensitivity: "public", Reason: "the user", Cites: &cites, Puck: &memory.PuckLink{PuckID: puck, BlockID: block, Element: "text-01"}})
+		Basis: "user-direction", Confidence: "high", Volatility: "stable", Sensitivity: "public", Reason: "the user", Cites: &cites})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.editText(block, "<p>Turn the compost each Sunday.</p>") // deletes text-01
 	before := readRecordState(t, f.m, user.RecordID)
-	if len(before.Citations) != 1 || before.Puck != puck+"#"+block+"#text-01" {
+	if len(before.Citations) != 1 {
 		t.Fatalf("fixture: %+v", before)
 	}
 	evidence, err := f.m.Remember(memory.Write{Kind: "fact", Scope: &garden, Summary: "Compost moved to Saturdays", Body: "Saturdays now.", Basis: "user-direction", Reason: "the user"})
@@ -259,7 +256,7 @@ func TestRevertRestoresARevisionExactly(t *testing.T) {
 	}
 	revised := readRecordState(t, f.m, user.RecordID)
 	if revised.Summary != "Compost each Saturday" || revised.Basis != "user-direction" || revised.Confidence != "high" || revised.Volatility != "stable" ||
-		revised.Sensitivity != "public" || revised.Puck != before.Puck || !reflect.DeepEqual(revised.Citations, before.Citations) {
+		revised.Sensitivity != "public" || !reflect.DeepEqual(revised.Citations, before.Citations) {
 		t.Errorf("the revision: %+v", revised)
 	}
 	r, err := Revert(f.owner(), job.ID)

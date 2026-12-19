@@ -199,10 +199,20 @@ func (l *loopbackEnv) mcp(t *testing.T, path, name string, args any, header ...s
 }
 
 // sourcePage saves a chain code through an agent and returns its owner
-// page's path, /c/<chain code>, and its snapshot's, /b/<sha256>.
+// page's path, /c/<chain code>, and its snapshot's, /b/<sha256>. On a
+// server with several signets it saves into the first, /s/a/.
 func sourcePage(t *testing.T, e *oauthEnv, key string) (page, file string) {
 	t.Helper()
-	c := captureText(t, e, key, "Graft in early spring.")
+	sig := e.server.signets["/mcp"]
+	if sig == nil {
+		sig = e.server.signets["/s/a/mcp"]
+	}
+	raw, _ := json.Marshal(map[string]any{"request_id": key, "content": base64.StdEncoding.EncodeToString([]byte("Graft in early spring.")),
+		"media_type": "text/plain", "url": "https://example.com/grafting", "filename": "grafting.txt"})
+	ok, c, code := envelope(t, textOf(sig.call(context.Background(), pageAgent, "chaincode_capture", raw)))
+	if !ok {
+		t.Fatalf("chaincode_capture: %s", code)
+	}
 	return "/c/" + c["chaincode_id"].(string), "/b/" + c["sha256"].(string)
 }
 

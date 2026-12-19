@@ -39,15 +39,14 @@ type Querier interface {
 const (
 	ClassRecord     = "record"
 	ClassJournal    = "journal"
-	ClassPuck       = "puck"
 	ClassAttachment = "attachment"
 	ClassChaincode  = "chaincode"
 	ClassAdopted    = "adopted"
 )
 
 // embedded are the classes the embedder reads: an allow-list, so a class
-// searched by keyword only (puck and attachment text, listed apart
-// from records) is never queued for embedding, before or after a restart.
+// searched by keyword only (attachment, chain-code and adopted text,
+// listed apart from records) is never queued for embedding, before or after a restart.
 var embedded = map[string]bool{ClassRecord: true, ClassJournal: true}
 
 // Embedded says whether items of a class are embedded.
@@ -63,7 +62,8 @@ type item struct {
 	Scope, Kind            sql.NullString
 	Chunk                  int
 	// Label is the droid's one-line context label for the piece, if it has
-	// a current one (puck pieces, from the findability job).
+	// a current one (attachment and chain-code pieces, from the
+	// findability job).
 	Label         sql.NullString
 	Summary, Body string
 	Identifiers   string
@@ -140,9 +140,9 @@ func journalItem(ctx context.Context, q Reader, entryID string) ([]item, error) 
 	return []item{it}, nil
 }
 
-// puckChunkBytes is the most text one puck piece holds: about a long
-// record's body.
-const puckChunkBytes = 4096
+// pieceChunkBytes is the most text one attachment, chain-code or adopted
+// piece holds: about a long record's body.
+const pieceChunkBytes = 4096
 
 // chunks splits text into pieces of at most n bytes, at a line or space
 // where there is one, never inside a character.
@@ -228,9 +228,10 @@ func insert(ctx context.Context, tx Querier, items []item) error {
 			return err
 		}
 		// A new or changed piece is searchable by keyword at once; its
-		// vector waits in the queue, first in line (priority 0). Puck text
-		// isn't embedded: meaning search keeps its top hits before it
-		// filters by class, so long pucks would crowd records out.
+		// vector waits in the queue, first in line (priority 0). Attachment
+		// and chain-code text isn't embedded: meaning search keeps its top
+		// hits before it filters by class, so long texts would crowd
+		// records out.
 		if !embedded[it.Class] {
 			continue
 		}
@@ -325,7 +326,6 @@ type source struct {
 
 // sources are every class, in the order a rebuild inserts them.
 var sources = []source{
-	{ClassPuck, "SELECT block_id FROM puck_blocks WHERE type = 'board' ORDER BY block_id", boardItems},
 	{ClassRecord, "SELECT record_id FROM record_state ORDER BY record_id", recordItems},
 	{ClassJournal, "SELECT entry_id FROM journal_entries ORDER BY entry_id", journalItem},
 	{ClassAttachment, "SELECT attachment_id FROM attachments ORDER BY attachment_id", attachmentItems},
@@ -361,9 +361,6 @@ func Rebuild(ctx context.Context, tx Querier) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM board_text_dirty"); err != nil {
-		return err
-	}
 	for _, src := range sources {
 		ids, err := listOwners(ctx, tx, src.list)
 		if err != nil {
@@ -384,18 +381,8 @@ func Rebuild(ctx context.Context, tx Querier) error {
 
 // Check compares the stored index with one derived from history. It lists
 // differences by item ID; an empty list means search_items is exact.
-// CheckFTS checks the other half, search_fts against search_items. A
-// board marked for rebuilding is left out: its pieces lag its elements
-// until upkeep rebuilds them (FlushBoards), by design.
+// CheckFTS checks the other half, search_fts against search_items.
 func Check(ctx context.Context, q Reader) ([]string, error) {
-	marked, err := listOwners(ctx, q, "SELECT block_id FROM board_text_dirty")
-	if err != nil {
-		return nil, err
-	}
-	skip := map[string]bool{}
-	for _, id := range marked {
-		skip[id] = true
-	}
 	want := map[string]string{}
 	var classes []string
 	for _, src := range sources {
@@ -405,9 +392,6 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 			return nil, err
 		}
 		for _, id := range ids {
-			if src.class == ClassPuck && skip[id] {
-				continue
-			}
 			items, err := src.items(ctx, q, id)
 			if err != nil {
 				return nil, err
@@ -428,9 +412,6 @@ func Check(ctx context.Context, q Reader) ([]string, error) {
 		if err := rows.Scan(&it.ItemID, &it.OwnerID, &it.Class, &it.Scope, &it.Kind, &it.Chunk, &it.Label, &it.Summary, &it.Body, &it.Identifiers); err != nil {
 			rows.Close()
 			return nil, err
-		}
-		if it.Class == ClassPuck && skip[it.OwnerID] {
-			continue
 		}
 		have[it.ItemID] = it.key()
 	}

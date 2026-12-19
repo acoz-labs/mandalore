@@ -298,14 +298,14 @@ func TestRemoveCanvasConvertsTheFixture(t *testing.T) {
 		}
 	}
 	for q, want := range map[string]int{
-		"SELECT count(*) FROM search_items WHERE class = 'puck'":                                                                     0,
-		"SELECT count(*) FROM item_ids WHERE type IN ('puck', 'block')":                                                              0,
-		"SELECT count(*) FROM requests WHERE tool = 'puck'":                                                                          0,
-		"SELECT count(*) FROM context_labels":                                                                                        0,
-		"SELECT count(*) FROM droid_jobs WHERE type = 'findability' AND state IN ('queued', 'leased')":                               0,
-		"SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND outcome = json_object('failed', '" + canvasJobEndedReason + "')": 2,
-		"SELECT count(*) FROM citations":                                                                                             revisionCites,
-		"SELECT count(*) FROM revisions":                                                                                             revisions,
+		"SELECT count(*) FROM search_items WHERE class = 'puck'":                                                                 0,
+		"SELECT count(*) FROM item_ids WHERE type IN ('puck', 'block')":                                                          0,
+		"SELECT count(*) FROM requests WHERE tool = 'puck'":                                                                      0,
+		"SELECT count(*) FROM context_labels":                                                                                    0,
+		"SELECT count(*) FROM droid_jobs WHERE type = 'findability' AND state IN ('queued', 'leased')":                           0,
+		"SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND outcome = json_object('failed', '" + RemovedIn4Reason + "')": 2,
+		"SELECT count(*) FROM citations":                                                                                         revisionCites,
+		"SELECT count(*) FROM revisions":                                                                                         revisions,
 		// The garden's images: embedded in its file, named by nothing.
 		"SELECT count(*) FROM blob_unreferenced": len(images),
 	} {

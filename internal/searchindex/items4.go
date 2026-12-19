@@ -50,7 +50,7 @@ func attachmentItems(ctx context.Context, q Reader, attachmentID string) ([]item
 		if sec.Path != "" {
 			summary += " › " + sec.Path
 		}
-		for _, chunk := range chunks(sec.Text, puckChunkBytes) {
+		for _, chunk := range chunks(sec.Text, pieceChunkBytes) {
 			out = append(out, item{ItemID: fmt.Sprintf("%s#%d", attachmentID, n), OwnerID: attachmentID, Class: ClassAttachment, Scope: scope,
 				Chunk: n, Label: labels[n], Summary: summary, Body: chunk, Identifiers: strings.TrimSpace(attachmentID + " " + versionID + " " + scopeID(scope))})
 			n++
@@ -174,7 +174,7 @@ func chaincodeItems(ctx context.Context, q Reader, chaincodeID string) ([]item, 
 		if sec.Path != "" {
 			summary += " › " + sec.Path
 		}
-		for _, chunk := range chunks(sec.Text, puckChunkBytes) {
+		for _, chunk := range chunks(sec.Text, pieceChunkBytes) {
 			out = append(out, item{ItemID: fmt.Sprintf("%s#%d", chaincodeID, n), OwnerID: chaincodeID, Class: ClassChaincode,
 				Chunk: n, Label: labels[n], Summary: summary, Body: chunk, Identifiers: chaincodeID})
 			n++

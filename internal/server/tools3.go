@@ -397,7 +397,7 @@ func (s *signet) fitCitations(m *memory.Service, out *GetResult, h memory.Record
 			if i == 0 {
 				from = citationOffset
 			}
-			page, err := m.CitationsPage(r.ID, false, from, k)
+			page, err := m.CitationsPage(r.ID, from, k)
 			if err != nil {
 				return api.Failure("store.unavailable", "Cannot read the record's citations.", true), false
 			}

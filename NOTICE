@@ -43,6 +43,11 @@ licence file ships with its source in the Go module cache and applies):
 - golang.org/x/net's charset detection and golang.org/x/text (decoding pages
   in legacy charsets): BSD-3-Clause.
 
+Fonts used only to print the PDF extraction test pages
+(internal/extract/testdata/pages/gen/print/fonts), as Excalidraw 0.18.1's
+package shipped them: Liberation Sans and Assistant, under the SIL Open
+Font License 1.1.
+
 Runtime dependencies the operator supplies, not distributed with Mandalore
 (bin/fetch-embedder downloads them, pinned by SHA-256):
 

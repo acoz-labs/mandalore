@@ -1111,72 +1111,53 @@ func TestNoAnswerProbesAreCapped(t *testing.T) {
 	}
 }
 
-// puck saves a puck in a bounty of its own (one canvas a bounty, #419)
-// whose board holds text, one text element per paragraph ("<p>…</p>"
-// in the fixtures' text marks them), with its search pieces built, and
-// returns its puck and board block IDs.
-func (f *fixture) puck(key, title, text string) (string, string) {
+// attach saves a synthetic text attachment in the garden, with its
+// search pieces, and returns its ID.
+func (f *fixture) attach(key, name, text string) string {
 	f.t.Helper()
-	scope := memory.Scope{Kind: "project", ID: "board-" + strings.ToLower(key)}
-	if _, err := f.m.NameScope(memory.ScopeLabelWrite{Scope: scope, Name: key, Description: "A synthetic bounty.", Reason: "Synthetic fixture"}); err != nil {
-		f.t.Fatal(err)
-	}
-	raws, checked := textElements(text)
-	r, err := f.m.Typed().SavePuckIdempotent(key, memory.PuckWrite{Scope: &scope, Title: &title, Blocks: []memory.BlockWrite{{Type: "board", Elements: raws, Board: checked}}})
+	media := "text/plain"
+	r, err := f.m.Typed().SaveAttachmentIdempotent(key, memory.AttachmentWrite{Scope: &garden, Name: &name, MediaType: &media, Content: []byte(text)},
+		memory.Extracted{Text: &text})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.m.FlushAllBoardText(); err != nil {
-		f.t.Fatal(err)
-	}
-	return r.PuckID, r.Blocks[0].BlockID
+	return r.AttachmentID
 }
 
-// textElements are a board's text elements for text, one per paragraph:
-// what an agent sends, and the checked forms the server passes with it.
-func textElements(text string) ([]map[string]any, []memory.BoardElement) {
-	var raws []map[string]any
-	var checked []memory.BoardElement
-	paras := strings.Split(strings.NewReplacer("</p><p>", "\n").Replace(text), "\n")
-	for i, para := range paras {
-		para = strings.TrimSuffix(strings.TrimPrefix(para, "<p>"), "</p>")
-		id := fmt.Sprintf("text-%02d", i)
-		raw := map[string]any{"id": id, "type": "text", "x": 0, "y": 40 * i, "text": para, "originalText": para, "version": 1, "versionNonce": 1, "isDeleted": false}
-		js, _ := json.Marshal(raw)
-		raws = append(raws, raw)
-		checked = append(checked, memory.BoardElement{ID: id, Version: 1, Nonce: 1, JSON: string(js)})
-	}
-	return raws, checked
-}
-
-// editText changes a fixture board's text, as an agent's partial save
-// would, and rebuilds its pieces.
-func (f *fixture) editText(block, text string) {
+// attachmentVersion is an attachment's current version.
+func (f *fixture) attachmentVersion(id string) string {
 	f.t.Helper()
-	read, err := f.m.ReadBoard(block)
-	if err != nil {
+	store, _ := f.m.Store()
+	var v string
+	if err := store.DB().Reader().QueryRow(`SELECT v.version_id FROM attachment_versions v WHERE v.attachment_id = ?
+		AND NOT EXISTS (SELECT 1 FROM attachment_versions c WHERE c.parent_id = v.version_id)`, id).Scan(&v); err != nil {
 		f.t.Fatal(err)
 	}
-	raws, checked := textElements(text)
-	seq := read.Seq
-	if _, err := f.m.Typed().SavePuckIdempotent("edit-"+block+"-"+fmt.Sprint(seq), memory.PuckWrite{PuckID: read.PuckID, Blocks: []memory.BlockWrite{{BlockID: block, BaseSeq: &seq, Elements: raws, Board: checked}}}); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := f.m.FlushAllBoardText(); err != nil {
+	return v
+}
+
+// editAttachment saves new text as an attachment's next version, which
+// retires its pieces' labels.
+func (f *fixture) editAttachment(id, text string) {
+	f.t.Helper()
+	base := f.attachmentVersion(id)
+	if _, err := f.m.Typed().SaveAttachmentIdempotent("edit-"+base, memory.AttachmentWrite{AttachmentID: id, BaseVersion: base, Content: []byte(text)},
+		memory.Extracted{Text: &text}); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
-// findability (#312 PR 8): the trigger queues the newest unlabelled puck
+// findability (#312 PR 8): the trigger queues the newest unlabelled
 // pieces with their text; the droid's labels reach search; a label for
-// text that changed since is stale; a changed block's labels stop
+// text that changed since is stale; a changed attachment's labels stop
 // counting and its pieces are queued again; revert withdraws them.
 func TestFindability(t *testing.T) {
 	f := newFixture(t)
 	f.nameGarden()
-	long := "<p>" + strings.Repeat("Cedar planks for the raised beds. ", 200) + "</p><p>Irrigation drip lines along the north side.</p>"
-	_, block := f.puck("findability-puck-0001", "Bed plan", long)
-	_, other := f.puck("findability-puck-0002", "Shed", "<p>The shed door sticks in wet weather.</p>")
+	// Two pieces: the text is longer than one piece holds.
+	long := strings.Repeat("Cedar planks for the raised beds. ", 200) + "\nIrrigation drip lines along the north side."
+	bed := f.attach("findability-att-0001", "bed-plan.txt", long)
+	other := f.attach("findability-att-0002", "shed.txt", "The shed door sticks in wet weather.")
 	var tr Triggers
 	queue := func() Queued {
 		t.Helper()
@@ -1197,40 +1178,40 @@ func TestFindability(t *testing.T) {
 		t.Fatalf("claim: %+v %v", job, err)
 	}
 	in := pieces(job)
-	if len(in) != 3 || in[block+"#0"].Text == "" || in[block+"#0"].Title != "Bed plan" || in[other+"#0"].VersionID == "" || len(job.Inputs) > FindabilityBytes+1024 {
+	if len(in) != 3 || in[bed+"#0"].Text == "" || in[bed+"#1"].Text == "" || in[bed+"#0"].Title != "bed-plan.txt" || in[other+"#0"].VersionID == "" || len(job.Inputs) > FindabilityBytes+1024 {
 		t.Fatalf("inputs: %d pieces, %d bytes: %s", len(in), len(job.Inputs), job.Inputs[:min(400, len(job.Inputs))])
 	}
 	m := f.as(job.ID)
 	// Refusals, each refusing the whole report.
 	for name, actions := range map[string][]Action{
-		"two lines":       {{Kind: KindLabel, ItemID: block + "#0", Label: "Raised beds\nand more"}},
-		"too long":        {{Kind: KindLabel, ItemID: block + "#0", Label: strings.Repeat("x", memory.MaxLabelBytes+1)}},
-		"empty":           {{Kind: KindLabel, ItemID: block + "#0", Label: "  "}},
-		"not an input":    {{Kind: KindLabel, ItemID: "blk-unknown#0", Label: "Shed"}},
-		"named twice":     {{Kind: KindLabel, ItemID: block + "#0", Label: "a"}, {Kind: KindLabel, ItemID: block + "#0", Label: "b"}},
+		"two lines":       {{Kind: KindLabel, ItemID: bed + "#0", Label: "Raised beds\nand more"}},
+		"too long":        {{Kind: KindLabel, ItemID: bed + "#0", Label: strings.Repeat("x", memory.MaxLabelBytes+1)}},
+		"empty":           {{Kind: KindLabel, ItemID: bed + "#0", Label: "  "}},
+		"not an input":    {{Kind: KindLabel, ItemID: "att-unknown#0", Label: "Shed"}},
+		"named twice":     {{Kind: KindLabel, ItemID: bed + "#0", Label: "a"}, {Kind: KindLabel, ItemID: bed + "#0", Label: "b"}},
 		"another kind":    {revise(f.records["fact"], "Beds are pine, then cedar")},
-		"label elsewhere": {{Kind: KindProbe, Questions: []string{"x?"}, ItemID: block + "#0", Label: "x"}},
+		"label elsewhere": {{Kind: KindProbe, Questions: []string{"x?"}, ItemID: bed + "#0", Label: "x"}},
 	} {
 		if _, err := Report(m, "droid-a", job.ID, actions, DefaultLimits, f.now); !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	// The shed's block changes before the report: its label is stale.
-	f.editText(other, "<p>The shed door was planed and closes now.</p>")
+	// The shed's attachment changes before the report: its label is stale.
+	f.editAttachment(other, "The shed door was planed and closes now.")
 	out, err := Report(m, "droid-a", job.ID, []Action{
-		{Kind: KindLabel, ItemID: block + "#0", Label: "Raised bed timber: cedar planks"},
-		{Kind: KindLabel, ItemID: block + "#1", Label: "Watering: drip irrigation"},
+		{Kind: KindLabel, ItemID: bed + "#0", Label: "Raised bed timber: cedar planks"},
+		{Kind: KindLabel, ItemID: bed + "#1", Label: "Watering: drip irrigation"},
 		{Kind: KindLabel, ItemID: other + "#0", Label: "Shed door sticking"},
 	}, DefaultLimits, f.now)
-	if err != nil || !slices.Equal(out.Labels, []string{block + "#0", block + "#1"}) || out.Stale != 1 || len(out.Applied) != 0 {
+	if err != nil || !slices.Equal(out.Labels, []string{bed + "#0", bed + "#1"}) || out.Stale != 1 || len(out.Applied) != 0 {
 		t.Fatalf("report: %+v %v", out, err)
 	}
 	// The label reaches search: a word only the label has finds the piece.
-	hits, err := f.m.SearchPucks("timber", nil, 10)
-	if err != nil || len(hits) != 1 || hits[0].BlockID != block {
+	hits, err := f.m.SearchAttachments("timber", nil, 10)
+	if err != nil || len(hits) != 1 || hits[0].AttachmentID != bed {
 		t.Fatalf("search by label: %+v %v", hits, err)
 	}
-	if n, _ := f.m.UnlabelledPieceCounts(); n["puck"] != 1 {
+	if n, _ := f.m.UnlabelledPieceCounts(); n["attachment"] != 1 {
 		t.Errorf("unlabelled pieces: %v, want the shed's", n)
 	}
 	// Only the shed's piece is queued next time.
@@ -1247,24 +1228,24 @@ func TestFindability(t *testing.T) {
 	if err != nil || len(reverted) != 2 || reverted[0].By != "withdrawn" {
 		t.Fatalf("revert: %+v %v", reverted, err)
 	}
-	if hits, _ := f.m.SearchPucks("timber", nil, 10); len(hits) != 0 {
+	if hits, _ := f.m.SearchAttachments("timber", nil, 10); len(hits) != 0 {
 		t.Errorf("a reverted label still finds the piece: %+v", hits)
 	}
 	if again, _ := Revert(f.owner(), job.ID); len(again) != 2 || !again[0].Already {
 		t.Errorf("revert again: %+v", again)
 	}
-	// Editing a block drops its labels: label it again, then change it.
+	// A new version drops its labels: label it again, then change it.
 	if _, err := Report(f.as(job2.ID), "droid-b", job2.ID, []Action{{Kind: KindLabel, ItemID: other + "#0", Label: "Shed door, fixed"}}, DefaultLimits, f.now); err != nil {
 		t.Fatal(err)
 	}
-	if hits, _ := f.m.SearchPucks("fixed", nil, 10); len(hits) != 1 {
+	if hits, _ := f.m.SearchAttachments("fixed", nil, 10); len(hits) != 1 {
 		t.Fatalf("the shed's label: %+v", hits)
 	}
-	f.editText(other, "<p>The shed has a new roof.</p>")
-	if hits, _ := f.m.SearchPucks("fixed", nil, 10); len(hits) != 0 {
-		t.Errorf("a changed block keeps its old label: %+v", hits)
+	f.editAttachment(other, "The shed has a new roof.")
+	if hits, _ := f.m.SearchAttachments("fixed", nil, 10); len(hits) != 0 {
+		t.Errorf("a changed attachment keeps its old label: %+v", hits)
 	}
-	if n, _ := f.m.UnlabelledPieceCounts(); n["puck"] != 3 {
+	if n, _ := f.m.UnlabelledPieceCounts(); n["attachment"] != 3 {
 		t.Errorf("unlabelled pieces after the revert and the edit: %v", n)
 	}
 }
@@ -1278,9 +1259,9 @@ func TestFindabilityLimits(t *testing.T) {
 	var items []memory.Piece
 	var actions []Action
 	for i := range FindabilityBatch {
-		_, block := f.puck(fmt.Sprintf("findability-limit-%04d", i), fmt.Sprintf("Page %d", i), fmt.Sprintf("<p>Synthetic page %d.</p>", i))
+		id := f.attach(fmt.Sprintf("findability-limit-%04d", i), fmt.Sprintf("page-%d.txt", i), fmt.Sprintf("Synthetic page %d.", i))
 		pp, err := f.m.UnlabelledPieces(1, FindabilityBytes, nil)
-		if err != nil || len(pp) != 1 || pp[0].OwnerID != block {
+		if err != nil || len(pp) != 1 || pp[0].OwnerID != id {
 			t.Fatalf("pieces: %+v %v", pp, err)
 		}
 		items = append(items, pp[0])
@@ -1301,41 +1282,53 @@ func TestFindabilityLimits(t *testing.T) {
 	}
 }
 
-// #312 PR 8 attacker review: revert withdraws a label even while its puck
-// is archived (it doesn't come back on unarchive); a label an edit
-// already retired is reported so, not "withdrawn"; a piece the droid
-// left unlabelled rests a day while the others go first.
+// #312 PR 8 attacker review: archiving an attachment retires its label
+// (an archive is a new version), so revert reports it changed and it
+// doesn't come back on unarchive; a label an edit already retired is
+// reported so, not "withdrawn"; a piece the droid left unlabelled rests
+// a day while the others go first.
 func TestFindabilityRevertAndRest(t *testing.T) {
 	f := newFixture(t)
 	f.nameGarden()
-	puck, block := f.puck("findability-rev-0001", "Frogs", "<p>Amphibians in the pond.</p>")
+	frogs := f.attach("findability-rev-0001", "frogs.txt", "Amphibians in the pond.")
 	label := func(jobID, droid, text string) {
 		t.Helper()
-		if _, err := Report(f.as(jobID), droid, jobID, []Action{{Kind: KindLabel, ItemID: block + "#0", Label: text}}, DefaultLimits, f.now); err != nil {
+		if _, err := Report(f.as(jobID), droid, jobID, []Action{{Kind: KindLabel, ItemID: frogs + "#0", Label: text}}, DefaultLimits, f.now); err != nil {
 			t.Fatal(err)
 		}
 	}
 	pp, _ := f.m.UnlabelledPieces(1, FindabilityBytes, nil)
 	job := f.claimType(TypeFindability, "", map[string]any{"items": pp})
 	label(job.ID, "droid-a", "Zebrawords about pond life")
+	if hits, _ := f.m.SearchAttachments("zebrawords", nil, 5); len(hits) != 1 {
+		t.Fatalf("the label: %+v", hits)
+	}
 	archive := func(v bool) {
 		t.Helper()
-		if _, err := f.m.Typed().SavePuckIdempotent(fmt.Sprintf("findability-rev-arch-%v", v), memory.PuckWrite{PuckID: puck, Archived: &v}); err != nil {
+		w := memory.AttachmentWrite{AttachmentID: frogs, BaseVersion: f.attachmentVersion(frogs), Archived: &v}
+		text := "Amphibians in the pond."
+		if !v {
+			w.Content = []byte(text)
+		}
+		if _, err := f.m.Typed().SaveAttachmentIdempotent(fmt.Sprintf("findability-rev-arch-%v", v), w, memory.Extracted{Text: &text}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	archive(true)
-	if r, err := Revert(f.owner(), job.ID); err != nil || len(r) != 1 || r[0].By != "withdrawn" {
+	if r, err := Revert(f.owner(), job.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
 		t.Fatalf("revert while archived: %+v %v", r, err)
 	}
 	archive(false)
-	if hits, _ := f.m.SearchPucks("zebrawords", nil, 5); len(hits) != 0 {
-		t.Fatalf("the reverted label came back on unarchive: %+v", hits)
+	if hits, _ := f.m.SearchAttachments("zebrawords", nil, 5); len(hits) != 0 {
+		t.Fatalf("the retired label came back on unarchive: %+v", hits)
 	}
-	if r, _ := Revert(f.owner(), job.ID); len(r) != 1 || !r[0].Already {
+	if hits, _ := f.m.SearchAttachments("amphibians", nil, 5); len(hits) != 1 {
+		t.Fatalf("the unarchived text isn't searchable: %+v", hits)
+	}
+	if r, _ := Revert(f.owner(), job.ID); len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
 		t.Errorf("revert again: %+v", r)
 	}
-	// Label it again, then edit the block: the label is retired by the edit.
+	// Label it again, then edit it: the label is retired by the edit.
 	f.now = f.now.Add(FindabilityEvery)
 	pp, _ = f.m.UnlabelledPieces(1, FindabilityBytes, nil)
 	job2, _ := Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
@@ -1346,7 +1339,7 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 		job2, _ = Claim(f.m, "droid-b", []string{TypeFindability}, DefaultLimits, f.now)
 	}
 	label(job2.ID, "droid-b", "Pond life")
-	f.editText(block, "<p>Newts too.</p>")
+	f.editAttachment(frogs, "Newts too.")
 	if r, err := Revert(f.owner(), job2.ID); err != nil || len(r) != 1 || r[0].By != "" || !strings.Contains(r[0].Note, "changed since") {
 		t.Fatalf("revert after an edit: %+v %v", r, err)
 	}
@@ -1371,10 +1364,10 @@ func TestFindabilityRevertAndRest(t *testing.T) {
 		return pieces(j)
 	}
 	f.now = f.now.Add(FindabilityEvery)
-	if in := queue(); len(in) != 1 || in[block+"#0"].ItemID == "" {
+	if in := queue(); len(in) != 1 || in[frogs+"#0"].ItemID == "" {
 		t.Fatalf("first offer: %+v", in)
 	}
-	_, newer := f.puck("findability-rev-0002", "Toads", "<p>Toads under the shed.</p>")
+	newer := f.attach("findability-rev-0002", "toads.txt", "Toads under the shed.")
 	f.now = f.now.Add(FindabilityEvery)
 	if in := queue(); len(in) != 1 || in[newer+"#0"].ItemID == "" {
 		t.Fatalf("second offer, the declined piece resting: %+v", in)
@@ -1397,13 +1390,12 @@ func fixtureChaincode(t *testing.T, f *fixture, key, text string) string {
 	return r.ChaincodeID
 }
 
-// Findability offers attachment and chain-code pieces after puck pieces;
-// their labels reach search, an attachment's new version retires its
-// labels, health counts each class, and revert withdraws them.
+// Findability offers attachment pieces, then chain-code pieces; their
+// labels reach search, an attachment's new version retires its labels,
+// health counts each class, and revert withdraws them.
 func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	f := newFixture(t)
 	f.nameGarden()
-	_, block := f.puck("findability-class-01", "Beds", "<p>Cedar planks for the raised beds.</p>")
 	garden := memory.Scope{Kind: "project", ID: "garden"}
 	text, name, media := "Compost turns in six weeks.", "compost.txt", "text/plain"
 	att, err := f.m.Typed().SaveAttachmentIdempotent("findability-att-0001", memory.AttachmentWrite{Scope: &garden, Name: &name, MediaType: &media, Content: []byte(text)},
@@ -1413,7 +1405,7 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	}
 	chain := fixtureChaincode(t, f, "findability-chc-01", "Mulch keeps moisture in.")
 	b, err := Queue(f.m, f.now)
-	if err != nil || b.UnlabelledByClass["puck"] != 1 || b.UnlabelledByClass["attachment"] != 1 || b.UnlabelledByClass["chaincode"] != 1 {
+	if err != nil || len(b.UnlabelledByClass) != 2 || b.UnlabelledByClass["attachment"] != 1 || b.UnlabelledByClass["chaincode"] != 1 {
 		t.Fatalf("backlog %+v %v", b, err)
 	}
 	var tr Triggers
@@ -1430,14 +1422,14 @@ func TestFindabilityAttachmentsAndChaincodes(t *testing.T) {
 	var in struct {
 		Items []memory.Piece `json:"items"`
 	}
-	if err := json.Unmarshal(job.Inputs, &in); err != nil || len(in.Items) != 3 {
+	if err := json.Unmarshal(job.Inputs, &in); err != nil || len(in.Items) != 2 {
 		t.Fatalf("inputs %s %v", job.Inputs, err)
 	}
-	if in.Items[0].OwnerID != block || in.Items[1].Class != "attachment" || in.Items[1].OwnerID != att.AttachmentID || in.Items[1].VersionID != att.VersionID ||
-		in.Items[2].Class != "chaincode" || in.Items[2].OwnerID != chain || in.Items[2].Text == "" {
+	if in.Items[0].Class != "attachment" || in.Items[0].OwnerID != att.AttachmentID || in.Items[0].VersionID != att.VersionID ||
+		in.Items[1].Class != "chaincode" || in.Items[1].OwnerID != chain || in.Items[1].Text == "" {
 		t.Fatalf("order and shape %+v", in.Items)
 	}
-	attItem, chainItem := in.Items[1].ItemID, in.Items[2].ItemID
+	attItem, chainItem := in.Items[0].ItemID, in.Items[1].ItemID
 	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{
 		{Kind: KindLabel, ItemID: attItem, Label: "Compost timing"},
 		{Kind: KindLabel, ItemID: chainItem, Label: "Mulch and moisture"},
@@ -1653,11 +1645,11 @@ func TestChaincodeIDsStayInRemovals(t *testing.T) {
 
 // A findability job queued before 3.5 names html pieces by block and
 // version, with no class (#419). Its label reports as stale, not an
-// error, so the job finishes and the board's own pieces queue anew.
+// error, so the job finishes and the current pieces queue anew.
 func TestOldFindabilityJobReportsStale(t *testing.T) {
 	f := newFixture(t)
 	f.nameGarden()
-	_, block := f.puck("old-job-puck-0001", "Shed", "<p>The shed door sticks in wet weather.</p>")
+	f.attach("old-job-att-0001", "shed.txt", "The shed door sticks in wet weather.")
 	var tr Triggers
 	if err := tr.Scan(f.m); err != nil {
 		t.Fatal(err)
@@ -1670,16 +1662,55 @@ func TestOldFindabilityJobReportsStale(t *testing.T) {
 		t.Fatalf("claim: %+v %v", job, err)
 	}
 	// The job's input as 3.4 wrote it: one html piece.
-	old := `{"items":[{"item_id":"` + block + `#0","block_id":"` + block + `","chunk":0,"version_id":"bv-01jdq5x8k2m4n6p8r0s2t4v6w8","title":"Shed","text":"The shed door sticks in wet weather."}]}`
+	old := `{"items":[{"item_id":"` + oldBlock + `#0","block_id":"` + oldBlock + `","chunk":0,"version_id":"bv-01jdq5x8k2m4n6p8r0s2t4v6w8","title":"Shed","text":"The shed door sticks in wet weather."}]}`
 	store, _ := f.m.Store()
 	if _, err := store.DB().Writer().Exec("UPDATE droid_jobs SET inputs = ? WHERE job_id = ?", old, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindLabel, ItemID: block + "#0", Label: "Shed door sticking"}}, DefaultLimits, f.now)
+	out, err := Report(f.as(job.ID), "droid-a", job.ID, []Action{{Kind: KindLabel, ItemID: oldBlock + "#0", Label: "Shed door sticking"}}, DefaultLimits, f.now)
 	if err != nil || out.Stale != 1 || len(out.Labels) != 0 {
 		t.Fatalf("report: %+v %v", out, err)
 	}
-	if n, err := f.m.UnlabelledPieceCounts(); err != nil || n["puck"] != 1 {
-		t.Fatalf("the board's piece is still unlabelled: %v %v", n, err)
+	if n, err := f.m.UnlabelledPieceCounts(); err != nil || n["attachment"] != 1 {
+		t.Fatalf("the attachment's piece is still unlabelled: %v %v", n, err)
+	}
+}
+
+// oldBlock is a synthetic block ID for pieces a job from before 4.0
+// holds.
+const oldBlock = "blk-01jdq5x8k2m4n6p8r0s2t4v6w8"
+
+// The backlog's failed count leaves out the findability jobs the 4.0
+// upgrade ended, as its step writes them, and still counts a job that
+// failed its three leases.
+func TestFailedLeavesOutJobsThe4UpgradeEnded(t *testing.T) {
+	f := newFixture(t)
+	store, _ := f.m.Store()
+	fail := func(reason string) {
+		t.Helper()
+		if _, err := Enqueue(f.m, TypeFindability, "", json.RawMessage(oldPieces), f.now); err != nil {
+			t.Fatal(err)
+		}
+		res, err := store.DB().Writer().Exec(`UPDATE droid_jobs SET state = 'failed', finished_at = ?, outcome = json_object('failed', ?), leased_by = NULL, lease_until = NULL
+			WHERE type = ? AND state = 'queued'`, nanos(f.now), reason, TypeFindability)
+		if n, _ := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("fail a job: %d %v", n, err)
+		}
+	}
+	failed := func() int {
+		t.Helper()
+		b, err := Queue(f.m, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.Failed
+	}
+	fail(signetdb.RemovedIn4Reason)
+	if n := failed(); n != 0 {
+		t.Errorf("a job the upgrade ended counts as failed: %d", n)
+	}
+	fail(failedLapsed)
+	if n := failed(); n != 1 {
+		t.Errorf("failed: %d, want the lapsed job's", n)
 	}
 }

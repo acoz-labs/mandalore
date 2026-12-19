@@ -22,8 +22,6 @@ type writeIntent struct {
 	Move     *moveIntent   `json:"move,omitempty"`
 	// Visibility is a withdraw or restore's receipt (3.0's tools only).
 	Visibility *VisibilityReceipt `json:"visibility,omitempty"`
-	// Puck is a puck_save's receipt.
-	Puck *PuckReceipt `json:"puck,omitempty"`
 	// Attachment is attachment_save's receipt.
 	Attachment *AttachmentReceipt `json:"attachment,omitempty"`
 	// Chaincode is chaincode_capture's receipt.
@@ -71,14 +69,13 @@ func (s *Service) intent(key, operation string, payload any) (string, string, er
 func (s *Service) RememberIdempotent(key string, input Write) (Revision, error) {
 	var result Revision
 	err := s.store.withLock(func() error {
-		// A takeaway's puck, cites, derived_from and links (#392) join the
-		// digest only when given, so every earlier digest stays the same.
+		// A takeaway's cites, derived_from and links (#392) join the digest
+		// only when given, so every earlier digest stays the same. (A 3.x
+		// argument 4.0 removed joined it too, ahead of cites: a 3.x save's
+		// retry with cites and without it keeps its digest.)
 		var payload any = input
-		if input.Puck != nil || input.Cites != nil || input.DerivedFrom != nil || input.Links != nil {
+		if input.Cites != nil || input.DerivedFrom != nil || input.Links != nil {
 			parts := []any{input}
-			if input.Puck != nil {
-				parts = append(parts, *input.Puck)
-			}
 			if input.Cites != nil {
 				parts = append(parts, map[string]any{"cites": *input.Cites})
 			}
