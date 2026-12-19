@@ -196,6 +196,13 @@ func TestRemoveCanvasConvertsTheFixture(t *testing.T) {
 
 	// The garden board: its live elements in index order, its tombstone
 	// left out, its images embedded byte for byte with their sniffed type.
+	// For the one-off Excalidraw check of an embedded file, as for the
+	// split one below.
+	if out := os.Getenv("MANDALORE_CANVAS_EMBEDDED_OUT"); out != "" {
+		if err := os.WriteFile(out, atts["Garden map.excalidraw"].data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	garden := readExcalidraw(t, atts["Garden map.excalidraw"])
 	if got := elementIDs(garden); !slices.Equal(got, liveGarden) || slices.Contains(got, ids["element:deleted"]) {
 		t.Errorf("garden elements %v, want %v", got, liveGarden)
@@ -270,6 +277,17 @@ func TestRemoveCanvasConvertsTheFixture(t *testing.T) {
 	for summary := range journal {
 		if strings.Contains(summary, ids["puck:dup-a"]) && !strings.Contains(summary, "(archived)") {
 			t.Errorf("an archived puck's entry doesn't say so: %s", summary)
+		}
+	}
+
+	// Every attachment and journal entry the step made has its item ID, as
+	// memory's own writes give one, or the database check reports drift.
+	for q, want := range map[string]int{
+		"SELECT count(*) FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM item_ids i WHERE i.id = a.attachment_id AND i.type = 'attachment')": 0,
+		"SELECT count(*) FROM journal_entries j WHERE NOT EXISTS (SELECT 1 FROM item_ids i WHERE i.id = j.entry_id AND i.type = 'journal')":     0,
+	} {
+		if got := count(t, s, q); got != want {
+			t.Errorf("%s: %d, want %d", q, got, want)
 		}
 	}
 
@@ -720,3 +738,44 @@ func TestCanvasSummaryForms(t *testing.T) {
 }
 
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
+
+// A withdrawn record behind a record block is named, not quoted: the
+// Markdown file is searchable, and the owner withdrew the record.
+func TestRemoveCanvasKeepsAWithdrawnRecordOut(t *testing.T) {
+	path, raw := rawFixture(t)
+	ids := canvasFixtureIDs(t)
+	// planted: the record the retired record block shows, withdrawn.
+	plant(t, raw, "UPDATE record_state SET visibility = 'withdrawn' WHERE record_id = '"+ids["record"]+"'")
+	raw.Close()
+	s, _, err := removeCanvas(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(canvasAttachments(t, s)["Orchard plan.md"].data)
+	if !strings.Contains(md, "Record "+ids["record"]+" (withdrawn)") || strings.Contains(md, "Quince trees fruit in their third year") {
+		t.Errorf("Orchard plan.md:\n%s", md)
+	}
+}
+
+// A Markdown file past the bound fails the step, naming the puck, rather
+// than being cut.
+func TestRemoveCanvasRefusesAMarkdownFilePastTheBound(t *testing.T) {
+	path, raw := rawFixture(t)
+	ids := canvasFixtureIDs(t)
+	w := anyWrite(t, raw)
+	html := "<p>" + strings.Repeat("x", 13<<20) + "</p>"
+	for i := range 2 { // planted: two live html blocks of 13 MiB
+		block := fmt.Sprintf("blk-plantedbig%015d", i)
+		plant(t, raw,
+			fmt.Sprintf("INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES ('%s', '%s', 'html', '%s')", block, ids["puck:odd"], w),
+			fmt.Sprintf("INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id) VALUES ('bv-plantedbig%016d', '%s', NULL, 'y%d', '%s', NULL, 0, 1, '%s')", i, block, i, html, w))
+	}
+	raw.Close()
+	s, _, err := removeCanvas(t, path)
+	if err == nil || !strings.Contains(err.Error(), ids["puck:odd"]) || !strings.Contains(err.Error(), "Markdown") {
+		t.Fatalf("run: %v", err)
+	}
+	if count(t, s, "SELECT count(*) FROM attachments") != 0 {
+		t.Error("a refused run changed the signet")
+	}
+}

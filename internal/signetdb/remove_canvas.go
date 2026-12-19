@@ -135,8 +135,12 @@ func RemoveCanvas(ctx context.Context, tx *sql.Tx) (RemoveCanvasCounts, error) {
 					return counts, fmt.Errorf("puck %s: %w", p.id, err)
 				}
 			}
+			entry := journalID()
 			if _, err := tx.ExecContext(ctx, "INSERT INTO journal_entries (entry_id, scope, kind, summary, write_id) VALUES (?, ?, ?, ?, ?)",
-				journalID(), p.scope, "canvas_removed", canvasSummary(p, files), writeID); err != nil {
+				entry, p.scope, "canvas_removed", canvasSummary(p, files), writeID); err != nil {
+				return counts, err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) VALUES (?, 'journal')", entry); err != nil {
 				return counts, err
 			}
 			counts.Pucks++
@@ -372,6 +376,16 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 			fence := mdFence(b.html.String)
 			fmt.Fprintf(&md, "\n## HTML block %s%s\n\n%shtml\n%s\n%s\n", b.id, retired, fence, b.html.String, fence)
 		case "record":
+			// A withdrawn record's text stays out: the Markdown file is
+			// searchable attachment text.
+			var visibility sql.NullString
+			if err := tx.QueryRowContext(ctx, "SELECT visibility FROM record_state WHERE record_id = ?", b.recordID.String).Scan(&visibility); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, 0, 0, err
+			}
+			if visibility.String == "withdrawn" {
+				fmt.Fprintf(&md, "\n## Record block %s%s\n\nRecord %s (withdrawn)\n", b.id, retired, b.recordID.String)
+				break
+			}
 			summary := ""
 			if err := tx.QueryRowContext(ctx, `SELECT r.summary FROM revisions r JOIN writes w ON w.write_id = r.write_id
 				WHERE r.record_id = ? ORDER BY w.at DESC, r.revision_id DESC LIMIT 1`, b.recordID.String).Scan(&summary); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -452,6 +466,10 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 		fmt.Fprintf(&md, "- %s: %s\n", f.id, f.name)
 	}
 	text := md.String()
+	if len(text) > canvasFileBytes {
+		// Held to the bound every migration-made file has; nothing is cut.
+		return nil, 0, 0, fmt.Errorf("its Markdown file is %d bytes, over the %d-byte limit", len(text), canvasFileBytes)
+	}
 	files[0].data, files[0].text = []byte(text), &text
 	return files, len(imageFiles), len(copies), nil
 }

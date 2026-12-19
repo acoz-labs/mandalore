@@ -37,7 +37,10 @@ rest.
     - an html block's HTML, in a fenced `html` block whose fence is one
       backtick longer than the longest run of backticks in the HTML, and
       at least three (L4);
-    - a record block's record ID and the summary of its latest revision;
+    - a record block's record ID and the summary of its latest revision,
+      or, for a withdrawn record, its ID and "(withdrawn)" with no summary,
+      since the Markdown file is searchable attachment text (stage A
+      attack M2);
     - a board's file name, then the board's text: each live text
       element's text, each frame's name and each element's link, in index
       order (L1). This is what keeps a converted board findable: the
@@ -94,6 +97,12 @@ rest.
     `MaxBoardBytes` holds a board's live elements to 8 MiB. If it happens
     anyway, the step fails, naming the puck, and nothing is dropped,
     because the step is one transaction.
+  - **The Markdown file** is held to the same 25 MiB bound (stage A attack
+    L1). 3.4.0 allowed 200 live html blocks of 256 KiB, and retired blocks
+    add without limit, so a puck's Markdown file can in principle pass it;
+    then the step fails, naming the puck, and nothing is dropped. The bound
+    also keeps every migration-made file under import's 100 MiB blob
+    ceiling.
   - **Nothing is ever truncated.**
   - **Proof that Excalidraw takes a split file.** Excalidraw leaves the
     repository in step 3, so this check runs at push A, while the vendored
@@ -596,7 +605,8 @@ synthetic.
   A board just under the bound stays embedded.
 - **Criterion 3, failure.** A board planted with more than 25 MiB of
   elements alone fails the open, naming the puck, and leaves the signet
-  at schema 12 with every canvas row intact.
+  at schema 12 with every canvas row intact. A Markdown file planted past
+  the bound fails the same way.
 - **Journal entries.** Each form is tested, and each entry is at most
   4,096 bytes and reads through the journal API:
   - a puck with a 40-image split board gets the full ID list;
