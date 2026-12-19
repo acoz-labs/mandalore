@@ -539,11 +539,11 @@ const nowNanos = `CAST(unixepoch('subsec') * 1000000000 AS INTEGER)`
 // may delete it: 30 days, in nanoseconds.
 const blobSweepAge = int64(30 * 24 * 60 * 60 * 1_000_000_000)
 
-// liveBlob is true while anything that can name a blob does: an attachment
+// liveBlobV1 is step 1's liveness test, frozen as merged: an attachment
 // version, a chain code without a removal, or a board file used by an
-// element that isn't a tombstone. It is the single definition the sweep and
-// the delete trigger share.
-func liveBlob(hash string) string {
+// element that isn't a tombstone. Since step 13 the sweep and the delete
+// trigger share liveBlob instead.
+func liveBlobV1(hash string) string {
 	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM attachment_versions a WHERE a.blob_sha256 = %[1]s)
  OR EXISTS (SELECT 1 FROM chaincodes c WHERE c.blob_sha256 = %[1]s
    AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id))
@@ -583,7 +583,7 @@ func triggersV1() string {
 	// blobs: never updated; deleted only when dead for more than 30 days
 	// by SQLite's clock. The sweep is the only code that deletes.
 	b.WriteString("CREATE TRIGGER blobs_no_update BEFORE UPDATE ON blobs BEGIN SELECT RAISE(ABORT, 'blobs is append-only'); END;\n")
-	b.WriteString(blobsSweepOnly(liveBlob("OLD.sha256")))
+	b.WriteString(blobsSweepOnly(liveBlobV1("OLD.sha256")))
 	// A blob that becomes live again loses its unreferenced mark at once, in
 	// the database, so a sweep can't act on a mark older than the blob's
 	// last use. Storing the bytes again also clears it.
@@ -632,17 +632,17 @@ BEGIN SELECT RAISE(ABORT, 'blob_unreferenced: a mark cannot be dated in the futu
 // HistoryTables lists every history table of the current schema: step
 // 1's append-only ones less the to-do tables step 7 drops, the three with
 // one database-enforced exception each, attachment_text, which step 5
-// adds with its own triggers, step 9's link tables, step 10's hides and
-// step 12's element refs.
+// adds with its own triggers, step 9's link tables and step 10's hides,
+// less the tables step 13 drops (canvasTables).
 func HistoryTables() []string {
 	var out []string
 	for _, t := range historyTablesV1 {
-		if !slices.Contains(droppedTodoTables, t) {
+		if !slices.Contains(droppedTodoTables, t) && !slices.Contains(canvasTables, t) {
 			out = append(out, t)
 		}
 	}
 	out = append(append(out, "blobs", "chaincode_text", "probe_questions", "attachment_text"), linkTables...)
-	return append(append(out, hideTables...), refElementTables...)
+	return append(out, hideTables...)
 }
 
 // guardedTablesV1 refuse an INSERT whose key already exists, whatever the
@@ -908,20 +908,6 @@ CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, 
 		}
 	}
 	return nil
-}
-
-// tablesAddedBy are the tables each schema step after 8 adds, so an
-// import can take an archive from an earlier released schema (#392).
-var tablesAddedBy = map[int][]string{9: linkTables, 10: hideTables, 12: append(append([]string{}, refElementTables...), "board_text_dirty")}
-
-// TablesAddedAfter lists the tables the steps after version add: those an
-// archive exported at that version can't carry.
-func TablesAddedAfter(version int) []string {
-	var out []string
-	for n := version + 1; n <= len(Kind.Steps); n++ {
-		out = append(out, tablesAddedBy[n]...)
-	}
-	return out
 }
 
 // droppedTodoTables are the to-do tables step 7 drops, child first.

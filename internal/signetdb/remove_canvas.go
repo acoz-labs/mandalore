@@ -19,6 +19,9 @@ import (
 	"unicode/utf8"
 )
 
+// RemoveCanvasStep is the schema step that removes the canvas.
+const RemoveCanvasStep = 13
+
 // RemoveCanvasMeta is the signet_meta key holding step 13's counts,
 // written only when the signet had pucks.
 const RemoveCanvasMeta = "canvas_removal"
@@ -125,8 +128,8 @@ func RemoveCanvas(ctx context.Context, tx *sql.Tx) (RemoveCanvasCounts, error) {
 		}
 		at := time.Now().UnixNano()
 		writeID := NewID("wr")
-		if _, err := tx.ExecContext(ctx, "INSERT INTO writes (write_id, at, device_id, actor, via) VALUES (?, ?, ?, ?, ?)",
-			writeID, at, device, SystemActor, string(ViaSystem)); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO writes (write_id, at, device_id, actor, harness, via) VALUES (?, ?, ?, ?, ?, ?)",
+			writeID, at, device, SystemActor, SystemHarness, string(ViaSystem)); err != nil {
 			return counts, err
 		}
 		canvasStems(pucks)
@@ -653,8 +656,12 @@ type blockCitation struct {
 }
 
 func blockCitations(ctx context.Context, tx *sql.Tx, version string) ([]blockCitation, error) {
+	// Ordered by what is cited, not by citation ID: step 11 copied a
+	// block's citations with IDs made in one millisecond, which sort at
+	// random, so two conversions of one signet would list them apart.
 	rows, err := tx.QueryContext(ctx, `SELECT x.chaincode_id, c.title, x.locator, x.quote FROM citations x
-		JOIN chaincodes c ON c.chaincode_id = x.chaincode_id WHERE x.block_version_id = ? ORDER BY x.citation_id`, version)
+		JOIN chaincodes c ON c.chaincode_id = x.chaincode_id WHERE x.block_version_id = ?
+		ORDER BY x.chaincode_id, x.locator, coalesce(x.quote, ''), x.citation_id`, version)
 	if err != nil {
 		return nil, err
 	}
@@ -843,6 +850,11 @@ func journalID() string {
 var canvasDropHook func(table string) error
 
 // canvasTables are the tables step 13 drops, children first.
+// DerivedBefore13 are the derived tables of schemas 12 and earlier that
+// step 13 drops. An export never carried them, so an import at such a
+// schema leaves them out as it leaves out the current derived tables.
+var DerivedBefore13 = []string{"board_text_dirty"}
+
 var canvasTables = []string{"board_text_dirty", "puck_ref_elements", "puck_refs", "board_files", "board_changes", "board_elements",
 	"puck_sequences", "block_versions", "puck_blocks", "puck_versions", "pucks"}
 
@@ -914,7 +926,7 @@ CREATE INDEX citations_by_revision ON citations(revision_id);
 	// Board images nothing else names start the sweep's 30 days now.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO blob_unreferenced (sha256, since)
 		SELECT DISTINCT f.blob_sha256, `+nowNanos+` FROM board_files f
-		WHERE NOT `+liveBlobV13("f.blob_sha256")+`
+		WHERE NOT `+liveBlob("f.blob_sha256")+`
 		AND NOT EXISTS (SELECT 1 FROM blob_unreferenced u WHERE u.sha256 = f.blob_sha256)`); err != nil {
 		return 0, fmt.Errorf("blob marks: %w", err)
 	}
@@ -922,7 +934,7 @@ CREATE INDEX citations_by_revision ON citations(revision_id);
 DROP TRIGGER board_files_clear_mark;
 DROP TRIGGER board_elements_clear_mark_insert;
 DROP TRIGGER board_elements_clear_mark_update;
-%s`, blobsSweepOnly(liveBlobV13("OLD.sha256")))); err != nil {
+%s`, blobsSweepOnly(liveBlob("OLD.sha256")))); err != nil {
 		return 0, fmt.Errorf("blob triggers: %w", err)
 	}
 	for _, t := range canvasTables {
@@ -959,9 +971,10 @@ DROP TRIGGER board_elements_clear_mark_update;
 	return int(jobs), nil
 }
 
-// liveBlobV13 is liveBlob once the board tables are gone: an attachment
-// version or a chain code without a removal names the blob.
-func liveBlobV13(hash string) string {
+// liveBlob is true while anything that can name a blob does: an attachment
+// version or a chain code without a removal. It is the single definition
+// the sweep, ServedBlob and step 13's delete trigger share.
+func liveBlob(hash string) string {
 	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM attachment_versions a WHERE a.blob_sha256 = %[1]s)
  OR EXISTS (SELECT 1 FROM chaincodes c WHERE c.blob_sha256 = %[1]s
    AND NOT EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id)))`, hash)

@@ -23,6 +23,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/migrate2x"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"github.com/klauspost/compress/zstd"
 )
@@ -717,8 +718,8 @@ func TestValuesRoundTrip(t *testing.T) {
 	}
 }
 
-// asSchema returns archive as an export at schema version would have
-// written it: without the tables later steps add (#392).
+// asSchema returns archive with its manifest naming schema version, and
+// drop's tables left out.
 func asSchema(t *testing.T, archive []byte, version int, drop ...string) []byte {
 	t.Helper()
 	f := entries(t, archive)
@@ -734,14 +735,102 @@ func asSchema(t *testing.T, archive []byte, version int, drop ...string) []byte 
 	return rewrite(t, f, names(f), nil)
 }
 
+// schemaTables are the tables, with their columns, that an export at
+// schema version carries, read from a database created at that step.
+func schemaTables(t *testing.T, version int) map[string][]Column {
+	t.Helper()
+	k := signetdb.Kind
+	k.Steps = k.Steps[:version]
+	db, err := sqlstore.Create(ctx, filepath.Join(t.TempDir(), "schema.db"), k, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	out := map[string][]Column{}
+	err = db.Transact(ctx, func(tx *sql.Tx) error {
+		tables, err := exported(ctx, tx)
+		for _, name := range tables {
+			if err != nil {
+				break
+			}
+			out[name], err = columns(ctx, tx, name)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// atSchema returns archive as an export at schema version would have
+// written it, as far as its rows allow: exactly that schema's tables, an
+// absent one empty, each with that schema's columns, a column the archive
+// lacks NULL in every row, and the manifest's files redeclared.
+func atSchema(t *testing.T, archive []byte, version int) []byte {
+	t.Helper()
+	f := entries(t, archive)
+	m := manifestOf(t, f)
+	want := schemaTables(t, version)
+	for name, table := range m.Tables {
+		if _, ok := want[name]; !ok {
+			delete(m.Tables, name)
+			delete(f, table.File)
+			m.Files = slices.DeleteFunc(m.Files, func(e File) bool { return e.Name == table.File })
+		}
+	}
+	for name, cols := range want {
+		table, ok := m.Tables[name]
+		var out bytes.Buffer
+		if ok {
+			for _, line := range bytes.Split(bytes.TrimSuffix(f[table.File], []byte("\n")), []byte("\n")) {
+				if len(line) == 0 {
+					continue
+				}
+				dec := json.NewDecoder(bytes.NewReader(line))
+				dec.UseNumber()
+				var row map[string]any
+				if err := dec.Decode(&row); err != nil {
+					t.Fatal(err)
+				}
+				reshaped := map[string]any{}
+				for _, c := range cols {
+					reshaped[c.Name] = row[c.Name]
+				}
+				raw, err := json.Marshal(reshaped)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out.Write(append(raw, '\n'))
+			}
+		} else {
+			table = Table{File: "tables/" + name + ".jsonl"}
+			m.Files = append(m.Files, File{Name: table.File})
+		}
+		table.Columns = cols
+		m.Tables[name] = table
+		f[table.File] = out.Bytes()
+		for i := range m.Files {
+			if m.Files[i].Name == table.File {
+				m.Files[i].Size, m.Files[i].SHA256 = int64(out.Len()), sum(out.Bytes())
+			}
+		}
+	}
+	m.SchemaVersion = version
+	setManifest(t, f, m)
+	return rewrite(t, f, names(f), nil)
+}
+
 // An archive from a released 3.x (schema 8) imports into this build: it
-// lacks exactly the link tables step 9 adds, which stay empty, and every
-// other table loads as exported. Anything else is still refused (#392,
-// requester decision B).
+// loads at schema 8 and the later steps run over its rows, so every table
+// both schemas export holds what was exported, the tables later steps add
+// stay empty, and the database check is clean. Anything else is still
+// refused (#392, requester decision B).
 func TestImportTakesAnArchiveFromSchemaEight(t *testing.T) {
 	archive, exported := export(t, migrated(t))
-	links := signetdb.TablesAddedAfter(8)
-	path, m, err := importInto(t, asSchema(t, archive, 8, links...))
+	old := atSchema(t, archive, 8)
+	at8 := schemaTables(t, 8)
+	path, m, err := importInto(t, old)
 	if err != nil {
 		t.Fatalf("a schema 8 archive: %v", err)
 	}
@@ -749,25 +838,30 @@ func TestImportTakesAnArchiveFromSchemaEight(t *testing.T) {
 		t.Fatalf("manifest: %+v", m)
 	}
 	db := ro(t, path)
+	var added []string
 	for table, want := range exported.Tables {
+		if _, ok := at8[table]; !ok {
+			added = append(added, table)
+			want.Rows = 0
+		}
 		if n := count(t, db, table); n != want.Rows {
-			t.Errorf("%s: %d rows, exported %d", table, n, want.Rows)
+			t.Errorf("%s: %d rows, want %d", table, n, want.Rows)
 		}
 	}
-	for _, table := range links {
-		if n := count(t, db, table); n != 0 {
-			t.Errorf("%s: %d rows from a schema 8 archive", table, n)
-		}
+	if len(added) == 0 {
+		t.Fatal("no table is added after schema 8; the test proves nothing about them")
 	}
 	if check, err := memory.CheckDB(path); err != nil || len(check.RecordState) > 0 || len(check.ItemIDs) > 0 || check.Validation != "" {
 		t.Fatalf("check after a schema 8 import: %+v %v", check, err)
 	}
+	latest := len(signetdb.Kind.Steps)
 	refused := map[string][]byte{
-		"schema 8 carrying the link tables": asSchema(t, archive, 8),
-		"schema 8 missing another table":    asSchema(t, archive, 8, append([]string{"journal_entries"}, links...)...),
-		"the latest schema without links":   asSchema(t, archive, len(signetdb.Kind.Steps), links...),
-		"schema 7":                          asSchema(t, archive, 7, links...),
-		"a newer schema":                    asSchema(t, archive, len(signetdb.Kind.Steps)+1),
+		"schema 8 carrying a later table":   atSchemaPlus(t, old, archive, added[0]),
+		"schema 8 missing another table":    asSchema(t, old, 8, "journal_entries"),
+		"the latest schema missing a table": asSchema(t, archive, latest, added[0]),
+		"the latest schema with schema 8's": asSchema(t, old, latest),
+		"schema 7":                          asSchema(t, old, 7),
+		"a newer schema":                    asSchema(t, archive, latest+1),
 	}
 	for name, a := range refused {
 		t.Run(name, func(t *testing.T) {
@@ -776,6 +870,19 @@ func TestImportTakesAnArchiveFromSchemaEight(t *testing.T) {
 			}
 		})
 	}
+}
+
+// atSchemaPlus returns old with table copied in from archive, declared.
+func atSchemaPlus(t *testing.T, old, archive []byte, table string) []byte {
+	t.Helper()
+	f, from := entries(t, old), entries(t, archive)
+	m, src := manifestOf(t, f), manifestOf(t, from)
+	entry := src.Tables[table]
+	m.Tables[table] = entry
+	f[entry.File] = from[entry.File]
+	m.Files = append(m.Files, File{Name: entry.File, Size: int64(len(from[entry.File])), SHA256: sum(from[entry.File])})
+	setManifest(t, f, m)
+	return rewrite(t, f, names(f), nil)
 }
 
 // #392: an export carries links and their events, and an import holds

@@ -1,14 +1,23 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -180,5 +189,56 @@ func TestToolSurfaceHasNoCanvas(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(raw)), "puck") {
 			t.Errorf("%s's answer names a puck: %s", name, raw)
 		}
+	}
+}
+
+// A server started on a 3.8.0 signet with pucks (the canvas fixture)
+// upgrades it at start, after its pre-upgrade snapshot, and its health
+// stays OK: the droid's line doesn't count the jobs the upgrade ended as
+// failures (stage A attack, M3), and a blob sweep runs over the board
+// images the upgrade left.
+func TestServerStartsOnA3xSignetWithPucks(t *testing.T) {
+	gz, err := os.Open("../signetdb/testdata/v3.8.0-pucks/signet.db.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "signet.db")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := testfixture.ServerSignet{Database: path}
+	err = errors.Join(raw.QueryRow("SELECT value FROM signet_meta WHERE key = 'signet_id'").Scan(&sig.SignetID),
+		raw.QueryRow("SELECT value FROM signet_meta WHERE key = 'server_device_id'").Scan(&sig.DeviceID))
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := startServer(t, testConfig(t, sig))
+	if snaps, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*", path, signetdb.RemoveCanvasStep)); len(snaps) != 1 {
+		t.Errorf("snapshots before the upgrade: %v", snaps)
+	}
+	g := s.signets["/mcp"]
+	if r := s.droidUpkeep(context.Background(), g); r.State != serverdb.HealthOK || strings.Contains(r.Message, "failed") {
+		t.Errorf("droid health after the upgrade: %+v", r)
+	}
+	store, err := g.memory.Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().SweepBlobs(context.Background()); err != nil {
+		t.Errorf("a blob sweep after the upgrade: %v", err)
 	}
 }

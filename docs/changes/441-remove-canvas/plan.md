@@ -280,6 +280,39 @@ Exceptions to criterion 7 are listed under Proof.
   leave `governingWrite` and `stateTables`. The hand rollback and
   `rollBack` learn step 13, so a rollback below 13 puts the dropped tables
   back.
+- How stage C built these (step 5):
+  - `sqlstore.CreateAt` creates at step `at`, then runs `load`, the later
+    steps and `finish` in one transaction; a later step's failure is a
+    `StepError`, which import reports as an invalid archive, as step
+    11's refusal was before.
+  - Import's `load` checks the archive against its own schema's tables
+    and columns, then fills `record_state` alone
+    (`memory.RebuildRecordState`, which reads only step 1 tables), because
+    step 13 reads it to keep a withdrawn record's text out. `finish`
+    rebuilds every derived table and validates, after the steps.
+    `signetdb.DerivedBefore13` names `board_text_dirty`, which a schema
+    12 signet has and no export carried. `TablesAddedAfter` goes.
+  - Step 13's system write records a harness (`signetdb.SystemHarness`):
+    its journal entries are read back as authored items, and 2.x
+    validation, which `CheckDB` runs, refuses an entry with none. The
+    step tests couldn't see it, as signetdb can't call `CheckDB`; the
+    end-to-end tests found it.
+  - A block's citations are listed by chain code, locator and quote, not
+    by citation ID: step 11 copied a block's citations with IDs made in
+    one millisecond, which sort at random, so an import and an upgrade of
+    one 3.4 signet listed them apart.
+  - The hand rollbacks (memory's `rollBack`, the drill's `stepSixTodos`)
+    give way to `signettest.RollBack`, which makes a latest signet's
+    schema exactly a given step's, object by object, from a database
+    created at that step, keeping shared rows. Its test rolls a new signet
+    back to each step 1–12 and checks the next open upgrades it to exactly
+    a new signet's schema. `docs/repository.md`'s lessons that name the
+    hand rollbacks and `tablesAddedBy` change with the docs (step 6).
+  - Step 7's upgrade test stops at step 12 to see step 7 alone, then
+    finishes the upgrade and checks the database.
+  - signetdb tests of the dropped tables go: the step 12 element-ref
+    table test and the two board-image sweep tests. The sweep test keeps
+    its attachment and chain-code cases.
 - `internal/memory/item_checks.go`: the four canvas rules go. The three
   one-canvas rules go with the internals; the todos-block rule stays until
   import runs step 13 (Order of work, step 5), because until then it is
@@ -352,10 +385,18 @@ Exceptions to criterion 7 are listed under Proof.
   `golang.org/x/image`, provided the only other importer, the extraction
   test page generator (`internal/extract/testdata/pages/gen`, its own
   module), keeps its own requirement for the PDFs it draws with the Go
-  fonts. Its Chrome-printed pages (`gen/print`) load three fonts from the
-  holotable assets, so they get their own copies of those three
-  (Liberation Sans, Assistant regular and bold) in `gen/print/fonts`,
-  byte for byte as the holotable vendored them, with a NOTICE entry.
+  fonts. Its Chrome-printed pages (`gen/print`) loaded three fonts from
+  the holotable assets. Assistant regular and bold (3.000, OFL 1.1) get
+  their own copies in `gen/print/fonts`, byte for byte as the holotable
+  vendored them, with `OFL.txt` (their copyright line and the licence)
+  and a NOTICE entry. The third, Liberation Sans, was version 1.05, whose
+  licence is Liberation's own (GPL v2 with a font exception), not the OFL
+  3.8.0's NOTICE claimed (stage B attack, L1). It goes: Assistant becomes
+  the body font, and the three PDFs that embedded Liberation Sans
+  (`pdf-chrome-article`, `-columns`, `-tables`) are reprinted with
+  `print.sh`'s flags. Their scores in `TestPageSet` are unchanged (1.00
+  precision and recall each, page counts equal), so no `.want.md`
+  changes. 4.0's test data ships only OFL fonts.
 - `NOTICE`: the Excalidraw, fonts, React, rasterx and x/image entries go.
 - `mise.toml`: Node goes if nothing else needs it.
 
@@ -767,8 +808,9 @@ synthetic.
   the PR lists line by line:
   - `internal/signetdb/schema.go`: every remaining hit must lie inside
     steps 1–12 or `liveBlobV1`. The file isn't exempt whole, because
-    `HistoryTables`, `TablesAddedAfter` and the current `liveBlob` are
-    current code (L2).
+    `HistoryTables` is current code (L2). The current `liveBlob` lives in
+    `remove_canvas.go` beside step 13, and `TablesAddedAfter` went once
+    import created the signet at the archive's schema.
   - `docs/repository.md`: lessons about 3.x migration code that stays
     (steps 7, 11 and 13, the fixtures).
 

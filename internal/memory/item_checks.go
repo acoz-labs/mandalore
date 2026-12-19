@@ -13,11 +13,6 @@ import (
 // rules spanning rows go in CheckDB, import and migrate verify). Each
 // query lists the IDs that break its rule.
 var itemRules = []struct{ name, query string }{
-	// Goes with stage C of #441, when import runs step 13, which retires
-	// a todos block with the rest of the canvas.
-	{"todos block that isn't removed (to-dos aren't part of 3.0)", `SELECT b.block_id FROM puck_blocks b
-		WHERE b.type = 'todos' AND EXISTS (SELECT 1 FROM block_versions v WHERE v.block_id = b.block_id AND v.removed = 0
-		  AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id))`},
 	{"attachment without exactly one first version", `SELECT a.attachment_id FROM attachments a
 		WHERE (SELECT count(*) FROM attachment_versions v WHERE v.attachment_id = a.attachment_id AND v.parent_id IS NULL) <> 1`},
 	{"attachment version whose parent is another attachment's", `SELECT v.version_id FROM attachment_versions v

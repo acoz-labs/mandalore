@@ -1,10 +1,16 @@
 package droid
 
 import (
+	"compress/gzip"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
@@ -68,5 +74,115 @@ func TestPre4FindabilityPieces(t *testing.T) {
 	}
 	if l, w := counts(); l != labels || w != writes {
 		t.Errorf("the revert wrote: %d labels and %d writes, from %d and %d", l, w, labels, writes)
+	}
+}
+
+// openCanvasFixture38 copies the 3.8.0 signet (bin/canvas-removal-fixture)
+// and opens it as a server would, which upgrades it through step 13.
+func openCanvasFixture38(t *testing.T) (*memory.Service, string, map[string]string) {
+	t.Helper()
+	dir := "../signetdb/testdata/v3.8.0-pucks"
+	gz, err := os.Open(filepath.Join(dir, "signet.db.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "signet.db")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var device string
+	err = raw.QueryRow("SELECT value FROM signet_meta WHERE key = 'server_device_id'").Scan(&device)
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	rawIDs, err := os.ReadFile(filepath.Join(dir, "ids.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawIDs, &ids); err != nil {
+		t.Fatal(err)
+	}
+	m, err := memory.OpenServiceDB(path, memory.Authorship{DeviceID: device, Actor: "Example", Harness: "test"}, memory.DBOptions{Via: signetdb.ViaCLI})
+	if err != nil {
+		t.Fatalf("opening the 3.8.0 fixture: %v", err)
+	}
+	t.Cleanup(func() { m.Close() })
+	return m, device, ids
+}
+
+// Criterion 6 on the 3.8.0 fixture: the board findability job a droid held
+// when 3.8 stopped ends failed with the 4.0 reason, the droid's report on
+// it is refused as not leased with nothing written, health's failed count
+// leaves it out (stage A attack, M3), and reverting the finished job that
+// labelled a board piece leaves that label and says why.
+func TestCanvasFixtureJobsAfterTheUpgrade(t *testing.T) {
+	m, device, ids := openCanvasFixture38(t)
+	store, err := m.Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := store.DB().Reader()
+	var state, outcome string
+	if err := db.QueryRow("SELECT state, outcome FROM droid_jobs WHERE job_id = ?", ids["job:leased"]).Scan(&state, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	var failed map[string]string
+	if err := json.Unmarshal([]byte(outcome), &failed); err != nil || state != "failed" || failed["failed"] != signetdb.RemovedIn4Reason || len(failed) != 1 {
+		t.Fatalf("the held job is %s with %s (%v)", state, outcome, err)
+	}
+	writes := func() (n int) {
+		if err := db.QueryRow("SELECT count(*) FROM writes").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := writes()
+	droidM, err := m.As(memory.Authorship{DeviceID: device, Actor: "Synthetic droid", Harness: "droid", JobID: ids["job:leased"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Report(droidM, "droid-fixture", ids["job:leased"], []Action{{Kind: KindLabel, ItemID: ids["piece:labelled"], Label: "Garden beds"}}, DefaultLimits, time.Now()); !errors.Is(err, ErrNotLeased) {
+		t.Fatalf("a report on the ended job: %v, want ErrNotLeased", err)
+	}
+	if writes() != before {
+		t.Fatal("a refused report wrote")
+	}
+	b, err := Queue(m, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Failed != 0 {
+		t.Errorf("health counts %d failed droid jobs after the upgrade, want 0", b.Failed)
+	}
+	reverted, err := Revert(m, ids["job:done"])
+	if err != nil {
+		t.Fatalf("reverting the finished board job: %v", err)
+	}
+	left := false
+	for _, r := range reverted {
+		if r.Item == ids["piece:labelled"] && strings.HasPrefix(r.Note, signetdb.RemovedIn4Reason) {
+			left = true
+		}
+	}
+	if !left {
+		t.Errorf("the revert doesn't say the board label is left: %+v", reverted)
+	}
+	if writes() != before {
+		t.Error("reverting the board label wrote")
 	}
 }

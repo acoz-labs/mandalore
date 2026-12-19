@@ -28,7 +28,7 @@ const ApplicationID int32 = 0x4d534947
 var Kind = sqlstore.Kind{
 	Name:          "signet",
 	ApplicationID: ApplicationID,
-	Steps:         []sqlstore.Step{schemaV1, schemaV2, schemaV3, schemaOriginIndexes, schemaAttachments, schemaAdoption, schemaDropTodos, schemaBoardChangesByElement, schemaRecordLinks, schemaChaincodeHides, schemaOneCanvas, schemaFramesAndRefs},
+	Steps:         []sqlstore.Step{schemaV1, schemaV2, schemaV3, schemaOriginIndexes, schemaAttachments, schemaAdoption, schemaDropTodos, schemaBoardChangesByElement, schemaRecordLinks, schemaChaincodeHides, schemaOneCanvas, schemaFramesAndRefs, schemaRemoveCanvas},
 }
 
 // OriginMigration is signet_meta's "origin" for a signet a migration made.
@@ -48,6 +48,10 @@ const (
 
 // SystemActor is the actor of writes with no client or owner behind them.
 const SystemActor = "Mandalore"
+
+// SystemHarness is the harness of a system write whose rows are read back
+// as authored items, such as step 13's journal entries, which need one.
+const SystemHarness = "mandalore"
 
 // Provenance is what one write transaction records in its writes row.
 type Provenance struct {

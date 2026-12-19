@@ -1482,6 +1482,23 @@ func (b *sqliteStore) refreshDerived(tx *signetdb.Tx, c committed) error {
 // item_ids and the search index) from its history, inside the caller's
 // transaction, as an import does after loading the history rows.
 func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
+	if err := RebuildRecordState(ctx, tx, signetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM item_ids"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs); err != nil {
+		return err
+	}
+	return searchindex.Rebuild(ctx, tx)
+}
+
+// RebuildRecordState fills record_state alone from the history, inside
+// the caller's transaction. It reads only revisions, visibility events,
+// moves and devices, which every schema import takes has, so an import
+// can run it before the later schema steps that read record_state.
+func RebuildRecordState(ctx context.Context, tx *sql.Tx, signetID string) error {
 	want, err := deriveStates(tx, signetID)
 	if err != nil {
 		return err
@@ -1495,13 +1512,7 @@ func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM item_ids"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs); err != nil {
-		return err
-	}
-	return searchindex.Rebuild(ctx, tx)
+	return nil
 }
 
 // ---- check --------------------------------------------------------------

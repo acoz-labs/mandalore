@@ -44,9 +44,10 @@ licence file ships with its source in the Go module cache and applies):
   in legacy charsets): BSD-3-Clause.
 
 Fonts used only to print the PDF extraction test pages
-(internal/extract/testdata/pages/gen/print/fonts), as Excalidraw 0.18.1's
-package shipped them: Liberation Sans and Assistant, under the SIL Open
-Font License 1.1.
+(internal/extract/testdata/pages/gen/print/fonts): Assistant 3.000,
+regular and bold, under the SIL Open Font License 1.1, with its copyright
+notice and licence text in OFL.txt beside them. The printed test PDFs
+embed subsets of it.
 
 Runtime dependencies the operator supplies, not distributed with Mandalore
 (bin/fetch-embedder downloads them, pinned by SHA-256):

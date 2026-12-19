@@ -43,22 +43,44 @@ func plant(t *testing.T, db *sql.DB, stmts ...string) {
 	}
 }
 
-// removeCanvas opens the fixture at path (schema 12) and runs the step in
-// one transaction.
+// removeCanvas opens the signet at path (schema 12), which upgrades it,
+// running step 13, and returns the store and the counts the step
+// recorded. A refused upgrade returns its error and no store: the signet
+// stays at schema 12, which rawCount reads.
 func removeCanvas(t *testing.T, path string) (*Store, RemoveCanvasCounts, error) {
 	t.Helper()
+	var counts RemoveCanvasCounts
 	s, err := Open(ctx, path, Options{})
+	if err != nil {
+		return nil, counts, err
+	}
+	t.Cleanup(func() { s.Close() })
+	var raw string
+	switch err := s.Reader().QueryRow("SELECT value FROM signet_meta WHERE key = ?", RemoveCanvasMeta).Scan(&raw); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		t.Fatal(err)
+	default:
+		if err := json.Unmarshal([]byte(raw), &counts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s, counts, nil
+}
+
+// rawCount runs a count query on the signet at path, at whatever schema.
+func rawCount(t *testing.T, path, q string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
-	var counts RemoveCanvasCounts
-	err = s.Transact(ctx, func(w *Tx) error {
-		var err error
-		counts, err = RemoveCanvas(ctx, w.Tx)
-		return err
-	})
-	return s, counts, err
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(q).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return n
 }
 
 // canvasAttachment is an attachment the step made, as stored.
@@ -404,20 +426,23 @@ func TestRemoveCanvasFailureLeavesEverything(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { canvasDropHook = nil })
-	s, _, err := removeCanvas(t, path)
-	if !errors.Is(err, failed) {
+	if _, _, err := removeCanvas(t, path); !errors.Is(err, failed) {
 		t.Fatalf("run: %v", err)
 	}
+	if v := rawCount(t, path, "SELECT user_version FROM pragma_user_version"); v != 12 {
+		t.Errorf("schema %d after a failed run, want 12", v)
+	}
 	for i, q := range []string{"SELECT count(*) FROM pucks", "SELECT count(*) FROM board_elements", "SELECT count(*) FROM citations", "SELECT count(*) FROM attachments"} {
-		if got := count(t, s, q); got != before[i] {
+		if got := rawCount(t, path, q); got != before[i] {
 			t.Errorf("%s: %d after a failed run, %d before", q, got, before[i])
 		}
 	}
-	if n := count(t, s, "SELECT count(*) FROM journal_entries WHERE kind = 'canvas_removed'"); n != 0 {
+	if n := rawCount(t, path, "SELECT count(*) FROM journal_entries WHERE kind = 'canvas_removed'"); n != 0 {
 		t.Errorf("%d journal entries after a failed run", n)
 	}
 	canvasDropHook = nil
-	if err := s.Transact(ctx, func(w *Tx) error { _, err := RemoveCanvas(ctx, w.Tx); return err }); err != nil {
+	s, _, err := removeCanvas(t, path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, "SELECT count(*) FROM journal_entries WHERE kind = 'canvas_removed'"); n != before[0] {
@@ -436,9 +461,10 @@ func TestRemoveCanvasFailureLeavesEverything(t *testing.T) {
 // A new signet runs the step with no pucks and no server device.
 func TestRemoveCanvasOnANewSignet(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "signet.db")
-	k := Kind
-	k.Steps = append(slices.Clone(Kind.Steps), schemaRemoveCanvas)
-	db, err := sqlstore.Create(ctx, path, k, nil)
+	if len(Kind.Steps) != RemoveCanvasStep {
+		t.Fatalf("step 13 isn't the latest step (%d steps)", len(Kind.Steps))
+	}
+	db, err := sqlstore.Create(ctx, path, Kind, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,11 +660,11 @@ func TestRemoveCanvasRefusesElementsPastTheBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw.Close()
-	s, _, err := removeCanvas(t, path)
+	_, _, err = removeCanvas(t, path)
 	if err == nil || !strings.Contains(err.Error(), ids["puck:two-old"]) {
 		t.Fatalf("run: %v", err)
 	}
-	if count(t, s, "SELECT count(*) FROM pucks") == 0 || count(t, s, "SELECT count(*) FROM attachments") != 0 {
+	if rawCount(t, path, "SELECT count(*) FROM pucks") == 0 || rawCount(t, path, "SELECT count(*) FROM attachments") != 0 {
 		t.Error("a refused run changed the signet")
 	}
 }
@@ -771,11 +797,11 @@ func TestRemoveCanvasRefusesAMarkdownFilePastTheBound(t *testing.T) {
 			fmt.Sprintf("INSERT INTO block_versions (version_id, block_id, parent_id, position, html, record_id, removed, seq, write_id) VALUES ('bv-plantedbig%016d', '%s', NULL, 'y%d', '%s', NULL, 0, 1, '%s')", i, block, i, html, w))
 	}
 	raw.Close()
-	s, _, err := removeCanvas(t, path)
+	_, _, err := removeCanvas(t, path)
 	if err == nil || !strings.Contains(err.Error(), ids["puck:odd"]) || !strings.Contains(err.Error(), "Markdown") {
 		t.Fatalf("run: %v", err)
 	}
-	if count(t, s, "SELECT count(*) FROM attachments") != 0 {
+	if rawCount(t, path, "SELECT count(*) FROM attachments") != 0 {
 		t.Error("a refused run changed the signet")
 	}
 }

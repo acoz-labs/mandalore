@@ -1,12 +1,14 @@
 package memory
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // tableDump is every row of every table (search_fts aside), by table.
@@ -180,7 +182,11 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			before := tableDump(t, path)
 			seqBefore := countWhere(t, path, "SELECT coalesce(sum(seq), 0) FROM puck_sequences")
 
-			upgraded, err := OpenDB(path, DBOptions{})
+			// Up to the step before the canvas removal, which would convert
+			// the planted pucks: its own tests are signetdb's.
+			k := signetdb.Kind
+			k.Steps = k.Steps[:signetdb.RemoveCanvasStep-1]
+			upgraded, err := sqlstore.Open(context.Background(), path, k)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,6 +276,13 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			if n := countWhere(t, path, "SELECT count(*) FROM requests WHERE tool = 'todo'"); len(before["requests"]) < 3 || n != 0 {
 				t.Fatalf("todo_save's receipts: %d left of the seeded ones (%d requests before)", n, len(before["requests"]))
 			}
+			// The rest of the upgrade converts the pucks, retired todos
+			// blocks included, and the result checks clean.
+			latest, err := OpenDB(path, DBOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			latest.Close()
 			if check, err := CheckDB(path); err != nil || !check.OK() {
 				t.Fatalf("the upgraded signet doesn't check clean: %+v %v", check, err)
 			}

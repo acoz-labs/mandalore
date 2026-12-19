@@ -177,6 +177,28 @@ func regularFile(path string) error {
 // init in its own write transaction. The file appears at path only once
 // both have committed; an existing path is refused.
 func Create(ctx context.Context, path string, k Kind, init func(context.Context, *sql.Tx) error) (*DB, error) {
+	return CreateAt(ctx, path, k, k.version(), init, nil)
+}
+
+// StepError is a schema step's failure over rows CreateAt loaded: Step is
+// the step's number, counting from 1.
+type StepError struct {
+	Step int
+	Err  error
+}
+
+func (e StepError) Error() string { return fmt.Sprintf("schema step %d: %v", e.Step, e.Err) }
+func (e StepError) Unwrap() error { return e.Err }
+
+// CreateAt is Create for data from an earlier schema: it creates the
+// database at step at, runs load, then the remaining steps and finish, in
+// one transaction after the schema's, so load's rows go through every
+// later step as an upgrade would take them; a later step's failure is a
+// StepError. Create is CreateAt at the latest step with no finish.
+func CreateAt(ctx context.Context, path string, k Kind, at int, load, finish func(context.Context, *sql.Tx) error) (*DB, error) {
+	if at < 1 || at > k.version() {
+		return nil, fmt.Errorf("schema %d isn't one of %s's steps (1 to %d)", at, k.Name, k.version())
+	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return nil, ErrExists
 	}
@@ -210,16 +232,36 @@ func Create(ctx context.Context, path string, k Kind, init func(context.Context,
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", k.ApplicationID)); err != nil {
 			return err
 		}
-		for _, step := range k.Steps {
+		for _, step := range k.Steps[:at] {
 			if err := step(ctx, tx); err != nil {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", k.version()))
+		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", at))
 		return err
 	})
-	if err == nil && init != nil {
-		err = d.transact(ctx, func(tx *sql.Tx) error { return init(ctx, tx) })
+	if err == nil && (load != nil || finish != nil || at < k.version()) {
+		err = d.transact(ctx, func(tx *sql.Tx) error {
+			if load != nil {
+				if err := load(ctx, tx); err != nil {
+					return err
+				}
+			}
+			for i, step := range k.Steps[at:] {
+				if err := step(ctx, tx); err != nil {
+					return StepError{Step: at + i + 1, Err: err}
+				}
+			}
+			if at < k.version() {
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", k.version())); err != nil {
+					return err
+				}
+			}
+			if finish != nil {
+				return finish(ctx, tx)
+			}
+			return nil
+		})
 	}
 	if cerr := d.Close(); err == nil {
 		err = cerr

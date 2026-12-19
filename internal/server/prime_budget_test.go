@@ -40,7 +40,7 @@ var primeCases = []primeCase{
 
 // primeFixture names and fills the fixture bounties, with no links:
 // records (one project-state each), journal entries, and for busy and
-// busier an attachment and an open proposal.
+// busier with an attachment and an open proposal.
 func primeFixture(t *testing.T) (*signet, func(name string, args map[string]any) string) {
 	t.Helper()
 	sig := testfixture.NewServerSignet(t, "primebase")
