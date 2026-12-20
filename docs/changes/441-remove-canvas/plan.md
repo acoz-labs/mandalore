@@ -974,3 +974,34 @@ synthetic.
     the 4.0 server is accepted.
   - The Cloudflare allowlist change and the harness refit are undone by
     hand.
+
+## Release record
+
+4.0.0 is published, tagged `v4.0.0` at `3921205`, the merge of
+[#443](https://github.com/acoz-labs/mandalore/pull/443); the removal itself
+is [#442](https://github.com/acoz-labs/mandalore/pull/442), merged as
+`a8cffa8`. Criteria 1 to 8 passed on the candidate's own files.
+
+- The plan passed review in two rounds and a scoped confirmation. Two stage
+  attacks ran on the work in progress, and the code took its four budgeted
+  rounds, two on each PR, each risky round with its security pass.
+- Acceptance stopped the first candidate, built from #442's merge, before
+  nomination: a refused upgrade didn't name the puck, and `signet_status`
+  kept 3.x canvas lines. #443 fixed both (Order of work, step 7).
+- The 63 black-box checks passed natively on darwin/arm64 and linux/arm64,
+  seeded through published 3.8.0's own tools, with the v3.8.0 fixture and a
+  planted refused upgrade. The launcher's 14 checks passed on each.
+- The rollback this plan describes ran on both: 3.8.0 read and wrote on the
+  restored snapshot, and 4.0.0 upgraded it again.
+- The published files match the accepted ones, and the public install passed
+  on macOS arm64, fresh and over 3.8.0, with a rollback and forward again. It
+  wasn't run on Linux.
+
+**No low was accepted:** every review finding was fixed before merge.
+
+**Not covered:** a real owner signet, linux/amd64 and darwin/amd64 beyond
+their hashes, a server image (none is published, #188), and the owner pages
+in a browser.
+
+The [4.0.0 release notes](../../releases/4.0.0.md#evidence-and-scope) link
+each review, receipt and comment.
