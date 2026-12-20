@@ -247,7 +247,9 @@ func TestServerStartsOnA3xSignetWithPucks(t *testing.T) {
 
 // A 3.x server left its last droid line in server.db, counting puck
 // pieces; the droid task runs hourly, so signet_status showed the removed
-// canvas for up to an hour after the upgrade (#441's acceptance). Start
+// canvas for up to an hour after the upgrade (#441's acceptance), as the
+// installation's fit did with 3.x's calls to the removed tools and the
+// removed show duty's sighting, which signet_status now leaves out. Start
 // drops that row with its schedule, and keeps every other row, even one
 // whose text holds an owner-chosen name such as a destination "board-nas".
 func TestStartDropsA3xHealthLine(t *testing.T) {
@@ -301,7 +303,23 @@ func TestStartDropsA3xHealthLine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		plant(t, s)
+		slug := plant(t, s)
+		// 3.8.0's observations of the calling installation (r1): calls and
+		// errors for the removed tools, kept 14 days, and the removed show
+		// duty's sighting, kept 90; beside each, one 4.0 still has.
+		now := time.Now()
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"INSERT INTO client_observations VALUES ('r1', ?, ?, 'puck_save', '', 3, 1), ('r1', ?, ?, 'puck_render', '', 2, 1), ('r1', ?, ?, 'search', '', 4, 0)",
+				[]any{slug, now.UTC().Format(time.DateOnly), slug, now.UTC().Format(time.DateOnly), slug, now.UTC().Format(time.DateOnly)}},
+			{"INSERT INTO installation_duties VALUES ('r1', ?, 'show', ?, 0), ('r1', ?, 'decision', ?, 0)", []any{slug, now.UnixNano(), slug, now.UnixNano()}},
+		} {
+			if _, err := s.state.DB.Writer.Exec(q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
 		startUntilCleanup(t, context.Background(), s)
 		h := httptest.NewServer(s.Handler())
 		t.Cleanup(h.Close)
@@ -309,6 +327,24 @@ func TestStartDropsA3xHealthLine(t *testing.T) {
 		raw, _ := json.Marshal(st)
 		if strings.Contains(string(raw), "puck pieces") {
 			t.Fatalf("signet_status after the upgrade still shows 3.x's droid line: %s", raw)
+		}
+		var fit struct {
+			Installation InstallationFit `json:"installation"`
+		}
+		if err := json.Unmarshal(raw, &fit); err != nil {
+			t.Fatal(err)
+		}
+		f := fit.Installation
+		_, saveCalls := f.Calls["puck_save"]
+		_, renderCalls := f.Calls["puck_render"]
+		_, saveErrors := f.Errors["puck_save"]
+		_, renderErrors := f.Errors["puck_render"]
+		_, show := f.DutiesLastSeen["show"]
+		if saveCalls || renderCalls || saveErrors || renderErrors || show {
+			t.Errorf("the fit shows 3.x canvas activity: %s", raw)
+		}
+		if _, decision := f.DutiesLastSeen["decision"]; f.Calls["search"] != 4 || !decision {
+			t.Errorf("the fit lost 4.0's own observations: %s", raw)
 		}
 	})
 }

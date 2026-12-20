@@ -600,7 +600,13 @@ push C step 5, push D step 6.
      showed in `signet_status` until the hourly droid task ran. Start now
      drops that one row, matched by its 3.x clause, with its schedule row,
      so the droid runs on the first tick and rewrites it. Other rows,
-     whose text can hold owner-chosen names, are never matched.
+     whose text can hold owner-chosen names, are never matched. The
+     calling installation's fit in `signet_status` likewise leaves out
+     3.x's call and error counts for the removed tools (kept 14 days)
+     and sightings of duties the Creed no longer lists, such as show
+     (kept 90 days), when it reads them; they age out of `server.db`.
+   - The new failed-upgrade test (`cmd/mandalore/serve_upgrade_test.go`)
+     joins criterion 7's exclusions, beside the other 3.x upgrade tests.
 
 If the work departs from this plan, `plan.md` changes in the same PR.
 
@@ -869,6 +875,7 @@ synthetic.
     ':!internal/memory/schema_upgrade_test.go' ':!internal/memory/drop_todos_test.go' ':!internal/backup/upgrade_drill_test.go' \
     ':!internal/droid/upgrade_test.go' ':!internal/droid/canvas_removal_test.go' \
     ':!internal/portable/canvas_import_test.go' ':!internal/server/route_removal_test.go' \
+    ':!cmd/mandalore/serve_upgrade_test.go' \
     ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
     ':!internal/extract/testdata/pages/divsoup-bread.html' \
     ':!internal/creed/creed_test.go' ':!internal/server/testdata/prime-from-base.golden' \

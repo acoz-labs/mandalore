@@ -66,6 +66,11 @@ func stepID(id string) string {
 
 var stepIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
+// RemovedTools are the tools 4.0 removed with the canvas. A server's
+// observations kept from 3.x (14 days of calls) can still name them; 4.0
+// records no call to a tool it doesn't serve.
+var RemovedTools = []string{"puck_save", "puck_render"}
+
 // Is3xDroidHealth reports whether a droid health message is 3.x's, which
 // counts the removed piece class: the server drops that row at start so
 // the droid rewrites it. Only that clause matches, not owner-chosen text
