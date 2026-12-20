@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -241,4 +243,68 @@ func TestServerStartsOnA3xSignetWithPucks(t *testing.T) {
 	if _, err := store.DB().SweepBlobs(context.Background()); err != nil {
 		t.Errorf("a blob sweep after the upgrade: %v", err)
 	}
+}
+
+// A 3.x server left its last droid line in server.db, counting puck
+// pieces; the droid task runs hourly, so signet_status showed the removed
+// canvas for up to an hour after the upgrade (#441's acceptance). Start
+// drops a current task's row in 3.x's words with its schedule, and keeps
+// every other row.
+func TestStartDropsA3xHealthLine(t *testing.T) {
+	const old = "0 jobs queued (0 new), 0 leased, 0 puck pieces unlabelled, 0 attachment pieces unlabelled, 0 chain-code pieces unlabelled"
+	plant := func(t *testing.T, s *Server) string {
+		t.Helper()
+		slug := s.signets["/mcp"].config.Slug
+		far := time.Now().Add(time.Hour).UnixNano()
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, 'droid', 'ok', 1, 1, ?)", []any{slug, old}},
+			{"INSERT INTO jobs_schedule (task, signet_slug, next_run_at) VALUES ('droid', ?, ?)", []any{slug, far}},
+			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, ?, 'ok', 1, 1, 'the database and its graph are sound')", []any{slug, taskDatabaseCheck}},
+			{"INSERT INTO jobs_schedule (task, signet_slug, next_run_at) VALUES (?, ?, ?)", []any{taskDatabaseCheck, slug, far}},
+		} {
+			if _, err := s.upkeep.DB.Writer.Exec(q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return slug
+	}
+	t.Run("the rows start drops", func(t *testing.T) {
+		s := unstartedServer(t, "health")
+		slug := plant(t, s)
+		if err := s.dropStale(context.Background(), s.tasks()); err != nil {
+			t.Fatal(err)
+		}
+		count := func(q, task string) (n int) {
+			if err := s.upkeep.DB.Reader.QueryRow(q, slug, task).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		health := "SELECT count(*) FROM health WHERE signet_slug = ? AND check_name = ?"
+		schedule := "SELECT count(*) FROM jobs_schedule WHERE signet_slug = ? AND task = ?"
+		if count(health, "droid") != 0 || count(schedule, "droid") != 0 {
+			t.Error("the 3.x droid line or its schedule survived start")
+		}
+		if count(health, taskDatabaseCheck) != 1 || count(schedule, taskDatabaseCheck) != 1 {
+			t.Error("start dropped a current row with no canvas words")
+		}
+	})
+	t.Run("signet_status right after start", func(t *testing.T) {
+		s, err := newServer(testConfig(t, testfixture.NewServerSignet(t, "status")), io.Discard, fastTiming)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plant(t, s)
+		startUntilCleanup(t, context.Background(), s)
+		h := httptest.NewServer(s.Handler())
+		t.Cleanup(h.Close)
+		st := okResult(t, connect(t, h, "/mcp", readToken), "signet_status", map[string]any{})
+		raw, _ := json.Marshal(st)
+		if signetdb.RemovedCanvasWords.Match(raw) {
+			t.Fatalf("signet_status after the upgrade names the canvas: %s", raw)
+		}
+	})
 }

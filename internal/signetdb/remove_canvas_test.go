@@ -874,3 +874,53 @@ func TestRemoveCanvasRefusesAMarkdownFilePastTheBound(t *testing.T) {
 		t.Error("a refused run changed the signet")
 	}
 }
+
+// A step's error reaches the server's output, which hides every other open
+// error in case it names a path (#441's acceptance), so it never quotes
+// stored text that could be one: a planted element ID that is a path stays
+// out, and the puck and the reason stay in. (A refused attachment name is
+// left out by its format, which numbers the file instead.)
+func TestRemoveCanvasErrorsQuoteNoStoredPath(t *testing.T) {
+	ids := canvasFixtureIDs(t)
+	for _, test := range []struct {
+		name, private, reason string
+		plant                 func(*sql.DB)
+	}{
+		{"an element ID", "/srv/example/private signet", "invalid character", func(db *sql.DB) {
+			if _, err := db.Exec("INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES (?, ?, 1, 1, 0, ?, 1)",
+				ids["block:two-old:0"], "/srv/example/private signet", "{not json"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path, raw := rawFixture(t)
+			test.plant(raw)
+			raw.Close()
+			_, _, err := removeCanvas(t, path)
+			if err == nil || !strings.Contains(err.Error(), "schema step 13: puck "+ids["puck:two-old"]+": ") || !strings.Contains(err.Error(), test.reason) {
+				t.Fatalf("run: %v", err)
+			}
+			if strings.Contains(err.Error(), "example") {
+				t.Fatalf("the error quotes the planted path: %v", err)
+			}
+			if rawCount(t, path, "SELECT count(*) FROM pucks") == 0 || rawCount(t, path, "SELECT count(*) FROM attachments") != 0 {
+				t.Error("a refused run changed the signet")
+			}
+		})
+	}
+}
+
+func TestStepID(t *testing.T) {
+	for id, want := range map[string]string{
+		"puck-01JZ8Q0000000000000000000": "puck-01JZ8Q0000000000000000000",
+		"img_a-1":                        "img_a-1",
+		"/srv/example/x":                "(an ID of an unexpected shape)",
+		"":                               "(an ID of an unexpected shape)",
+		strings.Repeat("a", 129):         "(an ID of an unexpected shape)",
+	} {
+		if got := stepID(id); got != want {
+			t.Errorf("stepID(%q) = %q, want %q", id, got, want)
+		}
+	}
+}

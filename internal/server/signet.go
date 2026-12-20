@@ -21,6 +21,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // signet owns one signet.db. Its mutex serializes memory work; the backup
@@ -109,7 +110,13 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// server device is read.
 	probe, err := memory.OpenDB(sc.Database, opts)
 	if err != nil {
-		// The error may name the path, which the configuration keeps private.
+		// A schema step's refusal names rows and IDs, never a path, and says
+		// which step and item stopped the upgrade (#441).
+		if step := (sqlstore.StepError{}); errors.As(err, &step) {
+			return nil, fmt.Errorf("signet %s: cannot upgrade its database: %v", sc.Slug, step)
+		}
+		// Any other error may name the path, which the configuration keeps
+		// private.
 		return nil, fmt.Errorf("signet %s: cannot open its database", sc.Slug)
 	}
 	device, err := probe.DB().Meta(bg, "server_device_id")

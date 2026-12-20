@@ -180,8 +180,10 @@ func Create(ctx context.Context, path string, k Kind, init func(context.Context,
 	return CreateAt(ctx, path, k, k.version(), init, nil)
 }
 
-// StepError is a schema step's failure over rows CreateAt loaded: Step is
-// the step's number, counting from 1.
+// StepError is a schema step's failure, in an upgrade or over rows
+// CreateAt loaded: Step is the step's number, counting from 1. A step gets
+// only its transaction, never a path, so its text names rows and IDs, and
+// a server may show it where it hides other open errors.
 type StepError struct {
 	Step int
 	Err  error
@@ -394,9 +396,9 @@ func (d *DB) upgrade(ctx context.Context, k Kind, from int) error {
 	if err := d.snapshot(ctx, snapshot); err != nil {
 		return fmt.Errorf("snapshot before upgrade: %w", err)
 	}
-	for _, step := range k.Steps[from:] {
+	for i, step := range k.Steps[from:] {
 		if err := step(ctx, tx); err != nil {
-			return err
+			return StepError{Step: from + i + 1, Err: err}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", k.version())); err != nil {

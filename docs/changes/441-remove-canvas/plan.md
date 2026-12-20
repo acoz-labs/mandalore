@@ -583,6 +583,21 @@ push C step 5, push D step 6.
    docs, the design banners, repository lessons, the 4.0.0 release notes
    and `VERSION`.
 
+7. **Pre-release fix (acceptance on the 4.0.0 candidate).** Acceptance
+   stopped the release before anything was published, with two findings:
+   - A refused step 13 reached `mandalore serve` only as "cannot open its
+     database", because the server hides every open error in case it names
+     a path. An in-place upgrade now wraps a step's failure in `StepError`,
+     as import does, and the server shows a `StepError`'s text. Every
+     step's errors were checked: they are fixed text, numbers, constant
+     table names, wrapped SQLite or JSON errors, and stored IDs, which a
+     step now prints only when they have an ID's shape. A refused
+     attachment name is numbered, not quoted.
+   - 3.8.0's last droid health line, which counts the removed piece class,
+     showed in `signet_status` until the hourly droid task ran. Start now
+     drops a current task's health row in 3.x's canvas words, with its
+     schedule row, so the task runs on the first tick and rewrites it.
+
 If the work departs from this plan, `plan.md` changes in the same PR.
 
 ## Risks

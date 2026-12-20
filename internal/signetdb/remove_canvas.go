@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -51,6 +52,24 @@ const (
 // 4.0 server refuses to label or revert a 3.x board piece. Health leaves
 // jobs failed with it out of its count of failures.
 const RemovedIn4Reason = "the canvas was removed in 4.0"
+
+// stepID is a stored ID as a schema step's error shows it. Every ID a
+// release wrote has this shape; anything else, which only a hand-edited
+// signet holds, could be any text, a path among them, and a server shows
+// a step's error where it hides other open errors.
+func stepID(id string) string {
+	if stepIDPattern.MatchString(id) {
+		return id
+	}
+	return "(an ID of an unexpected shape)"
+}
+
+var stepIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// RemovedCanvasWords match text a 3.x build wrote about the canvas 4.0
+// removed, such as a health message that still counts puck pieces: the
+// server drops such a row at start so its task rewrites it.
+var RemovedCanvasWords = regexp.MustCompile(`(?i)\b(pucks?|boards?|canvas)\b`)
 
 // RemovedPieceClass is the search class of a board's text pieces, which a
 // findability job's inputs from before 4.0 can still name.
@@ -140,14 +159,15 @@ func RemoveCanvas(ctx context.Context, tx *sql.Tx) (RemoveCanvasCounts, error) {
 		for _, p := range pucks {
 			files, images, sources, err := convertPuck(ctx, tx, p)
 			if err != nil {
-				return counts, fmt.Errorf("puck %s: %w", p.id, err)
+				return counts, fmt.Errorf("puck %s: %w", stepID(p.id), err)
 			}
-			for _, f := range files {
+			for i, f := range files {
 				if err := checkCanvasName(f.name); err != nil {
-					return counts, fmt.Errorf("puck %s: attachment name %q: %w", p.id, f.name, err)
+					// The name itself stays out: it may be the path it was refused as.
+					return counts, fmt.Errorf("puck %s: its file %d's name: %w", stepID(p.id), i+1, err)
 				}
 				if err := insertCanvasFile(ctx, tx, p.scope, writeID, at, f); err != nil {
-					return counts, fmt.Errorf("puck %s: %w", p.id, err)
+					return counts, fmt.Errorf("puck %s: %w", stepID(p.id), err)
 				}
 			}
 			entry := journalID()
@@ -540,7 +560,7 @@ func convertBoard(ctx context.Context, tx *sql.Tx, blockID, stem string, split m
 		e := element{id: id}
 		if err := json.Unmarshal([]byte(raw), &e.raw); err != nil {
 			rows.Close()
-			return out, fmt.Errorf("board %s element %s: %w", blockID, id, err)
+			return out, fmt.Errorf("board %s element %s: %w", stepID(blockID), stepID(id), err)
 		}
 		_ = json.Unmarshal(e.raw["index"], &e.index)
 		els = append(els, e)
@@ -666,7 +686,7 @@ func convertBoard(ctx context.Context, tx *sql.Tx, blockID, stem string, split m
 		return out, err
 	}
 	if len(data) > canvasFileBytes {
-		return out, fmt.Errorf("board %s is %d bytes without its images, over the %d-byte limit", blockID, len(data), canvasFileBytes)
+		return out, fmt.Errorf("board %s is %d bytes without its images, over the %d-byte limit", stepID(blockID), len(data), canvasFileBytes)
 	}
 	out.file.data = data
 	return out, nil
