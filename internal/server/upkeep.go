@@ -317,6 +317,17 @@ func (s *Server) dropStale(ctx context.Context, tasks []upkeep.Task) error {
 			if _, err := s.upkeep.DB.Writer.ExecContext(ctx, "DELETE FROM health WHERE signet_slug = ? AND check_name = ?", h.Scope, h.Check); err != nil {
 				return err
 			}
+			continue
+		}
+		// 3.x's droid row counts a removed piece class and would show it
+		// until the hourly droid next ran. It goes with its schedule row,
+		// so the droid is due at once and rewrites it on the first tick.
+		if h.Check == "droid" && signetdb.Is3xDroidHealth(h.Message) {
+			for _, q := range []string{"DELETE FROM health WHERE signet_slug = ? AND check_name = ?", "DELETE FROM jobs_schedule WHERE signet_slug = ? AND task = ?"} {
+				if _, err := s.upkeep.DB.Writer.ExecContext(ctx, q, h.Scope, h.Check); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	scheduled, err := s.upkeep.DB.Reader.QueryContext(ctx, "SELECT task, signet_slug FROM jobs_schedule")

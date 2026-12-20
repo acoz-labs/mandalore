@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -52,6 +53,32 @@ const (
 // jobs failed with it out of its count of failures.
 const RemovedIn4Reason = "the canvas was removed in 4.0"
 
+// stepID is a stored ID as a schema step's error shows it. Every ID a
+// release wrote has this shape; anything else, which only a hand-edited
+// signet holds, could be any text, a path among them, and a server shows
+// a step's error where it hides other open errors.
+func stepID(id string) string {
+	if stepIDPattern.MatchString(id) {
+		return id
+	}
+	return "(an ID of an unexpected shape)"
+}
+
+var stepIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// RemovedTools are the tools 4.0 removed with the canvas. A server's
+// observations kept from 3.x (14 days of calls) can still name them; 4.0
+// records no call to a tool it doesn't serve.
+var RemovedTools = []string{"puck_save", "puck_render"}
+
+// Is3xDroidHealth reports whether a droid health message is 3.x's, which
+// counts the removed piece class: the server drops that row at start so
+// the droid rewrites it. Only that clause matches, not owner-chosen text
+// such as a backup destination's name in another task's row.
+func Is3xDroidHealth(message string) bool {
+	return strings.Contains(message, " puck pieces unlabelled")
+}
+
 // RemovedPieceClass is the search class of a board's text pieces, which a
 // findability job's inputs from before 4.0 can still name.
 const RemovedPieceClass = "puck"
@@ -78,6 +105,7 @@ type canvasBlock struct {
 // canvasFile is an attachment the step makes.
 type canvasFile struct {
 	id, name, media string
+	from            string // what the file holds, as a refused name's error says it
 	data            []byte
 	text            *string
 	hash            string // a blob already stored, used instead of data
@@ -140,14 +168,15 @@ func RemoveCanvas(ctx context.Context, tx *sql.Tx) (RemoveCanvasCounts, error) {
 		for _, p := range pucks {
 			files, images, sources, err := convertPuck(ctx, tx, p)
 			if err != nil {
-				return counts, fmt.Errorf("puck %s: %w", p.id, err)
+				return counts, fmt.Errorf("puck %s: %w", stepID(p.id), err)
 			}
 			for _, f := range files {
 				if err := checkCanvasName(f.name); err != nil {
-					return counts, fmt.Errorf("puck %s: attachment name %q: %w", p.id, f.name, err)
+					// The name itself stays out: it may be the path it was refused as.
+					return counts, fmt.Errorf("puck %s: the name for its %s: %w", stepID(p.id), f.from, err)
 				}
 				if err := insertCanvasFile(ctx, tx, p.scope, writeID, at, f); err != nil {
-					return counts, fmt.Errorf("puck %s: %w", p.id, err)
+					return counts, fmt.Errorf("puck %s: %w", stepID(p.id), err)
 				}
 			}
 			entry := journalID()
@@ -345,7 +374,7 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 		md.WriteString(" The puck was archived.")
 	}
 	md.WriteString("\n")
-	mdFile := canvasFile{id: NewID("att"), name: p.stem + ".md", media: "text/markdown; charset=utf-8"}
+	mdFile := canvasFile{id: NewID("att"), from: "Markdown file", name: p.stem + ".md", media: "text/markdown; charset=utf-8"}
 	split := map[string]*canvasFile{} // image attachments by fileId, shared by the puck's boards
 	var boards []canvasFile
 	cited := map[string]bool{}
@@ -372,6 +401,7 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 				return nil, 0, 0, err
 			}
 			board.file.id, board.file.name, board.file.media = NewID("att"), name, "application/vnd.excalidraw+json"
+			board.file.from = "board " + stepID(b.id)
 			boards = append(boards, board.file)
 			fmt.Fprintf(&md, "\n## Board %s%s\n\nSaved as %s.\n", b.id, retired, name)
 			if len(board.text) > 0 {
@@ -463,7 +493,7 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 		base := p.stem + " source " + src.id
 		switch {
 		case src.blob.Valid:
-			f := canvasFile{id: NewID("att"), name: base + canvasExtension(src.media.String), media: src.media.String, hash: src.blob.String}
+			f := canvasFile{id: NewID("att"), from: "copy of chain code " + stepID(src.id), name: base + canvasExtension(src.media.String), media: src.media.String, hash: src.blob.String}
 			if f.media == "" {
 				f.media = "application/octet-stream"
 			}
@@ -473,7 +503,7 @@ func convertPuck(ctx context.Context, tx *sql.Tx, p *canvasPuck) (files []canvas
 			copies = append(copies, f)
 		case src.text.Valid:
 			t := src.text.String
-			copies = append(copies, canvasFile{id: NewID("att"), name: base + ".txt", media: "text/plain; charset=utf-8", data: []byte(t), text: &t})
+			copies = append(copies, canvasFile{id: NewID("att"), from: "copy of chain code " + stepID(src.id), name: base + ".txt", media: "text/plain; charset=utf-8", data: []byte(t), text: &t})
 		default:
 			unattached = append(unattached, src)
 		}
@@ -540,7 +570,7 @@ func convertBoard(ctx context.Context, tx *sql.Tx, blockID, stem string, split m
 		e := element{id: id}
 		if err := json.Unmarshal([]byte(raw), &e.raw); err != nil {
 			rows.Close()
-			return out, fmt.Errorf("board %s element %s: %w", blockID, id, err)
+			return out, fmt.Errorf("board %s element %s: %w", stepID(blockID), stepID(id), err)
 		}
 		_ = json.Unmarshal(e.raw["index"], &e.index)
 		els = append(els, e)
@@ -636,7 +666,7 @@ func convertBoard(ctx context.Context, tx *sql.Tx, blockID, stem string, split m
 	// elements that use it.
 	for _, im := range imgs {
 		if split[im.id] == nil {
-			split[im.id] = &canvasFile{id: NewID("att"), name: stem + " image " + im.id + imageExtension(im.media), media: im.media, hash: im.hash}
+			split[im.id] = &canvasFile{id: NewID("att"), from: "image " + stepID(im.id), name: stem + " image " + im.id + imageExtension(im.media), media: im.media, hash: im.hash}
 		}
 		out.split = append(out.split, im.id)
 	}
@@ -666,7 +696,7 @@ func convertBoard(ctx context.Context, tx *sql.Tx, blockID, stem string, split m
 		return out, err
 	}
 	if len(data) > canvasFileBytes {
-		return out, fmt.Errorf("board %s is %d bytes without its images, over the %d-byte limit", blockID, len(data), canvasFileBytes)
+		return out, fmt.Errorf("board %s is %d bytes without its images, over the %d-byte limit", stepID(blockID), len(data), canvasFileBytes)
 	}
 	out.file.data = data
 	return out, nil

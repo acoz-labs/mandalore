@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -241,4 +243,108 @@ func TestServerStartsOnA3xSignetWithPucks(t *testing.T) {
 	if _, err := store.DB().SweepBlobs(context.Background()); err != nil {
 		t.Errorf("a blob sweep after the upgrade: %v", err)
 	}
+}
+
+// A 3.x server left its last droid line in server.db, counting puck
+// pieces; the droid task runs hourly, so signet_status showed the removed
+// canvas for up to an hour after the upgrade (#441's acceptance), as the
+// installation's fit did with 3.x's calls to the removed tools and the
+// removed show duty's sighting, which signet_status now leaves out. Start
+// drops that row with its schedule, and keeps every other row, even one
+// whose text holds an owner-chosen name such as a destination "board-nas".
+func TestStartDropsA3xHealthLine(t *testing.T) {
+	const old = "0 jobs queued (0 new), 0 leased, 0 puck pieces unlabelled, 0 attachment pieces unlabelled, 0 chain-code pieces unlabelled"
+	plant := func(t *testing.T, s *Server) string {
+		t.Helper()
+		slug := s.signets["/mcp"].config.Slug
+		far := time.Now().Add(time.Hour).UnixNano()
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, 'droid', 'ok', 1, 1, ?)", []any{slug, old}},
+			{"INSERT INTO jobs_schedule (task, signet_slug, next_run_at) VALUES ('droid', ?, ?)", []any{slug, far}},
+			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, ?, 'ok', 1, 1, 'last upload to board-nas finished')", []any{slug, taskDatabaseCheck}},
+			{"INSERT INTO jobs_schedule (task, signet_slug, next_run_at) VALUES (?, ?, ?)", []any{taskDatabaseCheck, slug, far}},
+		} {
+			if _, err := s.upkeep.DB.Writer.Exec(q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return slug
+	}
+	t.Run("the rows start drops", func(t *testing.T) {
+		s := unstartedServer(t, "health")
+		slug := plant(t, s)
+		if err := s.dropStale(context.Background(), s.tasks()); err != nil {
+			t.Fatal(err)
+		}
+		count := func(q, task string) (n int) {
+			if err := s.upkeep.DB.Reader.QueryRow(q, slug, task).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		health := "SELECT count(*) FROM health WHERE signet_slug = ? AND check_name = ?"
+		schedule := "SELECT count(*) FROM jobs_schedule WHERE signet_slug = ? AND task = ?"
+		if count(health, "droid") != 0 || count(schedule, "droid") != 0 {
+			t.Error("the 3.x droid line or its schedule survived start")
+		}
+		if count(health, taskDatabaseCheck) != 1 || count(schedule, taskDatabaseCheck) != 1 {
+			t.Error("start dropped another task's row")
+		}
+		var since int64
+		if err := s.upkeep.DB.Reader.QueryRow("SELECT since FROM health WHERE signet_slug = ? AND check_name = ?", slug, taskDatabaseCheck).Scan(&since); err != nil || since != 1 {
+			t.Errorf("the kept row's since: %d %v", since, err)
+		}
+	})
+	t.Run("signet_status right after start", func(t *testing.T) {
+		s, err := newServer(testConfig(t, testfixture.NewServerSignet(t, "status")), io.Discard, fastTiming)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slug := plant(t, s)
+		// 3.8.0's observations of the calling installation (r1): calls and
+		// errors for the removed tools, kept 14 days, and the removed show
+		// duty's sighting, kept 90; beside each, one 4.0 still has.
+		now := time.Now()
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{"INSERT INTO client_observations VALUES ('r1', ?, ?, 'puck_save', '', 3, 1), ('r1', ?, ?, 'puck_render', '', 2, 1), ('r1', ?, ?, 'search', '', 4, 0)",
+				[]any{slug, now.UTC().Format(time.DateOnly), slug, now.UTC().Format(time.DateOnly), slug, now.UTC().Format(time.DateOnly)}},
+			{"INSERT INTO installation_duties VALUES ('r1', ?, 'show', ?, 0), ('r1', ?, 'decision', ?, 0)", []any{slug, now.UnixNano(), slug, now.UnixNano()}},
+		} {
+			if _, err := s.state.DB.Writer.Exec(q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		startUntilCleanup(t, context.Background(), s)
+		h := httptest.NewServer(s.Handler())
+		t.Cleanup(h.Close)
+		st := okResult(t, connect(t, h, "/mcp", readToken), "signet_status", map[string]any{})
+		raw, _ := json.Marshal(st)
+		if strings.Contains(string(raw), "puck pieces") {
+			t.Fatalf("signet_status after the upgrade still shows 3.x's droid line: %s", raw)
+		}
+		var fit struct {
+			Installation InstallationFit `json:"installation"`
+		}
+		if err := json.Unmarshal(raw, &fit); err != nil {
+			t.Fatal(err)
+		}
+		f := fit.Installation
+		_, saveCalls := f.Calls["puck_save"]
+		_, renderCalls := f.Calls["puck_render"]
+		_, saveErrors := f.Errors["puck_save"]
+		_, renderErrors := f.Errors["puck_render"]
+		_, show := f.DutiesLastSeen["show"]
+		if saveCalls || renderCalls || saveErrors || renderErrors || show {
+			t.Errorf("the fit shows 3.x canvas activity: %s", raw)
+		}
+		if _, decision := f.DutiesLastSeen["decision"]; f.Calls["search"] != 4 || !decision {
+			t.Errorf("the fit lost 4.0's own observations: %s", raw)
+		}
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -478,6 +480,12 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 	if err != nil {
 		return api.Failure("store.unavailable", "Cannot read observations.", true)
 	}
+	// Counts kept from 3.x for the tools 4.0 removed, and sightings of
+	// duties the Creed no longer lists, stay out (#441's criterion 1); they
+	// age out of server.db on their own.
+	for _, m := range []map[string]int{calls, errs} {
+		maps.DeleteFunc(m, func(name string, _ int) bool { return slices.Contains(signetdb.RemovedTools, name) })
+	}
 	fit := InstallationFit{CurrentCreed: creed.Version, Calls: calls, Errors: errs, DutiesObserved: []string{}, DutiesMissing: []string{},
 		Notice: "Counts of calls by tool and memory_context event over the last 14 days, and when each duty was last seen; nothing of what was sent."}
 	fit.CreedVersion, fit.CreedReadAt = srv.observations.fitted(ctx, srv.state, key, s.config.Slug)
@@ -485,6 +493,9 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 	if fit.DutiesLastSeen, err = srv.observations.dutiesSeen(ctx, srv.state, key, s.config.Slug); err != nil {
 		return api.Failure("store.unavailable", "Cannot read observations.", true)
 	}
+	maps.DeleteFunc(fit.DutiesLastSeen, func(id string, _ DutySeen) bool {
+		return !slices.ContainsFunc(creed.Duties, func(d creed.Duty) bool { return d.ID == id })
+	})
 	since := srv.now().Add(-observeWindow).UnixNano()
 	for _, d := range creed.Duties {
 		last, ok := fit.DutiesLastSeen[d.ID]

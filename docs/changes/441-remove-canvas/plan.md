@@ -583,6 +583,31 @@ push C step 5, push D step 6.
    docs, the design banners, repository lessons, the 4.0.0 release notes
    and `VERSION`.
 
+7. **Pre-release fix (acceptance on the 4.0.0 candidate).** Acceptance
+   stopped the release before anything was published, with two findings:
+   - A refused step 13 reached `mandalore serve` only as "cannot open its
+     database", because the server hides every open error in case it names
+     a path. An in-place upgrade now wraps a step's failure in `StepError`,
+     as import does, and the server shows a `StepError`'s text. Every
+     step's errors were checked: they are fixed text, numbers, constant
+     table names, wrapped SQLite or JSON errors, and stored IDs, which a
+     step now prints only when they have an ID's shape. A refused
+     attachment name isn't quoted; the error says what the file holds
+     (the Markdown file, a board, an image or a chain code's copy, by
+     ID). `mandalore adopt`'s open, which can upgrade too, reports a
+     step's refusal the same way.
+   - 3.8.0's last droid health line, which counts the removed piece class,
+     showed in `signet_status` until the hourly droid task ran. Start now
+     drops that one row, matched by its 3.x clause, with its schedule row,
+     so the droid runs on the first tick and rewrites it. Other rows,
+     whose text can hold owner-chosen names, are never matched. The
+     calling installation's fit in `signet_status` likewise leaves out
+     3.x's call and error counts for the removed tools (kept 14 days)
+     and sightings of duties the Creed no longer lists, such as show
+     (kept 90 days), when it reads them; they age out of `server.db`.
+   - The new failed-upgrade test (`cmd/mandalore/serve_upgrade_test.go`)
+     joins criterion 7's exclusions, beside the other 3.x upgrade tests.
+
 If the work departs from this plan, `plan.md` changes in the same PR.
 
 ## Risks
@@ -850,6 +875,7 @@ synthetic.
     ':!internal/memory/schema_upgrade_test.go' ':!internal/memory/drop_todos_test.go' ':!internal/backup/upgrade_drill_test.go' \
     ':!internal/droid/upgrade_test.go' ':!internal/droid/canvas_removal_test.go' \
     ':!internal/portable/canvas_import_test.go' ':!internal/server/route_removal_test.go' \
+    ':!cmd/mandalore/serve_upgrade_test.go' \
     ':!bin/puck-migration-fixture' ':!bin/canvas-removal-fixture' \
     ':!internal/extract/testdata/pages/divsoup-bread.html' \
     ':!internal/creed/creed_test.go' ':!internal/server/testdata/prime-from-base.golden' \

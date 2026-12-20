@@ -452,7 +452,7 @@ func TestIsEnvironment(t *testing.T) {
 		{"an expired context", context.DeadlineExceeded, true},
 		{"a read-only database", readOnly, true},
 		{"a bad query", refused, false},
-		{"a step's own refusal", errors.New("puck puck-x: a name the attachment rules refuse"), false},
+		{"a step's own refusal", errors.New("item x-1: a name the attachment rules refuse"), false},
 	} {
 		if c.err == nil {
 			t.Fatalf("%s: no error to test", c.name)

@@ -21,6 +21,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // signet owns one signet.db. Its mutex serializes memory work; the backup
@@ -101,6 +102,17 @@ type timing struct {
 // a tool call never stalls long behind one.
 const serverWriteWait = time.Second
 
+// openError is what an open that may upgrade the signet reports. A schema
+// step's refusal names rows and IDs, never a path, and says which step and
+// item stopped the upgrade (#441). Any other error may name the path,
+// which the configuration keeps private.
+func openError(slug string, err error) error {
+	if step := (sqlstore.StepError{}); errors.As(err, &step) {
+		return fmt.Errorf("signet %s: cannot upgrade its database: %v", slug, step)
+	}
+	return fmt.Errorf("signet %s: cannot open its database", slug)
+}
+
 func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Logger, t timing) (*signet, error) {
 	// Machine-local state (adoption staging, foundling connections) lives
 	// beside the database, in signet.db.local.
@@ -109,8 +121,7 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	// server device is read.
 	probe, err := memory.OpenDB(sc.Database, opts)
 	if err != nil {
-		// The error may name the path, which the configuration keeps private.
-		return nil, fmt.Errorf("signet %s: cannot open its database", sc.Slug)
+		return nil, openError(sc.Slug, err)
 	}
 	device, err := probe.DB().Meta(bg, "server_device_id")
 	probe.Close()

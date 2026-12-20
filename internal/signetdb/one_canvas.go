@@ -194,7 +194,7 @@ func OneCanvas(ctx context.Context, tx *sql.Tx) (OneCanvasCounts, error) {
 		p := pucks[id]
 		var seq int64
 		if err := tx.QueryRowContext(ctx, "UPDATE puck_sequences SET seq = seq + 1 WHERE puck_id = ? RETURNING seq", id).Scan(&seq); err != nil {
-			return counts, fmt.Errorf("puck %s's sequence: %w", id, err)
+			return counts, fmt.Errorf("puck %s's sequence: %w", stepID(id), err)
 		}
 		if archive[id] {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO puck_versions (version_id, puck_id, parent_id, title, archived, write_id) VALUES (?, ?, ?, ?, 1, ?)",
@@ -250,7 +250,7 @@ func OneCanvas(ctx context.Context, tx *sql.Tx) (OneCanvasCounts, error) {
 		if canvases[id] && len(retire[id]) > 0 {
 			n, err := carryCitations(ctx, tx, board, addBoard[id], retire[id], seq, writeID)
 			if err != nil {
-				return counts, fmt.Errorf("puck %s's citations: %w", id, err)
+				return counts, fmt.Errorf("puck %s's citations: %w", stepID(id), err)
 			}
 			counts.CitationsCarried += n
 		}
