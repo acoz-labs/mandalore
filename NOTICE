@@ -32,10 +32,6 @@ licence file ships with its source in the Go module cache and applies):
   zstd/internal/xxhash under MIT (its LICENSE.txt).
 - golang.org/x/net (the HTML5 parser for text extraction from fetched
   pages, attachments and bookmarks): BSD-3-Clause.
-- golang.org/x/image (WebP headers for board images; the Go fonts, text
-  and image scaling for the board renderer): BSD-3-Clause.
-- github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef (stroking
-  and filling for the board renderer): BSD-3-Clause.
 - github.com/klippa-app/go-pdfium v1.21.5 (PDF text for chain codes and
   attachments): MIT. It embeds PDFium (https://pdfium.googlesource.com/pdfium)
   compiled to WebAssembly: BSD-3-Clause and Apache-2.0, with the third-party
@@ -47,35 +43,11 @@ licence file ships with its source in the Go module cache and applies):
 - golang.org/x/net's charset detection and golang.org/x/text (decoding pages
   in legacy charsets): BSD-3-Clause.
 
-The puck page's board (internal/holotable/assets/excalidraw), bundled by
-bin/vendor-holotable from web/holotable/package-lock.json:
-
-- Excalidraw (@excalidraw/excalidraw 0.18.1,
-  https://github.com/excalidraw/excalidraw): MIT, with its fonts:
-  Excalifont, Virgil, Xiaolai, Nunito, Lilita One, Liberation Sans,
-  Cascadia Code and Assistant under the SIL Open Font License 1.1, and
-  Comic Shanns under MIT.
-- React and React DOM 18.3.1 and scheduler 0.23.2: MIT.
-- Bundled with them, MIT unless noted: @babel/runtime,
-  @braintree/sanitize-url, @excalidraw/laser-pointer, @floating-ui (core,
-  dom, react-dom, utils), @radix-ui (primitive, react-arrow,
-  react-collection, react-compose-refs, react-context, react-direction,
-  react-dismissable-layer, react-focus-guards, react-focus-scope,
-  react-id, react-popover, react-popper, react-portal, react-presence,
-  react-primitive, react-roving-focus, react-slot, react-tabs,
-  react-use-callback-ref, react-use-controllable-state,
-  react-use-escape-keydown, react-use-layout-effect,
-  react-use-size), aria-hidden, browser-fs-access (Apache-2.0),
-  canvas-roundrect-polyfill, clsx, crc-32 (Apache-2.0), detect-node-es,
-  es6-promise-pool, fractional-indexing (CC0-1.0), fuzzy, get-nonce,
-  hachure-fill, image-blob-reduce, jotai, jotai-scope, lodash.debounce,
-  lodash.throttle, nanoid, open-color, pako (MIT and Zlib),
-  path-data-parser, perfect-freehand, pica, png-chunk-text,
-  png-chunks-encode, png-chunks-extract, points-on-curve, points-on-path,
-  react-remove-scroll, react-remove-scroll-bar, react-style-singleton,
-  roughjs, sliced, tslib (0BSD), tunnel-rat, use-callback-ref,
-  use-sidecar, use-sync-external-store, zustand. bin/vendor-holotable
-  prints each with its version and licence.
+Fonts used only to print the PDF extraction test pages
+(internal/extract/testdata/pages/gen/print/fonts): Assistant 3.000,
+regular and bold, under the SIL Open Font License 1.1, with its copyright
+notice and licence text in OFL.txt beside them. The printed test PDFs
+embed subsets of it.
 
 Runtime dependencies the operator supplies, not distributed with Mandalore
 (bin/fetch-embedder downloads them, pinned by SHA-256):

@@ -104,10 +104,6 @@ const (
 	firstDrill = time.Hour
 )
 
-// taskBoardText rebuilds the search pieces of boards whose edits have
-// settled (#419; searchindex.BoardTextSettle).
-const taskBoardText = "board text"
-
 // taskDatabaseCheck is a database's integrity check. A signet's also
 // validates its whole graph, which a save no longer does (#301), so it runs
 // daily and at every server start.
@@ -163,16 +159,6 @@ func (s *Server) tasks() []upkeep.Task {
 			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("marked %d, cleared %d, deleted %d blobs", r.Marked, r.Cleared, r.Deleted)}
 		})
 		add("search index", slug, daily, true, func(ctx context.Context) *upkeep.Result { return s.indexUpkeep(ctx, g) })
-		add(taskBoardText, slug, time.Minute, false, func(context.Context) *upkeep.Result {
-			// Under the signet's lock, as any background write (#407).
-			g.mu.Lock()
-			err := g.memory.FlushBoardText(s.now())
-			g.mu.Unlock()
-			if err != nil {
-				return &upkeep.Result{State: serverdb.HealthWarn, Message: "changed boards' search text couldn't be rebuilt"}
-			}
-			return &upkeep.Result{State: serverdb.HealthOK, Message: "boards' search text is current to their settled edits"}
-		})
 		add("droid", slug, hourly, false, func(ctx context.Context) *upkeep.Result { return s.droidUpkeep(ctx, g) })
 		add("adoption runs", slug, daily, false, func(ctx context.Context) *upkeep.Result {
 			n, err := store.PruneAdoptionRuns(s.now().UTC().AddDate(0, 0, -adoptionRunDays).UnixNano())
@@ -596,8 +582,8 @@ func (s *Server) droidUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		// Only until the one-time step has run (#415).
 		open = fmt.Sprintf(", %d proposals open", b.Open)
 	}
-	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased%s, %d puck pieces unlabelled, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
-		b.Queued, fresh, b.Leased, open, b.Unlabelled, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
+	msg := fmt.Sprintf("%d jobs queued (%d new), %d leased%s, %d attachment pieces unlabelled, %d chain-code pieces unlabelled",
+		b.Queued, fresh, b.Leased, open, b.UnlabelledByClass["attachment"], b.UnlabelledByClass["chaincode"])
 	if b.LinkHeldBack > 0 {
 		msg += fmt.Sprintf(", %d records held back from link jobs after two failed jobs", b.LinkHeldBack)
 	}

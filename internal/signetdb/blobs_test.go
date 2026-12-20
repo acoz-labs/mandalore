@@ -47,12 +47,8 @@ func present(t *testing.T, s *Store, hash string) bool {
 	return err == nil
 }
 
-// referencing rows for each kind of liveness
-const (
-	scopeRow = "INSERT INTO attachments (attachment_id, scope, created_write) SELECT 'att-one', scope, '$W' FROM scopes"
-	puckRows = "INSERT INTO pucks (puck_id, scope, created_write) SELECT 'puck-one', scope, '$W' FROM scopes; " +
-		"INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES ('blk-one', 'puck-one', 'board', '$W')"
-)
+// scopeRow is an attachment row for an attachment version to name a blob.
+const scopeRow = "INSERT INTO attachments (attachment_id, scope, created_write) SELECT 'att-one', scope, '$W' FROM scopes"
 
 func TestBlobReadAndDeduplicate(t *testing.T) {
 	s := newStore(t, Options{})
@@ -82,24 +78,16 @@ func TestBlobSizeLimit(t *testing.T) {
 func TestSweepKeepsLiveAndRecentAndDeletesOld(t *testing.T) {
 	c := &clock{offset: -31 * day}
 	s := newStore(t, Options{Now: c.now})
-	attached, coded, removed, drawn, erased, recent, old :=
-		put(t, s, "attached"), put(t, s, "coded"), put(t, s, "removed"), put(t, s, "drawn"), put(t, s, "erased"), put(t, s, "recent"), put(t, s, "old")
+	attached, coded, removed, recent, old :=
+		put(t, s, "attached"), put(t, s, "coded"), put(t, s, "removed"), put(t, s, "recent"), put(t, s, "old")
 	exec(t, s, scopeRow,
 		"INSERT INTO attachment_versions (version_id, attachment_id, name, media_type, blob_sha256, write_id) VALUES ('atv-one', 'att-one', 'a.txt', 'text/plain', '"+attached+"', '$W')",
 		"INSERT INTO chaincodes (chaincode_id, kind, title, origin, blob_sha256, created_write) VALUES ('chc-live', 'file', 't', 'supplied', '"+coded+"', '$W')",
 		"INSERT INTO chaincodes (chaincode_id, kind, title, origin, blob_sha256, created_write) VALUES ('chc-gone', 'file', 't', 'supplied', '"+removed+"', '$W')",
 		"INSERT INTO chaincode_removals (chaincode_id, reason, write_id) VALUES ('chc-gone', 'requested', '$W')")
-	for _, q := range strings.Split(puckRows, "; ") {
-		exec(t, s, q)
-	}
-	exec(t, s,
-		"INSERT INTO board_files (block_id, file_id, blob_sha256) VALUES ('blk-one', 'file-a', '"+drawn+"')",
-		"INSERT INTO board_files (block_id, file_id, blob_sha256) VALUES ('blk-one', 'file-b', '"+erased+"')",
-		`INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES ('blk-one', 'el-a', 1, 1, 0, '{"fileId":"file-a"}', 1)`,
-		`INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES ('blk-one', 'el-b', 2, 1, 1, '{"fileId":"file-b"}', 2)`)
 
-	// First sweep, 31 days ago: marks the four dead blobs, deletes nothing.
-	if r := sweep(t, s); r.Marked != 4 || r.Deleted != 0 {
+	// First sweep, 31 days ago: marks the three dead blobs, deletes nothing.
+	if r := sweep(t, s); r.Marked != 3 || r.Deleted != 0 {
 		t.Fatalf("first sweep %+v", r)
 	}
 	// "recent" is re-marked as if it died yesterday.
@@ -107,11 +95,11 @@ func TestSweepKeepsLiveAndRecentAndDeletesOld(t *testing.T) {
 		"INSERT INTO blob_unreferenced (sha256, since) VALUES ('"+recent+"', "+itoa(time.Now().Add(-day).UnixNano())+")")
 	c.offset = 0
 	writes := count(t, s, "SELECT count(*) FROM writes")
-	if r := sweep(t, s); r.Deleted != 3 {
+	if r := sweep(t, s); r.Deleted != 2 {
 		t.Fatalf("second sweep %+v", r)
 	}
-	for name, want := range map[string]bool{"attached": true, "coded": true, "drawn": true, "recent": true, "removed": false, "erased": false, "old": false} {
-		hash := map[string]string{"attached": attached, "coded": coded, "removed": removed, "drawn": drawn, "erased": erased, "recent": recent, "old": old}[name]
+	for name, want := range map[string]bool{"attached": true, "coded": true, "recent": true, "removed": false, "old": false} {
+		hash := map[string]string{"attached": attached, "coded": coded, "removed": removed, "recent": recent, "old": old}[name]
 		if present(t, s, hash) != want {
 			t.Errorf("%s present = %v, want %v", name, !want, want)
 		}
@@ -189,27 +177,6 @@ func TestReplaceCantRewriteABlob(t *testing.T) {
 	}
 }
 
-// An element restored and deleted again between two sweeps was live in
-// between, so its blob's old mark must not survive.
-func TestBoardImageUsedBetweenSweepsIsKept(t *testing.T) {
-	c := &clock{offset: -31 * day}
-	s := newStore(t, Options{Now: c.now})
-	hash := put(t, s, "image")
-	for _, q := range strings.Split(puckRows, "; ") {
-		exec(t, s, q)
-	}
-	exec(t, s,
-		"INSERT INTO board_files (block_id, file_id, blob_sha256) VALUES ('blk-one', 'file-a', '"+hash+"')",
-		`INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES ('blk-one', 'el-a', 1, 1, 1, '{"fileId":"file-a"}', 1)`)
-	sweep(t, s) // marked dead 31 days ago
-	c.offset = 0
-	exec(t, s, "UPDATE board_elements SET is_deleted = 0, version = 2 WHERE element_id = 'el-a'",
-		"UPDATE board_elements SET is_deleted = 1, version = 3 WHERE element_id = 'el-a'")
-	if r := sweep(t, s); r.Deleted != 0 || !present(t, s, hash) {
-		t.Fatalf("image swept on a stale mark: %+v", r)
-	}
-}
-
 func TestBlobStoredDirectlyAfterASweepLosesItsOldMark(t *testing.T) {
 	c := &clock{offset: -31 * day}
 	s := newStore(t, Options{Now: c.now})
@@ -224,21 +191,6 @@ func TestBlobStoredDirectlyAfterASweepLosesItsOldMark(t *testing.T) {
 	exec(t, s, "INSERT INTO blobs (sha256, size, data, created_at) VALUES ('"+hash+"', 7, CAST('returns' AS BLOB), 0)")
 	if r := sweep(t, s); r.Deleted != 0 || !present(t, s, hash) {
 		t.Fatalf("re-stored blob swept on its old mark: %+v", r)
-	}
-}
-
-func TestMalformedBoardElementDoesntBlockTheSweep(t *testing.T) {
-	c := &clock{offset: -31 * day}
-	s := newStore(t, Options{Now: c.now})
-	hash := put(t, s, "old")
-	for _, q := range strings.Split(puckRows, "; ") {
-		exec(t, s, q)
-	}
-	exec(t, s, `INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES ('blk-one', 'el-bad', 1, 1, 0, 'not json', 1)`)
-	sweep(t, s)
-	c.offset = 0
-	if r := sweep(t, s); r.Deleted != 1 || present(t, s, hash) {
-		t.Fatalf("sweep with a malformed element: %+v", r)
 	}
 }
 

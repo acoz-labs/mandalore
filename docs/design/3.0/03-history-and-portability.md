@@ -1,5 +1,10 @@
 # 3. History and portability
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 History moves from Git into the database's append-only tables; Git push
 backup is replaced by a continuous encrypted backup with a scheduled restore
 drill; and a whole signet can be exported to a portable archive and imported

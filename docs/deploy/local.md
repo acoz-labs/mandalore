@@ -114,14 +114,14 @@ and consent page in the browser on first use.
 
 ## 5. Open the owner's pages
 
-From 3.7, boards, chain codes, files and the Creed page open in your browser
+From 3.7, chain codes, files and the Creed page open in your browser
 behind your passkey, while agents keep working without a token. With the
 server running:
 
 1. Run `mandalore server owner enroll --config ~/.config/mandalore/server.json`
    and open the link it prints within 10 minutes. It saves a passkey for
    `localhost` and signs you in for 12 hours.
-2. Open the link an agent gives you (`http://localhost:8730/p/…`). Signed out,
+2. Open the link an agent gives you (`http://localhost:8730/c/…`). Signed out,
    it shows the sign-in page first.
 
 Until then, a tool result with a page link also carries a `link_note` saying
@@ -129,8 +129,8 @@ what is missing.
 
 **Run only servers you trust on `localhost`.** Browsers send a `localhost`
 cookie to every port, so any local server you open in the same browser
-receives your owner session. With it, that server can read and edit your
-boards as you until the session ends, even with `local_scope: read`. To end
+receives your owner session. With it, that server can open your chain
+codes and files as you until the session ends. To end
 every session, run `mandalore server owner enroll --replace --config FILE` and
 open the link it prints: registering the new passkey ends them.
 
@@ -242,7 +242,7 @@ down, no page opens anywhere, and agents are unaffected.
 
 Anyone your tailnet lets reach the address can see the sign-in and enrollment
 pages and your passkeys' credential IDs, which aren't secret and don't sign
-anyone in. They can't see boards, titles, files or whether a link is real. A
+anyone in. They can't see chain codes, titles, files or whether a link is real. A
 peer who keeps starting sign-ins can stop you signing in; sessions already
 signed in keep working. A peer can also load the server with requests, which can
 slow or interrupt your agents, since they use the same process. The remedies for

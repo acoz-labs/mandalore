@@ -798,11 +798,6 @@ func (b *sqliteStore) putRevision(r Revision) error {
 	if err := itemID(tx, r.RecordID, "record"); err != nil {
 		return err
 	}
-	if r.Puck != nil {
-		if err := putPuckRef(tx, r.ID, *r.Puck); err != nil {
-			return err
-		}
-	}
 	if r.cite != nil {
 		from := r.Supersedes
 		if r.cite.carryFrom != nil {
@@ -1487,6 +1482,23 @@ func (b *sqliteStore) refreshDerived(tx *signetdb.Tx, c committed) error {
 // item_ids and the search index) from its history, inside the caller's
 // transaction, as an import does after loading the history rows.
 func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
+	if err := RebuildRecordState(ctx, tx, signetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM item_ids"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs); err != nil {
+		return err
+	}
+	return searchindex.Rebuild(ctx, tx)
+}
+
+// RebuildRecordState fills record_state alone from the history, inside
+// the caller's transaction. It reads only revisions, visibility events,
+// moves and devices, which every schema import takes has, so an import
+// can run it before the later schema steps that read record_state.
+func RebuildRecordState(ctx context.Context, tx *sql.Tx, signetID string) error {
 	want, err := deriveStates(tx, signetID)
 	if err != nil {
 		return err
@@ -1500,13 +1512,7 @@ func RebuildDerived(ctx context.Context, tx *sql.Tx, signetID string) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM item_ids"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO item_ids (id, type) "+derivedItemIDs); err != nil {
-		return err
-	}
-	return searchindex.Rebuild(ctx, tx)
+	return nil
 }
 
 // ---- check --------------------------------------------------------------
@@ -1533,7 +1539,6 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 	UNION SELECT source_ref, 'source' FROM evidence_sources UNION SELECT entry_id, 'journal' FROM journal_entries
 	UNION SELECT label_id, 'label' FROM bounty_labels UNION SELECT event_id, 'visibility' FROM visibility_events
 	UNION SELECT move_id, 'move' FROM record_moves UNION SELECT revision_id, 'registration' FROM adoption_source_revisions
-	UNION SELECT puck_id, 'puck' FROM pucks UNION SELECT block_id, 'block' FROM puck_blocks
 	UNION SELECT attachment_id, 'attachment' FROM attachments
 	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes UNION SELECT item_id, 'adopted' FROM adopted_items`
 

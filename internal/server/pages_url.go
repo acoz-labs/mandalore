@@ -58,7 +58,7 @@ func (s *Server) pagesHandler() http.Handler {
 // fromAnotherSite reports whether another site's page made the browser send
 // this, other than by opening a link. Other tailnet hosts are the same site,
 // so the owner's cookie comes with it; the page could read nothing, but could
-// close the owner's event streams and hold a render place agents share. A
+// make the server work as the signed-in owner. A
 // frame's load is a navigation too, told apart by its destination. Browsers
 // set these headers, and page script can't.
 func fromAnotherSite(r *http.Request) bool {

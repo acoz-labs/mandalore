@@ -12,8 +12,7 @@ import (
 )
 
 // Chain codes (docs/design/3.0/12-chain-codes.md): read-only snapshots of
-// outside sources, deduplicated by content, cited by records and puck
-// blocks (#330 PR 6).
+// outside sources, deduplicated by content, cited by records (#330 PR 6).
 
 // Chain-code limits.
 const (

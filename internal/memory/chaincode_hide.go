@@ -13,7 +13,7 @@ import (
 // chain code instead of removing it: a hide stops the chain code being
 // indexed or served, and keeps its text and snapshot for good, so a
 // revert unhides it exactly. Any write that makes a hidden chain code
-// cited again (a citation, a restored record, an unarchived puck) or
+// cited again (a citation or a restored record) or
 // captures its bytes again unhides it in the same write, so a hidden
 // chain code is never one a current version relies on. A chain code is
 // hidden at most once: once unhidden (by a revert or by being relied on
@@ -33,11 +33,6 @@ const (
 	// sqlCitedByRevisions are the chain codes a JSON array of revisions
 	// cite.
 	sqlCitedByRevisions = `SELECT DISTINCT c.chaincode_id FROM json_each(?) h JOIN citations c ON c.revision_id = h.value`
-	// sqlCitedByPuck are the chain codes a puck's current, unremoved blocks
-	// cite.
-	sqlCitedByPuck = `SELECT DISTINCT c.chaincode_id FROM puck_blocks b JOIN block_versions v ON v.block_id = b.block_id AND v.removed = 0
-		AND NOT EXISTS (SELECT 1 FROM block_versions n WHERE n.parent_id = v.version_id)
-		JOIN citations c ON c.block_version_id = v.version_id WHERE b.puck_id = ?`
 )
 
 // UnhideReasonCited is an unhide's reason when a write cites the chain

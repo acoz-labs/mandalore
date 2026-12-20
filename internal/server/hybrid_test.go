@@ -178,9 +178,6 @@ func TestLimitClasses(t *testing.T) {
 		{classAdopted, "adopted two", 1.4},
 		{classAdopted, "adopted three", 1.3},
 		{classAdopted, "adopted four", 1.2},
-		{classPuck, "puck below the best record", 1.9},
-		{classPuck, "puck above it", 2.5},
-		{classPuck, "second puck above it", 2.4},
 		{searchindex.ClassJournal, "journal", 3},
 		{"attachment", "attachment", 3},
 		{"chaincode", "chain code", 3},
@@ -189,7 +186,7 @@ func TestLimitClasses(t *testing.T) {
 	for _, it := range limitClasses(items, 512) {
 		got = append(got, it.Line)
 	}
-	want := []string{"record one", strings.Repeat("a", 100), "adopted two", "adopted three", "puck above it"}
+	want := []string{"record one", strings.Repeat("a", 100), "adopted two", "adopted three"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

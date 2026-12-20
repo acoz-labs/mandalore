@@ -53,7 +53,6 @@ func scopedWrites(scope map[string]any, record memory.Revision, suffix string) m
 			"basis": "observation", "reason": "Observed in a synthetic test", "scope": scope}},
 		"memory_move": {"request_id": "named-scope-move-" + suffix, "move": map[string]any{"record_id": record.RecordID, "scope": scope,
 			"expected_content_heads": []string{record.ID}, "expected_move_heads": []string{}, "reason": "Misfiled"}},
-		"puck_save": {"request_id": "named-scope-puck-" + suffix, "puck": map[string]any{"scope": scope, "title": "Checklist"}},
 		"attachment_save": {"request_id": "named-scope-attach-" + suffix, "attachment": map[string]any{"scope": scope, "name": "notes.md",
 			"media_type": "text/markdown", "content": content}},
 	}
@@ -73,7 +72,7 @@ func TestWritesIntoAnUnnamedScopeAreRefused(t *testing.T) {
 	record := memory.Revision{RecordID: loose.RecordID, ID: loose.ID}
 
 	writes := scopedWrites(typo, record, "1")
-	for _, name := range []string{"journal_add", "memory_save", "memory_move", "puck_save", "attachment_save"} {
+	for _, name := range []string{"journal_add", "memory_save", "memory_move", "attachment_save"} {
 		refusedUnnamed(t, writer, a.Database, name, writes[name], "project/atlas-lanch", nearTypo)
 	}
 	// A scope nothing is near says so.
@@ -83,7 +82,7 @@ func TestWritesIntoAnUnnamedScopeAreRefused(t *testing.T) {
 	// Named, the same requests, request_ids and all, succeed: a refusal
 	// leaves no request behind.
 	receipt(t, mustCall(t, writer, "bounty_save", label("named-label-typo1", "atlas-lanch", "Atlas lanch")))
-	for _, name := range []string{"journal_add", "memory_save", "memory_move", "puck_save", "attachment_save"} {
+	for _, name := range []string{"journal_add", "memory_save", "memory_move", "attachment_save"} {
 		if r, text := call(t, writer, name, writes[name]); r.IsError {
 			t.Fatalf("%s after naming: %s", name, text)
 		}
@@ -190,7 +189,6 @@ func TestAgentsAreToldToNameABountyFirst(t *testing.T) {
 		"memory_save":     "needs that bounty named first (bounty_save)",
 		"journal_add":     "a new bounty is named first with bounty_save",
 		"memory_move":     "must be a named bounty (bounty_save)",
-		"puck_save":       "a named bounty's canvas",
 		"attachment_save": "a named bounty",
 		"bounty_save":     "which is how a new scope starts: writes into an unnamed scope are refused",
 	}

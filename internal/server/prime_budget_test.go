@@ -24,6 +24,7 @@ const goldenPrime = "testdata/prime-from-base.golden"
 // primeCase is one fixture bounty's prime call; over marks a call whose
 // base answer overran its budget: the base never counted the envelope,
 // and appended proposals, pucks and attachments after its budget check.
+// (4.0 has no pucks; withoutPucks takes them out of the base answers.)
 type primeCase struct {
 	name, bounty string
 	budget       int
@@ -39,7 +40,7 @@ var primeCases = []primeCase{
 
 // primeFixture names and fills the fixture bounties, with no links:
 // records (one project-state each), journal entries, and for busy and
-// busier pucks, an attachment and an open proposal.
+// busier with an attachment and an open proposal.
 func primeFixture(t *testing.T) (*signet, func(name string, args map[string]any) string) {
 	t.Helper()
 	sig := testfixture.NewServerSignet(t, "primebase")
@@ -71,9 +72,6 @@ func primeFixture(t *testing.T) (*signet, func(name string, args map[string]any)
 			okResult(t, session, "journal_add", map[string]any{"request_id": next(), "entry": map[string]any{"kind": "note", "scope": scope, "summary": fmt.Sprintf("Worked on %s, step %d", b, i)}})
 		}
 		if b == "busy" || b == "busier" {
-			// One canvas a bounty (#419): the base saved Plans 0 to 2.
-			okResult(t, session, "puck_save", map[string]any{"request_id": next(), "puck": map[string]any{"scope": scope, "title": "Plan 2 for " + b,
-				"blocks": []any{map[string]any{"type": "board", "elements": []any{map[string]any{"id": "beds", "type": "text", "x": 0, "y": 0, "text": "Beds and hedge."}}}}}})
 			okResult(t, session, "attachment_save", map[string]any{"request_id": next(), "attachment": map[string]any{
 				"scope": scope, "name": "notes/" + b + ".md", "media_type": "text/markdown", "content": base64.StdEncoding.EncodeToString([]byte("# Notes\n\nHawthorn in March.\n"))}})
 			proposeWithdrawal(t, g, last, memory.Scope{Kind: "project", ID: b})
@@ -109,25 +107,27 @@ func baseCases(t *testing.T) map[string]string {
 	out := map[string]string{}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	for i := 0; i+1 < len(lines); i += 2 {
-		out[strings.TrimPrefix(lines[i], "== ")] = canon(asOneCanvas(withoutEmptyProposals(lines[i+1])))
+		out[strings.TrimPrefix(lines[i], "== ")] = canon(withoutPucks(withoutEmptyProposals(lines[i+1])))
 	}
 	return out
 }
 
-// otherPucks matches a prime answer's pucks after the first.
-var otherPucks = regexp.MustCompile(`("pucks":\[\{[^}]*\})(?:,\{[^}]*\})*\]`)
+// basePucks matches a prime answer's pucks list, empty or not.
+var basePucks = regexp.MustCompile(`"pucks":\[(?:\{[^}]*\}(?:,\{[^}]*\})*)?\],`)
 
-// asOneCanvas is a base answer as 3.5 gives it: the base fixture saved
-// three pucks in a bounty, and a bounty now has one canvas, the newest,
-// which the list names first and the step 11 migration keeps (#419).
-func asOneCanvas(answer string) string {
-	return otherPucks.ReplaceAllString(answer, "$1]")
+// withoutPucks is a base answer as 4.0 gives it: the base fixture saved
+// three pucks in the busy and busier bounties, and 4.0 has no canvas, so
+// bounty_prime has no pucks list (#441). canon renumbers the IDs the
+// pucks held. The fixture no longer saves a puck, so its saves are
+// otherwise the base's.
+func withoutPucks(answer string) string {
+	return basePucks.ReplaceAllString(answer, "")
 }
 
 // primeOrder is bounty_prime's packing order (plan.md, R3) over the
 // sections the fixture fills: the first journal entries pack before
 // current records, the rest of the journal last.
-var primeOrder = []string{"state", "proposals", "journal:first", "current", "pucks", "attachments", "journal:rest"}
+var primeOrder = []string{"state", "proposals", "journal:first", "current", "attachments", "journal:rest"}
 
 // Proof 4 (#393): a bounty_prime answer that fit its budget on the base
 // is unchanged, byte for byte; one that overran it now keeps to the
@@ -240,7 +240,7 @@ func checkPrimeOrder(t *testing.T, c primeCase, text, whole string) {
 }
 
 // The amendment to #393, item 2: bounty_prime's returned text never
-// exceeds budget_bytes, whatever its proposals, pucks, attachments and
+// exceeds budget_bytes, whatever its proposals, attachments and
 // linked records: a property over random budgets from 1024 to 32768, with
 // a bounty whose records link out and whose text JSON escapes or holds
 // multibyte runes. Single-goroutine calls on one server: a plain build

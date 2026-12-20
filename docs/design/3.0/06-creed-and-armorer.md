@@ -1,5 +1,10 @@
 # 6. The Creed and the Armorer
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 The Creed is one versioned document, compiled into the server, served three
 ways: a pointer in the MCP server instructions, the full text from the
 `creed_get` tool and an MCP resource, and a page for the human. The Armorer

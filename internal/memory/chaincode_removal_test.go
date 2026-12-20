@@ -8,9 +8,8 @@ import (
 )
 
 // A chain code is a removal candidate once no current version cites it
-// and it is 7 days old: never cited, cited only by a superseded revision,
-// a withdrawn record, an archived puck or a removed block. One a current
-// version cites, a younger one, and a removed one aren't.
+// and it is 7 days old: never cited, or cited only by a superseded
+// revision or a withdrawn record. One a current version cites, a younger one, and a removed one aren't.
 func TestRemovalCandidates(t *testing.T) {
 	s := sqliteService(t).Typed()
 	nameBounty(t, s, orchard)
@@ -26,7 +25,7 @@ func TestRemovalCandidates(t *testing.T) {
 		}
 		return r
 	}
-	never, current, superseded, withdrawn, archived, block, removedBlock, removed := doc("never"), doc("current"), doc("superseded"), doc("withdrawn"), doc("archived"), doc("block"), doc("removed-block"), doc("removed")
+	never, current, superseded, withdrawn, removed := doc("never"), doc("current"), doc("superseded"), doc("withdrawn"), doc("removed")
 	cite("current", current)
 	old := cite("superseded", superseded)
 	fix := validWrite()
@@ -39,16 +38,6 @@ func TestRemovalCandidates(t *testing.T) {
 	if _, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: gone.RecordID, ContentHeads: st.ContentHeads, VisibilityHeads: st.VisibilityHeads, Reason: "Synthetic"}); err != nil {
 		t.Fatal(err)
 	}
-	blocks := func(key, id string) PuckReceipt {
-		return savePuck(t, s, "rm-puck-"+key, PuckWrite{Scope: freshBounty(t, s, "rm-"+key), Title: str(key), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: id}}}}})
-	}
-	blocks("block", block)
-	a := blocks("archived", archived)
-	savePuck(t, s, "rm-puck-archive", PuckWrite{PuckID: a.PuckID, Archived: ptrTo(true)})
-	rb := blocks("removed-block", removedBlock)
-	// The board's current version cites nothing (a board can't be
-	// removed since #419).
-	savePuck(t, s, "rm-puck-remove", PuckWrite{PuckID: rb.PuckID, Blocks: []BlockWrite{{BlockID: rb.Blocks[0].BlockID, BaseVersion: rb.Blocks[0].VersionID, Cites: &[]CiteWrite{}}}})
 	removeChaincode(t, s, removed)
 
 	ids := func(now time.Time) []string {
@@ -66,17 +55,17 @@ func TestRemovalCandidates(t *testing.T) {
 		t.Fatalf("younger than 7 days: %v", got)
 	}
 	got := ids(time.Now().Add(RemovalAge + time.Hour))
-	want := []string{never, superseded, withdrawn, archived, removedBlock}
+	want := []string{never, superseded, withdrawn}
 	if !slices.Equal(got, want) {
 		t.Fatalf("candidates %v, want %v (oldest first)", got, want)
 	}
 	if cs, _ := s.RemovalCandidates(time.Now().Add(RemovalAge+time.Hour), 2, nil); len(cs) != 2 || cs[0].ChaincodeID != never {
 		t.Fatalf("limit %v", cs)
 	}
-	if cs, _ := s.RemovalCandidates(time.Now().Add(RemovalAge+time.Hour), 20, []string{never}); len(cs) != 4 {
+	if cs, _ := s.RemovalCandidates(time.Now().Add(RemovalAge+time.Hour), 20, []string{never}); len(cs) != 2 {
 		t.Fatalf("excluded %v", cs)
 	}
-	for id, cited := range map[string]bool{current: true, block: true, never: false, superseded: false} {
+	for id, cited := range map[string]bool{current: true, never: false, superseded: false} {
 		st, err := s.RemovalState(id)
 		if err != nil || !st.Exists || st.Cited != cited || st.Removed {
 			t.Errorf("%s: %+v %v", id, st, err)
@@ -90,15 +79,12 @@ func TestRemovalCandidates(t *testing.T) {
 	}
 }
 
-func ptrTo[T any](v T) *T { return &v }
-
-// A record restored after withdrawal, and a puck unarchived, cite again;
+// A record restored after withdrawal cites again;
 // capturing a page again restarts its 7 days.
 func TestRemovalCandidatesFollowState(t *testing.T) {
 	s := sqliteService(t).Typed()
 	nameBounty(t, s, orchard)
 	restored := capture(t, s, "follow-restored", fetchedPage("https://example.com/r", "<p>r</p>", "Restored text")).ChaincodeID
-	puck := capture(t, s, "follow-puck", fetchedPage("https://example.com/u", "<p>u</p>", "Puck text")).ChaincodeID
 	again := capture(t, s, "follow-again", fetchedPage("https://example.com/a", "<p>a</p>", "Again text")).ChaincodeID
 	w := validWrite()
 	w.Cites = &[]CiteWrite{{ChaincodeID: restored}}
@@ -110,8 +96,6 @@ func TestRemovalCandidatesFollowState(t *testing.T) {
 	if _, err := s.ChangeVisibility(context.Background(), "withdraw", VisibilityWrite{RecordID: r.RecordID, ContentHeads: st.ContentHeads, VisibilityHeads: st.VisibilityHeads, Reason: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	p := savePuck(t, s, "follow-puck-0001", PuckWrite{Scope: &orchard, Title: str("P"), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: puck}}}}})
-	savePuck(t, s, "follow-puck-0002", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(true)})
 	cited := func(id string) bool {
 		st, err := s.RemovalState(id)
 		if err != nil {
@@ -119,16 +103,15 @@ func TestRemovalCandidatesFollowState(t *testing.T) {
 		}
 		return st.Cited
 	}
-	if cited(restored) || cited(puck) {
-		t.Fatal("withdrawn and archived count as citing")
+	if cited(restored) {
+		t.Fatal("withdrawn counts as citing")
 	}
 	st = currentHeads(t, s, r.RecordID)
 	if _, err := s.ChangeVisibility(context.Background(), "restore", VisibilityWrite{RecordID: r.RecordID, ContentHeads: st.ContentHeads, VisibilityHeads: st.VisibilityHeads, Reason: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	savePuck(t, s, "follow-puck-0003", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(false)})
-	if !cited(restored) || !cited(puck) {
-		t.Fatal("a restored record or an unarchived puck doesn't cite")
+	if !cited(restored) {
+		t.Fatal("a restored record doesn't cite")
 	}
 	before, _ := s.RemovalState(again)
 	capture(t, s, "follow-again-2", fetchedPage("https://example.org/mirror", "<p>a</p>", "Again text"))

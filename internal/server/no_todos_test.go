@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,8 +24,8 @@ var todoWord = regexp.MustCompile(`(?i)to-?dos?\b`)
 // To-dos aren't part of 3.0 (#366, acceptance 1): no served tool, tool
 // description or input schema, no Creed text and no server instructions
 // name one, for a write, a read or a droid client; the to-do search
-// class, get type and search state filter are refused, and so is a todos
-// puck block; bounty_prime has no to-dos.
+// class, get type and search state filter are refused; bounty_prime has
+// no to-dos.
 func TestNoTodoIsServed(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "notodos")
 	_, h, _ := startServer(t, droidConfig(t, sig))
@@ -50,7 +49,7 @@ func TestNoTodoIsServed(t *testing.T) {
 		}
 	}
 	_, text := call(t, write, "creed_get", map[string]any{})
-	if !strings.Contains(text, "puck_save") || todoWord.MatchString(text) {
+	if !strings.Contains(text, "chaincode_capture") || todoWord.MatchString(text) {
 		t.Errorf("the served Creed names a to-do (or isn't the Creed): %s", todoWord.FindString(text))
 	}
 	if slices.ContainsFunc(creed.Tools(), func(n string) bool { return todoWord.MatchString(n) }) || todoWord.MatchString(creed.Text()) {
@@ -61,11 +60,9 @@ func TestNoTodoIsServed(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		"the todo class":      {"search", map[string]any{"query": "quince", "in": []string{"todo"}}},
-		"a to-do state":       {"search", map[string]any{"query": "quince", "state": []string{"open"}}},
-		"get a to-do":         {"get", map[string]any{"id": "todo-01jdq5x8k2m4n6p8r0s2t4v6w8", "type": "todo"}},
-		"a todos puck block":  {"puck_save", map[string]any{"request_id": "no-todos-000000002", "puck": map[string]any{"scope": orchard, "title": "Jobs", "blocks": []any{map[string]any{"type": "todos"}}}}},
-		"a todos block added": {"puck_save", map[string]any{"request_id": "no-todos-000000003", "puck": map[string]any{"scope": orchard, "title": "Jobs", "blocks": []any{map[string]any{"type": "board"}, map[string]any{"type": "todos"}}}}},
+		"the todo class": {"search", map[string]any{"query": "quince", "in": []string{"todo"}}},
+		"a to-do state":  {"search", map[string]any{"query": "quince", "state": []string{"open"}}},
+		"get a to-do":    {"get", map[string]any{"id": "todo-01jdq5x8k2m4n6p8r0s2t4v6w8", "type": "todo"}},
 	} {
 		_, text := call(t, write, c.tool, c.args)
 		if ok, _, code := envelope(t, text); ok || code != "input.invalid" {
@@ -84,33 +81,26 @@ func TestNoTodoIsServed(t *testing.T) {
 	}
 }
 
-// todoRows counts what no 3.0 write may produce (#366): a todos puck
-// block that isn't removed, and a to-do search row.
-func todoRows(t *testing.T, g *signet) (blocks, search int) {
+// todoRows counts what no 3.0 write may produce (#366): a to-do search
+// row.
+func todoRows(t *testing.T, g *signet) (search int) {
 	t.Helper()
 	store, err := g.memory.Store()
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := store.DB().Reader()
-	if err := db.QueryRow(`SELECT count(*) FROM puck_blocks b WHERE b.type = 'todos' AND EXISTS (SELECT 1 FROM block_versions v
-		WHERE v.block_id = b.block_id AND v.removed = 0 AND NOT EXISTS (SELECT 1 FROM block_versions c WHERE c.parent_id = v.version_id))`).Scan(&blocks); err != nil {
+	if err := store.DB().Reader().QueryRow("SELECT count(*) FROM search_items WHERE class = 'todo'").Scan(&search); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM search_items WHERE class = 'todo'").Scan(&search); err != nil {
-		t.Fatal(err)
-	}
-	return blocks, search
+	return search
 }
 
 // No write path makes a to-do (#366, the requester's item): every write
-// tool a write or droid client is served, with a todos block attempted
-// through puck_save, and a droid report for every job type, leave no
-// todos block and no to-do search row. The tools driven come from the
-// server's own lists, so a new write tool fails this test until it is
-// covered. Page edits are TestNoPageEditMakesATodo's; migration, export,
-// import and the search rebuild are the portable package's
-// TestNoMigrationOrImportMakesATodo.
+// tool a write or droid client is served, and a droid report for every job
+// type, leave no to-do search row. The tools driven come from the server's
+// own lists, so a new write tool fails this test until it is covered.
+// Migration, export, import and the search rebuild are the portable
+// package's TestNoMigrationOrImportMakesATodo.
 func TestNoWritePathMakesATodo(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "notodowrites")
 	nameBounties(t, sig, "garden")
@@ -131,11 +121,6 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 		if res, text := call(t, agent, c.name, c.args()); res.IsError || !strings.Contains(text, `"ok":true`) {
 			t.Fatalf("%s: %s", c.name, text)
 		}
-	}
-	_, text := call(t, agent, "puck_save", map[string]any{"request_id": "no-todo-writes-00001", "puck": map[string]any{
-		"scope": map[string]any{"kind": "project", "id": "garden"}, "title": "Jobs", "blocks": []any{map[string]any{"type": "todos"}}}})
-	if ok, _, code := envelope(t, text); ok || code != "input.invalid" {
-		t.Errorf("a todos block: %s", text)
 	}
 
 	// A report for every job type the droid runs: upkeep queues what the
@@ -194,8 +179,8 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 			}
 		}
 	}
-	if b, n := todoRows(t, g); b != 0 || n != 0 {
-		t.Fatalf("the writes made %d todos blocks and %d to-do search rows", b, n)
+	if n := todoRows(t, g); n != 0 {
+		t.Fatalf("the writes made %d to-do search rows", n)
 	}
 	store, err := g.memory.Store()
 	if err != nil {
@@ -214,28 +199,7 @@ func TestNoWritePathMakesATodo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, n := todoRows(t, g); b != 0 || n != 0 {
-		t.Fatalf("a search rebuild made %d todos blocks and %d to-do search rows", b, n)
-	}
-}
-
-// The owner's page makes no to-do (#366): a board edit is written, a
-// tick is no edit at all, and neither leaves a todos block or a to-do
-// search row.
-func TestNoPageEditMakesATodo(t *testing.T) {
-	sig := testfixture.NewServerSignet(t, "notodopage")
-	e := startOAuth(t, sig)
-	puck, board := pagePuck(t, e)
-	e.enrollOwner(t)
-	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-no-todo-0000001", "ops": []any{map[string]any{"op": "elements", "block_id": board,
-		"elements": []any{pageRect("mulch", 40, 1)}}}}); r.StatusCode != http.StatusNoContent {
-		t.Fatalf("board edit: %d", r.StatusCode)
-	}
-	if r := pageEdit(t, e, puck, map[string]any{"edit_id": "edit-no-todo-0000002", "ops": []any{map[string]any{"op": "tick", "block_id": board,
-		"todo_id": "todo-01jdq5x8k2m4n6p8r0s2t4v6w8", "base_version": "x"}}}); r.StatusCode != http.StatusBadRequest {
-		t.Fatalf("tick: %d", r.StatusCode)
-	}
-	if b, n := todoRows(t, e.server.signets["/mcp"]); b != 0 || n != 0 {
-		t.Fatalf("page edits made %d todos blocks and %d to-do search rows", b, n)
+	if n := todoRows(t, g); n != 0 {
+		t.Fatalf("a search rebuild made %d to-do search rows", n)
 	}
 }

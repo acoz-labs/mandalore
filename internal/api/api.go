@@ -33,8 +33,6 @@ type Error struct {
 	ReleaseResult    *distribution.InstallResult `json:"release_result,omitempty"`
 	ReleaseRetry     *distribution.ReleaseRetry  `json:"release_retry,omitempty"`
 	VisibilityResult *memory.VisibilityReceipt   `json:"visibility_result,omitempty"`
-	// StaleBlock is an item.stale's current block: merge and retry.
-	StaleBlock *memory.Block `json:"current_block,omitempty"`
 }
 type Envelope struct {
 	ProtocolVersion int    `json:"protocol_version"`

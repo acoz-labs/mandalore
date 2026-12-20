@@ -1,5 +1,10 @@
 # 5. MCP surface
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 3.0 served 20 tools, against 2.x's 13 memory tools plus up to 9 foundling
 tools; 3.2 adds `memory_link` and `memory_compile`, making 22. (Build 4's `todo_save` made 21
 until #366 removed to-dos: they are not part of 3.0, [why](README.md).) Every 2.x tool is kept, renamed, merged or removed as listed below;

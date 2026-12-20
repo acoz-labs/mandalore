@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
@@ -18,9 +19,9 @@ var schemaV2Indexes = []string{"record_moves_by_record", "record_moves_by_write"
 	"search_items_by_owner", "visibility_events_by_record", "visibility_events_by_write"}
 
 // schemaV3Indexes are the indexes step 3 adds (#312 PR 3) that the latest
-// schema keeps; step 3's to-do indexes are todoIndexes, which step 7 drops.
-var schemaV3Indexes = []string{"block_versions_by_block", "puck_blocks_by_puck", "puck_refs_by_puck", "puck_versions_by_puck",
-	"pucks_by_scope"}
+// schema keeps: none, since step 7 dropped its to-do indexes and step 13
+// the rest with their tables (#441).
+var schemaV3Indexes []string
 
 // dropTodosStep is the step that drops the to-do tables and their indexes
 // (#366).
@@ -29,76 +30,17 @@ const dropTodosStep = 7
 // todoIndexes are the to-do indexes step 3 adds and step 7 drops.
 var todoIndexes = []string{"todos_by_scope", "todo_versions_by_todo"}
 
-// todoTablesV1 are the to-do tables as step 1 creates them.
-const todoTablesV1 = `
-CREATE TABLE todos (
-  todo_id       TEXT PRIMARY KEY,
-  scope         TEXT NOT NULL REFERENCES scopes,
-  created_write TEXT NOT NULL REFERENCES writes
-) STRICT;
-
-CREATE TABLE todo_versions (
-  version_id TEXT PRIMARY KEY,
-  todo_id    TEXT NOT NULL REFERENCES todos,
-  parent_id  TEXT UNIQUE REFERENCES todo_versions,
-  title      TEXT NOT NULL,
-  notes      TEXT,
-  state      TEXT NOT NULL CHECK (state IN ('open','done','dropped')),
-  position   TEXT NOT NULL,
-  write_id   TEXT NOT NULL REFERENCES writes
-) STRICT;
-`
-
-// rollBack turns the latest signet at path into one at step: it drops the
-// later steps' tables and indexes and, below step 7, puts back the to-do
-// tables with step 1's triggers and key guards (and step 3's indexes from
-// step 3 on). It returns every row, as dumpTables reads them.
+// rollBack turns the latest signet at path into one at step, as that
+// step's release left its schema (signettest.RollBack), and returns every
+// row, as dumpTables reads them.
 func rollBack(t *testing.T, path string, step int) string {
 	t.Helper()
+	signettest.RollBack(t, path, step)
 	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	if step < dropTodosStep {
-		tx, err := raw.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(todoTablesV1); err != nil {
-			t.Fatal(err)
-		}
-		for _, table := range []string{"todos", "todo_versions"} {
-			if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER %[1]s_no_update BEFORE UPDATE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;
-CREATE TRIGGER %[1]s_no_delete BEFORE DELETE ON %[1]s BEGIN SELECT RAISE(ABORT, '%[1]s is append-only'); END;`, table)); err != nil {
-				t.Fatal(err)
-			}
-			if err := signetdb.AddKeyGuard(context.Background(), tx, table); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if step >= 3 {
-			if _, err := tx.Exec("CREATE INDEX todos_by_scope ON todos(scope); CREATE INDEX todo_versions_by_todo ON todo_versions(todo_id);"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range indexesAfter(step) {
-		if _, err := raw.Exec("DROP INDEX " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, name := range tablesAfter(step) {
-		if _, err := raw.Exec("DROP TABLE " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", step)); err != nil {
-		t.Fatal(err)
-	}
 	return dumpTables(t, raw)
 }
 
@@ -110,30 +52,17 @@ const originIndexStep = 4
 var originIndexes = []string{"evidence_sources_by_origin_content", "revision_sources_by_source"}
 
 // stepIndexes are the indexes each schema step after the first adds.
-var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, boardChangesStep: {"board_changes_by_element"}, linksStep: linkIndexes, hidesStep: hideIndexes, refsStep: {"board_text_dirty_by_since"}}
+var stepIndexes = map[int][]string{2: schemaV2Indexes, 3: schemaV3Indexes, originIndexStep: originIndexes, attachmentStep: attachmentIndexes, adoptionStep: {"adoption_runs_by_source"}, linksStep: linkIndexes, hidesStep: hideIndexes}
 
 // attachmentStep is the step that adds attachment_text and the attachment,
 // chain-code and citation indexes (#330 PR 2).
 const attachmentStep = 5
 
 var attachmentIndexes = []string{"attachments_by_scope", "attachment_versions_by_attachment", "chaincodes_by_origin_url",
-	"chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_chaincode", "citations_by_revision", "citations_by_block_version"}
+	"chaincode_captures_by_chaincode", "chaincode_captures_by_url", "citations_by_chaincode", "citations_by_revision"}
 
 // adoptionStep is the step that indexes adoption runs by source (#349 PR 1).
 const adoptionStep = 6
-
-// boardChangesStep is the step that indexes a board's change log by
-// element (#357).
-const boardChangesStep = 8
-
-// stepTables are the tables each schema step after the first adds;
-// dropping one drops its triggers with it.
-var stepTables = map[int][]string{attachmentStep: {"attachment_text"}, linksStep: {"link_events", "record_links"}, hidesStep: {"chaincode_hides"},
-	refsStep: {"board_text_dirty", "puck_ref_elements"}}
-
-// refsStep is the step that adds puck_ref_elements and board_text_dirty
-// (#419).
-const refsStep = 12
 
 // linksStep is the step that adds record_links and link_events (#392).
 const linksStep = 9
@@ -147,15 +76,6 @@ const hidesStep = 10
 // hideIndexes are step 10's indexes.
 var hideIndexes = []string{"chaincode_hides_by_chaincode", "chaincode_hides_by_write", "writes_by_job", "writes_by_droid_time", "bounty_labels_by_write", "record_links_by_write", "link_events_by_write",
 	"context_labels_by_write", "probe_questions_by_write", "journal_entries_by_write"}
-
-// tablesAfter are the tables the steps after step add.
-func tablesAfter(step int) []string {
-	var out []string
-	for n := step + 1; n <= latestSchema; n++ {
-		out = append(out, stepTables[n]...)
-	}
-	return out
-}
 
 // indexesAfter are the indexes the steps after step add.
 func indexesAfter(step int) []string {
@@ -311,17 +231,12 @@ func TestNewSignetHasSchemaTwoIndexes(t *testing.T) {
 	}
 }
 
-// A schema 2 signet.db with pucks upgrades to schema 3: a snapshot first,
-// the puck indexes appear, no row changes, and a schema 2 binary then
+// A schema 2 signet.db upgrades to schema 3: a snapshot first, the puck
+// indexes appear, no row changes, and a schema 2 binary then
 // refuses it, so rollback is the snapshot (the plan's Rollback).
 func TestSchemaTwoUpgradesToThree(t *testing.T) {
 	s := sqliteService(t)
 	nameBounty(t, s, orchard)
-	// A canvas, which step 11 (#419) leaves as it is.
-	if _, err := s.Typed().SavePuckIdempotent("schema-three-puck", PuckWrite{Scope: &Scope{Kind: "project", ID: "orchard"}, Title: str("Pucks"),
-		Blocks: []BlockWrite{{Type: "board"}}}); err != nil {
-		t.Fatal(err)
-	}
 	path := s.Root()
 	s.store.Close()
 	before := rollBack(t, path, 2)

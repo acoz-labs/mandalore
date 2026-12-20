@@ -290,3 +290,63 @@ func TestOpenReadOnlyChangesNothing(t *testing.T) {
 		t.Fatal("read-only pool wrote")
 	}
 }
+
+// CreateAt loads rows at an earlier step, then runs the later steps over
+// them and finish, as one transaction: a later step that fails, or a
+// finish that fails, leaves nothing behind.
+func TestCreateAtRunsTheLaterStepsOverTheLoad(t *testing.T) {
+	// Step 2 moves a's rows into b and drops a, as a step that converts
+	// data does; it can see only rows that load wrote before it.
+	k := kind(v1, Exec("CREATE TABLE b (x INTEGER) STRICT; INSERT INTO b SELECT x * 10 FROM a; DROP TABLE a"))
+	load := func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO a VALUES (4)")
+		return err
+	}
+	var finished int
+	finish := func(ctx context.Context, tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT x FROM b").Scan(&finished)
+	}
+	path := filepath.Join(t.TempDir(), "at.db")
+	d, err := CreateAt(ctx, path, k, 1, load, finish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var version, x int
+	if err := d.Reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatalf("version %d, %v", version, err)
+	}
+	if err := d.Reader.QueryRow("SELECT x FROM b").Scan(&x); err != nil || x != 40 || finished != 40 {
+		t.Fatalf("b holds %d, finish saw %d (%v); want 40 from the loaded 4", x, finished, err)
+	}
+	if snaps := snapshots(t, path); len(snaps) != 0 {
+		t.Fatalf("a create made snapshots %v", snaps)
+	}
+	failing := kind(v1, Exec("SELECT RAISE(ABORT, 'step failed')"))
+	for name, call := range map[string]func(string) error{
+		"a later step fails": func(p string) error {
+			_, err := CreateAt(ctx, p, failing, 1, load, nil)
+			if step := (StepError{}); !errors.As(err, &step) || step.Step != 2 {
+				t.Errorf("a later step's failure: %v, want a StepError for step 2", err)
+			}
+			return err
+		},
+		"finish fails": func(p string) error {
+			_, err := CreateAt(ctx, p, k, 1, load, func(context.Context, *sql.Tx) error { return errors.New("finish failed") })
+			return err
+		},
+	} {
+		dir := t.TempDir()
+		if err := call(filepath.Join(dir, "fail.db")); err == nil {
+			t.Fatalf("%s: created a database", name)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("%s: left %v", name, entries)
+		}
+	}
+	for _, at := range []int{0, 3} {
+		if _, err := CreateAt(ctx, filepath.Join(t.TempDir(), "bad.db"), k, at, nil, nil); err == nil {
+			t.Fatalf("CreateAt at step %d of 2 succeeded", at)
+		}
+	}
+}

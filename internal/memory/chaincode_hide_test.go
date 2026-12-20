@@ -167,8 +167,7 @@ func TestHideKeepsEverythingAndUnhideRestoresIt(t *testing.T) {
 // Every write that makes a hidden chain code cited again, or captures its
 // bytes again, unhides it in that same write: a save citing it, a save
 // carrying a withdrawn record's citation forward, a restore of the record
-// that cited it, an unarchive of the puck that cited it, a capture of the
-// same bytes and a bookmark import that reuses it. Withdrawing the citing
+// that cited it, a capture of the same bytes and a bookmark import that reuses it. Withdrawing the citing
 // record again doesn't hide it again.
 func TestCitingAHiddenChaincodeUnhidesIt(t *testing.T) {
 	s := sqliteService(t).Typed()
@@ -243,14 +242,6 @@ func TestCitingAHiddenChaincodeUnhidesIt(t *testing.T) {
 	}
 	unhiddenBy("a carried citation", carried, writeOf("revisions", "revision_id", next.ID))
 
-	// An unarchive of the puck that cited it.
-	drawn := page("drawn")
-	p := savePuck(t, s, "unhide-puck-1", PuckWrite{Scope: &orchard, Title: str("P"), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: drawn}}}}})
-	savePuck(t, s, "unhide-puck-2", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(true)})
-	hide(t, s, drawn)
-	savePuck(t, s, "unhide-puck-3", PuckWrite{PuckID: p.PuckID, Archived: ptrTo(false)})
-	unhiddenBy("an unarchive", drawn, writeOf("puck_versions", "puck_id", p.PuckID))
-
 	// A capture of the same bytes.
 	again := page("again")
 	hide(t, s, again)
@@ -276,12 +267,6 @@ func TestCitingAHiddenChaincodeUnhidesIt(t *testing.T) {
 		t.Fatalf("the import didn't reuse the hidden bookmark: %+v %v", second, err)
 	}
 	unhiddenBy("a bookmark import", mark, writeOf("revisions", "revision_id", second.RevisionID))
-
-	// A new block in a live puck citing it (code review round 1).
-	blocked := page("blocked")
-	hide(t, s, blocked)
-	bp := savePuck(t, s, "unhide-puck-4", PuckWrite{Scope: freshBounty(t, s, "unhide-q"), Title: str("Q"), Blocks: []BlockWrite{{Type: "board", Cites: &[]CiteWrite{{ChaincodeID: blocked}}}}})
-	unhiddenBy("a block version", blocked, writeOf("puck_versions", "puck_id", bp.PuckID))
 
 	// A droid revert restoring a revision that cited it (RestoreRevision).
 	earlier := page("earlier")

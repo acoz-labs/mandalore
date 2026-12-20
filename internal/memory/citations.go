@@ -15,8 +15,8 @@ import (
 	"github.com/acoz-labs/mandalore/internal/textformat"
 )
 
-// Citations (docs/design/3.0/12-chain-codes.md, Citations): a revision or a
-// puck block version citing a chain code, at a page, a heading path, a
+// Citations (docs/design/3.0/12-chain-codes.md, Citations): a revision
+// citing a chain code, at a page, a heading path, a
 // range of its text, or whole, with an optional quote verified against
 // the text.
 
@@ -367,20 +367,9 @@ func droppedCitations(q querier, r Revision) ([]string, error) {
 	return out, nil
 }
 
-// owner names what a citation belongs to: a revision or a block version.
+// owner names what a citation belongs to: a revision.
 type citeOwner struct {
-	revision, blockVersion string
-}
-
-func (o citeOwner) args() (any, any) {
-	var r, b any
-	if o.revision != "" {
-		r = o.revision
-	}
-	if o.blockVersion != "" {
-		b = o.blockVersion
-	}
-	return r, b
+	revision string
 }
 
 // putCitations stores a new version's citations: those written, verified
@@ -424,12 +413,8 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 		seen := map[string]bool{}
 		gone := map[string]bool{}
 		for _, p := range parents {
-			query, arg := sqlCarriedOfRevision, p.revision
-			if p.blockVersion != "" {
-				query, arg = sqlCarriedOfBlockVersion, p.blockVersion
-			}
 			err := func() error {
-				rs, err := tx.QueryContext(bg, query, arg)
+				rs, err := tx.QueryContext(bg, sqlCarriedOfRevision, p.revision)
 				if err != nil {
 					return err
 				}
@@ -465,14 +450,13 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 			}
 		}
 	}
-	rev, blk := owner.args()
 	for _, r := range rows {
 		raw, err := json.Marshal(r.loc)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(bg, `INSERT INTO citations (citation_id, chaincode_id, revision_id, block_version_id, locator, quote, write_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, signetdb.NewID("cit"), r.chaincode, rev, blk, string(raw), textPtr(r.quote), tx.WriteID); err != nil {
+		if _, err := tx.ExecContext(bg, `INSERT INTO citations (citation_id, chaincode_id, revision_id, locator, quote, write_id)
+			VALUES (?, ?, ?, ?, ?, ?)`, signetdb.NewID("cit"), r.chaincode, owner.revision, string(raw), textPtr(r.quote), tx.WriteID); err != nil {
 			return nil, err
 		}
 	}
@@ -488,22 +472,16 @@ func putCitations(tx *signetdb.Tx, owner citeOwner, cites *[]CiteWrite, parents 
 
 // The queries citations read by (TestItemQueriesUseTheirIndexes).
 const (
-	sqlCitationsOfRevision     = "SELECT citation_id, chaincode_id, locator, quote FROM citations WHERE revision_id = ? ORDER BY rowid"
-	sqlCitationsOfBlockVersion = "SELECT citation_id, chaincode_id, locator, quote FROM citations WHERE block_version_id = ? ORDER BY rowid"
-	sqlDroppedSince            = `SELECT DISTINCT c.chaincode_id FROM citations c
+	sqlCitationsOfRevision = "SELECT citation_id, chaincode_id, locator, quote FROM citations WHERE revision_id = ? ORDER BY rowid"
+	sqlDroppedSince        = `SELECT DISTINCT c.chaincode_id FROM citations c
 		WHERE c.revision_id = ? AND EXISTS (SELECT 1 FROM chaincode_removals x WHERE x.chaincode_id = c.chaincode_id)
 		AND NOT EXISTS (SELECT 1 FROM citations n WHERE n.revision_id = ? AND n.chaincode_id = c.chaincode_id) ORDER BY c.chaincode_id`
-	sqlCarriedOfRevision     = "SELECT c.chaincode_id, c.locator, c.quote, EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM citations c WHERE c.revision_id = ? ORDER BY c.rowid"
-	sqlCarriedOfBlockVersion = "SELECT c.chaincode_id, c.locator, c.quote, EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM citations c WHERE c.block_version_id = ? ORDER BY c.rowid"
+	sqlCarriedOfRevision = "SELECT c.chaincode_id, c.locator, c.quote, EXISTS (SELECT 1 FROM chaincode_removals r WHERE r.chaincode_id = c.chaincode_id) FROM citations c WHERE c.revision_id = ? ORDER BY c.rowid"
 )
 
-// citationsOf reads a revision's or block version's citations, in order.
+// citationsOf reads a revision's citations, in order.
 func citationsOf(q querier, o citeOwner) ([]Citation, error) {
-	query, arg := sqlCitationsOfRevision, o.revision
-	if o.blockVersion != "" {
-		query, arg = sqlCitationsOfBlockVersion, o.blockVersion
-	}
-	rows, err := q.QueryContext(bg, query, arg)
+	rows, err := q.QueryContext(bg, sqlCitationsOfRevision, o.revision)
 	if err != nil {
 		return nil, err
 	}
@@ -561,43 +539,28 @@ func (s *Service) RevisionCitations(ids []string) (map[string][]Citation, error)
 	})
 }
 
-// BlockCitations reads a block version's citations in full.
-func (s *Service) BlockCitations(versionID string) ([]Citation, error) {
-	if s.store.db == nil {
-		return []Citation{}, nil
-	}
-	return readTx(s.store.db, func(q querier) ([]Citation, error) {
-		return citationsOf(q, citeOwner{blockVersion: versionID})
-	})
-}
-
 // The paged reads (TestItemQueriesUseTheirIndexes).
 const (
-	sqlCitationCountOfRevision     = "SELECT count(*) FROM citations WHERE revision_id = ?"
-	sqlCitationCountOfBlockVersion = "SELECT count(*) FROM citations WHERE block_version_id = ?"
+	sqlCitationCountOfRevision = "SELECT count(*) FROM citations WHERE revision_id = ?"
 )
 
-// CitationsPage reads a page of a revision's (block false) or a block
-// version's (block true) citations, in the order they were written.
-func (s *Service) CitationsPage(id string, block bool, offset, limit int) (CitationPage, error) {
+// CitationsPage reads a page of a revision's citations, in the order they
+// were written.
+func (s *Service) CitationsPage(id string, offset, limit int) (CitationPage, error) {
 	out := CitationPage{Citations: []Citation{}}
 	if s.store.db == nil {
 		return out, nil
 	}
-	return readTx(s.store.db, func(q querier) (CitationPage, error) { return citationPage(q, id, block, offset, limit) })
+	return readTx(s.store.db, func(q querier) (CitationPage, error) { return citationPage(q, id, offset, limit) })
 }
 
 // citationPage is CitationsPage inside a read.
-func citationPage(q querier, id string, block bool, offset, limit int) (CitationPage, error) {
+func citationPage(q querier, id string, offset, limit int) (CitationPage, error) {
 	out := CitationPage{Citations: []Citation{}}
-	count, query := sqlCitationCountOfRevision, sqlCitationsOfRevision
-	if block {
-		count, query = sqlCitationCountOfBlockVersion, sqlCitationsOfBlockVersion
-	}
-	if err := q.QueryRowContext(bg, count, id).Scan(&out.Count); err != nil {
+	if err := q.QueryRowContext(bg, sqlCitationCountOfRevision, id).Scan(&out.Count); err != nil {
 		return out, err
 	}
-	rows, err := q.QueryContext(bg, query+" LIMIT ? OFFSET ?", id, limit, offset)
+	rows, err := q.QueryContext(bg, sqlCitationsOfRevision+" LIMIT ? OFFSET ?", id, limit, offset)
 	if err != nil {
 		return out, err
 	}

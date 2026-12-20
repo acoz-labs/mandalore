@@ -34,7 +34,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
-	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/klauspost/compress/zstd"
@@ -54,7 +53,6 @@ var LeftOut = map[string]string{
 	"item_ids":          "derived: rebuilt from history on import",
 	"search_items":      "derived: the search index, rebuilt",
 	"search_fts":        "derived: the search index, rebuilt",
-	"board_text_dirty":  "derived: the search index, rebuilt",
 	"embeddings":        "derived: recomputed",
 	"embed_queue":       "derived: requeued",
 	"blob_unreferenced": "derived: the blob sweep marks again",
@@ -148,7 +146,7 @@ func exported(ctx context.Context, q *sql.Tx) ([]string, error) {
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		if _, skip := LeftOut[name]; skip || strings.HasPrefix(name, "search_fts_") {
+		if _, skip := LeftOut[name]; skip || strings.HasPrefix(name, "search_fts_") || slices.Contains(signetdb.DerivedBefore13, name) {
 			continue // search_fts_* are the full-text index's own tables
 		}
 		out = append(out, name)
@@ -445,7 +443,9 @@ func addEntry(tw *tar.Writer, name string, size int64, r io.Reader) error {
 // builds the new signet in one transaction (schema, rows with foreign keys
 // checked at commit, rebuilt derived tables, each table's count against
 // the manifest) before linking the file into place. A failure leaves
-// nothing behind.
+// nothing behind. An archive from an earlier schema is loaded into a
+// signet created at that schema, then the later steps run over its rows,
+// as an upgrade would take them, before the derived tables are rebuilt.
 func Import(ctx context.Context, archive io.Reader, path string) (Manifest, error) {
 	var m Manifest
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -462,38 +462,43 @@ func Import(ctx context.Context, archive io.Reader, path string) (Manifest, erro
 	if m, err = unpack(archive, stage); err != nil {
 		return m, err
 	}
-	db, err := sqlstore.Create(ctx, path, signetdb.Kind, func(ctx context.Context, tx *sql.Tx) error { return load(ctx, tx, m, stage) })
+	if m.SchemaVersion < oldestImported || m.SchemaVersion > len(signetdb.Kind.Steps) {
+		return m, invalid("schema %d isn't one this build imports (%d to %d)", m.SchemaVersion, oldestImported, len(signetdb.Kind.Steps))
+	}
+	db, err := sqlstore.CreateAt(ctx, path, signetdb.Kind, m.SchemaVersion,
+		func(ctx context.Context, tx *sql.Tx) error { return load(ctx, tx, m, stage) },
+		func(ctx context.Context, tx *sql.Tx) error { return finish(ctx, tx, m.SignetID) })
+	// A later step that refuses the archive's rows refuses the archive; a
+	// failure of the environment inside a step is reported as it is.
+	if step := (sqlstore.StepError{}); errors.As(err, &step) && !signetdb.IsEnvironment(err) {
+		return m, invalid("%v", err)
+	}
 	if err != nil {
 		return m, err
 	}
 	return m, db.Close()
 }
 
-// load fills the new signet inside its creating transaction.
+// load fills the new signet, created at the archive's schema, inside its
+// creating transaction, before the later schema steps run.
 func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 	if _, err := tx.ExecContext(ctx, "PRAGMA defer_foreign_keys = ON"); err != nil {
 		return err
 	}
-	// The archive carries exactly this schema's exported tables, each with
-	// exactly its columns. An archive from an earlier released schema (8
-	// on, every 3.x release) lacks exactly the tables later steps added,
-	// which stay empty (#392).
+	// The archive carries exactly its schema's exported tables, each with
+	// exactly its columns: the signet is at that schema now (8 on, every
+	// 3.x release).
 	want, err := exported(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if m.SchemaVersion < oldestImported || m.SchemaVersion > len(signetdb.Kind.Steps) {
-		return invalid("schema %d isn't one this build imports (%d to %d)", m.SchemaVersion, oldestImported, len(signetdb.Kind.Steps))
-	}
-	later := signetdb.TablesAddedAfter(m.SchemaVersion)
-	want = slices.DeleteFunc(want, func(t string) bool { return slices.Contains(later, t) })
 	names := make([]string, 0, len(m.Tables))
 	for name := range m.Tables {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	if !slices.Equal(names, want) {
-		return invalid("the archive's tables aren't this schema's exported tables")
+		return invalid("the archive's tables aren't schema %d's exported tables", m.SchemaVersion)
 	}
 	for _, name := range names {
 		cols, err := columns(ctx, tx, name)
@@ -501,7 +506,7 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 			return err
 		}
 		if !slices.Equal(cols, m.Tables[name].Columns) {
-			return invalid("table %s's columns aren't this schema's", name)
+			return invalid("table %s's columns aren't schema %d's", name, m.SchemaVersion)
 		}
 		if err := loadTable(ctx, tx, name, m.Tables[name], stage); err != nil {
 			return err
@@ -528,20 +533,19 @@ func load(ctx context.Context, tx *sql.Tx, m Manifest, stage string) error {
 			return invalid("table %s has %d rows after import, manifest says %d", name, n, m.Tables[name].Rows)
 		}
 	}
-	if err := memory.RebuildDerived(ctx, tx, id); err != nil {
+	// The later steps read record states, as they do on an upgrade, where
+	// the table is already filled.
+	if err := memory.RebuildRecordState(ctx, tx, id); err != nil {
 		return invalid("the history doesn't rebuild: %v", err)
 	}
-	// An archive from before step 11 gets the one-canvas migration, as an
-	// upgrade would (#419), after the counts check, since it adds rows.
-	if m.SchemaVersion < signetdb.OneCanvasStep {
-		if _, err := signetdb.OneCanvas(ctx, tx); err != nil {
-			return invalid("the pucks don't migrate to one canvas a bounty: %v", err)
-		}
-		// The merge changed boards the rebuild above indexed; the signet's
-		// open rebuilds their text.
-		if err := searchindex.MarkAllBoards(ctx, tx); err != nil {
-			return err
-		}
+	return nil
+}
+
+// finish rebuilds and checks the derived tables once the later schema
+// steps have run over the loaded rows, inside the same transaction.
+func finish(ctx context.Context, tx *sql.Tx, id string) error {
+	if err := memory.RebuildDerived(ctx, tx, id); err != nil {
+		return invalid("the history doesn't rebuild: %v", err)
 	}
 	// A save checks only its own record (#301), so an archive of a signet
 	// with a graph fault is refused here, before it becomes a live signet.

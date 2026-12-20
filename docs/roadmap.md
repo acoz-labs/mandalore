@@ -74,7 +74,7 @@ closed historical evidence.
 The broader new-machine assessment #15 remains separate; the core assessment
 delivered through #85 is already available.
 
-The public [Mandalore board](https://github.com/orgs/acoz-labs/projects/35) contains
+The public [Mandalore project](https://github.com/orgs/acoz-labs/projects/35) contains
 the original 16 successor issues. Template fields/views and item status were verified;
 see the [project receipt](operations/project.md) and issue #1 for live follow-up.
 My Friday is archived and its planning board is closed; historical work is
@@ -96,7 +96,7 @@ sequence and acceptance. This is planned work, not released functionality.
 ## 3.0
 
 [#281](https://github.com/acoz-labs/mandalore/issues/281) settles the
-[3.0 design](design/3.0/README.md): a SQLite signet, the Creed, pucks on the
-holotable, chain codes and adopted foundlings. Its
+[3.0 design](design/3.0/README.md): a SQLite signet, the Creed, chain codes and adopted foundlings, and a
+drawing surface that 4.0.0 removed again (#441). Its
 [build plan](design/3.0/13-build-plan.md) lists the five follow-up issues; 3.0.0
 released them together (#383).

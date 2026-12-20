@@ -362,9 +362,11 @@ reaches 3.0 through `mandalore migrate from-2x`.
   beside it, the first time this binary opens it for writing:
   `mandalore serve` does at start. Until then the read-only commands
   (`signet check`, `signet export`) refuse it and say so. Schemas 2 (#301)
-  and 3 (#312, for pucks) add indexes only. Schema 7 (#366) drops the
-  tables of a feature pre-release builds had and 3.0.0 doesn't, and gives
-  its puck blocks a removal version ([pre-release signets](releases/3.0.0.md#pre-release-signets)).
+  and 3 (#312) add indexes only. Schema 7 (#366) drops the
+  tables of a feature pre-release builds had and 3.0.0 doesn't
+  ([pre-release signets](releases/3.0.0.md#pre-release-signets)). Schema 13
+  (4.0, #441) is one-way: [4.0.0's notes](releases/4.0.0.md#upgrading)
+  say what it converts and drops.
 - `mandalore signet check FILE` checks a signet without changing it:
   SQLite's integrity and foreign-key checks, the 2.x validation of every
   record, source, device, registration, label and journal entry, and the
@@ -438,18 +440,16 @@ reachable from the CLI through `mandalore call`:
 
 | Tool | Grant | Does |
 | --- | --- | --- |
-| `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted; from 3.2 `all_scopes: true` searches every scope, ranked together), with conflicts apart, each hit with its `links` count from 3.2; `in: ["journal"]` adds journal entries, newest first for an empty query; `"puck"` adds puck text (from 3.5 a board's text, one piece per frame, named by it, and one for text outside frames, searchable within about 90 s of an edit from 3.6 (on 3.5 up to about two and a half minutes), since an upkeep task running every minute rebuilds a board once its first unindexed edit is 30 s old; a retitle or archive change at once), with each puck's link |
-| `get` | read | A record (revisions, moves, visibility decisions and current heads, and from 3.2 its `links`: outgoing links and backlinks with the other record's summary and the note, paged by `link_after`), a journal entry, a puck (blocks with their versions, takeaways, link) or a puck block (a board's elements, paged by `cursor`, the `next_cursor` of the page before, with its `seq`; from 3.5 `frame` reads one frame, its members and their labels, on a puck or its board; from 3.6 a board read lists `connections`, each arrow with a live binding as `arrow`, `from`, `to`, `from_label`, `to_label` and `caption`, paged with the elements) by ID; an ID two items share needs `type` Each version shows its first 20 citations and their count; `citation_offset` pages the first revision's, or a block's. |
+| `search` | read | Hybrid ranked search of one scope's records (signet-wide when omitted; from 3.2 `all_scopes: true` searches every scope, ranked together), with conflicts apart, each hit with its `links` count from 3.2; `in: ["journal"]` adds journal entries, newest first for an empty query; `"attachment"` and `"chaincode"` add those items' text; without `in`, records and adopted items |
+| `get` | read | A record (revisions, moves, visibility decisions and current heads, and from 3.2 its `links`: outgoing links and backlinks with the other record's summary and the note, paged by `link_after`), a journal entry, an attachment, a chain code or an adopted item by ID; an ID two items share needs `type`. Each version shows its first 20 citations and their count; `citation_offset` pages the first revision's. |
 | `bounty_list` | read | Bounties and other scopes, with names, descriptions and counts (2.x's `memory_scopes`) |
-| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` (from 3.4 only while any from before 3.4 remain open), its `pucks` and its `attachments`; from 3.2, `links` counts and a `linked` section of records its links reach, all within `budget_bytes` as a hard limit |
+| `bounty_prime` | read | What a session needs to start on a bounty (2.x's `memory_prime`), with its open upkeep `proposals` (from 3.4 only while any from before 3.4 remain open) and its `attachments`; from 3.2, `links` counts and a `linked` section of records its links reach, all within `budget_bytes` as a hard limit |
 | `memory_compile` | read | From 3.2: the records connected to seeds, a query's hits or a bounty by typed links, up to 3 hops, as one Markdown text within `budget_bytes`: full records, then summaries, links inline, conflicts shown ([compiling records](server.md#compiling-records)) |
-| `puck_render` | read | A puck's board (from 3.5 `frame` draws one frame), freehand marks included, as a PNG image beside its receipt (at most `max_side` pixels a side, default 1,600) or as SVG text if it fits a tool result |
 | `memory_context` | read | Context for `session-start` (or 2.x's `start`), `prompt` and `pre-compact`; `shape` `hook-json` (the default) or `text`; `bounty` and `creed_version` accepted. A session start begins with notices: one line per failing check, one for all warnings, a one-time line when a reported check recovers, the Creed-change line while `creed_version` is older than the server's, and once a day a pointer to the Creed for a harness that sends no version. A session's first prompt (with a `session` ID) also carries that session-start block when the session hasn't had a `session-start` answer; a session start's text is at most 4,096 bytes, notices first |
 | `creed_get` | read | The Creed: `creed_version`, `revision`, the Markdown text and the duties as JSON. The resource `mandalore://creed` holds the same text |
 | `signet_status` | read | This signet's and the server's health checks with their worst state, backup, the embedder (`up`, `down`, `refused` or `off`), adoption sources, the vector queue and the droid's jobs and open proposals, and the calling installation's fit over 14 days: duties seen and missing, the Creed version it reported, calls and errors by tool; and when it last saw each duty, and whether a first prompt carried the session-start block; from 3.2, `links`: the current links and the visible records with none; from 3.3, the oldest unlinked record's age, links droid jobs applied in 7 days, open droid jobs by type and records held back from link jobs |
-| `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs; `puck` links a takeaway to the puck it came from (from 3.5 `puck.element` names the board element it came from, on the puck's live board, so a `block_id` beside it must name that board; `get` on the puck lists it, marked `deleted` once that element is); `cites` cites chain codes, at most 20, by page, heading path, range or whole, with a quote checked against the text (omitted, a correction keeps its parents' citations; `[]` clears them; the receipt's `dropped_citations` names any removed since) |
+| `memory_save` | read-write | Save or correct a record (2.x's `memory_remember`); new records and revisions get `rec-` and `rev-` IDs; `cites` cites chain codes, at most 20, by page, heading path, range or whole, with a quote checked against the text (omitted, a correction keeps its parents' citations; `[]` clears them; the receipt's `dropped_citations` names any removed since) |
 | `memory_link` | read-write | From 3.2: add a typed link between two records (`depends-on`, `because`, `refines`, `contradicts` or `see-also`, with an optional one-line note), or withdraw one by its link ID; from 3.3, `withdraw_job` withdraws every link a droid `link` job applied, refusing a job not yet reported, and the records at either end rest 30 days unless they change; from 3.3.1, `withdraw_job` with `requeue: true` rests nothing and offers the job's records and both ends of its links to link jobs again at once, ignoring every earlier rest and failure for them ([link jobs](server.md#link-jobs)); `memory_save` also takes `links` (at most 16). A link to a missing, withdrawn or conflicted record, a self-link, an unknown type or a duplicate is `input.invalid` ([linking records](server.md#linking-records)) |
-| `puck_save` | read-write | Create a bounty's canvas, one puck holding one Excalidraw board, or change its title, archive state or board (merged by element version with `base_seq`, whole or `partial`), returning the page link. From 3.5, a create for a bounty that has a canvas returns it with `existing: true` and a note, its elements going in as a partial write; unarchiving beside another canvas is `puck.exists`; `html` and `record` blocks are refused. A board change takes `cites` as `memory_save` does, with `base_version`; a stale one is `item.stale`. An element sent without an index keeps its stored one, or gets one above the board's highest; an index that isn't a valid key, or that another element holds, is replaced without an error; the elements the server changed to keep labels and containers paired (from 3.6 also arrows and the elements they bind) come back in the block's `repaired` list (from 3.6 at most 100, with `repaired_count`). From 3.6 a live text without `fontFamily` is stored with 5 (the hand-drawn font), and free text saved wholly inside a shape comes back in `hints` (at most 100, with `hint_count`) |
 | `attachment_save` | read-write | Add a bounty's working file (`content` as standard base64), or change its name, note or content, or archive it, with its `base_version`; text is extracted from HTML, PDF and text types for search, and the receipt says whether it was; a stale one is `item.stale` |
 | `chaincode_capture` | read-write | Keep a snapshot an answer relies on as a chain code: fetch a public URL, or store a supplied file (`content` as base64, `media_type`, and the `url` it came from, shown as claimed); an image takes an agent-written `description` as its text. The same bytes join the existing chain code. 30 an hour per installation; `capture.failed` (retryable) when a fetch or extraction fails |
 | `journal_add` | read-write | Add a journal entry (2.x's `memory_journal_append`) |
@@ -459,13 +459,12 @@ reachable from the CLI through `mandalore call`:
 | `upkeep_changes` | read | From 3.4, what the droid changed since `since` (RFC 3339): each change's time, job, kind, record or chain code, before and after, reason, evidence and `reverted_by`, oldest first, in pages of at least 100 with a `cursor` ([the droid](server.md#the-droid)) |
 | `droid_claim`, `droid_report` | read-write, the droid only | Claim one upkeep job of the types named, and report its actions at once ([the droid](server.md#the-droid)); from 3.3, `link` jobs too ([link jobs](server.md#link-jobs)); from 3.3.2, a lease of a type not named doesn't stop a claim, and `droid_report` with `release: true` gives a job back unfinished |
 
-From 3.7, a result that carries an owner-page link (`/p/…` or `/b/…`) can also
+From 3.7, a result that carries an owner-page link (`/b/…` or `/c/…`) can also
 carry `link_note`: why the link can't open yet and what to do, which is to
 enroll the owner's passkey, or first to set `public_url` to a `localhost`
 address. `link` itself is unchanged. The note sits beside `link` in
-`puck_save`, `puck_render`, `chaincode_capture`, `attachment_save` and `get`,
-and once at the top of `search` (with puck hits) and `bounty_prime` (with
-pucks). It appears only under `loopback-trust`, until a passkey for
+`chaincode_capture`, `attachment_save` and `get`, and once at the top of
+`search` and `bounty_prime` when they carry links. It appears only under `loopback-trust`, until a passkey for
 `public_url`'s host is enrolled, and counts against every byte budget. From
 3.8, with `pages_url` set, links and the passkey's host are `pages_url`'s, and
 a passkey that doesn't record its host gets a note that the link may not open.
@@ -489,6 +488,9 @@ writes as the configuration's `owner.name` on the signet's server device
 (`server_device_id`), with the harness `mandalore-cli`, recorded as `via:
 cli`; no operation input can set any of them. The server records each
 client's installation and kind instead ([who wrote it](server.md#who-wrote-it)).
+The 4.0 upgrade's own write, which makes a 3.x puck's attachments and journal
+entry, is the system's: actor `Mandalore`, harness `mandalore`, recorded as
+`via: system` ([4.0.0](releases/4.0.0.md#upgrading)).
 
 ## Failure and retry
 
@@ -497,8 +499,8 @@ client's installation and kind instead ([who wrote it](server.md#who-wrote-it)).
 | `input.invalid`, `operation.unknown`, `operation.read_only` | 2 | Correct input/selection or honor the read-only boundary |
 | `memory.stale_heads` | 1 | Nothing was written; reread history (or, for a topic name, `memory scopes`) and submit the current heads; for a move, both the content and move heads |
 | `request.conflict` | 1 | Server only: the `request_id` was used with different input; nothing new was written |
-| `item.stale` | 1 | Server only: a `puck_save` block change named an old `base_version`; the error carries the current block; nothing was written |
-| `limit.exceeded` | 1 | Server only: a `puck_save` board change over the board's element, byte, deleted-element, image or version limits (3.0–3.4 also an html block over its size, depth or formatting limits); nothing was written |
+| `item.stale` | 1 | Server only: an `attachment_save` change named an old `base_version`; nothing was written |
+| `limit.exceeded` | 1 | Server only: an attachment or chain code over its size limit or the signet's blob limit, or too many captures in an hour; nothing was written |
 | `droid.not_leased` | 1 | Server only: `droid_report`, or its `release`, on a job this droid installation doesn't hold, or whose lease ended; nothing was applied or changed |
 | `proposal.decided` | 1 | Server only: `proposal_decide` the other way on a proposal already decided; nothing was written |
 | `upkeep.revert_failed` | 1 | `mandalore upkeep revert` couldn't revert the job, or no such job exists |

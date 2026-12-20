@@ -50,7 +50,14 @@ func TestChaincodePage(t *testing.T) {
 		t.Fatalf("signed: %d %s", r.StatusCode, page)
 	}
 	csp := r.Header.Get("Content-Security-Policy")
-	if csp != chaincodePolicyFor() || !strings.Contains(csp, "script-src 'none'") || r.Header.Get("X-Frame-Options") != "DENY" || r.Header.Get("X-Content-Type-Options") != "nosniff" {
+	// Word for word: no script, no connection, nothing loaded but the inline
+	// stylesheet, by its hash. 3.x allowed style-src, font-src and img-src
+	// 'self'; this is stricter.
+	const exact = "default-src 'none'; script-src 'none'; style-src 'sha256-A7q0mOoiUnwQs6+yPiyZJST11KU5wq3yNuLENJWKlJE='; connect-src 'none'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	if csp != exact {
+		t.Errorf("policy:\n got %s\nwant %s", csp, exact)
+	}
+	if csp != chaincodePolicy || !strings.Contains(csp, "script-src 'none'") || r.Header.Get("X-Frame-Options") != "DENY" || r.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("headers %v", r.Header)
 	}
 	for _, want := range []string{"&lt;script&gt;fetch(", `<mark id="cited">whip-and-tongue graft</mark>`, "(claimed, not verified)", `href="/b/` + c["sha256"].(string) + `"`, "Captures (1)"} {
@@ -75,7 +82,7 @@ func TestChaincodePage(t *testing.T) {
 }
 
 // A chain code ID in two served signets is refused on its page, never
-// guessed, as a puck's is.
+// guessed.
 func TestDuplicateChaincodeAcrossSignets(t *testing.T) {
 	a, b := testfixture.NewServerSignet(t, "chaindupa"), testfixture.NewServerSignet(t, "chaindupb")
 	e := startOAuth(t, a, b)
@@ -93,7 +100,7 @@ func TestDuplicateChaincodeAcrossSignets(t *testing.T) {
 }
 
 // get shows as many of a version's citations as fit, with their count,
-// and citation_offset reads the rest; a board's get pages them too.
+// and citation_offset reads the rest.
 func TestCitationsPageInGet(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "citepage")
 	e := startOAuth(t, sig)
@@ -136,20 +143,10 @@ func TestCitationsPageInGet(t *testing.T) {
 	if len(seen) != 20 {
 		t.Fatalf("read %d of 20 citations", len(seen))
 	}
-	p := toolUnescaped(t, e, "puck_save", map[string]any{"request_id": "cite-page-00000003", "puck": map[string]any{"scope": orchardScope, "title": "Angles", "blocks": []any{
-		map[string]any{"type": "board", "cites": cites}}}})
-	block := p["blocks"].([]any)[0].(map[string]any)
-	got := tool(t, e, "get", map[string]any{"id": block["block_id"]})["block"].(map[string]any)
-	// With no HTML beside them, a board's twenty citations fit one read
-	// (#419); the block's paging stays for a version that wouldn't.
-	if c := got["citations"].(map[string]any); c["count"].(float64) != 20 || len(c["citations"].([]any)) != 20 {
-		t.Fatalf("block citations %v of %v", len(c["citations"].([]any)), c["count"])
-	}
 }
 
 // memory_save's receipt names citations a carry dropped, a replay
-// included; a board's elements-only change can't take cites. (A board's
-// version takes cites only by replacing them, so puck_save carries none.)
+// included.
 func TestDroppedCitationsInReceipts(t *testing.T) {
 	sig := testfixture.NewServerSignet(t, "citedrop")
 	e := startOAuth(t, sig)
@@ -157,9 +154,6 @@ func TestDroppedCitationsInReceipts(t *testing.T) {
 	cites := []any{map[string]any{"chaincode_id": id, "quote": "bare-root"}}
 	rec := tool(t, e, "memory_save", map[string]any{"request_id": "cite-drop-00000002", "record": map[string]any{
 		"kind": "decision", "summary": "Bare-root in winter", "body": "Plant then.", "basis": "user-direction", "reason": "Synthetic", "scope": orchardScope}, "cites": cites})
-	p := tool(t, e, "puck_save", map[string]any{"request_id": "cite-drop-00000003", "puck": map[string]any{"scope": orchardScope, "title": "Planting", "blocks": []any{
-		map[string]any{"type": "board", "cites": cites}}}})
-	board := p["blocks"].([]any)[0].(map[string]any)
 	g := e.server.signets["/mcp"]
 	store, _ := g.memory.Store()
 	actor := "Synthetic Owner"
@@ -178,11 +172,6 @@ func TestDroppedCitationsInReceipts(t *testing.T) {
 		if r := tool(t, e, "memory_save", fix); asJSON(r["dropped_citations"]) != `["`+id+`"]` {
 			t.Fatalf("memory_save receipt %v", r)
 		}
-	}
-	raw, _ := json.Marshal(map[string]any{"request_id": "cite-drop-00000006", "puck": map[string]any{"puck_id": p["puck_id"], "blocks": []any{
-		map[string]any{"block_id": board["block_id"], "base_seq": 0, "elements": []any{}, "cites": []any{}}}}})
-	if ok, _, code := envelope(t, textOf(g.call(context.Background(), pageAgent, "puck_save", raw))); ok || code != "input.invalid" {
-		t.Fatalf("cites on an elements-only board change: %s", code)
 	}
 }
 

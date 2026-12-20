@@ -229,7 +229,7 @@ func TestMinuteTaskRunsEveryTick(t *testing.T) {
 	} {
 		c := &clock{t: start}
 		var runs atomic.Int32
-		s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{{Name: "board text", Scope: "a", Every: time.Minute,
+		s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{{Name: "minute task", Scope: "a", Every: time.Minute,
 			Run: func(context.Context) *Result { runs.Add(1); return nil }}}}
 		ticks(t, s, c, start, 1000, delay)
 		if runs.Load() != 1000 {
@@ -238,17 +238,17 @@ func TestMinuteTaskRunsEveryTick(t *testing.T) {
 	}
 }
 
-// Board text is built within 100 s of an edit (#425 acceptance 7): an edit
-// settles 30 s after it is made, and the next run of the minute task
-// after that builds it. Simulated over 1,000 ticks with checks waking up
-// to 5 s late (real checks wake within milliseconds), edits at every
-// second of the minute.
-func TestBoardTextBoundHolds(t *testing.T) {
+// Work that a minute task takes up 30 s after an event is done within
+// 100 s of the event (#425 acceptance 7, which bounded the text of a
+// drawing 4.0 removed): the next run of the task after the 30 s does it.
+// Simulated over 1,000 ticks with checks waking up to 5 s late (real
+// checks wake within milliseconds), events at every second of the minute.
+func TestSettledWorkBoundHolds(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0)
 	c := &clock{t: start}
 	var mu sync.Mutex
 	var ranAt []time.Time
-	s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{{Name: "board text", Scope: "a", Every: time.Minute,
+	s := &Scheduler{State: newState(t), Now: c.now, Tick: time.Minute, Tasks: []Task{{Name: "minute task", Scope: "a", Every: time.Minute,
 		Run: func(context.Context) *Result { mu.Lock(); ranAt = append(ranAt, c.now()); mu.Unlock(); return nil }}}}
 	ticks(t, s, c, start, 1000, func(k int) time.Duration { return time.Duration((k*7919)%5_000) * time.Millisecond })
 	const settle, bound = 30 * time.Second, 100 * time.Second

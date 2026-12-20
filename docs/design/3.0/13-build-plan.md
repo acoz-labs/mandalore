@@ -1,5 +1,10 @@
 # 13. Build plan
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 3.0 is built in five follow-up issues, in the order the design issue set,
 and released once as 3.0.0 after the fifth. Each issue is a reviewed merge
 with its own plan; none releases on its own. Sizes are rough: **M** is about

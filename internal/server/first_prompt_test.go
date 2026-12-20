@@ -467,7 +467,7 @@ func TestDutiesObservedWindow(t *testing.T) {
 	s, g := firstPromptServer(t, "window")
 	c := Client{ID: "window-1", Kind: "claude.ai", Scope: ScopeReadWrite}
 	s.observations.sawDuty(installationKey(c), g.config.Slug, "pre-compact", false, s.now().Add(-observeWindow-24*time.Hour))
-	s.observations.sawDuty(installationKey(c), g.config.Slug, "show", false, s.now())
+	s.observations.sawDuty(installationKey(c), g.config.Slug, "cite", false, s.now())
 	var env struct {
 		Result SignetStatusResult `json:"result"`
 	}
@@ -475,7 +475,7 @@ func TestDutiesObservedWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	fit := env.Result.Installation
-	if _, ok := fit.DutiesLastSeen["pre-compact"]; !ok || slices.Contains(fit.DutiesObserved, "pre-compact") || !slices.Contains(fit.DutiesObserved, "show") {
+	if _, ok := fit.DutiesLastSeen["pre-compact"]; !ok || slices.Contains(fit.DutiesObserved, "pre-compact") || !slices.Contains(fit.DutiesObserved, "cite") {
 		t.Fatalf("observed %v, last seen %v", fit.DutiesObserved, fit.DutiesLastSeen)
 	}
 }

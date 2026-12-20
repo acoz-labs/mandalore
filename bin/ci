@@ -63,8 +63,6 @@ done
   exit 1
 }
 [[ -z "$(gofmt -l internal cmd)" ]] || { echo "Run gofmt on internal/ and cmd/." >&2; exit 1; }
-# The puck page's vendored assets: sums, exact list, reviewed URLs.
-bin/check-holotable-assets
 # The extractor's vendored PDFium module matches its pin (bin/vendor-pdfium).
 (cd internal/extract/pdfium && shasum -a 256 --quiet -c SHA256SUMS) || { echo "internal/extract/pdfium/pdfium.wasm doesn't match SHA256SUMS: rerun bin/vendor-pdfium" >&2; exit 1; }
 # The Claude plugin and its marketplace entry were removed (#229); neither
@@ -104,22 +102,16 @@ go test -race -skip '^Test[A-M]' ./internal/server/
 # SkippedTest fails if this pattern misses one. A PDF attachment's
 # extraction compiles PDFium in the test's child, minutes under -race
 # (#330 PR 2). A trickled unauthenticated body's cut-off time is asserted
-# here, wall-clock (#337). So are a stalled edit reply's bounds: another
-# save's time, the places' release time and the heap's growth (#346).
-# A heavy board's render, marked partial within its deadline, outlasts the
-# deadline under the race detector (#351). A trickled push body's cut-off
+# here, wall-clock (#337). A trickled push body's cut-off
 # and the heap a 16 MiB push takes are measured here too (#349 PR 2).
 # bounty_prime's budget property, 750 calls on one server, runs here too
 # (#393). So do the link queue's prompt-latency tests and its bound on
 # the signet lock beside a long job history, wall-clock (#407), and the
 # requeue read's growth with requeued jobs, a timed ratio (#410), and the
 # droid release's call-path test, single-goroutine (#413).
-go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestTricklingOwnerEditCutOffWithinTheDeadline|TestStalledEditReplySaveWithinBound|TestStalledReplyGivesItsPlacesBack|TestManySmallEditsWithLargeAnswersStayBounded|TestPuckRenderMarksAHeavyBoardPartial|TestGetPagesManyLinks|TestGetConnectionsStayWithinBudget|TestPrimeStaysWithinBudget|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory|Test(Claim|Upkeep)QueueingLeavesPromptsAnswered|TestLinkHistoryKeepsTheLockShort|TestRequeueCostGrowsOnlyWithRequeuedJobs|TestDroidReleaseThroughTheCallPath)$' ./internal/server/
-# The board renderer's time bounds, on a board at the store's bounds and
-# on boards built to cost the most, timed on a plain build only (#312 PR 7).
-go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopAtTheBudget)$' ./internal/holotable/render/
-# A save's work and cost don't grow with the signet (#301), nor a puck
-# save's (#312 PR 3), nor a withdraw's, restore's, move's or foundling
+go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestGetPagesManyLinks|TestPrimeStaysWithinBudget|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory|Test(Claim|Upkeep)QueueingLeavesPromptsAnswered|TestLinkHistoryKeepsTheLockShort|TestRequeueCostGrowsOnlyWithRequeuedJobs|TestDroidReleaseThroughTheCallPath)$' ./internal/server/
+# A save's work and cost don't grow with the signet (#301), nor a
+# withdraw's, restore's, move's or foundling
 # promotion's (#320), nor an attachment's (#330 PR 2):
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
@@ -127,7 +119,7 @@ go test -count=1 -run '^(TestBoardAtTheBoundsRendersInTime|TestCostlyBoardsStopA
 # graphs, its spec bound (p95 under 200 ms at 16 KiB on 5,000 records and
 # 15,000 links) and its link-row guard (#393). TestPlainStepRunsTheRaceSkippedTests fails if this
 # pattern misses a test that skips under -race.
-go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestPuckSaveCostDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileLatencyOnLargeSignet|TestCompileLatencyOnABigBounty|TestCompileWorkDoesNotGrowWithSignet)$' ./internal/memory/
+go test -count=1 -run '^(TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileLatencyOnLargeSignet|TestCompileLatencyOnABigBounty|TestCompileWorkDoesNotGrowWithSignet)$' ./internal/memory/
 # An adoption commit's slice holds the signet's writer under a second, and
 # saves keep working while a 64 MiB first sync commits in slices, and a
 # slice's cost doesn't grow with the signet: wall-clock,

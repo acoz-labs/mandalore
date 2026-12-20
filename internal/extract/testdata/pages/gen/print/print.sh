@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints this directory's HTML sources to the synthetic PDFs one level up,
 # with Chrome's headless print (no header or footer, so no path or date
-# lands on the page). Fonts are the repository's vendored OFL fonts.
+# lands on the page). Fonts are the OFL fonts in fonts/ (NOTICE).
 # Run from this directory; CHROME defaults to the macOS install.
 set -eu
 CHROME=${CHROME:-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}

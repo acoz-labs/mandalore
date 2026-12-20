@@ -1,12 +1,14 @@
 package memory
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // tableDump is every row of every table (search_fts aside), by table.
@@ -38,6 +40,37 @@ func countWhere(t *testing.T, path, query string, args ...any) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// plantPucks writes a puck with one board block in each scope, as rows
+// shaped as 3.x's puck_save left them, into a signet rolled back to a step
+// before 13, and returns their IDs.
+func plantPucks(t *testing.T, path string, scopes ...string) []string {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO writes (write_id, at, device_id, actor, harness, via) VALUES ('wr-puck-plant', 1, 'device-laptop', 'Example', 'test', 'mcp')`)
+	var ids []string
+	for i, scope := range scopes {
+		id, block := fmt.Sprintf("puck-planted-%d", i), fmt.Sprintf("blk-planted-%d", i)
+		exec(`INSERT INTO pucks (puck_id, scope, created_write) VALUES (?, ?, 'wr-puck-plant')`, id, scope)
+		exec(`INSERT INTO puck_versions (version_id, puck_id, parent_id, title, archived, write_id) VALUES (?, ?, NULL, ?, 0, 'wr-puck-plant')`, "pv-"+id, id, fmt.Sprintf("Page %d", i))
+		exec(`INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES (?, ?, 'board', 'wr-puck-plant')`, block, id)
+		exec(`INSERT INTO block_versions (version_id, block_id, parent_id, position, removed, seq, write_id) VALUES (?, ?, NULL, 'a', 0, 1, 'wr-puck-plant')`, "bv-"+block, block)
+		exec(`INSERT INTO puck_sequences (puck_id, seq) VALUES (?, 1)`, id)
+		exec(`INSERT INTO item_ids (id, type) VALUES (?, 'puck'), (?, 'block')`, id, block)
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // plantTodos writes, into a signet rolled back to step 6, what a build 4
@@ -128,24 +161,17 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			seedItems(t, typed, 3)
 			// One canvas in each of two topics, so step 11 (one canvas per
 			// topic, #419) has nothing to change and the test sees step 7
-			// alone.
+			// alone. 4.0 can't save a puck, so they are planted as rows,
+			// like the todos blocks.
 			shed := Scope{Kind: "project", ID: "shed"}
 			nameBounty(t, s, shed)
-			var pucks []string
-			for i, topic := range []Scope{orchard, shed} {
-				r, err := typed.SavePuckIdempotent(fmt.Sprintf("drop-todos-puck-%d", i), PuckWrite{Scope: &topic, Title: str(fmt.Sprintf("Page %d", i)),
-					Blocks: []BlockWrite{{Type: "board"}}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				pucks = append(pucks, r.PuckID)
-			}
 			if _, err := typed.AppendJournal("note", "Pruned", &orchard); err != nil {
 				t.Fatal(err)
 			}
 			path := s.Root()
 			s.store.Close()
 			rollBack(t, path, dropTodosStep-1)
+			pucks := plantPucks(t, path, "project:orchard", "project:shed")
 			var live []string
 			if withBlocks {
 				// Two live blocks on the first puck: still one advance
@@ -156,7 +182,11 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			before := tableDump(t, path)
 			seqBefore := countWhere(t, path, "SELECT coalesce(sum(seq), 0) FROM puck_sequences")
 
-			upgraded, err := OpenDB(path, DBOptions{})
+			// Up to the step before the canvas removal, which would convert
+			// the planted pucks: its own tests are signetdb's.
+			k := signetdb.Kind
+			k.Steps = k.Steps[:signetdb.RemoveCanvasStep-1]
+			upgraded, err := sqlstore.Open(context.Background(), path, k)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -246,6 +276,13 @@ func TestStepSevenDropsTodos(t *testing.T) {
 			if n := countWhere(t, path, "SELECT count(*) FROM requests WHERE tool = 'todo'"); len(before["requests"]) < 3 || n != 0 {
 				t.Fatalf("todo_save's receipts: %d left of the seeded ones (%d requests before)", n, len(before["requests"]))
 			}
+			// The rest of the upgrade converts the pucks, retired todos
+			// blocks included, and the result checks clean.
+			latest, err := OpenDB(path, DBOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			latest.Close()
 			if check, err := CheckDB(path); err != nil || !check.OK() {
 				t.Fatalf("the upgraded signet doesn't check clean: %+v %v", check, err)
 			}

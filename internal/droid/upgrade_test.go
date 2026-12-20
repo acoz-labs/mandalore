@@ -136,13 +136,13 @@ func TestOneTimeStepAppliesOrLapsesEveryProposal(t *testing.T) {
 			t.Errorf("%s: written by job %q, %s/%s via %s, session %v", name, job, actor, harness, via, session)
 		}
 	}
-	// What each applied: a withdrawal, a revision keeping the citations
-	// and puck reference, a move, two notes, a hide.
+	// What each applied: a withdrawal, a revision keeping the citations,
+	// a move, two notes, a hide.
 	if s := readRecordState(t, o.m, o.ids["record:dup"]); s.Visibility != "withdrawn" {
 		t.Errorf("dup: %+v", s)
 	}
 	guide := readRecordState(t, o.m, o.ids["record:guide"])
-	if guide.Summary != "Oil the cedar beds each autumn" || guide.Basis != "inference" || guide.Puck != guideBefore.Puck ||
+	if guide.Summary != "Oil the cedar beds each autumn" || guide.Basis != "inference" ||
 		strings.Join(guide.Citations, "|") != strings.Join(guideBefore.Citations, "|") || len(guide.Citations) != 1 {
 		t.Errorf("revised guide: %+v, before %+v", guide, guideBefore)
 	}

@@ -1,5 +1,10 @@
 # 7. Pucks and the holotable
 
+> **Removed in 4.0.** Mandalore 4.0.0 removed pucks, their boards and the
+> holotable ([#441](https://github.com/acoz-labs/mandalore/issues/441)). This
+> page is the 3.x design, kept as history; 4.0 converts each puck into
+> attachments on its bounty ([4.0.0](../../releases/4.0.0.md#upgrading)).
+
 A puck is a page belonging to a bounty, stored as an ordered list of blocks:
 sanitized HTML, Excalidraw boards and live views of records. (Builds 3 and
 4 also had a block of the bounty's to-dos; #366 removed it, since to-dos

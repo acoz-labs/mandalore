@@ -27,7 +27,7 @@ func adoptedItems(ctx context.Context, q Reader, itemID string) ([]item, error) 
 		if sec.Path != "" {
 			summary += " › " + sec.Path
 		}
-		for _, chunk := range chunks(sec.Text, puckChunkBytes) {
+		for _, chunk := range chunks(sec.Text, pieceChunkBytes) {
 			out = append(out, item{ItemID: fmt.Sprintf("%s#%d", itemID, n), OwnerID: itemID, Class: ClassAdopted,
 				Kind: sql.NullString{String: kind, Valid: true}, Chunk: n, Summary: summary, Body: chunk,
 				Identifiers: strings.TrimSpace(itemID + " " + externalID)})

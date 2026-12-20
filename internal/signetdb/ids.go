@@ -11,9 +11,10 @@ const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
 // prefixes name the type of a new ID (docs/design/3.0/01-data-model.md);
 // "signet" names a new signet.
-var prefixes = map[string]bool{"rec": true, "rev": true, "att": true, "puck": true, "blk": true,
+var prefixes = map[string]bool{"rec": true, "rev": true, "att": true, "blk": true,
 	"chc": true, "cit": true, "job": true, "prp": true, "wr": true, "signet": true, "mig": true,
-	// Puck and block versions (#312 PR 3).
+	// Versions that steps 7 and 11 still make, with "blk" IDs, when they
+	// upgrade a signet from 3.x (#312 PR 3).
 	"pv": true, "bv": true,
 	// Attachment versions (#330 PR 2).
 	"av": true,

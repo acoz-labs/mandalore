@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,7 +123,7 @@ func TestEveryHistoryTableHasBothTriggers(t *testing.T) {
 	for _, table := range strings.Fields(`signet_meta devices writes scopes bounty_labels bounty_label_parents records revisions
 		revision_parents evidence_sources revision_sources visibility_events visibility_event_parents visibility_event_observed
 		revision_visibility_refs record_moves record_move_parents record_move_observed journal_entries blobs attachments
-		attachment_versions attachment_text pucks puck_versions puck_blocks block_versions puck_refs board_changes board_files
+		attachment_versions attachment_text
 		chaincodes chaincode_text chaincode_captures chaincode_removals citations adoption_source_revisions
 		adoption_source_revision_parents context_labels probe_questions import_files record_links link_events`) {
 		if !listed[table] {
@@ -148,8 +147,7 @@ func TestHistoryRowsRefuseUpdateAndDelete(t *testing.T) {
 }
 
 // Step 9's link tables (#392) are append-only, refuse a self-link, an
-// unknown event action and a replaced row, and are what an archive from
-// a released 3.x (schema 8) lacks.
+// unknown event action and a replaced row.
 func TestLinkTables(t *testing.T) {
 	s := newStore(t, Options{})
 	exec(t, s,
@@ -165,17 +163,10 @@ func TestLinkTables(t *testing.T) {
 	refused(t, s, "INSERT INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-two', 'lnk-one', 'lev-one', 'erase', '', '$W')", "CHECK constraint failed")
 	refused(t, s, "REPLACE INTO record_links (link_id, from_record, to_record, type, write_id, created_at) VALUES ('lnk-one', 'rec-two', 'rec-one', 'because', '$W', 1)", "record_links: a stored row is never replaced")
 	refused(t, s, "INSERT OR IGNORE INTO link_events (event_id, link_id, parent_id, action, reason, write_id) VALUES ('lev-three', 'lnk-one', 'lev-one', 'restore', '', '$W'), ('lev-four', 'lnk-one', 'lev-one', 'restore', '', '$W')", "link_events: a stored row is never replaced")
-	if got := TablesAddedAfter(8); !slices.Equal(got, []string{"record_links", "link_events", "chaincode_hides", "puck_ref_elements", "board_text_dirty"}) {
-		t.Errorf("tables added after 8: %v", got)
-	}
-	if got := TablesAddedAfter(len(Kind.Steps)); len(got) != 0 {
-		t.Errorf("tables added after the latest schema: %v", got)
-	}
 }
 
 // Step 10's hide events (#415) are append-only, refuse an unknown action,
-// a second child of one event and a replaced row, and are what an archive
-// from 3.3 (schema 9) lacks.
+// a second child of one event and a replaced row.
 func TestChaincodeHideTable(t *testing.T) {
 	s := newStore(t, Options{})
 	exec(t, s,
@@ -187,31 +178,6 @@ func TestChaincodeHideTable(t *testing.T) {
 	refused(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-three', 'cc-one', 'hide-two', 'purge', 'r', '$W')", "CHECK constraint failed")
 	refused(t, s, "INSERT INTO chaincode_hides (event_id, chaincode_id, parent_id, action, reason, write_id) VALUES ('hide-four', 'cc-one', 'hide-one', 'hide', 'r', '$W')", "chaincode_hides: a stored row is never replaced")
 	refused(t, s, "REPLACE INTO chaincode_hides (event_id, chaincode_id, action, reason, write_id) VALUES ('hide-one', 'cc-one', 'unhide', 'r', '$W')", "chaincode_hides: a stored row is never replaced")
-	if got := TablesAddedAfter(9); !slices.Equal(got, []string{"chaincode_hides", "puck_ref_elements", "board_text_dirty"}) {
-		t.Errorf("tables added after 9: %v", got)
-	}
-}
-
-// Step 12's element refs (#419) are append-only, refuse a replaced row
-// and a row with no puck_refs row beside it, and are what an archive from
-// 3.4 (schema 10) and 3.5's step 11 lack, with board_text_dirty.
-func TestPuckRefElementTable(t *testing.T) {
-	s := newStore(t, Options{})
-	exec(t, s,
-		"INSERT INTO scopes (scope, kind, id, created_write) VALUES ('project:garden', 'project', 'garden', '$W')",
-		"INSERT INTO records (record_id, kind, saved_scope, created_write) VALUES ('rec-one', 'fact', 'project:garden', '$W')",
-		`INSERT INTO revisions (revision_id, record_id, summary, body, sensitivity, volatility, basis, confidence, effective_from, change_reason, origin_schema, write_id)
-			VALUES ('rev-one', 'rec-one', 's', 'b', 'private', 'stable', 'observation', 'medium', 1, 'r', 2, '$W')`,
-		"INSERT INTO pucks (puck_id, scope, created_write) VALUES ('puck-one', 'project:garden', '$W')",
-		"INSERT INTO puck_refs (revision_id, puck_id) VALUES ('rev-one', 'puck-one')",
-		"INSERT INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES ('rev-one', 'puck-one', 'frame-a')")
-	refused(t, s, "UPDATE puck_ref_elements SET element_id = 'x'", "puck_ref_elements is append-only")
-	refused(t, s, "DELETE FROM puck_ref_elements", "puck_ref_elements is append-only")
-	refused(t, s, "REPLACE INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES ('rev-one', 'puck-one', 'frame-b')", "puck_ref_elements: a stored row is never replaced")
-	refused(t, s, "INSERT INTO puck_ref_elements (revision_id, puck_id, element_id) VALUES ('rev-one', 'puck-two', 'frame-a')", "FOREIGN KEY")
-	if got := TablesAddedAfter(11); !slices.Equal(got, []string{"puck_ref_elements", "board_text_dirty"}) {
-		t.Errorf("tables added after 11: %v", got)
-	}
 }
 
 func TestStrictTypesAndForeignKeys(t *testing.T) {
@@ -457,5 +423,42 @@ func TestTransactionRecordsOneProvenance(t *testing.T) {
 	})
 	if err != nil || count(t, s, "SELECT count(*) FROM writes") != before+1 {
 		t.Fatalf("one transaction, one write: %v", err)
+	}
+}
+
+// IsEnvironment tells a failure of the environment from a refusal of the
+// data, so import doesn't call a cancelled or failed run an invalid archive
+// (self-review L5).
+func TestIsEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	s, err := Create(context.Background(), path, CreateInput{Name: "Synthetic", DeviceID: "device-test", DeviceLabel: "Test"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	_, readOnly := ro.Exec("INSERT INTO signet_meta (key, value) VALUES ('planted', 'x')")
+	_, refused := ro.Exec("SELECT no_such_column FROM signet_meta")
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"a cancelled context", fmt.Errorf("step 13: %w", context.Canceled), true},
+		{"an expired context", context.DeadlineExceeded, true},
+		{"a read-only database", readOnly, true},
+		{"a bad query", refused, false},
+		{"a step's own refusal", errors.New("puck puck-x: a name the attachment rules refuse"), false},
+	} {
+		if c.err == nil {
+			t.Fatalf("%s: no error to test", c.name)
+		}
+		if got := IsEnvironment(c.err); got != c.want {
+			t.Errorf("%s (%v): %v, want %v", c.name, c.err, got, c.want)
+		}
 	}
 }

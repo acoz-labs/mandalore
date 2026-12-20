@@ -62,7 +62,7 @@ placeholders for your own.
 | `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule and health. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
-| `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. It doesn't limit the signed-in owner, who can edit boards either way ([the session cookie](#the-session-cookie)). |
+| `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. It doesn't limit the signed-in owner ([the session cookie](#the-session-cookie)). |
 | `test_clients` | `insecure-test` only: `id`, `kind`, `scope`, bearer `token` (16+ bytes) and the `signets` slugs it may use. |
 | `canon_refresh_minutes` | How often a canon adoption source is pulled, 1–1440 minutes; default 10. |
 | `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
@@ -118,8 +118,8 @@ scope. Its writes record a harness made from the name and the kind
   request carrying proxy forwarding headers (`Forwarded`, `X-Forwarded-*`,
   `X-Real-IP`, `CF-Connecting-IP`, `CF-Ray`, `True-Client-IP`, `X-Client-IP`,
   `Via`) gets `401`, so a same-host proxy or tunnel that rewrites Host can't relay
-  internet traffic as the local client. The owner's pages (`/p/`, `/c/`,
-  `/b/`, `/h/`, `/owner/*` and `/creed`) need the owner's passkey and take only
+  internet traffic as the local client. The owner's pages (`/c/`, `/b/`,
+  `/owner/*` and `/creed`) need the owner's passkey and take only
   direct loopback requests too, answering `403` to any other. Opened on
   another loopback name, a page goes to `public_url`, where the passkey works.
   With `pages_url` set the pages are there instead
@@ -136,8 +136,8 @@ has the steps, the order and a check to run. **The proxy must point only at
 `pages_listen`:** a TCP forward to `listen` opens MCP with no token. So does
 Tailscale in userspace mode on the same machine, even without Serve.
 
-**`pages_listen`** serves the owner's paths and nothing else: `/p/`, `/c/`,
-`/b/`, `/h/`, the `/owner/` endpoints and `/creed`. It has no route to MCP,
+**`pages_listen`** serves the owner's paths and nothing else: `/c/`,
+`/b/`, the `/owner/` endpoints and `/creed`. It has no route to MCP,
 `/ingest/`, `/healthz` or an OAuth endpoint, whatever the proxy sends. A
 request needs `pages_url`'s exact host (else 404), and a loopback peer, no
 `Tailscale-Funnel-Request` header, and no `Origin` but `pages_url` (else 403).
@@ -164,7 +164,7 @@ MCP on loopback is unchanged, and `pages_url` isn't among the origins it
 accepts. Without the settings, relayed `/healthz` and `/ingest/` requests
 answer as before.
 
-**A signed-out peer** gets the sign-in page for any `/p/` or `/c/` link, real
+**A signed-out peer** gets the sign-in page for any `/c/` link, real
 or not; 401 for the other page paths and 403 for `/creed`; the enrollment page,
 useless without a one-time token; and from `/owner/login/begin` a challenge
 with the passkeys' credential IDs. At most 64 sign-ins are kept at once and a
@@ -333,9 +333,8 @@ browser receives this cookie. Page script can't read it, and another server's
 page can't act with it from the browser, but that server itself can use it
 until the session ends:
 
-- **Under `loopback-trust`** it can read and edit boards as the owner. Any
-  local process can already use MCP there, so this adds most with
-  `local_scope: read`, where MCP can't write and the owner's session can.
+- **Under `loopback-trust`** it can open the owner's pages: chain codes and
+  stored files, which any local process can already read through MCP there.
 - **Under `oauth`** it can also approve a new client, whose access outlasts
   the session. End such access with `mandalore server clients revoke`.
   Approval doesn't ask for the passkey again yet
@@ -344,7 +343,7 @@ until the session ends:
 **On https, run nothing else at the same host name.** The cookie goes to every
 port of that name too, so another HTTPS service there can use the session. Other
 host names don't receive it. A service on another path of the same address can
-read and edit boards from its own pages while the owner is signed in.
+open the owner's pages from its own while the owner is signed in.
 
 **A session created at `pages_url` works only there.** It ends when the setting
 is added, changed or removed, and works again if the old value comes back before
@@ -365,7 +364,7 @@ documented at its tag. Read scope gets `creed_get`, `signet_status`,
 `search`, `get`, `bounty_list`, `bounty_prime`, `memory_compile` and
 `memory_context`.
 Read-write adds `memory_save`, `memory_link`, `journal_add`, `bounty_save`, `memory_move`,
-`memory_withdraw`, `memory_restore`, `puck_save`, `attachment_save` and
+`memory_withdraw`, `memory_restore`, `attachment_save` and
 `chaincode_capture`. Read clients never see write tools,
 and the call path refuses writes by scope as well. A signet with foundlings
 configured adds their tools (see [Foundlings](#foundlings)); one without them
@@ -387,9 +386,7 @@ A request body is at most 64 KiB, except one `tools/call` of
 `attachment_save` or `chaincode_capture` from a client offered them,
 which may carry up to 11 MiB (8 MiB of file as base64). One such upload
 runs at a time server-wide and one per device; another gets 503 with
-`Retry-After`. The owner's page edits have their own places, apart from
-that upload slot: 4 large slots and 16 small places (the
-`/p/<puck-id>/edits` row below). A large body declares its `Content-Length` and must arrive
+`Retry-After`. A large body declares its `Content-Length` and must arrive
 within 30 s plus 1 s per 256 KiB (74 s for 11 MiB); the first 64 KiB of
 any body within 30 s. Each device has at most 8 bodies being sent at once.
 A refusal of a request whose body wasn't read to its end is sent whole,
@@ -426,8 +423,8 @@ so non-ASCII text can be refused below it. The save errors:
 | --- | --- | --- |
 | `input.invalid` | No | Fix the input; the message names the field, its limit and the size received. A retry with the same `request_id` and corrected input saves. A scope with no bounty name is refused this way too ([topics](#topics-bounties)): name it with `bounty_save`, then the same retry saves. |
 | `memory.stale_heads` | No | The correction's `supersedes` aren't the record's current heads; reread them with `get` and supersede those. For `bounty_save`, reread `bounty_list`; for `memory_move`, `memory_withdraw` and `memory_restore`, reread `get` for the head lists. |
-| `item.stale` | No | A `puck_save` block change named a `base_version` that is no longer current; `error.current_block` holds the block as it is now. Merge and retry with its version. |
-| `limit.exceeded` | No | A `puck_save` board change would go over the board's limits: its live elements, their bytes or its deleted elements, an image over the signet's blob limit, or an element at its last version. (3.0–3.4: an html block over its size, depth or formatting limits.) |
+| `item.stale` | No | An `attachment_save` change named a `base_version` that is no longer current. Read the attachment with `get` and retry with its version. |
+| `limit.exceeded` | No | An attachment or chain code over its size limit or the signet's blob limit. |
 | `request.conflict` | No | Use a new `request_id` for different input. |
 | `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). Retry with the same `request_id`. |
 | `save.incomplete` | Maybe | Retry only identical input with the same `request_id`; it completes or returns the original receipt. |
@@ -566,7 +563,7 @@ are corrected as things change.
   by scope ID and by name; `bounty_save` is how a new scope starts. That
   covers `memory_save` (a correction too: name the scope or move the
   record out first), `journal_add`, `memory_move`'s destination, a new
-  puck or attachment, the owner's `chaincode import-bookmarks --bounty`,
+  attachment, the owner's `chaincode import-bookmarks --bounty`,
   and an accepted proposal to file a record. A droid report that files a
   record into its job's unnamed bounty, or writes a new state record
   there, is refused unless the same report describes the bounty; reverting
@@ -587,7 +584,7 @@ are corrected as things change.
   newest first by `recorded_at`, then by revision ID. It is exact-scope:
   signet-wide records and withdrawn records are left out. Over MCP the
   answer also carries the bounty's open upkeep `proposals` (from 3.4 only
-  while any from before 3.4 remain open), its `pucks` and its
+  while any from before 3.4 remain open) and its
   `attachments`; its journal lists the droid's notes with their kind,
   `droid-note`. From 3.2 (#393) state and current items carry a
   `links` count, and `linked` lists the records outside the bounty that
@@ -603,7 +600,7 @@ are corrected as things change.
   budget is a hard limit on the whole returned text, and
   whole items are dropped, never clipped, in this order of priority:
   names, descriptions, state, conflicts, proposals, the newest three
-  journal entries, current, pucks, attachments, linked, the rest of the
+  journal entries, current, attachments, linked, the rest of the
   journal. `matching_counts` and `truncated` say what was left out. Fetch
   a body with `get`, or a connected whole with `memory_compile`.
 
@@ -803,15 +800,15 @@ saved; they can retry with the same `request_id` once the import ends. If the
 import itself can't get the lock (`store.busy`, after 5 s), nothing was
 written: run it again.
 
-## Puck pages
+## Owner pages
 
-A puck (`puck_save`) has a page at `public_url/p/<puck-id>` (or under
-`pages_url`, when set), the link the receipt returns, for the owner's browser ([the
-design](design/3.0/07-pucks-and-holotable.md)). It needs the owner's
-passkey session, the one OAuth consent uses. Without one, the page path
-shows the sign-in page at the same URL and reloads after sign-in; it looks
-the same whether or not the puck exists. The other paths below answer 401
-without a session. The pages exist with `auth: oauth` and, from 3.7, with
+Chain codes and stored files have pages for the owner's browser, at
+`public_url` (or `pages_url`, when set): the links that `chaincode_capture`,
+`attachment_save`, `get` and `search` return. They need the owner's passkey
+session, the one OAuth consent uses. Without one, a chain code's page shows
+the sign-in page at the same URL and reloads after sign-in; it looks the same
+whether or not the chain code exists. A stored file answers 401 without a
+session. The pages exist with `auth: oauth` and, from 3.7, with
 `loopback-trust` on a `localhost` `public_url`
 ([setup](deploy/local.md#5-open-the-owners-pages)). On an IP `public_url`
 every page path answers 404 with the address to set, unless `pages_url` is set
@@ -819,41 +816,22 @@ every page path answers 404 with the address to set, unless `pages_url` is set
 
 | Path | Method | What |
 | --- | --- | --- |
-| `/p/<puck-id>` | GET | The page: the puck's board filling the window under a title bar, with Excalidraw's toolbar, zoom, library and export as image (from 3.5; opening or saving a scene file, export to Excalidraw's backend, AI tools, embeds and the library's browse and publish entries are off, and installing a library from a link is refused; the library is kept in the browser's own storage; Excalidraw's help and social links stay and open its sites in a new tab without a referrer) |
-| `/p/<puck-id>/events` | GET | Server-sent events for the open page. Block and title changes, and each board's changed elements, carry the puck's sequence number and resume from `Last-Event-ID`; each board's whole scene comes on every connect; on every connect, and whenever a write changes one, each `record` block's full state. A comment every 25 s keeps proxies from closing it. At most 8 streams per session and 64 per server, the oldest closed first; a stream ends when its session expires or is revoked, and at shutdown |
-| `/p/<puck-id>/edits` | POST | The page's edits: a board's changed elements with Excalidraw's own versions and new images as data URLs (a higher version wins; elements that lost come back as `stale` in a 200 response, and a refused element is named as `elements[j] (<id>)`). A response is at most 64 KiB, or 12 MiB for an edit holding a large slot: losers past that come back by ID only, under `omitted`, and the page sends them again; the first always comes back whole. A board named in two edits of one request is 400. JSON only, with the session's CSRF token in `X-CSRF-Token` and `Origin` the server's own; up to 12 MiB (two 5 MiB images as base64) and 50 edits. The body must arrive within 30 s plus 1 s per 256 KiB of its `Content-Length` (78 s for 12 MiB, and for a chunked body), else 408; over 12 MiB is 413. Each edit first takes a place, server-wide: one of 4 large slots for a body over 64 KiB or chunked, one of 16 small places for any other; an edit whose response would be over 64 KiB also takes a large slot before writing anything. None free is 503 with `Retry-After`, nothing written, and the page sends the edit again, backing off from 2 s to 30 s. The response is written after the signet's lock is released, within 30 s plus 1 s per 256 KiB of its size. A stale version is 409. Written as the owner, via `page` |
-| `/p/<puck-id>/render.png`, `/p/<puck-id>/render.svg` | GET | The puck's first board (or `?block=<blk-…>`) drawn as PNG or SVG, at most `?max=` pixels a side (64–4,096; 4,096 when omitted). A file: `Content-Security-Policy: default-src 'none'; sandbox`, so an SVG opened directly runs nothing. A board past the render's work budget is drawn in part, with a note on it and `X-Render-Partial: true`. One render runs at a time across the server (and `puck_render`'s too); one can take about 430 MiB of heap at its peak (the 4,096-pixel canvas and up to 64 Mpx of decoded board images), so size the host for that beside the embedder. 404 for a puck with no board |
-| `/p/<puck-id>/records/<record-id>` | GET | The record preview a board element's record link opens (from 3.5): JSON the page shows as text, read only from the puck's own signet. The record's current version (every version, with a note, in conflict), its kind, bounty and first 20 citations, each linking `/c/<chaincode-id>?cit=<citation-id>`; notes for a placement conflict or a record saved signet-wide; for a withdrawn record only that. A record not in this signet answers 404 with that note. Signed out, a bare 401. Under `/p/`, so the web firewall's existing path rule covers it. `/render.png` and `/render.svg` take `?frame=<element-id>` from 3.5 too, drawing only that frame |
-| `/c/<chaincode-id>` | GET | A chain code's page, linked from a puck's inline citations: its title, origin (a URL an agent named for a supplied file is marked "claimed, not verified"), captures, its extracted text as plain text with `?cit=<citation-id>`'s range marked, and the snapshot's download link (`/b/`). A removed chain code shows its metadata and "content removed". Like a puck page, it shows the sign-in page without a session. No script runs on it (`script-src 'none'`) |
-| `/b/<sha256>` | GET | A stored file by its hash. PNG, JPEG, WebP and GIF, judged by their own bytes, are shown inline; anything else, SVG included, is a download. A removed chain code's snapshot answers 410 from the removal on, unless an attachment, a live board or another chain code names the same bytes |
-| `/h/<digest>/<file>` | GET | The page's own script and stylesheet; the digest changes with any byte, so they are cached as immutable |
+| `/c/<chaincode-id>` | GET | A chain code's page: its title, origin (a URL an agent named for a supplied file is marked "claimed, not verified"), captures, its extracted text as plain text with `?cit=<citation-id>`'s range marked, and the snapshot's download link (`/b/`). A removed chain code shows its metadata and "content removed" |
+| `/b/<sha256>` | GET | A stored file by its hash. PNG, JPEG, WebP and GIF, judged by their own bytes, are shown inline; anything else, SVG included, is a download. A removed chain code's snapshot answers 410 from the removal on, unless an attachment or another chain code names the same bytes |
 
-Every page response carries a content security policy that runs only the
-page's own script, by nonce, and loads nothing from another origin:
-`default-src 'none'; script-src 'nonce-…'; style-src 'self' 'nonce-…';
-font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none';
-object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action
-'none'`. Stored files and assets carry `default-src 'none'; sandbox`,
-`nosniff` and `Cross-Origin-Resource-Policy: same-origin`. Nothing is
-cached but the assets, and nothing may be transformed (`no-transform`).
+A chain code's page runs no script and loads nothing: its policy is
+`default-src 'none'; script-src 'none'; style-src 'sha256-…'; connect-src
+'none'; frame-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri
+'none'; form-action 'none'`, allowing only its own inline stylesheet. Stored
+files carry `default-src 'none'; sandbox`, `nosniff` and
+`Cross-Origin-Resource-Policy: same-origin`. Nothing is cached, and nothing
+may be transformed (`no-transform`). Under `loopback-trust`, where MCP on the
+same origin needs no token, the owner's pages also send
+`Cross-Origin-Opener-Policy: same-origin`, so no script can reach MCP through
+a window a page opens.
 
-Under `loopback-trust`, MCP on the same origin needs no token, so the pages
-keep their own script away from it. `connect-src` names only the paths a page
-uses: `/p/`, `/b/` and `/h/` for a board, `/owner/` for sign-in, enrollment
-and `/creed`. Each page also sends `Cross-Origin-Opener-Policy: same-origin`,
-so its script can't reach MCP through a window it opens. This limits what
-injected script could do; the nonce policy above is what stops it running.
-
-A puck ID is looked up in every signet the server serves, so the link
-keeps working when a second signet is added. If two signets hold the same
-ID, as when an imported copy is served beside its original, the page is
-refused with 409 and a `puck links` health line names both.
-
-`/p/`, `/b/` and `/h/` are new public paths: a release that serves them
-adds them to the firewall's path allowlist ([the 3.0.0 owner
-steps](releases/3.0.0.md)), and Cloudflare features that rewrite HTML or
-inject script must be off for the host ([the tunnel
-guide](deploy/cloudflare-tunnel.md#4-edge-rules)).
+Cloudflare features that rewrite HTML or inject script must be off for the
+host ([the tunnel guide](deploy/cloudflare-tunnel.md#4-edge-rules)).
 
 ## Foundlings
 
@@ -1567,9 +1545,8 @@ through its report.
   splitting a write; the CLI returns every page.
 - **Undo.** `mandalore upkeep revert --config FILE [--signet SLUG] JOB`
   undoes every change a job made, as the owner (3.4): a revision is
-  corrected back to the content it replaced, with its citations, evidence
-  and puck reference; a record the job created is withdrawn; a withdrawal
-  is restored; a filed record is moved back; a hidden chain code is
+  corrected back to the content it replaced, with its citations and
+  evidence; a record the job created is withdrawn; a withdrawal is restored; a filed record is moved back; a hidden chain code is
   unhidden. A part changed since is left as it is and listed with a note,
   as are a bounty's name (rename it), notes and probes.
   For a link job it withdraws the job's links, as `withdraw_job` does.
@@ -1795,11 +1772,11 @@ destination's credentials come through the wrapper the same way.
 GID 10001, reads `/config/server.json` and keeps state in `/state`. Its `HEALTHCHECK` fetches `/healthz` from inside the
 container. Releases don't publish an image yet ([#188](https://github.com/acoz-labs/mandalore/issues/188)),
 so build it from a checkout of the release tag. The build compiles `mandalore`
-from that source; `VERSION` stamps its version. The v3.8.0 tag below builds
-the 3.8.0 server.
+from that source; `VERSION` stamps its version. The v4.0.0 tag below builds
+the 4.0.0 server.
 
 ```sh
-git clone --branch v3.8.0 https://github.com/acoz-labs/mandalore.git
+git clone --branch v4.0.0 https://github.com/acoz-labs/mandalore.git
 cd mandalore
 docker build -f packaging/server/Dockerfile --build-arg VERSION="$(cat VERSION)" -t mandalore-server .
 docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp \

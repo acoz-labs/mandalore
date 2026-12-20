@@ -13,6 +13,9 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// orchardScope is the synthetic bounty most tool tests write into.
+var orchardScope = map[string]any{"kind": "project", "id": "orchard"}
+
 // envelope decodes a tool's JSON envelope.
 func envelope(t *testing.T, text string) (ok bool, result map[string]any, code string) {
 	t.Helper()

@@ -65,6 +65,12 @@ Document any required deviation in `docs/development.md`.
   export, with pucks in every shape 3.4 allowed) from v3.4.0's own code in
   a temporary worktree, for the one-canvas migration's tests (#419). Its
   generator test lives in that testdata folder, which Go doesn't build.
+- `bin/canvas-removal-fixture` regenerates the 3.8.0 canvas fixture
+  (`internal/signetdb/testdata/v3.8.0-pucks`: a schema 12 signet and its
+  export) from v3.8.0's own code in a temporary worktree, for 4.0's
+  canvas removal (#441). It opens the 3.4.0 fixture with v3.8.0, adds
+  3.8-era boards, references, citations and findability jobs, and keeps
+  its two generator tests in that testdata folder.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and
   silently misses matches.
 - List ignored or untracked files with the pathspec `':!.mandalore'`, which
@@ -209,12 +215,6 @@ Document any required deviation in `docs/development.md`.
   among them) can finish after a test plants a health row and overwrite
   it. A test about how rows are read plants them on a server that isn't
   started (#341).
-- The board tests' page model takes server copies as Excalidraw's
-  `restoreElements` does: it fills missing fields, so a tombstone (id,
-  type, versions) gets `x` and `y` again. Without that, a page change
-  reapplied over a tombstone loses its coordinates and the server refuses
-  it, which the real page never sends (#341). Wait for the page's stream
-  by its `puck` event's sequence number, not a quiet period.
 - A guard on what an agent "read" asks what stood at its `base_seq`, not
   what is unchanged since: the blind-write refusal counted only unchanged
   kept elements, so an agent whose kept elements the owner had all edited
@@ -334,33 +334,18 @@ Document any required deviation in `docs/development.md`.
   guarded writes read, and the guard requires each counter to count
   something (#320).
 - A schema upgrade's snapshot is named for the schema it goes to
-  (`signet.db.pre-v<latest>-…`), not the step that adds a given index; an
-  upgrade test that rolls a signet back to an older version must drop every
-  later step's indexes (`indexesAfter` in `schema_upgrade_test.go`).
+  (`signet.db.pre-v<latest>-…`), not the step that adds a given index.
 
-- Excalidraw changes some element fields without a new version: an
-  inserted image's `fileId` arrives after its resize. A sync that sends by
-  version must wait for such a field, or it sends the element without it
-  and never again (#326 review). Check new Excalidraw versions with the
-  browser test's large-image drop.
-- Excalidraw's merge rule alone drops an unsaved local change that loses
-  a tie. The board's page reapplies the owner's change on top of the
-  server's newer copy instead (#328 review): the server rewrites some
-  input and stores it a version on, so an owner's quick delete or move
-  lost half the time. A random convergence test hit it once in many
-  runs; `TestOwnerChangeBeatsTheServersRewrite` forces the tie.
 - Never write a response while holding a signet's lock: a client that
   stops reading then holds every write to the signet. Build the response
   under the lock, release it, then write under a write deadline (#346).
   Moving a write out of a lock also removes the lock's serialising: bound
   what the writes hold at once (#346's edit places), and check every
-  client that read the old order. The page's own board write can now be
-  pushed before its answer, so the board module holds pushes while a
-  batch is in flight (`TestOwnEventBeforeTheReply`).
+  client that read the old order.
 - A rasterizer's cost is the area it scans per draw call, not the shape's
   ink: draw each shape in its own box, and give every render a work
-  budget (#327 attacker review: full-canvas shapes in a board within the
-  store's caps took minutes).
+  budget (#327 attacker review: full-size shapes within the store's caps
+  took minutes).
 - Adoption's Git tests (`internal/adoption`, and the server's adoption
   tests) run the first `git` on `PATH`, which must be 2.44 or later; an
   older Git fails those tests as `source.unavailable` rather than
@@ -429,9 +414,10 @@ Document any required deviation in `docs/development.md`.
 - A schema step that drops a table leaves the earlier steps as they ran:
   step 1 reads `historyTablesV1`, which stays as merged, while
   `HistoryTables()` lists the current schema's. Upgrade tests roll a
-  signet back with `rollBack` (`schema_upgrade_test.go`), which puts
-  dropped tables back below their drop step, and `stepIndexes` lists only
-  indexes the latest schema keeps (#366). The first backup drill after
+  signet back with `signettest.RollBack` (`internal/signetdb/signettest`),
+  which makes its schema exactly the given step's, object by object, from a
+  database created at that step, so a dropped table comes back and a later
+  index goes without a list to keep (#366, #441). The first backup drill after
   any schema upgrade fails ("signet schema N; this binary reads N+1 only
   after upgrading it") until the server's first upload after start, which
   begins a generation at the new schema (`TestDrillAcrossTheTodoDrop`).
@@ -451,16 +437,12 @@ Document any required deviation in `docs/development.md`.
   URL, an S3 body or an SFTP status message is server-chosen text. A new
   store error gets a sentinel or type that `classify` maps; anything
   unmapped renders as `other` with no detail (#391).
-- A new schema step also updates the backup drill's hand rollback
-  (`stepSixTodos` in `internal/backup/upgrade_drill_test.go`), not only
-  `stepIndexes`: it rolls the latest signet back to step 6 by hand, so a
-  later step's index it leaves in place fails the reopen ("index … already
-  exists"). `bin/ci` catches it, but only about 10 minutes in (#357).
-- A schema step that adds a table lists it in `tablesAddedBy`
-  (`internal/signetdb/schema.go`): import takes an archive from schema 8
-  on, wanting the importing schema's tables less `TablesAddedAfter` the
-  archive's version, so a missing entry refuses every older archive
-  (#392). The restore drill opens the restored signet with the current
+- Import takes an archive from schema 8 on: it creates the signet at the
+  archive's schema, loads and checks the rows against that schema, then
+  runs the later steps over them, as an in-place upgrade does
+  (`sqlstore.CreateAt`, #441). A step that reads a derived table, as step
+  13 reads `record_state`, needs import's load to fill that table first
+  (#392, #441). The restore drill opens the restored signet with the current
   schema before comparing tables, so a point from before an upgrade fails
   with the schema message, not "no such table".
 - IDs are ULIDs: ordered by millisecond, random within one. A test that
@@ -487,8 +469,8 @@ Document any required deviation in `docs/development.md`.
   `memory_compile` does (#393).
 - A tool's `budget_bytes` is measured on the text the tool returns, the
   whole envelope with every section a wrapper adds: 3.1's `bounty_prime`
-  packed its packet, then appended proposals, pucks and attachments, and
-  returned 16,459 bytes for 16,384 (#393). Pass the server's own size
+  packed its packet, then appended proposals, its 3.x pucks and
+  attachments, and returned 16,459 bytes for 16,384 (#393). Pass the server's own size
   function into the packing, and give the budget a property test through
   the server.
 - `internal/memory` tests that skip under the race detector (`if
@@ -582,73 +564,37 @@ Document any required deviation in `docs/development.md`.
   conflicted record sets `record_state.content_conflict` as memory's
   link tests do, and clears it before `CheckDB`, which reports the
   planted flag (#410).
-- Excalidraw's `restoreElements` gives any element without a fractional
-  `index`, or out of index order in the array it's given, a new index at
-  a new version, which the page then sends. A stored tombstone without
-  an index made every open page save forever, and the server's ID-ordered
-  elements made two pages re-index each agent shape back and forth
-  (#419). Tombstones keep `index`, an agent's element always gets one,
-  and the page sorts by index before restoring. A board change that looks
-  idle in one page can loop with two: test sync with two pages open.
-- `board_changes` takes one write of an element per sequence number, so a
-  rule that repairs elements a write touches (the label pair rule) runs on
-  the merged board in memory before anything is stored (#419).
 - A test that compares answers with a base release's recording
   (`prime-from-base.golden`) can't re-record it, since the base is history.
-  When a rule changes what the base fixture can hold (one canvas a bounty,
-  #419), build the fixture within the rule and reduce the base answer by a
-  named transform the test documents (`asOneCanvas`, beside
+  When a change removes what the base fixture holds (the canvas, #441),
+  build the fixture within the rule and reduce the base answer by a named
+  transform the test documents (`withoutPucks`, beside
   `withoutEmptyProposals`). The recordings a test can rewrite
   (`MANDALORE_UPDATE_GOLDEN=1`, the `unchanged-from-*.golden` files) are
   re-recorded instead, with every changed span read and named in the
   test's comment.
-- Excalidraw's `restoreElements(…, {repairBindings: true})` changes
-  elements in place at the same version; the page restores without it
-  and the server applies the label pair rule instead (#419).
 - Until 3.6 an upkeep task ran every `Every` to `Every` plus one tick:
   the scheduler (`internal/upkeep`) looks for due tasks once a minute
   and scheduled the next run `Every` after the last run started, so a
   run that started just after a tick waited for the tick after next
-  (#419: 3.5.0's notes said board text was searchable within about
-  90 s, and acceptance measured 138 to 148 s). From 3.6 a task is due
+  (#419: 3.5.0's notes said a 3.5 feature's text was searchable within
+  about 90 s, and acceptance measured 138 to 148 s). From 3.6 a task is due
   when its next run is within half a tick, and the next run is set from
   the check that found it due, so a one-minute task runs on every tick
   (#425). Setting it from a measured time alone still slips a tick about
   half the time, as a tick's check lands a little later or earlier in
   its phase. State a latency that waits on upkeep, and measure it
-  natively before the release notes give a figure
-  (`MANDALORE_BOARD_TEXT_TIMING=1`, `TestBoardTextSearchLatency`).
-- A board's search pieces are built by an upkeep task once the board's
-  mark (its first unindexed edit) is 30 s old, so a test that searches or
-  labels board text calls `FlushAllBoardText` after the save; the index
-  check leaves marked boards out, so `indexExact` passes either way
-  (#419 PR 3).
-- Excalidraw hits a shape without a fill only on its outline, so a
-  browser test that clicks a shape's middle to select it gives the shape
-  a solid fill first, or the click selects nothing (#419's record
-  preview). A selected element with a link shows its link popup
-  (`.excalidraw-hyperlinkContainer-link`) once the pointer moves over it.
-- Excalidraw's library offers "Publish" only while items are selected
-  (shift-click a rendered item; it shows as a placeholder until drawn),
-  so a browser check that a menu entry is gone selects one first and
-  runs once with the patch removed, which must fail (#419 PR 4). The
-  build's patches to Excalidraw's minified code match exact text and
-  fail the build unless each applies once; on a new Excalidraw version,
-  find each target again in `dist/prod`.
+  natively before the release notes give a figure.
 - To check that page script can't reach a path, try every window route in
   Chrome, not only the direct call. With `connect-src` narrowed, script on a
-  board page still called `/mcp` from a window it opened on a 404, `/healthz`
+  3.x owner page still called `/mcp` from a window it opened on a 404, `/healthz`
   or the 431 that `net/http` sends before any handler runs, so a policy on
   every handler's response isn't enough; `Cross-Origin-Opener-Policy` closed
   them all. Give each route a control that reaches the path without the
-  protection (`bin/holotable-browser-test loopback`, #428).
+  protection (3.x's browser test, removed with its pages in 4.0, #428).
 - macOS `lsof` leaves out other accounts' programs without `sudo`, so a clean
   `lsof -iTCP:PORT` doesn't show that a port is free. Use `sudo lsof`, or
   `netstat -an`, which showed the ones it missed (#428 code review 1).
-- Exporting a board with text (PNG, then SVG) reports two policy violations,
-  `script-src eval` and `style-src-attr inline`. They aren't new: the page's
-  policy under `oauth` gives the same two. A browser check allows exactly those
-  two, and only after the export, rather than asserting none (#428).
 - A TCP forward (`tailscale serve --tcp`, `--tls-terminated-tcp`) adds no
   header and lets the remote peer choose `Host`, so `loopback-trust` can't tell
   it from a local process. What a proxy may reach gets a listener of its own
@@ -691,7 +637,7 @@ Document any required deviation in `docs/development.md`.
   `Sec-Fetch-Mode: navigate` alone lets frames through: check that
   `Sec-Fetch-Dest` is `document` too. Chrome's prefetch and prerender send
   `Sec-Fetch-Site: none`, like a typed address, and only `Sec-Purpose` tells them
-  apart (`bin/holotable-browser-test loopback`, #433).
+  apart (#433).
 - Put a warning where everyone it applies to will read it. The one about
   userspace Tailscale first sat in a section, and release steps, that owners
   without `pages_url` were told to skip, though they were exposed too (#433 code
@@ -699,6 +645,21 @@ Document any required deviation in `docs/development.md`.
 - linux/amd64 can be accepted natively: the binary and the server image ran on
   a standard GitHub-hosted x86_64 machine for 3.8.0, after 3.7.0 shipped with
   both as gaps (#433).
+- A schema step's tests in `internal/signetdb` can't run `memory.CheckDB`,
+  so they miss what only memory's validation knows: #441's step 13 wrote
+  journal entries under a system write with no harness, and every check of
+  a converted signet failed ("authorship requires actor and harness").
+  Run a step that writes authored items on a real fixture through
+  `OpenServiceDB` and `CheckDB` (`TestCanvasFixtureThroughARealOpen`).
+- Rows one write made share a millisecond, so their IDs sort at random
+  (the ULID lesson above). Anything a migration writes in a fixed order,
+  such as a list in a file, orders by content, not by those IDs: #441's
+  import and in-place upgrade of one 3.4 signet listed step 11's copied
+  citations apart until the list went by chain code, locator and quote.
+- Check the licence of the exact font file a repository ships, not the
+  family's: Liberation Sans 2.x is OFL, but 1.05, which 3.8.0's PDF test
+  pages embedded, is GPL with a font exception, and 3.8.0's NOTICE called
+  it OFL (#441). Test data ships only OFL fonts, each with its `OFL.txt`.
 
 ## Current delivery
 

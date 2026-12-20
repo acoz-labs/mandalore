@@ -10,7 +10,7 @@ import (
 // of previous, an earlier revision of it, in the batch's write: what
 // `mandalore upkeep revert` writes to undo a droid's revision (#415). The
 // copy has previous's kind, summary, body, basis, confidence, volatility,
-// sensitivity, extensions, puck reference, citations (as previous holds
+// sensitivity, extensions, citations (as previous holds
 // them, less any of a chain code removed before 3.4, which can't be cited
 // again) and its source's external origin; scope is where the record is
 // now, and reason the change reason. Every revision has a source of its
@@ -31,10 +31,6 @@ func (b *Batch) RestoreRevision(recordID, current, previous string, scope Scope,
 	if err != nil {
 		return Revision{}, err
 	}
-	puck, err := puckRefOf(tx, previous)
-	if err != nil {
-		return Revision{}, err
-	}
 	var origin *ExternalOrigin
 	var raw sql.NullString
 	err = tx.QueryRowContext(bg, `SELECT s.external_origin FROM revision_sources rs JOIN evidence_sources s ON s.source_ref = rs.source_ref
@@ -49,7 +45,7 @@ func (b *Batch) RestoreRevision(recordID, current, previous string, scope Scope,
 		return Revision{}, err
 	}
 	r, source, err := b.s.prepareRemember(Write{RecordID: recordID, Supersedes: []string{current}, Kind: kind, Scope: &scope, Summary: summary, Body: body,
-		Basis: basis, Confidence: confidence, Volatility: volatility, Sensitivity: sensitivity, Reason: reason, Puck: puck})
+		Basis: basis, Confidence: confidence, Volatility: volatility, Sensitivity: sensitivity, Reason: reason})
 	if err != nil {
 		return Revision{}, err
 	}

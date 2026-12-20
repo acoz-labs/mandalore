@@ -531,12 +531,14 @@ func TestCompileIsDeterministic(t *testing.T) {
 	nameBounty(t, g.Service, Scope{Kind: "task", ID: "pruning"})
 	same("seeds", "scope", "query", "query+scope")
 	// Writes that change searchable text: a record and a journal entry in
-	// another bounty, and a puck.
+	// another bounty, and an attachment.
 	g.add("w", &shed, "")
 	if _, err := g.AppendJournal("note", "Swept the shed", &shed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.SavePuckIdempotent("determinism-puck-01", PuckWrite{Scope: &shed, Title: str("Shed plan")}); err != nil {
+	md := "text/markdown"
+	if _, err := g.SaveAttachmentIdempotent("determinism-att-01", AttachmentWrite{Scope: &shed, Name: str("shed.md"), MediaType: &md, Content: []byte("Shed plan")},
+		extracted("Shed plan")); err != nil {
 		t.Fatal(err)
 	}
 	same("seeds", "scope")

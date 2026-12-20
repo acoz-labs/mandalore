@@ -1,5 +1,10 @@
 # 4. Server state
 
+> **The canvas was removed in 4.0.** What this page says about pucks, boards
+> and the holotable describes 3.x; Mandalore 4.0.0 removed them
+> ([#441](https://github.com/acoz-labs/mandalore/issues/441),
+> [4.0.0](../../releases/4.0.0.md)).
+
 OAuth clients, installations, grants, token hashes, owner passkeys and client
 observations go into one separate database, `server.db`, beside the
 signets. It is backed up by the same encrypted stream as the signets, as its

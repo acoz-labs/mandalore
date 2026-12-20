@@ -101,7 +101,7 @@ var droidInstructions = map[string]string{
 		"Each action is applied as you report it, carrying this job's ID; the owner can revert the job.",
 	droid.TypeProbeQuestions: "Write probe questions for the records in the job's inputs, reading each with get. For each record, a probe action with 1–5 questions it answers, in other words " +
 		"than the record's own; optionally a probe action without a record holding near-miss questions no record answers. They test this signet's retrieval privately.",
-	droid.TypeFindability: "Label the pieces in the job's inputs (puck, attachment and chain-code text), each given with a title and its text: for each, a label action with its item_id and one line " +
+	droid.TypeFindability: "Label the pieces in the job's inputs (attachment and chain-code text), each given with a title and its text: for each, a label action with its item_id and one line " +
 		"(at most 256 bytes) saying what the piece is about, in words someone searching for it would use that the text itself may not. Labels help search find the piece; they change nothing else.",
 	droid.TypeTidy: "Tidy one bounty: find duplicates, contradictions, stale project-state records and supersessions nobody marked, reading with get, search and bounty_prime. " +
 		"Report a revise action for a record a newer one replaces, saying which; a withdraw action for a duplicate or replaced record (with its visibility heads); and a note (its reason states the finding) " +
@@ -336,7 +336,7 @@ func (s *signet) proposalLines(bounty *memory.Scope) []string {
 const primeAttachments = 20
 
 // bountyPrime serves bounty_prime: memory_prime's sections with the
-// bounty's open proposals, pucks and attachments, all packed in one
+// bounty's open proposals and attachments, all packed in one
 // priority order so the returned text stays within budget_bytes (#393:
 // the wrapper sections used to be added after the budget check).
 func (s *signet) bountyPrime(raw []byte) api.Envelope {
@@ -381,31 +381,20 @@ func (s *signet) bountyPrime(raw []byte) api.Envelope {
 	if err != nil {
 		return api.Failure("store.unavailable", "Cannot read the bounty's attachments; retry.", true)
 	}
-	pucks := s.bountyPucks(in.Scope)
-	linkNote := ""
-	if len(pucks) > 0 {
-		linkNote = s.server.linkNote()
-	}
 	answer := func(p memory.PrimePacket, k memory.PrimeExtras) api.Envelope {
-		note := linkNote
-		if k.Pucks == 0 {
-			note = ""
-		}
 		// Embedded, so the packet's own fields keep their order.
 		return api.Success(struct {
 			memory.PrimePacket
 			// Only while proposals from before 3.4 remain open (#415).
 			Proposals   []droid.Proposal           `json:"proposals,omitempty"`
-			Pucks       []PuckSummaryView          `json:"pucks"`
-			LinkNote    string                     `json:"link_note,omitempty"`
 			Attachments []memory.AttachmentReceipt `json:"attachments"`
-		}{p, proposals(k.Proposals), pucks[:k.Pucks], note, attachments[:k.Attachments]})
+		}{p, proposals(k.Proposals), attachments[:k.Attachments]})
 	}
 	budget := 8192
 	if in.BudgetBytes != nil {
 		budget = *in.BudgetBytes
 	}
-	p, kept, err := s.memory.PrimeSized(in.Scope, budget, memory.PrimeExtras{Proposals: len(open), Pucks: len(pucks), Attachments: len(attachments)},
+	p, kept, err := s.memory.PrimeSized(in.Scope, budget, memory.PrimeExtras{Proposals: len(open), Attachments: len(attachments)},
 		func(p memory.PrimePacket, k memory.PrimeExtras) int {
 			data, err := json.Marshal(answer(p, k))
 			if err != nil {

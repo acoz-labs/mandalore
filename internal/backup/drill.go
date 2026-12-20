@@ -47,13 +47,6 @@ var governingWrite = map[string]string{
 	"attachments":                      "T.created_write",
 	"attachment_versions":              "T.write_id",
 	"attachment_text":                  "(SELECT write_id FROM attachment_versions x WHERE x.version_id = T.version_id)",
-	"pucks":                            "T.created_write",
-	"puck_versions":                    "T.write_id",
-	"puck_blocks":                      "T.created_write",
-	"block_versions":                   "T.write_id",
-	"puck_refs":                        "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
-	"board_changes":                    "T.write_id",
-	"board_files":                      "(SELECT created_write FROM puck_blocks x WHERE x.block_id = T.block_id)",
 	"chaincodes":                       "T.created_write",
 	"chaincode_text":                   "(SELECT created_write FROM chaincodes x WHERE x.chaincode_id = T.chaincode_id)",
 	"chaincode_captures":               "T.write_id",
@@ -66,12 +59,11 @@ var governingWrite = map[string]string{
 	"record_links":                     "T.write_id",
 	"link_events":                      "T.write_id",
 	"chaincode_hides":                  "T.write_id",
-	"puck_ref_elements":                "(SELECT write_id FROM revisions x WHERE x.revision_id = T.revision_id)",
 }
 
 // stateTables change in place (state and mirror tables); the drill
 // compares them only when nothing was written since the restored point.
-var stateTables = []string{"migrations", "adoption_sources", "adoption_runs", "droid_jobs", "proposals", "adopted_items", "puck_sequences", "board_elements", "requests"}
+var stateTables = []string{"migrations", "adoption_sources", "adoption_runs", "droid_jobs", "proposals", "adopted_items", "requests"}
 
 // DrillResult is one drill's outcome; health records its state and
 // message, which carry no signet content.

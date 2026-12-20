@@ -115,8 +115,8 @@ func trickleReply(t *testing.T, addr, head string, body int, interval time.Durat
 // unauthenticatedRequests are requests that carry no valid credential, one
 // per kind of route: the OAuth endpoints, the owner's passkey ceremonies,
 // the consent form, a page with no or a forged owner session, the health
-// check, and MCP with no or a forged bearer token. Each declares a body of
-// n bytes.
+// check, two of the page routes 4.0 removed (404s), and MCP with no or a
+// forged bearer token. Each declares a body of n bytes.
 func unauthenticatedRequests(n int) map[string]string {
 	head := func(method, path, contentType string, extra ...string) string {
 		return fmt.Sprintf("%s %s HTTP/1.1\r\nHost: memory.example.com\r\nContent-Type: %s\r\nContent-Length: %d\r\n%s\r\n", method, path, contentType, n, strings.Join(extra, ""))
@@ -124,23 +124,24 @@ func unauthenticatedRequests(n int) map[string]string {
 	forged := "Cookie: " + sessionCookie + "=forged\r\n"
 	const form, js = "application/x-www-form-urlencoded", "application/json"
 	return map[string]string{
-		"token":             head(http.MethodPost, "/token", form),
-		"revocation":        head(http.MethodPost, "/revoke", form),
-		"registration":      head(http.MethodPost, "/register", js),
-		"consent":           head(http.MethodPost, "/consent", form),
-		"owner login":       head(http.MethodPost, "/owner/login/begin", js),
-		"owner login end":   head(http.MethodPost, "/owner/login/finish?ceremony=x", js),
-		"owner enrollment":  head(http.MethodPost, "/owner/register/begin", js),
-		"owner enroll end":  head(http.MethodPost, "/owner/register/finish?ceremony=x", js),
-		"authorization":     head(http.MethodGet, "/authorize", form),
-		"metadata":          head(http.MethodGet, "/.well-known/oauth-authorization-server", js),
-		"page, signed out":  head(http.MethodGet, "/p/puck-0123456789abcdefghjkmnpqrs", js),
-		"edits, signed out": head(http.MethodPost, "/p/puck-0123456789abcdefghjkmnpqrs/edits", js),
-		"health check":      head(http.MethodGet, "/healthz", js),
-		"page, forged":      head(http.MethodGet, "/p/puck-0123456789abcdefghjkmnpqrs", js, forged),
-		"edits, forged":     head(http.MethodPost, "/p/puck-0123456789abcdefghjkmnpqrs/edits", js, forged, "Origin: "+publicURL+"\r\n"),
-		"mcp, no bearer":    head(http.MethodPost, "/mcp", js),
-		"mcp, forged":       head(http.MethodPost, "/mcp", js, "Authorization: Bearer forged\r\n"),
+		"token":              head(http.MethodPost, "/token", form),
+		"revocation":         head(http.MethodPost, "/revoke", form),
+		"registration":       head(http.MethodPost, "/register", js),
+		"consent":            head(http.MethodPost, "/consent", form),
+		"owner login":        head(http.MethodPost, "/owner/login/begin", js),
+		"owner login end":    head(http.MethodPost, "/owner/login/finish?ceremony=x", js),
+		"owner enrollment":   head(http.MethodPost, "/owner/register/begin", js),
+		"owner enroll end":   head(http.MethodPost, "/owner/register/finish?ceremony=x", js),
+		"authorization":      head(http.MethodGet, "/authorize", form),
+		"metadata":           head(http.MethodGet, "/.well-known/oauth-authorization-server", js),
+		"page, signed out":   head(http.MethodGet, "/c/chc-0123456789abcdefghjkmnpqrs", js),
+		"health check":       head(http.MethodGet, "/healthz", js),
+		"page, forged":       head(http.MethodGet, "/c/chc-0123456789abcdefghjkmnpqrs", js, forged),
+		"enrollment, forged": head(http.MethodPost, "/owner/register/begin", js, forged, "Origin: "+publicURL+"\r\n"),
+		"removed page edit":  head(http.MethodPost, removedPageEdit, js),
+		"removed page asset": head(http.MethodGet, removedPageAsset, js),
+		"mcp, no bearer":     head(http.MethodPost, "/mcp", js),
+		"mcp, forged":        head(http.MethodPost, "/mcp", js, "Authorization: Bearer forged\r\n"),
 	}
 }
 

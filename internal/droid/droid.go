@@ -22,10 +22,11 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
 
-// Job types (11-droid.md, first jobs). findability labels puck pieces
-// (build 3); build 4 adds attachment pieces.
+// Job types (11-droid.md, first jobs). findability labels attachment and
+// chain-code pieces.
 const (
 	TypeTidy              = "tidy"
 	TypeBountyUpkeep      = "bounty-upkeep"
@@ -66,7 +67,7 @@ const (
 	// candidates, hides an uncited chain code (#415): its text and
 	// snapshot stay, and a revert unhides it (12-chain-codes.md, Removal).
 	KindRemoveChaincode = "remove_chaincode"
-	// KindLabel writes a one-line context label for a puck piece.
+	// KindLabel writes a one-line context label for a piece.
 	KindLabel = "label"
 )
 
@@ -454,7 +455,7 @@ type Outcome struct {
 	OverOpen int `json:"over_open_limit"`
 	// Probes are the probe questions written.
 	Probes []string `json:"probes"`
-	// Labels are the puck pieces labelled.
+	// Labels are the pieces labelled.
 	Labels []string `json:"labels"`
 	// A link job's report (#407): the links applied, the actions rejected
 	// with their reasons, and the records it named in no action.
@@ -979,16 +980,12 @@ func apply(b *memory.Batch, job *Job, f fix, bounty memory.Scope, out *Outcome) 
 		if t.head.Evidence.Basis == "user-direction" {
 			basis = "user-direction"
 		}
-		// The record still came from its puck, and keeps its citations
-		// (a write with no cites carries them).
-		puck, err := b.PuckRef(t.head.ID)
-		if err != nil {
-			return err
-		}
+		// The record keeps its citations (a write with no cites carries
+		// them).
 		scope := t.head.Scope
 		r, err := b.Remember(memory.Write{RecordID: a.RecordID, Supersedes: []string{t.head.ID}, Kind: t.head.Kind, Scope: &scope,
 			Summary: a.Summary, Body: a.Body, Basis: basis, Confidence: t.head.Evidence.Confidence, Volatility: t.head.Volatility,
-			Sensitivity: t.head.Sensitivity, Reason: reason, Puck: puck})
+			Sensitivity: t.head.Sensitivity, Reason: reason})
 		if err != nil {
 			return inputError("revising "+a.RecordID, err)
 		}
@@ -1545,7 +1542,7 @@ type Reverted struct {
 	ChaincodeID string `json:"chaincode_id,omitempty"`
 	// Entry is a droid note's journal entry.
 	Entry string `json:"entry_id,omitempty"`
-	// Item is a puck piece whose context label the job wrote.
+	// Item is a piece whose context label the job wrote.
 	Item string `json:"item_id,omitempty"`
 	// Link is a link a link job applied (#407).
 	Link string `json:"link_id,omitempty"`
@@ -1614,7 +1611,7 @@ func pairs(db *sql.DB, query, jobID string) ([][2]string, error) {
 // current state of what it changed; otherwise it is left with a note.
 //
 //   - a revision: a correction that puts back the revision it replaced,
-//     with its citations, puck reference and source origin;
+//     with its citations and source origin;
 //   - a new record: withdrawn;
 //   - a withdrawal: a restore;
 //   - a move: a move back;
@@ -1902,8 +1899,10 @@ func revertHide(m *memory.Service, event, chaincode, reason string) (Reverted, e
 
 // revertPieceLabels withdraws each context label a findability job wrote
 // (an empty label, so the piece waits for a new one), while it is still
-// its piece's latest; a piece labelled again since, or whose block
-// changed, is left as it is.
+// its piece's latest; a piece labelled again since, or whose text
+// changed, is left as it is. A 3.x piece of a kind 4.0 removed (a board's,
+// or before 3.5 an html block's, which has no class) has nothing to
+// withdraw: step 13 dropped its label with the canvas.
 func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, error) {
 	var o struct {
 		Labels []string `json:"labels"`
@@ -1933,13 +1932,16 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 		if !ok {
 			p = memory.Piece{ItemID: item, BlockID: owner, Chunk: chunk}
 		}
-		// The label's key: a board piece's text key (chunk 0), an
-		// attachment piece's version, a chain-code piece's chain code; an
-		// html block's piece (a job from before 3.5) its block.
+		// A 3.x piece of a kind 4.0 removed: its label went with it.
+		if p.Class == memory.RemovedPieceClass || (ok && p.Class == "") {
+			out = append(out, Reverted{Kind: "context-label", Item: item, Note: signetdb.RemovedIn4Reason + ": its label went with it"})
+			continue
+		}
+		// The label's key: an attachment piece's version, a chain-code
+		// piece's chain code; an html block's piece (a job from before 3.5)
+		// its block.
 		key := p.BlockID
 		switch p.Class {
-		case searchindex.ClassPuck:
-			key, chunk = p.VersionID, 0
 		case searchindex.ClassAttachment:
 			key = p.VersionID
 		case searchindex.ClassChaincode:
@@ -1980,15 +1982,6 @@ func revertPieceLabels(m *memory.Service, jobID, outcome string) ([]Reverted, er
 				return nil
 			}
 			switch p.Class {
-			case searchindex.ClassPuck:
-				current, err := b.BoardPieceCurrent(p.OwnerID, p.VersionID)
-				if err != nil {
-					return err
-				}
-				if !current {
-					r.Note = "the board changed since: its label no longer counts"
-					return nil
-				}
 			case searchindex.ClassAttachment:
 				var current string
 				if err := b.QueryRow(`SELECT v.version_id FROM attachment_versions v WHERE v.attachment_id = ?
@@ -2218,7 +2211,7 @@ func (t *Triggers) Queue(m *memory.Service, limits Limits, now time.Time) (Queue
 		}
 	}
 	// Findability: the oldest pieces with no label not offered lately,
-	// puck pieces first, then attachment and chain-code pieces, when due.
+	// attachment pieces first, then chain-code pieces, when due.
 	if at, ok, err := last(TypeFindability, ""); err != nil {
 		return out, err
 	} else if !ok || at <= nanos(now.Add(-FindabilityEvery)) {
@@ -2392,15 +2385,16 @@ type Backlog struct {
 	Queued int `json:"queued"`
 	Leased int `json:"leased"`
 	// Failed counts jobs failed in the last week (three leases, each
-	// lapsed or released, without a report).
+	// lapsed or released, without a report). Jobs the 4.0 upgrade ended
+	// (signetdb.RemovedIn4Reason) aren't failures of the droid's and
+	// don't count.
 	Failed int `json:"failed_last_week"`
 	// Unclaimed counts jobs queued for longer than UnclaimedFor and never
 	// leased.
 	Unclaimed int `json:"unclaimed_3_days"`
 	Open      int `json:"open_proposals"`
-	// Unlabelled counts puck pieces waiting for a findability label;
-	// UnlabelledByClass counts every class's (puck, attachment, chaincode).
-	Unlabelled        int            `json:"unlabelled_puck_pieces"`
+	// UnlabelledByClass counts pieces waiting for a findability label, by
+	// class (attachment, chaincode).
 	UnlabelledByClass map[string]int `json:"unlabelled_pieces"`
 	// OpenByType counts queued and leased jobs by type, with the oldest's
 	// age; LinkHeldBack counts records held back after failed link jobs
@@ -2426,9 +2420,10 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 	err = store.DB().Reader().QueryRow(`SELECT
 		(SELECT count(*) FROM droid_jobs WHERE state = 'queued'),
 		(SELECT count(*) FROM droid_jobs WHERE state = 'leased'),
-		(SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND finished_at >= ?),
+		(SELECT count(*) FROM droid_jobs WHERE state = 'failed' AND finished_at >= ?
+			AND (outcome IS NULL OR outcome <> json_object('failed', ?))),
 		(SELECT count(*) FROM droid_jobs WHERE state = 'queued' AND lease_count = 0 AND created_at <= ?),
-		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour)), nanos(now.Add(-UnclaimedFor))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Unclaimed, &b.Open)
+		(SELECT count(*) FROM proposals WHERE state = 'open')`, nanos(now.Add(-7*24*time.Hour)), signetdb.RemovedIn4Reason, nanos(now.Add(-UnclaimedFor))).Scan(&b.Queued, &b.Leased, &b.Failed, &b.Unclaimed, &b.Open)
 	if err != nil {
 		return b, err
 	}
@@ -2460,7 +2455,6 @@ func Queue(m *memory.Service, now time.Time) (Backlog, error) {
 		return b, err
 	}
 	b.UnlabelledByClass, err = m.UnlabelledPieceCounts()
-	b.Unlabelled = b.UnlabelledByClass["puck"]
 	return b, err
 }
 

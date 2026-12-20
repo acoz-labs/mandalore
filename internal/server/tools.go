@@ -35,7 +35,6 @@ var descriptions = map[string]string{
 type RememberInput struct {
 	RequestID string              `json:"request_id" jsonschema:"Unique 16–128 character key, new for each save; reuse it unchanged only to retry identical input."`
 	Record    memory.Write        `json:"record"`
-	Puck      *memory.PuckLink    `json:"puck,omitempty" jsonschema:"The puck this record's takeaway came from, and optionally the frame or element on its board (element, an ID as get shows it); get on the puck lists it, marking an element since deleted."`
 	Cites     *[]memory.CiteWrite `json:"cites,omitempty" jsonschema:"Chain codes (chaincode_capture) this revision relies on, at most 20. Omitted: a correction keeps its parents' citations; [] clears them."`
 	// DerivedFrom names the adopted item a takeaway comes from.
 	DerivedFrom *memory.DerivedFrom `json:"derived_from,omitempty" jsonschema:"The adopted item (search or get) this record's takeaway comes from, with the content_sha256 you read; a changed item is item.stale. The record keeps its own copy if the source changes or goes."`
@@ -163,7 +162,6 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("bounty_list", ops["memory_scopes"].InputSchema, true)
 	add("bounty_prime", ops["memory_prime"].InputSchema, true)
 	add("memory_compile", maxLengths(ops["memory_compile"].InputSchema, map[string]int{"query": 2048}), true)
-	add("puck_render", schema(new(PuckRenderInput)), true)
 	add("upkeep_changes", maxLengths(schema(new(ChangesInput)), map[string]int{"since": 64, "cursor": 64}), true)
 	if !c.CanWrite() {
 		return server
@@ -182,7 +180,6 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 	add("memory_link", maxLengths(schema(new(LinkInput)), map[string]int{"note": memory.MaxLinkNoteBytes, "reason": memory.MaxLinkReasonBytes}), false)
 	add("journal_add", limit(schema(new(JournalInput)), "entry", map[string]int{"kind": memory.MaxJournalKindBytes, "summary": memory.MaxJournalSummaryBytes}), false)
 	add("bounty_save", limit(schema(new(NameScopeInput)), "label", map[string]int{"name": memory.MaxScopeNameBytes, "description": memory.MaxScopeDescriptionBytes, "reason": memory.MaxReasonBytes}), false)
-	add("puck_save", schema(new(PuckSaveInput)), false)
 	add("attachment_save", schema(new(AttachmentSaveInput)), false)
 	add("chaincode_capture", schema(new(ChaincodeCaptureInput)), false)
 	return server
@@ -191,7 +188,7 @@ func (s *signet) mcpServer(c Client) *sdk.Server {
 func isWrite(name string) bool {
 	switch name {
 	case "memory_move", "memory_withdraw", "memory_restore",
-		"memory_save", "memory_link", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "puck_save", "attachment_save", "chaincode_capture":
+		"memory_save", "memory_link", "journal_add", "bounty_save", "proposal_decide", "droid_claim", "droid_report", "attachment_save", "chaincode_capture":
 		return true
 	}
 	return false
@@ -214,10 +211,6 @@ func (s *signet) dispatch(ctx context.Context, c Client, name string, raw []byte
 	}
 	if name == "memory_context" {
 		return s.contextCall(ctx, c, raw)
-	}
-	if name == "puck_render" {
-		// Reads under the lock, draws outside it.
-		return s.puckRender(ctx, raw)
 	}
 	if res, ok := s.uploadTool(ctx, c, name, raw); ok {
 		// Extracts outside the lock, saves under it.
@@ -290,7 +283,7 @@ func (s *signet) remember(tool string, c Client, m *memory.Service, raw []byte) 
 	if in.Record.ExternalOrigin != nil {
 		return api.Failure("input.invalid", "memory_save takes no external_origin; name an adopted item with derived_from.", false)
 	}
-	in.Record.Puck, in.Record.Cites, in.Record.DerivedFrom, in.Record.Links = in.Puck, in.Cites, in.DerivedFrom, in.Links
+	in.Record.Cites, in.Record.DerivedFrom, in.Record.Links = in.Cites, in.DerivedFrom, in.Links
 	r, err := m.RememberIdempotent(key, in.Record)
 	if err != nil {
 		return saveFailure(err)
@@ -388,21 +381,6 @@ func saveFailure(err error) api.Envelope {
 	}
 	if stale := (*memory.StaleAdoptedError)(nil); errors.As(err, &stale) {
 		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
-		return out
-	}
-	if exists := (*memory.PuckExistsError)(nil); errors.As(err, &exists) {
-		out := api.Failure("puck.exists", exists.Error()+"; nothing was saved.", false)
-		return out
-	}
-	if stale := (*memory.StaleBlockError)(nil); errors.As(err, &stale) {
-		out := api.Failure("item.stale", stale.Error()+"; nothing was saved.", false)
-		current := stale.Current
-		out.Error.StaleBlock = &current
-		if !fitsJSON(out, api.MaxOutputBytes-1024) {
-			// The version is what a retry needs; get reads the HTML.
-			current.HTML = nil
-			out.Error.Message = stale.Error() + "; nothing was saved. The current html is left out; read it with get."
-		}
 		return out
 	}
 	if errors.Is(err, memory.ErrStaleHeads) {

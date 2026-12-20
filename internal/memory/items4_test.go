@@ -133,30 +133,20 @@ func TestTextPage(t *testing.T) {
 	}
 }
 
-// CheckDB finds misattributed text or a live todos block, which no save
-// can make but an import or a damaged file could.
+// CheckDB finds misattributed text, which no save can make but an import
+// or a damaged file could.
 func TestItemRulesFindBrokenRows(t *testing.T) {
 	s := sqliteService(t).Typed()
 	nameBounty(t, s, orchard)
-	p, err := s.SavePuckIdempotent("puck-1", PuckWrite{Scope: &orchard, Title: str("Page")})
-	if err != nil {
-		t.Fatal(err)
-	}
 	md := "text/markdown"
 	at := saveAttachment(t, s, "att-1", AttachmentWrite{Scope: &orchard, Name: str("a.md"), MediaType: &md, Content: []byte("a")}, extracted("a"))
 	other := saveAttachment(t, s, "att-2", AttachmentWrite{Scope: &orchard, Name: str("b.md"), MediaType: &md, Content: []byte("b")}, extracted("b"))
-	err = s.store.withLock(func() error {
+	err := s.store.withLock(func() error {
 		tx, err := s.store.db.writing()
 		if err != nil {
 			return err
 		}
 		if err := s.store.db.record(tx, s.author, s.writeTime()); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(bg, `INSERT INTO puck_blocks (block_id, puck_id, type, created_write) VALUES ('blk-todos', ?, 'todos', ?)`, p.PuckID, tx.WriteID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(bg, `INSERT INTO block_versions (version_id, block_id, parent_id, position, removed, seq, write_id) VALUES ('bv-todos', 'blk-todos', NULL, 'z', 0, 99, ?)`, tx.WriteID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(bg, `INSERT INTO attachment_text (attachment_id, blob_sha256, version_id, text) VALUES (?, 'ff', ?, 'wrong')`, at.AttachmentID, other.VersionID)
@@ -170,7 +160,7 @@ func TestItemRulesFindBrokenRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(check.Items, "\n")
-	if check.OK() || !strings.Contains(joined, "blk-todos") || !strings.Contains(joined, at.AttachmentID) {
+	if check.OK() || !strings.Contains(joined, at.AttachmentID) {
 		t.Fatalf("broken rows not found: %+v", check.Items)
 	}
 }
