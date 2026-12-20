@@ -248,8 +248,8 @@ func TestServerStartsOnA3xSignetWithPucks(t *testing.T) {
 // A 3.x server left its last droid line in server.db, counting puck
 // pieces; the droid task runs hourly, so signet_status showed the removed
 // canvas for up to an hour after the upgrade (#441's acceptance). Start
-// drops a current task's row in 3.x's words with its schedule, and keeps
-// every other row.
+// drops that row with its schedule, and keeps every other row, even one
+// whose text holds an owner-chosen name such as a destination "board-nas".
 func TestStartDropsA3xHealthLine(t *testing.T) {
 	const old = "0 jobs queued (0 new), 0 leased, 0 puck pieces unlabelled, 0 attachment pieces unlabelled, 0 chain-code pieces unlabelled"
 	plant := func(t *testing.T, s *Server) string {
@@ -262,7 +262,7 @@ func TestStartDropsA3xHealthLine(t *testing.T) {
 		}{
 			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, 'droid', 'ok', 1, 1, ?)", []any{slug, old}},
 			{"INSERT INTO jobs_schedule (task, signet_slug, next_run_at) VALUES ('droid', ?, ?)", []any{slug, far}},
-			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, ?, 'ok', 1, 1, 'the database and its graph are sound')", []any{slug, taskDatabaseCheck}},
+			{"INSERT INTO health (signet_slug, check_name, state, since, last_ok_at, message) VALUES (?, ?, 'ok', 1, 1, 'last upload to board-nas finished')", []any{slug, taskDatabaseCheck}},
 			{"INSERT INTO jobs_schedule (task, signet_slug, next_run_at) VALUES (?, ?, ?)", []any{taskDatabaseCheck, slug, far}},
 		} {
 			if _, err := s.upkeep.DB.Writer.Exec(q.sql, q.args...); err != nil {
@@ -289,7 +289,11 @@ func TestStartDropsA3xHealthLine(t *testing.T) {
 			t.Error("the 3.x droid line or its schedule survived start")
 		}
 		if count(health, taskDatabaseCheck) != 1 || count(schedule, taskDatabaseCheck) != 1 {
-			t.Error("start dropped a current row with no canvas words")
+			t.Error("start dropped another task's row")
+		}
+		var since int64
+		if err := s.upkeep.DB.Reader.QueryRow("SELECT since FROM health WHERE signet_slug = ? AND check_name = ?", slug, taskDatabaseCheck).Scan(&since); err != nil || since != 1 {
+			t.Errorf("the kept row's since: %d %v", since, err)
 		}
 	})
 	t.Run("signet_status right after start", func(t *testing.T) {
@@ -303,8 +307,8 @@ func TestStartDropsA3xHealthLine(t *testing.T) {
 		t.Cleanup(h.Close)
 		st := okResult(t, connect(t, h, "/mcp", readToken), "signet_status", map[string]any{})
 		raw, _ := json.Marshal(st)
-		if signetdb.RemovedCanvasWords.Match(raw) {
-			t.Fatalf("signet_status after the upgrade names the canvas: %s", raw)
+		if strings.Contains(string(raw), "puck pieces") {
+			t.Fatalf("signet_status after the upgrade still shows 3.x's droid line: %s", raw)
 		}
 	})
 }

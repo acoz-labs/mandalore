@@ -878,19 +878,30 @@ func TestRemoveCanvasRefusesAMarkdownFilePastTheBound(t *testing.T) {
 // A step's error reaches the server's output, which hides every other open
 // error in case it names a path (#441's acceptance), so it never quotes
 // stored text that could be one: a planted element ID that is a path stays
-// out, and the puck and the reason stay in. (A refused attachment name is
-// left out by its format, which numbers the file instead.)
+// out, and so does a refused attachment name built from a stored ID, while
+// the puck, what the file holds and the reason stay in.
 func TestRemoveCanvasErrorsQuoteNoStoredPath(t *testing.T) {
 	ids := canvasFixtureIDs(t)
 	for _, test := range []struct {
-		name, private, reason string
-		plant                 func(*sql.DB)
+		name, puck, reason string
+		plant              func(*sql.DB)
 	}{
-		{"an element ID", "/srv/example/private signet", "invalid character", func(db *sql.DB) {
+		{"an element ID", "puck:two-old", "element (an ID of an unexpected shape): invalid character", func(db *sql.DB) {
 			if _, err := db.Exec("INSERT INTO board_elements (block_id, element_id, version, version_nonce, is_deleted, element, seq) VALUES (?, ?, 1, 1, 0, ?, 1)",
 				ids["block:two-old:0"], "/srv/example/private signet", "{not json"); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{"a chain code ID in a copy's name", "puck:garden", "the name for its copy of chain code (an ID of an unexpected shape): has an empty, '.' or '..' part", func(db *sql.DB) {
+			// planted: a chain code only the garden puck cites, whose ID puts
+			// a '..' part in its copy's name.
+			id := "chc-x/../../srv/example/private"
+			w := anyWrite(t, db)
+			gv, _ := currentVersion(t, db, ids["block:garden:0"])
+			plant(t, db,
+				fmt.Sprintf("INSERT INTO chaincodes (chaincode_id, kind, title, origin_url, origin, media_type, blob_sha256, created_write) VALUES ('%s', 'bookmark', 'Planted', 'https://example.com/planted', 'supplied', NULL, NULL, '%s')", id, w),
+				fmt.Sprintf("INSERT INTO chaincode_text (chaincode_id, text) VALUES ('%s', 'planted text')", id),
+				fmt.Sprintf("INSERT INTO citations (citation_id, chaincode_id, revision_id, block_version_id, locator, quote, write_id) VALUES ('cit-plantedpath0000000000000', '%s', NULL, '%s', '{}', NULL, '%s')", id, gv, w))
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -898,7 +909,7 @@ func TestRemoveCanvasErrorsQuoteNoStoredPath(t *testing.T) {
 			test.plant(raw)
 			raw.Close()
 			_, _, err := removeCanvas(t, path)
-			if err == nil || !strings.Contains(err.Error(), "schema step 13: puck "+ids["puck:two-old"]+": ") || !strings.Contains(err.Error(), test.reason) {
+			if err == nil || !strings.Contains(err.Error(), "schema step 13: puck "+ids[test.puck]+": ") || !strings.Contains(err.Error(), test.reason) {
 				t.Fatalf("run: %v", err)
 			}
 			if strings.Contains(err.Error(), "example") {
@@ -915,7 +926,7 @@ func TestStepID(t *testing.T) {
 	for id, want := range map[string]string{
 		"puck-01JZ8Q0000000000000000000": "puck-01JZ8Q0000000000000000000",
 		"img_a-1":                        "img_a-1",
-		"/srv/example/x":                "(an ID of an unexpected shape)",
+		"/srv/example/x":                 "(an ID of an unexpected shape)",
 		"":                               "(an ID of an unexpected shape)",
 		strings.Repeat("a", 129):         "(an ID of an unexpected shape)",
 	} {

@@ -62,7 +62,7 @@ func signetFor(c Config, slug string) (SignetConfig, error) {
 func adoptStore(c Config, sc SignetConfig, command string) (*memory.Store, memory.Authorship, error) {
 	store, err := memory.OpenDB(sc.Database, memory.DBOptions{Via: signetdb.ViaCLI})
 	if err != nil {
-		return nil, memory.Authorship{}, fmt.Errorf("signet %s: cannot open its database", sc.Slug)
+		return nil, memory.Authorship{}, openError(sc.Slug, err)
 	}
 	device, err := store.DB().Meta(bg, "server_device_id")
 	if err != nil {

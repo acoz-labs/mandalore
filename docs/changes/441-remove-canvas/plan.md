@@ -592,11 +592,15 @@ push C step 5, push D step 6.
      step's errors were checked: they are fixed text, numbers, constant
      table names, wrapped SQLite or JSON errors, and stored IDs, which a
      step now prints only when they have an ID's shape. A refused
-     attachment name is numbered, not quoted.
+     attachment name isn't quoted; the error says what the file holds
+     (the Markdown file, a board, an image or a chain code's copy, by
+     ID). `mandalore adopt`'s open, which can upgrade too, reports a
+     step's refusal the same way.
    - 3.8.0's last droid health line, which counts the removed piece class,
      showed in `signet_status` until the hourly droid task ran. Start now
-     drops a current task's health row in 3.x's canvas words, with its
-     schedule row, so the task runs on the first tick and rewrites it.
+     drops that one row, matched by its 3.x clause, with its schedule row,
+     so the droid runs on the first tick and rewrites it. Other rows,
+     whose text can hold owner-chosen names, are never matched.
 
 If the work departs from this plan, `plan.md` changes in the same PR.
 

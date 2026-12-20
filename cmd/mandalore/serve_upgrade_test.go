@@ -75,28 +75,32 @@ func TestServeNamesThePuckAFailedUpgradeStoppedAt(t *testing.T) {
 	if err := os.WriteFile(config, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var out, errout bytes.Buffer
-	if code := run(context.Background(), []string{"serve", "--config", config}, strings.NewReader(""), &out, &errout); code == 0 {
-		t.Fatal("a refused upgrade served")
-	}
-	var v struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &v); err != nil {
-		t.Fatalf("error is not JSON: %s", out.String())
-	}
-	named := false
-	for _, id := range pucks {
-		named = named || strings.Contains(v.Error.Message, "schema step 13: puck "+id+": ")
-	}
-	if !named || !strings.HasPrefix(v.Error.Message, "signet primary: cannot upgrade its database: ") || !strings.Contains(v.Error.Message, "invalid character") {
-		t.Fatalf("message %q doesn't name the step, the puck and the reason", v.Error.Message)
-	}
-	for _, private := range []string{dir, "private-signet-folder", config} {
-		if strings.Contains(out.String(), private) || strings.Contains(errout.String(), private) {
-			t.Fatalf("the configured path leaked: %s %s", out.String(), errout.String())
+	// serve, and adopt, which opens the signet for writing before serve
+	// ever has, both report the refusal.
+	for _, args := range [][]string{{"serve", "--config", config}, {"adopt", "remove", "none", "--config", config}} {
+		var out, errout bytes.Buffer
+		if code := run(context.Background(), args, strings.NewReader(""), &out, &errout); code == 0 {
+			t.Fatalf("%s: a refused upgrade succeeded", args[0])
+		}
+		var v struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &v); err != nil {
+			t.Fatalf("%s: error is not JSON: %s", args[0], out.String())
+		}
+		named := false
+		for _, id := range pucks {
+			named = named || strings.Contains(v.Error.Message, "schema step 13: puck "+id+": ")
+		}
+		if !named || !strings.HasPrefix(v.Error.Message, "signet primary: cannot upgrade its database: ") || !strings.Contains(v.Error.Message, "invalid character") {
+			t.Fatalf("%s: message %q doesn't name the step, the puck and the reason", args[0], v.Error.Message)
+		}
+		for _, private := range []string{dir, "private-signet-folder", config} {
+			if strings.Contains(out.String(), private) || strings.Contains(errout.String(), private) {
+				t.Fatalf("%s: the configured path leaked: %s %s", args[0], out.String(), errout.String())
+			}
 		}
 	}
 	// The step's transaction rolled back: the signet is still 3.8.0's, with

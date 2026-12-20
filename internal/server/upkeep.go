@@ -319,11 +319,10 @@ func (s *Server) dropStale(ctx context.Context, tasks []upkeep.Task) error {
 			}
 			continue
 		}
-		// A current task's row in 3.x's words, such as the droid's count of
-		// a removed piece class, would show what 4.0 removed until the task
-		// next ran (an hour for the droid). It goes with its schedule row,
-		// so the task is due at once and rewrites it on the first tick.
-		if signetdb.RemovedCanvasWords.MatchString(h.Message) {
+		// 3.x's droid row counts a removed piece class and would show it
+		// until the hourly droid next ran. It goes with its schedule row,
+		// so the droid is due at once and rewrites it on the first tick.
+		if h.Check == "droid" && signetdb.Is3xDroidHealth(h.Message) {
 			for _, q := range []string{"DELETE FROM health WHERE signet_slug = ? AND check_name = ?", "DELETE FROM jobs_schedule WHERE signet_slug = ? AND task = ?"} {
 				if _, err := s.upkeep.DB.Writer.ExecContext(ctx, q, h.Scope, h.Check); err != nil {
 					return err
