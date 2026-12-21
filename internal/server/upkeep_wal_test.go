@@ -144,6 +144,9 @@ func leftoverUpkeep(t *testing.T) (map[string][]string, func(*testing.T, Config)
 		}
 	}
 	for i := 0; fileSize(t, path+"-wal") <= leftoverWAL; i++ {
+		if i == 10000 {
+			t.Fatal("the WAL never outgrew leftoverWAL: something checkpoints this database")
+		}
 		if err := old.SetHealth(bg, "a", fmt.Sprintf("synthetic check %d", i%20), serverdb.HealthOK, fmt.Sprintf("run %d", i), int64(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +271,8 @@ func TestLeftoverUpkeepWALIsReclaimed(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The every-minute tasks are due once a minute whatever the tick,
-		// so make them due again: their own writes must do the reclaiming.
+		// so make them due again rather than wait. Two commits reclaim the
+		// WAL, and this update can be one of them.
 		if _, err := s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task IN ('embedder', 'adoption sources')"); err != nil {
 			t.Fatal(err)
 		}

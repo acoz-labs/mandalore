@@ -244,8 +244,10 @@ scene) say why they change in place, and the board keeps a change log.
   read and the newest write recorded then agree exactly. Polling still
   finds commits from other processes, which fire no hook here.
 - **Continuity.**
-  - Every connection Mandalore opens that can write sets
-    `wal_autocheckpoint=0`, and so do its read-only ones.
+  - Every connection Mandalore opens to a backed-up database that can
+    write sets `wal_autocheckpoint=0`, and so do its read-only ones.
+    `upkeep.db` isn't backed up, so its writer in the server doesn't
+    (#445).
   - **A pin.** The shipper keeps a read transaction open on the
     database, as Litestream does, renewed after every seal and after
     every complete checkpoint of its own. While it holds, another

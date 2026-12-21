@@ -61,7 +61,7 @@ const (
 	selfCheckpointLimit = 4 << 20
 )
 
-func dsn(path string, readOnly bool, wait time.Duration) string {
+func dsn(path string, readOnly bool, wait time.Duration, selfCheckpoint bool) string {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(wait/time.Millisecond))+")")
 	q.Add("_pragma", "journal_mode(WAL)")
@@ -75,7 +75,12 @@ func dsn(path string, readOnly bool, wait time.Duration) string {
 	// closing last still checkpoints; the shipper starts a new generation
 	// at every start, which covers that. A database with no shipper needs
 	// SelfCheckpoint, or its WAL grows until the last connection closes.
-	q.Add("_pragma", "wal_autocheckpoint(0)")
+	if selfCheckpoint {
+		q.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", selfCheckpointPages))
+		q.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", selfCheckpointLimit))
+	} else {
+		q.Add("_pragma", "wal_autocheckpoint(0)")
+	}
 	if readOnly {
 		q.Add("_pragma", "query_only(1)")
 	} else {
@@ -85,12 +90,12 @@ func dsn(path string, readOnly bool, wait time.Duration) string {
 }
 
 func openPools(path string) (*DB, error) {
-	w, err := sql.Open("sqlite", dsn(path, false, busyTimeout))
+	w, err := sql.Open("sqlite", dsn(path, false, busyTimeout, false))
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
-	r, err := sql.Open("sqlite", dsn(path, true, busyTimeout))
+	r, err := sql.Open("sqlite", dsn(path, true, busyTimeout, false))
 	if err != nil {
 		w.Close()
 		return nil, err
@@ -106,7 +111,7 @@ func (d *DB) SetWriteWait(wait time.Duration) error {
 	if d.Writer == nil {
 		return ErrReadOnly
 	}
-	return d.replaceWriter(dsn(d.Path, false, wait))
+	return d.replaceWriter(dsn(d.Path, false, wait, false))
 }
 
 // SelfCheckpoint replaces the writer pool with one that lets SQLite
@@ -119,7 +124,7 @@ func (d *DB) SelfCheckpoint() error {
 	if d.Writer == nil {
 		return ErrReadOnly
 	}
-	return d.replaceWriter(dsn(d.Path, false, busyTimeout) + fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)&_pragma=journal_size_limit(%d)", selfCheckpointPages, selfCheckpointLimit))
+	return d.replaceWriter(dsn(d.Path, false, busyTimeout, true))
 }
 
 // replaceWriter swaps the writer pool for one opened with dsn.
@@ -445,7 +450,7 @@ func (d *DB) snapshot(ctx context.Context, path string) error {
 	}
 	f.Close()
 	err = func() error {
-		r, err := sql.Open("sqlite", dsn(d.Path, false, busyTimeout))
+		r, err := sql.Open("sqlite", dsn(d.Path, false, busyTimeout, false))
 		if err != nil {
 			return err
 		}
