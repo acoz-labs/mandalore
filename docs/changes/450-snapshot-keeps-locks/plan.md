@@ -81,10 +81,12 @@ amd64 and arm64.
 | Read the file in a child process | Safe for locks, but adds a process, its failures and its environment to every snapshot |
 
 **What the function checks.** Pages are numbered 1 to `PRAGMA page_count` with
-no gap, each is `PRAGMA page_size` long, and that size matches the WAL's when
-there is one. Anything else is an error, never a short snapshot. A test checks
-with `EXPLAIN QUERY PLAN` that the table returns pages in order, with no
-temporary sort.
+no gap, and each is `PRAGMA page_size` long. Both pragmas run on the pin's
+transaction, the same snapshot as the pages; on another connection they could
+reflect a later commit. The page size must also match the WAL's when there is
+one. Anything else is an error, never a short snapshot. A test checks with
+`EXPLAIN QUERY PLAN` that the table returns pages in order, with no temporary
+sort.
 
 **When something goes wrong:**
 
@@ -115,12 +117,19 @@ carries this list, rechecked against its final head.
 | Schema upgrade (`sqlstore`) | Opens the new `.pre-v…` copy to create and sync it, not the live file | None |
 | Creating a database (`sqlstore`) | Its staging file, before any connection | None |
 | Folder and legacy adoption sources, foundlings | Only `.md`, `.markdown`, `.txt` and `.json` files, never through a symlink. Configured roots may not overlap the server's folders. **Exception:** a hard link to a database, given such a name, is opened and read before the walk refuses hard links (`foundlings/source.go`) | Accepted, not fixed. Making one takes write access to the folder and to the database's volume, and is a deliberate act |
-| Git and SSH adoption | Child processes and their own staging folders. SSH files may not sit in the server's folders | None |
+| Git adoption | Child processes and their own staging folders | None |
+| SSH key and known-hosts files (`readSSHFile`, `adoption/ssh.go`) | They may not sit in the server's folders, but a hard link from elsewhere to a database is opened and closed before the link count refuses it | Accepted, as the folder case: the owner configures the path |
+| Embedder model (`embedder/supervisor.go`) | It is opened and hashed with no check of what the path names, so a model path naming a database, or a hard link to one, would be opened | Accepted, as the folder case: the owner configures the path |
 | Connections under `.local` | Their own `.json` files, and folders to sync them | None |
-| Configuration, 2.x OAuth state, embedder model and pid file, extraction | Named files that aren't databases. Extraction and the embedder are child processes, whose closes can't drop our locks | None |
+| Configuration, 2.x OAuth state, embedder pid file, extraction | Named files that aren't databases. Extraction and the embedder are child processes, whose closes can't drop our locks | None |
 | `upkeep.db`, `adoption-staging.db` | Never opened outside SQLite | None |
 | SQLite's own connections in the process | Yes, and safe: SQLite delays closing a descriptor while the process holds a lock on that file | None |
 | Commands beside a server (`server status`, `backup drill`, `signet export`, `call`, `adopt`) | A separate process, which can drop only its own locks. They reach databases through SQLite, and every binary from 3.0.0 to 4.0.0 bundles SQLite 3.54.1, which has the guard | None |
+
+Comparing each of these three files' device and inode with the configured
+databases' before opening it would close all three cases. It is left out to
+keep this change small, since each needs the owner to point the server at a
+database.
 
 ### Owner advice
 
@@ -134,24 +143,35 @@ Each point says which versions it covers, so it stays true once the fix ships.
    any program with an older SQLite inside. Later releases keep the lock.
 3. **3.0.0 to 4.0.0, if that may have happened:** before anything else, look
    for a deleted WAL the server still holds.
-   - macOS: `lsof -a -p PID +L1`, and look for a name ending in `.db-wal`.
-   - Linux: `ls -l /proc/PID/fd`, and look for `.db-wal (deleted)`.
-   - In a container, run the check inside it, with the PID it shows there.
+   - macOS: `sudo lsof -a -p PID +L1`, and look for a name ending in
+     `.db-wal`. Without `sudo`, `lsof` leaves out other accounts' programs,
+     so it shows nothing when the server runs as another account.
+   - Linux: `sudo ls -l /proc/PID/fd`, and look for `.db-wal (deleted)`.
+   - In a container, run these checks inside it, with the PID it shows there.
    - Do this before `mandalore server status`. That command makes a new `-wal`
      file, so the missing one no longer shows in the folder.
 4. **If there is one, the saves survive only if the server is the database's
    last user when it stops,** since only then does its close copy the deleted
    WAL in.
-   - Close every other program that has the database open; `lsof` on the
-     database's path lists them.
+   - Close every other program that has the database open. `sudo lsof` on the
+     database's path lists them; without `sudo` it misses other accounts'
+     programs. In a container, run it inside the container too.
    - Run nothing against it, `mandalore` or `sqlite3`, until the server has
      stopped and started again.
    - Stop the server cleanly, never with SIGKILL, which loses the saves. Use
-     `kill -TERM PID` and wait for it to exit. Several stop commands follow
-     with SIGKILL after a timeout: `docker stop` after 10 seconds unless given
-     a longer `--timeout`, systemd after `TimeoutStopSec`, and
+     `kill -TERM PID` and wait for it to exit. A clean stop can take about
+     20 s (two phases of up to 10 s each), more if a final snapshot starts.
+     Several stop commands send SIGKILL after a timeout, so give them at least
+     60 s: `docker stop --timeout 60`, `TimeoutStopSec=60` under systemd.
      `launchctl bootout` can also escalate.
    - Then start the server, which takes a fresh snapshot.
+
+### Follow-up, not in this PR
+
+Back off after repeated snapshot failures. A failed start snapshot is retried
+by the next poll, about every second. A failure after the read, such as a full
+spool disk, then repeats a full read every second, and that read is now 2 to 5
+times slower.
 
 ## Order of work
 
@@ -201,12 +221,16 @@ Each point says which versions it covers, so it stays true once the fix ships.
      fails partway, and ordinary polls and checkpoints.
    - `internal/server`, on `signet.db` and `server.db` of one server: after
      start, after the daily snapshot task itself, and after a restore drill.
-   - A control that opens and closes the file must make the probe say "free",
-     so the probe can't pass by finding nothing.
-   - **These tests never open a live database file outside SQLite in their own
+   - **The checks never open a live database file outside SQLite in the test
      process.** The server runs inside the test process, so such an open would
      drop the locks itself and prove nothing either way. Every check, copy and
-     closer runs in a child process. Existing tests that hash the file
+     closer runs in a child process.
+   - **The one exception is the control,** which must really drop the lock: only
+     a close inside the server's own process, the test process, can do that.
+     After a test's assertions, the control opens and closes the database in
+     the test process, as main's read does, and the child probe must then say
+     "free". So the probe can't pass by finding nothing, and the control spoils
+     no assertion. Existing tests that hash the file
      in-process (`TestSnapshotCopyIsSafeOutsideTheLock`) check no lock and
      stay as they are.
    - The PR shows each snapshot case failing with main's read put back.
@@ -245,7 +269,9 @@ Each point says which versions it covers, so it stays true once the fix ships.
    state, on macOS and Linux. The check finds the WAL, and still finds it after
    `server status`; a clean stop and start keeps every save and ships a
    complete backup. A second run keeps another program's connection open
-   through the stop, to show the loss the advice warns of.
+   through the stop, to show the loss the advice warns of; there `sudo lsof`,
+   as the advice writes it, must find that program. The PR records each
+   check's real output.
 7. `bin/ci` passes, and `govulncheck` finds nothing new.
 
 The independent verifier can repeat items 1, 2 and 5 on the built binary with
