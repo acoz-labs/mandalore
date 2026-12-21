@@ -63,6 +63,10 @@ prompts are waiting (as built, they wait before starting).
   write to `server.db` is the next thing its backup stream ships, so
   upkeep's own bookkeeping would back itself up forever. `upkeep.db` isn't
   backed up; the schedule and health rebuild themselves after a restore.
+- **Its WAL (#445).** Every database opens with SQLite's autocheckpoint off,
+  because the backup shipper checkpoints. `upkeep.db` has no shipper, so its
+  writer alone turns it back on (`SelfCheckpoint`), with a
+  `journal_size_limit` that cuts a longer WAL when it next restarts.
 - **Yielding** happens before a heavy task starts: it waits for tool calls
   in flight to finish, at most 5 minutes. A task that has started runs to
   the end; none of this build's heavy tasks holds the write lock for long

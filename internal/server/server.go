@@ -101,7 +101,18 @@ func openServerDB(c Config) (*serverdb.Store, error) { return openStateDB(c.Stat
 
 // openUpkeep opens the server's operational state (Config.Upkeep),
 // creating it on first use.
-func openUpkeep(c Config) (*serverdb.Store, error) { return openStateDB(c.StateDir, c.UpkeepDB()) }
+func openUpkeep(c Config) (*serverdb.Store, error) {
+	st, err := openStateDB(c.StateDir, c.UpkeepDB())
+	if err != nil {
+		return nil, err
+	}
+	// It isn't backed up, so no shipper checkpoints it (#445).
+	if err := st.DB.SelfCheckpoint(); err != nil {
+		st.Close()
+		return nil, err
+	}
+	return st, nil
+}
 
 func openStateDB(dir, path string) (*serverdb.Store, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {

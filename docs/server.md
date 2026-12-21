@@ -1336,6 +1336,13 @@ at its interval, across restarts. A task still running when it comes due again
 is skipped, not doubled. Heavy tasks run one at a time and wait for tool calls
 in flight to finish, at most 5 minutes, before they start.
 
+`upkeep.db` isn't backed up, so the backup never checkpoints it; SQLite does,
+each time its WAL (`upkeep.db-wal`) reaches 1,000 pages, about 4 MB. Up to
+4.0.0 nothing did, and that file grew until the server stopped (#445). A large
+one left by such a server shrinks when the server opens it, or, if another
+process has `upkeep.db` open then, within the first few writes after. Never
+delete the file yourself: it holds committed state.
+
 | Task | Interval | Scope | What it does |
 | --- | --- | --- | --- |
 | `backup` | Every minute | Each stream | Checks the thresholds below |

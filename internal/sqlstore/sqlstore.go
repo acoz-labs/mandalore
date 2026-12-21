@@ -52,6 +52,15 @@ type DB struct {
 
 const busyTimeout = 5 * time.Second
 
+// SelfCheckpoint's settings: a checkpoint once a commit leaves the WAL at
+// 1,000 frames (SQLite's default; about 4 MB of 4 KiB pages), and the size
+// a longer WAL is cut to when it next restarts. The limit sits just above
+// the threshold, so normal running never cuts the file.
+const (
+	selfCheckpointPages = 1000
+	selfCheckpointLimit = 4 << 20
+)
+
 func dsn(path string, readOnly bool, wait time.Duration) string {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(wait/time.Millisecond))+")")
@@ -64,7 +73,8 @@ func dsn(path string, readOnly bool, wait time.Duration) string {
 	// Only the backup shipper checkpoints, under the write lock, after it
 	// has sealed every committed frame (internal/backup). A connection
 	// closing last still checkpoints; the shipper starts a new generation
-	// at every start, which covers that.
+	// at every start, which covers that. A database with no shipper needs
+	// SelfCheckpoint, or its WAL grows until the last connection closes.
 	q.Add("_pragma", "wal_autocheckpoint(0)")
 	if readOnly {
 		q.Add("_pragma", "query_only(1)")
@@ -96,7 +106,25 @@ func (d *DB) SetWriteWait(wait time.Duration) error {
 	if d.Writer == nil {
 		return ErrReadOnly
 	}
-	w, err := sql.Open("sqlite", dsn(d.Path, false, wait))
+	return d.replaceWriter(dsn(d.Path, false, wait))
+}
+
+// SelfCheckpoint replaces the writer pool with one that lets SQLite
+// checkpoint on its own, for a database no backup shipper checkpoints
+// (upkeep.db, #445). A WAL an earlier run left longer is cut back by
+// SQLite, here or within the next writes. Never call it on a database with
+// a shipper: a checkpoint the shipper didn't run breaks its generation.
+// Call it right after opening, before any write, and not with SetWriteWait.
+func (d *DB) SelfCheckpoint() error {
+	if d.Writer == nil {
+		return ErrReadOnly
+	}
+	return d.replaceWriter(dsn(d.Path, false, busyTimeout) + fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)&_pragma=journal_size_limit(%d)", selfCheckpointPages, selfCheckpointLimit))
+}
+
+// replaceWriter swaps the writer pool for one opened with dsn.
+func (d *DB) replaceWriter(dsn string) error {
+	w, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
 	}
