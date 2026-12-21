@@ -679,6 +679,13 @@ Document any required deviation in `docs/development.md`.
   rows), or drop the one row at start so its task rewrites it.
 - A node container that runs the release acceptance kit needs `zstd`
   installed first (#441's acceptance).
+- Every database `internal/sqlstore` opens has `wal_autocheckpoint(0)`, as the
+  backup shipper checkpoints it. A database without a shipper needs
+  `SelfCheckpoint`, or its WAL grows until the last connection closes:
+  `upkeep.db`'s passed 1 GB in 4 days (#445). `server.db` and `signet.db`
+  still grow that way on a server with no `backup` section. A WAL's size on
+  disk is its high-water mark, so read a checkpoint's own counts to tell
+  whether it ran.
 
 ## Current delivery
 
