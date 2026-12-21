@@ -199,7 +199,8 @@ Document any required deviation in `docs/development.md`.
   suites running, against 495.0 s whole. On #437's receipt, at a load average
   under 4, they took 176.0 s and 239.7 s, and `internal/server`'s halves 323.3 s
   and 308.8 s; at 3.8.0's acceptance, 168.6 s and 231.1 s, and 346.5 s and
-  311.0 s.
+  311.0 s. On 4.0.0's last reviewed head (#443's receipt) they took 115.9 s
+  and 230.1 s, and 315.9 s and 313.2 s.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -660,6 +661,24 @@ Document any required deviation in `docs/development.md`.
   family's: Liberation Sans 2.x is OFL, but 1.05, which 3.8.0's PDF test
   pages embedded, is GPL with a font exception, and 3.8.0's NOTICE called
   it OFL (#441). Test data ships only OFL fonts, each with its `OFL.txt`.
+- An open error the server hides can hide a required message. The server
+  replaces every signet open error with "cannot open its database", in
+  case it names the configured path, and so hid which 3.x item stopped
+  4.0's upgrade: the requester's ruling said the error must name it, and
+  acceptance, not review, caught it (#441, fixed in #443). An upgrade now
+  wraps a step's failure in `sqlstore.StepError`, whose text holds only
+  IDs of a fixed shape (`signetdb`'s `stepID`), and the server and `adopt`
+  print that text (`openError`). A release acceptance kit for a schema
+  step plants a refused step and reads the binary's own output.
+- Leftovers a 3.x server wrote to `server.db` outlive an upgrade that
+  removes what they describe: 3.8.0's droid health line, its counts of
+  calls to removed tools (14 days) and sightings of a removed duty (90
+  days) all showed in `signet_status` (#441's acceptance and code review
+  3). Filter such rows when they are read, matching only the old form
+  (owner-chosen names, such as a backup destination's, appear in other
+  rows), or drop the one row at start so its task rewrites it.
+- A node container that runs the release acceptance kit needs `zstd`
+  installed first (#441's acceptance).
 
 ## Current delivery
 
