@@ -46,8 +46,10 @@ such a backup current, get their own issue. This PR only names them.
   call to that function, and the comments that say "the file is read" follow.
   Nothing else, so #446 (PR #449), which edits `NewShipper`, rebases easily.
 - `internal/sqlstore/locktest/` (new, imported only by tests): asks from a
-  separate process whether a database's shared lock is held, and runs the
-  unguarded closer described under Proof.
+  separate process whether a database's shared lock is held, runs the
+  unguarded closer described under Proof, and copies files from that process.
+  Since it holds a closer that deletes a WAL, a test fails if
+  `go list -deps ./cmd/mandalore` lists it.
 - `internal/backup/snapshot_test.go` and
   `internal/server/snapshot_locks_test.go` (new): the tests under Proof.
 - `docs/server.md`, Backup section: the owner advice below.
@@ -65,9 +67,10 @@ sqlite_dbpage('main') ORDER BY pgno` runs on the pin, the read transaction the
 shipper already holds at the snapshot's point. No descriptor of ours exists, so
 none can be closed.
 
-It returns each page as stored. In a spike with the pinned driver, on macOS and
-Linux (arm64), the bytes equalled the file's for a 1,050 MiB database and the
-lock stayed held. The driver compiles the table in for darwin and linux, on
+It returns each page as stored. A spike used the pinned driver, on a read-only
+connection like the pin's (`mode=ro`, `query_only(1)`), on macOS and Linux
+(arm64). The bytes equalled the file's for a 1,050 MiB database, and the lock
+stayed held. The driver compiles the table in for darwin and linux, on
 amd64 and arm64.
 
 | Option | Why not |
@@ -79,13 +82,15 @@ amd64 and arm64.
 
 **What the function checks.** Pages are numbered 1 to `PRAGMA page_count` with
 no gap, each is `PRAGMA page_size` long, and that size matches the WAL's when
-there is one. Anything else is an error, never a short snapshot.
+there is one. Anything else is an error, never a short snapshot. A test checks
+with `EXPLAIN QUERY PLAN` that the table returns pages in order, with no
+temporary sort.
 
 **When something goes wrong:**
 
 | Case | What happens |
 | --- | --- |
-| The read fails or is cancelled halfway | `Start` returns the error before anything is spooled. The generation and position stay as they were, as for a failed `os.ReadFile` today. The loop retries at start; the daily task retries within the hour |
+| The read fails or is cancelled halfway | `Start` returns the error before anything is spooled. The generation and position stay as they were, as for a failed `os.ReadFile` today. The daily task retries within the hour. A failed start snapshot is retried by the next poll, about every second, as today: each try runs a checkpoint and a full read. This PR keeps that and adds no backoff |
 | The spool write fails | Unchanged (`TestFailedSnapshotKeepsTheGeneration`) |
 | Shutdown | No new rule. The rows close before `Start` returns, and `Shipper.Close` already ends the pin and then its connections |
 | Another process checkpoints during the read | It can't write past the pin, as today |
@@ -109,7 +114,7 @@ carries this list, rechecked against its final head.
 | Backup spool and `directory` destination | Their own object files and folders | None |
 | Schema upgrade (`sqlstore`) | Opens the new `.pre-v…` copy to create and sync it, not the live file | None |
 | Creating a database (`sqlstore`) | Its staging file, before any connection | None |
-| Folder and legacy adoption sources, foundlings | Only `.md`, `.markdown`, `.txt` and `.json` files, never through a symlink. Configured roots may not overlap the server's folders. **Exception:** a hard link to a database, given such a name, would be opened | None. Making one takes write access to the folder and to the database's volume, and is a deliberate act |
+| Folder and legacy adoption sources, foundlings | Only `.md`, `.markdown`, `.txt` and `.json` files, never through a symlink. Configured roots may not overlap the server's folders. **Exception:** a hard link to a database, given such a name, is opened and read before the walk refuses hard links (`foundlings/source.go`) | Accepted, not fixed. Making one takes write access to the folder and to the database's volume, and is a deliberate act |
 | Git and SSH adoption | Child processes and their own staging folders. SSH files may not sit in the server's folders | None |
 | Connections under `.local` | Their own `.json` files, and folders to sync them | None |
 | Configuration, 2.x OAuth state, embedder model and pid file, extraction | Named files that aren't databases. Extraction and the embedder are child processes, whose closes can't drop our locks | None |
@@ -131,13 +136,22 @@ Each point says which versions it covers, so it stays true once the fix ships.
    for a deleted WAL the server still holds.
    - macOS: `lsof -a -p PID +L1`, and look for a name ending in `.db-wal`.
    - Linux: `ls -l /proc/PID/fd`, and look for `.db-wal (deleted)`.
+   - In a container, run the check inside it, with the PID it shows there.
    - Do this before `mandalore server status`. That command makes a new `-wal`
      file, so the missing one no longer shows in the folder.
-4. **If there is one:** stop the server cleanly and never with SIGKILL, which
-   loses the saves. Use `kill -TERM PID` and wait for it to exit. `docker stop`
-   sends SIGKILL after 10 seconds by default, so give it a longer `--timeout`,
-   and `launchctl bootout` can also escalate. Then start the server, which
-   takes a fresh snapshot.
+4. **If there is one, the saves survive only if the server is the database's
+   last user when it stops,** since only then does its close copy the deleted
+   WAL in.
+   - Close every other program that has the database open; `lsof` on the
+     database's path lists them.
+   - Run nothing against it, `mandalore` or `sqlite3`, until the server has
+     stopped and started again.
+   - Stop the server cleanly, never with SIGKILL, which loses the saves. Use
+     `kill -TERM PID` and wait for it to exit. Several stop commands follow
+     with SIGKILL after a timeout: `docker stop` after 10 seconds unless given
+     a longer `--timeout`, systemd after `TimeoutStopSec`, and
+     `launchctl bootout` can also escalate.
+   - Then start the server, which takes a fresh snapshot.
 
 ## Order of work
 
@@ -164,6 +178,10 @@ Each point says which versions it covers, so it stays true once the fix ships.
   meanwhile, since the write lock is already released, but new segments wait
   for the snapshot, as today. The PR gives before and after figures from
   `TestMeasureSnapshotLock`.
+- **Start and stop get slower by the same amount.** The server takes each
+  stream's snapshot before it serves, and the final poll at a stop can start
+  one inside its 10-second budget. At 1 GiB on Linux, start waits about 4 s
+  longer per stream.
 - **Memory.** One copy of the database, as today; the buffer is sized once.
 - **The page above 1 GiB that SQLite reserves for locks** reads as zeros
   whatever the file holds. SQLite never stores data there, and the spike's
@@ -185,13 +203,21 @@ Each point says which versions it covers, so it stays true once the fix ships.
      start, after the daily snapshot task itself, and after a restore drill.
    - A control that opens and closes the file must make the probe say "free",
      so the probe can't pass by finding nothing.
+   - **These tests never open a live database file outside SQLite in their own
+     process.** The server runs inside the test process, so such an open would
+     drop the locks itself and prove nothing either way. Every check, copy and
+     closer runs in a child process. Existing tests that hash the file
+     in-process (`TestSnapshotCopyIsSafeOutsideTheLock`) check no lock and
+     stay as they are.
    - The PR shows each snapshot case failing with main's read put back.
 2. **An unguarded closer can't delete the WAL,** with no download. The driver's
    `unix-excl` mode skips SQLite's guard. In the spike, on macOS and Linux, a
    second process using it deleted the WAL once the lock was gone, and was
    refused with `SQLITE_BUSY` while it was held. The test runs that closer
-   against a server with a backup, saves more, copies the database and its WAL
-   as a SIGKILL would leave them, and counts every save. It must fail on main.
+   against a server with a backup and saves more. A child process then copies
+   the database and its WAL while the server still runs, which is what a
+   SIGKILL would leave, and every save is counted in the copy. Stopping the
+   server first wouldn't do: its close checkpoints. It must fail on main.
    This stands in for an old SQLite; item 5 uses the real ones.
 3. **Both platforms.** `bin/ci` runs these tests on the machine it runs on,
    macOS for our receipts; its Linux builds are only compiled. So the PR also
@@ -216,9 +242,10 @@ Each point says which versions it covers, so it stays true once the fix ships.
    present after SIGKILL. The backup, given time to ship before the kill, holds
    every save. The same script on main's build is the control.
 6. **The owner advice is run as written** on a 4.0.0 server in the losing
-   state, on macOS and Linux: the check finds the WAL, still finds it after
-   `server status`, and a clean stop and start keeps every save and ships a
-   complete backup.
+   state, on macOS and Linux. The check finds the WAL, and still finds it after
+   `server status`; a clean stop and start keeps every save and ships a
+   complete backup. A second run keeps another program's connection open
+   through the stop, to show the loss the advice warns of.
 7. `bin/ci` passes, and `govulncheck` finds nothing new.
 
 The independent verifier can repeat items 1, 2 and 5 on the built binary with
