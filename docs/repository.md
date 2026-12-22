@@ -682,10 +682,26 @@ Document any required deviation in `docs/development.md`.
 - Every database `internal/sqlstore` opens has `wal_autocheckpoint(0)`, as the
   backup shipper checkpoints it. A database without a shipper needs
   `SelfCheckpoint`, or its WAL grows until the last connection closes:
-  `upkeep.db`'s passed 1 GB in 4 days (#445). `server.db` and `signet.db`
-  still grow that way on a server with no `backup` section. A WAL's size on
-  disk is its high-water mark, so read a checkpoint's own counts to tell
-  whether it ran.
+  `upkeep.db`'s passed 1 GB in 4 days (#445), and since #446 a server without
+  a `backup` section sets it on `server.db` and each `signet.db`
+  (`Config.selfCheckpoint`; `NewShipper` refuses a self-checkpointing writer).
+  A WAL's size on disk is its high-water mark, so read a checkpoint's own
+  counts, or `sqlstore.FramesInUse`, to tell whether it ran or restarted.
+- Short reads run back to back keep a reader one commit behind every
+  checkpoint, so the WAL never restarts while they run: the droid link queue
+  grew a signet's WAL past 3 GiB that way (#446). A loop of reads that may run
+  while saves go on waits between reads for room (`walRoom`), and never
+  checkpoints itself: with a backup the shipper is the only checkpointer.
+  `sqlstore.FramesInUse` reads the live `-wal` file outside SQLite, which is
+  safe only because SQLite takes no lock on that file (the #450 lesson below).
+  Never read the database or `-shm` file that way, even for a WAL index field
+  such as `mxFrame`.
+- A test that saves through `memory.Service` directly skips the tool path's
+  nudge to the backup loop (`g.wrote()`), so the shipper seals and
+  checkpoints only on its timer: #446's first with-backup measurement showed a
+  29.7 MB WAL that was the test's doing (4.5 MB with the nudge). And a server
+  unsets the backup key variables once it has read them, so a test that
+  restarts a backed-up server sets them again before each start.
 - The server process never opens a live database file (`signet.db`,
   `server.db`, `upkeep.db`, adoption staging) except through SQLite. Closing
   any descriptor on a file drops every POSIX lock the process holds there,

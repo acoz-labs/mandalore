@@ -14,6 +14,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
 
@@ -159,11 +160,20 @@ func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
 		defer s.mu.Unlock()
 		return fn()
 	}}
+	room := &walRoom{path: s.config.Database}
 	q.Yield = func() error {
 		if err := ctx.Err(); err != nil || s.server == nil {
 			return err
 		}
-		return s.server.yieldToLookups(ctx)
+		if err := s.server.yieldToLookups(ctx); err != nil {
+			return err
+		}
+		if fromClaim {
+			// A claim builds one job, a few reads: too few to hold the WAL,
+			// and the claim's call stays short.
+			return nil
+		}
+		return room.wait(ctx)
 	}
 	if fromClaim {
 		if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
@@ -513,4 +523,101 @@ func ownerService(c Config, slug string) (*memory.Service, error) {
 		return nil, err
 	}
 	return memory.OpenServiceDB(sc.Database, memory.Authorship{DeviceID: device, Actor: c.Owner.Name, Harness: "mandalore upkeep revert"}, memory.DBOptions{Via: signetdb.ViaCLI})
+}
+
+// The link queue reads each unlinked record in its own short read, back to
+// back. Run like that, the reads keep a reader one commit behind every
+// checkpoint, so the WAL never restarts and grows with every save for as
+// long as the run lasts: gigabytes on a large backlog (#446). So between
+// records, holding no read, the queue waits while the WAL holds more than
+// linkWALFrames frames in use, until the WAL restarts. The checkpoint
+// that lets it restart is the database's own: a save's (SelfCheckpoint)
+// without a backup, the shipper's with one. The queue never checkpoints:
+// the shipper must stay a backed-up database's only checkpointer.
+//
+// It counts frames in use, not the file's size: with a backup the file is
+// never cut, so its size stays at its high-water mark.
+const (
+	// linkWALCap is the longest one wait lasts.
+	linkWALCap = time.Second
+	// linkWALIdle ends a wait once nothing has committed for that long:
+	// with no saves, nothing needs the room.
+	linkWALIdle = 100 * time.Millisecond
+	linkWALPoll = 5 * time.Millisecond
+)
+
+// linkWALFrames is the frames in use past which the queue waits: 8 MiB of
+// 4 KiB pages, twice what a save's own checkpoint leaves. Tests lower it.
+var linkWALFrames int64 = 2048
+
+// How a wait for room in the WAL ended.
+type walWaitEnd int
+
+const (
+	walRestarted walWaitEnd = iota // the frames in use fell
+	walIdle                        // nothing committed for linkWALIdle
+	walCapped                      // linkWALCap passed
+)
+
+// afterWALWait sees how each wait ended; a test sets it.
+var afterWALWait func(walWaitEnd)
+
+// walRoom waits, as above, for room in the WAL of the database at path,
+// for one queue run.
+type walRoom struct {
+	path string
+	// settled is the frames in use when a wait last ended without a
+	// restart. While the count stays there nothing has committed, so
+	// nothing needs room and the queue doesn't wait again: after saves stop
+	// with the WAL over the threshold, a complete checkpoint restarts it
+	// only at the next write.
+	settled int64
+}
+
+// wait waits for room before the queue's next read. A count can be wrong
+// once while a commit or restart is being written; it is read again every
+// linkWALPoll, so a wrong one only ends a wait early or late.
+func (w *walRoom) wait(ctx context.Context) error {
+	n := sqlstore.FramesInUse(w.path)
+	if n <= linkWALFrames || n == w.settled {
+		return nil
+	}
+	end, last, err := walWait(ctx, w.path, n)
+	if err != nil {
+		return err
+	}
+	w.settled = -1
+	if end != walRestarted {
+		w.settled = last
+	}
+	if afterWALWait != nil {
+		afterWALWait(end)
+	}
+	return nil
+}
+
+// walWait waits from n frames in use until they fall, stop growing for
+// linkWALIdle, or linkWALCap passes, and returns how it ended and the last
+// count.
+func walWait(ctx context.Context, path string, n int64) (walWaitEnd, int64, error) {
+	began := time.Now()
+	grew := began
+	tick := time.NewTicker(linkWALPoll)
+	defer tick.Stop()
+	for time.Since(began) < linkWALCap {
+		select {
+		case <-ctx.Done():
+			return walCapped, n, ctx.Err()
+		case <-tick.C:
+		}
+		switch m := sqlstore.FramesInUse(path); {
+		case m < n:
+			return walRestarted, m, nil
+		case m > n:
+			n, grew = m, time.Now()
+		case time.Since(grew) >= linkWALIdle:
+			return walIdle, n, nil
+		}
+	}
+	return walCapped, n, nil
 }

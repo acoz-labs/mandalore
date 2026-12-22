@@ -80,6 +80,13 @@ func (c Config) ExtractCacheDir() string { return filepath.Join(c.StateDir, "cac
 // `mandalore migrate from-2x` writes it.
 func (c Config) ServerDB() string { return filepath.Join(c.StateDir, "server.db") }
 
+// selfCheckpoint is the one decision of who checkpoints server.db and each
+// signet.db: SQLite itself when there is no backup section, the backup
+// shipper otherwise (newServer builds shippers on the same condition, and
+// NewShipper refuses a writer that checkpoints itself). Never both, or a
+// checkpoint could pass frames the shipper hasn't sealed (#446).
+func (c Config) selfCheckpoint() bool { return c.Backup == nil }
+
 // UpkeepDB is the server's operational state, in state_dir beside server.db:
 // the backup's bookkeeping (each stream's position, each destination's
 // progress and state), the upkeep schedule and health. It isn't backed up:

@@ -75,7 +75,7 @@ func TestDrillAcrossTheTodoDrop(t *testing.T) {
 	r.ship.Close()
 	r.signet.Close()
 	stepSixTodos(t, r.path)
-	raw, err := sql.Open("sqlite", "file:"+r.path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
+	raw, err := sql.Open("sqlite", "file:"+r.path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestA3xBackupRestoresAndConverts(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A 3.8 build serves and ships it: its own stream state.
-	raw, err := sql.Open("sqlite", "file:"+r.path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
+	raw, err := sql.Open("sqlite", "file:"+r.path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
 	}

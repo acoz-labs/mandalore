@@ -77,6 +77,10 @@ type Options struct {
 	// NoUpgrade refuses an older schema (sqlstore.ErrOlderSchema) instead
 	// of upgrading it on a writable open.
 	NoUpgrade bool
+	// SelfCheckpoint lets SQLite checkpoint the WAL itself
+	// (sqlstore.DB.SelfCheckpoint): only for a signet no backup shipper
+	// checkpoints.
+	SelfCheckpoint bool
 }
 
 const (
@@ -189,6 +193,12 @@ func Open(ctx context.Context, path string, o Options) (*Store, error) {
 	}
 	if o.WriteWait > 0 {
 		if err := db.SetWriteWait(o.WriteWait); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if o.SelfCheckpoint {
+		if err := db.SelfCheckpoint(); err != nil {
 			db.Close()
 			return nil, err
 		}
