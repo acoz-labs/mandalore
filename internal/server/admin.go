@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
@@ -40,11 +41,27 @@ type BackupStatus struct {
 // signet_id, and reports each stream's backup state and each upkeep check
 // from upkeep.db. It changes nothing and touches no destination; before the
 // server's first start with a backup there is no backup state.
+//
+// Beside a running server it opens no database the server reported changed
+// files for, and none whose WAL is missing: an open makes a new WAL, which
+// would hide the problem (#451). It reports those as failing database files
+// rows instead.
 func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
+	holds, at := statusHolds(c, time.Now())
+	held := func(scope, role string) bool {
+		h := holds[scope]
+		if h == nil {
+			return false
+		}
+		return slices.Contains(h.missing, role) || slices.ContainsFunc(h.found, func(f liveFinding) bool { return f.Role == role })
+	}
 	for _, sc := range c.Signets {
+		if held(sc.Slug, roleSignet) {
+			continue
+		}
 		store, err := memory.OpenDB(sc.Database, memory.DBOptions{ReadOnly: true})
 		if err != nil {
 			return nil, fmt.Errorf("signet %s: database unreadable", sc.Slug)
@@ -56,7 +73,9 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		}
 	}
 	var db *serverdb.Store
-	if _, err := os.Lstat(c.UpkeepDB()); err == nil {
+	if held(serverdb.HealthScopeServer, roleUpkeep) {
+		// Its backup state and health would be stale; the row says why.
+	} else if _, err := os.Lstat(c.UpkeepDB()); err == nil {
 		if db, err = serverdb.OpenReadOnly(ctx, c.UpkeepDB()); err != nil {
 			return nil, errors.New("backup state unreadable")
 		}
@@ -90,12 +109,15 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 				return nil, err
 			}
 			for _, h := range health {
-				if h.Scope == st.Slug {
+				if h.Scope == st.Slug && !(holds[st.Slug] != nil && h.Check == taskDatabaseFiles) {
 					st.Health = append(st.Health, h)
 				}
 			}
 		}
-		if i < len(c.Signets) {
+		if h := holds[st.Slug]; h != nil {
+			st.Health = append(st.Health, h.row(st.Slug, at))
+		}
+		if i < len(c.Signets) && !held(st.Slug, roleSignet) {
 			adopt, err := AdoptList(c, c.Signets[i].Slug)
 			if err != nil {
 				return nil, fmt.Errorf("signet %s: adoption sources unreadable", st.Slug)
@@ -105,6 +127,46 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		out = append(out, st)
 	}
 	return out, nil
+}
+
+// statusHolds reads the running server's status file, if it is fresh, and
+// returns by scope what status must report and not open: each database the
+// server reported, and each whose WAL is missing beside it. at is when the
+// server wrote the file.
+func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
+	lc, running := readLiveCheck(c, now)
+	if !running {
+		return nil, time.Time{}
+	}
+	out := map[string]*statusHold{}
+	hold := func(scope string) *statusHold {
+		if out[scope] == nil {
+			out[scope] = &statusHold{}
+		}
+		return out[scope]
+	}
+	reported := map[string]bool{}
+	for _, f := range lc.Findings {
+		hold(f.Scope).found = append(hold(f.Scope).found, f)
+		reported[f.Scope+"\x00"+f.Role] = true
+	}
+	missing := func(scope, role, path string) {
+		if reported[scope+"\x00"+role] {
+			return
+		}
+		if _, err := os.Lstat(path); err != nil {
+			return
+		}
+		if _, err := os.Lstat(path + "-wal"); errors.Is(err, os.ErrNotExist) {
+			hold(scope).missing = append(hold(scope).missing, role)
+		}
+	}
+	for _, sc := range c.Signets {
+		missing(sc.Slug, roleSignet, sc.Database)
+	}
+	missing(serverdb.HealthScopeServer, roleServer, c.ServerDB())
+	missing(serverdb.HealthScopeServer, roleUpkeep, c.UpkeepDB())
+	return out, time.Unix(0, lc.WrittenAt)
 }
 
 // backupStatus reads one stream's backup state at each destination.

@@ -1,0 +1,469 @@
+package sqlstore
+
+import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/sqlstore/locktest"
+)
+
+func TestLockChild(t *testing.T) { locktest.Child(t) }
+
+func init() { ConfirmDelay = 20 * time.Millisecond }
+
+// armed opens a test database the way the server runs one: a writer with
+// automatic checkpoints off (a shipper's) or self-checkpointing, a few
+// commits, then Arm.
+func armed(t *testing.T, self bool) (*DB, string) {
+	t.Helper()
+	d, path := create(t, kind(v1))
+	if self {
+		if err := d.SelfCheckpoint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { d.Close() })
+	insert(t, d, 3)
+	if err := d.Arm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return d, path
+}
+
+func insert(t *testing.T, d *DB, n int) {
+	t.Helper()
+	for range n {
+		if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func rows(t *testing.T, path string) int {
+	t.Helper()
+	d, err := Open(ctx, path, kind(v1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var n int
+	if err := d.Reader.QueryRowContext(ctx, "SELECT count(*) FROM a").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// replace puts a new file at path, as a program that writes a file and
+// renames it into place does.
+func replace(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path+".new", []byte("not the server's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckFilesFindsEachChange(t *testing.T) {
+	changes := []struct {
+		name string
+		do   func(t *testing.T, path string)
+		want string
+	}{
+		{"deleted", func(t *testing.T, p string) { os.Remove(p) }, ChangeDeleted},
+		{"replaced", replace, ChangeReplaced},
+		{"moved away", func(t *testing.T, p string) { os.Rename(p, p+".moved") }, ChangeMoved},
+		{"moved away and replaced", func(t *testing.T, p string) { os.Rename(p, p+".moved"); replace(t, p) }, ChangeMoved},
+	}
+	for _, self := range []bool{false, true} {
+		for _, file := range []struct{ suffix, name string }{{"", FileDatabase}, {"-wal", FileWAL}, {"-shm", FileSHM}} {
+			for _, c := range changes {
+				t.Run(fmt.Sprintf("self=%v/%s/%s", self, file.name, c.name), func(t *testing.T) {
+					d, path := armed(t, self)
+					if fs := d.CheckFiles(ctx); len(fs) != 0 {
+						t.Fatalf("before the change: %v", fs)
+					}
+					c.do(t, path+file.suffix)
+					want := []Finding{{file.name, c.want}}
+					if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
+						t.Fatalf("CheckFiles = %v, want %v", fs, want)
+					}
+					if err := d.Verify(nil); err != ErrFilesChanged {
+						t.Fatalf("Verify = %v after a finding", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A real SQLite deletes the WAL, as in #450's step 0: the server's lock is
+// dropped in-process, then an SQLite without the 3.51 guard closes last.
+func TestCheckFilesFindsAnUnguardedSQLiteDeletion(t *testing.T) {
+	d, path := armed(t, false)
+	dropLocks(t, path)
+	if out := locktest.UnguardedClose(t, path); out != "" {
+		t.Fatalf("the unguarded closer was refused: %s", out)
+	}
+	if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("the unguarded closer left the WAL: %v", err)
+	}
+	// It deletes the WAL; whether it also unlinks the shared-memory file
+	// depends on its version.
+	if fs := d.CheckFiles(ctx); !slices.Contains(fs, Finding{FileWAL, ChangeDeleted}) {
+		t.Fatalf("CheckFiles = %v, want the WAL deleted", fs)
+	}
+}
+
+// dropLocks opens and closes the database file in this process, which
+// drops every POSIX lock the process holds on it: #450's bug.
+func dropLocks(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if locktest.Held(t, path) {
+		t.Fatal("the control didn't drop the lock")
+	}
+}
+
+func TestCheckFilesKeepsTheLocks(t *testing.T) {
+	for _, self := range []bool{false, true} {
+		d, path := armed(t, self)
+		if !locktest.Held(t, path) {
+			t.Fatal("arming dropped the lock")
+		}
+		for range 3 {
+			if fs := d.CheckFiles(ctx); len(fs) != 0 {
+				t.Fatalf("CheckFiles = %v", fs)
+			}
+		}
+		if !locktest.Held(t, path) {
+			t.Fatal("a check dropped the lock")
+		}
+		// A check that finds something looks twice, and still opens nothing.
+		os.Rename(path+"-wal", path+"-wal.moved")
+		if fs := d.CheckFiles(ctx); len(fs) != 1 {
+			t.Fatalf("CheckFiles = %v", fs)
+		}
+		if !locktest.Held(t, path) {
+			t.Fatal("a check that found a change dropped the lock")
+		}
+		// The control: the probe sees a dropped lock.
+		dropLocks(t, path)
+	}
+}
+
+func TestFindingsLatch(t *testing.T) {
+	t.Run("after confirmation", func(t *testing.T) {
+		d, path := armed(t, false)
+		os.Remove(path + "-wal")
+		os.Remove(path + "-shm")
+		if fs := d.CheckFiles(ctx); len(fs) == 0 {
+			t.Fatal("no finding")
+		}
+		// Another program makes a new WAL and shared-memory file at the paths.
+		locktest.Open(t, path, "rw")
+		insert(t, d, 2)
+		want := []Finding{{FileWAL, ChangeDeleted}, {FileSHM, ChangeDeleted}}
+		for range 3 {
+			if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
+				t.Fatalf("CheckFiles = %v after the files reappeared, want %v", fs, want)
+			}
+		}
+		if fs := d.FileFindings(); !slices.Equal(fs, want) {
+			t.Fatalf("FileFindings = %v", fs)
+		}
+	})
+	t.Run("before confirmation", func(t *testing.T) {
+		d, path := armed(t, false)
+		os.Remove(path + "-wal")
+		os.Remove(path + "-shm")
+		locktest.Open(t, path, "ro")
+		if _, err := os.Lstat(path + "-wal"); err != nil {
+			t.Fatalf("the other program left no WAL: %v", err)
+		}
+		want := []Finding{{FileWAL, ChangeReplaced}, {FileSHM, ChangeReplaced}}
+		if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
+			t.Fatalf("CheckFiles = %v, want %v", fs, want)
+		}
+	})
+}
+
+// Every pool connection closes after the deletion: the detection
+// connection still holds the deleted WAL, so the evidence and the saves
+// stay.
+func TestTheDetectionConnectionHoldsTheEvidence(t *testing.T) {
+	d, path := armed(t, false)
+	os.Remove(path + "-wal")
+	insert(t, d, 2)
+	d.Reader.SetMaxIdleConns(0)
+	if err := d.replaceWriter(dsn(d.Path, false, d.wait, d.selfCheckpoint)); err != nil {
+		t.Fatal(err)
+	}
+	if fs := d.CheckFiles(ctx); !slices.Contains(fs, Finding{FileWAL, ChangeDeleted}) {
+		t.Fatalf("CheckFiles = %v after the pools closed", fs)
+	}
+}
+
+func TestArmingAfterADeletionIsAFinding(t *testing.T) {
+	d, path := create(t, kind(v1))
+	defer d.Close()
+	insert(t, d, 3)
+	os.Remove(path + "-wal")
+	if err := d.Arm(ctx); err == nil {
+		t.Fatal("arming succeeded after the WAL was deleted")
+	}
+	want := []Finding{{FileDatabase, ChangeUnchecked}}
+	if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
+		t.Fatalf("CheckFiles = %v, want %v", fs, want)
+	}
+	if err := d.Verify(nil); err != ErrFilesChanged {
+		t.Fatalf("Verify = %v", err)
+	}
+}
+
+func TestCloseKeepsTheSavesOfADeletedWAL(t *testing.T) {
+	for _, self := range []bool{false, true} {
+		t.Run(fmt.Sprintf("self=%v", self), func(t *testing.T) {
+			d, path := armed(t, self)
+			os.Remove(path + "-wal")
+			insert(t, d, 5)
+			if err := d.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if n := rows(t, path); n != 8 {
+				t.Fatalf("%d of 8 saves after the close", n)
+			}
+		})
+	}
+	t.Run("detection connection last", func(t *testing.T) {
+		// The second guard: even closing last, it can checkpoint.
+		d, path := armed(t, false)
+		os.Remove(path + "-wal")
+		insert(t, d, 5)
+		d.Reader.Close()
+		d.Writer.Close()
+		d.files.close()
+		if n := rows(t, path); n != 8 {
+			t.Fatalf("%d of 8 saves after the detection connection closed last", n)
+		}
+	})
+	t.Run("control: a read-only connection last", func(t *testing.T) {
+		// What the order guards against, so this test can tell the orders
+		// apart: a mode=ro connection closing last can't checkpoint.
+		d, path := create(t, kind(v1))
+		insert(t, d, 3)
+		ro, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := ro.QueryRow("SELECT count(*) FROM a").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(path + "-wal")
+		insert(t, d, 5)
+		d.Close()
+		ro.Close()
+		if n := rowsIfAny(path); n == 8 {
+			t.Fatal("a read-only connection closing last kept the deleted WAL's saves; the test can't tell the orders apart")
+		}
+	})
+}
+
+// rowsIfAny counts rows, or 0 when even the table is gone.
+func rowsIfAny(path string) int {
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	if err != nil {
+		return 0
+	}
+	defer db.Close()
+	var n int
+	if db.QueryRow("SELECT count(*) FROM a").Scan(&n) != nil {
+		return 0
+	}
+	return n
+}
+
+// The detection connection holds no read transaction between checks, so
+// the WAL still restarts (#446).
+func TestChecksLeaveTheWALFreeToRestart(t *testing.T) {
+	for _, self := range []bool{false, true} {
+		t.Run(fmt.Sprintf("self=%v", self), func(t *testing.T) {
+			d, path := armed(t, self)
+			for round := range 3 {
+				insert(t, d, 50)
+				if fs := d.CheckFiles(ctx); len(fs) != 0 {
+					t.Fatalf("CheckFiles = %v", fs)
+				}
+				var busy, log, done int
+				if err := d.Writer.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &done); err != nil {
+					t.Fatal(err)
+				}
+				if busy != 0 || log != 0 {
+					t.Fatalf("round %d: the checkpoint after a check was held back (busy %d, %d frames left)", round, busy, log)
+				}
+				if n := FramesInUse(path); n != 0 {
+					t.Fatalf("round %d: %d frames in use after a TRUNCATE checkpoint", round, n)
+				}
+			}
+		})
+	}
+}
+
+// No false alarm across what a server does to its databases.
+func TestNoFindingInNormalRunning(t *testing.T) {
+	for _, self := range []bool{false, true} {
+		t.Run(fmt.Sprintf("self=%v", self), func(t *testing.T) {
+			d, path := armed(t, self)
+			check := func(what string) {
+				t.Helper()
+				if fs := d.CheckFiles(ctx); len(fs) != 0 {
+					t.Fatalf("after %s: %v", what, fs)
+				}
+			}
+			check("arming")
+			for _, mode := range []string{"PASSIVE", "FULL", "RESTART", "TRUNCATE"} {
+				insert(t, d, 20)
+				if _, err := d.Writer.ExecContext(ctx, "PRAGMA wal_checkpoint("+mode+")"); err != nil {
+					t.Fatal(err)
+				}
+				check(mode + " checkpoint")
+			}
+			// Past the self-checkpointing limit: SQLite checkpoints and cuts
+			// the WAL itself.
+			if _, err := d.Writer.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS big (x BLOB)"); err != nil {
+				t.Fatal(err)
+			}
+			for range 1500 {
+				if _, err := d.Writer.ExecContext(ctx, "INSERT INTO big VALUES (randomblob(4000))"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check("a large WAL")
+			// Reader pool churn past its idle limit.
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					var n int
+					d.Reader.QueryRowContext(ctx, "SELECT count(*) FROM a, (SELECT 1 UNION SELECT 2)").Scan(&n)
+				})
+			}
+			wg.Wait()
+			d.Reader.SetMaxIdleConns(0)
+			d.Reader.SetMaxIdleConns(2)
+			check("reader churn")
+			// A second open and close in the process: the daily check's pattern.
+			other, err := Open(ctx, path, kind(v1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			insert(t, other, 1)
+			other.Close()
+			check("a second open in the process")
+			// Other processes: a read-only open, a read-write one, a write.
+			for _, mode := range []string{"ro", "rw", "write"} {
+				locktest.Open(t, path, mode)
+				check("another process's " + mode + " open")
+			}
+			if err := d.Verify(nil); err != nil {
+				t.Fatalf("Verify = %v in normal running", err)
+			}
+			// A restart: close, open, arm.
+			d.Close()
+			d2, err := Open(ctx, path, kind(v1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d2.Close()
+			if err := d2.Arm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if fs := d2.CheckFiles(ctx); len(fs) != 0 {
+				t.Fatalf("after a restart: %v", fs)
+			}
+		})
+	}
+}
+
+// Checks while saves, checkpoints and unrelated file opens run, for the
+// race detector and for descriptor reuse mid-scan.
+func TestNoFindingUnderLoad(t *testing.T) {
+	d, path := armed(t, false)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+			d.Writer.ExecContext(ctx, "PRAGMA wal_checkpoint(RESTART)")
+		}
+	})
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			// Unrelated opens and closes, and the shipper's own reads of the
+			// WAL, reuse descriptor numbers under the scan.
+			if f, err := os.Open(os.Args[0]); err == nil {
+				f.Close()
+			}
+			FramesInUse(path)
+		}
+	})
+	for i := range 200 {
+		if fs := d.CheckFiles(ctx); len(fs) != 0 {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("check %d: %v", i, fs)
+		}
+		if err := d.Verify(nil); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("check %d: Verify = %v", i, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
+
+func TestVerifyComparesTheOpenedWAL(t *testing.T) {
+	d, path := armed(t, false)
+	f, err := os.Open(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := d.Verify(f); err != nil {
+		t.Fatalf("Verify = %v for the server's own WAL", err)
+	}
+	other, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := d.Verify(other); err != ErrFilesChanged {
+		t.Fatalf("Verify = %v for another file", err)
+	}
+	var unarmed DB
+	if err := unarmed.Verify(other); err != nil {
+		t.Fatalf("an unarmed database's Verify = %v", err)
+	}
+}

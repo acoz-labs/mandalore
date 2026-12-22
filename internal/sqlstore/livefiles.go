@@ -1,0 +1,336 @@
+package sqlstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A database's files, as findings name them.
+const (
+	FileDatabase = "database"
+	FileWAL      = "write-ahead log"
+	FileSHM      = "shared-memory file"
+)
+
+// What happened to a file the server holds open.
+const (
+	ChangeDeleted  = "deleted"
+	ChangeReplaced = "replaced"
+	ChangeMoved    = "moved away"
+	// ChangeUnchecked: the detection connection failed, or no longer holds
+	// the file, so the server can't tell whether its saves are safe.
+	ChangeUnchecked = "unchecked"
+)
+
+// Finding is one change to a live database's files (#451). Its fields are
+// fixed words, never a path.
+type Finding struct {
+	File   string `json:"file"`
+	Change string `json:"change"`
+}
+
+// ErrFilesChanged refuses work that reads a live database's files by path
+// once they are no longer the files the server holds open.
+var ErrFilesChanged = errors.New("the database's files are no longer the ones the server holds open")
+
+// ConfirmDelay is how long a check waits before it looks again to confirm a
+// finding. Tests shorten it.
+var ConfirmDelay = time.Second
+
+type fileID struct{ dev, ino uint64 }
+
+// watch is a database's detection: a connection of its own, held from
+// arming to the close, and the identities of the three files it opened.
+type watch struct {
+	db    *sql.DB
+	conn  *sql.Conn
+	paths [3]string // database, -wal, -shm, with the folder's symlinks resolved
+	ids   [3]fileID
+	// armErr: arming failed, so nothing can be compared.
+	armErr bool
+
+	mu      sync.Mutex
+	latched []Finding
+}
+
+var fileNames = [3]string{FileDatabase, FileWAL, FileSHM}
+
+// Arm starts detection for a writable database: it opens one connection
+// outside the pools, reads through it so SQLite holds the database, its
+// WAL and its shared-memory file open for it, and records their identities.
+// Call it once every open of the database in the process is done: closing
+// the process's last connection deletes the WAL, and a later open makes a
+// new one. While the connection is open, SQLite never deletes the WAL, so
+// the identities hold until Close, which closes this connection first.
+//
+// The connection is opened read-write with query_only, as the reader pool's
+// are, never mode=ro: SQLite copies a WAL into the database only when the
+// last connection to close can write, and a deleted WAL's saves would be
+// lost if a read-only connection closed last.
+//
+// A failure leaves the database armed with nothing to compare, which
+// CheckFiles reports as a finding: a deletion between the last open and
+// arming fails the read here.
+func (d *DB) Arm(ctx context.Context) error {
+	if d.files != nil {
+		return errors.New("database files already armed")
+	}
+	w := &watch{}
+	d.files = w
+	err := w.arm(ctx, d.Path)
+	if err != nil {
+		w.armErr = true
+	}
+	return err
+}
+
+func (w *watch) arm(ctx context.Context, path string) error {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	base := filepath.Join(dir, filepath.Base(path))
+	w.paths = [3]string{base, base + "-wal", base + "-shm"}
+	if w.db, err = sql.Open("sqlite", dsn(path, true, busyTimeout, false)); err != nil {
+		return err
+	}
+	w.db.SetMaxOpenConns(1)
+	if w.conn, err = w.db.Conn(ctx); err != nil {
+		return err
+	}
+	if err := w.read(ctx); err != nil {
+		return err
+	}
+	open, err := descriptors()
+	if err != nil {
+		return err
+	}
+	for i, p := range w.paths {
+		id, err := lstatID(p)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(open, func(o descriptor) bool { return o.id == id && o.links > 0 }) {
+			return errors.New("no open descriptor holds " + fileNames[i])
+		}
+		w.ids[i] = id
+	}
+	// A file deleted or replaced before arming is still open under its old
+	// name in the server's other connections.
+	if fs := w.compare(open); len(fs) > 0 {
+		return errors.New("a file changed before arming")
+	}
+	return nil
+}
+
+// read runs one statement on the detection connection, in autocommit, and
+// reads it to the end: the connection holds no read transaction after it,
+// so it never keeps the WAL from restarting (#446).
+func (w *watch) read(ctx context.Context) error {
+	var n int
+	return w.conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n)
+}
+
+// CheckFiles compares the files the server holds open with the files at
+// their paths, confirms anything it finds by looking again ConfirmDelay
+// later, and returns every finding confirmed since arming. Findings latch:
+// they stay until the database closes, whatever the paths show later. An
+// unarmed database returns nothing.
+//
+// It opens no file but the descriptor folder: it reads that folder's names,
+// calls fstat and F_GETPATH (macOS) or readlink (Linux) on descriptors by
+// number, and lstat on the paths. Opening a database or -shm file, even
+// /dev/fd/N, and closing it would drop every POSIX lock the process holds on
+// it (#450).
+func (d *DB) CheckFiles(ctx context.Context) []Finding {
+	w := d.files
+	if w == nil {
+		return nil
+	}
+	first := w.scan(ctx)
+	if len(first) > 0 && !w.armErr {
+		select {
+		case <-ctx.Done():
+			return w.findings()
+		case <-time.After(ConfirmDelay):
+		}
+		second := w.scan(ctx)
+		first = slices.DeleteFunc(first, func(f Finding) bool { return !slices.Contains(second, f) })
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// One finding per file, the first confirmed: a replacement appearing
+	// after a deletion changes nothing for the server's saves.
+	for _, f := range first {
+		if !slices.ContainsFunc(w.latched, func(l Finding) bool { return l.File == f.File }) {
+			w.latched = append(w.latched, f)
+		}
+	}
+	return slices.Clone(w.latched)
+}
+
+// FileFindings returns the findings CheckFiles has latched, without
+// checking.
+func (d *DB) FileFindings() []Finding {
+	if d.files == nil {
+		return nil
+	}
+	return d.files.findings()
+}
+
+func (w *watch) findings() []Finding {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.latched)
+}
+
+func (w *watch) scan(ctx context.Context) []Finding {
+	if w.armErr {
+		return []Finding{{FileDatabase, ChangeUnchecked}}
+	}
+	if err := w.read(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil // a stop, not a finding
+		}
+		return []Finding{{FileDatabase, ChangeUnchecked}}
+	}
+	open, err := descriptors()
+	if err != nil {
+		return []Finding{{FileDatabase, ChangeUnchecked}}
+	}
+	return w.compare(open)
+}
+
+// compare applies the rules to each file: the recorded file unlinked is
+// deleted (replaced, if another file is at its path now); still linked but
+// not at its path, it moved away; and a descriptor still named for the path
+// whose file was unlinked means it changed before the recording.
+func (w *watch) compare(open []descriptor) []Finding {
+	var out []Finding
+	for i, p := range w.paths {
+		now, err := lstatID(p)
+		exists := err == nil
+		change := ""
+		rec := slices.IndexFunc(open, func(o descriptor) bool { return o.id == w.ids[i] })
+		switch {
+		case rec < 0:
+			change = ChangeUnchecked
+		case open[rec].links == 0 && exists:
+			change = ChangeReplaced
+		case open[rec].links == 0:
+			change = ChangeDeleted
+		case !exists || now != w.ids[i]:
+			change = ChangeMoved
+		}
+		if change == "" && slices.ContainsFunc(open, func(o descriptor) bool { return o.path == p && o.links == 0 }) {
+			change = ChangeDeleted
+			if exists {
+				change = ChangeReplaced
+			}
+		}
+		if change != "" {
+			out = append(out, Finding{fileNames[i], change})
+		}
+	}
+	return out
+}
+
+// Verify reports ErrFilesChanged once a finding is latched, or when the
+// files at the database's paths aren't the ones recorded at arming, or wal,
+// a descriptor of the -wal file the caller opened, isn't the recorded WAL.
+// It needs no confirmation: the backup shipper calls it under the write
+// lock before it reads the WAL by path, and a refused poll is retried by
+// the next one. An unarmed database passes.
+func (d *DB) Verify(wal *os.File) error {
+	w := d.files
+	if w == nil {
+		return nil
+	}
+	if w.armErr || len(w.findings()) > 0 {
+		return ErrFilesChanged
+	}
+	for i, p := range w.paths {
+		if id, err := lstatID(p); err != nil || id != w.ids[i] {
+			return ErrFilesChanged
+		}
+	}
+	if wal != nil {
+		var st unix.Stat_t
+		if err := unix.Fstat(int(wal.Fd()), &st); err != nil || statID(&st) != w.ids[1] {
+			return ErrFilesChanged
+		}
+	}
+	return nil
+}
+
+func (w *watch) close() error {
+	var errs []error
+	if w.conn != nil {
+		errs = append(errs, w.conn.Close())
+	}
+	if w.db != nil {
+		errs = append(errs, w.db.Close())
+	}
+	return errors.Join(errs...)
+}
+
+type descriptor struct {
+	id    fileID
+	links uint64
+	path  string // as the system names it, without Linux's " (deleted)"
+}
+
+// descriptors lists the process's open descriptors by number from the
+// descriptor folder, which opens only that directory, and identifies each
+// with fstat and its path. A descriptor whose fstat differs before and
+// after the path lookup was closed and reused meanwhile, and is skipped.
+func descriptors() ([]descriptor, error) {
+	// Names only: os.ReadDir would stat each entry, which on macOS fails
+	// for the listing's own descriptor.
+	dir, err := os.Open(fdDir)
+	if err != nil {
+		return nil, err
+	}
+	names, err := dir.Readdirnames(-1)
+	dir.Close()
+	if err != nil {
+		return nil, err
+	}
+	var out []descriptor
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		var before, after unix.Stat_t
+		if unix.Fstat(fd, &before) != nil {
+			continue
+		}
+		path := fdPath(fd)
+		if unix.Fstat(fd, &after) != nil || statID(&before) != statID(&after) || before.Nlink != after.Nlink {
+			continue
+		}
+		out = append(out, descriptor{statID(&after), uint64(after.Nlink), strings.TrimSuffix(path, " (deleted)")})
+	}
+	return out, nil
+}
+
+func lstatID(path string) (fileID, error) {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return fileID{}, err
+	}
+	return statID(&st), nil
+}
+
+func statID(st *unix.Stat_t) fileID { return fileID{uint64(st.Dev), uint64(st.Ino)} }

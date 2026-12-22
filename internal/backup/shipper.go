@@ -30,6 +30,13 @@ type Source struct {
 	// Newest reads the newest write inside the shipper's lock: a signet's
 	// newest writes row. Nil for server.db, which has none.
 	Newest func(ctx context.Context, tx *sql.Tx) (id string, at int64, err error)
+	// Files reports when the database's files at their paths are no longer
+	// the ones the server holds open (#451), given the -wal the shipper
+	// opened or nil. The shipper asks under the write lock before it reads
+	// the WAL by path, and again for each WAL file it opens, so it never
+	// seals another process's WAL into the server's generation. Nil checks
+	// nothing.
+	Files interface{ Verify(wal *os.File) error }
 }
 
 // Shipper backs up one stream. Its rules (docs/changes/283-sqlite-storage
@@ -255,7 +262,21 @@ func (s *Shipper) locked(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		defer func() { lockHeld(time.Since(start)) }()
 	}
 	defer tx.Rollback()
+	if err := s.verify(nil); err != nil {
+		return err
+	}
 	return fn(tx)
+}
+
+// verify refuses work on a database whose files changed under the server.
+func (s *Shipper) verify(wal *os.File) error {
+	if s.src.Files == nil {
+		return nil
+	}
+	if err := s.src.Files.Verify(wal); err != nil {
+		return fmt.Errorf("%w: %w", errFilesChanged, err)
+	}
+	return nil
 }
 
 // checkpoint runs a PASSIVE checkpoint on the dedicated connection. The
@@ -304,7 +325,7 @@ func (s *Shipper) Start(ctx context.Context) error {
 			if err != nil || !complete {
 				return err
 			}
-			if pos, err = walEnd(s.src.Path + "-wal"); err != nil {
+			if pos, err = s.walEnd(s.src.Path + "-wal"); err != nil {
 				return err
 			}
 			h = Header{Stream: s.src.Stream, Generation: newGeneration(s.now()), Seq: 0, Kind: KindSnapshot, Prev: zeroHash,
@@ -358,7 +379,7 @@ func (s *Shipper) Start(ctx context.Context) error {
 
 // walEnd is the position at the end of a WAL that has just been fully
 // checkpointed: its salts and committed frame count.
-func walEnd(path string) (walPosition, error) {
+func (s *Shipper) walEnd(path string) (walPosition, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return walPosition{}, nil
@@ -366,15 +387,18 @@ func walEnd(path string) (walPosition, error) {
 	if err != nil {
 		return walPosition{}, err
 	}
+	defer f.Close()
+	if err := s.verify(f); err != nil {
+		return walPosition{}, err
+	}
 	h, err := readWALHeader(f)
-	f.Close()
 	if errors.Is(err, errNoWAL) {
 		return walPosition{}, nil
 	}
 	if err != nil {
 		return walPosition{}, err
 	}
-	frames, ck, err := readCommitted(path, h, 0, h.Checksum)
+	frames, ck, err := readCommitted(f, h, 0, h.Checksum)
 	if err != nil {
 		return walPosition{}, err
 	}
@@ -472,9 +496,12 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
+	defer f.Close()
+	if err := s.verify(f); err != nil {
+		return 0, false, err
+	}
 	h, err := readWALHeader(f)
 	info, statErr := f.Stat()
-	f.Close()
 	if errors.Is(err, errNoWAL) {
 		return gone()
 	}
@@ -509,7 +536,7 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	default:
 		return 0, true, nil
 	}
-	frames, ck, err := readCommitted(path, h, after, from)
+	frames, ck, err := readCommitted(f, h, after, from)
 	if err != nil {
 		return 0, false, err
 	}
@@ -693,13 +720,17 @@ func (s *Shipper) setState(ctx context.Context, dest, state string, seq *uint64,
 }
 
 // MarkFailing records every destination of the stream as failing, for a
-// seal or snapshot that failed: nothing new reaches any destination until
+// seal or snapshot that failed with cause: nothing new reaches any destination until
 // the stream seals again, and an upload of what is already spooled must
 // not report it shipped meanwhile.
-func (s *Shipper) MarkFailing(ctx context.Context) error {
+func (s *Shipper) MarkFailing(ctx context.Context, cause error) error {
+	failure := errSealFailing
+	if errors.Is(cause, errFilesChanged) {
+		failure = errFilesChanged
+	}
 	var errs []error
 	for _, d := range s.cfg.Destinations {
-		s.recordFailure(newFailure(d, errSealFailing))
+		s.recordFailure(newFailure(d, failure))
 		errs = append(errs, s.setState(ctx, d.Name, "failing", nil, false))
 	}
 	return errors.Join(errs...)

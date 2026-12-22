@@ -65,6 +65,8 @@ type Server struct {
 	// life is Start's context: work that must outlive a request (a push's
 	// commit) stops with the server, not with its client.
 	life context.Context
+	// files is the database files check's bookkeeping (#451).
+	files liveFiles
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. yielded is a test hook, called while it waits.
@@ -251,13 +253,13 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			if err != nil {
 				return fail(err)
 			}
-			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite}
+			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite, Files: store.DB().Files()}
 			g.upkeep, g.destinations = s.upkeep, c.Backup.Destinations
 			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
 				return fail(fmt.Errorf("backup %s: %s", g.config.Slug, shipperError(err)))
 			}
 		}
-		src := backup.Source{Stream: "server", Path: c.ServerDB(), Writer: state.DB.Writer}
+		src := backup.Source{Stream: "server", Path: c.ServerDB(), Writer: state.DB.Writer, Files: state.DB}
 		if s.serverShip, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
 			return fail(fmt.Errorf("backup server: %s", shipperError(err)))
 		}
@@ -281,6 +283,7 @@ func (s *Server) Close() error {
 	if s.closed.Swap(true) {
 		return nil
 	}
+	s.removeLiveCheck()
 	// The model process stops first, by its own PID; nothing outlives Close.
 	if s.embed != nil {
 		s.embed.Stop()
@@ -316,6 +319,9 @@ func (s *Server) Close() error {
 // and adoption's pulls. It returns once every snapshot is taken.
 func (s *Server) Start(ctx context.Context) {
 	s.life = ctx
+	// Before anything else: every open is done, and from here SQLite never
+	// deletes a WAL until the stop (#451).
+	s.armFiles(ctx)
 	// Compile PDFium into its cache before an attachment needs it.
 	if s.extractor != nil && s.config.ExtractWarm {
 		s.upkeeping.Add(1)

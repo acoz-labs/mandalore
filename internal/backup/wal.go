@@ -89,12 +89,7 @@ func readWALHeader(f io.ReaderAt) (walHeader, error) {
 // commit frame. Frames past the last commit (a transaction still being
 // written) are left for a later read. It returns the frames and the
 // running checksum after the last one returned.
-func readCommitted(path string, h walHeader, after uint32, ck [2]uint32) ([]walFrame, [2]uint32, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, ck, err
-	}
-	defer f.Close()
+func readCommitted(f io.ReaderAt, h walHeader, after uint32, ck [2]uint32) ([]walFrame, [2]uint32, error) {
 	size := int64(walFrameHeaderSize) + int64(h.PageSize)
 	var pending, committed []walFrame
 	running, last := ck, ck

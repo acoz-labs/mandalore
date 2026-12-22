@@ -168,6 +168,7 @@ func (s *Server) tasks() []upkeep.Task {
 			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("pruned %d adoption runs older than %d days, keeping each source's latest", n, adoptionRunDays)}
 		})
 		add(taskAdoptionSources, slug, time.Minute, false, func(context.Context) *upkeep.Result { return s.adoptionHealth(g, store) })
+		add(taskDatabaseFiles, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, slug) })
 		path := g.config.Database
 		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
 			c, err := memory.CheckDB(path)
@@ -226,6 +227,7 @@ func (s *Server) tasks() []upkeep.Task {
 		})
 	}
 	add("disk space", server, hourly, false, func(context.Context) *upkeep.Result { return s.diskHealth() })
+	add(taskDatabaseFiles, server, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, server) })
 	add("embedder", server, time.Minute, false, func(ctx context.Context) *upkeep.Result {
 		return embedderHealth(s.embed.Status(), s.now(), s.embedBacklog(ctx), s.unembeddableCount())
 	})
@@ -419,6 +421,11 @@ func (s *Server) backupHealth(ctx context.Context, stream string) *upkeep.Result
 		return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
 	}
 	defer rows.Close()
+	// A database whose files changed under the server can't be current:
+	// its saves since are in a file the shipper no longer reads (#451).
+	if len(s.filesAt(stream)) > 0 {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: "the backup isn't current and has stopped: the database's files changed under the server; see the database files check"}
+	}
 	worst := &upkeep.Result{State: serverdb.HealthOK, Message: "every destination is current"}
 	set := func(state, msg string) {
 		if state == serverdb.HealthFail || worst.State == serverdb.HealthOK {

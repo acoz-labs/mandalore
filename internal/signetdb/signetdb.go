@@ -282,6 +282,10 @@ func (s *Store) Writer() *sql.DB { return s.db.Writer }
 // Reader is the read-only connection pool.
 func (s *Store) Reader() *sql.DB { return s.db.Reader }
 
+// Files is the database itself, for the server's check that its files are
+// still the ones it holds open (#451): arming, checking and verifying.
+func (s *Store) Files() *sqlstore.DB { return s.db }
+
 // Meta returns one signet_meta value.
 func (s *Store) Meta(ctx context.Context, key string) (string, error) {
 	var v string

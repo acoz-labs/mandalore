@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -44,6 +45,8 @@ type rig struct {
 	// destDir is where the destination's objects sit as files: the
 	// directory itself, or a fake remote's backing folder.
 	destDir string
+	// guard gives the shipper the signet's file check (#451).
+	guard bool
 }
 
 // rigKind selects the rig's destination: directory, or a local fake of
@@ -114,7 +117,11 @@ func newest(ctx context.Context, tx *sql.Tx) (string, int64, error) {
 }
 
 func (r *rig) source() Source {
-	return Source{Stream: "primary", Path: r.path, Writer: r.signet.Writer(), Newest: newest}
+	src := Source{Stream: "primary", Path: r.path, Writer: r.signet.Writer(), Newest: newest}
+	if r.guard {
+		src.Files = r.signet.Files()
+	}
+	return src
 }
 
 func (r *rig) startShipper() {
@@ -1297,10 +1304,8 @@ func TestReadCommittedStopsAtTheLastCommitAndAtBadFrames(t *testing.T) {
 		binary.BigEndian.PutUint32(f[20:], c[1])
 		return f, c
 	}
-	write := func(frames ...[]byte) string {
-		p := filepath.Join(t.TempDir(), "test.db-wal")
-		os.WriteFile(p, append(append([]byte{}, header...), bytes.Join(frames, nil)...), 0600)
-		return p
+	write := func(frames ...[]byte) io.ReaderAt {
+		return bytes.NewReader(append(append([]byte{}, header...), bytes.Join(frames, nil)...))
 	}
 	h := walHeader{Magic: walMagicLE, PageSize: ps, Salt1: 11, Salt2: 22, Checksum: ck}
 	f1, c1 := frame(1, 0, 11, ck)

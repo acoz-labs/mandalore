@@ -64,6 +64,8 @@ func Child(t *testing.T) {
 		out, err = held(args[0])
 	case "close":
 		out, err = unguardedClose(args[0])
+	case "open":
+		out, err = openAndClose(args[0], args[1])
 	case "copy":
 		err = copyFiles(args[0], args[1:])
 		out = "copied"
@@ -121,6 +123,18 @@ func UnguardedClose(t *testing.T, database string) string {
 	return out
 }
 
+// Open opens the database from a separate process through the driver's
+// default VFS, with SQLite's own guard, then closes it, as another program
+// beside the server would. mode is "ro" (mode=ro), "rw" (a read on a
+// read-write connection) or "write" (it also creates and fills a table of
+// its own, so its commits sit in whatever WAL it uses).
+func Open(t *testing.T, database, mode string) {
+	t.Helper()
+	if out := run(t, "open", database, mode); out != "ok" {
+		t.Fatalf("locktest open %s: %s", mode, out)
+	}
+}
+
 // Copy copies files into dir from a separate process, for a test that
 // needs a live database as a SIGKILL would leave it.
 func Copy(t *testing.T, dir string, files ...string) {
@@ -158,6 +172,30 @@ func unguardedClose(path string) (string, error) {
 		return qerr.Error(), nil
 	case cerr != nil:
 		return cerr.Error(), nil
+	}
+	return "ok", nil
+}
+
+func openAndClose(path, mode string) (string, error) {
+	q := "?_pragma=busy_timeout(5000)"
+	if mode == "ro" {
+		q += "&mode=ro"
+	}
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+q)
+	if err != nil {
+		return "", err
+	}
+	db.SetMaxOpenConns(1)
+	var n int
+	err = db.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&n)
+	if err == nil && mode == "write" {
+		_, err = db.Exec("CREATE TABLE IF NOT EXISTS locktest_foreign (x); INSERT INTO locktest_foreign VALUES (1), (2), (3)")
+	}
+	if cerr := db.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err.Error(), nil
 	}
 	return "ok", nil
 }

@@ -254,6 +254,8 @@ func ownedBy(info os.FileInfo, rootToo bool) bool {
 }
 
 // launchdPlist renders a KeepAlive agent that runs args and logs to log.
+// ExitTimeOut gives a stop 60 seconds between SIGTERM and SIGKILL; without
+// it launchd allows 5, and a clean stop can take about 20 (#451).
 func launchdPlist(label string, args []string, log string) string {
 	text := func(s string) string {
 		var b strings.Builder
@@ -277,6 +279,8 @@ func launchdPlist(label string, args []string, log string) string {
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>ExitTimeOut</key>
+	<integer>60</integer>
 	<key>StandardOutPath</key>
 	<string>` + text(log) + `</string>
 	<key>StandardErrorPath</key>

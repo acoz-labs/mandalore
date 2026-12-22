@@ -1,0 +1,255 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
+	"github.com/acoz-labs/mandalore/internal/upkeep"
+)
+
+// taskDatabaseFiles checks that each live database's files are still the
+// ones the server holds open (#451).
+const taskDatabaseFiles = "database files"
+
+// Roles name a database in messages and the status file; never a path.
+const (
+	roleSignet = "signet"
+	roleServer = "server.db"
+	roleUpkeep = "upkeep.db"
+)
+
+// filesAdvice ends every database files message: what to do, and where
+// docs/server.md says more.
+const filesAdvice = "Don't SIGKILL the server or reboot the machine. Close every other program using the database, then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner. See \"A deleted or replaced write-ahead log\" in docs/server.md."
+
+// liveDB is one database the server holds open, with its role and scope.
+type liveDB struct {
+	scope, role string
+	db          *sqlstore.DB
+}
+
+// liveDBs lists every database the server checks: each signet's, then
+// server.db and upkeep.db.
+func (s *Server) liveDBs() []liveDB {
+	var out []liveDB
+	for _, g := range s.signets {
+		if store, err := g.memory.Store(); err == nil {
+			out = append(out, liveDB{g.config.Slug, roleSignet, store.DB().Files()})
+		}
+	}
+	return append(out, liveDB{serverdb.HealthScopeServer, roleServer, s.state.DB}, liveDB{serverdb.HealthScopeServer, roleUpkeep, s.upkeep.DB})
+}
+
+// armFiles starts detection on every database. Start calls it before
+// anything else, once New has made every open: until then the opens delete
+// and recreate the WALs. A database that can't be armed reports so at its
+// first check.
+func (s *Server) armFiles(ctx context.Context) {
+	for _, l := range s.liveDBs() {
+		if err := l.db.Arm(ctx); err != nil {
+			s.log.Printf("%s: %s: its files can't be checked; its database files check fails", l.scope, l.role)
+		}
+	}
+	s.files.done.Store(true)
+}
+
+// subject is the first sentence of a database's message.
+func subject(role string, findings []sqlstore.Finding) string {
+	whose := "Recent saves to " + role + " are at risk: "
+	if role == roleSignet {
+		whose = "Recent saves to this signet's database are at risk: "
+	}
+	var parts []string
+	for _, f := range findings {
+		if f.Change == sqlstore.ChangeUnchecked {
+			parts = append(parts, "the server can no longer check that its files are the ones it holds open")
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("its %s was %s while the server held it open", f.File, f.Change))
+	}
+	return whose + strings.Join(parts, ", and ") + "."
+}
+
+// filesMessage is a scope's database files message: one sentence per
+// affected database, then the advice.
+func filesMessage(found []liveFinding) string {
+	var b strings.Builder
+	for _, f := range found {
+		b.WriteString(subject(f.Role, f.Findings) + " ")
+	}
+	return b.String() + filesAdvice
+}
+
+// liveFinding is one database's latched findings, as the status file
+// records them.
+type liveFinding struct {
+	Scope    string             `json:"scope"`
+	Role     string             `json:"database"`
+	Findings []sqlstore.Finding `json:"findings"`
+}
+
+// filesHealth is the database files task for one scope. Findings latch in
+// sqlstore, so once a check fails it fails at every run until a restart.
+func (s *Server) filesHealth(ctx context.Context, scope string) *upkeep.Result {
+	var found []liveFinding
+	for _, l := range s.liveDBs() {
+		if l.scope != scope {
+			continue
+		}
+		fs := l.db.CheckFiles(ctx)
+		if len(fs) > 0 {
+			found = append(found, liveFinding{scope, l.role, fs})
+			if s.files.first(l.scope + "\x00" + l.role) {
+				s.log.Printf("%s: %s", scope, subject(l.role, fs))
+			}
+		}
+	}
+	if err := s.writeLiveCheck(); err != nil {
+		s.log.Printf("upkeep: cannot write the database files status for server status")
+	}
+	if len(found) > 0 {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: filesMessage(found)}
+	}
+	return &upkeep.Result{State: serverdb.HealthOK, Message: "every database's files are the ones the server holds open"}
+}
+
+// filesAt reports a backed-up stream's database findings: a signet's, or
+// server.db's for "server" (upkeep.db isn't backed up).
+func (s *Server) filesAt(stream string) []sqlstore.Finding {
+	for _, l := range s.liveDBs() {
+		if l.scope == stream && l.role != roleUpkeep {
+			return l.db.FileFindings()
+		}
+	}
+	return nil
+}
+
+// liveFiles is the server's bookkeeping for the check: which findings it
+// has logged, and whether it wrote the status file.
+type liveFiles struct {
+	mu     sync.Mutex
+	logged map[string]bool
+	wrote  bool
+	done   atomic.Bool // armFiles has run
+}
+
+func (l *liveFiles) armed() bool { return l.done.Load() }
+
+func (l *liveFiles) first(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.logged == nil {
+		l.logged = map[string]bool{}
+	}
+	if l.logged[key] {
+		return false
+	}
+	l.logged[key] = true
+	return true
+}
+
+// liveCheckFile is where the server tells other processes (server status)
+// what its check found: upkeep.db can't, when its own WAL is the one
+// deleted. It holds a time and fixed words, never a path.
+func (c Config) liveCheckFile() string { return filepath.Join(c.StateDir, "live-check.json") }
+
+type liveCheck struct {
+	WrittenAt int64         `json:"written_at"`
+	Findings  []liveFinding `json:"findings"`
+}
+
+// liveCheckFresh is how recently a running server wrote its status file.
+// The task runs every minute.
+const liveCheckFresh = 3 * time.Minute
+
+// liveCheckMax bounds what server status reads of the file.
+const liveCheckMax = 64 << 10
+
+func (s *Server) writeLiveCheck() error {
+	c := liveCheck{WrittenAt: s.now().UnixNano(), Findings: []liveFinding{}}
+	for _, l := range s.liveDBs() {
+		if fs := l.db.FileFindings(); len(fs) > 0 {
+			c.Findings = append(c.Findings, liveFinding{l.scope, l.role, fs})
+		}
+	}
+	s.files.mu.Lock()
+	defer s.files.mu.Unlock()
+	if err := writeState(s.config.liveCheckFile(), c); err != nil {
+		return err
+	}
+	s.files.wrote = true
+	return nil
+}
+
+// removeLiveCheck removes the status file at a stop, if this server wrote
+// it: a second server that failed to start leaves the running one's.
+func (s *Server) removeLiveCheck() {
+	s.files.mu.Lock()
+	defer s.files.mu.Unlock()
+	if s.files.wrote {
+		if err := os.Remove(s.config.liveCheckFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.log.Printf("cannot remove the database files status")
+		}
+		s.files.wrote = false
+	}
+}
+
+// readLiveCheck reads a running server's status file: ok is false when
+// there is none, or it is unreadable or stale, meaning no server is
+// running as far as status can tell.
+func readLiveCheck(c Config, now time.Time) (lc liveCheck, ok bool) {
+	f, err := os.Open(c.liveCheckFile())
+	if err != nil {
+		return liveCheck{}, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, liveCheckMax+1))
+	if err != nil || len(raw) > liveCheckMax || json.Unmarshal(raw, &lc) != nil {
+		return liveCheck{}, false
+	}
+	written := time.Unix(0, lc.WrittenAt)
+	if now.Sub(written) > liveCheckFresh || written.Sub(now) > liveCheckFresh {
+		return liveCheck{}, false
+	}
+	return lc, true
+}
+
+// statusHold is what server status says, and doesn't open, for one
+// database while a server runs: its findings, or that its WAL is missing.
+type statusHold struct {
+	found   []liveFinding
+	missing []string // roles whose -wal is gone
+}
+
+// holdRow is the database files row status shows for a scope. It is worded
+// for the time the server reported, since the server may have stopped since.
+func (h statusHold) row(scope string, at time.Time) serverdb.HealthRow {
+	when := at.UTC().Format(time.RFC3339)
+	msg := ""
+	if len(h.found) > 0 {
+		var b strings.Builder
+		for _, f := range h.found {
+			b.WriteString(subject(f.Role, f.Findings) + " ")
+		}
+		msg = "The server reported at " + when + ": " + b.String()
+	}
+	for _, role := range h.missing {
+		db := role
+		if role == roleSignet {
+			db = "this signet's database"
+		}
+		msg += "Recent saves to " + db + " are at risk: at " + when + ", when the server last reported, it was running, and no write-ahead log is beside the database now. "
+	}
+	return serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles, State: serverdb.HealthFail, Since: at.UnixNano(), Message: msg + filesAdvice}
+}

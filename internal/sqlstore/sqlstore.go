@@ -52,6 +52,8 @@ type DB struct {
 	// combine in either order.
 	wait           time.Duration
 	selfCheckpoint bool
+	// files is the detection Arm starts (#451); nil until then.
+	files *watch
 }
 
 const busyTimeout = 5 * time.Second
@@ -146,12 +148,19 @@ func (d *DB) replaceWriter(dsn string) error {
 	return old.Close()
 }
 
-// Close closes both pools.
+// Close closes both pools, after the detection connection if Arm opened
+// one. That order matters when the WAL was deleted under the server: SQLite
+// copies the deleted WAL into the database only when the last connection
+// to close can write, so the pools must close last (#451).
 func (d *DB) Close() error {
-	if d.Writer == nil {
-		return d.Reader.Close()
+	var files error
+	if d.files != nil {
+		files = d.files.close()
 	}
-	return errors.Join(d.Reader.Close(), d.Writer.Close())
+	if d.Writer == nil {
+		return errors.Join(files, d.Reader.Close())
+	}
+	return errors.Join(files, d.Reader.Close(), d.Writer.Close())
 }
 
 // ErrReadOnly refuses a write through a database opened read-only.

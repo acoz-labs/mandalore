@@ -532,11 +532,14 @@ type notice struct {
 }
 
 // Health notices' ranks: the size cap leaves out the warnings line first,
-// then recovered lines, then failing checks, each from the last.
+// then recovered lines, then failing checks, each from the last, and a
+// failing database files check last of all: it says recent saves are at
+// risk (#451).
 const (
 	rankWarnings = iota
 	rankRecovered
 	rankFailing
+	rankFilesFailing
 )
 
 // startNotices reads the lines a session start gets (10-upkeep.md,
@@ -567,8 +570,12 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) (o
 			check := key + "\x00" + s.config.Slug + "\x00" + r.Scope + "\x00" + r.Check
 			switch r.State {
 			case serverdb.HealthFail:
+				rank := rankFailing
+				if r.Check == taskDatabaseFiles {
+					rank = rankFilesFailing
+				}
 				out = append(out, notice{text: fmt.Sprintf("Mandalore: %s failing since %s (%s). Tell the user.", r.Check, time.Unix(0, r.Since).UTC().Format(time.DateOnly), r.Message),
-					health: true, rank: rankFailing, spend: func(o *observations) { o.unhealthy[check] = true }})
+					health: true, rank: rank, spend: func(o *observations) { o.unhealthy[check] = true }})
 			case serverdb.HealthWarn:
 				warn = append(warn, r.Check)
 				warnChecks = append(warnChecks, check)

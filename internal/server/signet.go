@@ -437,7 +437,7 @@ func deliver(ctx context.Context, ship *backup.Shipper, path string, kick <-chan
 			// The upload would report the stream shipped while its commits
 			// can't be sealed; the stream is failing until a seal works.
 			if ctx.Err() == nil {
-				report("failing state", ship.MarkFailing(ctx))
+				report("failing state", ship.MarkFailing(ctx, err))
 				dests.observe()
 			}
 			return

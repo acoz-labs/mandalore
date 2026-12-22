@@ -1,0 +1,419 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
+	"github.com/acoz-labs/mandalore/internal/sqlstore/locktest"
+	"github.com/acoz-labs/mandalore/internal/testfixture"
+)
+
+func init() { sqlstore.ConfirmDelay = 20 * time.Millisecond }
+
+// runFiles runs the database files task for a scope as the scheduler
+// does, recording its health row, and returns the result.
+func runFiles(t *testing.T, s *Server, scope string) *upkeepResult {
+	t.Helper()
+	for _, task := range s.tasks() {
+		if task.Name == taskDatabaseFiles && task.Scope == scope {
+			r := task.Run(context.Background())
+			if err := s.upkeep.SetHealth(context.Background(), scope, task.Name, r.State, r.Message, s.now().UnixNano()); err != nil {
+				t.Fatal(err)
+			}
+			return &upkeepResult{r.State, r.Message}
+		}
+	}
+	t.Fatalf("no database files task for %s", scope)
+	return nil
+}
+
+type upkeepResult struct{ State, Message string }
+
+func healthz(t *testing.T, h *httptest.Server) string {
+	t.Helper()
+	resp, err := http.Get(h.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return strings.TrimSpace(string(b))
+}
+
+func statusRow(t *testing.T, c Config, scope string) (serverdb.HealthRow, bool) {
+	t.Helper()
+	st, err := Status(context.Background(), c)
+	if err != nil {
+		t.Fatalf("server status: %v", err)
+	}
+	for _, x := range st {
+		if x.Slug == scope {
+			for _, h := range x.Health {
+				if h.Check == taskDatabaseFiles {
+					return h, true
+				}
+			}
+		}
+	}
+	return serverdb.HealthRow{}, false
+}
+
+// The message carries what the requester asked of it (#451).
+func checkAdvice(t *testing.T, msg string) {
+	t.Helper()
+	for _, part := range []string{"Recent saves", "at risk", "Don't SIGKILL the server or reboot the machine", "Close every other program using the database",
+		"SIGTERM", "allow 60 seconds", `"A deleted or replaced write-ahead log" in docs/server.md`} {
+		if !strings.Contains(msg, part) {
+			t.Errorf("the message lacks %q:\n%s", part, msg)
+		}
+	}
+}
+
+func noWAL(t *testing.T, path, after string) {
+	t.Helper()
+	if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("a -wal is at the path after %s: %v", after, err)
+	}
+}
+
+// The alarm on each database of a server with a backup: health and
+// /healthz fail with the advice, backup health fails for a backed-up
+// database only, server status shows it without making a new WAL, a session
+// start carries it, and it latches when a WAL reappears.
+func TestDatabaseFilesAlarm(t *testing.T) {
+	for _, role := range []string{roleSignet, roleServer, roleUpkeep} {
+		t.Run(role, func(t *testing.T) {
+			c, s, h, _ := backedUp(t)
+			path, scope, stream := c.Signets[0].Database, "a", "a"
+			switch role {
+			case roleServer:
+				path, scope, stream = c.ServerDB(), serverdb.HealthScopeServer, serverdb.HealthScopeServer
+			case roleUpkeep:
+				path, scope, stream = c.UpkeepDB(), serverdb.HealthScopeServer, ""
+			}
+			if r := runFiles(t, s, scope); r.State != serverdb.HealthOK {
+				t.Fatalf("before the change: %+v", r)
+			}
+			os.Remove(path + "-wal")
+			r := runFiles(t, s, scope)
+			if r.State != serverdb.HealthFail || !strings.Contains(r.Message, "write-ahead log was deleted") {
+				t.Fatalf("after the deletion: %+v", r)
+			}
+			checkAdvice(t, r.Message)
+			if got := healthz(t, h); got != serverdb.HealthFail {
+				t.Fatalf("/healthz says %q", got)
+			}
+			for _, st := range []string{"a", serverdb.HealthScopeServer} {
+				b := s.backupHealth(context.Background(), st)
+				if failed := b.State == serverdb.HealthFail && strings.Contains(b.Message, "database files"); failed != (st == stream) {
+					t.Errorf("backup health for %s: %+v", st, b)
+				}
+			}
+			// server status beside the server: the row, and no new WAL.
+			row, ok := statusRow(t, c, scope)
+			if !ok || row.State != serverdb.HealthFail || !strings.Contains(row.Message, "The server reported at") {
+				t.Fatalf("server status: %+v %v", row, ok)
+			}
+			checkAdvice(t, row.Message)
+			noWAL(t, path, "server status")
+			// A session start carries it, as the last line a cap would drop.
+			session := connect(t, h, "/mcp", writeToken)
+			_, start := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text"})
+			if !strings.Contains(start, "Mandalore: database files failing since") || !strings.Contains(start, "Recent saves") {
+				t.Fatalf("session start:\n%s", start)
+			}
+			// Another program makes a new WAL; the alarm stays everywhere.
+			locktest.Open(t, path, "ro")
+			for range 2 {
+				if r := runFiles(t, s, scope); r.State != serverdb.HealthFail {
+					t.Fatalf("after a WAL reappeared: %+v", r)
+				}
+			}
+			if got := healthz(t, h); got != serverdb.HealthFail {
+				t.Fatalf("/healthz says %q after a WAL reappeared", got)
+			}
+			if row, ok := statusRow(t, c, scope); !ok || row.State != serverdb.HealthFail {
+				t.Fatalf("server status after a WAL reappeared: %+v %v", row, ok)
+			}
+		})
+	}
+}
+
+// A WAL that reappears before the first check: the server still finds the
+// file it holds deleted.
+func TestDatabaseFilesBeforeConfirmation(t *testing.T) {
+	c, s, _, _ := backedUp(t)
+	db := c.Signets[0].Database
+	os.Remove(db + "-wal")
+	os.Remove(db + "-shm")
+	locktest.Open(t, db, "ro")
+	if r := runFiles(t, s, "a"); r.State != serverdb.HealthFail || !strings.Contains(r.Message, "write-ahead log was replaced") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// server status, in the minute before the server's own check: a WAL missing
+// beside a running server is reported, and status doesn't open the database.
+func TestStatusSeesAMissingWALBeforeTheServer(t *testing.T) {
+	c, s, _, _ := backedUp(t)
+	runFiles(t, s, "a") // the status file, as each run writes it
+	db := c.Signets[0].Database
+	os.Remove(db + "-wal")
+	row, ok := statusRow(t, c, "a")
+	if !ok || row.State != serverdb.HealthFail || !strings.Contains(row.Message, "Recent saves to this signet's database are at risk: at ") {
+		t.Fatalf("server status: %+v %v", row, ok)
+	}
+	checkAdvice(t, row.Message)
+	noWAL(t, db, "server status")
+}
+
+// A status file left by a server that has since stopped is read as the
+// server's report at its time, and a stale one is ignored.
+func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	at := time.Now().Add(-time.Minute)
+	lc := liveCheck{WrittenAt: at.UnixNano(), Findings: []liveFinding{{Scope: "a", Role: roleSignet, Findings: []sqlstore.Finding{{File: sqlstore.FileWAL, Change: sqlstore.ChangeDeleted}}}}}
+	if err := writeState(c.liveCheckFile(), lc); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := statusRow(t, c, "a")
+	if !ok || !strings.Contains(row.Message, "The server reported at "+at.UTC().Format(time.RFC3339)) {
+		t.Fatalf("server status: %+v %v", row, ok)
+	}
+	lc.WrittenAt = time.Now().Add(-liveCheckFresh - time.Minute).UnixNano()
+	if err := writeState(c.liveCheckFile(), lc); err != nil {
+		t.Fatal(err)
+	}
+	if row, ok := statusRow(t, c, "a"); ok {
+		t.Fatalf("a stale status file was read: %+v", row)
+	}
+}
+
+// records counts a signet's records from a closed database.
+func records(t *testing.T, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM records").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Every clean stop keeps the saves in a deleted WAL: the detection
+// connections close before the pools, through each path the server stops
+// by, with a backup and without.
+func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
+	for _, backedUpServer := range []bool{true, false} {
+		for _, path := range []string{"stop", "failed listener"} {
+			t.Run(fmt.Sprintf("backup=%v/%s", backedUpServer, path), func(t *testing.T) {
+				c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+				if backedUpServer {
+					c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+					if err := os.Mkdir(c.Backup.Destinations[0].Path, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				db := c.Signets[0].Database
+				before := records(t, db)
+				s, err := newServer(c, &syncBuffer{}, fastTiming)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h := httptest.NewServer(s.Handler())
+				defer h.Close()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				listener, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path == "failed listener" {
+					listener.Close() // Serve fails at once, after Start
+				}
+				done := make(chan error, 1)
+				go func() { done <- s.serveOn(ctx, listener, nil) }()
+				eventually(t, 10*time.Second, "armed", s.files.armed)
+				session := connect(t, h, "/mcp", writeToken)
+				save := func(n int) {
+					t.Helper()
+					receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("clean-stop-save-%03d", n), fmt.Sprintf("Saved %d", n))))
+				}
+				if path == "stop" {
+					for i := range 3 {
+						save(i)
+					}
+					os.Remove(db + "-wal")
+					for i := 3; i < 8; i++ {
+						save(i)
+					}
+					cancel()
+				}
+				<-done
+				if path == "stop" {
+					if got := records(t, db) - before; got != 8 {
+						t.Fatalf("%d of 8 saves after a clean stop", got)
+					}
+				} else if got := records(t, db); got != before {
+					t.Fatalf("%d records after a failed start, %d before", got, before)
+				}
+			})
+		}
+	}
+}
+
+// No false alarm across a server's life, with a backup and without: start,
+// saves, the snapshot and drill tasks, server status, a restart, and a
+// server on a restored signet. Each run of the check also leaves the WAL
+// free to checkpoint completely (#446).
+func TestDatabaseFilesNoFalseAlarm(t *testing.T) {
+	for _, withBackup := range []bool{true, false} {
+		t.Run(fmt.Sprintf("backup=%v", withBackup), func(t *testing.T) {
+			var c Config
+			var s *Server
+			var h *httptest.Server
+			if withBackup {
+				c, s, h, _ = backedUp(t)
+			} else {
+				c = testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+				s, h, _ = startServer(t, c)
+			}
+			ok := func(s *Server, after string) {
+				t.Helper()
+				for _, scope := range []string{"a", serverdb.HealthScopeServer} {
+					if r := runFiles(t, s, scope); r.State != serverdb.HealthOK {
+						t.Fatalf("%s after %s: %+v", scope, after, r)
+					}
+				}
+				// Nothing holds the WAL back: a complete checkpoint runs. A
+				// backed-up database is checkpointed only by its shipper.
+				for _, l := range s.liveDBs() {
+					if ship := s.shipperOf(l.scope); ship != nil && l.role != roleUpkeep {
+						if complete, err := ship.Checkpoint(context.Background()); err != nil || !complete {
+							t.Fatalf("%s after %s: the shipper's checkpoint: %v %v", l.role, after, complete, err)
+						}
+						continue
+					}
+					var busy, log, done int
+					if err := l.db.Writer.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &log, &done); err != nil {
+						t.Fatal(err)
+					}
+					if busy != 0 || log != done {
+						t.Fatalf("%s after %s: checkpoint busy %d, %d of %d frames", l.role, after, busy, done, log)
+					}
+				}
+			}
+			ok(s, "start")
+			session := connect(t, h, "/mcp", writeToken)
+			for i := range 5 {
+				receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("no-alarm-save-%03d", i), fmt.Sprintf("Saved %d", i))))
+			}
+			ok(s, "saves")
+			if withBackup {
+				for _, task := range s.tasks() {
+					if task.Name == taskSnapshot || task.Name == taskDrill {
+						if r := task.Run(context.Background()); r.State != serverdb.HealthOK {
+							t.Fatalf("%s for %s: %+v", task.Name, task.Scope, r)
+						}
+						ok(s, task.Name)
+					}
+				}
+			}
+			if _, err := Status(context.Background(), c); err != nil {
+				t.Fatal(err)
+			}
+			ok(s, "server status")
+			if withBackup {
+				// A server on a restored signet.
+				store, err := c.Backup.Destinations[0].Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+				restored := filepath.Join(t.TempDir(), "restored.db")
+				if _, err := backup.Restore(context.Background(), store, "a", s.keys, backup.Target{}, restored); err != nil {
+					t.Fatal(err)
+				}
+				c2 := testConfig(t, testfixture.ServerSignet{Database: restored, SignetID: c.Signets[0].SignetID})
+				s2, _, _ := startServer(t, c2)
+				ok(s2, "a start on a restored signet")
+			}
+		})
+	}
+}
+
+// A restart: the server starts again on the same folders and its check is
+// clean.
+func TestDatabaseFilesCleanAfterARestart(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+	if err := os.Mkdir(c.Backup.Destinations[0].Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The server unsets the key variables once it has read them.
+	keys := map[string]string{}
+	for _, v := range []string{c.Backup.IdentityEnv, c.Backup.SigningKeyEnv} {
+		keys[v] = os.Getenv(v)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s, _, _ := startServerUntil(t, ctx, c)
+	os.Remove(c.Signets[0].Database + "-wal")
+	if r := runFiles(t, s, "a"); r.State != serverdb.HealthFail {
+		t.Fatalf("%+v", r)
+	}
+	cancel()
+	s.wait()
+	s.Close()
+	if _, err := os.Lstat(c.liveCheckFile()); !os.IsNotExist(err) {
+		t.Fatalf("the status file outlived the stop: %v", err)
+	}
+	for v, value := range keys {
+		t.Setenv(v, value)
+	}
+	s2, h2, _ := startServer(t, c)
+	for _, scope := range []string{"a", serverdb.HealthScopeServer} {
+		if r := runFiles(t, s2, scope); r.State != serverdb.HealthOK {
+			t.Fatalf("%s after a restart: %+v", scope, r)
+		}
+	}
+	if got := healthz(t, h2); got == serverdb.HealthFail {
+		t.Fatal("/healthz still fails after a restart")
+	}
+}
+
+// A start that fails inside New, after server.db, upkeep.db and a signet
+// opened, closes them through the same Close; nothing was armed, and the
+// signet keeps every record.
+func TestAFailedNewKeepsTheRecords(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"), testfixture.NewServerSignet(t, "beta"))
+	db := c.Signets[0].Database
+	before := records(t, db)
+	c.Signets[1].SignetID = "not-this-signet"
+	if _, err := newServer(c, &syncBuffer{}, fastTiming); err == nil {
+		t.Fatal("New started with a wrong signet_id")
+	}
+	if got := records(t, db); got != before {
+		t.Fatalf("%d records after a failed New, %d before", got, before)
+	}
+	if _, err := os.Lstat(c.liveCheckFile()); !os.IsNotExist(err) {
+		t.Fatalf("a failed New left a status file: %v", err)
+	}
+}
