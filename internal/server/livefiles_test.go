@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -201,6 +202,35 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if row, ok := statusRow(t, c, "a"); ok {
 		t.Fatalf("a stale status file was read: %+v", row)
 	}
+	// Entries of another shape, or for a scope not configured, are dropped.
+	lc.WrittenAt = time.Now().UnixNano()
+	good := lc.Findings[0]
+	lc.Findings = []liveFinding{
+		{Scope: "a", Role: roleSignet, Findings: []sqlstore.Finding{{File: "<script>", Change: sqlstore.ChangeDeleted}}},
+		{Scope: "a", Role: roleSignet, Findings: []sqlstore.Finding{{File: sqlstore.FileWAL, Change: "planted"}}},
+		{Scope: "a", Role: roleServer, Findings: good.Findings},
+		{Scope: "elsewhere", Role: roleSignet, Findings: good.Findings},
+		{Scope: "a", Role: roleSignet},
+	}
+	if err := writeState(c.liveCheckFile(), lc); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readLiveCheck(c, time.Now()); !ok || len(got.Findings) != 0 {
+		t.Fatalf("entries of another shape were kept: %+v %v", got.Findings, ok)
+	}
+	// A new server removes a previous one's report before it opens anything.
+	lc.Findings = []liveFinding{good}
+	if err := writeState(c.liveCheckFile(), lc); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newServer(c, &syncBuffer{}, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := os.Lstat(c.liveCheckFile()); !os.IsNotExist(err) {
+		t.Fatalf("a new server kept the previous server's report: %v", err)
+	}
 }
 
 // records counts a signet's records from a closed database.
@@ -220,10 +250,23 @@ func records(t *testing.T, path string) int {
 
 // Every clean stop keeps the saves in a deleted WAL: the detection
 // connections close before the pools, through each path the server stops
-// by, with a backup and without.
+// by, with a backup and without: a stop, a listener that fails after saves
+// (Serve's error ends the server as a taken port's does), and a listener
+// that fails at once.
+
+// failingListener accepts nothing; Accept fails once fail is closed.
+type failingListener struct {
+	net.Listener
+	fail chan struct{}
+}
+
+func (l failingListener) Accept() (net.Conn, error) {
+	<-l.fail
+	return nil, errors.New("synthetic listener failure")
+}
 func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
 	for _, backedUpServer := range []bool{true, false} {
-		for _, path := range []string{"stop", "failed listener"} {
+		for _, path := range []string{"stop", "failed serve", "failed listener"} {
 			t.Run(fmt.Sprintf("backup=%v/%s", backedUpServer, path), func(t *testing.T) {
 				c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 				if backedUpServer {
@@ -246,8 +289,12 @@ func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if path == "failed listener" {
+				fail := make(chan struct{})
+				switch path {
+				case "failed listener":
 					listener.Close() // Serve fails at once, after Start
+				case "failed serve":
+					listener = failingListener{listener, fail}
 				}
 				done := make(chan error, 1)
 				go func() { done <- s.serveOn(ctx, listener, nil) }()
@@ -257,18 +304,27 @@ func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
 					t.Helper()
 					receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("clean-stop-save-%03d", n), fmt.Sprintf("Saved %d", n))))
 				}
-				if path == "stop" {
+				if path != "failed listener" {
 					for i := range 3 {
 						save(i)
 					}
-					os.Remove(db + "-wal")
+					if err := os.Remove(db + "-wal"); err != nil {
+						t.Fatal(err)
+					}
 					for i := 3; i < 8; i++ {
 						save(i)
 					}
-					cancel()
+					if path == "stop" {
+						cancel()
+					} else {
+						close(fail)
+					}
 				}
-				<-done
-				if path == "stop" {
+				err = <-done
+				if (err == nil) != (path == "stop") {
+					t.Fatalf("serveOn returned %v", err)
+				}
+				if path != "failed listener" {
 					if got := records(t, db) - before; got != 8 {
 						t.Fatalf("%d of 8 saves after a clean stop", got)
 					}
@@ -464,4 +520,42 @@ func TestARestartClearsTheAlarmAtStart(t *testing.T) {
 	h := httptest.NewServer(s2.Handler())
 	defer h.Close()
 	eventually(t, 10*time.Second, "the alarm cleared at start", func() bool { return healthz(t, h) != serverdb.HealthFail })
+}
+
+// A full cap drops a database files line last: after the other failing
+// lines, even one that comes after them (#451).
+func TestFitNoticesKeepsDatabaseFilesLast(t *testing.T) {
+	failing := notice{text: strings.Repeat("f", 100), health: true, rank: rankFailing}
+	files := notice{text: strings.Repeat("d", 100), health: true, rank: rankFilesFailing}
+	all := []notice{failing, files, {text: "c"}}
+	kept := fitNotices(all, noticeBytes(all)-1)
+	var first []string
+	for _, n := range kept {
+		first = append(first, n.text[:1])
+	}
+	if got := strings.Join(first, ""); got != "dMc" {
+		t.Fatalf("kept %q, want the database files line, the pointer and the other line", got)
+	}
+}
+
+// A session start beside a full cap of failing checks keeps both database
+// files lines, at their real length, within the cap.
+func TestStartNoticesKeepDatabaseFilesLines(t *testing.T) {
+	s, g := firstPromptServer(t, "files-notices")
+	ctx := context.Background()
+	long := strings.Repeat("x", 200)
+	for i := range 40 {
+		s.upkeep.SetHealth(ctx, serverdb.HealthScopeServer, fmt.Sprintf("synthetic check %02d", i), serverdb.HealthFail, long, s.now().UnixNano())
+	}
+	signetMsg := filesMessage([]liveFinding{{Scope: g.config.Slug, Role: roleSignet, Findings: []sqlstore.Finding{{File: sqlstore.FileWAL, Change: sqlstore.ChangeDeleted}, {File: sqlstore.FileSHM, Change: sqlstore.ChangeReplaced}}}})
+	serverMsg := filesMessage([]liveFinding{
+		{Scope: serverdb.HealthScopeServer, Role: roleServer, Findings: []sqlstore.Finding{{File: sqlstore.FileWAL, Change: sqlstore.ChangeMoved}}},
+		{Scope: serverdb.HealthScopeServer, Role: roleUpkeep, Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: sqlstore.ChangeUnchecked}}}})
+	s.upkeep.SetHealth(ctx, g.config.Slug, taskDatabaseFiles, serverdb.HealthFail, signetMsg, s.now().UnixNano())
+	s.upkeep.SetHealth(ctx, serverdb.HealthScopeServer, taskDatabaseFiles, serverdb.HealthFail, serverMsg, s.now().UnixNano())
+	text := contextText(t, g, writer, map[string]any{"event": "session-start", "shape": "text"})
+	if len(text) > contextStartMaxBytes || strings.Count(text, "Mandalore: database files failing since") != 2 ||
+		!strings.Contains(text, "this signet's database") || !strings.Contains(text, "upkeep.db") || !strings.Contains(text, "didn't fit") {
+		t.Fatalf("%d bytes:\n%s", len(text), text)
+	}
 }

@@ -160,8 +160,8 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 	if w == nil {
 		return nil
 	}
-	first := w.scan(ctx)
-	if len(first) > 0 && !w.armErr {
+	first, failed := w.scan(ctx)
+	if len(first) > 0 && !w.armErr && !failed {
 		select {
 		case <-ctx.Done():
 			return w.findings()
@@ -172,13 +172,20 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 		}
 		// Confirmed by file, not by kind: a deleted WAL that another
 		// connection replaces between the scans is still the same fault.
-		second := w.scan(ctx)
+		var second []Finding
+		second, failed = w.scan(ctx)
 		first = slices.DeleteFunc(first, func(f Finding) bool {
 			return !slices.ContainsFunc(second, func(g Finding) bool { return g.File == f.File })
 		})
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if failed {
+		// A read or a listing that failed (descriptors run out, say) fails
+		// this check without latching: it may pass, and a latched finding
+		// stops the backup until a restart.
+		return append(slices.Clone(w.latched), Finding{FileDatabase, ChangeUnchecked})
+	}
 	// One finding per file, the first confirmed: a replacement appearing
 	// after a deletion changes nothing for the server's saves.
 	for _, f := range first {
@@ -204,21 +211,20 @@ func (w *watch) findings() []Finding {
 	return slices.Clone(w.latched)
 }
 
-func (w *watch) scan(ctx context.Context) []Finding {
+// scan compares once. failed reports a read or listing that failed, which
+// says nothing about the files.
+func (w *watch) scan(ctx context.Context) (found []Finding, failed bool) {
 	if w.armErr {
-		return []Finding{{FileDatabase, ChangeUnchecked}}
+		return []Finding{{FileDatabase, ChangeUnchecked}}, false
 	}
 	if err := w.read(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil // a stop, not a finding
-		}
-		return []Finding{{FileDatabase, ChangeUnchecked}}
+		return nil, ctx.Err() == nil // a stop is neither
 	}
 	open, err := descriptors()
 	if err != nil {
-		return []Finding{{FileDatabase, ChangeUnchecked}}
+		return nil, true
 	}
-	return w.compare(open)
+	return w.compare(open), false
 }
 
 // compare applies the rules to each file: the recorded file unlinked is

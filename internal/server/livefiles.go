@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -177,14 +178,16 @@ const liveCheckFresh = 3 * time.Minute
 const liveCheckMax = 64 << 10
 
 func (s *Server) writeLiveCheck() error {
+	// The snapshot is taken under the lock, so a task that runs beside
+	// another can't overwrite a newer snapshot with an older one.
+	s.files.mu.Lock()
+	defer s.files.mu.Unlock()
 	c := liveCheck{WrittenAt: s.now().UnixNano(), Findings: []liveFinding{}}
 	for _, l := range s.liveDBs() {
 		if fs := l.db.FileFindings(); len(fs) > 0 {
 			c.Findings = append(c.Findings, liveFinding{l.scope, l.role, fs})
 		}
 	}
-	s.files.mu.Lock()
-	defer s.files.mu.Unlock()
 	if err := writeState(s.config.liveCheckFile(), c); err != nil {
 		return err
 	}
@@ -222,6 +225,18 @@ func readLiveCheck(c Config, now time.Time) (lc liveCheck, ok bool) {
 	if now.Sub(written) > liveCheckFresh || written.Sub(now) > liveCheckFresh {
 		return liveCheck{}, false
 	}
+	// Only entries of the fixed shapes, for a configured scope, are shown.
+	scopes := map[string]bool{serverdb.HealthScopeServer: true}
+	for _, sc := range c.Signets {
+		scopes[sc.Slug] = true
+	}
+	lc.Findings = slices.DeleteFunc(lc.Findings, func(f liveFinding) bool {
+		role := (f.Role == roleSignet) == (f.Scope != serverdb.HealthScopeServer) && slices.Contains([]string{roleSignet, roleServer, roleUpkeep}, f.Role)
+		return !scopes[f.Scope] || !role || len(f.Findings) == 0 || slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool {
+			return !slices.Contains([]string{sqlstore.FileDatabase, sqlstore.FileWAL, sqlstore.FileSHM}, x.File) ||
+				!slices.Contains([]string{sqlstore.ChangeDeleted, sqlstore.ChangeReplaced, sqlstore.ChangeMoved, sqlstore.ChangeUnchecked}, x.Change)
+		})
+	})
 	return lc, true
 }
 

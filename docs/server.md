@@ -1415,8 +1415,10 @@ The check reads only the server's own descriptors and the paths' metadata; it
 opens no database file. It holds one idle SQLite connection per database,
 which closes first at a clean stop, so the last connection to close can still
 copy a deleted WAL in. It can't see a change while it isn't running: one made
-while the server was stopped is a different problem, and a database replaced
-before the server's first check after start is reported as not checkable.
+while the server was stopped is a different problem, and a change while the
+server is still opening its databases at start is reported as "unchecked". A
+check that can't read its connection or list the server's descriptors fails
+that run only, as "unchecked", and doesn't stop the backup.
 On macOS and Linux only.
 
 ## Upkeep and health

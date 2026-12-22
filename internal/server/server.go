@@ -155,6 +155,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if t.adopt == 0 {
 		t.adopt = time.Minute
 	}
+	// A previous server's report says nothing about this one, whose opens
+	// below remake each WAL: server status would read the gap as a
+	// deletion (#451).
+	if err := os.Remove(c.liveCheckFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("cannot remove the previous server's database files status")
+	}
 	s := &Server{config: c, timing: t, started: time.Now(), pullSlots: make(chan struct{}, adoption.MaxConcurrentPulls), pushSlots: make(chan struct{}, maxConcurrentPushes), log: log.New(logs, "mandalore: ", log.LstdFlags), signets: map[string]*signet{}, hosts: map[string]bool{}, origins: map[string]bool{c.origin(): true}}
 	public, _ := url.Parse(c.PublicURL)
 	_, port, _ := net.SplitHostPort(c.Listen)

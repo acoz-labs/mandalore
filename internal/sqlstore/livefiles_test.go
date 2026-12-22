@@ -477,3 +477,22 @@ func TestVerifyComparesTheOpenedWAL(t *testing.T) {
 		t.Fatalf("an unarmed database's Verify = %v", err)
 	}
 }
+
+// A check whose listing fails reports the database unchecked for that run
+// only: it latches nothing, and the shipper's Verify still passes.
+func TestAFailedListingDoesntLatch(t *testing.T) {
+	d, _ := armed(t, false)
+	saved := fdDir
+	fdDir = t.TempDir() + "/missing"
+	fs := d.CheckFiles(ctx)
+	fdDir = saved
+	if want := []Finding{{FileDatabase, ChangeUnchecked}}; !slices.Equal(fs, want) {
+		t.Fatalf("CheckFiles = %v with the listing failing, want %v", fs, want)
+	}
+	if fs := d.CheckFiles(ctx); len(fs) != 0 {
+		t.Fatalf("CheckFiles = %v once the listing works again", fs)
+	}
+	if err := d.Verify(nil); err != nil {
+		t.Fatalf("Verify after a failed listing: %v", err)
+	}
+}

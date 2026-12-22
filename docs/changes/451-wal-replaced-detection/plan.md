@@ -177,7 +177,10 @@ open and before arming, lands here.
    the database and `-shm` files and so keeps their descriptors for a
    connection's life; a spike found all three on macOS and on Linux.
 6. **Confirms** a finding by repeating steps 1 to 5 a second later. Only a
-   finding seen both times counts.
+   file found changed both times counts, whatever the kind (a deleted WAL
+   another program replaces in between is still confirmed). A read or a
+   descriptor listing that fails fails that run as "unchecked" without
+   latching, since it says nothing about the files.
 7. **Latches.** A confirmed finding stays set until the server stops. Later
    runs can add findings but never clear one, whatever the path shows: a WAL
    that reappears (one an older `server status`, `sqlite3` or another tool
@@ -206,8 +209,11 @@ the check runs inside it, where the server's descriptors are.
 ### Where the finding goes
 
 - **Health:** a new `database files` task, every minute, scope each signet and
-  `server`. Not heavy, so it never waits behind a long check. Its first run is
-  the one at start, after arming. While a finding is latched, every run writes
+  `server`. Not heavy, so it never waits behind a long check. It runs at every
+  start, after arming, and so does the `backup` check, so a restart clears
+  both at once rather than up to a minute later (the end-to-end run found the
+  old rows outlived a restart). A new server also removes the previous one's
+  status file before it opens anything. While a finding is latched, every run writes
   `fail` again with the same message, so nothing but a restart clears it.
   `/healthz` says `fail`. The server reads its own `upkeep.db` consistently
   even when that database is the affected one, since its writes and reads go

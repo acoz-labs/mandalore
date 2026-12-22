@@ -10,7 +10,7 @@ import (
 // fdDir lists the process's descriptors. Only its names are read: opening
 // /dev/fd/N would duplicate the descriptor, and closing that drops the
 // process's locks on the file.
-const fdDir = "/dev/fd"
+var fdDir = "/dev/fd"
 
 // fdPath names a descriptor's file with fcntl(F_GETPATH), which opens
 // nothing. A deleted file keeps the name it had; "" when it has none.
