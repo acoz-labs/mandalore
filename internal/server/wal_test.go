@@ -38,8 +38,9 @@ func fileSize(t *testing.T, path string) int64 {
 
 // upkeep.db has no backup shipper to checkpoint it, so its WAL grew for as
 // long as the server ran (#445). Here the scheduler runs the server's own
-// every-minute tasks for 1,000 minutes, 4,000 commits: 16 MB of WAL when
-// nothing checkpoints.
+// every-minute tasks (adoption sources, and since #451 the database files
+// check per signet and for the server) for 1,000 minutes, 8,000 commits:
+// 32 MB of WAL when nothing checkpoints.
 func TestUpkeepWALStaysBounded(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	s, err := newServer(c, &syncBuffer{}, fastTiming)
@@ -53,8 +54,8 @@ func TestUpkeepWALStaysBounded(t *testing.T) {
 			tasks = append(tasks, task)
 		}
 	}
-	if len(tasks) != 2 {
-		t.Fatalf("%d every-minute tasks, want 2: the count of commits below is off", len(tasks))
+	if len(tasks) != 4 {
+		t.Fatalf("%d every-minute tasks, want 4: the count of commits below is off", len(tasks))
 	}
 	now := time.Now()
 	sched := &upkeep.Scheduler{State: s.upkeep, Tasks: tasks, Now: func() time.Time { return now }}
@@ -73,7 +74,7 @@ func TestUpkeepWALStaysBounded(t *testing.T) {
 		}
 	}
 	if largest < 1<<20 || largest > upkeepWALBound {
-		t.Fatalf("the WAL reached %d bytes over 4,000 commits; want 1 MiB to %d", largest, upkeepWALBound)
+		t.Fatalf("the WAL reached %d bytes over 8,000 commits; want 1 MiB to %d", largest, upkeepWALBound)
 	}
 }
 
