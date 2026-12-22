@@ -68,8 +68,10 @@ that checkpoints itself.
   restore drill, still add what is saved while they run: the check takes about
   10 s on a 50,000-record signet, which adds about 42 MB at 25 saves a second
   ([Write-ahead logs](../server.md#write-ahead-logs)).
-- **About one save in 27 now includes a checkpoint**, a few milliseconds; the
-  median save doesn't change.
+- **Saves that include a checkpoint take about 10 ms more.** On a 10,000-record
+  signet, over 6,000 saves, the slowest 1% took 13.5 ms where they took 3.9 ms,
+  and the slowest save 34 ms where it took 23 ms; the median doesn't change, and
+  no save took 100 ms.
 
 There is no configuration change, no state file change and no new secret. A
 downgrade opens the files as before, and the WALs grow again.

@@ -15,6 +15,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 )
@@ -809,8 +810,11 @@ func TestServersWithAndWithoutABackupOverlap(t *testing.T) {
 
 // Acceptance 5's exception: with a backup, and another connection open
 // when the server starts, an oversized WAL a previous version left isn't
-// cut, as only the shipper checkpoints it. The WAL must be reused, not
-// grow, and the backup must restore every row. A regression guard: main
+// cut, as only the shipper checkpoints it. The WAL must be reused: it
+// restarts, and grows by less than a quarter of what the writes add to it
+// (a WAL never reused grows by all of it; a reader that outlasts a
+// checkpoint, as under the race detector at a high load, can add a save or
+// two). And the backup must restore every row. A regression guard: main
 // does this; stopping the shipper's checkpoints breaks it.
 func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 	want, leftover := leftoverWALs(t)
@@ -848,7 +852,17 @@ func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 	}
 	t.Cleanup(func() { afterShipCheckpoint = nil })
 	startUntilCleanup(t, bg, s)
+	// The start-time database check holds the WAL while it reads, so saves
+	// meanwhile grow it: the check's stated extra, seconds under the race
+	// detector. Reuse is what's under test, so the saves start once the
+	// start-time upkeep that reads the signet (the check and the link queue)
+	// has run.
+	eventually(t, 2*time.Minute, "the start-time database check and link queue run", func() bool {
+		var n int
+		return s.upkeep.DB.Reader.QueryRow("SELECT count(*) FROM health WHERE check_name IN (?, 'droid')", taskDatabaseCheck).Scan(&n) == nil && n == 2
+	})
 	g := s.signets["/mcp"]
+	var written, restarts [2]int64
 	for i := range 100 {
 		if i%10 == 0 {
 			before := [2]int64{complete[0].Load(), complete[1].Load()}
@@ -856,16 +870,31 @@ func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 				return complete[0].Load() > before[0] && complete[1].Load() > before[1]
 			})
 		}
+		var before [2]int64
+		var salts [2]string
+		for k, p := range paths {
+			before[k], salts[k] = sqlstore.FramesInUse(p), walSalt(t, p)
+		}
 		saveRecord(t, g, 5000+i)
 		for k := range 5 {
 			if err := s.state.SetHealth(bg, "a", "synthetic", serverdb.HealthOK, "x", int64(i*5+k)); err != nil {
 				t.Fatal(err)
 			}
 		}
+		for k, p := range paths {
+			after := sqlstore.FramesInUse(p)
+			if walSalt(t, p) != salts[k] {
+				restarts[k]++
+				before[k] = 0
+			}
+			written[k] += max(after-before[k], 0) * (24 + 4096)
+		}
 	}
 	for k, p := range paths {
-		if size := fileSize(t, p+"-wal"); size > left[k] || left[k] <= leftoverWAL {
-			t.Errorf("%s's WAL: %d bytes left, %d after 100 saves and 500 server.db writes; want no growth", p, left[k], size)
+		size := fileSize(t, p+"-wal")
+		t.Logf("%s's WAL: %d bytes left, %d after 100 saves and 500 server.db writes, which wrote %d bytes to it; %d restarts", filepath.Base(p), left[k], size, written[k], restarts[k])
+		if left[k] <= leftoverWAL || restarts[k] < 2 || (size-left[k])*4 >= written[k] {
+			t.Errorf("%s's WAL: %d bytes left, %d after writes of %d bytes, %d restarts; want it over %d to begin with, restarted at least twice, and grown by under a quarter of the writes", p, left[k], size, written[k], restarts[k], leftoverWAL)
 		}
 	}
 	live := dumpFile(t, c.Signets[0].Database)

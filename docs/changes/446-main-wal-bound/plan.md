@@ -383,6 +383,14 @@ a run, with no other test suite running. Times are in milliseconds.
 | 3 | No | 3.34 | 3.21 | 3.98 | 4.31 | 9.61 | 149,955,672 |
 | 3 | Yes | 3.54 | 3.09 | 4.58 | 11.01 | 18.71 | 4,260,112 |
 
+**On the final code** (`8b09091` against main at `d1bbe56`, 6,000 saves each in
+6 runs of 1,000, on the same 10,000-record signet, each build alone on the
+machine): p50 3.04 and 3.08 ms, p95 3.72 and 3.91, p99 3.94 and 13.46, slowest
+23.3 and 33.7, no save over 40 ms in either, and the largest WAL 151,142,232 and
+5,290,112 bytes. The change has no more saves over 100 ms than main (none), which
+was the pass condition. The release notes give these figures, not the
+prototype's one save in 27.
+
 - **One save took 224 ms**, in the first run only. Its cause isn't known. The plan
   review's slowest was 27 ms in 6,000 saves, on main and the prototype alike.
   See Proof for what decides it.
@@ -468,7 +476,12 @@ and fails on main's setters.
 average over 30, the queue's start-time run didn't end within their 2 minutes
 (self-review). `TestLeftoverWALWithABackupIsReusedNotGrown` waits for a complete
 backup checkpoint of each database every 10 saves, as a server's saves are paced
-in normal running, so a slow machine can't fill the leftover WAL's room first.
+in normal running, and starts saving once the start-time database check and
+link queue run have ended, as the check's stated extra isn't what it tests. It
+asserts reuse, not an absolute size: each WAL restarts at least twice and grows
+by under a quarter of what the writes added to it. Its first form, no growth at
+all, failed in `bin/ci` under the race detector at a load average of 30, by 280
+to 350 KB, about two saves, after 13 MB of writes.
 
 **One-off runs on the final code, reported in the PR:**
 
