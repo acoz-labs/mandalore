@@ -56,6 +56,11 @@ is not the file at the WAL's path.
   a stream whose database has a finding.
 - `internal/server/server.go`: arms detection at the top of `Start`, passes
   `Files` to each shipper, and removes the status file at a clean stop.
+- `cmd/mandalore/server_launchd.go` and its test: `ExitTimeOut` 60 in the
+  agent's plist ([below](#a-60-second-stop-under-launchd-adopted)).
+- `docs/deploy/local.md`: the key, and how an existing install gets it.
+- `docs/releases/4.0.1.md`: a dated correction of launchd's default stop
+  timeout, 5 seconds, not 20.
 - `internal/server/creed.go`: a start-notice rank for `database files` lines
   above other failing lines, so the size cap drops them last.
 - `internal/server/admin.go`: `server status` reads the status file first and
@@ -68,7 +73,7 @@ is not the file at the WAL's path.
   the stop under each supervisor (below). The 3.0.0 to 4.0.0 advice links to
   it.
 - `docs/releases/unreleased.md` (new, as #450 did): the note for the next
-  release.
+  release, with the steps for existing launchd installs.
 - `docs/repository.md`: a lesson on finding SQLite's own descriptors: list
   the descriptor folder and use `readlink`, `fstat(N)` and `F_GETPATH` only,
   never open `/dev/fd/N` or `/proc/self/fd/N`, which reopens the file and
@@ -196,10 +201,11 @@ the check runs inside it, where the server's descriptors are.
   the last checkpoint, those before the deletion included (the plan review's
   runs: 0 of 18 present without a backup, 7 of 18 with one, macOS and Linux).
 
-  Why `kill -TERM` and not each supervisor's stop: the launchd agent that
-  `mandalore server install-launchd` writes has no `ExitTimeOut`, so launchd's
-  own stop sends SIGKILL after its default 20 seconds. A SIGTERM sent to the
-  process isn't timed by anyone; launchd's `KeepAlive`, or a container's or
+  Why `kill -TERM` and not each supervisor's stop: agents that
+  `mandalore server install-launchd` wrote before this change have no
+  `ExitTimeOut`, so launchd's own stop sends SIGKILL after its default 5
+  seconds (see [the launchd section](#a-60-second-stop-under-launchd-adopted)).
+  A SIGTERM sent to the process isn't timed by anyone; launchd's `KeepAlive`, or a container's or
   systemd's restart policy, then starts the server again, which is the
   restart that clears the alarm. The docs section gives each supervisor's form
   with 60 seconds (`docker stop --timeout 60`, `TimeoutStopSec=60`) and says
@@ -296,17 +302,61 @@ it.
 - Data already lost before this version: nothing here finds a loss after a
   forced kill and restart.
 
-## For the requester: a 60-second stop under launchd
+## A 60-second stop under launchd (adopted)
 
-**Not in this PR unless the requester asks for it.** The installed launchd
-agent (`launchdPlist` in `cmd/mandalore/server_launchd.go`) sets `KeepAlive`
-and no `ExitTimeOut`, so any launchd-initiated stop sends SIGKILL after 20
-seconds. A clean stop can take about 20 seconds, more if a last snapshot
-starts. Adding `<key>ExitTimeOut</key><integer>60</integer>` to the agent
-would make launchd's own stop wait 60 seconds. It changes what `server
-install-launchd` writes: owners would rerun it to pick it up. This PR's
-message and docs are right without it (they send SIGTERM to the process), so
-it is an install change to decide on its own, in this PR or a later one.
+**The requester said yes: this PR adds `ExitTimeOut` 60 to the launchd agent
+that `mandalore server install-launchd` writes.**
+
+**Why.** Without the key, launchd gives a job 5 seconds between SIGTERM and
+SIGKILL, not 20 as the 4.0.1 notes say: `launchctl print` reports
+`exit timeout = 5` on the requester's macOS 26.6.2 install and, for a
+throwaway agent with no key, on macOS 27.0.1 here. With
+`<key>ExitTimeOut</key><integer>60</integer>` it reports `exit timeout = 60`.
+A clean stop can take about 20 seconds, more if a last snapshot starts, so
+every launchd-initiated stop of a busy server (`bootout`, `kickstart -k`, a
+logout) can end in SIGKILL today. Outside this issue's fault that loses no
+acknowledged save (SQLite's WAL is durable; #450's step 0 controls kept every
+save after SIGKILL) but skips the last backup upload. Under the fault it loses
+recent saves.
+
+**The change.**
+- `launchdPlist` (`cmd/mandalore/server_launchd.go`) writes the key, and its
+  test checks the rendered plist holds `ExitTimeOut` with 60.
+- A check on this Mac: install with a throwaway `--label` and a synthetic
+  configuration, `launchctl print` must show `exit timeout = 60`, then
+  `uninstall-launchd` removes it. The real service is never touched.
+
+**Existing installs** keep the old agent until they replace it, since launchd
+reads a job's settings only when it loads it. The docs (`docs/deploy/local.md`,
+`docs/server.md`'s launchd section) and the next release's notes say how:
+
+1. Check the server is healthy: `/healthz` isn't `fail`, and `server status`
+   shows no failing `database files` row. If it does, follow "A deleted or
+   replaced write-ahead log" instead, and do this afterwards.
+2. Replace the agent: `mandalore server uninstall-launchd`, then
+   `mandalore server install-launchd` with the same options (install refuses
+   while an agent exists). Or add the key to the plist by hand, then
+   `launchctl bootout` and `launchctl bootstrap` it.
+3. Check: `launchctl print gui/$(id -u)/LABEL | grep "exit timeout"` shows 60.
+
+The stop in step 2 still runs under the old 5-second limit. Sending SIGTERM
+first and waiting doesn't avoid that: `KeepAlive` starts the server again at
+once (a throwaway agent had a new process within 3 seconds, and
+`launchctl disable` didn't stop the restart), so the `bootout` would stop the
+new process under the same limit. On a healthy server, which step 1 checks,
+SIGKILL at that stop loses no acknowledged save, only the last backup upload,
+and the next start takes a fresh snapshot. The docs say so. The PR records the
+time an idle server takes to stop cleanly, to show how often that limit bites.
+
+**What else changes with it.**
+- `docs/releases/4.0.1.md` says launchd's default "20 s"; it gets a dated
+  correction to 5 seconds with the `launchctl print` evidence. #450's plan
+  says "about 20 s" for how long a clean stop takes, not for launchd, and
+  stays as recorded.
+- The alarm message's advice (SIGTERM to the process, allow 60 seconds) is
+  right for both old and new agents: a SIGTERM to the process isn't timed by
+  launchd, and `KeepAlive` then starts the server again, which is the restart
+  that clears the alarm.
 
 ## Self-recovery: considered, not adopted
 
@@ -395,8 +445,9 @@ and leave the stop to the owner? They chose the alarm only.
 3. The shipper's comparison and refusal, the upkeep task, backup health, the
    start-notice rank and the status file.
 4. `server status`'s gate.
-5. The end-to-end runs under Proof 8 on the built binary, macOS and Linux.
-6. Docs, self-review against `REVIEW.md` with its security pass, and
+5. The launchd key and its docs.
+6. The end-to-end runs under Proof 8 on the built binary, macOS and Linux.
+7. Docs, self-review against `REVIEW.md` with its security pass, and
    `bin/ci` with each race step's time read. If `internal/server`'s halves pass
    about 450 s, its new tests go to a third step, as #407 and #433 split them.
 
@@ -517,7 +568,13 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
    after restart), and the restarted server's check is `ok`: the remedy the
    message gives works. #450's old `sqlite3` can't delete the WAL on main any
    more, since the lock now holds; the `UnguardedClose` test stands in for it.
-9. `bin/ci` passes, with each race step's time recorded, and `govulncheck`
+9. **The launchd agent waits 60 seconds.** The plist test covers the key.
+   On this Mac, `server install-launchd --label` with a throwaway label shows
+   `exit timeout = 60` in `launchctl print`, and `uninstall-launchd` removes
+   it; the real service is never touched. The existing-install steps run on a
+   throwaway agent first written without the key, and an idle server's clean
+   stop time is recorded.
+10. `bin/ci` passes, with each race step's time recorded, and `govulncheck`
    finds nothing new.
 
 ## Rollback
