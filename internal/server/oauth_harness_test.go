@@ -224,7 +224,8 @@ func (e *oauthEnv) transport(t *testing.T) http.RoundTripper {
 
 // countFetches counts every request the server's metadata document client
 // sends from now on, by the OAuth path whose request made it. Set the client
-// a test needs first.
+// a test needs first, and call it again after a restart, whose server has a
+// client of its own.
 func (e *oauthEnv) countFetches() {
 	c := *e.server.oauth.documents.client
 	base := c.Transport
