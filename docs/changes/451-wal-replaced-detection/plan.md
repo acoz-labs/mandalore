@@ -11,9 +11,10 @@ Today nothing reports it: health says every backup destination is current, a
 forced kill loses every save since, and the integrity check still says `ok`
 (#450's step 0). This change makes the server notice within about a minute,
 fail health with the remedy, stop calling that database's backup current, and
-keep `server status` from hiding the problem. It doesn't repair anything; the
-section [Can the server recover by itself?](#can-the-server-recover-by-itself)
-answers acceptance 5 as a proposal for the requester.
+keep `server status` from hiding the problem. The alarm latches until the
+server restarts. It doesn't repair anything: the requester declined
+self-recovery (acceptance 5), and the design they considered is kept under
+[Self-recovery: considered, not adopted](#self-recovery-considered-not-adopted).
 
 **The trap.** POSIX locks belong to the process and the file, and closing any
 descriptor of a file drops every lock the process holds on it. SQLite locks the
@@ -56,9 +57,10 @@ is not the file at the WAL's path.
   doesn't open a database it shouldn't (below).
 - Tests: `internal/sqlstore/livefiles_test.go`,
   `internal/backup/livefiles_test.go`, `internal/server/livefiles_test.go`.
-- `docs/server.md`: the new check in the upkeep table, what its failure means
-  and what to do, and the 4.0.1-era advice updated to say later versions
-  report it.
+- `docs/server.md`: the new check in the upkeep table, and a section "A
+  deleted or replaced write-ahead log", which the message names: what the
+  alarm means and the clean stop, step by step. The 3.0.0 to 4.0.0 advice
+  points to it for later versions.
 - `docs/releases/unreleased.md` (new, as #450 did): the note for the next
   release.
 - `docs/repository.md`: a lesson on finding SQLite's own descriptors.
@@ -93,13 +95,16 @@ For one database `D`, the check:
      inode, though one of ours is open. A WAL renamed away keeps its new name
      in our descriptor, so only this rule sees it.
 6. **Confirms** a finding by repeating steps 2 to 5 a second later on the same
-   held connection. Only a finding seen both times counts. It then stays set
-   until that `DB` closes: the condition doesn't heal while the server runs.
+   held connection. Only a finding seen both times counts.
+7. **Latches.** A confirmed finding stays set until that `DB` closes, which is
+   only at a stop. Later checks can add findings but never clear one: a WAL
+   that reappears at the path (one `server status` from an older binary or
+   another tool creates) doesn't mean the server's saves are safe, since the
+   server still writes into the deleted file.
 
-The `-shm` and database rules join only if the build shows SQLite holds a
-descriptor for them in this driver (it must, to lock them); the spike checked
-the WAL. A file replaced by a hard link to itself isn't a change, and nothing
-here needs one.
+All three files join the check: a second spike run found that the driver holds
+its own descriptor for the database, the WAL and the `-shm` file, on macOS and
+on Linux.
 
 **Why not something simpler.**
 
@@ -121,15 +126,28 @@ the check runs inside it, where the server's descriptors are.
 
 - **Health:** a new `database files` task, every minute, scope each signet and
   `server`. Not heavy, so it never waits behind a long check, and it runs at
-  start like every task. Messages name the role, never a path, from a fixed
-  vocabulary, for example: `the signet's database's write-ahead log was
-  deleted while the server held it open; saves since then are only in the
-  server's open file. Stop the server cleanly (SIGTERM, then wait for it to
-  exit), never with SIGKILL, and open nothing against the database until it
-  has restarted`. For `server`, the message names `server.db` or `upkeep.db`.
-  Health then fails, and `/healthz` says `fail`. The server reads its own
-  `upkeep.db` consistently even when that database is the affected one, since
-  its writes and reads go through the same open file.
+  start like every task. While a finding is latched, every run writes `fail`
+  again with the same message, so nothing but a restart clears it. Messages
+  name the role, never a path, and are fixed text with the database's role,
+  the file and the kind filled in. The signet case reads:
+
+  > Recent saves to this signet's database are at risk: its write-ahead log
+  > was deleted while the server held it open. Don't SIGKILL the server or
+  > reboot the machine. Close every other program using the database, then
+  > stop the server cleanly and allow it 60 seconds to exit. See "A deleted
+  > or replaced write-ahead log" in docs/server.md.
+
+  For `server`, it names `server.db` or `upkeep.db`; "replaced" and "moved
+  away" replace "deleted" for those kinds, and the shared-memory file or the
+  database file replaces the write-ahead log. Health then fails, and
+  `/healthz` says `fail`. The server reads its own `upkeep.db` consistently
+  even when that database is the affected one, since its writes and reads go
+  through the same open file.
+- **Session-start notices:** no new code. Every failing check already becomes
+  a start notice for each MCP session (`startNotices`: "Mandalore: database
+  files failing since … (message). Tell the user."), for the signet's own
+  checks and the `server` ones. It repeats at each session start while the
+  check fails, so it lasts until the restart too.
 - **Log:** one line when a finding is confirmed.
 - **Backup:** `backupHealth` fails at once for the stream, naming the check.
   The shipper also stops: it would otherwise read whatever file now sits at
@@ -137,9 +155,10 @@ the check runs inside it, where the server's descriptors are.
   snapshot. The deliver loop already marks a stream failing when a seal fails
   (`MarkFailing`), so `backup_state` says `failing` and nothing uploads.
 - **The status file:** `state_dir/live-check.json`, written after each run of
-  the task with the time and the findings (database role, file,
+  the task with the time and the latched findings (database role, file,
   kind), by writing a temporary file in `state_dir` and renaming it. It holds
-  no path. A clean stop removes it. It exists because `server status` is
+  no path. A clean stop removes it, so a restart is what clears the alarm
+  there too. It exists because `server status` is
   another process: if `upkeep.db` is the affected database, the health rows the
   server writes are in the deleted WAL, which another process can't read.
 
@@ -159,7 +178,9 @@ this hides the only visible sign. The change:
    open it.** It reports a failing `database files` row for that scope with the
    same message, the second case worded as "no write-ahead log beside the
    running server's database". The second case catches a deletion in the
-   minute before the server's own check.
+   minute before the server's own check. A finding in the status file counts
+   whether or not a `-wal` is at the path now: the alarm latches here as in
+   the server.
 3. Findings in the status file are shown even when `upkeep.db` is readable,
    in place of any older row for that check. If `upkeep.db` is affected,
    status shows its finding and doesn't read backup state or health from it.
@@ -183,10 +204,17 @@ it.
 - Data already lost before this version: nothing here finds a loss after a
   forced kill and restart.
 
-## Can the server recover by itself?
+## Self-recovery: considered, not adopted
 
-**Yes, in a narrow case, and only by saving and then stopping. This PR doesn't
-build it; the requester decides.**
+**The requester declined self-recovery (acceptance 5): this PR builds the alarm
+only, with no follow-up issue.** Their reasons: 4.0.1 removed the known cause,
+so what remains is rare; the recovery takes locks and checkpoints on a database
+already in an abnormal state; and the owner's clean stop recovers the same
+saves. The design below stays here to revisit if the alarm ever fires on a real
+server. It was put to them as follows.
+
+**Can the server recover by itself?** Yes, in a narrow case, and only by saving
+and then stopping.
 
 **What's known.** The step 0 saw a clean stop keep every save, on both
 databases, macOS and Linux, 3 runs each: the server's close copies the deleted
@@ -226,17 +254,17 @@ delete-by-name on close, which could delete the other process's new WAL.
 Saves made between step 4 and the stop are copied in by the clean stop's
 close, which now holds its lock.
 
-**The question for the requester:** should the server, on finding its WAL
+**The question put to the requester:** should the server, on finding its WAL
 deleted or replaced, copy its saves into the database and stop itself when no
-other process has the database open (steps 1 to 5)? Or should it only alarm, as
-this PR does, and leave the stop to the owner?
+other process has the database open (steps 1 to 5)? Or should it only alarm,
+and leave the stop to the owner? They chose the alarm only.
 
 - **Yes** shortens the time in which a forced kill, a crash or a power cut
   loses saves from "until the owner acts" to about a minute, at the price of a
   stop that only a supervisor undoes.
 - **No** keeps the server up, and the owner's clean stop recovers the same
   saves if nothing else has the database open.
-- Building "yes" needs its own spike first: that the `F_SETLK` test sees an
+- Building "yes" would need its own spike first: that the `F_SETLK` test sees an
   open `sqlite3` shell, guarded and unguarded, on both platforms, and that a
   checkpoint through the deleted WAL keeps every save after a SIGKILL.
 
@@ -247,7 +275,7 @@ this PR does, and leave the stop to the owner?
    macOS and in the development container.
 3. The shipper's refusal, the upkeep task, backup health and the status file.
 4. `server status`'s gate.
-5. The end-to-end runs under Proof 5 on the built binary, macOS and Linux.
+5. The end-to-end runs under Proof 6 on the built binary, macOS and Linux.
 6. Docs, self-review against `REVIEW.md` with its security pass, and
    `bin/ci` with each race step's time read. If `internal/server`'s halves pass
    about 450 s, its new tests go to a third step, as #407 and #433 split them.
@@ -255,9 +283,10 @@ this PR does, and leave the stop to the owner?
 ## Risks
 
 - **A false alarm fails health and stops a stream's backup.** This is the main
-  risk. Every rule is about a file the server holds open right now, so nothing
-  depends on remembered state, and a finding must be seen twice. Proof 3 runs
-  every path that touches these files.
+  risk, and the latch makes one last until a restart. Every rule is about a
+  file the server holds open right now, so nothing depends on remembered state,
+  and a finding must be seen twice before it latches. Proof 4 runs every path
+  that touches these files.
 - **A descriptor number reused mid-scan** could pair one file's path with
   another's identity. The before-and-after `fstat` and the second scan both
   have to agree.
@@ -270,7 +299,7 @@ this PR does, and leave the stop to the owner?
 - **The shipper's pause** leaves the backup behind until a restart, which it is
   anyway: the deleted WAL was never shipped.
 - **Overlay and shared-folder filesystems** in containers report inodes
-  through another layer. Proof 4 covers the container's own filesystem, a named
+  through another layer. Proof 5 covers the container's own filesystem, a named
   volume, and a folder shared from the host.
 - **Security (risky: stored data).** No network path, secret or permission
   changes. The status file holds a time and fixed words, no path
@@ -291,13 +320,21 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
    healthy or not, on each database kind, `locktest.Held` from another process
    finds the shared lock. The control opens and closes the database in the test
    process and the probe must then say "free".
-2. **It finds each fault** (`internal/sqlstore`), for the WAL, and for `-shm`
-   and the database if they join: deleted; replaced by a new file; renamed
+2. **It finds each fault** (`internal/sqlstore`), for the WAL, the `-shm` file
+   and the database file: deleted; replaced by a new file; renamed
    away with nothing in its place; renamed away and replaced. Each on a
    writer with a shipper-style setup and one self-checkpointing. A test also
    runs `locktest.UnguardedClose` after dropping the lock in-process, so a real
    SQLite deletes the WAL as in step 0.
-3. **No false alarm** (acceptance 4). The check runs between and during each
+3. **The alarm latches and reaches every reader** (`internal/server`). After a
+   finding, a new file at the WAL path (as an older `server status` would make
+   one) and further runs of the task leave the check failing; only a new
+   server on the same folders clears it. While it fails, `/healthz` says
+   `fail`, `Status` shows the row, and a new MCP session's start notices carry
+   the message. A test pins the message's parts: recent saves at risk, no
+   SIGKILL or reboot, close other programs, stop cleanly allowing 60 seconds,
+   and the docs section's name.
+4. **No false alarm** (acceptance 4). The check runs between and during each
    of these, and must find nothing:
    - `internal/sqlstore`: checkpoints `PASSIVE`, `FULL`, `RESTART` and
      `TRUNCATE`; a self-checkpointing writer cutting its WAL at the size limit;
@@ -312,11 +349,11 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
      with a backup and one without (self-checkpointing): start, saves, the
      daily snapshot task, the drill task, `server status`, a restart, and a
      server started on a restored signet. Every `database files` row is `ok`.
-4. **Both platforms.** The `sqlstore` and `backup` tests, and the new server
+5. **Both platforms.** The `sqlstore` and `backup` tests, and the new server
    tests, also run with `go test -race` in the development container. The
    container run covers the container's filesystem, a named volume, and a
    folder shared from the host.
-5. **End to end on the built binary** (acceptance 1 to 3), macOS here and
+6. **End to end on the built binary** (acceptance 1 to 3), macOS here and
    Linux in a container, 3 runs a case. A server with a backup takes saves;
    then `rm` of the WAL, or a new file moved over it, for each of the three
    databases. The script polls `/healthz` every second and records the seconds
@@ -325,10 +362,10 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
    `server status` runs: it must show the failing row and leave no `-wal`
    behind (`ls` before and after). A run where status goes before the server's
    check must show the missing-WAL row. A clean stop then keeps every save
-   (counted after restart), which also backs the recovery section.
+   (counted after restart): the remedy the message gives works.
    `#450`'s old `sqlite3` can't delete the WAL on main any more, since the
    lock now holds; the `UnguardedClose` test stands in for it.
-6. `bin/ci` passes, with each race step's time recorded, and `govulncheck`
+7. `bin/ci` passes, with each race step's time recorded, and `govulncheck`
    finds nothing new.
 
 ## Rollback
