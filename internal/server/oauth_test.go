@@ -41,19 +41,21 @@ func toolNames(t *testing.T, e *oauthEnv, path, token string) []string {
 	return names
 }
 
-// oauthStall is a loose tripwire on each OAuth request's wall-clock time.
-// The design (docs/design/2.0.md, "Latency") targets 200 ms and sets a hard
-// limit well under Claude's 10 s; a stalled metadata fetch waits for
-// documentTimeout. The tripwire sits far enough above the target that host
-// load alone doesn't reach it (318 ms at a load average of 72, #448) and below
-// that timeout, so a request that waits on the network or a timer trips it.
-const oauthStall = 2 * time.Second
+// oauthStall is a tripwire on the server's handler time for each OAuth
+// request. The design (docs/design/2.0.md, "Latency") targets 200 ms, which
+// host load alone exceeds (#448: 318 ms for a first request's round trip, cold
+// TLS handshake included, at a load average of 72). The handler's time leaves
+// the client and the handshake out; the tripwire sits well above what load
+// adds to it and below any blocking wait worth catching: a stalled metadata
+// fetch waits for documentTimeout (5 s), and a planted 1 s sleep fails.
+const oauthStall = 500 * time.Millisecond
 
 // checkOAuthWork asserts acceptance 8, that the OAuth endpoints do local work
 // only: the server's metadata document fetches are exactly want, by the OAuth
 // path whose request made them, so none happens on /token, and no OAuth
-// request stalls. The first half counts work and is independent of host speed;
-// the 200 ms target itself is not asserted, as load alone exceeds it (#448).
+// request's handler stalls. Every path but /mcp is checked, the owner's
+// passkey pages included. The fetch count is independent of host speed; the
+// 200 ms target itself is not asserted, as load alone exceeds it (#448).
 func checkOAuthWork(t *testing.T, e *oauthEnv, want map[string]int) {
 	t.Helper()
 	e.mu.Lock()
@@ -64,13 +66,16 @@ func checkOAuthWork(t *testing.T, e *oauthEnv, want map[string]int) {
 	if !maps.Equal(e.fetches, want) {
 		t.Errorf("metadata document fetches by OAuth path %v, want %v", e.fetches, want)
 	}
-	seen := 0
+	seen, slowest, slowestPath := 0, time.Duration(0), ""
 	for path, ds := range e.timings {
 		if strings.HasSuffix(path, "/mcp") {
 			continue
 		}
 		for _, d := range ds {
 			seen++
+			if d > slowest {
+				slowest, slowestPath = d, path
+			}
 			if d >= oauthStall {
 				t.Errorf("%s took %s", path, d)
 			}
@@ -79,6 +84,7 @@ func checkOAuthWork(t *testing.T, e *oauthEnv, want map[string]int) {
 	if seen == 0 {
 		t.Fatal("no OAuth requests were timed")
 	}
+	t.Logf("%d OAuth requests; slowest handler %s at %s; paths %v", seen, slowestPath, slowest, slices.Sorted(maps.Keys(e.timings)))
 }
 
 // Acceptance 1 and 8: the go-sdk authorization code handler registers by
