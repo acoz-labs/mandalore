@@ -116,7 +116,7 @@ func openError(slug string, err error) error {
 func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Logger, t timing) (*signet, error) {
 	// Machine-local state (adoption staging, foundling connections) lives
 	// beside the database, in signet.db.local.
-	opts := memory.DBOptions{Via: signetdb.ViaMCP, WriteWait: serverWriteWait}
+	opts := memory.DBOptions{Via: signetdb.ViaMCP, WriteWait: serverWriteWait, SelfCheckpoint: c.selfCheckpoint()}
 	// Opened for writing first, so an older schema is upgraded before the
 	// server device is read.
 	probe, err := memory.OpenDB(sc.Database, opts)
@@ -408,6 +408,10 @@ func plural(n int, one, many string) string {
 // walThreshold is the WAL size at which the backup loop checkpoints.
 const walThreshold = 4 << 20
 
+// afterShipCheckpoint sees each checkpoint the backup loop runs; a test
+// counts them.
+var afterShipCheckpoint func(path string, complete bool)
+
 // deliver runs a stream's backup until ctx ends: it seals new commits
 // within about a second of them (from this process or another), uploads,
 // and checkpoints when the WAL passes walThreshold or every minute. PR 6's
@@ -439,8 +443,11 @@ func deliver(ctx context.Context, ship *backup.Shipper, path string, kick <-chan
 			return
 		}
 		if info, statErr := os.Stat(path + "-wal"); force || statErr == nil && info.Size() > walThreshold {
-			_, err := ship.Checkpoint(ctx)
+			complete, err := ship.Checkpoint(ctx)
 			report("checkpoint", err)
+			if afterShipCheckpoint != nil {
+				afterShipCheckpoint(path, complete && err == nil)
+			}
 		}
 		err = ship.Upload(ctx)
 		// A destination's own failure is logged per destination; anything

@@ -1521,3 +1521,28 @@ func rowsOf(t *testing.T, path, table string) []string {
 	}
 	return out
 }
+
+func TestShipperRefusesASelfCheckpointingWriter(t *testing.T) {
+	r := newRig(t, false)
+	// SQLite's default: a checkpoint after any commit past 1,000 frames.
+	raw, err := sql.Open("sqlite", "file:"+r.path+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := r.state.DB.SelfCheckpoint(); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string]Source{
+		"a raw writer with SQLite's default": {Stream: "primary", Path: r.path, Writer: raw, Newest: newest},
+		"a store opened with SelfCheckpoint": {Stream: "server", Path: r.state.DB.Path, Writer: r.state.DB.Writer},
+	} {
+		s, err := NewShipper(r.cfg, r.keys, r.state, src, nil)
+		if !errors.Is(err, ErrSelfCheckpointing) {
+			if s != nil {
+				s.Close()
+			}
+			t.Fatalf("%s: NewShipper = %v, want ErrSelfCheckpointing", name, err)
+		}
+	}
+}

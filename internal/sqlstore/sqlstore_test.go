@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var ctx = context.Background()
@@ -348,5 +350,40 @@ func TestCreateAtRunsTheLaterStepsOverTheLoad(t *testing.T) {
 		if _, err := CreateAt(ctx, filepath.Join(t.TempDir(), "bad.db"), k, at, nil, nil); err == nil {
 			t.Fatalf("CreateAt at step %d of 2 succeeded", at)
 		}
+	}
+}
+
+func TestWriteWaitAndSelfCheckpointCombine(t *testing.T) {
+	writer := func(d *DB) map[string]string {
+		got := map[string]string{}
+		for _, p := range []string{"busy_timeout", "wal_autocheckpoint", "journal_size_limit"} {
+			var v string
+			if err := d.Writer.QueryRowContext(ctx, "PRAGMA "+p).Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			got[p] = v
+		}
+		return got
+	}
+	want := map[string]string{"busy_timeout": "250", "wal_autocheckpoint": "1000", "journal_size_limit": "4194304"}
+	for _, order := range []string{"wait first", "self-checkpoint first"} {
+		d, _ := create(t, kind(v1))
+		steps := []func() error{func() error { return d.SetWriteWait(250 * time.Millisecond) }, d.SelfCheckpoint}
+		if order != "wait first" {
+			steps[0], steps[1] = steps[1], steps[0]
+		}
+		for _, step := range steps {
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := writer(d); !maps.Equal(got, want) {
+			t.Errorf("%s: writer settings %v, want %v", order, got, want)
+		}
+		var auto string
+		if err := d.Reader.QueryRowContext(ctx, "PRAGMA wal_autocheckpoint").Scan(&auto); err != nil || auto != "0" {
+			t.Errorf("%s: reader wal_autocheckpoint = %q, %v; want 0", order, auto, err)
+		}
+		d.Close()
 	}
 }

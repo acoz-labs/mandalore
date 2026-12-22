@@ -72,6 +72,9 @@ type DBOptions struct {
 	// NoUpgrade refuses an older schema instead of upgrading it: a command
 	// run beside a server never upgrades the server's signet.
 	NoUpgrade bool
+	// SelfCheckpoint lets SQLite checkpoint the WAL itself: only for a
+	// signet no backup shipper checkpoints (signetdb.Options).
+	SelfCheckpoint bool
 }
 
 // CreateDBInput names a new SQLite signet and its server device.
@@ -102,7 +105,7 @@ func OpenDB(path string, o DBOptions) (*Store, error) {
 	if o.ReadOnly {
 		open = signetdb.OpenReadOnly
 	}
-	db, err := open(bg, abs, signetdb.Options{WriteWait: o.WriteWait, NoUpgrade: o.NoUpgrade})
+	db, err := open(bg, abs, signetdb.Options{WriteWait: o.WriteWait, NoUpgrade: o.NoUpgrade, SelfCheckpoint: o.SelfCheckpoint})
 	if err != nil {
 		return nil, err
 	}

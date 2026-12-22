@@ -48,6 +48,10 @@ type DB struct {
 	Path   string
 	Writer *sql.DB
 	Reader *sql.DB
+	// The writer's settings, kept so SetWriteWait and SelfCheckpoint
+	// combine in either order.
+	wait           time.Duration
+	selfCheckpoint bool
 }
 
 const busyTimeout = 5 * time.Second
@@ -101,17 +105,18 @@ func openPools(path string) (*DB, error) {
 		return nil, err
 	}
 	r.SetMaxOpenConns(4)
-	return &DB{Path: path, Writer: w, Reader: r}, nil
+	return &DB{Path: path, Writer: w, Reader: r, wait: busyTimeout}, nil
 }
 
 // SetWriteWait replaces the writer pool with one that waits up to wait for
 // another process's write lock, instead of the default 5 s. Call it right
-// after opening, before any write.
+// after opening, before any write. It keeps SelfCheckpoint if that is set.
 func (d *DB) SetWriteWait(wait time.Duration) error {
 	if d.Writer == nil {
 		return ErrReadOnly
 	}
-	return d.replaceWriter(dsn(d.Path, false, wait, false))
+	d.wait = wait
+	return d.replaceWriter(dsn(d.Path, false, d.wait, d.selfCheckpoint))
 }
 
 // SelfCheckpoint replaces the writer pool with one that lets SQLite
@@ -119,12 +124,14 @@ func (d *DB) SetWriteWait(wait time.Duration) error {
 // (upkeep.db, #445). A WAL an earlier run left longer is cut back by
 // SQLite, here or within the next writes. Never call it on a database with
 // a shipper: a checkpoint the shipper didn't run breaks its generation.
-// Call it right after opening, before any write, and not with SetWriteWait.
+// Call it right after opening, before any write. It keeps a write wait
+// SetWriteWait set, and SetWriteWait keeps it.
 func (d *DB) SelfCheckpoint() error {
 	if d.Writer == nil {
 		return ErrReadOnly
 	}
-	return d.replaceWriter(dsn(d.Path, false, busyTimeout, true))
+	d.selfCheckpoint = true
+	return d.replaceWriter(dsn(d.Path, false, d.wait, d.selfCheckpoint))
 }
 
 // replaceWriter swaps the writer pool for one opened with dsn.

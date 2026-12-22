@@ -129,10 +129,24 @@ var (
 	afterSpool func() error
 )
 
+// ErrSelfCheckpointing refuses a shipper for a writer whose connection
+// checkpoints the database itself.
+var ErrSelfCheckpointing = errors.New("the database checkpoints itself; a shipper must be its only checkpointer")
+
 // NewShipper opens a stream's shipper. Call Start before anything else.
 func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now func() time.Time) (*Shipper, error) {
 	if keys.Signing == nil {
 		return nil, errors.New("a shipper needs the signing key")
+	}
+	// The shipper must be the database's only checkpointer: it seals every
+	// committed frame before a checkpoint may pass it. Refuse a writer that
+	// would checkpoint on its own (#446).
+	var pages int
+	if err := src.Writer.QueryRow("PRAGMA wal_autocheckpoint").Scan(&pages); err != nil {
+		return nil, err
+	}
+	if pages != 0 {
+		return nil, ErrSelfCheckpointing
 	}
 	if now == nil {
 		now = time.Now

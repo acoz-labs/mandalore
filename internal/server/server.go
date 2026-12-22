@@ -205,6 +205,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		state.Close()
 		return nil, errors.New("server state unavailable")
 	}
+	if c.selfCheckpoint() {
+		if err := state.DB.SelfCheckpoint(); err != nil {
+			state.Close()
+			return nil, errors.New("server state unavailable")
+		}
+	}
 	fail := func(err error) (*Server, error) {
 		s.Close()
 		return nil, err
@@ -222,7 +228,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		g.pulls.Slots = s.pullSlots
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
-	if c.Backup != nil {
+	if !c.selfCheckpoint() { // shippers checkpoint every database but upkeep.db
 		if s.keys, err = c.Backup.LoadKeys(true); err != nil {
 			return fail(fmt.Errorf("backup: %w", err))
 		}
