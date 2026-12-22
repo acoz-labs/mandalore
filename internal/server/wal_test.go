@@ -681,7 +681,7 @@ func TestBackupAddedAndRemovedAcrossRestarts(t *testing.T) {
 				live := map[string]string{"a": dumpFile(t, c.Signets[0].Database), "server": dumpFile(t, c.ServerDB())}
 				if withBackup && !failing {
 					for stream, rows := range live {
-						eventually(t, 10*time.Second, fmt.Sprintf("the %s stream restores its %d saves", stream, n), func() bool {
+						eventually(t, time.Minute, fmt.Sprintf("the %s stream restores its %d saves", stream, n), func() bool {
 							return streamState(t, c, stream) == "shipped" && restoredRows(t, c, s, stream) == rows
 						})
 					}
@@ -898,7 +898,7 @@ func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 		}
 	}
 	live := dumpFile(t, c.Signets[0].Database)
-	eventually(t, 10*time.Second, "the signet stream restores every save", func() bool {
+	eventually(t, time.Minute, "the signet stream restores every save", func() bool {
 		return streamState(t, c, "a") == "shipped" && restoredRows(t, c, s, "a") == live
 	})
 }

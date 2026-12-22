@@ -481,7 +481,9 @@ link queue run have ended, as the check's stated extra isn't what it tests. It
 asserts reuse, not an absolute size: each WAL restarts at least twice and grows
 by under a quarter of what the writes added to it. Its first form, no growth at
 all, failed in `bin/ci` under the race detector at a load average of 30, by 280
-to 350 KB, about two saves, after 13 MB of writes.
+to 350 KB, about two saves, after 13 MB of writes. The two tests that wait for a restore to
+equal the live rows wait up to a minute: each try is a full restore, which
+under the race detector and load took more than the first 10 s.
 
 **One-off runs on the final code, reported in the PR:**
 
