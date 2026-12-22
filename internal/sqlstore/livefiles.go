@@ -47,6 +47,9 @@ var ErrFilesChanged = errors.New("the database's files are no longer the ones th
 // finding. Tests shorten it.
 var ConfirmDelay = time.Second
 
+// betweenScans, for tests, runs between a check's two scans.
+var betweenScans func()
+
 type fileID struct{ dev, ino uint64 }
 
 // watch is a database's detection: a connection of its own, held from
@@ -164,8 +167,15 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 			return w.findings()
 		case <-time.After(ConfirmDelay):
 		}
+		if betweenScans != nil {
+			betweenScans()
+		}
+		// Confirmed by file, not by kind: a deleted WAL that another
+		// connection replaces between the scans is still the same fault.
 		second := w.scan(ctx)
-		first = slices.DeleteFunc(first, func(f Finding) bool { return !slices.Contains(second, f) })
+		first = slices.DeleteFunc(first, func(f Finding) bool {
+			return !slices.ContainsFunc(second, func(g Finding) bool { return g.File == f.File })
+		})
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()

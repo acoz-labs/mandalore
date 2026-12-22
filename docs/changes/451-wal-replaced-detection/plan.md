@@ -160,14 +160,18 @@ open and before arming, lands here.
 4. **Reads each path on disk** with `lstat` (`D`, `D-wal`, `D-shm`), which
    opens nothing. Paths are compared after resolving the folder's symlinks
    once at arming, since macOS reports `/private/var/…` for `/var/…`.
-5. **Decides, per file** (database, WAL, shared memory), each a plain rule:
-   - *Deleted*: the path is missing, or the recorded file, or a descriptor
-     named for the path, has link count 0.
-   - *Replaced*: the path's device and inode aren't the recorded ones, or a
-     descriptor named for the path has others.
-   - *Moved away*: the recorded file is still linked but under another name
-     (the path holds another file or nothing). A WAL renamed away keeps its new
-     name in our descriptor.
+5. **Decides, per file** (database, WAL, shared memory), each a plain rule,
+   by the identity recorded at arming:
+   - *Unchecked*: no descriptor has the recorded identity any more.
+   - *Deleted*: the recorded file has link count 0 and nothing is at the path.
+   - *Replaced*: the recorded file has link count 0 and another file is at the
+     path.
+   - *Moved away*: the recorded file is still linked, but the path holds
+     another file or nothing (a WAL renamed away keeps its new name in our
+     descriptor).
+   - Otherwise, a descriptor named for the path with link count 0 is *deleted*
+     or *replaced* by the same test, which covers a file SQLite reopened after
+     arming.
    A deleted `-shm` is as dangerous as a deleted WAL: the next process makes
    a new one with its own write lock. All three are found, since SQLite locks
    the database and `-shm` files and so keeps their descriptors for a
@@ -298,9 +302,9 @@ this hides the only visible sign. The change:
    open it.** It reports a failing `database files` row for that scope. The
    row is worded so it is true even if the server has since died, since the
    file can outlive a crash by 3 minutes: "the server reported at TIME: …"
-   with the message, or, for a missing `-wal`, "at TIME, when the server last
-   reported, it was running, and no write-ahead log is beside its database
-   now: …" with the same advice. The second case catches a deletion in the
+   with the message, or, for a missing `-wal`, "Recent saves to its database
+   are at risk: at TIME, when the server last reported, it was running, and
+   no write-ahead log is beside the database now." with the same advice. The second case catches a deletion in the
    minute before the server's own check. A finding in the status file counts
    whether or not a `-wal` is at the path now: the alarm latches here as in
    the server.

@@ -1351,8 +1351,10 @@ so:
   later keep the lock through the snapshot, so such a program can't delete
   it.
   `-readonly` was safe throughout.
-- **3.0.0 to 4.0.0, if that may have happened:** before anything else, look
-  for a deleted WAL the server still holds open.
+- **3.0.0 to 4.0.1, if that may have happened:** before anything else, look
+  for a deleted WAL the server still holds open. Later servers check for it
+  themselves; see [A deleted or replaced write-ahead
+  log](#a-deleted-or-replaced-write-ahead-log).
   - macOS: `sudo lsof -a -p PID +L1`, and look for a name ending in
     `.db-wal`.
   - Linux: `sudo ls -l /proc/PID/fd`, and look for `.db-wal (deleted)`.
@@ -1360,21 +1362,61 @@ so:
     run them inside it, with the PID it shows there.
   - Check before running `mandalore server status`, which makes a new
     `-wal` file, so a missing one no longer shows in the folder.
-- **If the server holds a deleted WAL,** the saves since then survive only if
-  the server is the database's last user when it stops: only then does its
-  close copy the deleted WAL into the database.
-  - Close every other program that has the database open. `sudo lsof` on the
-    database's path lists them, inside the container if it runs in one.
-  - Run nothing against the database, `mandalore` or `sqlite3`, until the
-    server has stopped and started again.
-  - Stop the server cleanly, never with SIGKILL, which loses those saves:
-    `kill -TERM PID`, then wait for it to exit. A clean stop can take about
-    20 seconds, longer if a last snapshot starts, and several stop commands
-    send SIGKILL after a timeout. Give them at least 60 seconds:
-    `docker stop --timeout 60`, or `TimeoutStopSec=60` under systemd.
-    `launchctl bootout` can also escalate.
-  - Then start the server: its start snapshot backs the database up again,
-    whole.
+- **If the server holds a deleted WAL,** follow [A deleted or replaced
+  write-ahead log](#a-deleted-or-replaced-write-ahead-log).
+
+### A deleted or replaced write-ahead log
+
+The server checks every minute that the files SQLite has open for each
+database (`signet.db`, `server.db`, `upkeep.db`, each with its `-wal` and
+`-shm`) are still the files at their paths. Another program can delete one,
+replace it, or move it away, for example an SQLite older than 3.51.0 closing
+the database while the server's lock is down (3.0.0 to 4.0.0 with a backup,
+[#450](https://github.com/acoz-labs/mandalore/issues/450)), or a tool that
+cleans up `-wal` files. The server then goes on saving into a file nothing
+else can see: the saves since then survive only if the server is the
+database's last user when it stops, as only then does its close copy them
+into the database. A SIGKILL, a crash or a reboot loses them.
+
+When the check finds such a change it confirms it a second later, then:
+
+- **The `database files` check fails** with a message that names the database
+  (this signet's, `server.db` or `upkeep.db`), the file and the change, and
+  what to do. `/healthz` says `fail`, `server status` shows it, and a session
+  start's notices carry it. It stays failing until the server restarts, even
+  if a new file appears at the path.
+- **That database's backup stops**, and its `backup` check fails: the backup
+  would otherwise ship a file the server doesn't write. `upkeep.db` isn't
+  backed up.
+- **`server status` doesn't open that database**, nor one whose `-wal` is
+  missing while the server runs, since an open makes a new WAL and hides the
+  problem. It reads the server's report from `state_dir/live-check.json`,
+  which the server writes each minute and removes when it stops; it ignores a
+  report older than 3 minutes.
+
+What to do, in this order:
+
+1. Don't SIGKILL the server or reboot the machine.
+2. Close every other program that has the database open. `sudo lsof` on the
+   database's path lists them, inside the container if it runs in one. Run
+   nothing against the database, `mandalore` or `sqlite3`, until the server
+   has stopped and started again.
+3. Stop the server cleanly: `kill -TERM PID`, then wait for it to exit. A
+   clean stop can take about 20 seconds, longer if a last snapshot starts, and
+   several stop commands send SIGKILL after a timeout. Allow at least 60
+   seconds: `docker stop --timeout 60`, or `TimeoutStopSec=60` under systemd.
+   A launchd agent waits 60 seconds only if its plist sets `ExitTimeOut`
+   ([launchd](#launchd)); launchd's default is 5.
+4. Start the server. Its check is clean again, and with a backup its start
+   snapshot backs the database up again, whole.
+
+The check reads only the server's own descriptors and the paths' metadata; it
+opens no database file. It holds one idle SQLite connection per database,
+which closes first at a clean stop, so the last connection to close can still
+copy a deleted WAL in. It can't see a change while it isn't running: one made
+while the server was stopped is a different problem, and a database replaced
+before the server's first check after start is reported as not checkable.
+On macOS and Linux only.
 
 ## Upkeep and health
 
@@ -1398,6 +1440,7 @@ in flight to finish, at most 5 minutes, before they start.
 | `oauth sweep` | Hourly | `server` | Prunes expired tokens, installations and enrolment links |
 | `observations` | Daily | `server` | Deletes client observations older than 90 days |
 | `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
+| `database files` | Every minute | Each signet, `server` | `fail` from the first confirmed change to a database's files under the server until it restarts ([A deleted or replaced write-ahead log](#a-deleted-or-replaced-write-ahead-log)) |
 | `embedder` | Every minute | `server` | `ok` while the embedder is up (with how many items wait for vectors) or none is configured; `warn` once a configured one has been down 5 minutes, or the server refused to start it |
 | `search index` | Daily, heavy | Each signet | Checks the search index against history and FTS5's own check, rebuilding it (and warning) if either differs; optimizes FTS5; drops vectors of removed items, and of an older model once the current one covers every item |
 
@@ -1815,7 +1858,11 @@ prints a launchd agent plist, asks, then writes it to
 `~/Library/LaunchAgents/LABEL.plist` and loads it with `launchctl bootstrap
 gui/UID`. The default label is `dev.acoz.mandalore.server`. The agent runs this
 executable with `serve --config` and the configuration's absolute path, with
-`RunAtLoad` and `KeepAlive`, logging to `~/Library/Logs/mandalore/LABEL.log`.
+`RunAtLoad` and `KeepAlive`, and `ExitTimeOut` 60, logging to
+`~/Library/Logs/mandalore/LABEL.log`. `ExitTimeOut` gives a stop 60 seconds
+between SIGTERM and SIGKILL; without it launchd gives 5, less than a clean
+stop can take. An agent installed before it gets it as
+[local.md](deploy/local.md#a-60-second-stop-for-an-existing-agent) shows.
 It checks the configuration first and refuses an existing plist. If loading
 fails it removes the plist. After loading it waits 2 seconds and reports
 `running: true` only if `launchctl print` shows the first start still running.

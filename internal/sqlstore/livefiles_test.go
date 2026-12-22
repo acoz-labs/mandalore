@@ -184,6 +184,16 @@ func TestFindingsLatch(t *testing.T) {
 			t.Fatalf("FileFindings = %v", fs)
 		}
 	})
+	t.Run("replaced between the scans", func(t *testing.T) {
+		d, path := armed(t, false)
+		os.Remove(path + "-wal")
+		betweenScans = func() { locktest.Open(t, path, "ro") }
+		t.Cleanup(func() { betweenScans = nil })
+		want := []Finding{{FileWAL, ChangeDeleted}}
+		if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
+			t.Fatalf("CheckFiles = %v, want %v", fs, want)
+		}
+	})
 	t.Run("before confirmation", func(t *testing.T) {
 		d, path := armed(t, false)
 		os.Remove(path + "-wal")

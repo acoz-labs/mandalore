@@ -72,7 +72,8 @@ It prints the plist, then asks before writing it to
 `~/Library/LaunchAgents/dev.acoz.mandalore.server.plist` and loading it with
 `launchctl bootstrap`. The agent runs `mandalore serve --config FILE` from the
 executable you ran, with `RunAtLoad` and `KeepAlive`, so launchd starts it at
-login and restarts it if it exits. Logs go to
+login and restarts it if it exits, and `ExitTimeOut` 60, so a stop gets 60
+seconds to finish cleanly before launchd kills it. Logs go to
 `~/Library/Logs/mandalore/dev.acoz.mandalore.server.log`. `--label LABEL` picks
 another label, for a second server or a test. If `serve` exits on its first
 start, for example because another process holds the port, install reports
@@ -93,6 +94,38 @@ and removes its plist. Logs stay. To move the executable or change the
 configuration path, uninstall and install again. A new version at the same path
 takes effect on the next restart:
 `launchctl kickstart -k gui/$(id -u)/dev.acoz.mandalore.server`.
+
+### A 60-second stop for an existing agent
+
+An agent installed by an earlier version has no `ExitTimeOut`, so launchd gives
+a stop 5 seconds before SIGKILL, and a clean stop can take about 20. launchd
+reads the setting only when it loads the agent. After upgrading the binary:
+
+1. Check that the server is healthy: `/healthz` isn't `fail`, and
+   `mandalore server status` shows no failing `database files` row. If it
+   does, follow [A deleted or replaced write-ahead
+   log](../server.md#a-deleted-or-replaced-write-ahead-log) first.
+2. Note the agent's options: `plutil -p
+   ~/Library/LaunchAgents/dev.acoz.mandalore.server.plist` shows its
+   `ProgramArguments` (`--config`, and `--secrets-wrapper` if it has one).
+3. Replace the agent: `mandalore server uninstall-launchd`, then
+   `mandalore server install-launchd` with those options. Or add the key in
+   place and reload it:
+
+   ```sh
+   plist=~/Library/LaunchAgents/dev.acoz.mandalore.server.plist
+   plutil -insert ExitTimeOut -integer 60 "$plist"
+   launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server
+   launchctl bootstrap gui/$(id -u) "$plist"
+   ```
+
+4. Check: `launchctl print gui/$(id -u)/dev.acoz.mandalore.server | grep
+   "exit timeout"` shows 60.
+
+The stop in step 3 still has the old 5-second limit; sending SIGTERM first
+doesn't help, since `KeepAlive` starts the server again at once. On a healthy
+server a SIGKILL there loses no acknowledged save, only the last backup upload,
+and the next start takes a fresh snapshot.
 
 On Linux, run `mandalore serve` under your service manager, or use the
 [Docker image](../server.md#docker). In a container, `loopback-trust` only

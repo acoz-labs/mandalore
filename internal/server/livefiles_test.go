@@ -375,7 +375,9 @@ func TestDatabaseFilesCleanAfterARestart(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s, _, _ := startServerUntil(t, ctx, c)
-	os.Remove(c.Signets[0].Database + "-wal")
+	if err := os.Remove(c.Signets[0].Database + "-wal"); err != nil {
+		t.Fatal(err)
+	}
 	if r := runFiles(t, s, "a"); r.State != serverdb.HealthFail {
 		t.Fatalf("%+v", r)
 	}
@@ -416,4 +418,33 @@ func TestAFailedNewKeepsTheRecords(t *testing.T) {
 	if _, err := os.Lstat(c.liveCheckFile()); !os.IsNotExist(err) {
 		t.Fatalf("a failed New left a status file: %v", err)
 	}
+}
+
+// A restart clears the alarm at once: the check runs at every start, so the
+// old failing row doesn't outlast the stop by up to a minute (#451's end to
+// end run found it did).
+func TestARestartClearsTheAlarmAtStart(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	ctx, cancel := context.WithCancel(context.Background())
+	s, _, _ := startServerUntil(t, ctx, c)
+	os.Remove(c.Signets[0].Database + "-wal")
+	if r := runFiles(t, s, "a"); r.State != serverdb.HealthFail {
+		t.Fatalf("%+v", r)
+	}
+	cancel()
+	s.wait()
+	s.Close()
+	s2, err := newServer(c, &syncBuffer{}, timing{debounce: time.Hour, upkeep: time.Hour, embedIdle: time.Hour, observe: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mark the task as run a moment ago, as a server stopped mid-minute
+	// leaves it; the start must still run it.
+	if _, err := s2.upkeep.DB.Writer.Exec(`UPDATE jobs_schedule SET next_run_at = ? WHERE task = ?`, time.Now().Add(time.Hour).UnixNano(), taskDatabaseFiles); err != nil {
+		t.Fatal(err)
+	}
+	startUntilCleanup(t, context.Background(), s2)
+	h := httptest.NewServer(s2.Handler())
+	defer h.Close()
+	eventually(t, 10*time.Second, "the alarm cleared at start", func() bool { return healthz(t, h) != serverdb.HealthFail })
 }

@@ -363,6 +363,16 @@ func (s *Server) Start(ctx context.Context) {
 			s.log.Printf("upkeep: cannot schedule %s's start-time check", g.config.Slug)
 		}
 	}
+	// A restart clears a database files alarm only once the check runs on
+	// the new files, so it runs at every start, not up to a minute later.
+	for _, task := range tasks {
+		if task.Name != taskDatabaseFiles {
+			continue
+		}
+		if err := sched.DueNow(ctx, task.Name, task.Scope); err != nil {
+			s.log.Printf("upkeep: cannot schedule the start-time database files check")
+		}
+	}
 	for _, st := range streams {
 		if err := st.ship.Start(ctx); err != nil {
 			s.log.Printf("backup %s: no snapshot at start; the loop retries", st.name)

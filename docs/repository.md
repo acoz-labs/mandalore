@@ -715,6 +715,18 @@ Document any required deviation in `docs/development.md`.
   from #289). Read a database's bytes through SQLite (`sqlite_dbpage`), and
   check locks from another process (`internal/sqlstore/locktest`): a check
   that opens the file in the test process drops the lock itself.
+- To find the files SQLite holds, list the descriptor folder by name
+  (`/dev/fd` on macOS, `/proc/self/fd` on Linux) and name each descriptor with
+  `fcntl F_GETPATH` or `readlink`, taking `fstat` before and after to skip a
+  reused number; never open `/dev/fd/N`, which reopens the database file and
+  drops its locks when closed (#450). `os.ReadDir("/dev/fd")` fails on macOS;
+  use `Open` and `Readdirnames`. A connection that may close last must be able
+  to write: a deleted WAL's saves reach the database only through a writable
+  last close, and a `mode=ro` one drops them (#451).
+- launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
+  job at once after a SIGTERM, even after `launchctl disable`; check a job's
+  limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`
+  60 from #451.
 
 ## Current delivery
 
