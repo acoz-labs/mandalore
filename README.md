@@ -17,7 +17,7 @@ fits itself from the Creed, the server's own description of what it offers
 and when to call it. If the server is unreachable, agents carry on without
 memory (fail open).
 
-The latest release is [4.0.0](docs/releases/4.0.0.md). It is the
+The latest release is [4.0.1](docs/releases/4.0.1.md). It is the
 memory-only successor to [My Friday](https://github.com/acoz-labs/my-friday);
 the [release records](docs/releases/) keep the history of 1.x and 2.x.
 
@@ -56,15 +56,15 @@ portability is not included.
 
 ## Install
 
-The [4.0.0 release notes](docs/releases/4.0.0.md#installing-400) repeat
+The [4.0.1 release notes](docs/releases/4.0.1.md#installing-401) repeat
 these install steps and the connection steps below.
 
 1. **Get `mandalore`** with the release's bootstrap, which checks the
    binary against the release's checksums before running it:
 
    ```sh
-   curl -fsSLO https://github.com/acoz-labs/mandalore/releases/download/v4.0.0/install.sh
-   sh install.sh 4.0.0
+   curl -fsSLO https://github.com/acoz-labs/mandalore/releases/download/v4.0.1/install.sh
+   sh install.sh 4.0.1
    ```
 
    Or build the server image from `packaging/server`
