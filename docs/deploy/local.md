@@ -116,8 +116,12 @@ reads the setting only when it loads the agent. After upgrading the binary:
    plist=~/Library/LaunchAgents/dev.acoz.mandalore.server.plist
    plutil -insert ExitTimeOut -integer 60 "$plist"
    launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server
+   while launchctl print gui/$(id -u)/dev.acoz.mandalore.server >/dev/null 2>&1; do sleep 1; done
    launchctl bootstrap gui/$(id -u) "$plist"
    ```
+
+   `bootout` returns before the agent is gone, and a `bootstrap` before then
+   fails with `5: Input/output error`; the loop waits for it.
 
 4. Check: `launchctl print gui/$(id -u)/dev.acoz.mandalore.server | grep
    "exit timeout"` shows 60.

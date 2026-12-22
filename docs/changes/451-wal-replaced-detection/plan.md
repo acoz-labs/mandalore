@@ -375,7 +375,9 @@ writes the key.
    `mandalore server install-launchd` with those options (install refuses
    while an agent exists). Or add the key in place with
    `plutil -insert ExitTimeOut -integer 60 ~/Library/LaunchAgents/LABEL.plist`,
-   then `launchctl bootout gui/$(id -u)/LABEL` and
+   then `launchctl bootout gui/$(id -u)/LABEL`, a wait until `launchctl
+   print` no longer finds it (a `bootstrap` before then fails with `5:
+   Input/output error`), and
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/LABEL.plist`.
 4. Check: `launchctl print gui/$(id -u)/LABEL | grep "exit timeout"` shows 60.
 
