@@ -544,8 +544,10 @@ func TestStartNoticesKeepDatabaseFilesLines(t *testing.T) {
 	s, g := firstPromptServer(t, "files-notices")
 	ctx := context.Background()
 	long := strings.Repeat("x", 200)
+	// Named to come before "database files", so a cap that cut from the
+	// last failing line would cut the database files lines first.
 	for i := range 40 {
-		s.upkeep.SetHealth(ctx, serverdb.HealthScopeServer, fmt.Sprintf("synthetic check %02d", i), serverdb.HealthFail, long, s.now().UnixNano())
+		s.upkeep.SetHealth(ctx, serverdb.HealthScopeServer, fmt.Sprintf("a synthetic check %02d", i), serverdb.HealthFail, long, s.now().UnixNano())
 	}
 	signetMsg := filesMessage([]liveFinding{{Scope: g.config.Slug, Role: roleSignet, Findings: []sqlstore.Finding{{File: sqlstore.FileWAL, Change: sqlstore.ChangeDeleted}, {File: sqlstore.FileSHM, Change: sqlstore.ChangeReplaced}}}})
 	serverMsg := filesMessage([]liveFinding{
