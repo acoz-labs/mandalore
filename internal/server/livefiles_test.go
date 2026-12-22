@@ -425,22 +425,39 @@ func TestAFailedNewKeepsTheRecords(t *testing.T) {
 // end run found it did).
 func TestARestartClearsTheAlarmAtStart(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+	if err := os.Mkdir(c.Backup.Destinations[0].Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{}
+	for _, v := range []string{c.Backup.IdentityEnv, c.Backup.SigningKeyEnv} {
+		keys[v] = os.Getenv(v)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s, _, _ := startServerUntil(t, ctx, c)
-	os.Remove(c.Signets[0].Database + "-wal")
+	if err := os.Remove(c.Signets[0].Database + "-wal"); err != nil {
+		t.Fatal(err)
+	}
 	if r := runFiles(t, s, "a"); r.State != serverdb.HealthFail {
 		t.Fatalf("%+v", r)
+	}
+	b := s.backupHealth(context.Background(), "a")
+	if err := s.upkeep.SetHealth(context.Background(), "a", taskBackup, b.State, b.Message, s.now().UnixNano()); err != nil || b.State != serverdb.HealthFail {
+		t.Fatalf("backup health: %+v %v", b, err)
 	}
 	cancel()
 	s.wait()
 	s.Close()
+	for v, value := range keys {
+		t.Setenv(v, value)
+	}
 	s2, err := newServer(c, &syncBuffer{}, timing{debounce: time.Hour, upkeep: time.Hour, embedIdle: time.Hour, observe: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Mark the task as run a moment ago, as a server stopped mid-minute
-	// leaves it; the start must still run it.
-	if _, err := s2.upkeep.DB.Writer.Exec(`UPDATE jobs_schedule SET next_run_at = ? WHERE task = ?`, time.Now().Add(time.Hour).UnixNano(), taskDatabaseFiles); err != nil {
+	// Mark the tasks as run a moment ago, as a server stopped mid-minute
+	// leaves them; the start must still run them.
+	if _, err := s2.upkeep.DB.Writer.Exec(`UPDATE jobs_schedule SET next_run_at = ? WHERE task IN (?, ?)`, time.Now().Add(time.Hour).UnixNano(), taskDatabaseFiles, taskBackup); err != nil {
 		t.Fatal(err)
 	}
 	startUntilCleanup(t, context.Background(), s2)

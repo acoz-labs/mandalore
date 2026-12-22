@@ -1407,8 +1407,9 @@ What to do, in this order:
    seconds: `docker stop --timeout 60`, or `TimeoutStopSec=60` under systemd.
    A launchd agent waits 60 seconds only if its plist sets `ExitTimeOut`
    ([launchd](#launchd)); launchd's default is 5.
-4. Start the server. Its check is clean again, and with a backup its start
-   snapshot backs the database up again, whole.
+4. Start the server. Its `database files` and `backup` checks run at start
+   and are clean again, and with a backup its start snapshot backs the
+   database up again, whole.
 
 The check reads only the server's own descriptors and the paths' metadata; it
 opens no database file. It holds one idle SQLite connection per database,
@@ -1429,7 +1430,7 @@ in flight to finish, at most 5 minutes, before they start.
 
 | Task | Interval | Scope | What it does |
 | --- | --- | --- | --- |
-| `backup` | Every minute | Each stream | Checks the thresholds below |
+| `backup` | Every minute and at every start | Each stream | Checks the thresholds below |
 | `backup snapshot` | Daily, heavy | Each stream | A new generation; the start snapshot counts as the first day's. Retention then prunes old generations |
 | `restore drill` | Weekly, heavy | Each stream | Restores each destination's latest point and compares it with the live database |
 | `database check` | Daily and at every start for a signet, weekly for `server`; heavy | Each signet, `server` | Integrity and foreign-key checks; for a signet, the whole graph validated (a write validates only the records it touches) and a rebuild-and-compare of its derived state. A graph-validation failure is counted in the message, never quoted |
@@ -1440,7 +1441,7 @@ in flight to finish, at most 5 minutes, before they start.
 | `oauth sweep` | Hourly | `server` | Prunes expired tokens, installations and enrolment links |
 | `observations` | Daily | `server` | Deletes client observations older than 90 days |
 | `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
-| `database files` | Every minute | Each signet, `server` | `fail` from the first confirmed change to a database's files under the server until it restarts ([A deleted or replaced write-ahead log](#a-deleted-or-replaced-write-ahead-log)) |
+| `database files` | Every minute and at every start | Each signet, `server` | `fail` from the first confirmed change to a database's files under the server until it restarts ([A deleted or replaced write-ahead log](#a-deleted-or-replaced-write-ahead-log)) |
 | `embedder` | Every minute | `server` | `ok` while the embedder is up (with how many items wait for vectors) or none is configured; `warn` once a configured one has been down 5 minutes, or the server refused to start it |
 | `search index` | Daily, heavy | Each signet | Checks the search index against history and FTS5's own check, rebuilding it (and warning) if either differs; optimizes FTS5; drops vectors of removed items, and of an older model once the current one covers every item |
 

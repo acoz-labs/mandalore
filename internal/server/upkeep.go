@@ -109,6 +109,9 @@ const (
 // daily and at every server start.
 const taskDatabaseCheck = "database check"
 
+// taskBackup checks each stream's backup against the thresholds.
+const taskBackup = "backup"
+
 // adoptionRunDays is how long ended adoption runs are kept; each source's
 // latest ended run stays whatever its age.
 const adoptionRunDays = 90
@@ -257,7 +260,7 @@ func (s *Server) tasks() []upkeep.Task {
 			}
 			return &upkeep.Result{State: serverdb.HealthOK, Message: "every destination passed the drill"}
 		})
-		add("backup", st.name, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.backupHealth(ctx, st.name) })
+		add(taskBackup, st.name, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.backupHealth(ctx, st.name) })
 	}
 	return out
 }
