@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -687,6 +688,11 @@ func TestBackupAddedAndRemovedAcrossRestarts(t *testing.T) {
 						t.Errorf("after %d saves the drill failed: %+v", n, r)
 					}
 				}
+				cancel()
+				s.wait()
+				// A kill leaves the files as they are with the connections
+				// open: copied once the loops have stopped, so nothing writes
+				// during the copy, and before closing, which would checkpoint.
 				var held string
 				if killed {
 					held = t.TempDir()
@@ -694,8 +700,6 @@ func TestBackupAddedAndRemovedAcrossRestarts(t *testing.T) {
 						copyFiles(t, p, filepath.Join(held, filepath.Base(p)))
 					}
 				}
-				cancel()
-				s.wait()
 				s.Close()
 				if killed {
 					for _, p := range []string{c.Signets[0].Database, c.ServerDB(), c.UpkeepDB()} {
@@ -830,9 +834,28 @@ func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 			t.Fatalf("%s's rows differ once the server has opened it", name)
 		}
 	}
+	// The saves keep pace with the backup's checkpoints, as a server's do in
+	// normal running, so a slow machine can't make the WAL outgrow its room
+	// (about 55 saves) before the shipper checkpoints: every 10 saves wait
+	// for a complete checkpoint of both databases.
+	var complete [2]atomic.Int64
+	afterShipCheckpoint = func(path string, ok bool) {
+		for k, p := range paths {
+			if ok && path == p {
+				complete[k].Add(1)
+			}
+		}
+	}
+	t.Cleanup(func() { afterShipCheckpoint = nil })
 	startUntilCleanup(t, bg, s)
 	g := s.signets["/mcp"]
 	for i := range 100 {
+		if i%10 == 0 {
+			before := [2]int64{complete[0].Load(), complete[1].Load()}
+			eventually(t, 30*time.Second, "a complete backup checkpoint of each database", func() bool {
+				return complete[0].Load() > before[0] && complete[1].Load() > before[1]
+			})
+		}
 		saveRecord(t, g, 5000+i)
 		for k := range 5 {
 			if err := s.state.SetHealth(bg, "a", "synthetic", serverdb.HealthOK, "x", int64(i*5+k)); err != nil {

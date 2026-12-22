@@ -86,6 +86,9 @@ the next write reuses the file.
   uses it for `server.db` and `openSignet` for each `signet.db`.
 - `internal/sqlstore/wal.go` (new): `FramesInUse(path)`, which counts the
   frames of the WAL's current generation by reading the `-wal` file alone.
+- `internal/server/signet.go`: besides the open option, a test hook
+  (`afterShipCheckpoint`) in the backup loop, so a test counts the shipper's
+  checkpoints by source.
 - `internal/server/droid.go`: the link queue's `Yield` waits for a checkpoint
   when the WAL holds more than 2,048 frames in use (8 MiB of 4 KiB pages).
 - `internal/backup/shipper.go`, in `NewShipper` only: it reads
@@ -245,8 +248,14 @@ without a backup, the shipper's with one. The queue never checkpoints.
   lock, so it never blocks the shipper or a save. A read racing a commit or a
   restart can miscount once; the wait reads again every 5 ms, and the worst a
   wrong count does is end one wait early or late.
-- **Idle cost: none.** With no saves the frames in use stay under the threshold
-  or stop growing, so the queue never waited in the idle runs below.
+- **Idle cost: at most one wait a run.** With no saves the frames in use stay
+  under the threshold, or stop growing and the wait ends after 100 ms. The
+  queue then doesn't wait again until something commits: a complete checkpoint
+  restarts the WAL only at the next write, so without that rule a WAL left over
+  the threshold when saves stop would cost 100 ms on every later record (found
+  in the self-review). In the idle runs below the queue never waited.
+- **A claim's run doesn't wait.** A droid's claim builds one job on the request
+  path, a few reads, too few to hold the WAL, and the claim's call stays short.
 - **The bound while the queue runs** is the threshold, plus what is written
   during one record's read, plus one commit. With the start-time database check
   switched off, so that only the queue held reads, the most frames in use at 166
@@ -414,19 +423,26 @@ each is shown to fail by breaking what it relies on.
 | 2. Bounded without a backup | `TestWALsStayBoundedWithoutABackup`: real saves with one fixed body size, and `server.db` writes. The server isn't started, so its own reads can't hold the WAL | 200 saves (about 30 MB of WAL on main) and 2,500 writes (10.3 MB on main), each WAL at most 5 MiB | Self-checkpointing is off for that database |
 | 3. The shipper stays the only checkpointer | `TestOneCheckpointerPerDatabase`: the setting on every writer and reader, 0 everywhere with a backup; 1,000 on writers and 0 on readers without | None | The decision ignores the backup, or is off |
 | 3. | `TestShipperRefusesASelfCheckpointingWriter` | None | The refusal is removed |
-| 3 and 4. Backup, restore, adding and removing | `TestBackupAddedAndRemovedAcrossRestarts`: the sequence above, by clean stops and with a kill's files. Both streams restore equal to the live databases, the drill passes, the old spool is cleared | 60 saves a step | **Regression guard:** broken by `Start` keeping the old generation instead of taking a new one |
-| 3. | `TestServersWithAndWithoutABackupOverlap`: the test drives the shipper itself and never asks it to checkpoint, so every change to the database file is the other server's checkpoint. It counts them and requires at least one | 120 saves | **Regression guard:** broken by disabling the pin and the continuity check together. The count fails if self-checkpointing is off |
+| 3 and 4. Backup, restore, adding and removing | `TestBackupAddedAndRemovedAcrossRestarts`: the sequence above, by clean stops and with a kill's files. Both streams restore equal to the live databases, the drill passes, the old spool is cleared | 20 saves a step (60 made the test 12.7 s without the race detector) | **Regression guard:** broken by a spool that is never trimmed (skipping the start-time snapshot doesn't break it: the backup loop takes one) |
+| 3. | `TestServersWithAndWithoutABackupOverlap`: the test drives the shipper itself and never asks it to checkpoint, so every change to the database file is the other server's checkpoint. It counts them and requires at least one | 120 saves | **Regression guard:** broken by releasing the pin after every seal and ignoring continuity breaks together. The count fails if self-checkpointing is off |
 | 5. A leftover WAL shrinks | `TestLeftoverWALsAreReclaimed`, no backup: beside another connection; and with two overlapping reads, where the WAL must stay after the first ends and be cut within two saves of the second ending. Server not started | WALs over 8 MiB, cut to 5 MiB or less | Self-checkpointing is off |
-| 5. | The same, nobody else connected, with and without a backup | Cut by the time the server is open | **Regression guard:** broken by holding a connection open |
+| 5. | The same, nobody else connected, with and without a backup | Cut by the time the server is open | **Regression guard:** broken by the server holding an extra connection open |
 | 5, the exception | `TestLeftoverWALWithABackupIsReusedNotGrown`: a backup, and another connection open at start. The restore must match | WALs over 8 MiB, no larger after 100 saves and 500 `server.db` writes | **Regression guard:** broken by stopping the shipper's checkpoints |
 | 6. No data loss | The leftover tests and the restart test compare every row before and after, and run the integrity check | As above | A changed row in the copied files |
-
-| 2. Bounded while the link queue runs, no backup | `TestLinkQueueWaitsForACheckpoint`: an unstarted server with 200 unlinked records runs the queue while another goroutine saves as fast as it can. A test hook lowers the threshold to 256 frames, so the test stays short. Frames in use are read after every save | Frames in use at most 1,024 (4 MiB) throughout; the PR gives the figure the same run reaches with the wait removed | The wait is removed |
-| 2 and 3. Bounded while the queue runs, with a backup | `TestLinkQueueWaitsForTheShipper`: the same with a backup. It counts checkpoints by source: the shipper's through its existing `afterCheckpoint` hook, and the writer's setting must be 0. Every WAL restart must follow a shipper checkpoint, and no wait may reach the 1 s cap | As above, and no wait to the cap | The wait is removed; or it measures the file's size, which never falls with a backup, so every wait reaches the cap |
+| 2. Bounded while the link queue runs, no backup | `TestLinkQueueWaitsForACheckpoint`: a started server's own start-time queue run over 100 unlinked records, while the test saves as fast as it can until the run ends; once with the wait and once with it removed (its threshold out of reach). A test hook lowers the threshold to 1,200 frames, above the 1,000 at which a save checkpoints. Frames in use are read after every save. It asserts what the design guarantees, not an absolute size a loaded machine could pass (plan confirmation L1) | Without the wait, at least 4 times the threshold (14,773 frames in a run); with it, most waits end with a restart and the peak is under a third of that (1,398) | The wait is removed |
+| 2 and 3. Bounded while the queue runs, with a backup | `TestLinkQueueWaitsForTheShipper`: the same run with a backup, the threshold at 300 frames (the backup loop checkpoints at every save once the file passes 4 MiB). It counts checkpoints by source: the backup loop's complete checkpoints through a hook in `deliver`; the writer's setting is 0 (`TestOneCheckpointerPerDatabase`) and the queue has none. On a 100-record signet, the shipper's checkpoints sometimes land between the queue's reads even without the wait, so a comparison with the wait removed proves nothing at this size; the measured runs cover it | Most waits end with a restart; at least one restart, and no more restarts than complete shipper checkpoints | The wait is removed; or it measures the file's size, which never falls with a backup, so no wait ends with a restart |
+| 2. Idle and claims | `TestLinkQueueWaitsOnlyWhileSomethingCommits`: 30 unlinked records, the WAL over a threshold of 1 frame, nothing saving. A claim's run, then a full run | The claim's run waits 0 times; the full run once | The skip after an idle wait is removed (one wait a record), or claims wait |
 | 2. The counter | `TestFramesInUse`: the count equals SQLite's own frame count (a checkpoint's `log` column, with automatic checkpoints off) as the WAL grows, after a restart that leaves older frames past the end, and on a missing or empty file | 3 restarts | It counts by file size, or counts the older frames |
 
 `TestWriteWaitAndSelfCheckpointCombine` covers the two settings in both orders,
 and fails on main's setters.
+
+`TestLinkQueueWaitsForACheckpoint` and `TestLinkQueueWaitsForTheShipper` run in
+`bin/ci`'s plain step (`plainBuildOnly`): under the race detector, at a load
+average over 30, the queue's start-time run didn't end within their 2 minutes
+(self-review). `TestLeftoverWALWithABackupIsReusedNotGrown` waits for a complete
+backup checkpoint of each database every 10 saves, as a server's saves are paced
+in normal running, so a slow machine can't fill the leftover WAL's room first.
 
 **One-off runs on the final code, reported in the PR:**
 

@@ -147,6 +147,7 @@ func queueUnderSaves(t *testing.T, withBackup, wait bool) queueRun {
 // that way and, against the same run with the wait removed, a peak several
 // times lower, not an absolute size a loaded machine could pass.
 func TestLinkQueueWaitsForACheckpoint(t *testing.T) {
+	plainBuildOnly(t)
 	without := queueUnderSaves(t, false, false)
 	with := queueUnderSaves(t, false, true)
 	t.Logf("without the wait: %d saves, most frames in use %d, %d restarts; with it: %d saves, most %d, %d restarts, waits %v (restarted, idle, capped)",
@@ -170,6 +171,7 @@ func TestLinkQueueWaitsForACheckpoint(t *testing.T) {
 // that read the file's size, which never falls with a backup, would never
 // end with a restart and fails the waits' check.
 func TestLinkQueueWaitsForTheShipper(t *testing.T) {
+	plainBuildOnly(t)
 	run := queueUnderSaves(t, true, true)
 	t.Logf("%d saves, most frames in use %d, %d restarts, %d complete shipper checkpoints, waits %v (restarted, idle, capped)",
 		run.saves, run.peak, run.restarts, run.shipComplete, run.ends)
@@ -178,5 +180,43 @@ func TestLinkQueueWaitsForTheShipper(t *testing.T) {
 	}
 	if run.restarts == 0 || int64(run.restarts) > run.shipComplete {
 		t.Errorf("%d restarts and %d complete shipper checkpoints; every restart must follow one", run.restarts, run.shipComplete)
+	}
+}
+
+// With the WAL over the threshold and nothing committing, a queue run
+// waits once, until nothing has grown for linkWALIdle, and then reads the
+// rest of its records without waiting again: a complete checkpoint
+// restarts the WAL only at the next write, so another wait would only pay
+// linkWALIdle per record. A claim's run, which builds one job, never waits.
+func TestLinkQueueWaitsOnlyWhileSomethingCommits(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	s, err := newServer(c, &syncBuffer{}, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	g := s.signets["/mcp"]
+	r := rand.New(rand.NewSource(446))
+	for i := range 30 {
+		saveVaried(t, g, r, i)
+	}
+	if sqlstore.FramesInUse(c.Signets[0].Database) < 2 {
+		t.Fatal("the WAL holds no frames: the test needs it over the threshold")
+	}
+	var waits atomic.Int64
+	linkWALFrames, afterWALWait = 1, func(walWaitEnd) { waits.Add(1) }
+	t.Cleanup(func() { linkWALFrames, afterWALWait = 2048, nil })
+	if _, err := g.queueLinks(bg, true); err != nil {
+		t.Fatal(err)
+	}
+	if n := waits.Load(); n != 0 {
+		t.Fatalf("a claim's run waited %d times", n)
+	}
+	began := time.Now()
+	if _, err := g.queueLinks(bg, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := waits.Load(); n != 1 {
+		t.Fatalf("a run with nothing committing waited %d times in %s; want once", n, time.Since(began))
 	}
 }

@@ -137,6 +137,15 @@ func New(c Config, logs io.Writer) (*Server, error) {
 	return newServer(c, logs, defaultTiming)
 }
 
+// shipperError names why a stream's shipper couldn't be made, without the
+// error's own text, which can hold a path.
+func shipperError(err error) string {
+	if errors.Is(err, backup.ErrSelfCheckpointing) {
+		return "its database checkpoints itself; a backup must be its only checkpointer"
+	}
+	return "cannot prepare the spool"
+}
+
 func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -245,12 +254,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite}
 			g.upkeep, g.destinations = s.upkeep, c.Backup.Destinations
 			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
-				return fail(fmt.Errorf("backup %s: cannot prepare the spool", g.config.Slug))
+				return fail(fmt.Errorf("backup %s: %s", g.config.Slug, shipperError(err)))
 			}
 		}
 		src := backup.Source{Stream: "server", Path: c.ServerDB(), Writer: state.DB.Writer}
 		if s.serverShip, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
-			return fail(errors.New("backup server: cannot prepare the spool"))
+			return fail(fmt.Errorf("backup server: %s", shipperError(err)))
 		}
 	}
 	// Under loopback-trust an IP public_url can't hold a passkey, so the

@@ -160,6 +160,7 @@ func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
 		defer s.mu.Unlock()
 		return fn()
 	}}
+	room := &walRoom{path: s.config.Database}
 	q.Yield = func() error {
 		if err := ctx.Err(); err != nil || s.server == nil {
 			return err
@@ -167,7 +168,12 @@ func (s *signet) queueLinks(ctx context.Context, fromClaim bool) (int, error) {
 		if err := s.server.yieldToLookups(ctx); err != nil {
 			return err
 		}
-		return waitForWALRoom(ctx, s.config.Database)
+		if fromClaim {
+			// A claim builds one job, a few reads: too few to hold the WAL,
+			// and the claim's call stays short.
+			return nil
+		}
+		return room.wait(ctx)
 	}
 	if fromClaim {
 		if queued, err := droid.LinkQueued(s.memory); err != nil || queued {
@@ -556,23 +562,44 @@ const (
 // afterWALWait sees how each wait ended; a test sets it.
 var afterWALWait func(walWaitEnd)
 
-// waitForWALRoom waits, as above, for room in the WAL of the database at
-// path. A count can be wrong once while a commit or restart is being
-// written; it is read again every linkWALPoll, so a wrong one only ends a
-// wait early or late.
-func waitForWALRoom(ctx context.Context, path string) error {
-	n := sqlstore.FramesInUse(path)
-	if n <= linkWALFrames {
-		return nil
-	}
-	end, err := walWait(ctx, path, n)
-	if err == nil && afterWALWait != nil {
-		afterWALWait(end)
-	}
-	return err
+// walRoom waits, as above, for room in the WAL of the database at path,
+// for one queue run.
+type walRoom struct {
+	path string
+	// settled is the frames in use when a wait last ended without a
+	// restart. While the count stays there nothing has committed, so
+	// nothing needs room and the queue doesn't wait again: after saves stop
+	// with the WAL over the threshold, a complete checkpoint restarts it
+	// only at the next write.
+	settled int64
 }
 
-func walWait(ctx context.Context, path string, n int64) (walWaitEnd, error) {
+// wait waits for room before the queue's next read. A count can be wrong
+// once while a commit or restart is being written; it is read again every
+// linkWALPoll, so a wrong one only ends a wait early or late.
+func (w *walRoom) wait(ctx context.Context) error {
+	n := sqlstore.FramesInUse(w.path)
+	if n <= linkWALFrames || n == w.settled {
+		return nil
+	}
+	end, last, err := walWait(ctx, w.path, n)
+	if err != nil {
+		return err
+	}
+	w.settled = -1
+	if end != walRestarted {
+		w.settled = last
+	}
+	if afterWALWait != nil {
+		afterWALWait(end)
+	}
+	return nil
+}
+
+// walWait waits from n frames in use until they fall, stop growing for
+// linkWALIdle, or linkWALCap passes, and returns how it ended and the last
+// count.
+func walWait(ctx context.Context, path string, n int64) (walWaitEnd, int64, error) {
 	began := time.Now()
 	grew := began
 	tick := time.NewTicker(linkWALPoll)
@@ -580,17 +607,17 @@ func walWait(ctx context.Context, path string, n int64) (walWaitEnd, error) {
 	for time.Since(began) < linkWALCap {
 		select {
 		case <-ctx.Done():
-			return walCapped, ctx.Err()
+			return walCapped, n, ctx.Err()
 		case <-tick.C:
 		}
 		switch m := sqlstore.FramesInUse(path); {
 		case m < n:
-			return walRestarted, nil
+			return walRestarted, m, nil
 		case m > n:
 			n, grew = m, time.Now()
 		case time.Since(grew) >= linkWALIdle:
-			return walIdle, nil
+			return walIdle, n, nil
 		}
 	}
-	return walCapped, nil
+	return walCapped, n, nil
 }
