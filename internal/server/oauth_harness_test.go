@@ -125,7 +125,8 @@ func (c *clock) advance(d time.Duration) {
 }
 
 // oauthEnv is a synthetic OAuth server at memory.example.com, reached over a
-// test TLS listener, with a browser for the owner and a timed agent client.
+// test TLS listener that times each request's handler, with a browser for the
+// owner and an agent client.
 type oauthEnv struct {
 	config  Config
 	server  *Server
@@ -137,8 +138,13 @@ type oauthEnv struct {
 	handler atomic.Value // http.Handler: the running server's, swapped by restart
 
 	mu      sync.Mutex
-	timings map[string][]time.Duration
+	timings map[string][]time.Duration // how long the server's handler took, by path
+	fetches map[string]int             // outbound metadata fetches by the OAuth path that made them; nil until countFetches
 }
+
+// inboundPath carries, in a served request's context, the path the test
+// client asked for, so an outbound fetch can be charged to it.
+type inboundPath struct{}
 
 func oauthConfig(t *testing.T, signets ...testfixture.ServerSignet) Config {
 	t.Helper()
@@ -165,7 +171,11 @@ func startOAuthConfig(t *testing.T, c Config) *oauthEnv {
 	e := &oauthEnv{config: c, clock: &clock{t: time.Now()}, timings: map[string][]time.Duration{}}
 	e.start(t)
 	e.tls = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		e.handler.Load().(http.Handler).ServeHTTP(w, r)
+		start := time.Now()
+		e.handler.Load().(http.Handler).ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), inboundPath{}, r.URL.Path)))
+		e.mu.Lock()
+		e.timings[r.URL.Path] = append(e.timings[r.URL.Path], time.Since(start))
+		e.mu.Unlock()
 	}))
 	t.Cleanup(e.tls.Close)
 	jar, _ := cookiejar.New(nil)
@@ -197,7 +207,7 @@ func (e *oauthEnv) restart(t *testing.T) {
 }
 
 // transport sends memory.example.com to the test listener, trusting its
-// certificate, and records how long each server path takes.
+// certificate.
 func (e *oauthEnv) transport(t *testing.T) http.RoundTripper {
 	base := e.tls.Client().Transport.(*http.Transport).Clone()
 	addr := e.tls.Listener.Addr().String()
@@ -209,16 +219,30 @@ func (e *oauthEnv) transport(t *testing.T) http.RoundTripper {
 		return dialer.DialContext(ctx, network, address)
 	}
 	t.Cleanup(base.CloseIdleConnections)
-	return roundTripper(func(r *http.Request) (*http.Response, error) {
-		start := time.Now()
-		resp, err := base.RoundTrip(r)
-		if r.URL.Host == "memory.example.com" {
-			e.mu.Lock()
-			e.timings[r.URL.Path] = append(e.timings[r.URL.Path], time.Since(start))
-			e.mu.Unlock()
-		}
-		return resp, err
+	return base
+}
+
+// countFetches counts every request the server's metadata document client
+// sends from now on, by the OAuth path whose request made it. Set the client
+// a test needs first, and call it again after a restart, whose server has a
+// client of its own.
+func (e *oauthEnv) countFetches() {
+	c := *e.server.oauth.documents.client
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	c.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		path, _ := r.Context().Value(inboundPath{}).(string)
+		e.mu.Lock()
+		e.fetches[path]++
+		e.mu.Unlock()
+		return base.RoundTrip(r)
 	})
+	e.mu.Lock()
+	e.fetches = map[string]int{}
+	e.mu.Unlock()
+	e.server.oauth.documents.client = &c
 }
 
 func (e *oauthEnv) postJSON(t *testing.T, c *http.Client, path string, body any) (*http.Response, map[string]any) {
