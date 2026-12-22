@@ -60,7 +60,7 @@ and a separate server-state database ([design](design/3.0/README.md),
 
 | Location | Responsibility |
 | --- | --- |
-| `internal/sqlstore` | Opens a Mandalore SQLite database: WAL, `synchronous=FULL`, foreign keys, one writer connection taking `BEGIN IMMEDIATE`, a read-only pool; leaves checkpoints to the backup shipper, except where a database without one (`upkeep.db`) opts in to SQLite's own; refuses another kind of database or a newer schema; upgrades forward after a `VACUUM INTO` snapshot |
+| `internal/sqlstore` | Opens a Mandalore SQLite database: WAL, `synchronous=FULL`, foreign keys, one writer connection taking `BEGIN IMMEDIATE`, a read-only pool; leaves checkpoints to the backup shipper, except where a database has none (`upkeep.db` always; `server.db` and each `signet.db` on a server without a backup) and opts in to SQLite's own; counts a WAL's frames in use for the link queue's wait; refuses another kind of database or a newer schema; upgrades forward after a `VACUUM INTO` snapshot |
 | `internal/signetdb` | `signet.db`: the schema with its append-only triggers and key guards, provenance (one `writes` row per write transaction), IDs, blobs and the blob sweep |
 | `internal/memory` (`sqlite.go`, `sqlite_engine.go`) | The 2.x engine on `signet.db`: each storage function branches to a SQLite backend that rebuilds the same 2.x objects from rows, so the 2.x rules and keyword ranking run unchanged; `record_state` and `item_ids` kept in each write's transaction; `signet check` |
 | `internal/portable` | Signet export to a versioned archive (zstd tar of a manifest, JSON Lines per table and blobs) and import into a new signet, every hash and count checked |

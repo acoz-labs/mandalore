@@ -247,7 +247,11 @@ scene) say why they change in place, and the board keeps a change log.
   - Every connection Mandalore opens to a backed-up database that can
     write sets `wal_autocheckpoint=0`, and so do its read-only ones.
     `upkeep.db` isn't backed up, so its writer in the server doesn't
-    (#445).
+    (#445), and neither do the writers of `server.db` and each
+    `signet.db` on a server without a backup (#446). One decision
+    (`Config.selfCheckpoint`) chooses SQLite or the shippers, and
+    `NewShipper` refuses a writer that checkpoints itself, so a backed-up
+    database never has two checkpointers.
   - **A pin.** The shipper keeps a read transaction open on the
     database, as Litestream does, renewed after every seal and after
     every complete checkpoint of its own. While it holds, another

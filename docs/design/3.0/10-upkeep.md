@@ -66,7 +66,16 @@ prompts are waiting (as built, they wait before starting).
 - **Its WAL (#445).** Every database opens with SQLite's autocheckpoint off,
   because the backup shipper checkpoints. `upkeep.db` has no shipper, so its
   writer alone turns it back on (`SelfCheckpoint`), with a
-  `journal_size_limit` that cuts a longer WAL when it next restarts.
+  `journal_size_limit` that cuts a longer WAL when it next restarts. A server
+  without a backup does the same for `server.db` and each `signet.db` (#446).
+- **Reads and the WAL (#446).** A read in progress keeps a checkpoint from
+  restarting the WAL, so it grows by what is saved meanwhile. The droid's link
+  queue reads each unlinked record in its own read, back to back, which kept
+  the WAL from ever restarting during a run; between records it now waits, with
+  no read open, while the WAL holds more than 2,048 frames in use, until the
+  database's own checkpoint restarts it (at most a second). It never
+  checkpoints itself. The database check is one read and stays so: its extra
+  is what is saved while it runs.
 - **Yielding** happens before a heavy task starts: it waits for tool calls
   in flight to finish, at most 5 minutes. A task that has started runs to
   the end; none of this build's heavy tasks holds the write lock for long

@@ -335,12 +335,38 @@ backup:
 | 3,000 | 234 to 248 | 0.50 to 0.55 s | 19.4 MB | 19.0 MB | 18.7 MB |
 | 9,000 | 25 | 1.33 to 1.37 s | 5.0 MB | 5.1 MB | 5.0 MB |
 | 9,000 | 190 to 200 | 1.72 to 1.81 s | 51.0 MB | 50.1 MB | 52.5 MB |
+| 10,000 | 25 | 1.83 s | | 6.4 MB | |
+| 10,000 | 168 to 188 | 2.55 to 2.66 s | 69.8 MB | 63.8 MB | |
+| 50,000 | 25 | 10.5 s | | 41.9 MB | |
+| 50,000 | 127 to 179 | 14.8 to 15.8 s | 385.1 MB | 285.7 MB | 398.0 MB |
 
-At 25 saves a second it stays within the 4 to 8 MB bound; at 200 it reaches
-about 50 MB for under 2 s, at start and once a day, and the next checkpoint after
-it ends cuts the WAL. The docs will state this as the check's extra, with the
-figure. Splitting the check would need a design of its own; this plan doesn't
-change it.
+The check's time grows with the signet, about 0.2 to 0.3 ms a record, and its
+extra is that time times what is saved meanwhile. At 25 saves a second it stays
+near the 4 to 8 MB bound up to 10,000 records and adds about 42 MB at 50,000; at
+130 to 190 a second it adds 64 to 70 MB at 10,000 records and 290 to 400 MB at
+50,000, for the 15 s the check takes, at start and once a day. The next
+checkpoint after it ends cuts the WAL. The requester accepted the check
+unchanged, with this as its stated extra; the docs give the figures. Splitting
+the check would need a design of its own.
+
+The 10,000- and 50,000-record rows ran on the prototype on main at
+`d1bbe56`, whose check is main's, in shared slots, after the plan confirmation
+asked for a larger signet.
+
+**The other long single reads** (plan confirmation L2), timed three times each
+on the same 9,000-record signet, with a vector for every item:
+
+| Read | When | Time |
+| --- | --- | --- |
+| Search index check (`searchindex.Check`), at open and in the daily index upkeep | At open, daily | 0.49 s |
+| Vector load (`loadVectors`'s query, 9,000 vectors) | At start, after the index upkeep | 0.08 s |
+| Database check, for comparison | At start, daily | 1.38 s |
+| Restore drill's comparison, one read of the live signet | Weekly, with a backup | 1.73 to 2.47 s |
+
+The drill's comparison is the longest, so the docs give both it and the check.
+The first of the three drills reported a mismatch while the server's start-time
+upkeep was still writing; the next two matched, and all three times are shown.
+None of these reads changes here.
 
 ### Latency
 

@@ -234,7 +234,7 @@ Each device needs a passkey it can use: one that syncs to it, or its own from
 another `owner enroll`.
 
 **Pages then open only at `pages_url`.** On the server's machine,
-`http://localhost:8730/p/…` goes there. A `localhost` link in an old chat
+`http://localhost:8730/c/…` goes there. A `localhost` link in an old chat
 doesn't work on another device; ask the agent for the link again. If Serve is
 down, no page opens anywhere, and agents are unaffected.
 

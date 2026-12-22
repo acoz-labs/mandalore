@@ -1145,7 +1145,9 @@ backed up: recording an upload in `server.db` would itself be the next change
 to ship. Each start begins a new generation with a snapshot, which covers
 anything written while the server was stopped. Then the server seals new
 commits about every second, uploads them, and checkpoints a database when its
-WAL passes 4 MiB or every minute. A clean stop makes one last seal and upload,
+WAL passes 4 MiB or every minute. The backup is then the only checkpointer of
+`server.db` and each `signet.db`; without a `backup` section SQLite checkpoints
+them itself ([Write-ahead logs](#write-ahead-logs)). A clean stop makes one last seal and upload,
 bounded to 10 seconds. Every object is signed with Ed25519, chained to the one
 before and encrypted with age to every recipient.
 
@@ -1383,14 +1385,6 @@ at its interval, across restarts. A task still running when it comes due again
 is skipped, not doubled. Heavy tasks run one at a time and wait for tool calls
 in flight to finish, at most 5 minutes, before they start.
 
-`upkeep.db` isn't backed up, so the backup never checkpoints it; SQLite does,
-each time its WAL (`upkeep.db-wal`) reaches 1,000 pages, about 4 MB. Up to
-4.0.0 nothing did, and that file grew until the server stopped (#445). A large
-one left by such a server shrinks when the server opens it. If another process
-has `upkeep.db` open then, it shrinks within the server's next few writes, once
-any read that process has in progress ends; until then it stays large. Never
-delete the file yourself: it holds committed state.
-
 | Task | Interval | Scope | What it does |
 | --- | --- | --- | --- |
 | `backup` | Every minute | Each stream | Checks the thresholds below |
@@ -1434,6 +1428,42 @@ minutes before 3.6); the log shows it. The adoption-sources threshold (3 runs) i
 fixed. Health reaches agents through `signet_status`
 and the session-start lines of `memory_context` ([the 3.0
 tools](interface.md#the-30-mcp-tools)).
+
+### Write-ahead logs
+
+Each database's write-ahead log (WAL: `signet.db-wal`, `server.db-wal`,
+`upkeep.db-wal`) is checkpointed, by one checkpointer only. With a `backup`
+section the backup checkpoints `server.db` and each `signet.db`. Otherwise, and
+always for `upkeep.db`, which isn't backed up, SQLite does, each time a WAL
+reaches 1,000 pages, about 4 MB. A WAL normally stays at 4 to 8 MB.
+
+- **A read in progress holds the WAL**, so it grows by whatever is saved while
+  the read lasts, until the next checkpoint after it ends. The longest are the
+  database check, at every start and daily, and with a backup the weekly
+  restore drill's comparison: on a 9,000-record signet, 1.4 s and 1.7 to 2.5 s.
+  The check takes about 1.8 s at 10,000 records and 10.5 s at 50,000, up to
+  16 s under heavy saving. At 25 saves a second it adds about 6 MB at 10,000
+  records and 42 MB at 50,000; at 130 to 190 saves a second, 64 to 70 MB and
+  290 to 400 MB.
+- **The droid's link queue waits for room.** It reads each unlinked record in
+  turn, at every start and hourly. Between records it waits, at most a second,
+  while the WAL holds more than 8 MiB, so a checkpoint can cut it.
+- **Up to 4.0.0 these WALs grew until the server stopped**: `upkeep.db`'s
+  always (#445), and `server.db`'s and every `signet.db`'s on a server without
+  a `backup` section (#446), by about 150 KB a save.
+
+A large WAL left by such a server shrinks when the server opens it, if no
+other process has the database open. If one does:
+
+- **Without a backup**, it shrinks within the server's next few writes, once any
+  read that process has in progress ends.
+- **With a backup** (`server.db` and each `signet.db`), it isn't cut while the
+  server runs: only the backup checkpoints them, and it never cuts the file. It
+  is reused without growing. While it is over 4 MiB, the server checkpoints
+  that database every second instead of every minute, even when idle. A clean
+  stop with nothing else connected clears it.
+
+Never delete a WAL yourself: it holds committed state.
 
 ### The Creed and what the server observes
 
