@@ -92,10 +92,14 @@ anything else there runs, once every database is open; nothing reopens a
 database after that until the stop.
 
 **The detection connection (one per database).** Arming opens one dedicated
-read-only connection per database, through SQLite, outside the pools, runs one
-read on it so SQLite has `D`, `D-wal` and `D-shm` open for it, and holds it for
-the server's life. It is never taken from or given back to a pool and never
-reopened; it closes, through SQLite, only at the stop. Because of it:
+connection per database, through SQLite, outside the pools, runs one read on
+it so SQLite has `D`, `D-wal` and `D-shm` open for it, and holds it for the
+server's life. It is never taken from or given back to a pool and never
+reopened; it closes, through SQLite, only at the stop. It is opened as the
+reader pool's connections are, read-write with `query_only(1)`, not with
+`mode=ro`: a connection opened read-only can't checkpoint, so if it closed
+last it would drop a deleted WAL's frames (see "Close order" below). Because
+of it:
 
 - SQLite never deletes the WAL while the server runs (it deletes it only when
   the process's last connection closes), so the identity of each of the three
@@ -107,6 +111,29 @@ reopened; it closes, through SQLite, only at the stop. Because of it:
 - The check never needs a new connection. A new connection after a deletion
   fails its first read (`disk I/O error`, 522) and leaves a new, empty `-wal`
   at the path, which would hide the deletion.
+
+**No read transaction between scans.** Each run's read is one statement in
+autocommit mode, its rows read to the end and closed, so the connection holds
+no read transaction when the run ends. A held read would pin the WAL at its
+point and stop it from restarting, which would undo #446's bound on the WAL.
+No `BEGIN` is ever issued on it.
+
+**Close order.** SQLite copies a WAL into its database, a deleted WAL
+included, only when the process's last connection to that database closes,
+and only if that connection can write. The plan review measured it with the
+pinned driver on macOS and Linux: a writer and a `mode=ro` connection, 5
+saves, the WAL deleted, 5 more saves, then a clean close of both. With the
+read-only connection last, nothing was kept, not even the table made before
+the deletion; with it first, 10 of 10. So `sqlstore.DB.Close` closes the
+detection connection first, before the reader and writer pools. Every stop
+path closes a database through that method, so no caller can get the order
+wrong: a clean stop after a signal, a failed start after `Start` (the
+listener can't bind, `serve` then calls `Server.Close`), and a failed open
+inside `New`, which has no detection connection yet since arming comes later.
+Opening it read-write, as above, is the second guard. The other `mode=ro`
+connection the server keeps on a live database, the shipper's pin, already
+closes before the pools: `Server.Close` closes each shipper before its
+database.
 
 Opening it is the only open the detection makes, once, at arming, through
 SQLite: the unix VFS defers closing a database descriptor while the process
@@ -328,18 +355,27 @@ recent saves.
 
 **Existing installs** keep the old agent until they replace it, since launchd
 reads a job's settings only when it loads it. The docs (`docs/deploy/local.md`,
-`docs/server.md`'s launchd section) and the next release's notes say how:
+`docs/server.md`'s launchd section) and the next release's notes say how. The
+steps come after upgrading to the version that carries this change: only that
+version's health check can see this fault, and only its `install-launchd`
+writes the key.
 
 1. Check the server is healthy: `/healthz` isn't `fail`, and `server status`
    shows no failing `database files` row. If it does, follow "A deleted or
    replaced write-ahead log" instead, and do this afterwards.
-2. Replace the agent: `mandalore server uninstall-launchd`, then
-   `mandalore server install-launchd` with the same options (install refuses
-   while an agent exists). Or add the key to the plist by hand, then
-   `launchctl bootout` and `launchctl bootstrap` it.
-3. Check: `launchctl print gui/$(id -u)/LABEL | grep "exit timeout"` shows 60.
+2. Note the agent's current options before removing it: they are its
+   `ProgramArguments`, shown by `plutil -p
+   ~/Library/LaunchAgents/LABEL.plist` or `launchctl print
+   gui/$(id -u)/LABEL` (`--config`, and `--secrets-wrapper` if it has one).
+3. Replace the agent: `mandalore server uninstall-launchd`, then
+   `mandalore server install-launchd` with those options (install refuses
+   while an agent exists). Or add the key in place with
+   `plutil -insert ExitTimeOut -integer 60 ~/Library/LaunchAgents/LABEL.plist`,
+   then `launchctl bootout gui/$(id -u)/LABEL` and
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/LABEL.plist`.
+4. Check: `launchctl print gui/$(id -u)/LABEL | grep "exit timeout"` shows 60.
 
-The stop in step 2 still runs under the old 5-second limit. Sending SIGTERM
+The stop in step 3 still runs under the old 5-second limit. Sending SIGTERM
 first and waiting doesn't avoid that: `KeepAlive` starts the server again at
 once (a throwaway agent had a new process within 3 seconds, and
 `launchctl disable` didn't stop the restart), so the `bootout` would stop the
@@ -446,7 +482,7 @@ and leave the stop to the owner? They chose the alarm only.
    start-notice rank and the status file.
 4. `server status`'s gate.
 5. The launchd key and its docs.
-6. The end-to-end runs under Proof 8 on the built binary, macOS and Linux.
+6. The end-to-end runs under Proof 9 on the built binary, macOS and Linux.
 7. Docs, self-review against `REVIEW.md` with its security pass, and
    `bin/ci` with each race step's time read. If `internal/server`'s halves pass
    about 450 s, its new tests go to a third step, as #407 and #433 split them.
@@ -459,7 +495,7 @@ and leave the stop to the owner? They chose the alarm only.
   ever deleting the WAL while the server runs, and arming comes after the
   startup opens that do delete it. Every other rule is about a file the
   process holds open right now, and a finding must be seen twice before it
-  latches. Proof 5 runs every path that touches these files.
+  latches. Proof 6 runs every path that touches these files.
 - **A descriptor number reused mid-scan** could pair one file's path with
   another's identity. The before-and-after `fstat` and the second scan both
   have to agree.
@@ -467,15 +503,17 @@ and leave the stop to the owner? They chose the alarm only.
   descriptor folder, and calls `fstat`, `fcntl(F_GETPATH)`, `readlink` and
   `lstat`. Proof 1 checks the lock from another process after every run, with
   a control that must drop it.
-- **The detection connection holds a read snapshot only during its one read
-  per run,** so it never holds the WAL back from a checkpoint between runs.
+- **The detection connection could pin the WAL or lose saves at the stop.**
+  It holds no read transaction between runs (Proof 5 checks the WAL still
+  restarts), and it closes first and can checkpoint if it ever closes last
+  (Proof 2's close-order tests).
 - **The shipper's comparison could refuse a healthy poll.** It compares fixed
   identities, so it refuses only if a file really changed; a refused poll is
   retried by the next one.
 - **The shipper's pause** leaves the backup behind until a restart, which it is
   anyway: the deleted WAL was never shipped.
 - **Overlay and shared-folder filesystems** in containers report inodes
-  through another layer. Proof 7 covers the container's own filesystem, a named
+  through another layer. Proof 8 covers the container's own filesystem, a named
   volume, and a folder shared from the host.
 - **Security (risky: stored data).** No network path, secret or permission
   changes. The status file holds a time and fixed words, no path
@@ -509,6 +547,14 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
      finding;
    - `locktest.UnguardedClose` after the lock is dropped in-process, so a real
      SQLite deletes the WAL as in step 0.
+   - **The close order keeps the saves.** In `internal/sqlstore`: arm, save, delete
+     the WAL, save more, then `DB.Close`; reopening must count every save. The
+     same with the detection connection made to close last must lose them, so
+     the test can tell the orders apart. In `internal/server`, the same count
+     through each clean-stop path the server has: a stop after `Start` (what a
+     SIGTERM leads to), a failed start after `Start` (the listener's address
+     already taken), and a failed `New` after some databases opened. Each
+     with a backup section and without.
 3. **The alarm latches** (`internal/server`), on a signet, `server.db` and
    `upkeep.db`:
    - after confirmation, a new `-wal` made at the path (by another process, as
@@ -529,7 +575,15 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
    close other programs, SIGTERM and 60 seconds, and the docs section's name.
    `Status` with a status file that names a finding, written as a crashed
    server would leave it, says "the server reported at TIME".
-5. **No false alarm** (acceptance 4). The check runs between and during each
+5. **The WAL still resets with detection running** (#446), with a backup
+   section and without: under steady saves for several checkpoint rounds,
+   with the task's interval shortened, the WAL's header salts change (a
+   restart) and its frames in use (`sqlstore.FramesInUse`) stay under the
+   bound #446's tests use. Directly after a run, `PRAGMA
+   wal_checkpoint(TRUNCATE)` on the writer completes (busy 0, every frame
+   copied), which a read transaction left open on the detection connection
+   would prevent.
+6. **No false alarm** (acceptance 4). The check runs between and during each
    of these, and must find nothing:
    - `internal/sqlstore`: checkpoints `PASSIVE`, `FULL`, `RESTART` and
      `TRUNCATE`; a self-checkpointing writer cutting its WAL at the size limit;
@@ -546,16 +600,16 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
      saves, the daily snapshot task, the drill task, `server status`, a
      restart, and a server started on a restored signet. Every `database files`
      row is `ok`.
-6. **The shipper keeps another process's commits out** (`internal/backup`).
+7. **The shipper keeps another process's commits out** (`internal/backup`).
    With the stream marked after its own checkpoint, a new WAL holding valid
    commits from another process is put at the path; the shipper refuses, and
    the restored stream doesn't hold those commits. It must fail on main's
    shipper.
-7. **Both platforms.** The `sqlstore` and `backup` tests, and the new server
+8. **Both platforms.** The `sqlstore` and `backup` tests, and the new server
    tests, also run with `go test -race` in the development container. The
    container run covers the container's filesystem, a named volume, and a
    folder shared from the host.
-8. **End to end on the built binary** (acceptance 1 to 3), macOS here and
+9. **End to end on the built binary** (acceptance 1 to 3), macOS here and
    Linux in a container, 3 runs a case, on servers with and without a backup.
    The server takes saves; then `rm` of the WAL, or a new file moved over it,
    for each of the three databases. The script polls `/healthz` every second
@@ -568,13 +622,13 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
    after restart), and the restarted server's check is `ok`: the remedy the
    message gives works. #450's old `sqlite3` can't delete the WAL on main any
    more, since the lock now holds; the `UnguardedClose` test stands in for it.
-9. **The launchd agent waits 60 seconds.** The plist test covers the key.
+10. **The launchd agent waits 60 seconds.** The plist test covers the key.
    On this Mac, `server install-launchd --label` with a throwaway label shows
    `exit timeout = 60` in `launchctl print`, and `uninstall-launchd` removes
    it; the real service is never touched. The existing-install steps run on a
    throwaway agent first written without the key, and an idle server's clean
    stop time is recorded.
-10. `bin/ci` passes, with each race step's time recorded, and `govulncheck`
+11. `bin/ci` passes, with each race step's time recorded, and `govulncheck`
    finds nothing new.
 
 ## Rollback
