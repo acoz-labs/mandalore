@@ -58,11 +58,21 @@ the next write reuses the file.
   on a server that wasn't started and 5,706,232 on a started one; 7.1 MB in the
   plan review. The docs will say 4 to 8 MB.
 - **A read in progress adds whatever is written while it lasts.** So does a run
-  of short reads with no gap between them. Two things in the server do this:
-  the database check, at every start and daily, and the droid link queue, at
-  every start and hourly, which reads each unlinked record in turn. With 3,000
-  unlinked records and about 37 saves a second, the queue ran for 36 s and the
-  WAL peaked at 22,828,952 bytes. It was back at 4 MiB when the queue ended.
+  of short reads with no gap between them, which keeps a reader one save
+  behind every checkpoint, so the WAL never restarts. The droid link queue does
+  this: at every start and hourly it reads each unlinked record in its own
+  read, back to back. Unchanged, its WAL peak grows with the backlog and the save
+  rate without limit (past 3 GiB in the runs below, where they were stopped). This change makes the queue
+  wait for a checkpoint between records; see The link queue waits.
+- **The database check is one read**, at every start and daily. It adds what is
+  written while it runs, the same on main as with this change; see The database
+  check.
+- **No other run of back-to-back reads.** A sweep of the server's background
+  work found the link queue only. The other long single reads are the search
+  index's daily upkeep and its vector load, the index check at open, and the
+  weekly restore drill's comparison, which holds one read of the live database
+  for the whole comparison. Each adds what is written while it runs, as the
+  check does, and none is a back-to-back run the wait could break up.
 
 ## Files that change
 
@@ -74,11 +84,16 @@ the next write reuses the file.
 - `internal/server/config.go`, `server.go`, `signet.go`: the one decision,
   `Config.selfCheckpoint()`, true when there is no `backup` section. `newServer`
   uses it for `server.db` and `openSignet` for each `signet.db`.
+- `internal/sqlstore/wal.go` (new): `FramesInUse(path)`, which counts the
+  frames of the WAL's current generation by reading the `-wal` file alone.
+- `internal/server/droid.go`: the link queue's `Yield` waits for a checkpoint
+  when the WAL holds more than 2,048 frames in use (8 MiB of 4 KiB pages).
 - `internal/backup/shipper.go`, in `NewShipper` only: it reads
   `PRAGMA wal_autocheckpoint` on the writer it is given and refuses anything
   but 0.
 - Tests: `internal/server/upkeep_wal_test.go`, renamed `wal_test.go` and
-  extended; `internal/sqlstore/sqlstore_test.go`;
+  extended; `internal/server/droid_wal_test.go` (new);
+  `internal/sqlstore/sqlstore_test.go`; `internal/sqlstore/wal_test.go` (new);
   `internal/backup/backup_test.go`; `internal/backup/upgrade_drill_test.go`,
   whose two raw writers have SQLite's default of 1,000 and must set 0 to pass
   the new refusal.
@@ -191,6 +206,133 @@ databases with 10 MB WALs:
   saves, and all 7 were cut while the queue was still running. With the queue switched off, the two slowest of 100 were cut on the
   seventh save.
 
+### The link queue waits
+
+**Between records, when the WAL holds more than 2,048 frames in use, the queue
+waits, holding no read, until the WAL restarts.** The checkpoint that lets it
+restart is whichever one the database already has: a save's own checkpoint
+without a backup, the shipper's with one. The queue never checkpoints.
+
+- **It stops waiting** as soon as the frames in use fall (the WAL restarted),
+  once they haven't grown for 100 ms (nothing is committing, so nothing needs
+  room), or after 1 s at most.
+- **Why wait rather than checkpoint.** With a backup the shipper must stay the
+  only checkpointer: it seals frames before any checkpoint may pass them, and a
+  checkpoint from elsewhere is what its pin and continuity checks exist to
+  survive, not something to add on purpose. Without a backup, a save's own
+  checkpoint already does the work once nothing holds a read. One rule covers
+  both, and the queue never needs the writer or the signet's lock to make room.
+- **Frames in use, not file size.** With a backup the file is never cut, so its
+  size stays at its high-water mark and a size check would wait to the cap
+  before every record. `FramesInUse` counts frames from the first while each
+  frame's salts equal the WAL header's. A restart writes new salts, so frames
+  from before it stop counting at once. It finds the end with a binary search
+  over frame headers, about 20 reads of 24 bytes. In a prototype its count
+  equalled SQLite's own count of frames in the log at every point sampled.
+- **Why not the shipper's `walEnd`.** It checks every frame's checksum from the
+  start, which reads the whole WAL: before each record, that could be gigabytes.
+  The shipper needs the checksums, as it ships those frames; the wait only needs
+  a count. So the counter goes in `sqlstore`, and `internal/backup` keeps only
+  the `NewShipper` refusal.
+- **Reading the `-wal` file can't drop a lock SQLite holds.** POSIX `fcntl`
+  locks belong to the process and the file, and closing any descriptor of that
+  file releases them, which is #450's bug for the database file. SQLite never
+  locks the `-wal` file. It locks the database file (`unixLock` in
+  `os_unix.c`) and the `-shm` file: the WAL's read and write locks
+  (`walLockShared`, `walLockExclusive` in `wal.c`) go through
+  `sqlite3OsShmLock` to `unixShmSystemLock`, which locks the `-shm`
+  descriptor. The counter opens only the `-wal` file, read-only, and takes no
+  lock, so it never blocks the shipper or a save. A read racing a commit or a
+  restart can miscount once; the wait reads again every 5 ms, and the worst a
+  wrong count does is end one wait early or late.
+- **Idle cost: none.** With no saves the frames in use stay under the threshold
+  or stop growing, so the queue never waited in the idle runs below.
+- **The bound while the queue runs** is the threshold, plus what is written
+  during one record's read, plus one commit. With the start-time database check
+  switched off, so that only the queue held reads, the most frames in use at 166
+  to 176 saves a second were 4,528 to 5,642 (18.7 to 23.2 MB), with and without
+  a backup, over 4 minutes each. Main, in the same conditions, reached 781,855
+  (3.2 GB) in 2m10s. At 25 saves a second the whole run, check included, stayed
+  at 8.9 to 20.8 MB. The higher peaks in the table at 200 saves a second
+  (36 to 71 MB) are the database check's: the frames it holds stay in use until
+  the next restart after it ends.
+
+**Measured** on a prototype on main at `d1bbe56`, with synthetic signets of
+3,000 and 9,000 unlinked records, the queue started with the server, and steady
+saves. Each case ran in its own process, at most 12 minutes, beside other
+jobs' checks. "Main" is the prototype with self-checkpointing and the wait both
+off. "Restarts" counts changes of the WAL header's salts.
+
+| Backlog | Saves/s | Backup | Build | Queue | Records/s | Peak WAL | Restarts | Shipper checkpoints (complete) | Waits (to the cap), time waiting |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3,000 | 25 | No | Main | 2m13s | 22.5 | 532.1 MB | 1 | – | – |
+| 3,000 | 25 | No | Self-checkpoint, no wait | 2m00s | 25.1 | 77.1 MB | 22 | – | – |
+| 3,000 | 25 | No | **This change** | 2m02s | 24.5 | **8.9 MB** | 61 | – | 41 (0), 2.7 s |
+| 3,000 | 25 | Yes | Main | 2m01s | 24.9 | 16.7 MB | 342 | 3,132 (1,155) | – |
+| 3,000 | 25 | Yes | **This change** | 2m03s | 24.4 | **15.9 MB** | 306 | 3,162 (1,345) | 2 (0), 0.1 s |
+| 3,000 | 248 | No | Main | stopped at 3 GiB after 1m25s, 879 done | 10.3 | 3.2 GB | 1 | – | – |
+| 3,000 | 244 | No | Self-checkpoint, no wait | stopped at 3 GiB after 1m27s, 1,140 done | 13.1 | 3.2 GB | 1 | – | – |
+| 3,000 | 233 | No | **This change** | not done in 12 min, 2,726 done | 3.8 | **36.8 MB** | 1,597 | – | 1,597 (0), 59.8 s |
+| 3,000 | 82 | Yes | Main | 3m23s | 14.8 | 1.81 GB | 3 | 4,543 (831) | – |
+| 3,000 | 81 | Yes | **This change** | 3m37s | 13.9 | **12.2 MB** | 292 | 4,536 (1,087) | 288 (0), 11.1 s |
+| 9,000 | 25 | No | Main | not done in 12 min, 4,569 done | 6.3 | 2.75 GB | 1 | – | – |
+| 9,000 | 25 | No | Self-checkpoint, no wait | not done, 7,610 done | 10.6 | 2.69 GB | 1 | – | – |
+| 9,000 | 25 | No | **This change** | not done, 7,317 done | 10.2 | **17.7 MB** | 308 | – | 307 (1), 20.5 s |
+| 9,000 | 25 | Yes | Main | not done, 5,450 done | 7.6 | 1.35 GB | 13 | 16,143 (2,173) | – |
+| 9,000 | 25 | Yes | **This change** | not done, 5,677 done | 7.9 | **20.8 MB** | 314 | 17,054 (3,010) | 306 (1), 15.3 s |
+| 9,000 | 163 | No | Main | stopped at 3 GiB after 2m09s, 452 done | 3.5 | 3.2 GB | 1 | – | – |
+| 9,000 | 183 | No | Self-checkpoint, no wait | stopped at 3 GiB after 1m54s, 717 done | 6.3 | 3.2 GB | 1 | – | – |
+| 9,000 | 207 | No | **This change** | not done in 12 min, 1,901 done | 2.6 | **71.1 MB** | 1,410 | – | 1,414 (2), 65.6 s |
+| 9,000 | 67 | Yes | Main | stopped at 3 GiB after 5m18s, 2,303 done | 7.2 | 3.2 GB | 1 | 6,244 (678) | – |
+| 9,000 | 76 | Yes | **This change** | not done in 12 min, 3,809 done | 5.3 | **36.1 MB** | 835 | 14,313 (1,735) | 835 (1), 43.0 s |
+| 3,000 | 0 | No | Self-checkpoint, no wait | 1m08s | 44.3 | 15.8 MB | 1 | – | – |
+| 3,000 | 0 | No | **This change** | 1m06s | 45.5 | 15.8 MB | 1 | – | 0 |
+| 3,000 | 0 | Yes | Main | 1m07s | 44.8 | 12.1 MB | 2 | 4 (4) | – |
+| 3,000 | 0 | Yes | **This change** | 1m10s | 42.8 | 9.9 MB | 2 | 4 (4) | 0 |
+
+- **With a backup, the shipper's checkpoint does the cutting.** The writer's
+  automatic checkpoint is 0 (refused otherwise) and the queue makes none, so
+  every restart in those rows followed a shipper checkpoint. At 9,000 records
+  and 25 saves/s the WAL restarted 13 times on main and 314 times with the wait,
+  from about the same number of shipper checkpoints: on main nearly all of them
+  found the queue's reader in the way.
+- **With a backup the test couldn't reach 200 saves a second**: its saving loop
+  reached 67 to 82 saves a second, as each save also nudges the shipper.
+- **Throughput.** At 25 saves/s the queue is as fast or faster with the wait,
+  because reads slow down as the WAL grows. At 200 saves/s and more it is two to
+  three times slower than main managed before main's WAL passed 3 GiB, as it
+  gives way to about 230 checkpoints a minute; saves weren't slowed (233 a
+  second against 248). Sustained, that rate is about 20 million saves a day.
+- **The idle rows' 15.8 MB is a file size, not frames in use**: the queue's own
+  inserts grew the file before the first restart, and the wait, reading frames
+  in use, never waited.
+- **The cost of a record's read.** The prototype's records cost about 22 ms each
+  in the queue with no saves (3,000 in 66 s); the plan review's cost about 72 ms,
+  because a small vocabulary gives each record more candidates. Real signets
+  sit between, and the wait doesn't depend on the cost: a slower record only adds
+  its own read time's writes to the bound. The proof's one-off runs use both
+  vocabularies.
+
+### The database check
+
+One read transaction validates the whole record graph, so it can't wait between
+parts without validating a graph no single moment had. Its WAL peak is what is
+written while it runs, the same on main and with this change, with and without a
+backup:
+
+| Records | Saves/s | Check took | Peak WAL, main | Peak WAL, this change (no backup) | This change, backup |
+| --- | --- | --- | --- | --- | --- |
+| 3,000 | 23 | 0.48 s | 1.7 MB | 1.6 MB | 1.6 MB |
+| 3,000 | 234 to 248 | 0.50 to 0.55 s | 19.4 MB | 19.0 MB | 18.7 MB |
+| 9,000 | 25 | 1.33 to 1.37 s | 5.0 MB | 5.1 MB | 5.0 MB |
+| 9,000 | 190 to 200 | 1.72 to 1.81 s | 51.0 MB | 50.1 MB | 52.5 MB |
+
+At 25 saves a second it stays within the 4 to 8 MB bound; at 200 it reaches
+about 50 MB for under 2 s, at start and once a day, and the next checkpoint after
+it ends cuts the WAL. The docs will state this as the check's extra, with the
+figure. Splitting the check would need a design of its own; this plan doesn't
+change it.
+
 ### Latency
 
 About one save in 27 now includes a checkpoint; the median save doesn't change.
@@ -221,12 +363,21 @@ a run, with no other test suite running. Times are in milliseconds.
 2. `backup`: `NewShipper`'s refusal, its test, and the two raw writers.
 3. The open option and the server's decision, with the bound, restart and
    leftover-WAL tests.
-4. The docs and the lesson.
-5. Remove or break each piece in turn, one at a time in a worktree of its own,
+4. `FramesInUse` and the link queue's wait, with their tests.
+5. The docs, the lesson, and #446's entry in `docs/releases/unreleased.md`.
+6. Remove or break each piece in turn, one at a time in a worktree of its own,
    and record which test fails.
-6. If the fix for #450 (`Shipper.Start`'s read of the live database) merges
-   first, rebase onto it and rerun the backup and restore proof. This PR changes
-   nothing there.
+7. The fix for #450 merged before this plan's second revision, and the branch
+   and the prototype now sit on it. Its fix changes how `Shipper.Start` reads the
+   live database: through `sqlite_dbpage`, inside its read transaction. This PR
+   changes nothing there, but the exception depends on that read. So these run
+   on a head that contains #450, and again on the rebased head whenever main
+   moves before merge; each rebased head goes back for review:
+   - the full `internal/backup` suite and the server's backup tests;
+   - `TestLeftoverWALWithABackupIsReusedNotGrown`;
+   - `TestServersWithAndWithoutABackupOverlap` and `TestLeftoverWALsAreReclaimed`;
+   - the kill run at 400 MB or more of distinct pages;
+   - a restore drill.
 
 ## Risks
 
@@ -238,6 +389,13 @@ a run, with no other test suite running. Times are in milliseconds.
 - **The bound isn't absolute.** Large commits and reads both raise it; see The
   bound. The docs will say so.
 - **A checkpoint now runs inside some saves**; see Latency.
+- **The link queue is slower under heavy saving.** At 200 saves a second and
+  more it ran two to three times slower than main did before main's WAL passed
+  3 GiB. A slower queue only delays link suggestions; at 25 saves a second it
+  was as fast or faster.
+- **The wait miscounts.** A count read during a commit or a restart can be wrong
+  once. It can only end a wait early or late, never change the database, and
+  each wait ends within 1 s.
 - **A reader of the docs deletes a WAL by hand.** `docs/server.md` already warns
   against it for `upkeep.db`; the warning will cover all three.
 - **Test time.** `internal/server`'s race steps run at 313 to 347 s of a 600 s
@@ -263,6 +421,10 @@ each is shown to fail by breaking what it relies on.
 | 5, the exception | `TestLeftoverWALWithABackupIsReusedNotGrown`: a backup, and another connection open at start. The restore must match | WALs over 8 MiB, no larger after 100 saves and 500 `server.db` writes | **Regression guard:** broken by stopping the shipper's checkpoints |
 | 6. No data loss | The leftover tests and the restart test compare every row before and after, and run the integrity check | As above | A changed row in the copied files |
 
+| 2. Bounded while the link queue runs, no backup | `TestLinkQueueWaitsForACheckpoint`: an unstarted server with 200 unlinked records runs the queue while another goroutine saves as fast as it can. A test hook lowers the threshold to 256 frames, so the test stays short. Frames in use are read after every save | Frames in use at most 1,024 (4 MiB) throughout; the PR gives the figure the same run reaches with the wait removed | The wait is removed |
+| 2 and 3. Bounded while the queue runs, with a backup | `TestLinkQueueWaitsForTheShipper`: the same with a backup. It counts checkpoints by source: the shipper's through its existing `afterCheckpoint` hook, and the writer's setting must be 0. Every WAL restart must follow a shipper checkpoint, and no wait may reach the 1 s cap | As above, and no wait to the cap | The wait is removed; or it measures the file's size, which never falls with a backup, so every wait reaches the cap |
+| 2. The counter | `TestFramesInUse`: the count equals SQLite's own frame count (a checkpoint's `log` column, with automatic checkpoints off) as the WAL grows, after a restart that leaves older frames past the end, and on a missing or empty file | 3 restarts | It counts by file size, or counts the older frames |
+
 `TestWriteWaitAndSelfCheckpointCombine` covers the two settings in both orders,
 and fails on main's setters.
 
@@ -279,9 +441,19 @@ and fails on main's setters.
 - **The uncut WAL:** at least 32 started servers. For each WAL not cut within two
   saves, record whether the link queue, the database check or another read was in
   progress. It passes if later saves cut every one and each had such a read.
-- **Latency:** at least three runs each of main and the change, 1,000 saves a run.
-  Log every save over 100 ms with whether it checkpointed. If such saves occur
-  only with the change, they are explained before merge.
+- **The link queue:** the table in The link queue waits, again on the final
+  code: backlogs of 3,000 and 9,000, at 25 saves a second and the fastest the
+  test sustains, with and without a backup, main against the change, with the
+  prototype's vocabulary and the plan review's small one. It passes if, with the
+  start-time database check switched off, the change's frames in use never pass
+  8,192 (32 MiB, four times the threshold) with either vocabulary, and with a
+  backup every restart follows a shipper checkpoint. Records a second and queue time go in the PR for both builds.
+- **The database check:** its table again on the final code.
+- **Latency:** at least 6,000 saves on each of main and the change, in runs of
+  under 10 minutes each with no other heavy check running. It passes if the
+  change has no more saves over 100 ms than main. Every save over 100 ms on the
+  change that ran a checkpoint is logged with that checkpoint's page count and
+  time.
 
 `bin/ci`, `bin/check-current-docs`, `bin/sdlc check` and `govulncheck` must
 pass. The independent verifier should repeat the growth run, and the
