@@ -196,13 +196,19 @@ times slower.
 - **Snapshots are slower.** In the spike, 1,050 MiB took 1.5 s against 0.7 s on
   macOS, and 4.7 s against 1.0 s in a Linux container. Saves aren't held
   meanwhile, since the write lock is already released, but new segments wait
-  for the snapshot, as today. The PR gives before and after figures from
-  `TestMeasureSnapshotLock`.
+  for the snapshot, as today. `TestSnapshotPastOneGiBIsTheFile` times both
+  reads on the same 1.1 GiB database on a quiet machine: 0.64 s per GiB
+  against 0.16 s on macOS, and 0.72 s against 0.31 s in a Linux container.
 - **Start and stop get slower by the same amount.** The server takes each
   stream's snapshot before it serves, and the final poll at a stop can start
   one inside its 10-second budget. At 1 GiB on Linux, start waits about 4 s
   longer per stream.
-- **Memory.** One copy of the database, as today; the buffer is sized once.
+- **Memory.** One copy of the database, as today, plus garbage: the driver
+  returns each page in a slice of its own, so the read alone peaked near twice
+  the database's size (found in the code's self-review). The read collects
+  garbage every 64 MiB, which keeps the peak near the database's size plus
+  64 MiB at about the same speed (on a 301 MiB database: 365 MiB against 598
+  MiB). The PR records the figure past 1 GiB.
 - **The page above 1 GiB that SQLite reserves for locks** reads as zeros
   whatever the file holds. SQLite never stores data there, and the spike's
   file, which is past that point, was identical.
@@ -233,7 +239,8 @@ times slower.
      no assertion. Existing tests that hash the file
      in-process (`TestSnapshotCopyIsSafeOutsideTheLock`) check no lock and
      stay as they are.
-   - The PR shows each snapshot case failing with main's read put back.
+   - The PR shows the tests failing with main's read put back. Every case
+     takes the same read, so each test fails at its first check.
 2. **An unguarded closer can't delete the WAL,** with no download. The driver's
    `unix-excl` mode skips SQLite's guard. In the spike, on macOS and Linux, a
    second process using it deleted the WAL once the lock was gone, and was
