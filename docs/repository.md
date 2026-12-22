@@ -200,7 +200,11 @@ Document any required deviation in `docs/development.md`.
   under 4, they took 176.0 s and 239.7 s, and `internal/server`'s halves 323.3 s
   and 308.8 s; at 3.8.0's acceptance, 168.6 s and 231.1 s, and 346.5 s and
   311.0 s. On 4.0.0's last reviewed head (#443's receipt) they took 115.9 s
-  and 230.1 s, and 315.9 s and 313.2 s.
+  and 230.1 s, and 315.9 s and 313.2 s. On 4.0.1's reviewed head (#455's
+  receipt), with other work on the machine, they took 116.0 s and 231.7 s,
+  and 447.9 s and 441.4 s; at 4.0.1's acceptance receipt,
+  run with no other test run on the machine (#453's addendum), 114.7 s and
+  228.5 s, and 399.1 s and 374.8 s.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
