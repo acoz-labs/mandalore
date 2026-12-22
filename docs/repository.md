@@ -686,6 +686,15 @@ Document any required deviation in `docs/development.md`.
   still grow that way on a server with no `backup` section. A WAL's size on
   disk is its high-water mark, so read a checkpoint's own counts to tell
   whether it ran.
+- The server process never opens a live database file (`signet.db`,
+  `server.db`, `upkeep.db`, adoption staging) except through SQLite. Closing
+  any descriptor on a file drops every POSIX lock the process holds there,
+  though its SQLite connections stay open, and an SQLite before 3.51.0 in
+  another process then deletes the live WAL as it closes: the backup
+  snapshot's `os.ReadFile` lost acknowledged saves that way (#450, an escape
+  from #289). Read a database's bytes through SQLite (`sqlite_dbpage`), and
+  check locks from another process (`internal/sqlstore/locktest`): a check
+  that opens the file in the test process drops the lock itself.
 
 ## Current delivery
 

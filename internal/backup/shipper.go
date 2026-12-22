@@ -37,8 +37,8 @@ type Source struct {
 //   - Every segment seal and every checkpoint runs under the database's
 //     write lock, so the WAL it reads is stable and the newest write it
 //     records is exactly what the sealed frames hold. A snapshot records
-//     its point and pins it under the lock, then reads and seals the file
-//     outside it (#312 PR 1; see Start).
+//     its point and pins it under the lock, then reads its pages through
+//     the pin and seals them outside it (#312 PR 1, #450; see Start).
 //   - Checkpoints are PASSIVE, on a dedicated connection with no
 //     transaction, while the writer connection holds BEGIN IMMEDIATE. One
 //     counts as complete only with busy 0 and every WAL frame
@@ -63,8 +63,8 @@ type Shipper struct {
 	// copy past it or restart or truncate the WAL, so unsealed frames stay
 	// in the WAL. It is renewed after every seal, after our own complete
 	// checkpoint (when it no longer holds the WAL, so a restart can go on),
-	// and by Start at its snapshot's point, where it holds through the copy
-	// so no checkpoint writes into the file being read.
+	// and by Start at its snapshot's point, where the snapshot reads its
+	// pages through it, so no checkpoint writes into what is being read.
 	pinDB *sql.DB
 	pin   *sql.Tx
 
@@ -113,7 +113,7 @@ var (
 	// write lock; the snapshot measurement times the checkpoint's share.
 	afterCheckpoint func()
 	// afterSnapshotLock runs when Start has released the write lock and
-	// before it reads the file; a test writes and checkpoints there.
+	// before it reads the pages; a test writes and checkpoints there.
 	afterSnapshotLock func()
 	// lockHeld sees how long each hold of the write lock lasted, from
 	// BEGIN IMMEDIATE to its rollback (the snapshot measurement).
@@ -264,7 +264,8 @@ func (s *Shipper) checkpoint(ctx context.Context) (bool, error) {
 // checkpoint, records the WAL point and the newest write, and pins a read
 // transaction there; after a complete checkpoint with no writer able to
 // commit, the file is exactly the database at that point, page for page,
-// so segments replay onto it. The file is then read, sealed and spooled
+// so segments replay onto it. Its pages are then read through the pin
+// (snapshotPages: never by opening the file, #450), sealed and spooled
 // after the lock is released, so saves go on meanwhile: the pin's read
 // transaction keeps every checkpoint, ours or another process's, from
 // copying a later frame into the file until the pin moves (a checkpoint
@@ -313,7 +314,7 @@ func (s *Shipper) Start(ctx context.Context) error {
 			if afterSnapshotLock != nil {
 				afterSnapshotLock()
 			}
-			data, err := os.ReadFile(s.src.Path)
+			data, err := snapshotPages(ctx, s.pin, h.PageSize)
 			if err != nil {
 				return err
 			}

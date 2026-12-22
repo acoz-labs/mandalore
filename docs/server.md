@@ -1327,6 +1327,53 @@ identity offline, and delete the files.
   object above the same bound as restore, and `--max-object` raises it the
   same way.
 
+### Looking inside a live database
+
+The server holds SQLite's locks on `signet.db` and `server.db` while it runs.
+A program that opens one of them while the server serves can still disturb it,
+so:
+
+- **3.0.0 and later:** to look inside a live database, use `sqlite3
+  -readonly`. To take a copy of a signet, use `mandalore signet export`, which
+  reads a consistent snapshot through the SQLite inside `mandalore` (3.54.1
+  from 3.0.0 to 4.0.0).
+- **3.0.0 to 4.0.0, on a server with a backup:** opening `signet.db` or
+  `server.db` read-write with an SQLite older than 3.51.0 can lose saves the
+  server has already acknowledged, and the integrity check still says `ok`.
+  That includes the `sqlite3` packages of Debian 13 and Ubuntu 24.04 and
+  26.04, and any program with an older SQLite inside. Each backup snapshot
+  dropped the server's lock, and such an SQLite, finding no lock when it
+  closed, deleted the live write-ahead log (WAL); the server went on saving
+  into the deleted file
+  ([#450](https://github.com/acoz-labs/mandalore/issues/450)). Releases after
+  4.0.0 keep the lock through the snapshot, so such a program can't delete
+  it.
+  `-readonly` was safe throughout.
+- **3.0.0 to 4.0.0, if that may have happened:** before anything else, look
+  for a deleted WAL the server still holds open.
+  - macOS: `sudo lsof -a -p PID +L1`, and look for a name ending in
+    `.db-wal`.
+  - Linux: `sudo ls -l /proc/PID/fd`, and look for `.db-wal (deleted)`.
+  - Without `sudo` these miss what another account runs. In a container,
+    run them inside it, with the PID it shows there.
+  - Check before running `mandalore server status`, which makes a new
+    `-wal` file, so a missing one no longer shows in the folder.
+- **If the server holds a deleted WAL,** the saves since then survive only if
+  the server is the database's last user when it stops: only then does its
+  close copy the deleted WAL into the database.
+  - Close every other program that has the database open. `sudo lsof` on the
+    database's path lists them, inside the container if it runs in one.
+  - Run nothing against the database, `mandalore` or `sqlite3`, until the
+    server has stopped and started again.
+  - Stop the server cleanly, never with SIGKILL, which loses those saves:
+    `kill -TERM PID`, then wait for it to exit. A clean stop can take about
+    20 seconds, longer if a last snapshot starts, and several stop commands
+    send SIGKILL after a timeout. Give them at least 60 seconds:
+    `docker stop --timeout 60`, or `TimeoutStopSec=60` under systemd.
+    `launchctl bootout` can also escalate.
+  - Then start the server: its start snapshot backs the database up again,
+    whole.
+
 ## Upkeep and health
 
 The server runs its own upkeep on a schedule kept in `upkeep.db`
