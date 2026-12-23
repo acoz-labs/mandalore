@@ -43,10 +43,14 @@ catches no lost save.
   files at the paths again and applies the same rule the successful open
   already applies: with a connection of ours live (or the database armed), a
   file that was at its path before the open and is gone or different after
-  is a finding. Findings latch and the open returns the guard's refusal
-  carrying SQLite's error; no finding returns SQLite's error unchanged. A
-  file counts as gone only when `lstat` says it doesn't exist; any other
-  `lstat` failure is "couldn't check" and yields no finding on this path.
+  is a finding, worded as the successful path words it (a WAL or
+  shared-memory file that SQLite's failed open made in place of a deleted
+  one reads "deleted", not "replaced"; the database file reads "moved away",
+  "deleted" or "replaced"). Findings latch, through the same `latch` the
+  running alarm reads, and the open returns the guard's refusal carrying
+  SQLite's error; no finding returns SQLite's error unchanged. A file counts
+  as gone only when `lstat` says it doesn't exist; any other `lstat` failure
+  is "couldn't check" and yields no finding on this path.
 - `internal/sqlstore/livefiles.go`: the guard's refusal error
   (`FilesChangedError`) gains a `Cause` field. `Unwrap` returns both
   `ErrFilesChanged` and the cause, so `errors.Is` and `errors.As` reach
@@ -55,8 +59,10 @@ catches no lost save.
 - `internal/sqlstore/sqlstore.go`: the pool connector (`guard.Connect`)
   passes the cause into the refusal it returns instead of dropping it.
 - `internal/sqlstore/testhooks.go`: a test seam for SQLite's open, so the
-  package's tests can make an open fail, with or without a file change,
-  on both systems.
+  package's tests can make an open fail, with or without a file change, and
+  with a cause of their choosing, on both systems; and a seam for the
+  failure path's `lstat`, so an error other than "not found" can be planted
+  where file permissions can't make one (the Linux container runs as root).
 - `internal/sqlstore/conns_test.go`: the new tests (Proof).
 - `internal/server/livefiles_unarmed_test.go`: the "held" case of
   `TestStartRefusesAWALChangedDuringStartup` asserts #459's phrases too,
@@ -83,56 +89,107 @@ turns any `FilesChangedError` with findings into #459's message.
 
 ## Risks
 
-- **Refusing without evidence.** An open that fails for an ordinary reason
-  (a busy lock, a full disk) must not latch the alarm or refuse later
-  connections. The failure path latches only on the before-and-after
-  comparison, and only while a connection of ours is live or the database
-  is armed, the same condition the successful path uses; with none live, a
-  first open creating the WAL is normal. A test covers a failing open with
-  every file untouched.
-- **A couldn't-check failure read as a deletion.** `statPaths` today treats
-  any `lstat` error as "nothing there". On the new path only "not found"
-  counts. The existing paths keep their behaviour; changing them is outside
-  this issue, and I'll note it on the PR for the reviewer to decide whether
-  it needs its own issue.
-- **Leaking a path.** SQLite's message goes only into the wrapped cause,
-  never into `Error()` or the startup message; a test checks the startup
-  text holds no path.
-- **A half-open connection.** When SQLite's open fails the driver closes its
-  own handle; that close happens on main today and this change doesn't
-  touch it. The guard gets no connection to keep aside.
+What reproducing the bug on main showed (the reviewer, on main 5258136, on
+macOS and in a Linux container): the refused start's fifth open fails with
+"disk I/O error (522)". All three files are at their paths before and after
+that open, but the WAL is a different file: SQLite's failed open made a new
+WAL in place of the deleted one. So the evidence is an identity change, not
+a missing file, and the wording has to follow the successful path's rule to
+read "deleted".
+
+What the fix must not break, and how the plan keeps each:
+
+- **Refusing without evidence (#459's rule).** An open that fails for an
+  ordinary reason (a busy lock, a full disk) must not latch the alarm or
+  refuse later connections. The failure path latches only on the
+  before-and-after comparison. An `lstat` failure other than "not found"
+  gives no finding on this path. Tests cover a failing open with every file
+  untouched, and one whose `lstat` fails with a permission error.
+- **The held condition.** With no connection of ours live and nothing armed,
+  a first open that creates or replaces the WAL is normal and gives no
+  finding, on the failure path as on the successful one. A test makes a
+  first open fail after a file vanished, with nothing live, and expects no
+  finding.
+- **The wording.** A WAL or shared-memory file that the failed open
+  recreated reads "deleted", as on the successful path; the database file
+  reads "moved away", "deleted" or "replaced". Each wording has a test.
+- **Leaking a path.** `FilesChangedError.Error()` and the startup message
+  stay fixed words. SQLite's error is reachable only through `errors.Is` and
+  `errors.As`. modernc's open errors carry no path today, but a test plants
+  a cause holding a path-like string and checks that neither text contains
+  it.
+- **Existing callers.** `errors.Is(err, ErrFilesChanged)` and
+  `startupError`'s `errors.As` keep working through the new `Unwrap`, which
+  skips a nil cause. `Verify` returns the bare `ErrFilesChanged`, and its
+  callers' `!= ErrFilesChanged` comparisons don't see this error type.
+- **The running alarm.** The latch goes through `latch`, which updates the
+  view the alarm reads (`changedFindings`, through `look()` and
+  `CheckFiles`), not just the guard's own list. A test reads that view and
+  checks the next open is refused.
+- **Every save after the next start.** #464's content check in the "held"
+  case stays as it is.
+- **A couldn't-check failure read as a deletion elsewhere.** `statPaths`
+  treats any `lstat` error as "nothing there" on main's existing paths too.
+  This plan keeps them as they are; the reviewer rates whether that belongs
+  here.
+- **A half-open connection.** When SQLite's open fails, the driver closes
+  its own handle; that happens on main today and this change doesn't touch
+  it. The guard gets no connection to keep aside.
 - **Race-step time.** The server test only adds assertions and a `cp`; the
   new tests are in `internal/sqlstore`. I'll read the step times.
 
 ## Proof
 
-Tests (each run with `GOFLAGS=-count=1`, on macOS and in the Linux
-development container):
+Every test runs with `GOFLAGS=-count=1`, on macOS and in a Linux container.
+The PR shows each new or strengthened test failing on main's code on both
+systems, and passing with the fix.
 
-- A failing open after a WAL deletion, with a connection live: the open
-  returns `ErrFilesChanged` naming the WAL as deleted, `errors.Is` finds
-  SQLite's (or the seam's) error in it, the finding latches, and the next
-  open is refused.
-- A failing open with every file untouched: SQLite's error comes back
-  unchanged (`errors.Is(err, ErrFilesChanged)` false), nothing latches, and
-  the next open succeeds.
-- A failing open whose `lstat` fails with something other than "not found":
-  no finding, nothing latches.
-- A failing open with a file replaced: the finding says "replaced".
-- The server's "held" case: the real short read. The start is refused with
-  #459's phrases, the saves are only in the WAL at deletion, the startup
-  text has no path, and the next start finds every save.
+Tests:
 
-Planted breaks, each in its own worktree, each must turn a test red:
+1. **Held start, real short read** (`TestStartRefusesAWALChangedDuringStartup`,
+   "held"): the start is refused with all five #459 phrases, including
+   "write-ahead log was deleted"; the startup text holds no path; at the
+   deletion the saves are only in the WAL (a `cp` of the database file,
+   counted, lacks them); the next start finds every save with its body.
+2. **Failing open after a WAL deletion, connection live:** the open returns
+   an error matching `ErrFilesChanged` that names the WAL as deleted;
+   `errors.Is` finds the seam's cause in it; `changedFindings` and
+   `CheckFiles` show the finding; the next open is refused.
+3. **Failing open, files untouched:** the cause comes back unchanged and
+   doesn't match `ErrFilesChanged`; nothing latches; the next open succeeds.
+4. **Failing first open, nothing live or armed, a file vanished:** no
+   finding, nothing latches; the cause comes back unchanged.
+5. **Failing open, `lstat` refused:** the hook takes search permission off
+   the data directory, which makes `lstat` fail with a permission error and
+   SQLite's open fail for real. No finding, nothing latches, SQLite's error
+   comes back. As root (the Linux container) permissions don't stop `lstat`,
+   so the same case also runs through the `lstat` seam, which runs on both
+   systems.
+6. **Database file on a failing open:** one case moves it away (the
+   descriptor listing still sees it linked), one replaces it; each reads
+   its own wording.
+7. **No path in the text:** a seam cause holding a path-like string is
+   reachable with `errors.Is` and absent from `Error()` and from the startup
+   message.
 
-- No latch on an open failure (main's behaviour).
-- Latch on every open failure, whether or not a file changed.
-- Count an `lstat` failure other than "not found" as a deletion.
-- Drop the cause from the refusal.
-- The held case's own check: a checkpoint before the deletion must fail it.
+Planted breaks, each alone in its own worktree, each must turn a named test
+red:
 
-The reviewer is reproducing the bug on main and will send a list of named
-planted breaks; I'll add each to this list before code starts.
+| Break | What it plants | Caught by |
+|---|---|---|
+| A | No latch on an open failure (main as it is) | 1, 2 |
+| B | Latch on every open failure, changed or not | 3 |
+| C | The SQLite error dropped from the wrapped error | 2, 7 |
+| D | Held condition dropped on the failure path | 4 |
+| E | `present` passed as `after.ok[i]`, so the recreated WAL reads "replaced" | 1, 2 |
+| F | Return the refusal but skip the latch | 2 |
+| G | Latch but return the raw error | 1, 2 |
+| H | Cause put into `Error()` | 7 |
+| I | A non-not-found `lstat` error counted as gone | 5 |
+| J | `ChangeDeleted` hardcoded for the database file | 6 |
+| K | A checkpoint before the deletion (#466's open low) | 1 |
+
+Each break's red output goes in the PR's Validation section.
 
 ## Rollback
 
