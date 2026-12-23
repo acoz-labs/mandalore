@@ -35,8 +35,9 @@ func SetBeforeConnect(f func(path string)) (restore func()) {
 // make an open fail with an error of their choosing.
 var driverOpen = func(dsn string) (driver.Conn, error) { return sqliteDriver.Open(dsn) }
 
-// lstatFile is the lstat a failed open's look at the paths uses; tests
-// replace it to make lstat fail with something other than "not found".
+// lstatFile is the lstat the guard's and the check's looks at the paths use
+// (lstatKnown); tests replace it to make lstat fail with something other
+// than "not found".
 var lstatFile = lstatID
 
 // afterFailedOpenAt is SetAfterFailedOpen's hook.
