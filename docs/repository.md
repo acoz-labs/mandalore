@@ -71,6 +71,20 @@ Document any required deviation in `docs/development.md`.
   canvas removal (#441). It opens the 3.4.0 fixture with v3.8.0, adds
   3.8-era boards, references, citations and findability jobs, and keeps
   its two generator tests in that testdata folder.
+- `bin/context-golden-4.0.2` regenerates the byte-identity goldens
+  (`internal/server/testdata/context-from-4.0.2-*.golden`) from v4.0.2's own
+  code in a temporary worktree, in-process and through a started server
+  (#478). Run it only when the public sets change; healthy, it prints
+  `wrote internal/server/testdata/context-from-4.0.2-{none,ranked,server-none,server-qwen}.golden from v4.0.2 (…)`.
+- `bin/rollback-check-4.0.2` serves a synthetic signet with the meaning gate
+  on, then opens copies of it with v4.0.2's code (no embedder, Qwen3, and
+  embeddinggemma's file left in). Healthy, it ends with
+  `rollback-check-4.0.2: v4.0.2 reads the gate's signet in all three cases`
+  and leaves no worktree.
+- `TestMeaningGateLatency` (`internal/server`) is the meaning gate's opt-in
+  latency check with the real model (`MANDALORE_GATE_TIMING=1` and
+  `MANDALORE_EMBEDDER_BINARY`, `_MODEL`, `_SHA256`); run it alone on an idle
+  machine, never in `bin/ci`.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and
   silently misses matches.
 - List ignored or untracked files with the pathspec `':!.mandalore'`, which

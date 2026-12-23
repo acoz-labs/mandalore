@@ -174,6 +174,26 @@ func TestMeaningDecide(t *testing.T) {
 				w.newer["o"] = "n"
 			},
 			picks: []string{"a", "b", "n", "o"}, want: "a b n"},
+		{name: "pair: counts two of the three kept places",
+			setup: func(w *gateWorld) {
+				w.add("n", 0.10, "private")
+				w.add("o", 0.40, "private")
+				w.add("a", 0.40, "private")
+				w.add("b", 0.40, "private")
+				w.newer["o"] = "n"
+			},
+			picks: []string{"n", "o", "a", "b"}, want: "n o a"},
+		{name: "pair: a kept pair and two additions make five",
+			setup: func(w *gateWorld) {
+				w.add("n", 0.10, "private")
+				w.add("o", 0.40, "private")
+				w.add("k", 0.40, "private")
+				w.add("x", 0.70, "private")
+				w.add("y", 0.65, "private")
+				w.add("z", 0.60, "private")
+				w.newer["o"] = "n"
+			},
+			picks: []string{"n", "o", "k"}, want: "n o k x y"},
 		{name: "pair: the newer already given, the older alone",
 			setup: func(w *gateWorld) {
 				w.add("n", 0.40, "private")

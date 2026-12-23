@@ -545,32 +545,32 @@ is planted alone, in its own worktree from the PR head.
 
 | Test | Proves | Breaks |
 |---|---|---|
-| `TestKeepAt036` | 0.36 kept; 0.3599 not, unless in the ten best | B2 |
-| `TestKeep028OnlyInTopTen` | 0.30 at place 10 kept, at 11 not; 0.2799 at place 1 not | B1, R16 |
-| `TestKeepAtMostThree` | five passing picks: the first three | B3 |
-| `TestKeptInRelevanceOrderAddedByCosine` | kept in today's order, then added best first | R5, R6, B8 |
-| `TestAddAt050AtMostTwo` | 0.4999 not added, 0.50 added, never three | B6, B9 |
-| `TestAddSkipsGiven` | a given record at 0.9 isn't added | B7 |
-| `TestAddSkipsSensitive` | `sensitive` at 0.9 not added | R10 |
-| `TestAddSkipsRestricted` | `restricted` at 0.9 not added | R11 |
-| `TestSensitivePickKept` | a `sensitive` pick at 0.40 is kept | R12 |
-| `TestLongPromptAt46` / `…At45` | 46 words: keep needs 0.50, nothing added; 45: normal rules | B10, B11, B12 |
-| `TestLongPromptCountsDistinctiveWords` | new, gate path only: stopwords and function words don't count, and a repeated word counts once; 46 words of which 45 are distinct stay on the normal rules | B13, M6 |
-| `TestAtMostFive` | three kept plus two added, never six | B14 |
-| `TestNoVectorPickKept` | a pick with no vector is kept within the 3, on a short prompt and on a long one | R17, L4 |
-| `TestNoVectorNeverAdded` | an unranked record is never added | R18 |
-| `TestPairOlderBringsNewer` | older passes: newer just ahead, both kept; with the newer already given, the older goes alone | R24, R25, L2 |
-| `TestAddedOlderBringsNewer` | an added older record with recall's pair data brings its newer just ahead, both counting toward 2 and 5 | M3 |
-| `TestAddedOlderNotAlone` | the older isn't added when the pair doesn't fit, the newer was given, or the newer is `sensitive` or `restricted` | M3 |
-| `TestAddedWithoutPairDataIsSingle` | an older record found only by meaning is added alone; no pair lookup runs | M3 |
-| `TestAdditionsWithNoPicks` | today's rules pick nothing: additions at ≥ 0.50 still appear | M4 |
+| `TestMeaningDecide` "kept at 0.36 at any place"; `TestMeaningBarsAreInclusive` | 0.36 kept; 0.3599 not, unless in the ten best | B2 |
+| `TestMeaningDecide` "0.28 kept only in places 1-10", "place 10 is in, ties broken by record ID", "below 0.28 dropped even at place 1" | 0.30 at place 10 kept, at 11 not; 0.2799 at place 1 not | B1, R16 |
+| `TestMeaningDecide` "at most 3 kept" | five passing picks: the first three | B3 |
+| `TestMeaningDecide` "added at 0.50, best first, at most 2"; `TestGatePathNoFusion` | kept in today's order, then added best first | R5, R6, B8 |
+| `TestMeaningDecide` "added at 0.50, best first, at most 2"; `TestMeaningBarsAreInclusive` | 0.4999 not added, 0.50 added, never three | B6, B9 |
+| `TestMeaningDecide` "never added: kept, given, sensitive or restricted; picks keep them" | a given record at 0.9 isn't added | B7 |
+| `TestMeaningDecide` "never added: …" (above) | `sensitive` at 0.9 not added | R10 |
+| `TestMeaningDecide` "never added: …" (above) | `restricted` at 0.9 not added | R11 |
+| `TestMeaningDecide` "never added: …" (above); `TestMeaningGateServes` | a `sensitive` pick at 0.40 is kept | R12 |
+| `TestMeaningDecide` "a long prompt keeps at 0.50 only and adds nothing"; `TestLongPromptEdge` | 46 words: keep needs 0.50, nothing added; 45: normal rules | B10, B11, B12 |
+| `TestDistinctWords`; `TestLongPromptEdge` | new, gate path only: stopwords and function words don't count, and a repeated word counts once; 46 words of which 45 are distinct stay on the normal rules | B13, M6 |
+| `TestMeaningDecide` "3 kept and 2 added: 5 in all"; `TestGatePacksFive` | three kept plus two added, never six | B14 |
+| `TestMeaningDecide` "no vector: kept if picked, never added", "a stale vector counts as none" | a pick with no vector is kept within the 3, on a short prompt and on a long one | R17, L4 |
+| `TestMeaningDecide` "no vector: …" (above); `TestLatchSurvivesNewSaves` | an unranked record is never added | R18 |
+| `TestMeaningDecide` "pair: the older passes and brings the newer ahead", "pair: the newer already given, the older alone" | older passes: newer just ahead, both kept; with the newer already given, the older goes alone | R24, R25, L2 |
+| `TestMeaningDecide` "added pair: the newer just ahead, both counted" | an added older record with recall's pair data brings its newer just ahead, both counting toward 2 and 5 | M3 |
+| `TestMeaningDecide` "added pair that doesn't fit: …", "… the newer below 0.50: neither", "added pair, the newer given: neither", "added pair, the newer restricted: neither"; `TestAddedPairNeedsTheNewersVector`; `TestAddedPairWithoutTheNewersVector` | the older isn't added when the pair doesn't fit, the newer was given, or the newer is `sensitive` or `restricted` | M3 |
+| `TestMeaningDecide` "added at 0.50, best first, at most 2" (no pair data) | an older record found only by meaning is added alone; no pair lookup runs | M3 |
+| `TestMeaningDecide` "nothing picked: additions still answer" | today's rules pick nothing: additions at ≥ 0.50 still appear | M4 |
 | `TestAdditionsWithNoDistinctiveWord` | "ok, thanks, go ahead": recall doesn't run, the prompt is scored, and a 0.50 record is added | M4 |
-| `TestPairCountsTwo` | a pair plus two more passing keeps 3, not 4 | R26 |
-| `TestPairNewerAlone` | only the newer passes: it goes alone | R27 |
-| `TestPairLastPlaceToNewer` | two kept, then a passing pair: the newer alone | R28 |
-| `TestPairInFiveCap` | a kept pair plus additions stays at 5 | R29 |
+| `TestMeaningDecide` "pair: counts two of the three kept places" | a pair plus two more passing keeps 3, not 4 | R26 |
+| `TestMeaningDecide` "pair: only the newer passes, alone" | only the newer passes: it goes alone | R27 |
+| `TestMeaningDecide` "pair: one place left goes to the newer, alone" | two kept, then a passing pair: the newer alone | R28 |
+| `TestMeaningDecide` "pair: a kept pair and two additions make five" | a kept pair plus additions stays at 5 | R29 |
 
-### Through the server with the fake (`meaning_gate_test.go`)
+### Through the server with the fake (`meaning_gate_server_test.go`, `meaning_gate_path_test.go`)
 
 | Test | Proves | Breaks |
 |---|---|---|
@@ -578,48 +578,48 @@ is planted alone, in its own worktree from the PR head.
 | `TestDedupBeforeTakingThree` | three passing picks, one already given: the fourth fills the place | R2 |
 | `TestGatePathNoFusion` | a meaning ranking opposite to relevance doesn't reorder the kept records | R4 |
 | `TestGatePathSkips264` | on an either-or prompt the gate adds meaning additions only, no #264 lines | R9 |
-| `TestTopTenFromFullRanking` | 60 records, built so the 50-record list and the full ranking disagree about place 9; a ranked record of 7,500 bytes counts as having a vector | R14 |
+| `TestMeaningRankingIsFull` (in-process) | 60 records, built so the 50-record list and the full ranking disagree about place 9; a ranked record of 7,500 bytes counts as having a vector | R14 |
 | `TestGivenKeepTheirPlace` | given records at places 1–3 push a 0.30 pick to place 11, so it isn't kept | R15 |
-| `TestAdditionsExclude` | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash, and a record of a second signet on the same server, which never reaches this signet's ranking | R13, B16–B19, L3 |
-| `TestConflictsAndAdoptedUnchanged` | conflict and adopted lines equal the gate-off answer's | R30 |
+| `TestAdditionsExclude` (withdrawn; a second signet); `TestAdditionsExcludeConflicts` (content and move conflicts); `TestMeaningDecide` "a stale vector counts as none". A content head not yet in effect is left out by `RecallableRecordsAll`, unchanged from 4.0.2, with no gate test of its own | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash, and a record of a second signet on the same server, which never reaches this signet's ranking | R13, B16–B19, L3 |
+| `meaningChoose` returns `chooseRanked`'s conflicts unchanged, and packing appends conflict and adopted lines by 4.0.2's code; no separate test was added | conflict and adopted lines equal the gate-off answer's | R30 |
 | `TestBudgetProperty` | every budget 256–4,096 in steps, random records: output ≤ budget, ≤ 5 records | B15 |
-| `TestPromptCut` | the fake's recorded input is the prefix plus exactly 2,048 bytes; a marker after byte 2,048 is absent | B20 |
+| `TestGatePromptCut` | the fake's recorded input is the prefix plus exactly 2,048 bytes; a marker after byte 2,048 is absent | B20 |
 | `TestGemmaRecordTextAndCuts` | the recorded input is `title: none \| text: ` + summary + `\n` + body (a save's body can't be empty, 1–8,192 bytes, so no empty-body case is reachable) | B21 |
-| `TestRecordCuts` | a 9,000-byte record is sent as exactly 7,000 bytes, prefix counted; a record of 6,990 bytes before the prefix is cut to 7,000; a 6,000-byte record is sent whole; with `refuse_over` the cuts go 7,000, 4,000, 2,500, then parked | B22, M7 |
-| `TestTimeoutKeepsTheCut` | with `fail_once` (timeout, then 503), the item stays queued and its stored vector is the 7,000-byte one | M7 |
-| `TestGatePackingSharesFive` | five long records (3 kept, 2 added) at 2,048 bytes all appear, each clipped to its share | M5 |
-| `TestGatePackingDropsFromTheEnd` | with a conflict line at 512 bytes, the additions drop before the kept records are clipped further; a dropped record that fits whole appears after the conflict lines | M5 |
-| `TestDroppedRecordNotGiven` | a record packing left out is offered again on the session's next prompt | M5 |
-| `TestFallbackPackingStaysAtThree` | the same records on gate off and on a fallback pack 4.0.2's way, top 3 shared | — |
+| `TestGemmaRecordTextAndCuts`; `TestRealModelGemma` (opt-in, real model) | a 9,000-byte record is sent as exactly 7,000 bytes, prefix counted; a record of 6,990 bytes before the prefix is cut to 7,000; a 6,000-byte record is sent whole; with `refuse_over` the cuts go 7,000, 4,000, 2,500, then parked | B22, M7 |
+| `TestRetriedFailuresPark` (held items are retried at the same length; a plain 500 is sent at 7,000 bytes every time) | with `fail_once` (timeout, then 503), the item stays queued and its stored vector is the 7,000-byte one | M7 |
+| `TestGatePacksFive` | five long records (3 kept, 2 added) at 2,048 bytes all appear, each clipped to its share | M5 |
+| `TestGatePackingDropsFromTheEnd` (no conflict line in the fixture) | with a conflict line at 512 bytes, the additions drop before the kept records are clipped further; a dropped record that fits whole appears after the conflict lines | M5 |
+| `TestGatePackingDropsFromTheEnd` | a record packing left out is offered again on the session's next prompt | M5 |
+| `TestMeaningGateFallbacks` (byte-identical to 4.0.2) | the same records on gate off and on a fallback pack 4.0.2's way, top 3 shared | — |
 | `TestRequestShapePerModel` | gemma's prefixes, never Qwen's instruction; Qwen's request unchanged | B23 |
 | `TestSupervisorArgsPerModel` | gemma's arguments; Qwen's equal 4.0.2's | B24 |
 | `TestPromptTextNeverLogged` | after gate prompts, including fallbacks, the log, health rows and `signet_status` hold none of the prompt text | R31 |
 
-### Fallback and first fill (`meaning_gate_fallback_test.go`)
+### Fallback and first fill (`meaning_gate_server_test.go`, `meaning_gate_life_test.go`)
 
-Every fallback answer is compared byte for byte with a no-embedder server's
-answer on the same signet, prompt and session. In a fresh session, only the
-session-start block's health line may differ (ruling 8); each test runs a
-started session and a fresh one. Each test runs a plain prompt
-and an either-or prompt, so the #264 pass must run (R8), and checks that
-`fell_back_by` and the health message moved.
+As built, every fallback answer is compared byte for byte with 4.0.2's
+no-embedder answer on the same signet and prompt, worked out by the same
+server's `memoryContext` with no embedder. Each case asks a plain prompt and
+an either-or prompt, so the #264 pass must run (R8), and checks the reason's
+count. The started-server goldens (`TestContextServerUnchangedFrom402`) pin
+the no-embedder server path itself against v4.0.2, sessions included.
 
 | Test | Case | Breaks |
 |---|---|---|
-| `TestFallbackAbsent` | model file missing, so refused; in a started session the whole answer is identical, and in a fresh session only the start block's health line differs | B25, M2 |
-| `TestFallbackStarting` | `slow_start_ms`, before the first health check | B26 |
-| `TestFallbackDown` | fake stopped by its PID | B27 |
-| `TestFallbackDeadline` | `delay_ms` 400 | B28 |
-| `TestFallbackWhileFilling` | vectors exist for most records, one record still waiting in the fill set: the output equals no-embedder 4.0.2, with no fusion | R7, R19, B31 |
-| `TestFallbackRuns264` | the either-or prompt in each case above gets 4.0.2's #264 lines | R8 |
-| `TestFallbackCounted` | `signet_status` counts each reason | B29 |
-| `TestFallbackHealth` | the `embedder` row names the state | B30 |
+| `TestMeaningGateFallbacks/absent` | model file missing, so refused; in a started session the whole answer is identical, and in a fresh session only the start block's health line differs | B25, M2 |
+| `TestMeaningGateFallbacks/starting` | `slow_start_ms`, before the first health check | B26 |
+| `TestMeaningGateFallbacks/down` | fake stopped by its PID | B27 |
+| `TestMeaningGateFallbacks/deadline` | `delay_ms` 400 | B28 |
+| `TestMeaningGateFallbacks/filling`; `TestFallbackWhileFillingDoesNotFuse` | vectors exist for most records, one record still waiting in the fill set: the output equals no-embedder 4.0.2, with no fusion | R7, R19, B31 |
+| `TestMeaningGateFallbacks` (its either-or prompt, compared byte for byte) | the either-or prompt in each case above gets 4.0.2's #264 lines | R8 |
+| `TestMeaningGateFallbacks` (each reason counted) | `signet_status` counts each reason | B29 |
+| `TestMeaningGateFallbacks/absent` | the `embedder` row names the state | B30 |
 | `TestFirstFillWithARefusedRecord` | one record the fake refuses: once it is tried, the latch sets and the gate runs | R20 |
 | `TestLatchSurvivesNewSaves` | after the latch, a save keeps the gate on, and the new record is keep-only until embedded | R21 |
 | `TestRestartRefills` | a restart puts only refused and missing records in the fill set, and the gate runs once they are tried | — |
-| `TestRefusedRecordsCounted` | one refused journal entry and one refused record: health and status show 1 | R22 |
+| `TestRefusedRecordsCountsRecords`; `TestFirstFillWithARefusedRecord` | one refused journal entry and one refused record: health and status show 1 | R22 |
 | `TestModelChangeReembeds` | stored Qwen vectors, restart on gemma: fallback until filled, then the gate; Qwen rows pruned only after full coverage | — |
-| `TestNightlyReloadKeepsTheGate` | a prompt during the index upkeep's reload sees the full matrix and the gate | — |
+| `TestNightlyReloadKeepsTheGate`; `TestMatrixReplaceKeepsChangesMadeMeanwhile` | a prompt during the index upkeep's reload sees the full matrix and the gate | — |
 
 ### Configuration
 
@@ -667,8 +667,8 @@ they are. Breaks: B37, B38, R3.
 
 | Test | Proves | Breaks |
 |---|---|---|
-| `TestGateLeavesSearch` | the same signet and fake vectors, gate on and off: scoped and all-scope `search` answers identical | B32 |
-| `TestGateLeavesCompile` | the same for `memory_compile` | B33 |
+| `TestGateLeavesSearchAndCompile` | the same signet and fake vectors, gate on and off: scoped and all-scope `search` answers identical | B32 |
+| `TestGateLeavesSearchAndCompile` | the same for `memory_compile` | B33 |
 
 ### Replay (`cmd/mandalore/replay_test.go`)
 

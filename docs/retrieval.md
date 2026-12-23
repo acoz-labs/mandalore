@@ -493,6 +493,51 @@ under three letters, so a record found by recall through "go" can miss.
 Synonyms still miss. Five recall queries rank their answer lower than 2.0.3
 did; see [the release notes](releases/2.1.0.md#known-deviations).
 
+## The meaning gate (#478)
+
+The `meaning` gate kind ([server](server.md#the-meaning-gate)) checks the
+records the rules pick for a prompt against embeddinggemma-300M's cosine
+score, and can add up to two the rules missed. Its five rules are frozen as
+the requester measured them: keep a pick at 0.36, or at 0.28 among the ten
+best scores, at most 3; add up to 2 at 0.50 the session hasn't been given;
+over 45 distinctive words, keep at 0.50 and add nothing; at most 5 records in
+the call's budget; the score is the cosine between the prompt (cut to 2,048
+bytes) and the record's summary, a newline and its body, with the model's
+prefixes. No threshold, count or prefix was tuned in this repository.
+
+The requester's measurement, in aggregate only: on 200 held-out typed
+prompts, irrelevant injected records fell from 64% to 43% and needed records
+covered rose from 74% to 82%, with 6 of 47 previously injected needed records
+lost; replies were as good in a blind comparison. That misses the goal of
+under 30%, so more work follows.
+
+The requester's rulings fix what the rules leave open:
+
+- The gate path starts from the rules' order with no embedder, with no
+  fusion and no #264 pass: the relative cut over every candidate, then the
+  session's records dropped, then the thresholds, then the first 3.
+- The ten best are ranked over every current record with a vector whose
+  stored text hash matches, places 1 to 10, ties by record ID; records the
+  session has keep their places.
+- A pick with no vector is kept (within the 3); a record with no vector is
+  never added. Additions never include `sensitive` or `restricted` records.
+- Newer-first pairs among picks: an older record that passes brings its newer
+  one just ahead, both counting; only the newer passing goes alone; one place
+  left goes to the newer. Among additions, an older record brings its newer
+  one when recall's pair data names it; neither is added when the newer was
+  given, is `sensitive` or `restricted`, or has no vector, and when the pair
+  doesn't fit the older is dropped and the newer judged alone.
+- Additions answer a prompt the rules give nothing, including one with no
+  distinctive word, where recall doesn't run.
+- Every fallback (no embedder, starting, down, past the 150 ms deadline, an
+  error, or the first fill not done) gives exactly 4.0.2's answer with no
+  embedder.
+
+With the gate off, and on every fallback, answers are byte-identical to
+v4.0.2's on the public sets, in-process and through a started server with
+no embedder and with Qwen3 (`TestContextUnchangedFrom402`,
+`TestContextServerUnchangedFrom402`, recorded by `bin/context-golden-4.0.2`).
+
 ## 3.0 search index
 
 3.0 searches a derived index in `signet.db` (`docs/design/3.0/02-retrieval.md`,
