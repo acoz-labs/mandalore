@@ -17,6 +17,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 )
 
@@ -430,12 +431,13 @@ func (s *Server) backupHealth(ctx context.Context, stream string) *upkeep.Result
 		return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
 	}
 	defer rows.Close()
-	// A WAL or shared-memory file that changed under the server stops the
-	// shipper, so the backup can't be current (#451). A database file
-	// change alone doesn't: the backup keeps shipping, and this check is
-	// how the owner sees it current before a restore.
-	if s.backupStopped(stream) {
-		return &upkeep.Result{State: serverdb.HealthFail, Message: "the backup isn't current and has stopped: the database's write-ahead log or shared-memory file changed under the server; see the database files check"}
+	// A WAL or shared-memory file that changed under the server, or another
+	// file at the database's path, stops the shipper, so the backup can't be
+	// current (#451). A database file deleted or moved doesn't: the backup
+	// keeps shipping, and this check is how the owner sees it current before
+	// a restore.
+	if file, stopped := s.backupStopped(stream); stopped {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: backupStoppedMessage(file)}
 	}
 	worst := &upkeep.Result{State: serverdb.HealthOK, Message: "every destination is current"}
 	set := func(state, msg string) {
@@ -677,4 +679,17 @@ func (s *Server) adoptionHealth(g *signet, store *memory.Store) *upkeep.Result {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%s last %d runs; signet_status lists each source's last run", what, adoptionFailRuns)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("no canon source has failed its last %d runs", adoptionFailRuns)}
+}
+
+// backupStoppedMessage is the backup check's message once the shipper
+// refuses the database's files, naming the file that stopped it.
+func backupStoppedMessage(file string) string {
+	cause := "the server can no longer check that the database's files are its own"
+	switch file {
+	case sqlstore.FileDatabase:
+		cause = "another file is, or was, at the database file's path"
+	case sqlstore.FileWAL, sqlstore.FileSHM:
+		cause = "the database's " + file + " changed under the server"
+	}
+	return "the backup isn't current and has stopped: " + cause + "; see the database files check"
 }

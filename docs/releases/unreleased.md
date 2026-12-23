@@ -27,9 +27,11 @@ checks each database's files every minute
   shipping frames the server didn't write. For a deleted or moved database
   file, the backup keeps shipping, since it is then the only other copy of
   the server's saves.
-- No new connection makes an empty database at a missing database file's
-  path, which SQLite would pair with the server's WAL there, and the server's
-  pool connections stay open from start.
+- The server's pools open no new connection to a database whose files at
+  their paths aren't the ones the server holds; one would open the WAL by
+  path, and no connection makes an empty database at a missing database
+  file's path, which SQLite would pair with the server's WAL there. The pools'
+  connections open at start.
 - The `database check` and `restore drill` tasks skip a database whose files
   changed, since they open it by path.
 - `server status` no longer opens an affected database, or one whose `-wal`
@@ -37,8 +39,8 @@ checks each database's files every minute
   problem.
 
 The check opens no database file. It keeps one idle SQLite connection per
-database, closed first at a stop so a deleted WAL's saves still reach the
-database. The server writes `state_dir/live-check.json` each minute for
+database, never reopened and closed last at a stop, so a deleted WAL's saves
+still reach the database. The server writes `state_dir/live-check.json` each minute for
 `server status`, and removes it when it stops. See [A deleted or replaced
 write-ahead log](../server.md#a-deleted-or-replaced-write-ahead-log) and [A
 deleted, replaced or moved database

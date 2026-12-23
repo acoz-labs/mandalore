@@ -78,7 +78,7 @@ var fileNames = [3]string{FileDatabase, FileWAL, FileSHM}
 // Call it once every open of the database in the process is done: closing
 // the process's last connection deletes the WAL, and a later open makes a
 // new one. While the connection is open, SQLite never deletes the WAL, so
-// the identities hold until Close, which closes this connection first.
+// the identities hold until Close, which closes this connection last.
 //
 // The connection is opened read-write with query_only, as the reader pool's
 // are, never mode=ro: SQLite copies a WAL into the database only when the
@@ -96,6 +96,7 @@ func (d *DB) Arm(ctx context.Context) error {
 	d.files = w
 	err := w.arm(ctx, d.Path)
 	if err == nil {
+		d.armed.Store(w)
 		err = d.warm(ctx)
 	}
 	if err != nil {
@@ -106,10 +107,12 @@ func (d *DB) Arm(ctx context.Context) error {
 
 // warm opens every connection the pools allow, and reads through each so
 // SQLite opens its WAL, while the files are the ones just recorded. The
-// pools keep them, so no connection opens the WAL by path later: one opened
-// after a WAL was deleted would make a new WAL at the path and read it by
-// the deleted one's index, which SQLite refuses as a short read, failing
-// saves until the stop.
+// pools keep them while they stay usable, so normal running opens no WAL by
+// path later: one opened after a WAL was deleted would make a new WAL at the
+// path and read it by the deleted one's index, which SQLite refuses as a
+// short read, failing saves until the stop. A connection a cancelled
+// statement left broken is dropped, and the guard refuses its replacement
+// once the files have changed.
 func (d *DB) warm(ctx context.Context) error {
 	conns := make([]*sql.Conn, 0, readerConns+1)
 	defer func() {
@@ -176,10 +179,24 @@ func (w *watch) arm(ctx context.Context, path string) error {
 
 // read runs one statement on the detection connection, in autocommit, and
 // reads it to the end: the connection holds no read transaction after it,
-// so it never keeps the WAL from restarting (#446).
+// so it never keeps the WAL from restarting (#446). The context's end
+// doesn't interrupt it: an interrupted statement leaves the connection
+// broken, and database/sql would close it, though Close relies on it to
+// close last.
 func (w *watch) read(ctx context.Context) error {
 	var n int
-	return w.conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n)
+	return w.conn.QueryRowContext(context.WithoutCancel(ctx), "SELECT count(*) FROM sqlite_schema").Scan(&n)
+}
+
+// atPaths reports whether the files at the three paths are still the ones
+// arming recorded, by lstat alone.
+func (w *watch) atPaths() bool {
+	for i, p := range w.paths {
+		if id, err := lstatID(p); err != nil || id != w.ids[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckFiles compares the files the server holds open with the files at
@@ -344,16 +361,31 @@ func (w *watch) compare(open []descriptor) []Finding {
 // lock before it reads the WAL by path, and a refused poll is retried by
 // the next one. An unarmed database passes.
 func (d *DB) Verify(wal *os.File) error {
+	if _, stopped := d.verify(wal); stopped {
+		return ErrFilesChanged
+	}
+	return nil
+}
+
+// verify is Verify, also naming the file that stops the backup: FileWAL,
+// FileSHM or FileDatabase (replaced), or "" when the check can't tell.
+func (d *DB) verify(wal *os.File) (file string, stopped bool) {
 	w := d.files
 	if w == nil {
-		return nil
+		return "", false
 	}
-	if w.armErr || slices.ContainsFunc(w.findings(), stopsBackup) {
-		return ErrFilesChanged
+	if w.armErr {
+		return "", true
+	}
+	if i := slices.IndexFunc(w.findings(), stopsBackup); i >= 0 {
+		if f := w.findings()[i]; f.Change != ChangeUnchecked {
+			return f.File, true
+		}
+		return "", true
 	}
 	for i, p := range w.paths[1:] {
 		if id, err := lstatID(p); err != nil || id != w.ids[i+1] {
-			return ErrFilesChanged
+			return fileNames[i+1], true
 		}
 	}
 	w.mu.Lock()
@@ -363,15 +395,15 @@ func (d *DB) Verify(wal *os.File) error {
 	foreign := w.foreign
 	w.mu.Unlock()
 	if foreign {
-		return ErrFilesChanged
+		return FileDatabase, true
 	}
 	if wal != nil {
 		var st unix.Stat_t
 		if err := unix.Fstat(int(wal.Fd()), &st); err != nil || statID(&st) != w.ids[1] {
-			return ErrFilesChanged
+			return FileWAL, true
 		}
 	}
-	return nil
+	return "", false
 }
 
 // stopsBackup reports a finding that makes Verify refuse: anything but a
@@ -381,8 +413,10 @@ func stopsBackup(f Finding) bool {
 }
 
 // StopsBackup reports whether the backup shipper refuses this database now
-// (Verify, given no WAL).
-func (d *DB) StopsBackup() bool { return d.Verify(nil) != nil }
+// (Verify, given no WAL), and which file stops it: FileWAL, FileSHM,
+// FileDatabase (another file at its path), or "" when the server can't
+// check its files.
+func (d *DB) StopsBackup() (file string, stopped bool) { return d.verify(nil) }
 
 // DatabaseStamp is the size and modification time of the database file the
 // server holds open, read with fstat on the detection connection's

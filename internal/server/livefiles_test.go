@@ -299,7 +299,7 @@ func records(t *testing.T, path string) int {
 }
 
 // Every clean stop keeps the saves in a deleted WAL: the detection
-// connections close before the pools, through each path the server stops
+// connections close after the pools, through each path the server stops
 // by, with a backup and without: a stop, a listener that fails after saves
 // (Serve's error ends the server as a taken port's does), and a listener
 // that fails at once.
@@ -387,6 +387,120 @@ func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A stop cancels the context the server's own work runs with. A statement
+// it interrupts leaves its pool connection broken, and database/sql drops
+// it; after a WAL deletion, a new connection would open a new WAL by path.
+// Each database's writer is interrupted that way, then written again, then
+// the server stops cleanly: every save made before the interruption is kept
+// (#451 code review round 2).
+func TestACancelledWriterThenACleanStopKeepsTheSaves(t *testing.T) {
+	for _, role := range []string{roleSignet, roleServer, roleUpkeep} {
+		t.Run(role, func(t *testing.T) {
+			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+			s, err := newServer(c, &syncBuffer{}, fastTiming)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := httptest.NewServer(s.Handler())
+			defer h.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.serveOn(ctx, listener, nil) }()
+			eventually(t, 10*time.Second, "armed", s.files.armed)
+			var db *sqlstore.DB
+			for _, l := range s.liveDBs() {
+				if l.role == role {
+					db = l.db
+				}
+			}
+			session := connect(t, h, "/mcp", writeToken)
+			// save is an acknowledged write to this database: a record for
+			// the signet, a row in a table of the test's own otherwise.
+			save := func(n int) error {
+				if role == roleSignet {
+					r, text := call(t, session, "memory_save", rememberArgs(fmt.Sprintf("cancelled-writer-save-%03d", n), fmt.Sprintf("Saved %d", n)))
+					if r.IsError {
+						return errors.New(text)
+					}
+					return nil
+				}
+				_, err := db.Writer.Exec("INSERT INTO cancel_probe VALUES (?)", n)
+				return err
+			}
+			count := func() int {
+				if role == roleSignet {
+					return records(t, db.Path)
+				}
+				return probeRows(t, db.Path)
+			}
+			if role != roleSignet {
+				if _, err := db.Writer.Exec("CREATE TABLE cancel_probe (n)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := 0
+			if role == roleSignet {
+				before = records(t, db.Path)
+			}
+			for i := range 3 {
+				if err := save(i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(db.Path + "-wal"); err != nil {
+				t.Fatal(err)
+			}
+			for i := 3; i < 8; i++ {
+				if err := save(i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cctx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			var n int
+			if err := db.Writer.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n); err == nil {
+				t.Fatal("the endless statement wasn't interrupted")
+			}
+			stop()
+			// The writer's connection is gone; the next write needs a new one.
+			if err := save(8); err == nil {
+				t.Error("a write after the interruption succeeded through a connection opened after the WAL deletion")
+			}
+			// Nothing opened the database by path since: a new connection
+			// would have made a new WAL there, and could close last.
+			if _, err := os.Lstat(db.Path + "-wal"); !os.IsNotExist(err) {
+				t.Errorf("a connection opened after the WAL deletion made a WAL at the path: %v", err)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("serveOn returned %v", err)
+			}
+			if got := count() - before; got != 8 {
+				t.Fatalf("%d of 8 saves after a clean stop", got)
+			}
+		})
+	}
+}
+
+// probeRows counts the test's own rows in a server database.
+func probeRows(t *testing.T, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM cancel_probe").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // No false alarm across a server's life, with a backup and without: start,
@@ -659,7 +773,7 @@ func TestADatabaseFileGoneKeepsTheBackup(t *testing.T) {
 				if err := os.Remove(db + "-wal"); err != nil {
 					t.Fatal(err)
 				}
-				if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail || !strings.Contains(b.Message, "has stopped") {
+				if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail || b.Message != backupStoppedMessage(sqlstore.FileWAL) || !strings.Contains(b.Message, "write-ahead log changed") {
 					t.Fatalf("the backup check before the database files check ran: %+v", b)
 				}
 				return
@@ -700,7 +814,7 @@ func TestADatabaseFileGoneKeepsTheBackup(t *testing.T) {
 				})
 				want = saved
 			} else {
-				if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail || !strings.Contains(b.Message, "has stopped") {
+				if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail || !strings.Contains(b.Message, "has stopped: another file is, or was, at the database file's path") {
 					t.Fatalf("the backup check after a replacement: %+v", b)
 				}
 				ship.Upload(context.Background())
@@ -844,7 +958,7 @@ func TestAFileAtADeletedDatabasesPathStopsTheBackup(t *testing.T) {
 		t.Fatalf("after a file was put at the path: %+v", r)
 	}
 	checkGoneAdvice(t, r.Message, true)
-	if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail {
+	if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail || b.Message != backupStoppedMessage(sqlstore.FileDatabase) {
 		t.Fatalf("backup health: %+v", b)
 	}
 }

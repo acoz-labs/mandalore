@@ -729,6 +729,16 @@ Document any required deviation in `docs/development.md`.
   use `Open` and `Readdirnames`. A connection that may close last must be able
   to write: a deleted WAL's saves reach the database only through a writable
   last close, and a `mode=ro` one drops them (#451).
+- A database/sql pool keeps an idle connection only while the driver says it
+  works: a statement its context's end interrupts leaves a modernc connection
+  unusable (`IsValid`), database/sql drops it, and the next use opens a new
+  one by path, though `SetMaxIdleConns` and an open at start looked like
+  they kept it. After a WAL deletion that connection makes a new WAL; a
+  writer reopened so fails every write and, closing last, checkpoints the
+  new, empty WAL (0 of 11 saves in #451 code review round 2). `sqlstore`'s
+  pools open through a connector that refuses once the files at the paths
+  changed, and the detection connection, never reopened, closes last. A test
+  interrupts a statement with an endless recursive CTE and a 20 ms timeout.
 - A guard against another program's file names the file it guards. #451's
   first version stopped the backup for any of a database's three files, and a
   deleted `signet.db` then lost every later save that main's backup kept (5 of

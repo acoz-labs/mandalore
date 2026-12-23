@@ -127,8 +127,10 @@ and only if that connection can write. The plan review measured it with the
 pinned driver on macOS and Linux: a writer and a `mode=ro` connection, 5
 saves, the WAL deleted, 5 more saves, then a clean close of both. With the
 read-only connection last, nothing was kept, not even the table made before
-the deletion; with it first, 10 of 10. So `sqlstore.DB.Close` closes the
-detection connection first, before the reader and writer pools. Every stop
+the deletion; with it first, 10 of 10. So `sqlstore.DB.Close` first closed the
+detection connection, then the pools; since code review round 2 it closes the
+pools first and the detection connection last (below, "A pool connection
+reopened by path"). Every stop
 path closes a database through that method, so no caller can get the order
 wrong: a clean stop after a signal, a failed start after `Start` (the
 listener can't bind, `serve` then calls `Server.Close`), and a failed open
@@ -326,6 +328,43 @@ the check runs inside it, where the server's descriptors are.
   and reads through each, and the reader pool keeps four idle, so none opens
   the WAL by path later. The clean-stop test requires every save to succeed,
   as it did.
+- **A pool connection reopened by path (code review round 2, M1).** Arming's
+  connections stay only while they work: a statement interrupted by its
+  context's end (a stop cancels the context upkeep, the observation flush and
+  the backup poll run with) leaves the connection unusable, database/sql
+  drops it, and the pool's next use opens a new one by path. After a WAL
+  deletion that new connection makes a new WAL at the path; a reopened writer
+  fails every write and, closing last at the stop, checkpoints the new, empty
+  WAL: the reviewer's probe kept 0 of 11 saves. Both fixes the reviewer
+  offered are taken, as each covers what the other can't:
+  - The pools open their connections through a guard (`sqlstore`'s
+    connector): once the database is armed, it opens a new connection only
+    while `lstat` finds the recorded database file, WAL and shared-memory
+    file at their paths, and otherwise refuses with the files-changed error.
+    This covers every reopen path, not only the stop's, and turns the short
+    reads into a clear refusal. It can't see a change between its look and
+    SQLite's open.
+  - `DB.Close` closes the detection connection last. It holds the deleted WAL
+    from arming, is writable, and is never reopened: its read ignores the
+    context's end (`context.WithoutCancel`), so no interruption can break it.
+    So whatever connection the guard's window let through, the last close
+    copies the deleted WAL in. Round 1's run showed the clean-stop tests pass
+    in this order too.
+
+  Proof: in `internal/sqlstore`, a cancelled writer or reader statement after
+  a WAL deletion is followed by a refusal (no WAL appears at the path) and the
+  close keeps 11 of 11 rows; a writer reopened inside the guard's window (a
+  test hook deletes the WAL after the look) is not the last to close, and the
+  close keeps 11 of 11 (0 of 11 with the old order). In `internal/server`,
+  for `server.db`, `upkeep.db` and a signet: saves, a WAL deletion, an
+  interrupted writer statement, a refused write, then a clean stop keeps all
+  8 saves. The shipper's two connections need no guard: they close before
+  their database, and every use follows a passing verify under the write
+  lock.
+- **The backup check names the file (code review round 2, L1).** Its failing
+  message says which file stopped the shipper: the write-ahead log, the
+  shared-memory file, another file at the database's path, or that the server
+  can't check.
 - **The advice follows the file.** For the WAL or shared-memory file, a clean
   stop keeps the saves (the requester's message). For a deleted database
   file, no stop does: the message says not to stop yet, to wait for the backup
@@ -576,8 +615,9 @@ and leave the stop to the owner? They chose the alarm only.
   a control that must drop it.
 - **The detection connection could pin the WAL or lose saves at the stop.**
   It holds no read transaction between runs (Proof 5 checks the WAL still
-  restarts), and it closes first and can checkpoint if it ever closes last
-  (Proof 2's close-order tests).
+  restarts), and it closes last at every clean stop, after the pools, so a
+  pool connection reopened by path can't close last (Proof 2's close-order
+  tests, and code review round 2's tests).
 - **The shipper's comparison could refuse a healthy poll.** It compares fixed
   identities, so it refuses only if a file really changed; a refused poll is
   retried by the next one.
@@ -619,9 +659,9 @@ All runs `GOFLAGS=-count=1`; long runs' scripts, logs and results under
    - `locktest.UnguardedClose` after the lock is dropped in-process, so a real
      SQLite deletes the WAL as in step 0.
    - **The close order keeps the saves.** In `internal/sqlstore`: arm, save, delete
-     the WAL, save more, then `DB.Close`; reopening must count every save. The
-     same with the detection connection made to close last must lose them, so
-     the test can tell the orders apart. In `internal/server`, the same count
+     the WAL, save more, then `DB.Close`; reopening must count every save. A
+     `mode=ro` connection made to close last must lose them, so the test can
+     tell a writable last close from a read-only one. In `internal/server`, the same count
      through each clean-stop path the server has: a stop after `Start` (what a
      SIGTERM leads to), a failed start after `Start` (the listener's address
      already taken), and a failed `New` after some databases opened. Each

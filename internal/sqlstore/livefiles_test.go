@@ -1,7 +1,9 @@
 package sqlstore
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -275,16 +277,16 @@ func TestCloseKeepsTheSavesOfADeletedWAL(t *testing.T) {
 			}
 		})
 	}
-	t.Run("detection connection last", func(t *testing.T) {
-		// The second guard: even closing last, it can checkpoint.
+	t.Run("pools last", func(t *testing.T) {
+		// Pool connections opened before the deletion can checkpoint it too.
 		d, path := armed(t, false)
 		os.Remove(path + "-wal")
 		insert(t, d, 5)
+		d.files.close()
 		d.Reader.Close()
 		d.Writer.Close()
-		d.files.close()
 		if n := rows(t, path); n != 8 {
-			t.Fatalf("%d of 8 saves after the detection connection closed last", n)
+			t.Fatalf("%d of 8 saves after the pools closed last", n)
 		}
 	})
 	t.Run("control: a read-only connection last", func(t *testing.T) {
@@ -619,5 +621,94 @@ func TestAFileAtTheDatabasesPathUpgradesTheFinding(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// cancelStatement runs a statement on p that its context's end interrupts,
+// which leaves the connection broken: database/sql then drops it, and the
+// pool's next use opens a new one (#451 code review round 2).
+func cancelStatement(t *testing.T, p *sql.DB) {
+	t.Helper()
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	var n int
+	err := p.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
+	if err == nil {
+		t.Fatal("the endless statement wasn't interrupted")
+	}
+}
+
+// After a WAL deletion, a pool connection a cancelled statement dropped
+// isn't replaced: the guard refuses the new connection, so no WAL appears
+// at the path, and the pools' kept connections and the detection connection
+// still hold the deleted WAL's saves.
+func TestACancelledStatementReopensNothingByPath(t *testing.T) {
+	for _, pool := range []string{"writer", "reader"} {
+		t.Run(pool, func(t *testing.T) {
+			d, path := armed(t, false)
+			insert(t, d, 8)
+			if err := os.Remove(path + "-wal"); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if pool == "writer" {
+				cancelStatement(t, d.Writer)
+				_, err = d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (2)")
+			} else {
+				cancelStatement(t, d.Reader)
+				// Every reader at once, so the pool must replace the dropped one.
+				conns := make([]*sql.Conn, 0, readerConns)
+				for range readerConns {
+					c, cerr := d.Reader.Conn(ctx)
+					if cerr != nil {
+						err = cerr
+						break
+					}
+					conns = append(conns, c)
+				}
+				for _, c := range conns {
+					c.Close()
+				}
+			}
+			if !errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("a use needing a new connection: %v, want the files-changed refusal", err)
+			}
+			if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
+				t.Fatalf("a new connection made a WAL at the path: %v", err)
+			}
+			if err := d.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if n := rows(t, path); n != 11 {
+				t.Fatalf("%d of 11 saves after the close", n)
+			}
+		})
+	}
+}
+
+// A writer reopened in the guard's window, after its look and before the
+// open, while the WAL is deleted, makes a new WAL at the path. It must not
+// be the last connection to close: the detection connection, which holds
+// the deleted WAL and is never reopened, closes after the pools and copies
+// the saves in.
+func TestAWriterReopenedInTheGuardsWindowDoesntCloseLast(t *testing.T) {
+	d, path := armed(t, false)
+	insert(t, d, 8)
+	cancelStatement(t, d.Writer)
+	var once sync.Once
+	beforeConnect = func() { once.Do(func() { os.Remove(path + "-wal") }) }
+	t.Cleanup(func() { beforeConnect = nil })
+	d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (2)") // fails: a short read of the new WAL
+	beforeConnect = nil
+	if _, err := os.Lstat(path + "-wal"); err != nil {
+		t.Fatalf("the test needs the reopened writer's new WAL at the path: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Logf("close: %v", err)
+	}
+	os.Remove(path + "-wal")
+	os.Remove(path + "-shm")
+	if n := rows(t, path); n != 11 {
+		t.Fatalf("%d of 11 saves after the close", n)
 	}
 }

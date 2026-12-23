@@ -1417,11 +1417,15 @@ database file, see the next section):
 
 The check reads only the server's own descriptors and the paths' metadata; it
 opens no database file. It holds one idle SQLite connection per database,
-which closes first at a clean stop, so the last connection to close can still
-copy a deleted WAL in. At start it opens every connection the server's pools
-allow and the pools keep them, so none opens a WAL by path after a deletion:
-one that did would read a new, empty WAL by the deleted one's index, and
-saves through it would fail. It can't see a change while it isn't running: one made
+opened at start and never reopened, which closes last at a clean stop, so the
+last connection to close can still copy a deleted WAL in. At start it also
+opens every connection the server's pools allow, and the pools keep them while
+they work. A pool connection can still be dropped (a statement interrupted
+by a stop or a timeout leaves it unusable); once a database's files at their
+paths are not the ones the server holds, the pool refuses to open a new one
+and the work that needed it fails. A new connection would open the WAL by
+path: after a deletion it would read a new, empty WAL by the deleted one's
+index, and saves through it would fail. It can't see a change while it isn't running: one made
 while the server was stopped is a different problem, and a change while the
 server is still opening its databases at start is reported as "unchecked". A
 check that can't read its connection or list the server's descriptors fails
@@ -1479,10 +1483,11 @@ the saves differs:
   `upkeep.db` and its `-wal` and `-shm` files aside before starting the
   server, which refuses a `-wal` or `-shm` left without its database.
 
-The server opens no new connection to a missing database file: one made after
-the change fails rather than create an empty database at the path, which
-SQLite would pair with the server's WAL there. The backup's own connections,
-and every connection the server's pools allow, open at start and stay open.
+The server opens no new connection to a changed database: its pools refuse
+one while the files at the paths aren't the ones it holds, and any connection
+opened by path fails rather than create an empty database at a missing
+file's path, which SQLite would pair with the server's WAL there. The
+backup's own connections open at start.
 
 ## Upkeep and health
 

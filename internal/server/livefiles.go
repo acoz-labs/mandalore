@@ -218,13 +218,13 @@ func (s *Server) filesHealth(ctx context.Context, scope string) *upkeep.Result {
 // backed up). It asks what the shipper asks, so the backup check fails in
 // the tick the shipper first refuses, not after the database files check
 // latches its finding.
-func (s *Server) backupStopped(stream string) bool {
+func (s *Server) backupStopped(stream string) (file string, stopped bool) {
 	for _, l := range s.liveDBs() {
 		if l.scope == stream && l.role != roleUpkeep {
 			return l.db.StopsBackup()
 		}
 	}
-	return false
+	return "", false
 }
 
 // filesChanged reports whether a stream's database (a signet's, or
@@ -238,7 +238,8 @@ func (s *Server) backupStopped(stream string) bool {
 func (s *Server) filesChanged(stream string) bool {
 	for _, l := range s.liveDBs() {
 		if l.scope == stream && l.role != roleUpkeep {
-			return len(l.db.FileFindings()) > 0 || l.db.StopsBackup()
+			_, stopped := l.db.StopsBackup()
+			return len(l.db.FileFindings()) > 0 || stopped
 		}
 	}
 	return false
