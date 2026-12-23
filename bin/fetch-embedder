@@ -3,20 +3,39 @@
 # (outside any Git repository). Opt-in: bin/ci never runs it, and no test
 # needs it. It prints the server configuration's "embedder" object.
 #
-#   bin/fetch-embedder DIR
+#   bin/fetch-embedder [--model qwen3|embeddinggemma] DIR
 #
 # - llama.cpp build b12909's llama-server (Unix sockets, LLAMA_API_KEY);
 #   the release asset for this platform, checked against its SHA-256.
-# - Qwen3-Embedding-0.6B Q8_0 (Apache-2.0) from a pinned revision,
-#   checked against its SHA-256.
+# - The model from a pinned revision, checked against its SHA-256:
+#   - qwen3 (the default): Qwen3-Embedding-0.6B Q8_0, Apache-2.0;
+#   - embeddinggemma: embeddinggemma-300M Q8_0, for the meaning gate
+#     (docs/server.md), under the Gemma Terms of Use
+#     (https://ai.google.dev/gemma/terms) and the Gemma Prohibited Use
+#     Policy, which whoever fetches it accepts.
 # A file whose hash differs is refused and removed.
 set -euo pipefail
 
-dest=${1:?usage: bin/fetch-embedder DIR}
+usage="usage: bin/fetch-embedder [--model qwen3|embeddinggemma] DIR"
+model=qwen3
+if [ "${1:-}" = --model ]; then
+  model=${2:?$usage}
+  shift 2
+fi
+dest=${1:?$usage}
+[ $# -eq 1 ] || { echo "$usage" >&2; exit 64; }
 build=b12909
-model_file=Qwen3-Embedding-0.6B-Q8_0.gguf
-model_rev=370f27d7550e0def9b39c1f16d3fbaa13aa67728
-model_sha=06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439
+case $model in
+  qwen3) model_repo=Qwen/Qwen3-Embedding-0.6B-GGUF
+    model_file=Qwen3-Embedding-0.6B-Q8_0.gguf
+    model_rev=370f27d7550e0def9b39c1f16d3fbaa13aa67728
+    model_sha=06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439 ;;
+  embeddinggemma) model_repo=ggml-org/embeddinggemma-300M-GGUF
+    model_file=embeddinggemma-300M-Q8_0.gguf
+    model_rev=0f741b5a6585bd53aeb15cd1372c56f2a0f65e12
+    model_sha=b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63 ;;
+  *) echo "fetch-embedder: --model is qwen3 or embeddinggemma" >&2; exit 64 ;;
+esac
 
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) asset=llama-$build-bin-macos-arm64.tar.gz
@@ -56,7 +75,7 @@ fetch() {
 }
 
 fetch "https://github.com/ggml-org/llama.cpp/releases/download/$build/$asset" "$dest/$asset" "$asset_sha"
-fetch "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/$model_rev/$model_file" "$dest/$model_file" "$model_sha"
+fetch "https://huggingface.co/$model_repo/resolve/$model_rev/$model_file" "$dest/$model_file" "$model_sha"
 
 if [ ! -d "$dest/llama-$build" ]; then
   rm -rf "$dest/llama-$build.part"
