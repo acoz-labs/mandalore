@@ -330,7 +330,11 @@ func (w *watch) arm(ctx context.Context, path string) error {
 	}
 	// A file deleted or replaced before arming is still open under its old
 	// name in the server's other connections.
-	if fs := w.compare(open); len(fs) > 0 {
+	fs, failed := w.compare(open)
+	if failed {
+		return errors.New("couldn't check the files at the paths")
+	}
+	if len(fs) > 0 {
 		return errChangedBeforeArming{fs}
 	}
 	return nil
@@ -382,6 +386,7 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 	if w == nil {
 		return nil
 	}
+	uncertain := false
 	if w.armErr {
 		// The attempt first compares the paths with every connection's
 		// record, and arms only if nothing changed.
@@ -392,7 +397,7 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 		d.armMu.Unlock()
 		w = d.files.Load()
 	} else {
-		d.look()
+		uncertain = d.look()
 	}
 	changed := d.changedFindings()
 	if w.armErr {
@@ -402,8 +407,14 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 		return []Finding{{FileDatabase, ChangeNotChecked}}
 	}
 	// The armed check's labels first: it names a file by the descriptor it
-	// holds, and upgrades a deleted database file to replaced.
-	return merge(d.checkArmed(ctx, w), changed)
+	// holds, and upgrades a deleted database file to replaced. A file the
+	// guard's comparison couldn't check fails this check unlatched, as a
+	// failed scan does.
+	found := merge(d.checkArmed(ctx, w), changed)
+	if uncertain {
+		found = merge(found, []Finding{{FileDatabase, ChangeUnchecked}})
+	}
+	return found
 }
 
 // merge is a's findings, then b's for files a doesn't name.
@@ -420,7 +431,7 @@ func merge(a, b []Finding) []Finding {
 // checkArmed is the descriptor check of an armed database (#451).
 func (d *DB) checkArmed(ctx context.Context, w *watch) []Finding {
 	first, failed := w.scan(ctx)
-	if len(first) > 0 && !failed {
+	if len(first) > 0 {
 		select {
 		case <-ctx.Done():
 			return w.findings()
@@ -431,20 +442,14 @@ func (d *DB) checkArmed(ctx context.Context, w *watch) []Finding {
 		}
 		// Confirmed by file, not by kind: a deleted WAL that another
 		// connection replaces between the scans is still the same fault.
-		var second []Finding
-		second, failed = w.scan(ctx)
+		second, again := w.scan(ctx)
+		failed = failed || again
 		first = slices.DeleteFunc(first, func(f Finding) bool {
 			return !slices.ContainsFunc(second, func(g Finding) bool { return g.File == f.File })
 		})
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if failed {
-		// A read or a listing that failed (descriptors run out, say) fails
-		// this check without latching: it may pass, and a latched finding
-		// stops the backup until a restart.
-		return append(slices.Clone(w.latched), Finding{FileDatabase, ChangeUnchecked})
-	}
 	// One finding per file, the first confirmed, except that another file
 	// at the database's path, seen by this check or by Verify, makes the
 	// database's finding "replaced": the backup has stopped then, and the
@@ -463,6 +468,13 @@ func (d *DB) checkArmed(ctx context.Context, w *watch) []Finding {
 		case f.File == FileDatabase && f.Change == ChangeReplaced && w.latched[i].Change != ChangeUnchecked:
 			w.latched[i] = f
 		}
+	}
+	if failed {
+		// A read, a listing or an lstat that failed (descriptors run out,
+		// a permission error) fails this check without latching for what
+		// it couldn't see: it may pass, and a latched finding stops the
+		// backup until a restart. What it did see latches.
+		return append(slices.Clone(w.latched), Finding{FileDatabase, ChangeUnchecked})
 	}
 	return slices.Clone(w.latched)
 }
@@ -495,8 +507,8 @@ func (w *watch) findings() []Finding {
 	return slices.Clone(w.latched)
 }
 
-// scan compares once. failed reports a read or listing that failed, which
-// says nothing about the files.
+// scan compares once. failed reports a read, listing or lstat that failed,
+// which says nothing about the files it couldn't see.
 func (w *watch) scan(ctx context.Context) (found []Finding, failed bool) {
 	if err := w.read(ctx); err != nil {
 		return nil, ctx.Err() == nil // a stop is neither
@@ -505,20 +517,29 @@ func (w *watch) scan(ctx context.Context) (found []Finding, failed bool) {
 	if err != nil {
 		return nil, true
 	}
-	return w.compare(open), false
+	return w.compare(open)
 }
 
 // compare applies the rules to each file: the recorded file unlinked is
 // deleted (replaced, if another file is at its path now); still linked but
 // not at its path, it moved away; and a descriptor still named for the path
-// whose file was unlinked means it changed before the recording.
-func (w *watch) compare(open []descriptor) []Finding {
+// whose file was unlinked means it changed before the recording. A path
+// lstat couldn't check is reported by failed, and gets a finding only when
+// the descriptors alone show it: the recorded file unlinked, deleted, as
+// another file at the path can't be told apart then (#469).
+func (w *watch) compare(open []descriptor) (found []Finding, failed bool) {
 	var out []Finding
 	for i, p := range w.paths {
-		now, err := lstatID(p)
-		exists := err == nil
-		change := ""
+		now, exists, unknown := lstatKnown(p)
 		rec := slices.IndexFunc(open, func(o descriptor) bool { return o.id == w.ids[i] })
+		if unknown {
+			failed = true
+			if rec >= 0 && open[rec].links == 0 {
+				out = append(out, Finding{fileNames[i], ChangeDeleted})
+			}
+			continue
+		}
+		change := ""
 		switch {
 		case rec < 0:
 			change = ChangeUnchecked
@@ -539,7 +560,7 @@ func (w *watch) compare(open []descriptor) []Finding {
 			out = append(out, Finding{fileNames[i], change})
 		}
 	}
-	return out
+	return out, failed
 }
 
 // Verify reports ErrFilesChanged when the shipper could read frames that
@@ -594,7 +615,10 @@ func (d *DB) verify(wal *os.File) (file string, stopped bool) {
 		return "", true
 	}
 	for i, p := range w.paths[1:] {
-		if id, err := lstatID(p); err != nil || id != w.ids[i+1] {
+		switch id, present, unknown := lstatKnown(p); {
+		case unknown:
+			return "", true // can't check: refused, but nothing named (#469)
+		case !present || id != w.ids[i+1]:
 			return fileNames[i+1], true
 		}
 	}

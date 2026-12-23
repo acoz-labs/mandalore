@@ -16,8 +16,8 @@ var ErrClosed = errors.New("database closed")
 
 // pathIDs is what lstat finds at a database's three paths: the database
 // file, its WAL and its shared-memory file. ok[i] is false when nothing is
-// there. unknown[i] is set only by statKnown, when lstat failed other than
-// "not found": a check that couldn't run.
+// there; unknown[i] is set when lstat failed other than "not found": a check
+// that couldn't run, which is never evidence of a change (#459, #469).
 type pathIDs struct {
 	ids     [3]fileID
 	ok      [3]bool
@@ -27,27 +27,23 @@ type pathIDs struct {
 func statPaths(path string) pathIDs {
 	var p pathIDs
 	for i, name := range [3]string{path, path + "-wal", path + "-shm"} {
-		if id, err := lstatID(name); err == nil {
-			p.ids[i], p.ok[i] = id, true
-		}
+		p.ids[i], p.ok[i], p.unknown[i] = lstatKnown(name)
 	}
 	return p
 }
 
-// statKnown is statPaths for a failed open's look: a file counts as gone
-// only when lstat says it doesn't exist, so a failure to check is never
-// evidence of a change (#459).
-func statKnown(path string) pathIDs {
-	var p pathIDs
-	for i, name := range [3]string{path, path + "-wal", path + "-shm"} {
-		switch id, err := lstatFile(name); {
-		case err == nil:
-			p.ids[i], p.ok[i] = id, true
-		case !errors.Is(err, os.ErrNotExist):
-			p.unknown[i] = true
-		}
+// uncertain reports a file whose check couldn't run.
+func (p pathIDs) uncertain() bool { return p.unknown != [3]bool{} }
+
+// lstatKnown is lstat at one of a database's paths: the file's identity
+// when it is there, and unknown when lstat failed other than "not found"
+// (a permission or I/O error). Only "not found" says a file is gone.
+func lstatKnown(name string) (id fileID, present, unknown bool) {
+	id, err := lstatFile(name)
+	if err == nil {
+		return id, true, false
 	}
-	return p
+	return fileID{}, false, !errors.Is(err, os.ErrNotExist)
 }
 
 // changedDuring returns the findings for files an open saw change: with a
@@ -114,6 +110,24 @@ func newConns(path string) *conns {
 // compare returns findings when a live connection's files, or the armed
 // ones, aren't the files now at the paths. The caller holds mu.
 func (c *conns) compare(path string, now pathIDs) []Finding {
+	recs := c.records()
+	var out []Finding
+	for i := range 3 {
+		// A file a connection didn't find at its open (a new database has
+		// no WAL until its first write) holds nothing of its to lose, and a
+		// file lstat couldn't check shows nothing either way.
+		j := slices.IndexFunc(recs, func(r pathIDs) bool { return r.ok[i] && (!now.ok[i] || r.ids[i] != now.ids[i]) })
+		if j < 0 || now.unknown[i] {
+			continue
+		}
+		out = append(out, Finding{fileNames[i], changeAt(i, recs[j].ids[i], now.ok[i])})
+	}
+	return out
+}
+
+// records is the files each live connection opened, and the armed ones.
+// The caller holds mu.
+func (c *conns) records() []pathIDs {
 	var recs []pathIDs
 	for l := range c.live {
 		recs = append(recs, l.ids)
@@ -121,17 +135,7 @@ func (c *conns) compare(path string, now pathIDs) []Finding {
 	if c.armed != nil {
 		recs = append(recs, *c.armed)
 	}
-	var out []Finding
-	for i := range 3 {
-		// A file a connection didn't find at its open (a new database has
-		// no WAL until its first write) holds nothing of its to lose.
-		j := slices.IndexFunc(recs, func(r pathIDs) bool { return r.ok[i] && (!now.ok[i] || r.ids[i] != now.ids[i]) })
-		if j < 0 {
-			continue
-		}
-		out = append(out, Finding{fileNames[i], changeAt(i, recs[j].ids[i], now.ok[i])})
-	}
-	return out
+	return recs
 }
 
 // changeAt names what happened to file i, whose recorded identity was is
@@ -166,13 +170,14 @@ func (c *conns) latch(fs []Finding) {
 }
 
 // look compares the files at the paths with the live connections' and
-// latches any change; it reports whether the database has changed.
-func (d *DB) look() bool {
+// latches any change; it reports whether a file couldn't be checked.
+func (d *DB) look() (uncertain bool) {
 	c := d.conns
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.latch(c.compare(d.Path, statPaths(d.Path)))
-	return c.changed != nil
+	now := statPaths(d.Path)
+	c.latch(c.compare(d.Path, now))
+	return now.uncertain()
 }
 
 // changedFindings returns the findings the comparisons latched.
@@ -210,6 +215,15 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 		return nil, ErrFilesChanged
 	}
 	held := len(c.live) > 0 || c.armed != nil
+	// A file lstat couldn't check before the open is taken as the one the
+	// live connections hold, so a file changed meanwhile (a WAL SQLite
+	// makes in place of a deleted one) still shows after the open (#469).
+	recs := c.records()
+	for i := range 3 {
+		if j := slices.IndexFunc(recs, func(r pathIDs) bool { return r.ok[i] }); before.unknown[i] && j >= 0 {
+			before.ids[i], before.ok[i] = recs[j].ids[i], true
+		}
+	}
 	if beforeConnect != nil {
 		beforeConnect()
 	}
@@ -221,7 +235,7 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 		if afterFailedOpenAt != nil {
 			afterFailedOpenAt(path, err)
 		}
-		if fs := changedDuring(held, before, statKnown(path)); len(fs) > 0 {
+		if fs := changedDuring(held, before, statPaths(path)); len(fs) > 0 {
 			c.latch(fs)
 			return nil, &FilesChangedError{Cause: err}
 		}
@@ -239,6 +253,15 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 		}
 		return nil, ErrFilesChanged
 	}
+	// A file lstat couldn't check after the open is recorded as it was
+	// before, so later comparisons still cover it for this connection. If
+	// lstat couldn't check it before either, nothing records it: nothing
+	// could be seen, and the other live connections' records still name it.
+	for i := range 3 {
+		if after.unknown[i] {
+			after.ids[i], after.ok[i] = before.ids[i], before.ok[i]
+		}
+	}
 	l := &conn{Conn: raw, c: c, ids: after}
 	c.live[l] = struct{}{}
 	return l, nil
@@ -249,17 +272,26 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 // armed has no detection connection, so the pools' last connection may be
 // the only holder of a deleted WAL, and closing it unseen would lose its
 // saves. Once a file has changed, the connection is kept open until Close
-// orders the closes; otherwise it closes now, after clearing any interrupt
-// (it may be the last close, and one with the flag set copies nothing in).
+// orders the closes, and so is one closed while a file couldn't be checked,
+// though that latches nothing and refuses no later open (#469); otherwise
+// it closes now, after clearing any interrupt (it may be the last close, and
+// one with the flag set copies nothing in).
 func (c *conns) release(l *conn) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	uncertain := false
 	if c.changed == nil && !c.closed {
-		c.latch(c.compare(c.path, statPaths(c.path)))
+		now := statPaths(c.path)
+		c.latch(c.compare(c.path, now))
+		uncertain = now.uncertain()
 	}
 	delete(c.live, l)
 	defer c.cond.Broadcast()
-	if c.changed != nil && !c.closed {
+	// A connection kept while lstat couldn't check leaves the live ones, as
+	// any kept connection does: it was served, so it opened the files they
+	// hold. Such keeps are bounded, as other keeps are, by the connections
+	// database/sql drops (a statement interrupted), and close at Close.
+	if (c.changed != nil || uncertain) && !c.closed {
 		c.kept = append(c.kept, l.Conn)
 		return nil
 	}

@@ -17,3 +17,32 @@ database's files, then start the server again, which succeeds with every
 save. A failed open with no file changed still gives SQLite's own error, and
 the pools refuse new connections only when a file has changed
 ([#465](https://github.com/acoz-labs/mandalore/issues/465)).
+
+## A file lookup that fails no longer raises a false alarm
+
+This fixes 4.0.2's known issue "A file check that can't read a path can
+possibly raise a false alarm". When looking up one of a database's files at
+its path failed with an error other than "no such file" (a permission or I/O
+error), the server took the file as gone. It did so at four places: before
+opening a pool connection, when a connection was returned, in the minute's
+`database files` check, and in the attempts to arm that check. The check's
+own look at the server's descriptors made the same mistake and reported the
+database, its write-ahead log (WAL) and its shared-memory file all "moved
+away". Each latched until a restart: the check failed, every new connection
+to that database was refused, and for the WAL or shared-memory file the
+backup stopped. Saves through connections already open went on and were
+kept. It was [reproduced on
+4.0.2](https://github.com/acoz-labs/mandalore/issues/469#issuecomment-8009735307)
+by removing the search permission of the database's folder: nothing cleared
+when the permission came back, and only a restart did.
+
+Now only "no such file" counts as gone. Any other lookup error is a check
+that couldn't run: it refuses nothing and latches nothing, the `database
+files` check reports at most that it couldn't check, and the next check
+that can look clears that. The backup waits while the lookup fails, and
+says it can't check rather than naming a file. A connection returned while
+the lookup fails is kept open until the stop, as one that may hold a deleted
+WAL's saves. A real deletion is still found, also while another of the
+database's files can't be looked up, or, once the check is armed, while the
+deleted file itself can't be, from the server's own descriptors
+([#469](https://github.com/acoz-labs/mandalore/issues/469)).
