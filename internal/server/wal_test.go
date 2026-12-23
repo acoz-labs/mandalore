@@ -616,15 +616,7 @@ func TestLeftoverWALsAreReclaimed(t *testing.T) {
 // rows.
 func restoredRows(t *testing.T, c Config, s *Server, stream string) string {
 	t.Helper()
-	store, err := c.Backup.Destinations[0].OpenWith(s.keys.Lookup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	out := filepath.Join(t.TempDir(), "restored.db")
-	if _, err := backup.Restore(bg, store, stream, s.keys, backup.Target{}, out); err != nil {
-		t.Fatal(err)
-	}
+	out, _ := restoredFile(t, c, s, stream)
 	return dumpFile(t, out)
 }
 
@@ -906,8 +898,95 @@ func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 			t.Errorf("%s's WAL: %d bytes left, %d after writes of %d bytes (grown by %d), %d restarts; want it over %d to begin with, restarted at least twice, and grown by at most %d bytes", p, left[k], size, written[k], size-left[k], restarts[k], leftoverWAL, leftoverWALGrowth)
 		}
 	}
-	live := dumpFile(t, c.Signets[0].Database)
-	eventually(t, time.Minute, "the signet stream restores every save", func() bool {
-		return streamState(t, c, "a") == "shipped" && restoredRows(t, c, s, "a") == live
-	})
+	// The backup must catch up with the signet. Upkeep still writes it
+	// after the saves (about 3 s later the link queue adds jobs for them),
+	// so the restore is compared with the signet as it stands at each
+	// poll, not as it stood after the saves: a restore can pass that point
+	// and never equal it again, as under load (#460). A write landing
+	// between the two reads only means another poll. The wait follows the
+	// backup and fails once the restored point has stopped moving for
+	// restoreStall while the restore differs; restoreLimit only keeps a
+	// backup that keeps moving without catching up inside the race step's
+	// time.
+	live := storedRecordIDs(t, c.Signets[0].Database)
+	var last backup.Point
+	began, moved := time.Now(), time.Now()
+	for {
+		current := dumpFile(t, c.Signets[0].Database)
+		got, point := restoredFile(t, c, s, "a")
+		if dumpFile(t, got) == current {
+			// The dumps' match implies this unless the signet itself lost
+			// records since the saves; this names any such record.
+			restored := storedRecordIDs(t, got)
+			for id := range live {
+				if !restored[id] {
+					t.Fatalf("the restore lacks record %s, which the signet held after the saves", id)
+				}
+			}
+			break
+		}
+		if point.Generation != last.Generation || point.Seq != last.Seq {
+			last, moved = point, time.Now()
+		} else if time.Since(moved) > restoreStall {
+			t.Fatalf("the signet's restore still differs from it, and the backup hasn't moved for %s (at %s seq %d)", restoreStall, point.Generation, point.Seq)
+		}
+		if time.Since(began) > restoreLimit {
+			t.Fatalf("the signet's restore still differs from it after %s, though the backup moved (at %s seq %d)", restoreLimit, point.Generation, point.Seq)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// restoreStall is how long a restore that differs from the live signet
+// may stay at one point before a test fails. Under load the backup's next
+// object can take seconds; at load averages of 68 to 100 a restore matched
+// 3.1 to 4.2 s after the saves (#460).
+const restoreStall = 30 * time.Second
+
+// restoreLimit is the longest a test waits for a restore that keeps moving
+// and still differs: a backstop, far past any wait seen, not the measure.
+const restoreLimit = 3 * time.Minute
+
+// restoredFile restores stream's newest point to a new file and returns
+// its path and the point.
+func restoredFile(t *testing.T, c Config, s *Server, stream string) (string, backup.Point) {
+	t.Helper()
+	store, err := c.Backup.Destinations[0].OpenWith(s.keys.Lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	out := filepath.Join(t.TempDir(), "restored.db")
+	point, err := backup.Restore(bg, store, stream, s.keys, backup.Target{}, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, point
+}
+
+// storedRecordIDs is the set of record IDs in the signet database at path.
+func storedRecordIDs(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT record_id FROM records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
 }

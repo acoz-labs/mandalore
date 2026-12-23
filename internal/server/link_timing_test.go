@@ -115,11 +115,12 @@ func seedLinkHistory(t *testing.T, g *signet, from, n int, records []string, now
 }
 
 // timedQueue runs the link queue as the server does (queueLinks), timing
-// how long its insert holds the signet's lock.
-func timedQueue(t *testing.T, s *Server, g *signet) (int, time.Duration) {
+// how long its insert holds the signet's lock. maxJobs, when above 0,
+// stops the build after that many jobs, as a claim's run does.
+func timedQueue(t *testing.T, s *Server, g *signet, maxJobs int) (int, time.Duration) {
 	t.Helper()
 	var held time.Duration
-	q := droid.LinkQueue{ClaimBytes: claimBytes, Locked: func(fn func() error) error {
+	q := droid.LinkQueue{ClaimBytes: claimBytes, MaxJobs: maxJobs, Locked: func(fn func() error) error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		began := time.Now()
@@ -176,7 +177,7 @@ func TestLinkHistoryTimes(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		jobs, held := timedQueue(t, s, g)
+		jobs, held := timedQueue(t, s, g, 0)
 		p50, p95 := statusTimes(t, func() { okResult(t, agent, "signet_status", map[string]any{}) })
 		t.Logf("| %d | %v (%d) | %v | %v | load %s", n, held.Round(100*time.Microsecond), jobs, p50.Round(100*time.Microsecond), p95.Round(100*time.Microsecond), loadAverage())
 	}
@@ -219,26 +220,91 @@ func seedTimingSignet(t *testing.T, sig testfixture.ServerSignet, records, unlin
 
 }
 
-// Code review M1 (#407): 2,000 finished link jobs, about four years of a
-// signet with the live one's backlog, add little to the queue insert's
-// hold on the signet lock or to signet_status, which prompt lookups wait
-// behind. Bounds: insert at most 40 ms, signet_status's median at most
-// 100 ms, on 5,000 records with 100 unlinked (measured 16 ms and 46 ms at
-// load 1.3). The history is seeded in the shape the code leaves, which
-// TestFinishedLinkJobInputIsCompacted pins. Timed, so a plain build only.
+// Code review M1 (#407): the link queue builds its jobs with no lock and
+// takes the signet's lock only for its insert, and 2,000 finished link
+// jobs, about four years of a signet with the live one's backlog, add
+// little to that insert or to signet_status, which prompt lookups wait
+// behind; on 5,000 records with 100 unlinked. Wall-clock bounds (40 ms
+// and 100 ms) failed under machine load (#460), so nothing here is timed
+// against a fixed limit: a writer takes the lock while the server's own
+// queue run is mid-build, and, measured in turns so that load falls on
+// all of them, the insert beside the history holds the lock for less
+// than one signet_status call takes with no history, and signet_status
+// beside it takes at most twice that, a loose bound. At load 40 they were
+// 9 to 10 ms against 42 to 43 ms, and 55 to 62 ms; reading every finished
+// job's checked records under the lock made them 96 to 121 ms and 150 to
+// 165 ms. The history is seeded in the shape the
+// code leaves, which TestFinishedLinkJobInputIsCompacted pins. Timed, so
+// a plain build only.
 func TestLinkHistoryKeepsTheLockShort(t *testing.T) {
 	plainBuildOnly(t)
+	const history = 2000
 	sig := testfixture.NewServerSignet(t, "linkhistorybound")
 	nameBounties(t, sig, "garden")
 	ids := seedTimingSignet(t, sig, 5000, 100)
 	s, h := servedUnstarted(t, droidConfig(t, sig))
 	g := s.signets["/mcp"]
 	agent := connect(t, h, "/mcp", writeToken)
-	seedLinkHistory(t, g, 0, 2000, ids, s.now())
-	jobs, held := timedQueue(t, s, g)
-	p50, p95 := statusTimes(t, func() { okResult(t, agent, "signet_status", map[string]any{}) })
-	t.Logf("load %s; beside 2,000 earlier link jobs the insert of %d jobs held the lock %v; signet_status p50 %v, p95 %v", loadAverage(), jobs, held, p50, p95)
-	if jobs == 0 || held > 40*time.Millisecond || p50 > 100*time.Millisecond {
-		t.Fatalf("insert held %v (at most 40 ms), signet_status p50 %v (at most 100 ms)", held, p50)
+	exec := func(query string) {
+		t.Helper()
+		if err := g.memory.Batch(func(b *memory.Batch) error {
+			_, err := b.Exec(query)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLinkHistory(t, g, 0, history, ids, s.now())
+
+	// A prompt lookup in flight holds the server's queue run before its
+	// first candidate search; meanwhile the lock must be free for writers.
+	var waited, free bool
+	s.lookups.Add(1)
+	s.yielded = func() {
+		if !waited {
+			waited = true
+			if free = g.mu.TryLock(); free {
+				g.mu.Unlock()
+			}
+			s.lookups.Add(-1)
+		}
+	}
+	jobs, err := g.queueLinks(context.Background(), false)
+	s.yielded = nil
+	if !waited {
+		s.lookups.Add(-1)
+	}
+	if err != nil || jobs == 0 || !waited || !free {
+		t.Fatalf("the queue run: %d jobs, %v; waited for the lookup %v, lock free meanwhile %v", jobs, err, waited, free)
+	}
+
+	// In turns, beside the history and with none: the insert's hold for
+	// one job (the build stops there; the insert rereads every link job's
+	// state as always), and signet_status's median. Each side's best round
+	// is compared: load only adds time.
+	status := func() { okResult(t, agent, "signet_status", map[string]any{}) }
+	statusTimes(t, status)
+	var held, p50 [2][]time.Duration
+	for round := range 8 {
+		k := round % 2 // 0: the history, 1: none
+		exec("DELETE FROM droid_jobs WHERE type = 'link' AND state = 'queued'")
+		if k == 0 && round > 0 {
+			seedLinkHistory(t, g, 0, history, ids, s.now())
+		}
+		if k == 1 {
+			exec("DELETE FROM droid_jobs WHERE type = 'link'")
+		}
+		n, d := timedQueue(t, s, g, 1)
+		if n != 1 {
+			t.Fatalf("round %d queued %d jobs, want 1", round, n)
+		}
+		m, _ := statusTimes(t, status)
+		held[k], p50[k] = append(held[k], d), append(p50[k], m)
+	}
+	hold, busy, idle := slices.Min(held[0]), slices.Min(p50[0]), slices.Min(p50[1])
+	t.Logf("load %s; beside %d link jobs the insert held the lock %v (rounds %v; %v beside none); signet_status p50 %v beside them, %v beside none (rounds %v, %v)",
+		loadAverage(), history, hold, held[0], slices.Min(held[1]), busy, idle, p50[0], p50[1])
+	if hold > idle || busy > 2*idle {
+		t.Fatalf("beside %d link jobs the insert held the lock %v and signet_status p50 took %v; want at most %v and %v, one and two signet_status calls with none", history, hold, busy, idle, 2*idle)
 	}
 }
