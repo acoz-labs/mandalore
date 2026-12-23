@@ -31,9 +31,10 @@ database, its write-ahead log (WAL) and its shared-memory file all "moved
 away". Each latched until a restart: the check failed, every new connection
 to that database was refused, and for the WAL or shared-memory file the
 backup stopped. Saves through connections already open went on and were
-kept. It was reproduced on 4.0.2 by removing the search permission of the
-database's folder: nothing cleared when the permission came back, and only
-a restart did.
+kept. It was [reproduced on
+4.0.2](https://github.com/acoz-labs/mandalore/issues/469#issuecomment-8009735307)
+by removing the search permission of the database's folder: nothing cleared
+when the permission came back, and only a restart did.
 
 Now only "no such file" counts as gone. Any other lookup error is a check
 that couldn't run: it refuses nothing and latches nothing, the `database
