@@ -135,7 +135,7 @@ path closes a database through that method, so no caller can get the order
 wrong: a clean stop after a signal, a failed start after `Start` (the
 listener can't bind, `serve` then calls `Server.Close`), and a failed open
 inside `New`, which has no detection connection yet since arming comes later.
-Opening it read-write, as above, is the second guard. The other `mode=ro`
+Opening it read-write, as above, is what lets it close last. The other `mode=ro`
 connection the server keeps on a live database, the shipper's pin, already
 closes before the pools: `Server.Close` closes each shipper before its
 database.
@@ -361,6 +361,18 @@ the check runs inside it, where the server's descriptors are.
   8 saves. The shipper's two connections need no guard: they close before
   their database, and every use follows a passing verify under the write
   lock.
+  The implementer's fresh review of this fix found that when arming fails
+  (a WAL deleted after the last open and before arming), the detection
+  connection, opened by path, holds a new WAL; closing it last would lose
+  every save. Arming now closes it at once when the files can't be recorded,
+  so the pools' connections, which hold the deleted WAL, close last
+  (`TestArmingAfterADeletionIsAFinding` counts the saves). The guard looks
+  through the path as the pools open it, symlinked folders unresolved, so a
+  repointed folder link refuses a reopen
+  (`TestTheGuardLooksThroughTheFoldersLink`). A database file deleted or
+  moved can't be opened again at all (`mode=rw`), so a writer connection
+  interrupted after that leaves saves and the backup failing until the stop;
+  this is SQLite's limit, not the guard's, and the docs say so.
 - **The backup check names the file (code review round 2, L1).** Its failing
   message says which file stopped the shipper: the write-ahead log, the
   shared-memory file, another file at the database's path, or that the server

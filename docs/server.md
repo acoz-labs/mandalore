@@ -1448,7 +1448,10 @@ the saves differs:
   and it is freed when the server exits. No stop keeps those saves at the
   path, a clean one included. The backup keeps shipping them, since nothing is
   at the path for another program to pair with the server's write-ahead log,
-  and it is then their only other copy.
+  and it is then their only other copy. It does so through the server's
+  writer connection, which no new connection can replace once the file is
+  gone: if a statement on it is interrupted (rare outside a stop), saves and
+  the backup both fail from then on, and the `backup` check shows it.
   1. Don't stop the server yet, and don't SIGKILL it or reboot the machine.
   2. With a backup, wait until `mandalore server status` shows the stream's
      `backup` check `ok` ("every destination is current"). Saves made after

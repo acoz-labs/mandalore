@@ -158,7 +158,7 @@ type guard struct {
 }
 
 func (g guard) Connect(context.Context) (driver.Conn, error) {
-	if w := g.d.armed.Load(); w != nil && !w.atPaths() {
+	if w := g.d.armed.Load(); w != nil && !w.atPaths(g.d.Path) {
 		return nil, ErrFilesChanged
 	}
 	if beforeConnect != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -246,10 +247,17 @@ func TestTheDetectionConnectionHoldsTheEvidence(t *testing.T) {
 	}
 }
 
+// A WAL deleted before arming is a finding, and the close still keeps every
+// save: the detection connection, opened by path after the deletion onto a
+// new WAL, is closed when arming fails, so the pools' connections, which
+// hold the deleted WAL, close last.
 func TestArmingAfterADeletionIsAFinding(t *testing.T) {
 	d, path := create(t, kind(v1))
-	defer d.Close()
 	insert(t, d, 3)
+	if err := d.warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	insert(t, d, 2)
 	os.Remove(path + "-wal")
 	if err := d.Arm(ctx); err == nil {
 		t.Fatal("arming succeeded after the WAL was deleted")
@@ -260,6 +268,15 @@ func TestArmingAfterADeletionIsAFinding(t *testing.T) {
 	}
 	if err := d.Verify(nil); err != ErrFilesChanged {
 		t.Fatalf("Verify = %v", err)
+	}
+	insert(t, d, 6)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path + "-wal")
+	os.Remove(path + "-shm")
+	if n := rows(t, path); n != 11 {
+		t.Fatalf("%d of 11 saves after the close", n)
 	}
 }
 
@@ -710,5 +727,47 @@ func TestAWriterReopenedInTheGuardsWindowDoesntCloseLast(t *testing.T) {
 	os.Remove(path + "-shm")
 	if n := rows(t, path); n != 11 {
 		t.Fatalf("%d of 11 saves after the close", n)
+	}
+}
+
+// The guard looks where a new connection would open: through the path as
+// the pools hold it, symlinked folder unresolved. Repointing the folder's
+// link at another database's folder refuses a reopen there.
+func TestTheGuardLooksThroughTheFoldersLink(t *testing.T) {
+	real := t.TempDir()
+	if _, err := Create(ctx, filepath.Join(real, "test.db"), kind(v1), nil); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	o, err := Create(ctx, filepath.Join(other, "test.db"), kind(v1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	if _, err := o.Writer.Exec("INSERT INTO a VALUES (1)"); err != nil { // its -wal and -shm
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(ctx, filepath.Join(link, "test.db"), kind(v1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	insert(t, d, 3)
+	if err := d.Arm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	cancelStatement(t, d.Writer)
+	if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (2)"); !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("a reopen through the repointed link: %v, want the files-changed refusal", err)
 	}
 }

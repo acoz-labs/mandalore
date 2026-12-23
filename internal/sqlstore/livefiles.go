@@ -87,7 +87,10 @@ var fileNames = [3]string{FileDatabase, FileWAL, FileSHM}
 //
 // A failure leaves the database armed with nothing to compare, which
 // CheckFiles reports as a finding: a deletion between the last open and
-// arming fails the read here.
+// arming fails the read here. If the files couldn't be recorded, the
+// detection connection is closed at once: opened by path, it may hold a new
+// WAL made after a deletion, and closing last it would checkpoint that WAL
+// instead of the deleted one the pools hold.
 func (d *DB) Arm(ctx context.Context) error {
 	if d.files != nil {
 		return errors.New("database files already armed")
@@ -95,7 +98,10 @@ func (d *DB) Arm(ctx context.Context) error {
 	w := &watch{}
 	d.files = w
 	err := w.arm(ctx, d.Path)
-	if err == nil {
+	if err != nil {
+		w.close()
+		w.conn, w.db = nil, nil
+	} else {
 		d.armed.Store(w)
 		err = d.warm(ctx)
 	}
@@ -188,10 +194,12 @@ func (w *watch) read(ctx context.Context) error {
 	return w.conn.QueryRowContext(context.WithoutCancel(ctx), "SELECT count(*) FROM sqlite_schema").Scan(&n)
 }
 
-// atPaths reports whether the files at the three paths are still the ones
-// arming recorded, by lstat alone.
-func (w *watch) atPaths() bool {
-	for i, p := range w.paths {
+// atPaths reports whether the files at path and its -wal and -shm paths
+// are still the ones arming recorded, by lstat alone. The guard passes the
+// path as the pools open it, symlinked folders unresolved, so it looks
+// where a new connection would open.
+func (w *watch) atPaths(path string) bool {
+	for i, p := range [3]string{path, path + "-wal", path + "-shm"} {
 		if id, err := lstatID(p); err != nil || id != w.ids[i] {
 			return false
 		}
@@ -377,9 +385,10 @@ func (d *DB) verify(wal *os.File) (file string, stopped bool) {
 	if w.armErr {
 		return "", true
 	}
-	if i := slices.IndexFunc(w.findings(), stopsBackup); i >= 0 {
-		if f := w.findings()[i]; f.Change != ChangeUnchecked {
-			return f.File, true
+	found := w.findings()
+	if i := slices.IndexFunc(found, stopsBackup); i >= 0 {
+		if found[i].Change != ChangeUnchecked {
+			return found[i].File, true
 		}
 		return "", true
 	}
