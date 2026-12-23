@@ -23,7 +23,10 @@ The issue's acceptance, which this plan meets:
    alarm latches.
 2. When the open fails and no file changed, the original error passes
    through and nothing latches.
-3. The original SQLite error stays in the wrapped error.
+3. The original SQLite error stays in the wrapped error: the connector's
+   error (`guard.Connect`, the one every Writer and Reader call returns).
+   `startupError` doesn't wrap, so the cause never reaches `New`'s error;
+   the startup message stays fixed words.
 4. #464's "held" case asserts the message and still finds every save after
    the next start.
 5. The tests fail without the fix on macOS and Linux; the PR shows the
@@ -130,8 +133,11 @@ What the fix must not break, and how the plan keeps each:
   case stays as it is.
 - **A couldn't-check failure read as a deletion elsewhere.** `statPaths`
   treats any `lstat` error as "nothing there" on main's existing paths too.
-  This plan keeps them as they are; the reviewer rates whether that belongs
-  here.
+  Out of scope (plan review round 1), with a follow-up noted on the PR:
+  before an open that reading breaks #459's rule, but at a connection's
+  close it keeps the connection open, the safe side, so flipping it there
+  could close the only holder of a deleted WAL's saves. The new
+  not-found-only look (`statKnown`) is used on the failure path only.
 - **A half-open connection.** When SQLite's open fails, the driver closes
   its own handle; that happens on main today and this change doesn't touch
   it. The guard gets no connection to keep aside.
@@ -151,26 +157,42 @@ Tests:
    "write-ahead log was deleted"; the startup text holds no path; at the
    deletion the saves are only in the WAL (a `cp` of the database file,
    counted, lacks them); the next start finds every save with its body.
-2. **Failing open after a WAL deletion, connection live:** the open returns
-   an error matching `ErrFilesChanged` that names the WAL as deleted;
-   `errors.Is` finds the seam's cause in it; `changedFindings` and
-   `CheckFiles` show the finding; the next open is refused.
-3. **Failing open, files untouched:** the cause comes back unchanged and
+2. **Failing open after a WAL deletion, connection live**
+   (`TestAFailedOpenReportsAChangeItCanSee`), through a Writer call, so
+   through the connector and database/sql: the error matches
+   `ErrFilesChanged` and names the WAL as deleted; `errors.Is` finds the
+   seam's cause in it; `changedFindings` shows the finding; the next open is
+   refused; `CheckFiles` names the WAL (the armed check's own wording may
+   say "replaced", as it words a file by the descriptor it holds); every
+   save is kept.
+3. **Failing open, files untouched**
+   (`TestAFailedOpenWithNothingChangedPassesItsError`): the cause comes back unchanged and
    doesn't match `ErrFilesChanged`; nothing latches; the next open succeeds.
-4. **Failing first open, nothing live or armed, a file vanished:** no
-   finding, nothing latches; the cause comes back unchanged.
-5. **Failing open, `lstat` refused:** the hook takes search permission off
-   the data directory, which makes `lstat` fail with a permission error and
-   SQLite's open fail for real. No finding, nothing latches, SQLite's error
-   comes back. As root (the Linux container) permissions don't stop `lstat`,
-   so the same case also runs through the `lstat` seam, which runs on both
-   systems.
-6. **Database file on a failing open:** one case moves it away (the
+4. **Failing first open, nothing live or armed, a file vanished**
+   (`TestAFailedFirstOpenIsNoChange`): the database file removed during the
+   open, so SQLite's own open fails; no finding, nothing latches, SQLite's
+   error comes back.
+5. **Failing open, `lstat` refused**
+   (`TestAFailedOpenWithAnUncheckableFileIsNoChange`): through the `lstat`
+   seam, on both systems, `lstat` fails with a permission error; no finding,
+   nothing latches, the cause comes back. A second case takes search
+   permission off the data directory, which makes SQLite's open fail for
+   real; it first checks that `lstat` really fails with a permission error
+   there and skips with a message when it doesn't (as root, in the Linux
+   container).
+6. **Database file on a failing open**
+   (`TestAFailedOpenNamesTheDatabaseFilesChange`): one case moves it away (the
    descriptor listing still sees it linked), one replaces it; each reads
    its own wording.
-7. **No path in the text:** a seam cause holding a path-like string is
-   reachable with `errors.Is` and absent from `Error()` and from the startup
-   message.
+7. **No path in the text** (`TestAFailedOpensRefusalNamesNoPath`), through
+   a Writer call: a seam cause holding a path-like string is reachable with
+   `errors.Is` and absent from the error's text. The startup message never
+   holds the cause (`startupError` builds it from the findings alone);
+   test 1 checks it names no folder.
+
+Tests 3, 4 and 5 pass on main as well: they guard against a fix that
+refuses too much, so the planted breaks B, D and I are what show them
+working.
 
 Planted breaks, each alone in its own worktree, each must turn a named test
 red:
@@ -179,7 +201,7 @@ red:
 |---|---|---|
 | A | No latch on an open failure (main as it is) | 1, 2 |
 | B | Latch on every open failure, changed or not | 3 |
-| C | The SQLite error dropped from the wrapped error | 2, 7 |
+| C | The connector drops the cause as it rebuilds the refusal from the latched findings | 2, 7 |
 | D | Held condition dropped on the failure path | 4 |
 | E | `present` passed as `after.ok[i]`, so the recreated WAL reads "replaced" | 1, 2 |
 | F | Return the refusal but skip the latch | 2 |

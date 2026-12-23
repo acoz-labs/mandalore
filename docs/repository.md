@@ -800,6 +800,15 @@ Document any required deviation in `docs/development.md`.
   no checkpoint (#459's second code attacker review).
 - A brand-new database has no WAL until its first write, so a check that a
   first open leaves all three files refuses `Create` (#459's first build).
+- SQLite's own open can be what a file change breaks: with a WAL deleted
+  while it held saves, the next open makes a new WAL and fails with a short
+  read (522), all three files present, the WAL's identity changed. The
+  guard looks at the files after a failed open too, and reports a change
+  there with SQLite's error as the refusal's cause, counting a file gone
+  only when `lstat` says it doesn't exist (#465). On an armed database
+  `CheckFiles` words a WAL by the descriptor it holds, so the same change
+  can read "replaced" there and "deleted" in the guard's latch: a test
+  asserts the file, not the word.
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`
