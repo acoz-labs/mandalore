@@ -162,10 +162,10 @@ func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
 			return
 		}
 		gone := func(file string) {
-			hold(scope).missing = append(hold(scope).missing, liveFinding{scope, role, []sqlstore.Finding{{File: file, Change: sqlstore.ChangeDeleted}}})
+			hold(scope).missing = append(hold(scope).missing, liveFinding{Scope: scope, Role: role, Findings: []sqlstore.Finding{{File: file, Change: sqlstore.ChangeDeleted}}})
 		}
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			hold(scope).missing = append(hold(scope).missing, liveFinding{scope, role, []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: changeMissing}}})
+			hold(scope).missing = append(hold(scope).missing, liveFinding{Scope: scope, Role: role, Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: changeMissing}}})
 		} else if _, err := os.Lstat(path + "-wal"); err == nil || !errors.Is(err, os.ErrNotExist) {
 			return
 		} else {

@@ -262,7 +262,9 @@ func TestArmingAfterADeletionIsAFinding(t *testing.T) {
 	if err := d.Arm(ctx); err == nil {
 		t.Fatal("arming succeeded after the WAL was deleted")
 	}
-	want := []Finding{{FileDatabase, ChangeUnchecked}}
+	// The pools' connections opened the WAL that is gone: a change, named
+	// (#459), not "couldn't be checked".
+	want := []Finding{{FileWAL, ChangeDeleted}}
 	if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
 		t.Fatalf("CheckFiles = %v, want %v", fs, want)
 	}
@@ -299,9 +301,12 @@ func TestCloseKeepsTheSavesOfADeletedWAL(t *testing.T) {
 		d, path := armed(t, false)
 		os.Remove(path + "-wal")
 		insert(t, d, 5)
-		d.files.close()
+		d.files.Load().close()
 		d.Reader.Close()
 		d.Writer.Close()
+		// The pools' closes compare the files first (#459) and so hand
+		// their connections to the ordered close rather than closing them.
+		d.conns.closeConns(time.Now())
 		if n := rows(t, path); n != 8 {
 			t.Fatalf("%d of 8 saves after the pools closed last", n)
 		}

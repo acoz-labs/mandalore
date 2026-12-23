@@ -1,0 +1,884 @@
+package sqlstore
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func init() { retryEvery = 20 * time.Millisecond }
+
+// saves counts acknowledged saves: an INSERT that returned without error.
+type saves struct{ acked, refused int }
+
+func (s *saves) save(t *testing.T, d *DB, n int) {
+	t.Helper()
+	for range n {
+		if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); err != nil {
+			s.refused++
+			if !errors.Is(err, ErrFilesChanged) {
+				t.Logf("a refused save: %v", err)
+			}
+			continue
+		}
+		s.acked++
+	}
+}
+
+// kept closes d (removing what its close leaves at the paths) and fails
+// unless every acknowledged save is in the file.
+func (s *saves) kept(t *testing.T, d *DB, path string) {
+	t.Helper()
+	if err := d.Close(); err != nil {
+		t.Logf("close: %v", err)
+	}
+	os.Remove(path + "-wal")
+	os.Remove(path + "-shm")
+	if n := rowsIfAny(path); n < s.acked {
+		t.Fatalf("a clean stop kept %d of %d acknowledged saves", n, s.acked)
+	}
+}
+
+// unarmed is a test database whose arming failed for want of a descriptor
+// listing, with its pools warmed and 3 saves.
+func unarmed(t *testing.T) (*DB, string) {
+	t.Helper()
+	d, path := create(t, kind(v1))
+	t.Cleanup(func() { d.Close() })
+	insert(t, d, 3)
+	if err := d.warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	listingFails.Store(true)
+	defer listingFails.Store(false)
+	if err := d.Arm(ctx); err == nil || errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("arming without a listing: %v", err)
+	}
+	return d, path
+}
+
+// The reported case (#459): the WAL deleted after warm-up, so arming finds a
+// change; a cancelled writer statement; more writes, refused with the
+// files-changed error; a clean stop keeps every save acknowledged before the
+// cancel. On main none was kept.
+func TestAFailedArmingKeepsTheSavesBeforeACancel(t *testing.T) {
+	d, path := create(t, kind(v1))
+	s := saves{}
+	s.save(t, d, 3)
+	if err := d.warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.save(t, d, 2)
+	if err := os.Remove(path + "-wal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Arm(ctx); !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("arming after the WAL was deleted: %v", err)
+	}
+	if want := []Finding{{FileWAL, ChangeDeleted}}; !slices.Equal(d.CheckFiles(ctx), want) {
+		t.Fatalf("CheckFiles = %v, want %v", d.CheckFiles(ctx), want)
+	}
+	before := s.acked
+	cancelStatement(t, d.Writer)
+	s.save(t, d, 6)
+	if s.acked != before || s.refused != 6 {
+		t.Fatalf("after the cancel: %d acknowledged, %d refused; want 0 and 6", s.acked-before, s.refused)
+	}
+	s.kept(t, d, path)
+}
+
+// A WAL renamed away holds the pools' saves under another name; nothing at
+// the WAL path is a change, before arming and while the database can't be
+// checked, and no later attempt arms onto a new WAL (review 1's H1: on main
+// arming succeeded and the stop kept none).
+func TestAMovedWALIsAChange(t *testing.T) {
+	t.Run("before arming", func(t *testing.T) {
+		d, path := create(t, kind(v1))
+		s := saves{}
+		s.save(t, d, 3)
+		if err := d.warm(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+"-wal", path+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Arm(ctx); !errors.Is(err, ErrFilesChanged) {
+			t.Fatalf("arming after the WAL moved: %v", err)
+		}
+		if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
+			t.Fatalf("the detection connection opened and made a WAL: %v", err)
+		}
+		s.save(t, d, 6)
+		s.kept(t, d, path)
+	})
+	t.Run("while unchecked", func(t *testing.T) {
+		d, path := unarmed(t)
+		s := saves{acked: 3}
+		s.save(t, d, 2)
+		if err := os.Rename(path+"-wal", path+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * retryEvery)
+		cancelStatement(t, d.Writer)
+		s.save(t, d, 2) // the reopen's attempt finds the change
+		if d.Armed() {
+			t.Fatal("an attempt armed over a moved WAL")
+		}
+		if fs := d.CheckFiles(ctx); !slices.Contains(fs, Finding{FileWAL, ChangeDeleted}) || d.Armed() {
+			t.Fatalf("CheckFiles = %v, armed %v", fs, d.Armed())
+		}
+		s.kept(t, d, path)
+	})
+}
+
+// The guard's invariant: every connection it serves opened the same files
+// as the live ones. A change inside an open (the WAL deleted between the
+// look and SQLite's open, which then makes a new one) keeps that connection
+// aside, unserved, and refuses; the next reopens are refused too, so no
+// served connection is ever on another WAL (the reviewer's R7 and R8).
+func TestAChangeDuringAnOpenIsNeverServed(t *testing.T) {
+	for _, c := range []struct {
+		armedFirst bool
+		files      []string
+	}{{true, []string{"-wal"}}, {false, []string{"-wal"}}, {true, []string{"-wal", "-shm"}}, {false, []string{"-wal", "-shm"}}} {
+		armedFirst := c.armedFirst
+		t.Run(fmt.Sprintf("armed=%v/%s", armedFirst, strings.Join(c.files, ",")), func(t *testing.T) {
+			var d *DB
+			var path string
+			if armedFirst {
+				d, path = armed(t, false)
+			} else {
+				d, path = unarmed(t)
+			}
+			s := saves{acked: 3}
+			s.save(t, d, 5)
+			var once sync.Once
+			beforeConnect = func() {
+				once.Do(func() {
+					for _, f := range c.files {
+						os.Remove(path + f)
+					}
+				})
+			}
+			t.Cleanup(func() { beforeConnect = nil })
+			for range 3 {
+				cancelStatement(t, d.Writer)
+				before := s.refused
+				s.save(t, d, 1)
+				if s.refused == before {
+					t.Fatal("a save after a change inside an open was served")
+				}
+			}
+			beforeConnect = nil
+			d.conns.mu.Lock()
+			aside := len(d.conns.aside)
+			var ids []pathIDs
+			for l := range d.conns.live {
+				ids = append(ids, l.ids)
+			}
+			d.conns.mu.Unlock()
+			if aside != 1 {
+				t.Fatalf("%d connections kept aside, want 1", aside)
+			}
+			for _, x := range ids {
+				if x != ids[0] {
+					t.Fatalf("served connections on different files: %v", ids)
+				}
+			}
+			s.kept(t, d, path)
+		})
+	}
+}
+
+// A WAL deleted between two opens before arming (a writer on the old WAL, a
+// reader that would make a new one) is a change at the second open, which
+// is refused; the writer is kept and closes last (the attacker's 0 of 7 on
+// main).
+func TestADeletionBetweenOpensKeepsTheSaves(t *testing.T) {
+	d, path := create(t, kind(v1))
+	s := saves{}
+	s.save(t, d, 2)
+	if err := os.Remove(path + "-wal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Reader.Conn(ctx); !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("a reader opened after the deletion: %v", err)
+	}
+	var fce *FilesChangedError
+	if _, err := d.Reader.Conn(ctx); !errors.As(err, &fce) || !slices.Equal(fce.Findings, []Finding{{FileWAL, ChangeDeleted}}) {
+		t.Fatalf("the refusal names %v", err)
+	}
+	s.save(t, d, 5)
+	cancelStatement(t, d.Writer)
+	s.save(t, d, 1)
+	s.kept(t, d, path)
+}
+
+// Each kind of change is named by its file and what happened to it.
+func TestEachChangeIsNamed(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(path string)
+		want   []Finding
+	}{
+		{"WAL deleted", func(p string) { os.Remove(p + "-wal") }, []Finding{{FileWAL, ChangeDeleted}}},
+		{"database replaced, WAL and shared memory deleted", func(p string) {
+			os.Remove(p + "-wal")
+			os.Remove(p + "-shm")
+			replace(t, p)
+		}, []Finding{{FileDatabase, ChangeReplaced}, {FileWAL, ChangeDeleted}, {FileSHM, ChangeDeleted}}},
+		{"all three deleted", func(p string) {
+			for _, x := range []string{"", "-wal", "-shm"} {
+				os.Remove(p + x)
+			}
+		}, []Finding{{FileDatabase, ChangeDeleted}, {FileWAL, ChangeDeleted}, {FileSHM, ChangeDeleted}}},
+		{"database moved away", func(p string) { os.Rename(p, p+".moved") }, []Finding{{FileDatabase, ChangeMoved}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			t.Cleanup(func() { d.Close() })
+			insert(t, d, 2)
+			c.change(path)
+			if err := d.Arm(ctx); !errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("Arm = %v", err)
+			}
+			if fs := d.CheckFiles(ctx); !slices.Equal(fs, c.want) {
+				t.Fatalf("CheckFiles = %v, want %v", fs, c.want)
+			}
+			if _, err := d.Reader.Conn(ctx); !errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("a new connection after the change: %v", err)
+			}
+		})
+	}
+}
+
+// A change after the comparison and before the detection connection opens
+// is found after its open: the attempt closes that connection, which may
+// hold a new WAL, so it never closes last. A deletion shows in the
+// descriptor listing; a rename doesn't (the descriptor's file is still
+// linked, under another name), and only the live connections' records
+// catch it.
+func TestAChangeFoundAfterTheDetectionOpenClosesIt(t *testing.T) {
+	for name, change := range map[string]func(path string){
+		"deleted": func(p string) { os.Remove(p + "-wal") },
+		"renamed": func(p string) { os.Rename(p+"-wal", p+"-moved") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			s := saves{}
+			s.save(t, d, 3)
+			if err := d.warm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			beforeDetection = func() { change(path) }
+			t.Cleanup(func() { beforeDetection = nil })
+			if err := d.Arm(ctx); !errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("Arm = %v", err)
+			}
+			beforeDetection = nil
+			if w := d.files.Load(); w.conn != nil || d.Armed() {
+				t.Fatal("the detection connection was kept after a change")
+			}
+			s.save(t, d, 4)
+			s.kept(t, d, path)
+		})
+	}
+}
+
+// No false change on a healthy database: its last pool connection opening
+// and closing in a loop, beside another connection outside the pools that
+// also opens and closes (and so sometimes closes last), the check and
+// arming attempts.
+func TestFirstOpensAndLastClosesAreNoChange(t *testing.T) {
+	d, path := unarmed(t)
+	d.Reader.SetMaxIdleConns(0)
+	d.Writer.SetMaxIdleConns(0)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			other, err := sql.Open("sqlite", dsn(path, true, busyTimeout, false))
+			if err == nil {
+				var n int
+				other.QueryRow("SELECT count(*) FROM a").Scan(&n)
+				other.Close()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			d.CheckFiles(ctx)
+		}
+	}()
+	for i := range 1500 {
+		var n int
+		if err := d.Reader.QueryRowContext(ctx, "SELECT count(*) FROM a").Scan(&n); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("round %d: a healthy read refused: %v", i, err)
+		}
+		if i%10 == 0 {
+			insert(t, d, 1)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if fs := d.changedFindings(); len(fs) > 0 {
+		t.Fatalf("a false change: %v", fs)
+	}
+}
+
+// With the files untouched and arming failed (a cancelled start context, a
+// failing listing that stays failed), open connections keep serving, and a
+// client's save cancelled mid-statement doesn't stop later saves.
+func TestUntouchedFilesKeepServingWithArmingFailed(t *testing.T) {
+	for _, how := range []string{"cancelled start", "listing fails"} {
+		t.Run(how, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			s := saves{}
+			s.save(t, d, 3)
+			if err := d.warm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if how == "cancelled start" {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+				if err := d.Arm(cctx); err == nil {
+					t.Fatal("arming with a cancelled context succeeded")
+				}
+			} else {
+				listingFails.Store(true)
+				t.Cleanup(func() { listingFails.Store(false) })
+				if err := d.Arm(ctx); err == nil {
+					t.Fatal("arming without a listing succeeded")
+				}
+			}
+			if fs := d.FileFindings(); !slices.Equal(fs, []Finding{{FileDatabase, ChangeNotChecked}}) {
+				t.Fatalf("FileFindings = %v", fs)
+			}
+			if err := d.Verify(nil); err == nil {
+				t.Fatal("the backup verified a database that couldn't be checked")
+			}
+			s.save(t, d, 2)
+			for range 3 {
+				cancelStatement(t, d.Writer)
+				time.Sleep(2 * retryEvery)
+				s.save(t, d, 2)
+			}
+			if s.refused > 0 {
+				t.Fatalf("%d saves refused with the files untouched", s.refused)
+			}
+			listingFails.Store(false)
+			s.kept(t, d, path)
+		})
+	}
+}
+
+// A later attempt arms once the listing works again, made by the next new
+// connection, with other connections opening meanwhile; from then the
+// database is checked as if armed at start.
+func TestALaterAttemptArms(t *testing.T) {
+	d, path := unarmed(t)
+	s := saves{acked: 3}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				cctx, cancel := context.WithTimeout(ctx, time.Millisecond)
+				var n int
+				d.Reader.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 100000) SELECT count(*) FROM c").Scan(&n)
+				cancel()
+			}
+		}()
+	}
+	time.Sleep(2 * retryEvery)
+	cancelStatement(t, d.Writer)
+	s.save(t, d, 2)
+	deadline := time.Now().Add(5 * time.Second)
+	for !d.Armed() && time.Now().Before(deadline) {
+		time.Sleep(retryEvery)
+		cancelStatement(t, d.Writer)
+		s.save(t, d, 1)
+	}
+	close(stop)
+	wg.Wait()
+	if !d.Armed() {
+		t.Fatal("no later attempt armed")
+	}
+	if fs := d.CheckFiles(ctx); len(fs) > 0 {
+		t.Fatalf("CheckFiles after the later arming = %v", fs)
+	}
+	if err := d.Verify(nil); err != nil {
+		t.Fatalf("Verify after the later arming: %v", err)
+	}
+	s.save(t, d, 3)
+	os.Remove(path + "-wal")
+	cancelStatement(t, d.Writer)
+	before := s.acked
+	s.save(t, d, 2)
+	if s.acked != before {
+		t.Fatal("a save after the deletion was served")
+	}
+	s.kept(t, d, path)
+}
+
+// A warm-up that can't open every connection leaves the database armed.
+func TestAFailedWarmUpLeavesItArmed(t *testing.T) {
+	d, _ := create(t, kind(v1))
+	t.Cleanup(func() { d.Close() })
+	insert(t, d, 2)
+	d.Reader.SetMaxOpenConns(1)
+	held, err := d.Reader.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := d.Arm(cctx); !errors.Is(err, ErrWarmUp) {
+		t.Fatalf("Arm = %v", err)
+	}
+	held.Close()
+	if !d.Armed() {
+		t.Fatal("a warm-up failure left the database unarmed")
+	}
+}
+
+// A WAL deleted while the database couldn't be checked, with no look
+// since, and a connection in use interrupted during the stop and returned
+// after the others closed: the pools' closes find the change, the returned
+// connection is kept, its interrupt cleared, and it closes in order.
+func TestCloseFindsAChangeAndClosesInOrder(t *testing.T) {
+	d, path := unarmed(t)
+	s := saves{acked: 3}
+	s.save(t, d, 5)
+	c, err := d.Reader.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path + "-wal"); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- d.Close() }()
+	eventually(t, func() bool {
+		d.conns.mu.Lock()
+		defer d.conns.mu.Unlock()
+		return d.conns.closing
+	})
+	time.Sleep(50 * time.Millisecond) // the pools' idle connections close first
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	var n int
+	c.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
+	cancel()
+	c.Close()
+	if err := <-closed; err != nil {
+		t.Logf("close: %v", err)
+	}
+	os.Remove(path + "-wal")
+	os.Remove(path + "-shm")
+	if n := rowsIfAny(path); n < s.acked {
+		t.Fatalf("kept %d of %d", n, s.acked)
+	}
+}
+
+// An open after Close begins is refused.
+func TestCloseRefusesLaterOpens(t *testing.T) {
+	d, _ := create(t, kind(v1))
+	d.Close()
+	if _, err := d.conns.open(d.Path, dsn(d.Path, true, busyTimeout, false)); !errors.Is(err, ErrClosed) {
+		t.Fatalf("an open after Close: %v", err)
+	}
+}
+
+// The wrapper forwards exactly the optional interfaces the driver's
+// connection implements: database/sql picks behaviour by type assertion, so
+// one the wrapper hid would change it silently.
+func TestTheConnectionWrapperKeepsTheDriversInterfaces(t *testing.T) {
+	d, path := create(t, kind(v1))
+	defer d.Close()
+	raw, err := sqliteDriver.Open(dsn(path, false, busyTimeout, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	ifaces := []reflect.Type{
+		reflect.TypeFor[driver.Pinger](), reflect.TypeFor[driver.Execer](), reflect.TypeFor[driver.ExecerContext](), //nolint:staticcheck
+		reflect.TypeFor[driver.Queryer](), reflect.TypeFor[driver.QueryerContext](), reflect.TypeFor[driver.ConnPrepareContext](), //nolint:staticcheck
+		reflect.TypeFor[driver.ConnBeginTx](), reflect.TypeFor[driver.SessionResetter](), reflect.TypeFor[driver.Validator](),
+		reflect.TypeFor[driver.NamedValueChecker](), reflect.TypeFor[driver.Conn](), /* sentinel */
+	}
+	wrapped := reflect.TypeFor[*conn]()
+	for _, i := range ifaces {
+		if reflect.TypeOf(raw).Implements(i) != wrapped.Implements(i) {
+			t.Errorf("%v: driver %v, wrapper %v", i, reflect.TypeOf(raw).Implements(i), wrapped.Implements(i))
+		}
+	}
+}
+
+// A connection's open alone creates the WAL and shared-memory file it
+// records (review 2's L3): with no connection open, a fresh writer and a
+// fresh reader connection, with no statement run, leave both at their
+// paths. If a driver or settings change delayed the WAL's open, a record
+// would say "no WAL" and the next open would read a change on a healthy
+// database.
+func TestAnOpenAloneCreatesTheWALItRecords(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		d, path := create(t, kind(v1))
+		insert(t, d, 1)
+		d.Close()
+		if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
+			t.Fatalf("the WAL outlived the last close: %v", err)
+		}
+		raw, err := sqliteDriver.Open(dsn(path, readOnly, busyTimeout, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := statPaths(path)
+		raw.Close()
+		if !p.ok[1] || !p.ok[2] {
+			t.Fatalf("readOnly=%v: after the open alone, WAL %v and shared memory %v at their paths", readOnly, p.ok[1], p.ok[2])
+		}
+	}
+}
+
+// The comparison runs while the database can't be checked: a WAL deleted
+// then shows in the check within one run, as a change, and new connections
+// are refused.
+func TestTheCheckComparesWhileUnchecked(t *testing.T) {
+	d, path := unarmed(t)
+	listingFails.Store(true)
+	t.Cleanup(func() { listingFails.Store(false) })
+	os.Remove(path + "-wal")
+	if fs := d.CheckFiles(ctx); !slices.Equal(fs, []Finding{{FileWAL, ChangeDeleted}}) {
+		t.Fatalf("CheckFiles = %v", fs)
+	}
+	// Warm-up left every reader idle; one more must open.
+	d.Reader.SetMaxOpenConns(readerConns + 1)
+	var conns []*sql.Conn
+	var err error
+	for range readerConns + 1 {
+		var c *sql.Conn
+		if c, err = d.Reader.Conn(ctx); err != nil {
+			break
+		}
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+	if !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("a new connection after the change: %v", err)
+	}
+}
+
+// An interrupted kept connection that closes last still copies its WAL in:
+// Close clears the interrupt first (without it, 0 kept).
+func TestAnInterruptedKeptConnectionClosesClean(t *testing.T) {
+	d, path := unarmed(t)
+	d.Reader.SetMaxIdleConns(0) // only the writer holds the WAL
+	s := saves{acked: 3}
+	s.save(t, d, 5)
+	os.Remove(path + "-wal")
+	if fs := d.CheckFiles(ctx); !slices.Contains(fs, Finding{FileWAL, ChangeDeleted}) {
+		t.Fatalf("CheckFiles = %v", fs)
+	}
+	cancelStatement(t, d.Writer) // the writer is dropped and kept, interrupted
+	d.conns.mu.Lock()
+	kept := len(d.conns.kept)
+	d.conns.mu.Unlock()
+	if kept != 1 {
+		t.Fatalf("%d kept, want the writer", kept)
+	}
+	s.kept(t, d, path)
+}
+
+// After a change, statements interrupted on every pool connection, and then
+// more, never keep more connections than the pools held: later uses are
+// refused, and the process's descriptors don't grow.
+func TestKeptConnectionsAreBounded(t *testing.T) {
+	d, path := armed(t, false)
+	if err := d.warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := descriptors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path + "-wal")
+	d.CheckFiles(ctx)
+	for range 50 {
+		cancelStatement(t, d.Writer)
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		var n int
+		d.Reader.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
+		cancel()
+	}
+	d.conns.mu.Lock()
+	kept, live := len(d.conns.kept), len(d.conns.live)
+	d.conns.mu.Unlock()
+	if kept+live > 1+readerConns {
+		t.Fatalf("%d kept and %d live, more than the pools hold", kept, live)
+	}
+	after, err := descriptors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) > len(before) {
+		t.Fatalf("descriptors grew from %d to %d", len(before), len(after))
+	}
+	if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("a save with the pools empty: %v", err)
+	}
+}
+
+func eventually(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Once a change latched, new connections stay refused even if the file is
+// put back: the server may have written into the moved file meanwhile, and
+// connections kept since hold it.
+func TestAChangeLatchesForTheGuard(t *testing.T) {
+	d, path := armed(t, false)
+	if err := os.Rename(path+"-wal", path+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	d.CheckFiles(ctx)
+	if err := os.Rename(path+"-moved", path+"-wal"); err != nil {
+		t.Fatal(err)
+	}
+	cancelStatement(t, d.Writer)
+	if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("a new connection after the WAL came back: %v", err)
+	}
+}
+
+// With no connection of ours live, the files changing during an open are
+// another program's last close (which removes the WAL and shared memory),
+// not a change: our saves are all in the database file by then.
+func TestAnotherLastCloseDuringOurFirstOpenIsNoChange(t *testing.T) {
+	d, path := unarmed(t)
+	d.Reader.SetMaxIdleConns(0)
+	d.Writer.SetMaxIdleConns(0)
+	other, err := sql.Open("sqlite", dsn(path, true, busyTimeout, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := other.QueryRow("SELECT count(*) FROM a").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	beforeConnect = func() { once.Do(func() { other.Close() }) }
+	t.Cleanup(func() { beforeConnect = nil })
+	if err := d.Reader.QueryRowContext(ctx, "SELECT count(*) FROM a").Scan(&n); err != nil {
+		t.Fatalf("a read after another program's last close: %v", err)
+	}
+	if fs := d.changedFindings(); len(fs) > 0 {
+		t.Fatalf("a false change: %v", fs)
+	}
+}
+
+// A connection coming back compares the files first: with arming failed
+// there is no detection connection, so after a WAL deletion that nothing
+// looked at yet, closing an interrupted connection at once could be the last
+// close of the deleted WAL (the code attacker review: 0 of 8 kept, and later
+// saves went on, unreported, into a new WAL). Once alone, then with every
+// pool connection in use and all their requests cancelled together.
+func TestAReturnedConnectionComparesFirst(t *testing.T) {
+	t.Run("writer alone", func(t *testing.T) {
+		d, path := unarmed(t)
+		d.Reader.SetMaxIdleConns(0)
+		s := saves{acked: 3}
+		s.save(t, d, 5)
+		os.Remove(path + "-wal")
+		cancelStatement(t, d.Writer)
+		if fs := d.changedFindings(); !slices.Equal(fs, []Finding{{FileWAL, ChangeDeleted}}) {
+			t.Fatalf("findings after the return = %v", fs)
+		}
+		before := s.acked
+		s.save(t, d, 4)
+		if s.acked != before {
+			t.Fatal("saves after the deletion were served")
+		}
+		s.kept(t, d, path)
+	})
+	t.Run("every connection cancelled", func(t *testing.T) {
+		d, path := unarmed(t)
+		s := saves{acked: 3}
+		s.save(t, d, 5)
+		var cs []*sql.Conn
+		for i := range 1 + readerConns {
+			p := d.Reader
+			if i == 0 {
+				p = d.Writer
+			}
+			c, err := p.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs = append(cs, c)
+		}
+		os.Remove(path + "-wal")
+		var wg sync.WaitGroup
+		for _, c := range cs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cctx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+				defer cancel()
+				var n int
+				c.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
+				c.Close()
+			}()
+		}
+		wg.Wait()
+		s.kept(t, d, path)
+	})
+}
+
+// A connection in use past Close's deadline whose statement is interrupted
+// afterwards closes last; its interrupt is cleared first, so its close
+// copies the saves in (the code attacker review: 0 of 8 without).
+func TestALateInterruptedCloseKeepsTheSaves(t *testing.T) {
+	d, path := armed(t, false)
+	if err := d.warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := saves{acked: 3}
+	s.save(t, d, 5)
+	os.Remove(path + "-wal")
+	d.CheckFiles(ctx)
+	c, err := d.Writer.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.CloseBy(time.Now().Add(100 * time.Millisecond))
+	d.Close()
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	var n int
+	c.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
+	cancel()
+	c.Close()
+	os.Remove(path + "-wal")
+	os.Remove(path + "-shm")
+	if got := rowsIfAny(path); got < s.acked {
+		t.Fatalf("kept %d of %d", got, s.acked)
+	}
+}
+
+// A valid database put at the path during a pool connection's open: that
+// connection, on the other file, is kept aside and never closed. SQLite
+// tracks its locks apart from the server's connections, so its close would
+// count as last and copy the server's WAL into the other file, then delete
+// the WAL (the second code attacker review: 8 rows written into the other
+// file). The server's saves stay in the WAL at the path, as when the file is
+// replaced between opens, and the other file gets nothing.
+func TestADatabaseReplacedDuringAnOpenIsNotWritten(t *testing.T) {
+	other := filepath.Join(t.TempDir(), "other.db")
+	o, err := Create(ctx, other, kind(v1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Close()
+	d, path := armed(t, false)
+	s := saves{acked: 3}
+	s.save(t, d, 5)
+	var once sync.Once
+	beforeConnect = func() {
+		once.Do(func() {
+			if err := os.Rename(path, path+".moved"); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(other, path); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Cleanup(func() { beforeConnect = nil })
+	cancelStatement(t, d.Writer)
+	s.save(t, d, 1)
+	beforeConnect = nil
+	d.conns.mu.Lock()
+	foreign := len(d.conns.foreign)
+	d.conns.mu.Unlock()
+	if foreign != 1 {
+		t.Fatalf("%d connections on the other file kept, want 1", foreign)
+	}
+	d.Close()
+	if _, err := os.Lstat(path + "-wal"); err != nil {
+		t.Fatalf("the server's WAL at the path: %v", err)
+	}
+	os.Remove(path + "-wal")
+	os.Remove(path + "-shm")
+	if n := rowsIfAny(path); n != 0 {
+		t.Fatalf("the other file at the path got %d rows", n)
+	}
+}
+
+// Close waits for a connection in use, so the saves are in the database
+// file when it returns: the process exits after it, and a connection still
+// open then never copies its WAL in. The file is read through a copy made
+// by another process, as opening it here would drop the locks SQLite holds.
+func TestCloseWaitsForAConnectionInUse(t *testing.T) {
+	d, path := unarmed(t)
+	s := saves{acked: 3}
+	s.save(t, d, 5)
+	c, err := d.Writer.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path + "-wal")
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		c.Close()
+	}()
+	d.CloseBy(time.Now().Add(5 * time.Second))
+	d.Close()
+	cp := filepath.Join(t.TempDir(), "copy.db")
+	if out, err := exec.Command("cp", path, cp).CombinedOutput(); err != nil {
+		t.Fatalf("cp: %v %s", err, out)
+	}
+	if n := rowsIfAny(cp); n < s.acked {
+		t.Fatalf("when Close returned, the database file held %d of %d", n, s.acked)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 )
@@ -207,19 +208,19 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	}
 	state, err := openServerDB(c)
 	if err != nil {
-		return nil, errors.New("server state unavailable")
+		return nil, startupError(roleServer, err, errors.New("server state unavailable"))
 	}
 	s.state = state
 	// A request's server.db write (a token's last_used, a consent) waits for
 	// an admin command's lock as briefly as a tool's save does.
 	if err := state.DB.SetWriteWait(serverWriteWait); err != nil {
 		state.Close()
-		return nil, errors.New("server state unavailable")
+		return nil, startupError(roleServer, err, errors.New("server state unavailable"))
 	}
 	if c.selfCheckpoint() {
 		if err := state.DB.SelfCheckpoint(); err != nil {
 			state.Close()
-			return nil, errors.New("server state unavailable")
+			return nil, startupError(roleServer, err, errors.New("server state unavailable"))
 		}
 	}
 	fail := func(err error) (*Server, error) {
@@ -227,7 +228,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		return nil, err
 	}
 	if s.upkeep, err = openUpkeep(c); err != nil {
-		return fail(errors.New("upkeep state unavailable"))
+		return fail(startupError(roleUpkeep, err, errors.New("upkeep state unavailable")))
 	}
 	bySlug := map[string]*signet{}
 	for _, sc := range c.Signets {
@@ -277,6 +278,22 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 	return s, nil
 }
 
+// startupError is the error New returns for a database open that failed:
+// when the guard refused because the database's files changed while the
+// server was starting, it names the file and what to do (#459), in fixed
+// words with no path; otherwise it is plain.
+func startupError(role string, err, plain error) error {
+	var changed *sqlstore.FilesChangedError
+	if !errors.As(err, &changed) || len(changed.Findings) == 0 {
+		return plain
+	}
+	whose := role
+	if role != roleServer && role != roleUpkeep {
+		whose = "signet " + role + "'s database"
+	}
+	return fmt.Errorf("%s: %s while the server was starting, so it didn't start; the saves made before are kept. Make sure no other program moves, deletes or replaces the database's files (a sync tool, a restore, a cleanup script), then start the server again", whose, sqlstore.Describe(changed.Findings))
+}
+
 // Close releases every database and backup connection. Later calls do
 // nothing.
 func (s *Server) Close() error {
@@ -284,6 +301,12 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.removeLiveCheck()
+	// Every database waits for its connections in use until one shared
+	// deadline, so the stop fits launchd's 60 s however many there are.
+	closeBy := time.Now().Add(10 * time.Second)
+	for _, l := range s.liveDBs() {
+		l.db.CloseBy(closeBy)
+	}
 	// The model process stops first, by its own PID; nothing outlives Close.
 	if s.embed != nil {
 		s.embed.Stop()

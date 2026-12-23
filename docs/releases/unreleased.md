@@ -32,6 +32,23 @@ checks each database's files every minute
   path, and no connection makes an empty database at a missing database
   file's path, which SQLite would pair with the server's WAL there. The pools'
   connections open at start.
+- The pools record which files each connection opened, and refuse a new
+  one once those aren't the files at the paths, whether or not the check
+  could be armed at start
+  ([#459](https://github.com/acoz-labs/mandalore/issues/459)). Once a file
+  has changed, connections the pools drop (a client disconnecting mid-save,
+  say) stay open until the stop, which closes them so one holding the saves'
+  WAL closes last. If arming failed because the WAL was deleted, an
+  interrupted save followed by a clean stop lost every earlier save; now
+  every acknowledged save is kept.
+- A server that can't arm the check on files that are untouched (descriptors
+  exhausted, a disk error, a filesystem the check doesn't support) reports
+  "couldn't arm its check" with its own advice, keeps serving, still
+  compares the files each minute, and tries again. Once an attempt succeeds,
+  the check passes and the backup starts again within the hour.
+- A WAL deleted or replaced while the server opens its databases at start
+  refuses the start with an error that names the file; the saves made
+  before are kept, and the next start succeeds.
 - The `database check` and `restore drill` tasks skip a database whose files
   changed, since they open it by path.
 - `server status` no longer opens an affected database, or one whose `-wal`
@@ -58,4 +75,5 @@ is reinstalled or the key is added, after upgrading:
 
 A downgrade drops the check and the key's effect on new installs; an agent
 that has the key keeps it, which older versions don't mind. An older server
-ignores `live-check.json`, and an older `server status` ignores it too.
+ignores `live-check.json` (with its `unarmed` field, #459), and an older
+`server status` ignores it too.

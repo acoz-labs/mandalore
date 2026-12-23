@@ -764,6 +764,32 @@ Document any required deviation in `docs/development.md`.
   (`SQLITE_FCNTL_HAS_MOVED`), leaving the saves in the `-wal` file at the
   path, and a connection opened without `mode=rw` makes an empty database at
   a vacated path; `sqlstore`'s connections are `mode=rw` from #451.
+- At arming, server.db's writer pool and both of upkeep.db's pools hold no
+  connection, so a guard that refuses every new connection after a failed
+  arming refuses all their writes from the start; and database/sql drops a
+  connection whose statement a request's context interrupted, so one client
+  disconnect then ends a signet's saves (#459 plan). Refuse only on evidence
+  of a change.
+- A WAL renamed away passes a read on a new connection (the read misses the
+  WAL when its pages have no frame there) and an "is it held" descriptor
+  check (the new connection holds the new WAL), so main armed onto an empty
+  WAL and kept 0 of 11 saves (#459 plan review 1). A descriptor listing also
+  races SQLite's first open and last close: a `-shm` is unlinked before its
+  descriptor closes, and a database descriptor opens before its WAL. Evidence
+  compares what each pool connection opened (`lstat` before and after its
+  open) with the paths, under a lock its opens and closes take (#459).
+- A connection whose statement was interrupted keeps SQLite's interrupt flag
+  until its next statement, and its close's checkpoint stops early with it:
+  closing it last copied 0 of 8 saves in. Run a statement (`SELECT 1`) on a
+  connection kept after a drop before closing it (#459).
+- SQLite tracks locks per database file within a process, so a connection
+  opened on a file put at the path counts as the last at its close even with
+  the server's connections open, and copies the server's WAL (which it opened
+  by path) into that file, then deletes the WAL. Never close a connection
+  that opened another database file than the server's; a process exit runs
+  no checkpoint (#459's second code attacker review).
+- A brand-new database has no WAL until its first write, so a check that a
+  first open leaves all three files refuses `Create` (#459's first build).
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`
