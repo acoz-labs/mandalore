@@ -1421,16 +1421,53 @@ opened at start and never reopened, which closes last at a clean stop, so the
 last connection to close can still copy a deleted WAL in. At start it also
 opens every connection the server's pools allow, and the pools keep them while
 they work. A pool connection can still be dropped (a statement interrupted
-by a stop or a timeout leaves it unusable); once a database's files at their
-paths are not the ones the server holds, the pool refuses to open a new one
-and the work that needed it fails. A new connection would open the WAL by
-path: after a deletion it would read a new, empty WAL by the deleted one's
-index, and saves through it would fail. It can't see a change while it isn't running: one made
-while the server was stopped is a different problem, and a change while the
-server is still opening its databases at start is reported as "unchecked". A
-check that can't read its connection or list the server's descriptors fails
-that run only, as "unchecked", and doesn't stop the backup.
-On macOS and Linux only.
+by a stop, a timeout or a client that disconnects leaves it unusable). Each
+pool connection's open records which database, WAL and shared-memory file it
+opened, and the pools open a new connection only while those are the files
+at the paths. Once they aren't, the pool refuses, and the work that needed
+the connection fails with an error that names the file. A new connection
+would open the WAL by path: after a deletion it would read a new, empty WAL
+by the deleted one's index, and saves through it would fail. From then on
+the server keeps every connection the pools drop open until it stops, and at
+the stop closes them so that one holding the saves' WAL closes last. It
+can't see a change while it isn't running: one made while the server was
+stopped is a different problem. A change while the server opens its
+databases at start refuses the start: the error names the database and the
+file, and the saves made before are kept. Make sure no other program moves,
+deletes or replaces the files, then start the server again. A check that
+can't read its connection or list the server's descriptors fails that run
+only, as "unchecked", and doesn't stop the backup. A change in place (a WAL
+truncated, or another file's bytes copied over one of the files) keeps the
+file and isn't seen. On macOS and Linux only.
+
+### When the server can't check its files
+
+At start the server arms the check for each database: it opens the
+connection it holds and finds the files in its descriptors. If that fails
+on a server whose files are untouched (the process out of descriptors, a
+disk error, or a filesystem the check doesn't work on, such as some FUSE,
+sshfs or NFS mounts), the `database files` check fails with "couldn't arm
+its check" and advice that says nothing is known to be wrong. It is not a
+deletion's alarm, and it never stops saves or reads. What holds then:
+
+- **Every minute, and at each new pool connection,** the server still
+  compares the files at the paths with the ones its connections opened.
+  That needs no descriptor listing. A file deleted, replaced or moved then
+  is found and reported by name with its own advice, the pools refuse new
+  connections, and a clean stop keeps the saves, as when armed.
+- **The server tries again** at the next minute's check and at a new pool
+  connection, never at start or at a stop. Once an attempt succeeds, the
+  check passes, and the backup starts again with a new generation within
+  the hour (the snapshot task's retry).
+- **The backup has stopped** while the server can't check: it has nothing
+  to verify the shipped WAL against.
+- **What is lost:** the backup meanwhile. The saves themselves are kept as
+  when armed: each pool connection compares the files when it opens and
+  when it is returned. A change in place isn't seen either way.
+
+Restart the server cleanly (SIGTERM, allowing 60 seconds) when convenient.
+If it still can't check, the filesystem may not support the check: keep
+other programs away from the database's files.
 
 ### A deleted, replaced or moved database file
 
@@ -1487,7 +1524,8 @@ the saves differs:
   server, which refuses a `-wal` or `-shm` left without its database.
 
 The server opens no new connection to a changed database: its pools refuse
-one while the files at the paths aren't the ones it holds, and any connection
+one while the files at the paths aren't the ones its connections opened,
+whether or not the check is armed, and any connection
 opened by path fails rather than create an empty database at a missing
 file's path, which SQLite would pair with the server's WAL there. The
 backup's own connections open at start.

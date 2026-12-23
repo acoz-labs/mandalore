@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,12 +55,17 @@ type DB struct {
 	// combine in either order.
 	wait           time.Duration
 	selfCheckpoint bool
-	// files is the detection Arm starts (#451); nil until then.
-	files *watch
-	// armed is files once it has recorded the identities of the database's
-	// files; from then the pools open a new connection only while the
-	// files at the path are those (guard).
-	armed atomic.Pointer[watch]
+	// files is the detection Arm starts (#451); nil until then. A later
+	// attempt that arms replaces a watch whose arming failed (#459).
+	files atomic.Pointer[watch]
+	// conns is the guard's account of the pools' connections (#459).
+	conns *conns
+	// armMu serialises arming attempts; lastTry is the latest one's time.
+	armMu   sync.Mutex
+	lastTry time.Time
+	// closeBy is when Close stops waiting for connections in use (unix
+	// nanoseconds; 0: 10 s after Close begins).
+	closeBy atomic.Int64
 }
 
 const busyTimeout = 5 * time.Second
@@ -111,7 +117,7 @@ func dsn(path string, readOnly bool, wait time.Duration, selfCheckpoint bool) st
 const readerConns = 4
 
 func openPools(path string) (*DB, error) {
-	d := &DB{Path: path, wait: busyTimeout}
+	d := &DB{Path: path, wait: busyTimeout, conns: newConns(path)}
 	d.Writer = d.pool(dsn(path, false, busyTimeout, false))
 	d.Writer.SetMaxOpenConns(1)
 	d.Reader = d.pool(dsn(path, true, busyTimeout, false))
@@ -143,28 +149,27 @@ var sqliteDriver = func() driver.Driver {
 // connection opens.
 var beforeConnect func()
 
-// guard opens a pool's connections. Once the database is armed it refuses a
-// new connection unless the database file, its WAL and its shared-memory
-// file at the path are the ones the server holds open. A connection opened
-// after a WAL was deleted would make a new WAL at the path, fail every read
-// and write through it with a short read, and, closing last, checkpoint that
-// empty WAL instead of the deleted one's saves (#451 code review round 2).
-// It looks with lstat only, before SQLite opens anything; a change between
-// that look and the open isn't seen, which is why the detection connection,
-// never reopened, closes last (Close).
+// guard opens a pool's connections. It opens one only while the database
+// file, its WAL and its shared-memory file at the path are the ones every
+// live pool connection opened (and, once armed, the ones the detection
+// connection holds), and records what the new one opened (conns.open). A
+// connection opened after a WAL was deleted would make a new WAL at the
+// path, fail every read and write through it with a short read, and,
+// closing last, checkpoint that empty WAL instead of the deleted one's
+// saves (#451 code review round 2, #459). While the database's files can't
+// be checked, it first tries to arm again.
 type guard struct {
 	d   *DB
 	dsn string
 }
 
-func (g guard) Connect(context.Context) (driver.Conn, error) {
-	if w := g.d.armed.Load(); w != nil && !w.atPaths(g.d.Path) {
-		return nil, ErrFilesChanged
+func (g guard) Connect(ctx context.Context) (driver.Conn, error) {
+	g.d.retryArm(ctx)
+	c, err := g.d.conns.open(g.d.Path, g.dsn)
+	if errors.Is(err, ErrFilesChanged) {
+		return nil, g.d.changedError()
 	}
-	if beforeConnect != nil {
-		beforeConnect()
-	}
-	return sqliteDriver.Open(g.dsn)
+	return c, err
 }
 
 func (guard) Driver() driver.Driver { return sqliteDriver }
@@ -204,23 +209,48 @@ func (d *DB) replaceWriter(dsn string) error {
 	return old.Close()
 }
 
-// Close closes both pools, then the detection connection if Arm opened one.
-// That order matters when the WAL was deleted under the server: SQLite
-// copies the deleted WAL into the database only when the last connection to
-// close holds that WAL and can write. The detection connection does: it is
-// opened at arming, writable, and never reopened. A pool connection may have
-// been opened since, by path, onto a new WAL (#451 code review round 2).
+// CloseBy sets when Close stops waiting for pool connections still in use,
+// so a caller closing several databases can give them one deadline.
+func (d *DB) CloseBy(deadline time.Time) { d.closeBy.Store(deadline.UnixNano()) }
+
+// Close closes both pools, then the detection connection if it armed. That
+// order matters when the WAL was deleted under the server: SQLite copies
+// the deleted WAL into the database only when the last connection to close
+// holds that WAL and can write. The detection connection does: it is opened
+// at arming, writable, and never reopened.
+//
+// Each pool connection's close compares the files at the paths with what
+// the connections opened, while it still counts as live, so a change since
+// the last look is found before anything that holds the saves closes. Once
+// a file has changed, the pools' closes are kept, and Close closes them
+// itself, in an order that puts the saves' WAL last (conns.closeConns). It
+// waits for connections in use until the CloseBy deadline (10 s by
+// default), so the saves are in the database file when it returns.
 func (d *DB) Close() error {
+	deadline := time.Now().Add(10 * time.Second)
+	if by := d.closeBy.Load(); by != 0 {
+		deadline = time.Unix(0, by)
+	}
+	if d.conns == nil { // OpenReadOnly: no guard
+		return d.Reader.Close()
+	}
+	d.armMu.Lock()
+	defer d.armMu.Unlock()
+	c := d.conns
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
 	var pools error
 	if d.Writer == nil {
 		pools = d.Reader.Close()
 	} else {
 		pools = errors.Join(d.Reader.Close(), d.Writer.Close())
 	}
-	if d.files != nil {
-		return errors.Join(pools, d.files.close())
+	errs := []error{pools, c.closeConns(deadline)}
+	if w := d.files.Load(); w != nil {
+		errs = append(errs, w.close())
 	}
-	return pools
+	return errors.Join(errs...)
 }
 
 // ErrReadOnly refuses a write through a database opened read-only.

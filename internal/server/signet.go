@@ -110,7 +110,7 @@ func openError(slug string, err error) error {
 	if step := (sqlstore.StepError{}); errors.As(err, &step) {
 		return fmt.Errorf("signet %s: cannot upgrade its database: %v", slug, step)
 	}
-	return fmt.Errorf("signet %s: cannot open its database", slug)
+	return startupError(slug, err, fmt.Errorf("signet %s: cannot open its database", slug))
 }
 
 func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Logger, t timing) (*signet, error) {
@@ -133,7 +133,7 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 		if errors.Is(err, memory.ErrMigrationNotVerified) {
 			return nil, fmt.Errorf("signet %s: its migration is not verified; run mandalore migrate verify", sc.Slug)
 		}
-		return nil, fmt.Errorf("signet %s: cannot open its database for serving", sc.Slug)
+		return nil, startupError(sc.Slug, err, fmt.Errorf("signet %s: cannot open its database for serving", sc.Slug))
 	}
 	if m.ID() != sc.SignetID {
 		m.Close()

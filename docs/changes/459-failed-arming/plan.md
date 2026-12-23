@@ -259,7 +259,15 @@ records stay equal.
 
 **The order.** Once *changed*, `DB.Close` closes, in turn:
 
-1. the connections kept aside (opened during a change, never served);
+1. the connections kept aside (opened during a change, never served) on
+   the server's own database file; one kept aside on another database
+   file (a valid database put at the path during its open) is never
+   closed: SQLite tracks its locks apart from the server's connections, so
+   its close would count as the last and copy the server's WAL, opened by
+   path, into that other file, then delete the WAL (the second code
+   attacker review: 8 rows written into the other file;
+   `TestADatabaseReplacedDuringAnOpenIsNotWritten`). Left open it blocks no
+   close of the server's, and a process exit runs no checkpoint;
 2. the served connections, kept or live, each after a `SELECT 1`;
 3. the detection connection, if armed.
 
@@ -299,9 +307,9 @@ set, and the flag clears only when that connection's next statement starts;
 a connection database/sql dropped after an interrupted statement never runs
 one, so closing it last would copy nothing (the attacker's probe: 0 of 8,
 and 8 of 8 after a `SELECT 1` on it). So before closing any kept
-connection, `DB.Close` runs `SELECT 1` on it (no read transaction, so it
-works whatever the WAL), and within a group it closes a connection that was
-never interrupted last when there is one.
+connection, and before any close of a connection returned after `DB.Close`
+finished, the guard runs `SELECT 1` on it (no read transaction, so it works
+whatever the WAL).
 
 ### Close
 
@@ -317,11 +325,21 @@ connection is ever kept.
 
 A pool connection still in use at the deadline is closed by database/sql
 when it is returned, after `DB.Close` has finished; the wrapper then closes
-it at once, never keeps it. With the files unchanged that is harmless. Once
-changed, it may close after the saves' WAL's connections, and if it holds
-another WAL the saves since the change are lost: this needs a request still
-running after the stop's HTTP shutdown and the deadline, and "What is still
-lost" names it.
+it at once, never keeps it, after the same `SELECT 1`. It is a served
+connection, so by the invariant it holds the saves' WAL, and closing last
+it copies them in. Without the `SELECT 1`, one whose statement was
+interrupted copied none (the code attacker review: 0 of 8;
+`TestALateInterruptedCloseKeepsTheSaves`).
+
+**A returned connection compares first.** Every pool connection's close
+(database/sql returning it) compares the files before the connection stops
+counting as live. Without that, with arming failed there is no detection
+connection, and after a WAL deletion nothing had looked at, each
+interrupted connection closed at once: the last copied nothing in and later
+saves went, unreported, into a new WAL (the code attacker review: 0 of 8,
+with every pool connection's request cancelled together;
+`TestAReturnedConnectionComparesFirst`). Comparing at the return finds the
+deletion while the connection still holds the WAL, so it is kept.
 
 **The stop's time.** `serveOn` allows 10 s for the HTTP shutdown and 10 s for
 the last upload; `Server.Close` then closes every database within one shared
@@ -377,8 +395,6 @@ timeout) and closes or keeps its connection before `Close` takes the lock.
   connections and the detection connection open by path outside the guard.
   The shipper's close before their database, so they never close last; the
   detection connection opens only after the comparison passes.
-- **A request outliving the stop's deadlines** while changed: its
-  connection closes after `DB.Close`, possibly last (Close).
 - **A deletion during `New`'s opens** refuses the start (the guard refuses
   the open that would make a new WAL beside a connection holding the old
   one): the error names the file and the change, says the saves made before
@@ -389,7 +405,9 @@ timeout) and closes or keeps its connection before `Close` takes the lock.
   between two handles' opens (one closed before the next opens) is no
   change: the last close removed the WAL itself.
 - **When arming never succeeds**, the guard still protects the saves,
-  through the minute check's and `DB.Close`'s comparisons; what is lost is
+  through the comparisons at every open, every return of a connection
+  (`DB.Close`'s closes of the pools included) and the minute check; what is
+  lost is
   the descriptor check and the backup, as health says.
 
 ### How the earlier holes are closed
@@ -552,10 +570,14 @@ on both systems and the result recorded in the PR.
   *changed* on a healthy server).
 - **The comparison runs while couldn't-check**: listing failing, a WAL
   deleted: the minute check reports it *deleted* within one run and the
-  database turns *changed*; and **in `DB.Close`**: a WAL deleted while
+  database turns *changed*; and **at `DB.Close`**: a WAL deleted while
   couldn't-check with no look since, a pool connection interrupted and
-  returned during the stop: the close keeps every acknowledged save (fails
-  without the comparison in `Close`).
+  returned during the stop: the close keeps every acknowledged save. The
+  comparison is the one every returned connection makes (review 2's M1
+  asked for one in `DB.Close` before the pools close; the pools' closes
+  make it, while each connection still counts as live, so `DB.Close` needs
+  none of its own); `TestCloseWaitsForAConnectionInUse` checks the saves
+  are in the database file when `Close` returns.
 - **The bound on kept connections**: after a change, statements interrupted
   on every pool connection and then more: the kept set never exceeds what
   the pools held, later uses are refused with the files-changed error, and

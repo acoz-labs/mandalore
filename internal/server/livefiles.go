@@ -54,6 +54,7 @@ const (
 	goneAdvice  = "A clean stop won't keep them: the database file the server writes to is no longer at its path, and it is freed when the server exits. Don't stop the server yet, and don't SIGKILL it or reboot the machine. With a backup, wait until server status shows the backup check ok (every destination current), then stop the server cleanly (SIGTERM, allowing 60 seconds) and restore the stream with mandalore backup restore. Without a backup, read the docs before you stop it."
 	goneStopped = "A clean stop won't keep them, and the backup has stopped too, as the write-ahead log or shared-memory file also changed: the saves since the change are lost when the server exits. Don't SIGKILL it or reboot the machine. Stop it cleanly (SIGTERM, allowing 60 seconds), then restore the stream with mandalore backup restore, which returns it as it was before the change."
 	replaced    = "A clean stop won't keep them, and the backup stopped at the change: another program that opens the file now at the path would write into the server's write-ahead log. Don't open the database with any program, and don't SIGKILL the server or reboot the machine. Stop the server cleanly (SIGTERM, allowing 60 seconds), move the file now at the path aside with the -wal and -shm files beside it, and restore the stream with mandalore backup restore, which holds the saves up to the change."
+	notChecked  = "Nothing is known to be wrong: each minute the server still compares the database's files with the ones its connections opened, and won't open them anew if they change. But it can't run the check that confirms which files it holds, so the backup has stopped. Restart the server cleanly (SIGTERM, allowing 60 seconds) when convenient; if it still can't check, the filesystem may not support the check (some FUSE, sshfs or NFS mounts): keep other programs away from the database's files. See \"When the server can't check its files\" in docs/server.md."
 	upkeepNote  = " upkeep.db holds only the server's own bookkeeping (health, schedules, backup state), which a new one rebuilds: after the stop, move upkeep.db and its -wal and -shm files aside before you start the server."
 )
 
@@ -62,8 +63,12 @@ const (
 // backup stopped too is decided from that database's own findings: a WAL
 // or shared-memory file change to it (not upkeep.db's, which isn't backed
 // up, and not a passing "unchecked").
+//
+// A database whose files couldn't be armed has no backup running (its
+// shipper has nothing to verify against), so a deleted database file gets
+// the "backup has stopped too" advice whatever else changed.
 func filesAdvice(found []liveFinding) string {
-	var del, delStopped, rep, moved, wal, upkeep, missing bool
+	var del, delStopped, rep, moved, wal, upkeep, missing, notArmed bool
 	sidecars := map[string]bool{} // by scope and role
 	for _, f := range found {
 		if slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool { return x.File != sqlstore.FileDatabase }) {
@@ -71,9 +76,11 @@ func filesAdvice(found []liveFinding) string {
 		}
 	}
 	for _, f := range found {
-		sidecar := sidecars[f.Scope+"\x00"+f.Role]
+		sidecar := sidecars[f.Scope+"\x00"+f.Role] || f.Unarmed
 		for _, x := range f.Findings {
 			switch {
+			case x.Change == sqlstore.ChangeNotChecked:
+				notArmed = true
 			case x.File != sqlstore.FileDatabase || x.Change == sqlstore.ChangeUnchecked:
 				wal = true
 			case f.Role == roleUpkeep:
@@ -104,6 +111,8 @@ func filesAdvice(found []liveFinding) string {
 		advice, section = missingAdvice, dbSection
 	case wal:
 		advice, section = stopAdvice, walSection
+	case notArmed:
+		return notChecked
 	default:
 		advice, section = stopAdvice, dbSection
 	}
@@ -137,7 +146,14 @@ func (s *Server) liveDBs() []liveDB {
 			out = append(out, liveDB{g.config.Slug, roleSignet, store.DB().Files()})
 		}
 	}
-	return append(out, liveDB{serverdb.HealthScopeServer, roleServer, s.state.DB}, liveDB{serverdb.HealthScopeServer, roleUpkeep, s.upkeep.DB})
+	// A failed New closes the server before every database is open.
+	if s.state != nil {
+		out = append(out, liveDB{serverdb.HealthScopeServer, roleServer, s.state.DB})
+	}
+	if s.upkeep != nil {
+		out = append(out, liveDB{serverdb.HealthScopeServer, roleUpkeep, s.upkeep.DB})
+	}
+	return out
 }
 
 // armFiles starts detection on every database. Start calls it before
@@ -146,8 +162,14 @@ func (s *Server) liveDBs() []liveDB {
 // first check.
 func (s *Server) armFiles(ctx context.Context) {
 	for _, l := range s.liveDBs() {
-		if err := l.db.Arm(ctx); err != nil {
-			s.log.Printf("%s: %s: its files can't be checked; its database files check fails", l.scope, l.role)
+		switch err := l.db.Arm(ctx); {
+		case err == nil:
+		case errors.Is(err, sqlstore.ErrFilesChanged):
+			s.log.Printf("%s: %s: its files changed before the server could check them; its database files check fails", l.scope, l.role)
+		case errors.Is(err, sqlstore.ErrWarmUp):
+			s.log.Printf("%s: %s: its files are checked, but not every connection could be opened at start; later ones are checked as they open", l.scope, l.role)
+		default:
+			s.log.Printf("%s: %s: its files can't be checked; its database files check fails until a later attempt succeeds", l.scope, l.role)
 		}
 	}
 	s.files.done.Store(true)
@@ -161,8 +183,12 @@ func subject(role string, findings []sqlstore.Finding) string {
 	}
 	var parts []string
 	for _, f := range findings {
-		if f.Change == sqlstore.ChangeUnchecked {
+		switch f.Change {
+		case sqlstore.ChangeUnchecked:
 			parts = append(parts, "the server can no longer check that its files are the ones it holds open")
+			continue
+		case sqlstore.ChangeNotChecked:
+			parts = append(parts, "the server couldn't arm its check of them, so it can't confirm they are the ones it holds open")
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("its %s was %s while the server held it open", f.File, f.Change))
@@ -186,6 +212,8 @@ type liveFinding struct {
 	Scope    string             `json:"scope"`
 	Role     string             `json:"database"`
 	Findings []sqlstore.Finding `json:"findings"`
+	// Unarmed: the check was never armed, so the backup isn't running.
+	Unarmed bool `json:"unarmed,omitempty"`
 }
 
 // filesHealth is the database files task for one scope. Findings latch in
@@ -198,7 +226,7 @@ func (s *Server) filesHealth(ctx context.Context, scope string) *upkeep.Result {
 		}
 		fs := l.db.CheckFiles(ctx)
 		if len(fs) > 0 {
-			found = append(found, liveFinding{scope, l.role, fs})
+			found = append(found, liveFinding{scope, l.role, fs, !l.db.Armed()})
 			if s.files.first(l.scope + "\x00" + l.role) {
 				s.log.Printf("%s: %s", scope, subject(l.role, fs))
 			}
@@ -301,7 +329,7 @@ func (s *Server) writeLiveCheck() error {
 	for _, l := range s.liveDBs() {
 		c.Held = append(c.Held, liveFinding{Scope: l.scope, Role: l.role})
 		if fs := l.db.FileFindings(); len(fs) > 0 {
-			c.Findings = append(c.Findings, liveFinding{l.scope, l.role, fs})
+			c.Findings = append(c.Findings, liveFinding{l.scope, l.role, fs, !l.db.Armed()})
 		}
 	}
 	if err := writeState(s.config.liveCheckFile(), c); err != nil {

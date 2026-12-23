@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,11 @@ const (
 	// ChangeUnchecked: the detection connection failed, or no longer holds
 	// the file, so the server can't tell whether its saves are safe.
 	ChangeUnchecked = "unchecked"
+	// ChangeNotChecked: arming hasn't succeeded, so the descriptor check
+	// can't run (#459). Nothing is known to be wrong; the guard still
+	// compares the files with what the pools' connections opened. It never
+	// latches: an attempt that arms clears it.
+	ChangeNotChecked = "couldn't be checked"
 )
 
 // Finding is one change to a live database's files (#451). Its fields are
@@ -43,12 +49,54 @@ type Finding struct {
 // once they are no longer the files the server holds open.
 var ErrFilesChanged = errors.New("the database's files are no longer the ones the server holds open")
 
+// FilesChangedError is the guard's refusal, naming what changed. Its text
+// holds only fixed words, never a path. It matches ErrFilesChanged.
+type FilesChangedError struct{ Findings []Finding }
+
+func (e *FilesChangedError) Error() string {
+	if len(e.Findings) == 0 {
+		return ErrFilesChanged.Error()
+	}
+	return ErrFilesChanged.Error() + ": " + Describe(e.Findings)
+}
+
+func (e *FilesChangedError) Unwrap() error { return ErrFilesChanged }
+
+// Describe names findings in words: "its write-ahead log was deleted".
+func Describe(fs []Finding) string {
+	parts := make([]string, 0, len(fs))
+	for _, f := range fs {
+		parts = append(parts, "its "+f.File+" was "+f.Change)
+	}
+	return strings.Join(parts, ", and ")
+}
+
+func (d *DB) changedError() error { return &FilesChangedError{d.changedFindings()} }
+
+// ErrWarmUp: arming succeeded but not every pool connection could be opened
+// at once. The database is armed; the guard checks every later open.
+var ErrWarmUp = errors.New("database files armed, but the pools couldn't open every connection")
+
+// errChangedBeforeArming: arming's descriptor comparison found a file
+// changed; its findings name which.
+type errChangedBeforeArming struct{ found []Finding }
+
+func (e errChangedBeforeArming) Error() string { return "a file changed before arming" }
+
 // ConfirmDelay is how long a check waits before it looks again to confirm a
 // finding. Tests shorten it.
 var ConfirmDelay = time.Second
 
 // betweenScans, for tests, runs between a check's two scans.
 var betweenScans func()
+
+// beforeDetection, for tests, runs in an arming attempt after the
+// comparison passed and before the detection connection opens.
+var beforeDetection func()
+
+// retryEvery is the least time between arming attempts a pool connection's
+// open makes. Tests shorten it.
+var retryEvery = time.Second
 
 type fileID struct{ dev, ino uint64 }
 
@@ -85,30 +133,112 @@ var fileNames = [3]string{FileDatabase, FileWAL, FileSHM}
 // last connection to close can write, and a deleted WAL's saves would be
 // lost if a read-only connection closed last.
 //
-// A failure leaves the database armed with nothing to compare, which
-// CheckFiles reports as a finding: a deletion between the last open and
-// arming fails the read here. If the files couldn't be recorded, the
-// detection connection is closed at once: opened by path, it may hold a new
-// WAL made after a deletion, and closing last it would checkpoint that WAL
-// instead of the deleted one the pools hold.
+// Before opening it, arming compares the files at the paths with what the
+// pools' connections opened (#459): a change found there latches, and the
+// detection connection never opens (opened by path, it would make a new WAL
+// in place of a deleted one). An arming that fails otherwise ("couldn't
+// check": descriptors run out, a filesystem the listing doesn't work on)
+// closes its connection at once, so it never holds a new WAL and closes
+// last, and is tried again at the pools' next new connection and by each
+// CheckFiles. The returned error matches ErrFilesChanged for a change and
+// ErrWarmUp when only the warm-up failed; any other means couldn't check.
 func (d *DB) Arm(ctx context.Context) error {
-	if d.files != nil {
+	if d.files.Load() != nil {
 		return errors.New("database files already armed")
 	}
+	d.armMu.Lock()
+	err := d.attempt(ctx)
+	d.armMu.Unlock()
+	if err != nil {
+		return err
+	}
+	// Outside the lock: warm-up's connections open through the guard.
+	if err := d.warm(ctx); err != nil {
+		return fmt.Errorf("%w: %v", ErrWarmUp, err)
+	}
+	return nil
+}
+
+// attempt is one arming attempt; the caller holds armMu. It takes the
+// guard's lock, so the detection connection opens and closes serialised
+// with the pools' connections: an unserialised last close of it would look
+// like a change to an overlapping open.
+func (d *DB) attempt(ctx context.Context) error {
+	d.lastTry = time.Now()
+	c := d.conns
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d.files.Load() == nil {
+		d.files.Store(&watch{armErr: true})
+	}
+	if c.closing {
+		return ErrClosed
+	}
+	c.latch(c.compare(d.Path, statPaths(d.Path)))
+	if c.changed != nil {
+		return &FilesChangedError{slices.Clone(c.changed)}
+	}
+	if beforeDetection != nil {
+		beforeDetection()
+	}
 	w := &watch{}
-	d.files = w
 	err := w.arm(ctx, d.Path)
+	if err == nil {
+		armed := pathIDs{w.ids, [3]bool{true, true, true}}
+		for l := range c.live {
+			if c.compare(d.Path, armed) != nil || slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return l.ids.ok[i] && l.ids.ids[i] != w.ids[i] }) {
+				err = errChangedBeforeArming{c.compare(d.Path, statPaths(d.Path))}
+				break
+			}
+		}
+	}
 	if err != nil {
 		w.close()
-		w.conn, w.db = nil, nil
-	} else {
-		d.armed.Store(w)
-		err = d.warm(ctx)
+		var before errChangedBeforeArming
+		switch {
+		case shortRead(err):
+			c.latch([]Finding{{FileWAL, ChangeReplaced}})
+		case errors.As(err, &before):
+			c.latch(before.found)
+		}
+		if c.changed != nil {
+			return &FilesChangedError{slices.Clone(c.changed)}
+		}
+		return err
 	}
-	if err != nil {
-		w.armErr = true
+	c.armed = &pathIDs{w.ids, [3]bool{true, true, true}}
+	d.files.Store(w)
+	return nil
+}
+
+// Armed reports whether arming has succeeded: the descriptor check runs and
+// the detection connection closes last.
+func (d *DB) Armed() bool {
+	w := d.files.Load()
+	return w != nil && !w.armErr
+}
+
+// retryArm makes an arming attempt before a pool connection opens while the
+// database couldn't be checked, at most once every retryEvery, and never waits
+// for another attempt or for Close.
+func (d *DB) retryArm(ctx context.Context) {
+	if w := d.files.Load(); w == nil || !w.armErr {
+		return
 	}
-	return err
+	if !d.armMu.TryLock() {
+		return
+	}
+	defer d.armMu.Unlock()
+	if w := d.files.Load(); w.armErr && time.Since(d.lastTry) >= retryEvery {
+		d.attempt(ctx)
+	}
+}
+
+// shortRead reports SQLITE_IOERR_SHORT_READ: the WAL at the path isn't the
+// one the shared index describes.
+func shortRead(err error) bool {
+	var e interface{ Code() int }
+	return errors.As(err, &e) && e.Code() == 522
 }
 
 // warm opens every connection the pools allow, and reads through each so
@@ -144,13 +274,22 @@ func (d *DB) warm(ctx context.Context) error {
 	return nil
 }
 
-func (w *watch) arm(ctx context.Context, path string) error {
+// setPaths records the three paths with the folder's symlinks resolved.
+func (w *watch) setPaths(path string) error {
 	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	base := filepath.Join(dir, filepath.Base(path))
 	w.paths = [3]string{base, base + "-wal", base + "-shm"}
+	return nil
+}
+
+func (w *watch) arm(ctx context.Context, path string) error {
+	err := w.setPaths(path)
+	if err != nil {
+		return err
+	}
 	if w.db, err = sql.Open("sqlite", dsn(path, true, busyTimeout, false)); err != nil {
 		return err
 	}
@@ -178,7 +317,7 @@ func (w *watch) arm(ctx context.Context, path string) error {
 	// A file deleted or replaced before arming is still open under its old
 	// name in the server's other connections.
 	if fs := w.compare(open); len(fs) > 0 {
-		return errors.New("a file changed before arming")
+		return errChangedBeforeArming{fs}
 	}
 	return nil
 }
@@ -210,8 +349,14 @@ func (w *watch) atPaths(path string) bool {
 // CheckFiles compares the files the server holds open with the files at
 // their paths, confirms anything it finds by looking again ConfirmDelay
 // later, and returns every finding confirmed since arming. Findings latch:
-// they stay until the database closes, whatever the paths show later. An
-// unarmed database returns nothing.
+// they stay until the database closes, whatever the paths show later. A
+// database not yet armed returns nothing.
+//
+// First it compares the files at the paths with what the pools' connections
+// opened, which needs no descriptor listing, so it runs whether or not the
+// database is armed and latches what it finds as the guard does (#459).
+// While arming hasn't succeeded it tries again, and reports
+// ChangeNotChecked if that fails and nothing has changed.
 //
 // It opens no file but the descriptor folder: it reads that folder's names,
 // calls fstat and F_GETPATH (macOS) or readlink (Linux) on descriptors by
@@ -219,12 +364,49 @@ func (w *watch) atPaths(path string) bool {
 // /dev/fd/N, and closing it would drop every POSIX lock the process holds on
 // it (#450).
 func (d *DB) CheckFiles(ctx context.Context) []Finding {
-	w := d.files
+	w := d.files.Load()
 	if w == nil {
 		return nil
 	}
+	if w.armErr {
+		// The attempt first compares the paths with every connection's
+		// record, and arms only if nothing changed.
+		d.armMu.Lock()
+		if d.files.Load().armErr {
+			d.attempt(ctx)
+		}
+		d.armMu.Unlock()
+		w = d.files.Load()
+	} else {
+		d.look()
+	}
+	changed := d.changedFindings()
+	if w.armErr {
+		if len(changed) > 0 {
+			return changed
+		}
+		return []Finding{{FileDatabase, ChangeNotChecked}}
+	}
+	// The armed check's labels first: it names a file by the descriptor it
+	// holds, and upgrades a deleted database file to replaced.
+	return merge(d.checkArmed(ctx, w), changed)
+}
+
+// merge is a's findings, then b's for files a doesn't name.
+func merge(a, b []Finding) []Finding {
+	out := slices.Clone(a)
+	for _, f := range b {
+		if !slices.ContainsFunc(out, func(g Finding) bool { return g.File == f.File }) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// checkArmed is the descriptor check of an armed database (#451).
+func (d *DB) checkArmed(ctx context.Context, w *watch) []Finding {
 	first, failed := w.scan(ctx)
-	if len(first) > 0 && !w.armErr && !failed {
+	if len(first) > 0 && !failed {
 		select {
 		case <-ctx.Done():
 			return w.findings()
@@ -274,20 +456,23 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 // foreignAtPath reports another file at the database's path, which another
 // program could pair with the server's WAL.
 func (w *watch) foreignAtPath() bool {
-	if w.armErr {
-		return false
-	}
 	id, err := lstatID(w.paths[0])
 	return err == nil && id != w.ids[0]
 }
 
 // FileFindings returns the findings CheckFiles has latched, without
-// checking.
+// checking, or ChangeNotChecked while arming hasn't succeeded and nothing
+// has changed.
 func (d *DB) FileFindings() []Finding {
-	if d.files == nil {
+	w := d.files.Load()
+	if w == nil {
 		return nil
 	}
-	return d.files.findings()
+	fs := merge(w.findings(), d.changedFindings())
+	if len(fs) == 0 && w.armErr {
+		return []Finding{{FileDatabase, ChangeNotChecked}}
+	}
+	return fs
 }
 
 func (w *watch) findings() []Finding {
@@ -299,9 +484,6 @@ func (w *watch) findings() []Finding {
 // scan compares once. failed reports a read or listing that failed, which
 // says nothing about the files.
 func (w *watch) scan(ctx context.Context) (found []Finding, failed bool) {
-	if w.armErr {
-		return []Finding{{FileDatabase, ChangeUnchecked}}, false
-	}
 	if err := w.read(ctx); err != nil {
 		return nil, ctx.Err() == nil // a stop is neither
 	}
@@ -367,7 +549,8 @@ func (w *watch) compare(open []descriptor) []Finding {
 //
 // It needs no confirmation: the backup shipper calls it under the write
 // lock before it reads the WAL by path, and a refused poll is retried by
-// the next one. An unarmed database passes.
+// the next one. A database not yet armed passes; one whose arming failed
+// refuses, as there is nothing to verify against.
 func (d *DB) Verify(wal *os.File) error {
 	if _, stopped := d.verify(wal); stopped {
 		return ErrFilesChanged
@@ -378,14 +561,18 @@ func (d *DB) Verify(wal *os.File) error {
 // verify is Verify, also naming the file that stops the backup: FileWAL,
 // FileSHM or FileDatabase (replaced), or "" when the check can't tell.
 func (d *DB) verify(wal *os.File) (file string, stopped bool) {
-	w := d.files
+	w := d.files.Load()
 	if w == nil {
 		return "", false
 	}
+	changed := d.changedFindings()
 	if w.armErr {
+		if i := slices.IndexFunc(changed, stopsBackup); i >= 0 {
+			return changed[i].File, true
+		}
 		return "", true
 	}
-	found := w.findings()
+	found := merge(w.findings(), changed)
 	if i := slices.IndexFunc(found, stopsBackup); i >= 0 {
 		if found[i].Change != ChangeUnchecked {
 			return found[i].File, true
@@ -434,7 +621,7 @@ func (d *DB) StopsBackup() (file string, stopped bool) { return d.verify(nil) }
 // found is an error, never another file's stamp. Like the check, it opens
 // nothing but the descriptor folder.
 func (d *DB) DatabaseStamp() (size, modTime int64, err error) {
-	if w := d.files; w != nil {
+	if w := d.files.Load(); w != nil {
 		if w.armErr {
 			return 0, 0, ErrFilesChanged
 		}
@@ -497,6 +684,9 @@ type descriptor struct {
 // with fstat and its path. A descriptor whose fstat differs before and
 // after the path lookup was closed and reused meanwhile, and is skipped.
 func descriptors() ([]descriptor, error) {
+	if listingFails.Load() {
+		return nil, errListingFails
+	}
 	// Names only: os.ReadDir would stat each entry, which on macOS fails
 	// for the listing's own descriptor.
 	dir, err := os.Open(fdDir)
