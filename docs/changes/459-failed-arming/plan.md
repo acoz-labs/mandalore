@@ -30,6 +30,13 @@ and it replaces the issue's acceptance where they differ:
 - Retries delay neither start nor a stop; a SIGTERM during them still stops
   cleanly, within launchd's 60 s.
 
+How the design meets the first point: its evidence is a comparison of the
+files at the three paths with what each live pool connection opened (Design),
+which catches every case the requester listed (an unlinked file named for a
+path is a file no longer at its path) plus a WAL moved away. A short read
+while arming stays evidence too; the descriptor listing only words the
+finding.
+
 ### What the loss needs (reproduced on main ce55ac9)
 
 The loss needs a deleted WAL. The reviewer's probe, 3 runs each on macOS (and
@@ -55,8 +62,10 @@ saves.
 
 Arming runs once, first thing in `Server.Start`, on a context that is never
 cancelled except by the stop (`serveOn`'s `delivery`), before the listeners
-serve. Each step that can fail, from the code (`watch.arm`,
-`internal/sqlstore/livefiles.go`) and a spike:
+serve. Each step that can fail, from main's code (`watch.arm`,
+`internal/sqlstore/livefiles.go`) and a spike. Under this design an arming
+failure only stops the minute check's descriptor comparison and the backup;
+the guard's evidence (Design) needs none of these steps.
 
 | Step | Failure | On a healthy server? |
 | --- | --- | --- |
@@ -65,7 +74,7 @@ serve. Each step that can fail, from the code (`watch.arm`,
 | Read on it | SQLITE_BUSY past the 5 s busy timeout; a disk I/O error; a short read (522) | Busy: no. Spike: another process holding the write lock for 8 s didn't delay arming (2 ms; WAL readers don't wait for a writer), though it failed a save meanwhile. Another process can't take an exclusive lock while the server holds the database (the CLI's `locking_mode=EXCLUSIVE` was refused). A short read means the WAL at the path isn't the one the shared index describes: evidence. |
 | List descriptors (`/dev/fd`, `/proc/self/fd`) | EMFILE; the folder missing | EMFILE as above. The folder is always there on macOS and in Linux containers (Docker mounts `/proc`). |
 | Find each file's descriptor by identity | a filesystem where `lstat` and `fstat` disagree on device and inode, or report link count 0 for a linked file | Persistent on such a filesystem (old overlayfs, some FUSE, sshfs, NFS). The reviewer found APFS, overlayfs and Colima's FUSE bind mount healthy; sshfs, NFS and 9p are unchecked. |
-| Compare (a descriptor named for a path whose file is unlinked) | a file deleted or replaced before arming | Evidence, never a healthy server. |
+| Compare (a descriptor named for a path whose file is unlinked) | a file deleted or replaced before arming | A real change, never a healthy server; under this design the record comparison has found it first. |
 
 A slow or busy disk delays arming but doesn't fail it: the context has no
 deadline. Not causes: a descriptor number reused mid-listing (skipped by the
@@ -136,8 +145,13 @@ the minute check can't run.
 - **Closing** runs under the same lock and removes the record. With no live
   connection there is nothing to compare, and SQLite's last close has
   deleted the WAL legitimately; the next open records afresh.
-- **The minute check and every arming attempt** run the same comparison
-  under the lock.
+- **The minute check, every arming attempt and `DB.Close`** run the same
+  comparison under the lock, whether or not the database is armed: it needs
+  no descriptor listing. So a WAL deleted while the server can't check shows
+  in health within a minute, labelled, and turns the database *changed*; and
+  `DB.Close` runs it once before closing the pools, so a change since the
+  last look closes in the *changed* order (Keeping the saves once changed),
+  not in database/sql's.
 
 Holding the lock across opens, closes and comparisons means no comparison
 sees a first open half done or a last close half done, which is where a
@@ -219,52 +233,53 @@ reader closes last and the saves are lost, though the evidence was there at
 - **`DB.Close` decides the order** of every pool connection's close and the
   detection connection's, by which WAL holds the saves (below).
 
-**Which WAL holds the saves.** Saves are written only through the writer
-pool, which holds one connection at a time; when a write commits (an `Exec`
-outside a transaction, or a transaction's `Commit`, that returned without
-error), the wrapper records the WAL identity of that connection as the
-*saves' WAL*. It is an identity, not a connection, so it stays known after
-the connection that committed is dropped and closed. Before any commit, it
-is the oldest record's (the armed identities, else the earliest-opened
-connection's). A write on a connection whose WAL isn't the one the shared
-index describes fails with a short read (spike: `disk I/O error (522)`), so
-an acknowledged save is in the WAL of the connection that acknowledged it.
+**Which WAL holds the saves: an invariant, not a record.** Every
+connection the guard hands to database/sql passed its comparison (the
+files at the paths before its open equal every live connection's record and
+the armed identities) and found the same files after its open. So, by
+induction over opens:
+
+- while any served connection or the armed detection connection is live, a
+  new connection is served only if it opened exactly their files;
+- a served connection can record other files than an earlier one only when
+  no served connection and no armed detection connection is live, so no two
+  served connections that are live at the same time, or kept, are on
+  different WALs; and the armed detection connection is on theirs;
+- a connection that opened other files (a change during its open) is kept
+  aside and never served, so it never ran a statement and holds no save.
+
+Every acknowledged save is therefore in the one WAL the served connections
+(live or kept) and the armed detection connection share. No record of which
+connection last wrote is needed, so a future save by `INSERT … RETURNING`
+outside a transaction can't be missed (review 2's L1, dropped in favour of
+this; the lead's ruling). `TestAChangeDuringAnOpenIsNeverServed` pins it:
+changes inside the guard's window (the R7 and R8 shapes) keep the
+connection aside, every later reopen is refused, and the live connections'
+records stay equal.
 
 **The order.** Once *changed*, `DB.Close` closes, in turn:
 
-1. pool connections, kept or live, whose WAL is not the saves' WAL;
-2. the detection connection, if its WAL is not the saves' WAL;
-3. pool connections whose WAL is the saves' WAL;
-4. the detection connection, if its WAL is the saves' WAL.
+1. the connections kept aside (opened during a change, never served);
+2. the served connections, kept or live, each after a `SELECT 1`;
+3. the detection connection, if armed.
 
 SQLite copies a WAL into the database only at the last close, and only that
-connection's WAL, so the last connection to close must hold the saves' WAL;
-every step above puts one that does last. Not changed, the order is main's:
+connection's WAL; every connection in groups 2 and 3 holds the saves' WAL,
+so whichever closes last copies it in. Not changed, the order is main's:
 pools, then the detection connection.
 
-With three WALs at once (the lead's question), say the detection connection
-on W0 from arming, a kept writer on W1, and a fresh reader on W2: a
-connection on another WAL than the one at the path exists only once
-*changed* (any open whose comparison fails is refused, and an open whose
-two looks differ latches *changed*), and from then no open succeeds. So W1
-and W2 can't both hold acknowledged saves after the change: the saves since
-the change went through the writer, on one WAL, and the order closes that
-WAL's connections last. If the last commit was on W1, the order is W2's
-reader, the detection connection (W0), then the W1 writer. Saves acknowledged
-before the change on a WAL that isn't the saves' WAL (W0 here, if the writer
-moved from W0 to W1) are lost unless checkpointed already: two WALs that
-both hold saves can't both be copied in. A writer moves to another WAL only
-by an open during a change (the two-looks case), so this needs a change
-within the milliseconds of a writer's open; "What is still lost" names it.
+With three WALs (the lead's question): the detection connection on A from
+arming, a writer opened while A was deleted inside its open (B), and
+another opened during a second change (C). Both B and C connections are
+kept aside; the second is in fact never opened, since the first change
+latched and every later open is refused. So the order is B (and C), then
+the served connections on A, then the detection connection on A: every save
+acknowledged on A is kept. The reviewer's R7 runs exactly this and keeps 8
+of 8.
 
-The reviewer's three-WAL probe (R7) runs: armed on A, saves on A, the
-writer's statement cancelled, A deleted inside the next open's window so the
-reopened writer makes B. Here the two looks around that open differ, so
-*changed* latches and the B writer is kept; the next reopen is refused, so
-no C is made. Writes on B fail with a short read, so the saves' WAL stays A,
-whose committing writer was closed before the change. The order closes the
-B writer, then the detection connection on A last, and all 8 saves are
-kept.
+**Saves in two WALs can't happen through the guard**: a save is acknowledged
+only by a served connection, and served connections share one WAL. What
+remains is a connection outside the pools (Close; What is still lost).
 
 **The bound on kept connections.** Once *changed*, the guard refuses every
 new connection, so a dropped connection is never replaced: the connections
@@ -336,9 +351,9 @@ timeout) and closes or keeps its connection before `Close` takes the lock.
 
 - **Couldn't check** gets its own change kind (`couldn't be checked`) and
   advice, apart from the "unchecked" a running check reports: nothing is
-  known to be wrong, and the server still refuses connections onto changed
-  files; but it can't run its minute check, so it may not notice a change
-  until a new connection is needed, and the backup has stopped. Restart the
+  known to be wrong; the server still compares its files each minute and
+  refuses connections onto changed files, but it can't run the descriptor
+  check that confirms which file it holds, and the backup has stopped. Restart the
   server; if it still can't check, the filesystem may not support the check
   (some FUSE, sshfs, NFS). It doesn't latch: a later attempt that arms
   clears it. The backup stays stopped meanwhile (Verify refuses, as today),
@@ -364,12 +379,18 @@ timeout) and closes or keeps its connection before `Close` takes the lock.
   detection connection opens only after the comparison passes.
 - **A request outliving the stop's deadlines** while changed: its
   connection closes after `DB.Close`, possibly last (Close).
-- **Saves in two WALs**: a writer opened during a change (within the
-  milliseconds of its open) writes into another WAL than the one before;
-  the close keeps the saves' WAL (the last commit's) and loses the other's
-  saves not yet checkpointed. SQLite copies only the last closer's WAL.
-- **When arming never succeeds**, the guard still protects the saves; what
-  is lost is the minute check and the backup, as health says.
+- **A deletion during `New`'s opens** refuses the start (the guard refuses
+  the open that would make a new WAL beside a connection holding the old
+  one): the error names the file and the change, says the saves made before
+  are kept, and says to keep other programs off the files and start again;
+  the failed start closes in the *changed* order, so the next start, with
+  nothing else changing, succeeds with every save present (the requester's
+  two conditions; `TestStartRefusesAWALChangedDuringStartup`). A deletion
+  between two handles' opens (one closed before the next opens) is no
+  change: the last close removed the WAL itself.
+- **When arming never succeeds**, the guard still protects the saves,
+  through the minute check's and `DB.Close`'s comparisons; what is lost is
+  the descriptor check and the backup, as health says.
 
 ### How the earlier holes are closed
 
@@ -523,14 +544,26 @@ on both systems and the result recorded in the PR.
   loop, beside another process's connection closing last and a
   couldn't-check attempt's detection connection, with no finding.
 - **The wrapper's interfaces** match the driver connection's.
+- **A connection's open alone creates the WAL it records**: with no
+  connection open (the WAL and shared-memory file gone), one fresh writer
+  connection and one fresh reader connection, with no statement run, each
+  leave both files at their paths, held by them (review 2's L3; a driver or
+  settings change that delays the WAL's open fails here, not as a false
+  *changed* on a healthy server).
+- **The comparison runs while couldn't-check**: listing failing, a WAL
+  deleted: the minute check reports it *deleted* within one run and the
+  database turns *changed*; and **in `DB.Close`**: a WAL deleted while
+  couldn't-check with no look since, a pool connection interrupted and
+  returned during the stop: the close keeps every acknowledged save (fails
+  without the comparison in `Close`).
 - **The bound on kept connections**: after a change, statements interrupted
   on every pool connection and then more: the kept set never exceeds what
   the pools held, later uses are refused with the files-changed error, and
   the process's descriptor count stays at most its count before the change.
-- **The close order with several WALs**: the detection connection on the
-  arming WAL, a writer kept on another (opened during a change, hook) that
-  committed last, and a reader on a third: the writer closes last and its
-  acknowledged saves are kept.
+- **The invariant**: changes inside the guard's window (hook), armed and
+  unchecked, keep exactly one connection aside, refuse every later reopen,
+  and leave the live connections' records equal; the clean stop keeps every
+  acknowledged save (`TestAChangeDuringAnOpenIsNeverServed`; R7 and R8).
 - **The reviewer's review-2 probes** (R1 to R8) pass on the code head:
   a WAL moved before arming (every save kept); moved after arming with a
   cancelled writer; the false-evidence controls (a hard link beside the WAL,
@@ -566,7 +599,7 @@ on both systems and the result recorded in the PR.
 and its test must fail; the PR records which: the comparison at open; the
 second look around an open; the lock around closes; the refusal on
 *changed*; keeping a dropped connection once changed, and closing the
-oldest WAL's last; the detection connection never opened when the
+connections kept aside first; the detection connection never opened when the
 comparison found evidence, and closed when evidence came after; `Close`
 closing a detection connection last only when it armed; the closed flag;
 `Close`'s wait for in-use connections; the `SELECT 1` before a kept
