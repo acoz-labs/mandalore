@@ -204,7 +204,13 @@ Document any required deviation in `docs/development.md`.
   receipt), with other work on the machine, they took 116.0 s and 231.7 s,
   and 447.9 s and 441.4 s; at 4.0.1's acceptance receipt,
   run with no other test run on the machine (#453's addendum), 114.7 s and
-  228.5 s, and 399.1 s and 374.8 s.
+  228.5 s, and 399.1 s and 374.8 s. On #451, with its new tests, `internal/server`'s halves took
+  443.6 s and 399.0 s on the implementer's run and 564.8 s and 388.8 s on the
+  review receipt; a timing run at load averages of 22 to 58 took 583.5 s and
+  596.8 s, so #451 split the step in three (`^Test[A-K]`, `^Test[L-P]`, the
+  rest), about 323 s, 468 s and 387 s in that run. Choose split letters
+  from per-test times (`go test -race -json` on each step), not from one
+  step's total: the two halves' shares swapped between runs.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
