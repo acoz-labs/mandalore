@@ -153,8 +153,9 @@ Document any required deviation in `docs/development.md`.
   notes' claims against the tests the same way when the release PR moves
   `unreleased.md` in: 4.0.2's said a WAL deleted or replaced at start kept
   the saves, and only a deletion was tested (#470). A narrowed claim that a
-  current page repeats is corrected there too, or named in the notes with
-  the issue that will (`docs/server.md`'s startup refusal waits for #465).
+  current page repeats is corrected there too, or accepted by the reviewer
+  with the issue that will correct it and named in the release record
+  (`docs/server.md`'s startup refusal waits for #465).
   Plan the post-publication record (doc pointers) as its own contributor PR.
 - Any new public OAuth or HTTP path joins the live Cloudflare WAF path
   allowlist at rollout. Put that step in the release notes for the owner.
