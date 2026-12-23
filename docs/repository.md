@@ -814,10 +814,12 @@ Document any required deviation in `docs/development.md`.
   classifiers checked for the refusal first.
 - An lstat error is "gone" only when it is "not found". The WAL guard read
   every lstat error as a deleted file, and the armed check read it as moved
-  away, and both latched until a restart (#469). Every look at a database's
-  paths whose finding can latch goes through `lstatKnown`
-  (`internal/sqlstore`), and any other error is a check that couldn't run: it
-  refuses and latches nothing. A test forces
+  away, and both latched until a restart (#469). The guard's comparisons, the
+  descriptor check and the backup's `Verify` look at a database's paths
+  through `lstatKnown` (`internal/sqlstore`), and any other error is a check
+  that couldn't run: it latches nothing and names no file. Arming's own
+  lstat and `foreignAtPath` call `lstatID`, as an error there fails arming
+  or finds nothing; the `lstatFile` hook doesn't reach them. A test forces
   a real one by removing the folder's search permission (`searchOff`, which
   skips as root), and one on a chosen path with the `lstatFile` hook.
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a

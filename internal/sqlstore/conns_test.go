@@ -1309,7 +1309,11 @@ func TestAnUncheckableFileInTheCheckLatchesNothing(t *testing.T) {
 				s := saves{acked: 3}
 				on := u.force(t, path)
 				fs := d.CheckFiles(ctx)
+				file, stopped := d.StopsBackup()
 				on()
+				if wasArmed && (file != "" || !stopped) {
+					t.Fatalf("the backup with lstat failing: stopped %v, naming %q; want stopped, naming nothing", stopped, file)
+				}
 				if len(fs) == 0 {
 					t.Fatal("a check whose lstat failed reported nothing")
 				}
@@ -1347,6 +1351,39 @@ func TestAnUncheckableFileInTheCheckLatchesNothing(t *testing.T) {
 					t.Fatalf("the descriptor check's latch = %v, want %v", w.findings(), c.want)
 				}
 			})
+		}
+	}
+}
+
+// A WAL deleted while lstat can't check its path is still found by the
+// armed check: the server's descriptors show the file it holds unlinked.
+func TestADeletedWALIsFoundWhileItsPathCantBeChecked(t *testing.T) {
+	ConfirmDelay = 10 * time.Millisecond
+	t.Cleanup(func() { ConfirmDelay = time.Second })
+	d, path := armed(t, false)
+	os.Remove(path + "-wal")
+	failLstat(t, func(name string) bool { return strings.HasSuffix(name, "-wal") })
+	fs := d.CheckFiles(ctx)
+	if want := []Finding{{FileWAL, ChangeDeleted}}; !slices.Equal(d.files.Load().findings(), want) {
+		t.Fatalf("the descriptor check latched %v, want %v (CheckFiles = %v)", d.files.Load().findings(), want, fs)
+	}
+}
+
+// A connection opened while lstat fails on its WAL after the open records
+// the WAL it found before the open, so its later close still compares it.
+func TestAnOpenRecordsAFileItCouldntCheckAfterwards(t *testing.T) {
+	d, path := armed(t, false)
+	dropWriter(t, d)
+	beforeConnect = func() { failLstat(t, func(name string) bool { return name == path+"-wal" }) }
+	t.Cleanup(func() { beforeConnect = nil })
+	insert(t, d, 1)
+	beforeConnect = nil
+	lstatFile = lstatID
+	d.conns.mu.Lock()
+	defer d.conns.mu.Unlock()
+	for l := range d.conns.live {
+		if !l.ids.ok[1] {
+			t.Fatal("a live connection records no WAL")
 		}
 	}
 }

@@ -31,15 +31,17 @@ database, its write-ahead log (WAL) and its shared-memory file all "moved
 away". Each latched until a restart: the check failed, every new connection
 to that database was refused, and for the WAL or shared-memory file the
 backup stopped. Saves through connections already open went on and were
-kept. The reviewer reproduced it on 4.0.2 by removing the search permission
-of the database's folder: nothing cleared when the permission came back,
-and only a restart did.
+kept. It was reproduced on 4.0.2 by removing the search permission of the
+database's folder: nothing cleared when the permission came back, and only
+a restart did.
 
 Now only "no such file" counts as gone. Any other lookup error is a check
 that couldn't run: it refuses nothing and latches nothing, the `database
 files` check reports at most that it couldn't check, and the next check
-that can look clears that. A connection returned while the lookup fails is
-kept open until the stop, as one that may hold a deleted WAL's saves. A real
-deletion, replacement or move is still found, also while another of the
-database's files can't be looked up
+that can look clears that. The backup waits while the lookup fails, and
+says it can't check rather than naming a file. A connection returned while
+the lookup fails is kept open until the stop, as one that may hold a deleted
+WAL's saves. A real deletion is still found, also while another of the
+database's files can't be looked up, or, once the check is armed, while the
+deleted file itself can't be, from the server's own descriptors
 ([#469](https://github.com/acoz-labs/mandalore/issues/469)).
