@@ -462,3 +462,44 @@ func TestIsEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// The guard's refusal carries SQLite's error from a failed open as its
+// cause (#465), but is never read as busy or as a passing condition of the
+// environment: a busy writer opens anyway, and the refusal must stop it.
+func TestAGuardRefusalIsNeitherBusyNorEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signet.db")
+	s, err := Create(context.Background(), path, CreateInput{Name: "Synthetic", DeviceID: "device-test", DeviceLabel: "Test"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	holder, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	held, err := holder.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := held.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	_, busy := other.Exec("INSERT INTO signet_meta (key, value) VALUES ('planted', 'x')")
+	if !IsBusy(busy) || !IsEnvironment(busy) {
+		t.Fatalf("the control: %v reads busy %v, environment %v", busy, IsBusy(busy), IsEnvironment(busy))
+	}
+	refusal := &sqlstore.FilesChangedError{Findings: []sqlstore.Finding{{File: sqlstore.FileWAL, Change: sqlstore.ChangeDeleted}}, Cause: busy}
+	if !errors.Is(refusal, busy) {
+		t.Fatal("the refusal doesn't carry its cause")
+	}
+	if IsBusy(refusal) || IsEnvironment(refusal) {
+		t.Errorf("a guard refusal with a busy cause reads busy %v, environment %v", IsBusy(refusal), IsEnvironment(refusal))
+	}
+}

@@ -167,7 +167,13 @@ func (g guard) Connect(ctx context.Context) (driver.Conn, error) {
 	g.d.retryArm(ctx)
 	c, err := g.d.conns.open(g.d.Path, g.dsn)
 	if errors.Is(err, ErrFilesChanged) {
-		return nil, g.d.changedError()
+		// Rebuilt from every latched finding, keeping the cause of a failed
+		// open (#465).
+		var cause error
+		if fce := (*FilesChangedError)(nil); errors.As(err, &fce) {
+			cause = fce.Cause
+		}
+		return nil, g.d.changedError(cause)
 	}
 	return c, err
 }

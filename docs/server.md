@@ -1432,9 +1432,10 @@ the server keeps every connection the pools drop open until it stops, and at
 the stop closes them so that one holding the saves' WAL closes last. It
 can't see a change while it isn't running: one made while the server was
 stopped is a different problem. A change while the server opens its
-databases at start refuses the start: the error names the database and the
-file, and the saves made before are kept. Make sure no other program moves,
-deletes or replaces the files, then start the server again. A check that
+databases at start refuses the start, and the error names the database and
+the file. When the change was a deleted WAL, the saves made before are kept.
+Make sure no other program moves, deletes or replaces the files, then start
+the server again. A check that
 can't read its connection or list the server's descriptors fails that run
 only, as "unchecked", and doesn't stop the backup. A change in place (a WAL
 truncated, or another file's bytes copied over one of the files) keeps the

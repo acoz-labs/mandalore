@@ -149,8 +149,14 @@ Document any required deviation in `docs/development.md`.
   mid-release fix PR, the new nomination names only the final PR, and the
   acceptance evidence links the earlier PR's reviews.
 - Write a release record's evidence section only from posted evidence, and
-  check every claim it copies was actually exercised. Plan the
-  post-publication record (doc pointers) as its own contributor PR.
+  check every claim it copies was actually exercised. Check the release
+  notes' claims against the tests the same way when the release PR moves
+  `unreleased.md` in: 4.0.2's said a WAL deleted or replaced at start kept
+  the saves, and only a deletion was tested (#470). A narrowed claim that a
+  current page repeats is corrected there too, or accepted by the reviewer
+  with the issue that will correct it and named in the release record
+  (`docs/server.md`'s startup refusal waited for #465).
+  Plan the post-publication record (doc pointers) as its own contributor PR.
 - Any new public OAuth or HTTP path joins the live Cloudflare WAF path
   allowlist at rollout. Put that step in the release notes for the owner.
   3.0.0 adds `GET /creed` (#296 PR 6a).
@@ -210,7 +216,11 @@ Document any required deviation in `docs/development.md`.
   596.8 s, so #451 split the step in three (`^Test[A-K]`, `^Test[L-P]`, the
   rest), about 323 s, 468 s and 387 s in that run. Choose split letters
   from per-test times (`go test -race -json` on each step), not from one
-  step's total: the two halves' shares swapped between runs.
+  step's total: the two halves' shares swapped between runs. On 4.0.2's
+  reviewed head (#470's receipt), at load averages of 12 to 14 with other
+  suites running, the three parts took 289.9 s, 325.9 s and 321.4 s, and
+  `internal/memory`'s halves 119.7 s and 239.2 s; at 4.0.2's acceptance
+  receipt, 433.4 s, 324.9 s and 323.8 s, and 166.7 s and 287.6 s.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -790,6 +800,18 @@ Document any required deviation in `docs/development.md`.
   no checkpoint (#459's second code attacker review).
 - A brand-new database has no WAL until its first write, so a check that a
   first open leaves all three files refuses `Create` (#459's first build).
+- SQLite's own open can be what a file change breaks: with a WAL deleted
+  while it held saves, the next open makes a new WAL and fails with a short
+  read (522), all three files present, the WAL's identity changed. The
+  guard looks at the files after a failed open too, and reports a change
+  there with SQLite's error as the refusal's cause, counting a file gone
+  only when `lstat` says it doesn't exist (#465). On an armed database
+  `CheckFiles` words a WAL by the descriptor it holds, so the same change
+  can read "replaced" there and "deleted" in the guard's latch: a test
+  asserts the file, not the word. A cause an error exposes through `Unwrap`
+  reaches every `errors.As` on the way up: the refusal's SQLite cause made
+  `signetdb.IsBusy` read it as a busy writer, which opens anyway, until the
+  classifiers checked for the refusal first.
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

@@ -242,10 +242,12 @@ func (s *Store) PruneRequests(ctx context.Context, cutoff time.Time) (int64, err
 }
 
 // IsBusy reports whether err is SQLite's busy or locked refusal: another
-// connection held the write lock past the busy timeout.
+// connection held the write lock past the busy timeout. The guard's refusal
+// (sqlstore.ErrFilesChanged) never is, though it may carry SQLite's error
+// from a failed open as its cause (#465).
 func IsBusy(err error) bool {
 	var se *sqlite.Error
-	if !errors.As(err, &se) {
+	if errors.Is(err, sqlstore.ErrFilesChanged) || !errors.As(err, &se) {
 		return false
 	}
 	code := se.Code() & 0xff
@@ -254,13 +256,14 @@ func IsBusy(err error) bool {
 
 // IsEnvironment reports whether err came from the environment rather than
 // the data: a cancelled or expired context, or SQLite's busy, locked, full,
-// I/O, memory, open, read-only or interrupt refusal.
+// I/O, memory, open, read-only or interrupt refusal. The guard's refusal is
+// judged by itself, not by the SQLite error it may carry (#465).
 func IsEnvironment(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	var se *sqlite.Error
-	if !errors.As(err, &se) {
+	if errors.Is(err, sqlstore.ErrFilesChanged) || !errors.As(err, &se) {
 		return false
 	}
 	switch se.Code() & 0xff {
