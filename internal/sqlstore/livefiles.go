@@ -50,8 +50,14 @@ type Finding struct {
 var ErrFilesChanged = errors.New("the database's files are no longer the ones the server holds open")
 
 // FilesChangedError is the guard's refusal, naming what changed. Its text
-// holds only fixed words, never a path. It matches ErrFilesChanged.
-type FilesChangedError struct{ Findings []Finding }
+// holds only fixed words, never a path. It matches ErrFilesChanged, and
+// Cause, when set, is SQLite's error from an open that failed while a file
+// changed (#465): reachable through errors.Is and errors.As, never in the
+// text, as SQLite's message may name a path.
+type FilesChangedError struct {
+	Findings []Finding
+	Cause    error
+}
 
 func (e *FilesChangedError) Error() string {
 	if len(e.Findings) == 0 {
@@ -60,7 +66,12 @@ func (e *FilesChangedError) Error() string {
 	return ErrFilesChanged.Error() + ": " + Describe(e.Findings)
 }
 
-func (e *FilesChangedError) Unwrap() error { return ErrFilesChanged }
+func (e *FilesChangedError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrFilesChanged}
+	}
+	return []error{ErrFilesChanged, e.Cause}
+}
 
 // Describe names findings in words: "its write-ahead log was deleted".
 func Describe(fs []Finding) string {
@@ -71,7 +82,10 @@ func Describe(fs []Finding) string {
 	return strings.Join(parts, ", and ")
 }
 
-func (d *DB) changedError() error { return &FilesChangedError{d.changedFindings()} }
+// changedError is the guard's refusal with the latched findings and cause.
+func (d *DB) changedError(cause error) error {
+	return &FilesChangedError{Findings: d.changedFindings(), Cause: cause}
+}
 
 // ErrWarmUp: arming succeeded but not every pool connection could be opened
 // at once. The database is armed; the guard checks every later open.
@@ -176,7 +190,7 @@ func (d *DB) attempt(ctx context.Context) error {
 	}
 	c.latch(c.compare(d.Path, statPaths(d.Path)))
 	if c.changed != nil {
-		return &FilesChangedError{slices.Clone(c.changed)}
+		return &FilesChangedError{Findings: slices.Clone(c.changed)}
 	}
 	if beforeDetection != nil {
 		beforeDetection()
@@ -184,7 +198,7 @@ func (d *DB) attempt(ctx context.Context) error {
 	w := &watch{}
 	err := w.arm(ctx, d.Path)
 	if err == nil {
-		armed := pathIDs{w.ids, [3]bool{true, true, true}}
+		armed := pathIDs{ids: w.ids, ok: [3]bool{true, true, true}}
 		for l := range c.live {
 			if c.compare(d.Path, armed) != nil || slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return l.ids.ok[i] && l.ids.ids[i] != w.ids[i] }) {
 				err = errChangedBeforeArming{c.compare(d.Path, statPaths(d.Path))}
@@ -202,11 +216,11 @@ func (d *DB) attempt(ctx context.Context) error {
 			c.latch(before.found)
 		}
 		if c.changed != nil {
-			return &FilesChangedError{slices.Clone(c.changed)}
+			return &FilesChangedError{Findings: slices.Clone(c.changed)}
 		}
 		return err
 	}
-	c.armed = &pathIDs{w.ids, [3]bool{true, true, true}}
+	c.armed = &pathIDs{ids: w.ids, ok: [3]bool{true, true, true}}
 	d.files.Store(w)
 	return nil
 }
