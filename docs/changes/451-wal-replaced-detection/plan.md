@@ -47,13 +47,16 @@ is not the file at the WAL's path.
 - `internal/backup/shipper.go`, `failure.go`: `Source` gets a `Files`
   value from the database: its latched finding and the recorded identities.
   `Start`, `Poll` and `Checkpoint` compare before reading the WAL and refuse on
-  a mismatch or a finding, and the stream is failing with a new
-  fixed-vocabulary failure class.
+  a WAL or shared-memory file mismatch or finding, and the stream is failing
+  with a new fixed-vocabulary failure class. A database file change alone
+  doesn't stop it, and the shipper reads the database file's size and time
+  from the server's open descriptor (code review round 1, H1, below).
 - `internal/server/livefiles.go` (new): the `database files` upkeep task, its
   messages, and the server's status file.
 - `internal/server/upkeep.go`: registers the task for each signet and for
   `server` (`server.db` and `upkeep.db`), and `backupHealth` fails at once for
-  a stream whose database has a finding.
+  a stream whose shipper refuses its database, asking the shipper's own
+  question rather than reading the latched findings.
 - `internal/server/server.go`: arms detection at the top of `Start`, passes
   `Files` to each shipper, and removes the status file at a clean stop.
 - `cmd/mandalore/server_launchd.go` and its test: `ExitTimeOut` 60 in the
@@ -262,8 +265,11 @@ the check runs inside it, where the server's descriptors are.
   bytes a line, two of them (a signet and `server`) fit beside the other
   notices; Proof 4 measures it.
 - **Log:** one line when a finding is confirmed.
-- **Backup:** a finding on a signet's database or `server.db` fails that
-  stream's `backup` check at once, naming the `database files` check. An
+- **Backup:** a WAL or shared-memory file change on a signet's database or
+  `server.db` fails that stream's `backup` check at once, naming the
+  `database files` check. The check asks what the shipper asks (`StopsBackup`),
+  so it fails in the tick the shipper first refuses, not a tick after the
+  `database files` task latches (code review round 1, L1). An
   `upkeep.db` finding doesn't touch the `server` stream's backup health, since
   `upkeep.db` isn't backed up; its own `database files` row is the alarm.
 - **The shipper** refuses to seal, before any finding is confirmed. Today
@@ -282,13 +288,46 @@ the check runs inside it, where the server's descriptors are.
   marks the stream failing (`MarkFailing`), so `backup_state` says `failing`
   and nothing uploads. That costs one `lstat` and one `fstat` a poll, and
   needs no confirmation, since refusing one poll is harmless; a later poll
-  goes ahead if the identities match again. Once a finding is confirmed, the
-  shipper refuses every call until the stop.
+  goes ahead if the identities match again. Once a WAL or shared-memory file
+  finding is confirmed, the shipper refuses every call until the stop.
+- **A database file change (code review round 1, H1).** The shipper doesn't
+  refuse for the database file alone: its seals read the server's own WAL
+  and its snapshots read through the server's own connections, so nothing
+  another process wrote can reach the stream. A deleted or replaced database
+  file leaves the server writing into a file that is freed at the stop, so
+  the backup is then the only other copy of those saves, and stopping it
+  (as the first version of this plan did) lost them: a measured 5 of 25
+  restored, against 25 of 25 on main. The shipper's "unchanged since our
+  checkpoint" test reads the database file's size and time with `fstat` on
+  the detection connection's descriptor (`DatabaseStamp`), not by path, so it
+  holds once the path no longer names the file. Every SQLite connection the
+  server opens is `mode=rw`, never create: a connection opened after the
+  change would otherwise make an empty database at the path, which SQLite
+  pairs with the server's WAL there and checkpoints into at its close.
+- **Pool connections stay open from arming (found while fixing H1).** A
+  reader connection the pool opened after a WAL deletion made a new WAL at the
+  path and read it by the deleted one's index; SQLite refused those reads
+  (a short read, 522), so saves failed until the stop, in about one run in
+  five of the clean-stop test on 3664837, and in some runs every save after
+  the deletion. `Arm` now opens the writer and all four reader connections
+  and reads through each, and the reader pool keeps four idle, so none opens
+  the WAL by path later. The clean-stop test counts acknowledged saves, which
+  is what a stop must keep, rather than requiring every attempt to succeed.
+- **The advice follows the file.** For the WAL or shared-memory file, a clean
+  stop keeps the saves (the requester's message). For a deleted or replaced
+  database file, no stop does: the message says not to stop yet, to wait for
+  the backup check to show every destination current, then to stop cleanly
+  and restore. For a moved one, SQLite doesn't checkpoint into a moved file
+  at its last close, so the saves stay in the WAL at the old path: stop
+  cleanly, then move the file back beside it before starting. The docs get a
+  section for the database file.
 - **The status file:** `state_dir/live-check.json`, written after each run of
   the task with the time and the latched findings (database role, file,
   kind), by writing a temporary file in `state_dir` and renaming it. It holds
   no path. A clean stop removes it, so a restart is what clears the alarm
-  there too. It exists because `server status` is another process: if
+  there too. A starting server removes a previous server's file in `Start`,
+  once it holds its listeners, not in `New`: a second `serve` that fails beside
+  a running one leaves that server's file (code review round 1, L2). It exists because `server status` is another process: if
   `upkeep.db` is the affected database, the health rows the server writes are
   in the deleted WAL, which another process can't read.
 

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/sqlstore/locktest"
 )
 
@@ -148,4 +150,91 @@ func TestTheShipperPassesItsOwnFiles(t *testing.T) {
 	write(t, r.signet, "after the restore")
 	r.poll()
 	check("a poll after it all")
+}
+
+// journalSummaries lists a database's journal entries' summaries.
+func journalSummaries(t *testing.T, path string) []string {
+	t.Helper()
+	db, err := readOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT summary FROM journal_entries ORDER BY entry_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// A database file deleted or replaced under the server leaves the server
+// writing to a file nothing else can reach, and a clean stop frees it: the
+// backup is then the only other copy of the saves made since, so it keeps
+// shipping, across a checkpoint and the WAL restart after it, with the
+// finding latched (#451 code review H1).
+func TestTheShipperKeepsShippingWhenTheDatabaseFileGoes(t *testing.T) {
+	for _, change := range []string{sqlstore.ChangeDeleted, sqlstore.ChangeReplaced} {
+		t.Run(change, func(t *testing.T) {
+			r := armedRig(t)
+			var want []string
+			save := func(what string) {
+				write(t, r.signet, what)
+				want = append(want, what)
+			}
+			for i := range 3 {
+				save(fmt.Sprintf("before %d", i))
+			}
+			r.poll()
+			if change == sqlstore.ChangeDeleted {
+				if err := os.Remove(r.path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// An older copy renamed over the path, as a restore by hand
+				// might put one.
+				old := r.path + ".old"
+				if err := os.WriteFile(old, []byte("not the server's database"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(old, r.path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 3 {
+				save(fmt.Sprintf("after %d", i))
+			}
+			r.poll()
+			if ok, err := r.ship.Checkpoint(ctx); err != nil || !ok {
+				t.Fatalf("checkpoint after the change: %v %v", ok, err)
+			}
+			// The next commit restarts the WAL under new salts; the shipper
+			// continues the generation only if the database file it holds
+			// is as its checkpoint left it.
+			for i := range 3 {
+				save(fmt.Sprintf("after the checkpoint %d", i))
+			}
+			if fs := r.signet.Files().CheckFiles(ctx); !slices.Equal(fs, []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: change}}) {
+				t.Fatalf("findings = %v", fs)
+			}
+			save("after the finding latched")
+			r.poll()
+			r.upload()
+			out, _, err := restoreLatest(t, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := journalSummaries(t, out); !slices.Equal(got, want) {
+				t.Fatalf("the restore holds %d of %d saves: %q", len(got), len(want), got)
+			}
+		})
+	}
 }

@@ -424,10 +424,12 @@ func (s *Server) backupHealth(ctx context.Context, stream string) *upkeep.Result
 		return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
 	}
 	defer rows.Close()
-	// A database whose files changed under the server can't be current:
-	// its saves since are in a file the shipper no longer reads (#451).
-	if len(s.filesAt(stream)) > 0 {
-		return &upkeep.Result{State: serverdb.HealthFail, Message: "the backup isn't current and has stopped: the database's files changed under the server; see the database files check"}
+	// A WAL or shared-memory file that changed under the server stops the
+	// shipper, so the backup can't be current (#451). A database file
+	// change alone doesn't: the backup keeps shipping, and this check is
+	// how the owner sees it current before a restore.
+	if s.backupStopped(stream) {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: "the backup isn't current and has stopped: the database's write-ahead log or shared-memory file changed under the server; see the database files check"}
 	}
 	worst := &upkeep.Result{State: serverdb.HealthOK, Message: "every destination is current"}
 	set := func(state, msg string) {

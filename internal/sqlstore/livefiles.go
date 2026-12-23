@@ -93,8 +93,40 @@ func (d *DB) Arm(ctx context.Context) error {
 	err := w.arm(ctx, d.Path)
 	if err != nil {
 		w.armErr = true
+		return err
 	}
-	return err
+	return d.warm(ctx)
+}
+
+// warm opens every connection the pools allow, and reads through each so
+// SQLite opens its WAL, while the files are the ones just recorded. The
+// pools keep them, so no connection opens the WAL by path later: one opened
+// after a WAL was deleted would make a new WAL at the path and read it by
+// the deleted one's index, which SQLite refuses as a short read, failing
+// saves until the stop.
+func (d *DB) warm(ctx context.Context) error {
+	conns := make([]*sql.Conn, 0, readerConns+1)
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	pools := []*sql.DB{d.Writer}
+	for range readerConns {
+		pools = append(pools, d.Reader)
+	}
+	for _, p := range pools {
+		c, err := p.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		conns = append(conns, c)
+		var n int
+		if err := c.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *watch) arm(ctx context.Context, path string) error {
@@ -261,9 +293,17 @@ func (w *watch) compare(open []descriptor) []Finding {
 	return out
 }
 
-// Verify reports ErrFilesChanged once a finding is latched, or when the
-// files at the database's paths aren't the ones recorded at arming, or wal,
-// a descriptor of the -wal file the caller opened, isn't the recorded WAL.
+// Verify reports ErrFilesChanged when the shipper could read frames that
+// aren't the server's: a WAL or shared-memory file finding is latched, the
+// check can't tell (arming failed, or an unchecked finding), the files at
+// the -wal or -shm path aren't the ones recorded at arming, or wal, a
+// descriptor of the -wal file the caller opened, isn't the recorded WAL.
+//
+// A change to the database file alone passes: the shipper's seals still
+// read the server's own WAL, and its snapshots read through the server's
+// own connections, so the backup keeps the saves the server goes on making
+// into the file it holds, which is then the only other copy of them.
+//
 // It needs no confirmation: the backup shipper calls it under the write
 // lock before it reads the WAL by path, and a refused poll is retried by
 // the next one. An unarmed database passes.
@@ -272,11 +312,11 @@ func (d *DB) Verify(wal *os.File) error {
 	if w == nil {
 		return nil
 	}
-	if w.armErr || len(w.findings()) > 0 {
+	if w.armErr || slices.ContainsFunc(w.findings(), stopsBackup) {
 		return ErrFilesChanged
 	}
-	for i, p := range w.paths {
-		if id, err := lstatID(p); err != nil || id != w.ids[i] {
+	for i, p := range w.paths[1:] {
+		if id, err := lstatID(p); err != nil || id != w.ids[i+1] {
 			return ErrFilesChanged
 		}
 	}
@@ -287,6 +327,56 @@ func (d *DB) Verify(wal *os.File) error {
 		}
 	}
 	return nil
+}
+
+// stopsBackup reports a finding that makes Verify refuse: anything but a
+// change to the database file.
+func stopsBackup(f Finding) bool { return f.File != FileDatabase || f.Change == ChangeUnchecked }
+
+// StopsBackup reports whether the backup shipper refuses this database now
+// (Verify, given no WAL).
+func (d *DB) StopsBackup() bool { return d.Verify(nil) != nil }
+
+// DatabaseStamp is the size and modification time of the database file the
+// server holds open, read with fstat on the detection connection's
+// descriptor, so it holds once the path no longer names that file. An
+// unarmed database, or one whose descriptor isn't found, reads the path.
+// Like the check, it opens nothing but the descriptor folder.
+func (d *DB) DatabaseStamp() (size, modTime int64, err error) {
+	if w := d.files; w != nil && !w.armErr {
+		if st, ok := heldStat(w.ids[0]); ok {
+			return st.Size, st.Mtim.Nano(), nil
+		}
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(d.Path, &st); err != nil {
+		return 0, 0, &os.PathError{Op: "stat", Path: d.Path, Err: err}
+	}
+	return st.Size, st.Mtim.Nano(), nil
+}
+
+// heldStat finds an open descriptor of the file id and returns its fstat.
+func heldStat(id fileID) (unix.Stat_t, bool) {
+	dir, err := os.Open(fdDir)
+	if err != nil {
+		return unix.Stat_t{}, false
+	}
+	names, err := dir.Readdirnames(-1)
+	dir.Close()
+	if err != nil {
+		return unix.Stat_t{}, false
+	}
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) == nil && statID(&st) == id {
+			return st, true
+		}
+	}
+	return unix.Stat_t{}, false
 }
 
 func (w *watch) close() error {

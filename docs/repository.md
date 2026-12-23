@@ -723,6 +723,16 @@ Document any required deviation in `docs/development.md`.
   use `Open` and `Readdirnames`. A connection that may close last must be able
   to write: a deleted WAL's saves reach the database only through a writable
   last close, and a `mode=ro` one drops them (#451).
+- A guard against another program's file names the file it guards. #451's
+  first version stopped the backup for any of a database's three files, and a
+  deleted `signet.db` then lost every later save that main's backup kept (5 of
+  25 restored, against 25 of 25): with the database file gone, the server's
+  writes reach no file a restart can read, so the backup is their only copy.
+  SQLite skips its close checkpoint when the database file has moved or gone
+  (`SQLITE_FCNTL_HAS_MOVED`), leaving the saves in the `-wal` file at the
+  path, and a connection opened without `mode=rw` makes an empty database at
+  a vacated path, which SQLite pairs with the WAL there; `sqlstore`'s
+  connections are `mode=rw` from #451.
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

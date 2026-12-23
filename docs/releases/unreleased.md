@@ -16,11 +16,17 @@ checks each database's files every minute
 
 - A new `database files` check fails, and so `/healthz`, `server status` and a
   session start's notices, until the server restarts. Its message says recent
-  saves are at risk and how to keep them: no SIGKILL or reboot, close other
-  programs using the database, stop the server with SIGTERM and allow 60
-  seconds.
-- That database's backup stops and its `backup` check fails, rather than
-  shipping a WAL the server doesn't write.
+  saves are at risk and how to keep them. For the WAL or shared-memory file:
+  no SIGKILL or reboot, close other programs using the database, stop the
+  server with SIGTERM and allow 60 seconds. For a deleted or replaced database
+  file, which no stop keeps: wait until the backup is current, then stop and
+  restore. For a moved one: stop cleanly, then move it back before starting.
+- For the WAL or shared-memory file, that database's backup stops and its
+  `backup` check fails, rather than shipping a WAL the server doesn't write.
+  For the database file, the backup keeps shipping, since it is then the only
+  other copy of the server's saves.
+- No new connection makes an empty database at a missing database file's
+  path: SQLite would pair it with the server's WAL there.
 - `server status` no longer opens an affected database, or one whose `-wal`
   is missing while the server runs, since that hid the problem.
 
@@ -28,7 +34,9 @@ The check opens no database file. It keeps one idle SQLite connection per
 database, closed first at a stop so a deleted WAL's saves still reach the
 database. The server writes `state_dir/live-check.json` each minute for
 `server status`, and removes it when it stops. See [A deleted or replaced
-write-ahead log](../server.md#a-deleted-or-replaced-write-ahead-log).
+write-ahead log](../server.md#a-deleted-or-replaced-write-ahead-log) and [A
+deleted, replaced or moved database
+file](../server.md#a-deleted-replaced-or-moved-database-file).
 
 ## The launchd agent gives a stop 60 seconds
 

@@ -69,6 +69,12 @@ const (
 
 func dsn(path string, readOnly bool, wait time.Duration, selfCheckpoint bool) string {
 	q := url.Values{}
+	// Read-write, never create: every caller opens an existing file, and a
+	// connection opened once the live file was deleted or moved would
+	// otherwise make an empty database at the path, which SQLite would pair
+	// with the server's WAL there and checkpoint it into when it closed
+	// (#451 code review H1).
+	q.Set("mode", "rw")
 	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(wait/time.Millisecond))+")")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(FULL)")
@@ -95,6 +101,9 @@ func dsn(path string, readOnly bool, wait time.Duration, selfCheckpoint bool) st
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
 }
 
+// readerConns is the reader pool's size.
+const readerConns = 4
+
 func openPools(path string) (*DB, error) {
 	w, err := sql.Open("sqlite", dsn(path, false, busyTimeout, false))
 	if err != nil {
@@ -106,7 +115,10 @@ func openPools(path string) (*DB, error) {
 		w.Close()
 		return nil, err
 	}
-	r.SetMaxOpenConns(4)
+	// Every reader connection, once opened, stays open: Arm opens them all,
+	// so none opens the WAL by path after it (#451).
+	r.SetMaxOpenConns(readerConns)
+	r.SetMaxIdleConns(readerConns)
 	return &DB{Path: path, Writer: w, Reader: r, wait: busyTimeout}, nil
 }
 

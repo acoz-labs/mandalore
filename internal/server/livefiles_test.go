@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/sqlstore/locktest"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func init() { sqlstore.ConfirmDelay = 20 * time.Millisecond }
@@ -218,7 +220,9 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if got, ok := readLiveCheck(c, time.Now()); !ok || len(got.Findings) != 0 {
 		t.Fatalf("entries of another shape were kept: %+v %v", got.Findings, ok)
 	}
-	// A new server removes a previous one's report before it opens anything.
+	// A server that is made but never started (a second serve, failing
+	// beside a running one) leaves the running server's report; a started
+	// one removes a previous server's (#451 code review L2).
 	lc.Findings = []liveFinding{good}
 	if err := writeState(c.liveCheckFile(), lc); err != nil {
 		t.Fatal(err)
@@ -227,10 +231,50 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if _, err := os.Lstat(c.liveCheckFile()); !os.IsNotExist(err) {
-		t.Fatalf("a new server kept the previous server's report: %v", err)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
+	if got, ok := readLiveCheck(c, time.Now()); !ok || got.WrittenAt != lc.WrittenAt || len(got.Findings) != 1 {
+		t.Fatalf("a server that never started removed the running one's report: %+v %v", got, ok)
+	}
+	s, err = newServer(c, &syncBuffer{}, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUntilCleanup(t, context.Background(), s)
+	if got, ok := readLiveCheck(c, time.Now()); ok && (got.WrittenAt == lc.WrittenAt || len(got.Findings) != 0) {
+		t.Fatalf("a started server kept the previous server's report: %+v", got)
+	}
+}
+
+// ackedSave saves a record, trying again while the server refuses with
+// nothing saved, and reports whether it was acknowledged. After a WAL is
+// deleted, a reader connection the pool opens then reads the new, short
+// WAL by the old one's index, and SQLite refuses that read (a short read,
+// 522), so some saves fail safely: what a clean stop must keep is every
+// acknowledged one, which the caller counts.
+func ackedSave(t *testing.T, session *sdk.ClientSession, id, body string) bool {
+	t.Helper()
+	for range 3 {
+		var v struct {
+			OK    bool `json:"ok"`
+			Error struct {
+				Code                 string `json:"code"`
+				WriteMayHaveOccurred bool   `json:"write_may_have_occurred"`
+			} `json:"error"`
+		}
+		text := mustText(t, session, rememberArgs(id, body))
+		if err := json.Unmarshal([]byte(text), &v); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
+		if v.OK {
+			return true
+		}
+		if v.Error.WriteMayHaveOccurred {
+			t.Fatalf("a save may have written without an acknowledgement: %s", text)
+		}
+	}
+	return false
 }
 
 // records counts a signet's records from a closed database.
@@ -300,19 +344,28 @@ func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
 				go func() { done <- s.serveOn(ctx, listener, nil) }()
 				eventually(t, 10*time.Second, "armed", s.files.armed)
 				session := connect(t, h, "/mcp", writeToken)
+				acked := 0
 				save := func(n int) {
 					t.Helper()
-					receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("clean-stop-save-%03d", n), fmt.Sprintf("Saved %d", n))))
+					if ackedSave(t, session, fmt.Sprintf("clean-stop-save-%03d", n), fmt.Sprintf("Saved %d", n)) {
+						acked++
+					}
 				}
 				if path != "failed listener" {
 					for i := range 3 {
 						save(i)
+					}
+					if acked != 3 {
+						t.Fatalf("%d of 3 saves acknowledged before the deletion", acked)
 					}
 					if err := os.Remove(db + "-wal"); err != nil {
 						t.Fatal(err)
 					}
 					for i := 3; i < 8; i++ {
 						save(i)
+					}
+					if acked < 6 {
+						t.Fatalf("%d of 5 saves acknowledged after the deletion; the test needs most to land", acked-3)
 					}
 					if path == "stop" {
 						cancel()
@@ -325,8 +378,8 @@ func TestCleanStopsKeepTheSavesOfADeletedWAL(t *testing.T) {
 					t.Fatalf("serveOn returned %v", err)
 				}
 				if path != "failed listener" {
-					if got := records(t, db) - before; got != 8 {
-						t.Fatalf("%d of 8 saves after a clean stop", got)
+					if got := records(t, db) - before; got != acked {
+						t.Fatalf("%d saves after a clean stop, %d acknowledged", got, acked)
 					}
 				} else if got := records(t, db); got != before {
 					t.Fatalf("%d records after a failed start, %d before", got, before)
@@ -559,5 +612,178 @@ func TestStartNoticesKeepDatabaseFilesLines(t *testing.T) {
 	if len(text) > contextStartMaxBytes || strings.Count(text, "Mandalore: database files failing since") != 2 ||
 		!strings.Contains(text, "this signet's database") || !strings.Contains(text, "upkeep.db") || !strings.Contains(text, "didn't fit") {
 		t.Fatalf("%d bytes:\n%s", len(text), text)
+	}
+}
+
+// A database file deleted or replaced under a backed-up server: the backup
+// keeps shipping the server's saves, its check stays ok so the owner can
+// see it current, the alarm says a clean stop won't keep them, and a
+// restore holds every acknowledged save. A WAL deleted instead stops the
+// backup, and its check fails before the database files check has run
+// (#451 code review H1 and L1).
+func TestADatabaseFileGoneKeepsTheBackup(t *testing.T) {
+	for _, change := range []string{"deleted", "replaced", "wal deleted"} {
+		t.Run(change, func(t *testing.T) {
+			c, s, h, _ := backedUp(t)
+			db := c.Signets[0].Database
+			before := records(t, db)
+			session := connect(t, h, "/mcp", writeToken)
+			saved := 0
+			save := func() {
+				t.Helper()
+				receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("gone-file-save-%06d", saved), fmt.Sprintf("Saved %d", saved))))
+				saved++
+			}
+			for range 3 {
+				save()
+			}
+			switch change {
+			case "deleted":
+				if err := os.Remove(db); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				if err := os.WriteFile(db+".old", nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(db+".old", db); err != nil {
+					t.Fatal(err)
+				}
+			case "wal deleted":
+				if err := os.Remove(db + "-wal"); err != nil {
+					t.Fatal(err)
+				}
+				if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail || !strings.Contains(b.Message, "has stopped") {
+					t.Fatalf("the backup check before the database files check ran: %+v", b)
+				}
+				return
+			}
+			for range 4 {
+				save()
+			}
+			// A checkpoint, and saves into the WAL restarted after it.
+			ship := s.shipperOf("a")
+			if _, err := ship.Poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if complete, err := ship.Checkpoint(context.Background()); err != nil || !complete {
+				t.Fatalf("checkpoint: %v %v", complete, err)
+			}
+			for range 3 {
+				save()
+			}
+			r := runFiles(t, s, "a")
+			if r.State != serverdb.HealthFail || !strings.Contains(r.Message, "its database was "+change) {
+				t.Fatalf("database files: %+v", r)
+			}
+			checkGoneAdvice(t, r.Message)
+			save()
+			eventually(t, 10*time.Second, "the backup current", func() bool {
+				if _, err := ship.Poll(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if err := ship.Upload(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				b := s.backupHealth(context.Background(), "a")
+				return b.State == serverdb.HealthOK && b.Message == "every destination is current"
+			})
+			store, err := c.Backup.Destinations[0].Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			restored := filepath.Join(t.TempDir(), "restored.db")
+			if _, err := backup.Restore(context.Background(), store, "a", s.keys, backup.Target{}, restored); err != nil {
+				t.Fatal(err)
+			}
+			if got := records(t, restored) - before; got != saved {
+				t.Fatalf("the restore holds %d of %d saves", got, saved)
+			}
+		})
+	}
+}
+
+// A database file moved away: a clean stop leaves every save in the moved
+// file, which the advice says to move back before a restart.
+func TestAMovedDatabaseFileKeepsItsSaves(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	db := c.Signets[0].Database
+	before := records(t, db)
+	ctx, cancel := context.WithCancel(context.Background())
+	s, h, _ := startServerUntil(t, ctx, c)
+	session := connect(t, h, "/mcp", writeToken)
+	for i := range 6 {
+		if i == 2 {
+			if err := os.Rename(db, db+".moved"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("moved-file-save-%06d", i), fmt.Sprintf("Saved %d", i))))
+	}
+	r := runFiles(t, s, "a")
+	if r.State != serverdb.HealthFail || !strings.Contains(r.Message, "its database was moved away") {
+		t.Fatalf("database files: %+v", r)
+	}
+	for _, part := range []string{"stop the server cleanly", "allow 60 seconds", "move the file back to that path", "leaving the -wal and -shm files", `"A deleted, replaced or moved database file" in docs/server.md`} {
+		if !strings.Contains(r.Message, part) {
+			t.Errorf("the message lacks %q:\n%s", part, r.Message)
+		}
+	}
+	cancel()
+	s.wait()
+	s.Close()
+	// SQLite doesn't checkpoint into a moved file at the last close, so the
+	// saves since the last checkpoint stay in the WAL at the path, and the
+	// file moved back takes them up at the next open.
+	if _, err := os.Lstat(db); !os.IsNotExist(err) {
+		t.Fatalf("a file at the vacated path after the stop: %v", err)
+	}
+	if err := os.Rename(db+".moved", db); err != nil {
+		t.Fatal(err)
+	}
+	s2, _, _ := startServer(t, c)
+	if r := runFiles(t, s2, "a"); r.State != serverdb.HealthOK {
+		t.Fatalf("after the file moved back: %+v", r)
+	}
+	if got := records(t, db) - before; got != 6 {
+		t.Fatalf("the moved file, moved back, holds %d of 6 saves", got)
+	}
+}
+
+// checkGoneAdvice checks a deleted or replaced database file's advice: no
+// clean stop until the backup is current, then a restore.
+func checkGoneAdvice(t *testing.T, msg string) {
+	t.Helper()
+	for _, part := range []string{"Recent saves", "at risk", "A clean stop won't keep them", "Don't stop the server yet", "don't SIGKILL it or reboot the machine",
+		"every destination current", "allowing 60 seconds", "mandalore backup restore", "Without a backup", `"A deleted, replaced or moved database file" in docs/server.md`} {
+		if !strings.Contains(msg, part) {
+			t.Errorf("the message lacks %q:\n%s", part, msg)
+		}
+	}
+	if strings.Contains(msg, "write-ahead log\" in docs") {
+		t.Errorf("a database file's message points to the WAL section:\n%s", msg)
+	}
+}
+
+// Each set of findings gets its own file's advice, the most serious first.
+func TestFilesAdviceFollowsTheFile(t *testing.T) {
+	f := func(file, change string) sqlstore.Finding { return sqlstore.Finding{File: file, Change: change} }
+	for _, c := range []struct {
+		findings []sqlstore.Finding
+		want     string
+	}{
+		{[]sqlstore.Finding{f(sqlstore.FileWAL, sqlstore.ChangeDeleted)}, stopAdvice + walSection},
+		{[]sqlstore.Finding{f(sqlstore.FileSHM, sqlstore.ChangeReplaced)}, stopAdvice + walSection},
+		{[]sqlstore.Finding{f(sqlstore.FileDatabase, sqlstore.ChangeUnchecked)}, stopAdvice + walSection},
+		{[]sqlstore.Finding{f(sqlstore.FileDatabase, sqlstore.ChangeDeleted)}, goneAdvice + dbSection},
+		{[]sqlstore.Finding{f(sqlstore.FileDatabase, sqlstore.ChangeReplaced)}, goneAdvice + dbSection},
+		{[]sqlstore.Finding{f(sqlstore.FileDatabase, sqlstore.ChangeMoved)}, stopAdvice + moveBack + dbSection},
+		{[]sqlstore.Finding{f(sqlstore.FileWAL, sqlstore.ChangeDeleted), f(sqlstore.FileDatabase, sqlstore.ChangeMoved)}, stopAdvice + moveBack + dbSection},
+		{[]sqlstore.Finding{f(sqlstore.FileDatabase, sqlstore.ChangeMoved), f(sqlstore.FileDatabase, sqlstore.ChangeDeleted)}, goneAdvice + dbSection},
+	} {
+		if got := filesAdvice(c.findings); got != c.want {
+			t.Errorf("filesAdvice(%v) = %q, want %q", c.findings, got, c.want)
+		}
 	}
 }

@@ -95,7 +95,19 @@ func TestCheckFilesFindsEachChange(t *testing.T) {
 					if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
 						t.Fatalf("CheckFiles = %v, want %v", fs, want)
 					}
-					if err := d.Verify(nil); err != ErrFilesChanged {
+					// The shipper stops for a WAL or shared-memory file that isn't
+					// the server's, never for the database file alone: it then
+					// holds the only other copy of later saves (#451 review H1).
+					err := d.Verify(nil)
+					if file.name == FileDatabase {
+						if err != nil {
+							t.Fatalf("Verify = %v after a database file finding", err)
+						}
+						size, mod, err := d.DatabaseStamp()
+						if err != nil || size == 0 || mod == 0 {
+							t.Fatalf("DatabaseStamp = %d %d %v, want the held file's", size, mod, err)
+						}
+					} else if err != ErrFilesChanged {
 						t.Fatalf("Verify = %v after a finding", err)
 					}
 				})
@@ -494,5 +506,71 @@ func TestAFailedListingDoesntLatch(t *testing.T) {
 	}
 	if err := d.Verify(nil); err != nil {
 		t.Fatalf("Verify after a failed listing: %v", err)
+	}
+}
+
+// A connection opened once the live file is gone fails rather than making
+// an empty database at the path, which SQLite would pair with the server's
+// WAL there and checkpoint it into at its close (#451 code review H1).
+func TestANewConnectionNeverCreatesAVacatedDatabase(t *testing.T) {
+	for _, change := range []string{"deleted", "moved away"} {
+		t.Run(change, func(t *testing.T) {
+			d, path := armed(t, false)
+			if change == "deleted" {
+				os.Remove(path)
+			} else {
+				os.Rename(path, path+".moved")
+			}
+			for _, readOnly := range []bool{true, false} {
+				db, err := sql.Open("sqlite", dsn(path, readOnly, busyTimeout, false))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Ping(); err == nil {
+					t.Errorf("readOnly=%v: a new connection opened a vacated path", readOnly)
+				}
+				db.Close()
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("readOnly=%v: a file at the vacated path: %v", readOnly, err)
+				}
+			}
+			// The server's own connections still work.
+			if _, err := d.Writer.Exec("CREATE TABLE after_the_change (x)"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Arming opens every pool connection and the pools keep them, so after a
+// WAL is deleted, reads through all of them at once still work, and none
+// makes a new WAL at the path (#451).
+func TestArmedPoolsOpenNoWALByPathLater(t *testing.T) {
+	d, path := armed(t, false)
+	if _, err := d.Writer.Exec("CREATE TABLE before_the_deletion (x)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path + "-wal"); err != nil {
+		t.Fatal(err)
+	}
+	conns := make([]*sql.Conn, 0, readerConns)
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	for i := range readerConns {
+		c, err := d.Reader.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+		var n int
+		if err := c.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name = 'before_the_deletion'").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("reader %d after the deletion: %d %v", i, n, err)
+		}
+	}
+	if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("a pool connection made a WAL at the path: %v", err)
 	}
 }
