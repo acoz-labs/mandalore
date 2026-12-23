@@ -524,17 +524,22 @@ func (w *watch) scan(ctx context.Context) (found []Finding, failed bool) {
 // deleted (replaced, if another file is at its path now); still linked but
 // not at its path, it moved away; and a descriptor still named for the path
 // whose file was unlinked means it changed before the recording. A path
-// lstat couldn't check gets no finding, and failed reports it (#469).
+// lstat couldn't check is reported by failed, and gets a finding only when
+// the descriptors alone show it: the recorded file unlinked, deleted, as
+// another file at the path can't be told apart then (#469).
 func (w *watch) compare(open []descriptor) (found []Finding, failed bool) {
 	var out []Finding
 	for i, p := range w.paths {
 		now, exists, unknown := lstatKnown(p)
+		rec := slices.IndexFunc(open, func(o descriptor) bool { return o.id == w.ids[i] })
 		if unknown {
 			failed = true
+			if rec >= 0 && open[rec].links == 0 {
+				out = append(out, Finding{fileNames[i], ChangeDeleted})
+			}
 			continue
 		}
 		change := ""
-		rec := slices.IndexFunc(open, func(o descriptor) bool { return o.id == w.ids[i] })
 		switch {
 		case rec < 0:
 			change = ChangeUnchecked
@@ -610,7 +615,10 @@ func (d *DB) verify(wal *os.File) (file string, stopped bool) {
 		return "", true
 	}
 	for i, p := range w.paths[1:] {
-		if id, err := lstatID(p); err != nil || id != w.ids[i+1] {
+		switch id, present, unknown := lstatKnown(p); {
+		case unknown:
+			return "", true // can't check: refused, but nothing named (#469)
+		case !present || id != w.ids[i+1]:
 			return fileNames[i+1], true
 		}
 	}

@@ -254,7 +254,9 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 		return nil, ErrFilesChanged
 	}
 	// A file lstat couldn't check after the open is recorded as it was
-	// before, so later comparisons still cover it for this connection.
+	// before, so later comparisons still cover it for this connection. If
+	// lstat couldn't check it before either, nothing records it: nothing
+	// could be seen, and the other live connections' records still name it.
 	for i := range 3 {
 		if after.unknown[i] {
 			after.ids[i], after.ok[i] = before.ids[i], before.ok[i]
@@ -285,6 +287,10 @@ func (c *conns) release(l *conn) error {
 	}
 	delete(c.live, l)
 	defer c.cond.Broadcast()
+	// A connection kept while lstat couldn't check leaves the live ones, as
+	// any kept connection does: it was served, so it opened the files they
+	// hold. Such keeps are bounded, as other keeps are, by the connections
+	// database/sql drops (a statement interrupted), and close at Close.
 	if (c.changed != nil || uncertain) && !c.closed {
 		c.kept = append(c.kept, l.Conn)
 		return nil
