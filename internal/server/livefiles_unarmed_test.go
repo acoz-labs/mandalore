@@ -400,8 +400,8 @@ func countIn(t *testing.T, db *sql.DB) int {
 	return n
 }
 
-// recordBodies reads every record's body by record ID from a closed
-// database.
+// recordBodies reads the body of every record in the records table, by
+// record ID, from a closed database.
 func recordBodies(t *testing.T, path string) map[string]string {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
@@ -409,7 +409,7 @@ func recordBodies(t *testing.T, path string) map[string]string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query("SELECT record_id, body FROM revisions")
+	rows, err := db.Query("SELECT record_id, v.body FROM records JOIN revisions v USING (record_id)")
 	if err != nil {
 		t.Fatal(err)
 	}
