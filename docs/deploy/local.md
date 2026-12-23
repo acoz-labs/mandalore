@@ -99,7 +99,9 @@ takes effect on the next restart:
 
 An agent installed by an earlier version has no `ExitTimeOut`, so launchd gives
 a stop 5 seconds before SIGKILL, and a clean stop can take about 20. launchd
-reads the setting only when it loads the agent. After upgrading the binary:
+reads the setting only when it loads the agent. After upgrading the binary,
+with the agent's label in place of `dev.acoz.mandalore.server` if it was
+installed with `--label`:
 
 1. Check that the server is healthy: `/healthz` isn't `fail`, and
    `mandalore server status` shows no failing `database files` row. If it
@@ -108,8 +110,9 @@ reads the setting only when it loads the agent. After upgrading the binary:
 2. Note the agent's options: `plutil -p
    ~/Library/LaunchAgents/dev.acoz.mandalore.server.plist` shows its
    `ProgramArguments` (`--config`, and `--secrets-wrapper` if it has one).
-3. Replace the agent: `mandalore server uninstall-launchd`, then
-   `mandalore server install-launchd` with those options. Or add the key in
+3. Replace the agent: `mandalore server uninstall-launchd [--label LABEL]`,
+   then `mandalore server install-launchd` with those options (and `--label
+   LABEL`). Or add the key in
    place and reload it:
 
    ```sh
