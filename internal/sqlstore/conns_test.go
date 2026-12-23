@@ -1335,8 +1335,16 @@ func TestAnUncheckableFileInTheCheckLatchesNothing(t *testing.T) {
 				if c.undo != nil {
 					c.undo(path)
 				}
-				if fs := d.CheckFiles(ctx); !slices.Equal(fs, c.want) || !wasArmed && !slices.Equal(d.FileFindings(), c.want) {
+				if fs := d.CheckFiles(ctx); !slices.Equal(fs, c.want) || !slices.Equal(d.FileFindings(), c.want) {
 					t.Fatalf("after a check that couldn't run and the file put back: CheckFiles = %v, FileFindings = %v, want %v", fs, d.FileFindings(), c.want)
+				}
+				// Each latch holds it, the guard's and the descriptor
+				// check's, as either alone would hide the other's loss.
+				if fs := d.changedFindings(); !slices.Equal(fs, c.want) {
+					t.Fatalf("the guard's latch = %v, want %v", fs, c.want)
+				}
+				if w := d.files.Load(); wasArmed && !slices.Equal(w.findings(), c.want) {
+					t.Fatalf("the descriptor check's latch = %v, want %v", w.findings(), c.want)
 				}
 			})
 		}
