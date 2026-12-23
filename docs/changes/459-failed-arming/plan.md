@@ -145,13 +145,17 @@ the minute check can't run.
 - **Closing** runs under the same lock and removes the record. With no live
   connection there is nothing to compare, and SQLite's last close has
   deleted the WAL legitimately; the next open records afresh.
-- **The minute check, every arming attempt and `DB.Close`** run the same
-  comparison under the lock, whether or not the database is armed: it needs
-  no descriptor listing. So a WAL deleted while the server can't check shows
-  in health within a minute, labelled, and turns the database *changed*; and
-  `DB.Close` runs it once before closing the pools, so a change since the
-  last look closes in the *changed* order (Keeping the saves once changed),
-  not in database/sql's.
+- **The minute check and every arming attempt** run the same comparison
+  under the lock, whether or not the database is armed: it needs no
+  descriptor listing. So a WAL deleted while the server can't check shows
+  in health within a minute, labelled, and turns the database *changed*.
+  `DB.Close` runs no comparison of its own: every pool connection compares
+  as database/sql returns it, while it still counts as live (A returned
+  connection compares first), so the pools' closes inside `DB.Close` find a
+  change since the last look, and it closes in the *changed* order (Keeping
+  the saves once changed), not in database/sql's. A separate comparison in
+  `DB.Close`, planned here, would then have found nothing those closes
+  hadn't and no test could exercise it, so it was removed (#462).
 
 Holding the lock across opens, closes and comparisons means no comparison
 sees a first open half done or a last close half done, which is where a
@@ -275,6 +279,12 @@ SQLite copies a WAL into the database only at the last close, and only that
 connection's WAL; every connection in groups 2 and 3 holds the saves' WAL,
 so whichever closes last copies it in. Not changed, the order is main's:
 pools, then the detection connection.
+
+Closing group 1 before group 2 is a precaution, not shown necessary by a
+test: a connection kept aside never ran a statement and holds no save, and
+with the two groups reversed every save was kept in all of #462's tests and
+the reviewer's probes, on macOS and Linux (#462 code review, #464). It costs
+nothing, so it stays.
 
 With three WALs (the lead's question): the detection connection on A from
 arming, a writer opened while A was deleted inside its open (B), and

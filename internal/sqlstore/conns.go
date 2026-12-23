@@ -237,6 +237,12 @@ func (c *conns) release(l *conn) error {
 // connection with one set copies nothing at its close), and leaves the
 // detection connection to close last. A connection still in use at the
 // deadline closes when database/sql returns it.
+//
+// Closing the ones kept aside first is a precaution, not shown necessary by
+// a test: they never ran a statement and hold no save, and with the order
+// reversed every test, and the reviewer's probes, kept every save (#462,
+// #464). What keeps the saves is that the last to close holds their WAL
+// and can write.
 func (c *conns) closeConns(deadline time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

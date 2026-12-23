@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -247,29 +250,39 @@ func TestUnarmedStopIsPrompt(t *testing.T) {
 
 // A WAL deleted while New opens a signet's database refuses the start with
 // a message that names the file and says what to do, and the next start,
-// with nothing else changing, succeeds with every record present: a
-// service manager that restarts at once never loops (#459).
+// with nothing else changing, succeeds with every save present: a service
+// manager that restarts at once never loops (#459). The saves start in a
+// crash-left WAL, as a killed server leaves them, so a refused start that
+// lost one would fail here (#464).
 func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	db := c.Signets[0].Database
-	before := records(t, db)
+	saved := crashLeftSaves(t, c, 5)
 	// New opens the signet's database through more than one handle in turn;
 	// the fifth pool open is the first with another connection of the same
-	// handle live (found by trying each), so a WAL
-	// deleted there is a change to files a connection holds. Earlier, the
-	// previous handle's last close has removed the WAL itself.
-	opens := 0
+	// handle live (found by trying each), so a WAL deleted there is a change
+	// to files a connection holds. Earlier, the previous handle's last close
+	// has copied the crash-left WAL in and removed it.
+	opens, walAtFirstOpen := 0, int64(0)
 	restore := sqlstore.SetBeforeConnect(func(path string) {
 		if path != db {
 			return
 		}
 		opens++
+		if opens == 1 {
+			if fi, err := os.Lstat(path + "-wal"); err == nil {
+				walAtFirstOpen = fi.Size()
+			}
+		}
 		if opens == 5 {
 			os.Remove(path + "-wal")
 		}
 	})
 	_, err := newServer(c, &syncBuffer{}, fastTiming)
 	restore()
+	if walAtFirstOpen == 0 {
+		t.Fatal("the refused start's first open found no crash-left WAL")
+	}
 	if err == nil {
 		t.Fatalf("the server started on a WAL deleted during startup (%d opens)", opens)
 	}
@@ -283,9 +296,91 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 		t.Fatalf("the next start: %v", err)
 	}
 	s.Close()
-	if got := records(t, db); got != before {
-		t.Fatalf("%d records after the restart, %d before", got, before)
+	bodies := recordBodies(t, db)
+	for id, body := range saved {
+		if bodies[id] != body {
+			t.Errorf("after the next start, record %s has body %q, want %q", id, bodies[id], body)
+		}
 	}
+	if len(bodies) != len(saved) {
+		t.Errorf("%d records after the next start, want the %d saved", len(bodies), len(saved))
+	}
+}
+
+// crashLeftSaves makes n saves through a server and leaves them only in the
+// signet's WAL, as a server killed mid-run does: the database file and WAL
+// are copied by another process while the server holds them (opening them
+// here would drop SQLite's locks, #450), and put back after it closes. It
+// returns each saved record's body by record ID.
+func crashLeftSaves(t *testing.T, c Config, n int) map[string]string {
+	t.Helper()
+	db := c.Signets[0].Database
+	if got := records(t, db); got != 0 {
+		t.Fatalf("the fixture has %d records", got)
+	}
+	s, err := newServer(c, &syncBuffer{}, fastTiming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := httptest.NewServer(s.Handler())
+	session := connect(t, h, "/mcp", writeToken)
+	saved := map[string]string{}
+	for i := range n {
+		body := fmt.Sprintf("Crash-left save %d", i)
+		saved[receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("crash-left-save-%03d", i), body))).RecordID] = body
+	}
+	copies := t.TempDir()
+	for _, f := range []string{db, db + "-wal"} {
+		if out, err := exec.Command("cp", f, copies).CombinedOutput(); err != nil {
+			t.Fatalf("cp: %v %s", err, out)
+		}
+	}
+	session.Close()
+	h.Close()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	alone := filepath.Join(t.TempDir(), "alone.db")
+	if out, err := exec.Command("cp", filepath.Join(copies, filepath.Base(db)), alone).CombinedOutput(); err != nil {
+		t.Fatalf("cp: %v %s", err, out)
+	}
+	if got := records(t, alone); got != 0 {
+		t.Fatalf("the database file alone holds %d records; the saves aren't only in the WAL", got)
+	}
+	for _, f := range []string{db, db + "-wal"} {
+		if out, err := exec.Command("cp", filepath.Join(copies, filepath.Base(f)), f).CombinedOutput(); err != nil {
+			t.Fatalf("cp: %v %s", err, out)
+		}
+	}
+	return saved
+}
+
+// recordBodies reads every record's body by record ID from a closed
+// database.
+func recordBodies(t *testing.T, path string) map[string]string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT record_id, body FROM revisions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	bodies := map[string]string{}
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			t.Fatal(err)
+		}
+		bodies[id] = body
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return bodies
 }
 
 // A start whose upkeep.db can't be opened is refused, without a panic, and
