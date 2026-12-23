@@ -882,3 +882,222 @@ func TestCloseWaitsForAConnectionInUse(t *testing.T) {
 		t.Fatalf("when Close returned, the database file held %d of %d", n, s.acked)
 	}
 }
+
+// failOpen makes the guard's SQLite open fail with cause, after running
+// change once, until restore is called.
+func failOpen(t *testing.T, cause error, change func()) (restore func()) {
+	t.Helper()
+	orig := driverOpen
+	var once sync.Once
+	driverOpen = func(string) (driver.Conn, error) {
+		if change != nil {
+			once.Do(change)
+		}
+		return nil, cause
+	}
+	restore = func() { driverOpen = orig }
+	t.Cleanup(restore)
+	return restore
+}
+
+// failedOpenAfterAWALChange makes a writer save need a new connection whose
+// SQLite open fails with cause after the WAL was deleted and a new one made
+// at its path, as SQLite's own failed open makes it (#465: a short read on
+// the refused start's fifth open). It returns the save's error.
+func failedOpenAfterAWALChange(t *testing.T, d *DB, path string, cause error) error {
+	t.Helper()
+	restore := failOpen(t, cause, func() {
+		os.Remove(path + "-wal")
+		if err := os.WriteFile(path+"-wal", nil, 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	defer restore()
+	cancelStatement(t, d.Writer)
+	_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+	return err
+}
+
+// When SQLite's open fails and the guard can see a file changed, the
+// connector's error (the one Writer and Reader calls return) reports the
+// change and carries SQLite's error, and the change latches for the running
+// alarm and every later open (#465).
+func TestAFailedOpenReportsAChangeItCanSee(t *testing.T) {
+	d, path := armed(t, false)
+	s := saves{acked: 3}
+	s.save(t, d, 2)
+	cause := errors.New("disk I/O error (522)")
+	err := failedOpenAfterAWALChange(t, d, path, cause)
+	want := []Finding{{FileWAL, ChangeDeleted}}
+	var fce *FilesChangedError
+	if !errors.As(err, &fce) || !slices.Equal(fce.Findings, want) {
+		t.Fatalf("the failed open's error: %v, want a refusal naming %v", err, want)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("the refusal dropped SQLite's error: %v", err)
+	}
+	if fs := d.changedFindings(); !slices.Equal(fs, want) {
+		t.Fatalf("the alarm's view after the failed open: %v, want %v", fs, want)
+	}
+	if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("the next open: %v", err)
+	}
+	// The armed check words the WAL by the descriptor it holds, so it may
+	// say "replaced"; either way the alarm names the WAL.
+	if fs := d.CheckFiles(ctx); !slices.ContainsFunc(fs, func(f Finding) bool { return f.File == FileWAL }) {
+		t.Fatalf("CheckFiles = %v", fs)
+	}
+	s.kept(t, d, path)
+}
+
+// The refusal's text holds fixed words only: SQLite's error, which may name
+// a path, is reachable through errors.Is and errors.As, never in the text.
+func TestAFailedOpensRefusalNamesNoPath(t *testing.T) {
+	d, path := armed(t, false)
+	cause := errors.New("unable to open /private/example/signet.db")
+	err := failedOpenAfterAWALChange(t, d, path, cause)
+	if !errors.Is(err, ErrFilesChanged) || !errors.Is(err, cause) {
+		t.Fatalf("the failed open's error: %v", err)
+	}
+	for _, p := range []string{"/private/example", path, filepath.Dir(path)} {
+		if strings.Contains(err.Error(), p) {
+			t.Errorf("the refusal's text names %q: %v", p, err)
+		}
+	}
+}
+
+// An open that fails with every file untouched is no change: SQLite's
+// error comes back as it is, nothing latches, and the next open is served.
+func TestAFailedOpenWithNothingChangedPassesItsError(t *testing.T) {
+	d, _ := armed(t, false)
+	cause := errors.New("database is locked (5)")
+	restore := failOpen(t, cause, nil)
+	cancelStatement(t, d.Writer)
+	_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+	restore()
+	if !errors.Is(err, cause) || errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("the failed open's error: %v, want SQLite's alone", err)
+	}
+	if fs := d.changedFindings(); fs != nil {
+		t.Fatalf("a failed open with nothing changed latched %v", fs)
+	}
+	insert(t, d, 1)
+	if fs := d.CheckFiles(ctx); len(fs) > 0 {
+		t.Fatalf("CheckFiles = %v", fs)
+	}
+}
+
+// With no connection of ours live and nothing armed, a first open that
+// fails after a file vanished is no change, as on the successful path:
+// nothing of ours holds the file (SQLite's own failure here: the database
+// file is gone).
+func TestAFailedFirstOpenIsNoChange(t *testing.T) {
+	d, path := create(t, kind(v1))
+	t.Cleanup(func() { d.Close() })
+	insert(t, d, 2)
+	d.Writer.SetMaxIdleConns(0)
+	d.Reader.SetMaxIdleConns(0)
+	d.conns.mu.Lock()
+	live, armedFiles := len(d.conns.live), d.conns.armed != nil
+	d.conns.mu.Unlock()
+	if live > 0 || armedFiles {
+		t.Fatalf("%d connections live, armed %v; want none", live, armedFiles)
+	}
+	var once sync.Once
+	beforeConnect = func() { once.Do(func() { os.Remove(path) }) }
+	t.Cleanup(func() { beforeConnect = nil })
+	_, err := d.Reader.Conn(ctx)
+	beforeConnect = nil
+	if err == nil || errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("a first open after the database file vanished: %v, want SQLite's error", err)
+	}
+	if fs := d.changedFindings(); fs != nil {
+		t.Fatalf("a first open's failure latched %v", fs)
+	}
+}
+
+// An lstat that fails other than "not found" after a failed open is a check
+// that couldn't run, not a change (#459's rule): SQLite's error comes back
+// and nothing latches.
+func TestAFailedOpenWithAnUncheckableFileIsNoChange(t *testing.T) {
+	t.Run("lstat seam", func(t *testing.T) {
+		d, _ := armed(t, false)
+		cause := errors.New("disk I/O error (10)")
+		restore := failOpen(t, cause, func() {
+			lstatFile = func(string) (fileID, error) { return fileID{}, os.ErrPermission }
+		})
+		t.Cleanup(func() { lstatFile = lstatID })
+		cancelStatement(t, d.Writer)
+		_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+		restore()
+		lstatFile = lstatID
+		if !errors.Is(err, cause) || errors.Is(err, ErrFilesChanged) {
+			t.Fatalf("the failed open's error: %v, want SQLite's alone", err)
+		}
+		if fs := d.changedFindings(); fs != nil {
+			t.Fatalf("an uncheckable file latched %v", fs)
+		}
+	})
+	t.Run("directory search permission off", func(t *testing.T) {
+		d, path := armed(t, false)
+		dir := filepath.Dir(path)
+		t.Cleanup(func() { os.Chmod(dir, 0o700) })
+		if err := os.Chmod(dir, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := lstatID(path)
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Skipf("lstat with the folder's search permission off: %v, not a permission error (root ignores it); the lstat seam covers this", err)
+		}
+		var once sync.Once
+		beforeConnect = func() { once.Do(func() { os.Chmod(dir, 0o600) }) }
+		t.Cleanup(func() { beforeConnect = nil })
+		cancelStatement(t, d.Writer)
+		_, err = d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+		beforeConnect = nil
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil || errors.Is(err, ErrFilesChanged) {
+			t.Fatalf("an open in a folder without search permission: %v, want SQLite's error", err)
+		}
+		if fs := d.changedFindings(); fs != nil {
+			t.Fatalf("an uncheckable file latched %v", fs)
+		}
+	})
+}
+
+// A failed open names what happened to the database file as the successful
+// path does: moved away while our connections still hold it, or replaced.
+func TestAFailedOpenNamesTheDatabaseFilesChange(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(t *testing.T, path string)
+		want   Finding
+	}{
+		{"moved away", func(t *testing.T, p string) {
+			if err := os.Rename(p, p+".moved"); err != nil {
+				t.Error(err)
+			}
+		}, Finding{FileDatabase, ChangeMoved}},
+		{"replaced", func(t *testing.T, p string) { replace(t, p) }, Finding{FileDatabase, ChangeReplaced}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, path := armed(t, false)
+			restore := failOpen(t, errors.New("disk I/O error (522)"), func() { c.change(t, path) })
+			cancelStatement(t, d.Writer)
+			_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+			restore()
+			var fce *FilesChangedError
+			if !errors.As(err, &fce) || !slices.Equal(fce.Findings, []Finding{c.want}) {
+				t.Fatalf("the failed open's error: %v, want a refusal naming %v", err, c.want)
+			}
+			if fs := d.changedFindings(); !slices.Equal(fs, []Finding{c.want}) {
+				t.Fatalf("the alarm's view: %v", fs)
+			}
+		})
+	}
+}

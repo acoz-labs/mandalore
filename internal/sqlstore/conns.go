@@ -175,7 +175,7 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 	if beforeConnectAt != nil {
 		beforeConnectAt(path)
 	}
-	raw, err := sqliteDriver.Open(dsn)
+	raw, err := driverOpen(dsn)
 	if err != nil {
 		return nil, err
 	}

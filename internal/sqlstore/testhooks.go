@@ -1,6 +1,7 @@
 package sqlstore
 
 import (
+	"database/sql/driver"
 	"errors"
 	"sync/atomic"
 )
@@ -29,3 +30,11 @@ func SetBeforeConnect(f func(path string)) (restore func()) {
 	beforeConnectAt = f
 	return func() { beforeConnectAt = nil }
 }
+
+// driverOpen is SQLite's open, as the guard calls it; tests replace it to
+// make an open fail with an error of their choosing.
+var driverOpen = func(dsn string) (driver.Conn, error) { return sqliteDriver.Open(dsn) }
+
+// lstatFile is the lstat a failed open's look at the paths uses; tests
+// replace it to make lstat fail with something other than "not found".
+var lstatFile = lstatID

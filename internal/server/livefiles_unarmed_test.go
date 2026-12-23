@@ -272,11 +272,10 @@ func TestUnarmedStopIsPrompt(t *testing.T) {
 //     right after the deletion, keeps that close from being the last, so
 //     the deleted WAL still holds the five saves and only the refused
 //     start's close can copy them in. This case is the one that
-//     catches a save lost on the refusal path. Its refusal fails inside
-//     SQLite (a short read) and reaches the caller as the plain "cannot
-//     open its database for serving", without #459's wording: a known gap,
-//     with a follow-up to be filed. So it asserts only that the start is
-//     refused, neither message, and the follow-up adds the phrases.
+//     catches a save lost on the refusal path, and it checks the deleted
+//     WAL really held them. Its fifth open fails inside SQLite (a short
+//     read); the guard still sees the deleted WAL and reports it, so this
+//     case checks the same message (#465).
 func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		name := map[bool]string{false: "literal", true: "held"}[held]
@@ -297,6 +296,11 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 				}
 			}
 			opens, walAtFirstOpen := 0, int64(0)
+			// The database file as it stood when the WAL was deleted, copied
+			// by another process (opening it here would drop SQLite's locks,
+			// #450): it must lack the saves, or an earlier checkpoint copied
+			// them in and the case catches no lost save (#466's review).
+			atDeletion := t.TempDir()
 			restore := sqlstore.SetBeforeConnect(func(path string) {
 				if path != db {
 					return
@@ -306,6 +310,9 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 					walAtFirstOpen = fi.Size()
 				}
 				if opens == 5 {
+					if out, err := exec.Command("cp", path, atDeletion).CombinedOutput(); err != nil {
+						t.Errorf("cp: %v %s", err, out)
+					}
 					os.Remove(path + "-wal")
 					if hold != nil {
 						hold.Close()
@@ -325,12 +332,25 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 			if walAtFirstOpen == 0 {
 				t.Fatal("the refused start's first open found no crash-left WAL")
 			}
-			if !held {
-				for _, part := range []string{"signet a's database", "write-ahead log was deleted while the server was starting", "didn't start", "saves made before are kept", "start the server again"} {
-					if !strings.Contains(err.Error(), part) {
-						t.Errorf("the startup error lacks %q: %v", part, err)
-					}
+			if opens < 5 {
+				t.Fatalf("the refused start made %d opens; the WAL is deleted at the fifth", opens)
+			}
+			if held {
+				// The held connection kept SQLite from checkpointing at the
+				// earlier opens' closes, so the deleted WAL held the saves.
+				if got := records(t, filepath.Join(atDeletion, filepath.Base(db))); got != before {
+					t.Fatalf("the database file at the deletion held %d records, want %d: the saves weren't only in the deleted WAL", got, before)
 				}
+			}
+			// In the held case the fifth open fails inside SQLite (a short
+			// read); the guard still reports the deleted WAL (#465).
+			for _, part := range []string{"signet a's database", "write-ahead log was deleted while the server was starting", "didn't start", "saves made before are kept", "start the server again"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("the startup error lacks %q: %v", part, err)
+				}
+			}
+			if strings.Contains(err.Error(), filepath.Dir(db)) {
+				t.Errorf("the startup error names the database's folder: %v", err)
 			}
 			s, err = newServer(c, &syncBuffer{}, fastTiming)
 			if err != nil {
