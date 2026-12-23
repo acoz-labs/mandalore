@@ -11,22 +11,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/embedder"
+	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
 	"github.com/acoz-labs/mandalore/internal/evaluation"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
 // Golden files, one per configuration: no embedder, and an embedder up,
-// whose ranking is goldenRanking.
+// whose ranking is goldenRanking, both in-process; and a started server
+// answering over MCP, with no embedder and with the fake llama-server as
+// Qwen3 (the server and embedder paths the in-process goldens skip).
 const (
-	goldenContextNone  = "testdata/context-from-4.0.2-none.golden"
-	goldenContextRanks = "testdata/context-from-4.0.2-ranked.golden"
+	goldenContextNone   = "testdata/context-from-4.0.2-none.golden"
+	goldenContextRanks  = "testdata/context-from-4.0.2-ranked.golden"
+	goldenServerNone    = "testdata/context-from-4.0.2-server-none.golden"
+	goldenServerFakeEmb = "testdata/context-from-4.0.2-server-qwen.golden"
 )
 
 // contextAnswerFunc answers one memory_context input in a session (nil for
@@ -96,6 +103,16 @@ func publicContextAnswers(t *testing.T, answer func(m *memory.Service) contextAn
 	for i, p := range set.Session {
 		one(fmt.Sprintf("in-session/%d", i), p, session)
 	}
+	for _, p := range saveProbes(t, m) {
+		one(p[0], p[1], nil)
+	}
+	return out
+}
+
+// saveProbes saves the either-or probes' records into m and returns the
+// probe prompts, [ID, prompt], each lowercase and capitalised.
+func saveProbes(t *testing.T, m *memory.Service) [][2]string {
+	t.Helper()
 	var probes struct {
 		Records          []memory.Write
 		SummaryCollision []string `json:"summary_collision"`
@@ -122,6 +139,7 @@ func publicContextAnswers(t *testing.T, answer func(m *memory.Service) contextAn
 			time.Sleep(time.Millisecond)
 		}
 	}
+	var out [][2]string
 	for i, lower := range slices.Concat(probes.SummaryCollision, probes.NoRecord, probes.BothKnown) {
 		words := strings.Fields(lower)
 		for j, w := range words {
@@ -129,8 +147,76 @@ func publicContextAnswers(t *testing.T, answer func(m *memory.Service) contextAn
 				words[j] = strings.ToUpper(w[:1]) + w[1:]
 			}
 		}
-		one(fmt.Sprintf("either-or-probes/%d/lower", i), lower, nil)
-		one(fmt.Sprintf("either-or-probes/%d/capital", i), strings.Join(words, " "), nil)
+		out = append(out, [2]string{fmt.Sprintf("either-or-probes/%d/lower", i), lower})
+		out = append(out, [2]string{fmt.Sprintf("either-or-probes/%d/capital", i), strings.Join(words, " ")})
+	}
+	return out
+}
+
+// serverContextAnswers asks a started server, over MCP, every public
+// prompt in a fresh session, whose first prompt carries the session-start
+// block and then the prompt's own answer; every tenth prompt also in a
+// session that has had its session-start answer; then the scripted session
+// in one session. The probe records are saved before
+// the server starts. With embed, the server supervises the fake
+// llama-server (Qwen3's settings) and every vector is filled first. Each
+// line is an ID and the SHA-256 of the normalised answer.
+func serverContextAnswers(t *testing.T, embed bool) []string {
+	t.Helper()
+	set, err := evaluation.Load("testdata/context-eval.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "signet.db")
+	m, err := evaluation.Build(&set, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompts [][2]string
+	for _, q := range evaluation.Questions(&set, true) {
+		prompts = append(prompts, [2]string{q.ID, q.Prompt})
+	}
+	prompts = append(prompts, saveProbes(t, m)...)
+	m.Close()
+	// The answers wait for the server, not the prompt deadline: a run under
+	// load must not drop one.
+	old := contextDeadline
+	contextDeadline = time.Minute
+	t.Cleanup(func() { contextDeadline = old })
+	c := testConfig(t, testfixture.ServerSignet{Database: db, SignetID: evaluation.SignetID, DeviceID: evaluation.Author.DeviceID})
+	if embed {
+		dir := embedtest.ShortDir(t)
+		model := filepath.Join(dir, "Synthetic-Embedding-Q8_0.gguf")
+		os.WriteFile(model, []byte("synthetic model bytes"), 0o600)
+		sum := sha256.Sum256([]byte("synthetic model bytes"))
+		c.StateDir = filepath.Join(dir, "state")
+		os.MkdirAll(c.StateDir, 0o700)
+		c.Embedder = &embedder.Config{Binary: embedtest.Binary(t, dir, nil), Model: model, ModelSHA256: hex.EncodeToString(sum[:])}
+	}
+	s, h, _ := startServer(t, c)
+	if embed {
+		version := c.Embedder.Version()
+		eventually(t, 5*time.Minute, "every vector", func() bool { v, q := vectorCount(t, s, version); return v > 0 && q == 0 })
+	}
+	session := connect(t, h, "/mcp", writeToken)
+	seen := map[string]string{}
+	var out []string
+	ask := func(id, sid, prompt string) {
+		_, text := call(t, session, "memory_context", map[string]any{"event": "prompt", "prompt": prompt, "shape": "text", "session": sid})
+		sum := sha256.Sum256([]byte(normalise(text, seen)))
+		out = append(out, id+" "+hex.EncodeToString(sum[:]))
+	}
+	for i, p := range prompts {
+		if i%10 == 0 {
+			started := fmt.Sprintf("golden-started-%d", i)
+			call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "session": started})
+			ask(p[0]+"/started", started, p[1])
+		}
+		ask(p[0]+"/fresh", fmt.Sprintf("golden-fresh-%d", i), p[1])
+	}
+	call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "session": "golden-sequence"})
+	for i, p := range set.Session {
+		ask(fmt.Sprintf("in-session/%d", i), "golden-sequence", p)
 	}
 	return out
 }
@@ -155,10 +241,15 @@ func TestRecordContextGolden(t *testing.T) {
 	if os.Getenv("MANDALORE_RECORD_CONTEXT_GOLDEN") == "" {
 		t.Skip("bin/context-golden-4.0.2 sets MANDALORE_RECORD_CONTEXT_GOLDEN")
 	}
-	for file, ranked := range map[string]bool{goldenContextNone: false, goldenContextRanks: true} {
-		lines := publicContextAnswers(t, v402Answers(ranked))
+	write := func(file string, lines []string) {
 		if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for file, ranked := range map[string]bool{goldenContextNone: false, goldenContextRanks: true} {
+		write(file, publicContextAnswers(t, v402Answers(ranked)))
+	}
+	for file, embed := range map[string]bool{goldenServerNone: false, goldenServerFakeEmb: true} {
+		write(file, serverContextAnswers(t, embed))
 	}
 }

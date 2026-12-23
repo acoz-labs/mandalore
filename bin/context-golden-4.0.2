@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Regenerate internal/server/testdata/context-from-4.0.2-{none,ranked}.golden:
-# v4.0.2's own memory_context code run over this tree's public sets, with no
-# embedder and with a fixed meaning ranking (#478 acceptance 3).
+# Regenerate internal/server/testdata/context-from-4.0.2-*.golden: v4.0.2's
+# own memory_context code run over this tree's public sets, in-process with
+# no embedder and with a fixed meaning ranking, and through a started server
+# with no embedder and with the fake llama-server (#478 acceptance 3).
 #
 # It checks v4.0.2 out in a temporary worktree, copies in this tree's
 # internal/server/context_golden_test.go (which uses only code v4.0.2 has),
 # edits no v4.0.2 file, runs its TestRecordContextGolden there, and copies
-# the two goldens back.
+# the four goldens back.
 set -euo pipefail
 
 tag=v4.0.2
@@ -45,7 +46,8 @@ unchanged
 (cd "$tree/internal/server" && GOFLAGS=-count=1 MANDALORE_RECORD_CONTEXT_GOLDEN=1 \
   go test -run '^TestRecordContextGolden$' . >/dev/null)
 unchanged
-for g in context-from-4.0.2-none.golden context-from-4.0.2-ranked.golden; do
+for g in none ranked server-none server-qwen; do
+  g=context-from-4.0.2-$g.golden
   cp "$tree/internal/server/testdata/$g" "internal/server/testdata/$g"
 done
-echo "wrote internal/server/testdata/context-from-4.0.2-{none,ranked}.golden from $tag ($commit)"
+echo "wrote internal/server/testdata/context-from-4.0.2-{none,ranked,server-none,server-qwen}.golden from $tag ($commit)"

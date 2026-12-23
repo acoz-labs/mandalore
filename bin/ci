@@ -113,6 +113,10 @@ go test -race -skip '^Test[A-P]' ./internal/server/
 # requeue read's growth with requeued jobs, a timed ratio (#410), and the
 # droid release's call-path test, single-goroutine (#413).
 go test -count=1 -run '^(TestMemoryContext(LatencyOnLargeSignet|LatencyOnEvaluationSignet|AfterWriteLatency|RanksAndStaysBounded)|TestContextSelectionEvaluation|TestEvaluation(MeetsTheBaseline|CheckFailsAWeakerRanking)|TestNewerFirstCostsNoCase|TestEitherOr(Probes|Orders)|TestSameSubjectPairs|TestNewerDecisionStaysFirst(ThroughFusion|InContext)|TestVectorsNeverInjectWhatTheGateLeftOut|TestAttachmentSaveExtractsPDF|TestLargeUploadsSaveExtractAndStayBounded|TestChaincodeCapturePDFs|TestTricklingSenderCutOffWithinTheDeadline|TestGetPagesManyLinks|TestPrimeStaysWithinBudget|TestTricklingPushCutOffAtTheDeadline|TestLargestPushMemory|Test(Claim|Upkeep)QueueingLeavesPromptsAnswered|TestLinkQueueWaitsFor(ACheckpoint|TheShipper)|TestLinkHistoryKeepsTheLockShort|TestRequeueCostGrowsOnlyWithRequeuedJobs|TestDroidReleaseThroughTheCallPath|TestContextUnchangedFrom402)$' ./internal/server/
+# Gate-off memory_context answers through a started server, compared with
+# v4.0.2's (#478): about 5,500 MCP calls, in a step of its own so its minutes
+# don't count against the step above's package timeout.
+go test -count=1 -run '^TestContextServerUnchangedFrom402$' ./internal/server/
 # A save's work and cost don't grow with the signet (#301), nor a
 # withdraw's, restore's, move's or foundling
 # promotion's (#320), nor an attachment's (#330 PR 2):

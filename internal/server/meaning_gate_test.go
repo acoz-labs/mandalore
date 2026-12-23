@@ -289,3 +289,84 @@ func TestDistinctWords(t *testing.T) {
 		t.Fatalf("46 distinct words counted %d", n)
 	}
 }
+
+// exactRanking ranks w's scores as float64s, unrounded: the matrix's
+// float32 scores can never equal a bar such as 0.36 exactly, so the bars'
+// edges are tested here.
+func (w *gateWorld) exactRanking() meaningRanking {
+	var c []meaningCandidate
+	for id, s := range w.scores {
+		c = append(c, meaningCandidate{rev: w.revs[id], score: s})
+	}
+	return placed(c)
+}
+
+// Each bar is inclusive, to the exact value: kept at 0.36 at any place, not
+// just below; added at 0.50, not at 0.49999; a long prompt keeps at 0.50,
+// not just below (#478 rules 1–3; the reviewer's G02, G05).
+func TestMeaningBarsAreInclusive(t *testing.T) {
+	below := func(x float64) float64 { return math.Nextafter(x, 0) }
+	for _, tc := range []struct {
+		name  string
+		score float64
+		pick  bool
+		long  bool
+		want  bool
+	}{
+		{"kept at 0.36", 0.36, true, false, true},
+		{"dropped just below 0.36", below(0.36), true, false, false},
+		{"added at 0.50", 0.50, false, false, true},
+		{"not added just below 0.50", below(0.50), false, false, false},
+		{"long: kept at 0.50", 0.50, true, true, true},
+		{"long: dropped just below 0.50", below(0.50), true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newGateWorld()
+			fillers(w, 12) // places 1–12, all below 0.50: the record is out of the ten best
+			w.add("a", tc.score, "private")
+			var picks []memory.Revision
+			if tc.pick {
+				picks = w.picks("a")
+			}
+			d := meaningDecide(picks, nil, w.exactRanking(), func(string) bool { return false }, tc.long)
+			if got := slices.ContainsFunc(d.Records, func(r memory.Revision) bool { return r.RecordID == "a" }); got != tc.want {
+				t.Fatalf("given %v, want %v (place %d)", got, tc.want, w.exactRanking().byRecord["a"].place)
+			}
+		})
+	}
+}
+
+// An added older record whose newer record has no vector, waiting or
+// refused, brings neither (the requester's ruling); a picked older record
+// whose newer has none still brings it, as today's pairs do.
+func TestAddedPairNeedsTheNewersVector(t *testing.T) {
+	w := newGateWorld()
+	w.add("o", 0.80, "private")
+	w.add("n", math.NaN(), "private")
+	w.newer["o"] = "n"
+	none := func(string) bool { return false }
+	if d := meaningDecide(nil, w.newerMap(), w.ranking(), none, false); len(d.Records) != 0 {
+		t.Fatalf("added %q", gateRecords(d.Records))
+	}
+	if d := meaningDecide(w.picks("n", "o"), w.newerMap(), w.ranking(), none, false); gateRecords(d.Records) != "n o" {
+		t.Fatalf("picked pair gave %q, want \"n o\"", gateRecords(d.Records))
+	}
+}
+
+// Health counts refused records: two refused pieces of one record count
+// once, a journal entry's piece not at all, and another signet's not here
+// (the reviewer's G28).
+func TestRefusedRecordsCountsRecords(t *testing.T) {
+	s := &Server{}
+	s.unembeddable.Store("a\x00record-1#0", parkedItem{record: "record-1"})
+	s.unembeddable.Store("a\x00record-1#1", parkedItem{record: "record-1"})
+	s.unembeddable.Store("a\x00record-2#0", parkedItem{record: "record-2"})
+	s.unembeddable.Store("a\x00journal-1", parkedItem{})
+	s.unembeddable.Store("b\x00record-3#0", parkedItem{record: "record-3"})
+	if n := s.refusedRecords("a"); n != 2 {
+		t.Fatalf("%d refused records, want 2", n)
+	}
+	if n := s.unembeddableCount(); n != 5 {
+		t.Fatalf("%d refused items, want 5", n)
+	}
+}

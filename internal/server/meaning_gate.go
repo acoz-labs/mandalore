@@ -72,7 +72,7 @@ type meaningRanking struct {
 // counts only when its stored hash is the hash of its current embedding
 // text, searchindex.EmbedText exactly (a record piece has no label).
 func rankByMeaningAll(recallable map[string]memory.Revision, matrix *embedder.Matrix, query []float32) meaningRanking {
-	out := meaningRanking{byRecord: map[string]meaningCandidate{}}
+	var out meaningRanking
 	for id, r := range recallable {
 		score, sha, ok := matrix.Score(query, id+"#0")
 		if !ok || sha != searchindex.ContentSHA256(searchindex.EmbedText(r.Summary, r.Body, sql.NullString{})) {
@@ -80,16 +80,23 @@ func rankByMeaningAll(recallable map[string]memory.Revision, matrix *embedder.Ma
 		}
 		out.ranked = append(out.ranked, meaningCandidate{rev: r, score: float64(score)})
 	}
-	sort.Slice(out.ranked, func(i, j int) bool {
-		a, b := out.ranked[i], out.ranked[j]
+	return placed(out.ranked)
+}
+
+// placed orders candidates best score first, ties by record ID, and gives
+// each its place.
+func placed(ranked []meaningCandidate) meaningRanking {
+	sort.Slice(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
 		if a.score != b.score {
 			return a.score > b.score
 		}
 		return a.rev.RecordID < b.rev.RecordID
 	})
-	for i := range out.ranked {
-		out.ranked[i].place = i + 1
-		out.byRecord[out.ranked[i].rev.RecordID] = out.ranked[i]
+	out := meaningRanking{ranked: ranked, byRecord: map[string]meaningCandidate{}}
+	for i := range ranked {
+		ranked[i].place = i + 1
+		out.byRecord[ranked[i].rev.RecordID] = ranked[i]
 	}
 	return out
 }
@@ -204,9 +211,12 @@ func meaningDecide(picks []memory.Revision, newer map[string]memory.Revision, ra
 			add(r, false)
 			continue
 		}
-		// An added older record brings its newer one just ahead of it, or
-		// neither is added; the newer is still judged alone on its own score.
-		if room < 2 || given(n.ID) || restricted(n) {
+		// An added older record brings its newer one just ahead of it. If
+		// they don't both fit, only the older is dropped: the newer is
+		// judged alone, on its own score, in its own place. If the newer was
+		// given, is sensitive or restricted, or has no vector (waiting or
+		// refused, the requester's ruling), neither is added.
+		if _, scored := rank.byRecord[n.RecordID]; !scored || given(n.ID) || restricted(n) || room < 2 {
 			continue
 		}
 		add(n, true)

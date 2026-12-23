@@ -67,19 +67,11 @@ func (c Config) IsEmbeddingGemma() bool {
 	return c.Supervised() && c.ModelSHA256 == gemmaSHA256.Load().(string)
 }
 
-// gemmaSHA256 is EmbeddingGemmaSHA256 except in tests, which can't make a
-// file with that hash (PinEmbeddingGemmaForTest).
+// gemmaSHA256 is EmbeddingGemmaSHA256 except inside a test binary
+// (PinEmbeddingGemmaForTest, testpin.go).
 var gemmaSHA256 atomic.Value
 
 func init() { gemmaSHA256.Store(EmbeddingGemmaSHA256) }
-
-// PinEmbeddingGemmaForTest makes a synthetic model file with hash sha count
-// as embeddinggemma until the returned restore runs. Only tests call it:
-// embedtest.PinEmbeddingGemma wraps it.
-func PinEmbeddingGemmaForTest(sha string) (restore func()) {
-	gemmaSHA256.Store(sha)
-	return func() { gemmaSHA256.Store(EmbeddingGemmaSHA256) }
-}
 
 // ItemText is the text the model embeds for an item's text at cut step
 // (0, then 1, … after each too-long refusal): the record prefix and the

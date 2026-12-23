@@ -84,6 +84,10 @@ gate can't run, a prompt gets exactly 4.0.2's output.
        ranking (plan review, low);
      - the newer was already given to the session, or is labelled `sensitive`
        or `restricted`. Then neither is added.
+     - the newer has no vector, because it is waiting or was refused. Then
+       neither is added (the requester's ruling). This applies only to
+       meaning additions: pairs among today's picks keep the rulings above,
+       where a newer record without a vector comes with its older one.
 
      Only the pair data today's recall already returns is used, with no new
      lookup. An addition whose pair isn't known from recall counts as a single
@@ -186,8 +190,8 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
    - the query: the prefix `task: search result | query: ` plus the prompt, cut
      to 2,048 bytes at a rune boundary;
    - the record: the prefix `title: none | text: ` plus the summary, `"\n"` and
-     the body. The newline is there even when the body is empty, and there's no
-     label line.
+     the body, with no label line. (A save's body can't be empty, so the
+     newline is always followed by body text.)
 
    The prefixed record text (prefix, summary, newline and body) is always cut
    to 7,000 bytes first, at a rune boundary, with the prefix counted. A shorter
@@ -201,7 +205,8 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
    connection, or a 5xx without the too-long answer, on an item sent alone
    while health answers, holds the item: it stays queued for a later pass and
    the next try starts again at 7,000, while the rest of its batch is stored.
-   After 3 such failures in a row the item is parked and counts as refused, so
+   After 3 such failures in a row, of any mix of these kinds, the item is
+   parked and counts as refused, so
    an item that always fails can't stall the queue. A success clears the
    count. If health doesn't answer, the batch stays queued as today.
    Qwen's parking is unchanged: under Qwen an item that fails alone, while
@@ -577,7 +582,7 @@ is planted alone, in its own worktree from the PR head.
 | `TestConflictsAndAdoptedUnchanged` | conflict and adopted lines equal the gate-off answer's | R30 |
 | `TestBudgetProperty` | every budget 256–4,096 in steps, random records: output ≤ budget, ≤ 5 records | B15 |
 | `TestPromptCut` | the fake's recorded input is the prefix plus exactly 2,048 bytes; a marker after byte 2,048 is absent | B20 |
-| `TestRecordText` | the recorded input is `title: none \| text: ` + summary + `\n` + body, empty body included | B21 |
+| `TestGemmaRecordTextAndCuts` | the recorded input is `title: none \| text: ` + summary + `\n` + body (a save's body can't be empty, 1–8,192 bytes, so no empty-body case is reachable) | B21 |
 | `TestRecordCuts` | a 9,000-byte record is sent as exactly 7,000 bytes, prefix counted; a record of 6,990 bytes before the prefix is cut to 7,000; a 6,000-byte record is sent whole; with `refuse_over` the cuts go 7,000, 4,000, 2,500, then parked | B22, M7 |
 | `TestTimeoutKeepsTheCut` | with `fail_once` (timeout, then 503), the item stays queued and its stored vector is the 7,000-byte one | M7 |
 | `TestGatePackingSharesFive` | five long records (3 kept, 2 added) at 2,048 bytes all appear, each clipped to its share | M5 |

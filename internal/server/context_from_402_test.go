@@ -9,7 +9,8 @@ import (
 )
 
 // Acceptance 3 (#478): with the meaning gate off, every public-set answer is
-// byte for byte v4.0.2's, with no embedder and with an embedder's ranking.
+// byte for byte v4.0.2's, with no embedder and with an embedder's ranking,
+// in-process and through a started server.
 // The goldens come from v4.0.2's own code (bin/context-golden-4.0.2).
 func TestContextUnchangedFrom402(t *testing.T) {
 	plainBuildOnly(t)
@@ -22,6 +23,18 @@ func TestContextUnchangedFrom402(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) { compareContextGolden(t, c.golden, publicContextAnswers(t, c.answer)) })
 	}
+}
+
+// The same through a started server over MCP, in fresh and started
+// sessions, with no embedder and with the fake as Qwen3: what the server
+// and the embedder client add (a query instruction, the request's shape,
+// the session-start block) is pinned too. Plain build only, in a bin/ci
+// step of its own: about 5,500 calls take minutes, longer under the race
+// detector, and the race steps' other server tests run the same paths.
+func TestContextServerUnchangedFrom402(t *testing.T) {
+	plainBuildOnly(t)
+	t.Run("no embedder", func(t *testing.T) { compareContextGolden(t, goldenServerNone, serverContextAnswers(t, false)) })
+	t.Run("Qwen3", func(t *testing.T) { compareContextGolden(t, goldenServerFakeEmb, serverContextAnswers(t, true)) })
 }
 
 // compareContextGolden fails on every answer whose hash differs from the
