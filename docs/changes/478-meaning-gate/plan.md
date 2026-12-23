@@ -581,7 +581,7 @@ is planted alone, in its own worktree from the PR head.
 | `TestMeaningRankingIsFull` (in-process) | 60 records, built so the 50-record list and the full ranking disagree about place 9; a ranked record of 7,500 bytes counts as having a vector | R14 |
 | `TestGivenKeepTheirPlace` | given records at places 1–3 push a 0.30 pick to place 11, so it isn't kept | R15 |
 | `TestAdditionsExclude` (withdrawn; a second signet); `TestAdditionsExcludeConflicts` (content and move conflicts); `TestMeaningDecide` "a stale vector counts as none". A content head not yet in effect is left out by `RecallableRecordsAll`, unchanged from 4.0.2, with no gate test of its own | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash, and a record of a second signet on the same server, which never reaches this signet's ranking | R13, B16–B19, L3 |
-| `meaningChoose` returns `chooseRanked`'s conflicts unchanged, and packing appends conflict and adopted lines by 4.0.2's code; no separate test was added | conflict and adopted lines equal the gate-off answer's | R30 |
+| `TestConflictsAndAdoptedUnchanged` (conflict lines at every budget 256–4,096 in steps of 128, within the budget; adopted lines) | conflict and adopted lines equal the gate-off answer's | R30 |
 | `TestBudgetProperty` | every budget 256–4,096 in steps, random records: output ≤ budget, ≤ 5 records | B15 |
 | `TestGatePromptCut` | the fake's recorded input is the prefix plus exactly 2,048 bytes; a marker after byte 2,048 is absent | B20 |
 | `TestGemmaRecordTextAndCuts` | the recorded input is `title: none \| text: ` + summary + `\n` + body (a save's body can't be empty, 1–8,192 bytes, so no empty-body case is reachable) | B21 |
