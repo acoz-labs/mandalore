@@ -809,14 +809,22 @@ func TestServersWithAndWithoutABackupOverlap(t *testing.T) {
 	}
 }
 
+// leftoverWALGrowth is how much a reused leftover WAL may grow. Its one
+// known cause is a reader that outlasts a checkpoint, as under the race
+// detector at a high load: the checkpoint then can't restart the WAL, and the
+// next save or two append past its end. That was 280 to 350 KB, about two
+// saves (#449). 1 MiB is about three times that, room for six or so saves,
+// and fixed: it doesn't grow with the writes, so a WAL that keeps growing
+// fails however many saves the test makes.
+const leftoverWALGrowth = 1 << 20
+
 // Acceptance 5's exception: with a backup, and another connection open
 // when the server starts, an oversized WAL a previous version left isn't
 // cut, as only the shipper checkpoints it. The WAL must be reused: it
-// restarts, and grows by less than a quarter of what the writes add to it
-// (a WAL never reused grows by all of it; a reader that outlasts a
-// checkpoint, as under the race detector at a high load, can add a save or
-// two). And the backup must restore every row. A regression guard: main
-// does this; stopping the shipper's checkpoints breaks it.
+// restarts, and grows by at most leftoverWALGrowth (a WAL never reused grows
+// by everything written, about 13 MB here). And the backup must restore
+// every row. A regression guard: main does this; stopping the shipper's
+// checkpoints breaks it.
 func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 	want, leftover := leftoverWALs(t)
 	c := leftover(t)
@@ -894,8 +902,8 @@ func TestLeftoverWALWithABackupIsReusedNotGrown(t *testing.T) {
 	for k, p := range paths {
 		size := fileSize(t, p+"-wal")
 		t.Logf("%s's WAL: %d bytes left, %d after 100 saves and 500 server.db writes, which wrote %d bytes to it; %d restarts", filepath.Base(p), left[k], size, written[k], restarts[k])
-		if left[k] <= leftoverWAL || restarts[k] < 2 || (size-left[k])*4 >= written[k] {
-			t.Errorf("%s's WAL: %d bytes left, %d after writes of %d bytes, %d restarts; want it over %d to begin with, restarted at least twice, and grown by under a quarter of the writes", p, left[k], size, written[k], restarts[k], leftoverWAL)
+		if left[k] <= leftoverWAL || restarts[k] < 2 || size-left[k] > leftoverWALGrowth {
+			t.Errorf("%s's WAL: %d bytes left, %d after writes of %d bytes (grown by %d), %d restarts; want it over %d to begin with, restarted at least twice, and grown by at most %d bytes", p, left[k], size, written[k], size-left[k], restarts[k], leftoverWAL, leftoverWALGrowth)
 		}
 	}
 	live := dumpFile(t, c.Signets[0].Database)

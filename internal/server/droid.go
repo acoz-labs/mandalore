@@ -576,7 +576,13 @@ type walRoom struct {
 
 // wait waits for room before the queue's next read. A count can be wrong
 // once while a commit or restart is being written; it is read again every
-// linkWALPoll, so a wrong one only ends a wait early or late.
+// linkWALPoll, so a wrong one only ends a wait early or late. After a
+// rolled-back transaction that spilled pages to the WAL, the count can stay
+// too high until the next restart (FramesInUse). That never changes the
+// database: it costs at most one wait, which ends after linkWALIdle with
+// nothing committing or at linkWALCap, and then settled skips waits while
+// commits refill the frames up to the stale count, which are within the
+// file's size, so the WAL doesn't grow.
 func (w *walRoom) wait(ctx context.Context) error {
 	n := sqlstore.FramesInUse(w.path)
 	if n <= linkWALFrames || n == w.settled {

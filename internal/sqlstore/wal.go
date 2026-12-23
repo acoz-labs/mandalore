@@ -18,7 +18,12 @@ import (
 // release a lock SQLite holds (#450 was that bug on the database file).
 //
 // A count read while a commit or a restart is being written can be wrong
-// once; callers read again rather than act on one count.
+// once; callers read again rather than act on one count. A count can also
+// stay too high until the next restart: a transaction that spilled pages to
+// the WAL and then rolled back leaves frames with the current salts past the
+// end, and they count until a restart writes new salts or commits pass them.
+// Those frames are within the file's size, so the overcount never hides
+// growth of the file.
 func FramesInUse(path string) int64 {
 	f, err := os.Open(path + "-wal")
 	if err != nil {
