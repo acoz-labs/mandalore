@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,6 +133,16 @@ func TestRequestShapePerModel(t *testing.T) {
 			_, err = c.Embed(ctx, []string{"FAIL-503"})
 			if err == nil || TooLong(err) {
 				t.Fatalf("a 503 read as %v", err)
+			}
+			// A 500 without the refusal's wording isn't too long: only the
+			// message says so (the reviewer's E01b).
+			mode["fail_text"], mode["fail_status"] = "FAIL-500", 500
+			rawMode, _ := json.Marshal(mode)
+			os.WriteFile(filepath.Join(dir, "llama-server.mode"), rawMode, 0o600)
+			_, err = c.Embed(ctx, []string{"FAIL-500"})
+			var status *HTTPError
+			if !errors.As(err, &status) || status.Status != 500 || TooLong(err) {
+				t.Fatalf("a plain 500 read as %v", err)
 			}
 			raw, _ := os.ReadFile(inputs)
 			var got []string

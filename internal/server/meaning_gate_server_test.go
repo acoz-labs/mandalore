@@ -545,26 +545,44 @@ func TestMeaningGateOffByDefault(t *testing.T) {
 }
 
 // The relevance cut is made over every candidate before the session's
-// records are dropped: a weak record cut beside a strong one stays cut when
-// the strong one was already given (#478 rule 1, ruling 3).
+// records are dropped: a weak record (relevance about 1.5, over the absolute
+// floor of 1 but under 0.65 of the strong one's 3.2) is cut beside the
+// strong one, and stays cut once the strong one was given (#478 rule 1,
+// ruling 3; the reviewer's G14).
 func TestRelativeCutBeforeDedup(t *testing.T) {
-	r := newGateRig(t, []gateRecord{
+	records := []gateRecord{
 		{"Cedar raised beds width", "The cedar raised beds are 1.2 m wide and 30 cm deep.", 0.40, ""},
-		{"Cedar offcuts", "Offcuts are kept for kindling.", 0.40, ""},
-	}, nil)
+		{"Raised beds", "The raised beds get compost each spring.", 0.40, ""},
+	}
+	for i := range 30 { // IDF needs a signet of realistic size
+		records = append(records, gateRecord{fmt.Sprintf("Session notes %d", i), "Checked the garden, the shed and the kitchen lights again this year.", 0.05, ""})
+	}
+	r := newGateRig(t, records, nil)
 	r.waitFilled()
 	prompt := "How wide and deep are the cedar raised beds?"
-	if rules := r.rules(prompt); !r.gives(rules, "Cedar raised beds width") || r.gives(rules, "Cedar offcuts") {
-		t.Fatalf("setup: the rules must keep the beds and cut the offcuts:\n%s", rules)
+	packets, _, _, err := recallPrompt(r.g.memory, prompt)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !r.gives(r.rules("Where are the cedar offcuts?"), "Cedar offcuts") {
-		t.Fatal("setup: the offcuts must be recallable")
+	rel := map[string]float64{}
+	for _, p := range packets {
+		got, _ := relevance(p)
+		for _, rec := range p.Current {
+			rel[rec.RecordID] = max(rel[rec.RecordID], got[rec.ID])
+		}
+	}
+	strong, weak := rel[r.ids["Cedar raised beds width"]], rel[r.ids["Raised beds"]]
+	if weak < 1 || weak >= contextRelativeStrength*strong {
+		t.Fatalf("setup: relevance %.3f beside %.3f; the weak one must pass the floor and fall under the relative cut", weak, strong)
+	}
+	if rules := r.rules(prompt); !r.gives(rules, "Cedar raised beds width") || r.gives(rules, "Raised beds:") {
+		t.Fatalf("setup: the rules must keep the width and cut the weak record:\n%s", rules)
 	}
 	r.startSession("cut")
 	if first := r.askIn("cut", prompt); !r.gives(first, "Cedar raised beds width") {
 		t.Fatalf("first answer:\n%s", first)
 	}
-	if again := r.askIn("cut", prompt); r.gives(again, "Cedar offcuts") {
+	if again := r.askIn("cut", prompt); r.gives(again, "Raised beds:") {
 		t.Fatalf("the cut record came back once the strong one was given:\n%s", again)
 	}
 }
@@ -705,24 +723,44 @@ func TestGatePromptCut(t *testing.T) {
 }
 
 // While the first fill runs, with vectors already in the matrix for the
-// prompt's records, a prompt still gets 4.0.2's no-embedder answer, with
-// no fusion (ruling 1; plan R7, B31).
+// prompt's records, a prompt still gets 4.0.2's no-embedder answer: no
+// prompt is embedded, and nothing is fused, though fusion would reorder
+// these picks (ruling 1; plan R7, B31; the reviewer's G24). Fusion weighs
+// keyword ranks far above meaning ranks (k 15 against 60), so it reorders
+// two picks only when the first is missing from meaning's 50-record list:
+// here 52 fillers outscore it, and the second pick ranks first by meaning.
 func TestFallbackWhileFillingDoesNotFuse(t *testing.T) {
-	// Saved in this order, the records are embedded in it: the last one's
-	// request hangs, so the fill never ends during the test.
-	r := newGateRig(t, []gateRecord{
-		{"Cedar raised beds width", "The cedar raised beds are 1.2 m wide and 30 cm deep.", 0.05, ""},
-		{"Cedar raised beds depth", "The cedar raised beds are 30 cm deep.", 0.95, ""},
-		{"Hanging record", "This one never answers.", 0.40, ""},
-	}, map[string]any{"fail_text": "never answers"})
-	eventually(t, 10*time.Second, "two vectors", func() bool { return r.g.matrix.Len() == 2 })
+	records := []gateRecord{
+		{"Cedar bed soil", "The cedar bed soil in each cedar bed is loam.", 0.60, ""},
+		{"Cedar bed width", "The cedar bed width is 1.2 m.", 0.05, ""},
+	}
+	// 52 fillers: with the hanging record, 55 records, embedded two at a
+	// time, so the hanging one's request holds no other record.
+	for i := range 52 {
+		records = append(records, gateRecord{fmt.Sprintf("Session notes %d", i), "Checked the garden, the shed and the kitchen lights again this year.", 0.30, ""})
+	}
+	// Saved last, embedded last: its request hangs, so the fill never ends
+	// during the test.
+	records = append(records, gateRecord{"Hanging record", "This one never answers.", 0.40, ""})
+	r := newGateRig(t, records, map[string]any{"fail_text": "never answers"})
+	eventually(t, 10*time.Second, "every other vector", func() bool { return r.g.matrix.Len() == len(records)-1 })
 	if st := r.g.gateState(); st != "filling" {
 		t.Fatalf("setup: state %s", st)
 	}
-	for _, p := range []string{"How deep are the cedar raised beds?", "How wide and deep are the cedar raised beds?"} {
-		if got, want := r.ask(p), r.rules(p); got != want {
-			t.Fatalf("%q answered\n%s\nwant 4.0.2's\n%s", p, got, want)
-		}
+	prompt := "What about the cedar bed?"
+	rules := r.rules(prompt)
+	width, soil := strings.Index(rules, "- Cedar bed width:"), strings.Index(rules, "- Cedar bed soil:")
+	if width < 0 || soil < width {
+		t.Fatalf("setup: the rules must give the width, then the soil:\n%s", rules)
+	}
+	if got := r.ask(prompt); got != rules {
+		t.Fatalf("answered\n%s\nwant 4.0.2's\n%s", got, rules)
+	}
+	if q := r.sent(embedder.EmbeddingGemma.QueryPrefix); len(q) != 0 {
+		t.Fatalf("a filling fallback embedded the prompt (%d requests)", len(q))
+	}
+	if st := r.status(); st.FellBackBy[fallbackFilling] != 1 {
+		t.Fatalf("prompt_gate: %+v", st)
 	}
 }
 
@@ -758,6 +796,13 @@ func TestAddedPairWithoutTheNewersVector(t *testing.T) {
 			eventually(t, 10*time.Second, "the vectors", func() bool { return r.g.matrix.Len() == want })
 			if tc.mode["refuse_over"] != nil {
 				eventually(t, 10*time.Second, "the newer refused", func() bool { return r.s.refusedRecords(r.g.config.Slug) == 1 })
+			}
+			if tc.mode["fail_text"] != nil {
+				// Waiting, not refused: its request hangs.
+				eventually(t, 10*time.Second, "the newer's request", func() bool { return len(r.sent("blue rubber")) > 0 })
+				if n := r.s.refusedRecords(r.g.config.Slug); n != 0 {
+					t.Fatalf("setup: %d records refused; the newer must be waiting", n)
+				}
 			}
 			if rules := r.rules(prompt); r.gives(rules, "green rubber") {
 				t.Fatalf("setup: the rules must not pick the older record:\n%s", rules)

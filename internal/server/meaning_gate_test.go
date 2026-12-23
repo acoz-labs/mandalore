@@ -201,6 +201,20 @@ func TestMeaningDecide(t *testing.T) {
 				w.newer["o"] = "n"
 			},
 			picks: []string{"o"}, given: []string{"n"}, want: "o"},
+		{name: "pair: the older picked without its newer (cut), the newer with no vector: the older kept alone",
+			setup: func(w *gateWorld) {
+				w.add("n", math.NaN(), "private")
+				w.add("o", 0.40, "private")
+				w.newer["o"] = "n"
+			},
+			picks: []string{"o"}, want: "o"},
+		{name: "pair: the older picked, its newer given and with no vector: the older kept alone",
+			setup: func(w *gateWorld) {
+				w.add("n", math.NaN(), "private")
+				w.add("o", 0.40, "private")
+				w.newer["o"] = "n"
+			},
+			picks: []string{"o"}, given: []string{"n"}, want: "o"},
 		{name: "added pair: the newer just ahead, both counted",
 			setup: func(w *gateWorld) {
 				w.add("o", 0.80, "private")
