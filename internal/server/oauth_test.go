@@ -706,6 +706,10 @@ func TestOwnerPasskeyAndConsentCSRF(t *testing.T) {
 	}
 }
 
+// EnrollOwner stamps a link's expiry with the real clock, as the CLI runs
+// apart from the server, and the server checks it with its own (#460). The
+// test sets the server's clock from the returned expiry, so the two never
+// mix: a link works a second before it expires and is refused at it.
 func TestOwnerEnrollmentLinkIsOneTimeAndExpires(t *testing.T) {
 	e := startOAuth(t, testfixture.NewServerSignet(t, "alpha"))
 	link, expires, err := EnrollOwner(e.config, false)
@@ -713,20 +717,30 @@ func TestOwnerEnrollmentLinkIsOneTimeAndExpires(t *testing.T) {
 		t.Fatalf("link %q expires %s: %v", link, expires, err)
 	}
 	_, token, _ := strings.Cut(link, "#")
+	e.clock.set(expires.Add(-time.Second))
 	resp, begin := e.postJSON(t, e.browser, "/owner/register/begin", map[string]string{"token": token})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(begin)
 	}
 	p := newPasskey(t)
 	if resp, _ := e.postJSON(t, e.browser, "/owner/register/finish?ceremony="+begin["ceremony"].(string), p.create(t, begin["options"].(map[string]any))); resp.StatusCode != http.StatusOK {
-		t.Fatal("registration failed")
+		t.Fatal("registration a second before expiry failed")
 	}
 	if resp, _ := e.postJSON(t, e.browser, "/owner/register/begin", map[string]string{"token": token}); resp.StatusCode != http.StatusForbidden {
 		t.Fatal("enrollment link reused")
 	}
-	link, _, _ = EnrollOwner(e.config, false)
+	link, expires, _ = EnrollOwner(e.config, false)
 	_, token, _ = strings.Cut(link, "#")
-	e.clock.advance(enrollmentTTL + time.Second)
+	// A ceremony begun a second before expiry can't finish at it.
+	e.clock.set(expires.Add(-time.Second))
+	resp, begin = e.postJSON(t, e.browser, "/owner/register/begin", map[string]string{"token": token})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("a link a second before expiry: %v", begin)
+	}
+	e.clock.set(expires)
+	if resp, _ := e.postJSON(t, e.browser, "/owner/register/finish?ceremony="+begin["ceremony"].(string), newPasskey(t).create(t, begin["options"].(map[string]any))); resp.StatusCode != http.StatusForbidden {
+		t.Fatal("registration finished at expiry")
+	}
 	if resp, _ := e.postJSON(t, e.browser, "/owner/register/begin", map[string]string{"token": token}); resp.StatusCode != http.StatusForbidden {
 		t.Fatal("expired enrollment link accepted")
 	}

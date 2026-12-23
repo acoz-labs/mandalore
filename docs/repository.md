@@ -517,9 +517,22 @@ Document any required deviation in `docs/development.md`.
   directly only for a guard that counts rows.
 - An absolute-time assert in `bin/ci`'s plain step for a bound the spec
   doesn't set sits at the edge under load and on real data
-  (`TestLinkHistoryKeepsTheLockShort`'s 40 ms and 100 ms, #407 round 2).
-  Prefer a ratio between history sizes or a count of the rows a read
-  touches, and keep any time assert a loose tripwire.
+  (`TestLinkHistoryKeepsTheLockShort`'s 40 ms and 100 ms, #407 round 2;
+  load 31 took the first past it, #460). Prefer a ratio between history
+  sizes or a count of the rows a read touches, and keep any time assert a
+  loose tripwire. A ratio against no history fails when the history
+  rightly costs something (2,000 link jobs: 10 ms of insert against
+  0.7 ms): compare with a read that load slows alike, measured in turns,
+  each side's best round (#460 compares with a `signet_status` call). To
+  prove a lock is free mid-run, hold the run at a hook (`s.yielded` with
+  `s.lookups` raised) and `TryLock` there.
+- A test that compares a backup's restore with a dump of the live signet
+  takes the dump at each poll, not once after its writes: upkeep goes on
+  writing the signet (the link queue adds jobs for new records about 3 s
+  later), and a restore that has shipped that write never equals the
+  earlier dump. Under load the old one-minute wait failed that way, with
+  the backup complete (#460). Wait on the restored point's progress, not a
+  fixed limit, and fail once it stops moving while the restore differs.
 - A started test server runs every upkeep task once at start, the droid
   queue among them, so a test that counts queued jobs or exercises a
   claim's own queueing uses a server that isn't started, serving

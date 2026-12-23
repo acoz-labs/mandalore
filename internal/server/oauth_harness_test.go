@@ -124,6 +124,12 @@ func (c *clock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+func (c *clock) set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+
 // oauthEnv is a synthetic OAuth server at memory.example.com, reached over a
 // test TLS listener that times each request's handler, with a browser for the
 // owner and an agent client.
