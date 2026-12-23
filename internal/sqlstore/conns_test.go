@@ -885,6 +885,21 @@ func TestCloseWaitsForAConnectionInUse(t *testing.T) {
 
 // failOpen makes the guard's SQLite open fail with cause, after running
 // change once, until restore is called.
+// dropWriter makes the writer pool's next use open a new connection:
+// it interrupts statements until database/sql has dropped the pool's one
+// connection. Under heavy load the statement's deadline can pass before it
+// runs, which drops nothing (#465's rebased receipt, load average 59).
+func dropWriter(t *testing.T, d *DB) {
+	t.Helper()
+	for range 20 {
+		cancelStatement(t, d.Writer)
+		if d.Writer.Stats().OpenConnections == 0 {
+			return
+		}
+	}
+	t.Fatal("20 interrupted statements left the writer's connection in the pool")
+}
+
 func failOpen(t *testing.T, cause error, change func()) (restore func()) {
 	t.Helper()
 	orig := driverOpen
@@ -906,7 +921,7 @@ func failOpen(t *testing.T, cause error, change func()) (restore func()) {
 // the refused start's fifth open). It returns the save's error.
 func failedOpenAfterAWALChange(t *testing.T, d *DB, path string, cause error) error {
 	t.Helper()
-	cancelStatement(t, d.Writer)
+	dropWriter(t, d)
 	restore := failOpen(t, cause, func() {
 		os.Remove(path + "-wal")
 		if err := os.WriteFile(path+"-wal", nil, 0o644); err != nil {
@@ -995,8 +1010,8 @@ func TestAFailedOpensRefusalNamesNoPath(t *testing.T) {
 func TestAFailedOpenWithNothingChangedPassesItsError(t *testing.T) {
 	d, _ := armed(t, false)
 	cause := errors.New("database is locked (5)")
+	dropWriter(t, d)
 	restore := failOpen(t, cause, nil)
-	cancelStatement(t, d.Writer)
 	_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 	restore()
 	if !errors.Is(err, cause) || errors.Is(err, ErrFilesChanged) {
@@ -1047,11 +1062,11 @@ func TestAFailedOpenWithAnUncheckableFileIsNoChange(t *testing.T) {
 	t.Run("lstat seam", func(t *testing.T) {
 		d, _ := armed(t, false)
 		cause := errors.New("disk I/O error (10)")
+		dropWriter(t, d)
 		restore := failOpen(t, cause, func() {
 			lstatFile = func(string) (fileID, error) { return fileID{}, os.ErrPermission }
 		})
 		t.Cleanup(func() { lstatFile = lstatID })
-		cancelStatement(t, d.Writer)
 		_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 		restore()
 		lstatFile = lstatID
@@ -1076,10 +1091,10 @@ func TestAFailedOpenWithAnUncheckableFileIsNoChange(t *testing.T) {
 		if !errors.Is(err, os.ErrPermission) {
 			t.Skipf("lstat with the folder's search permission off: %v, not a permission error (root ignores it); the lstat seam covers this", err)
 		}
+		dropWriter(t, d)
 		var once sync.Once
 		beforeConnect = func() { once.Do(func() { os.Chmod(dir, 0o600) }) }
 		t.Cleanup(func() { beforeConnect = nil })
-		cancelStatement(t, d.Writer)
 		_, err = d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 		beforeConnect = nil
 		if err := os.Chmod(dir, 0o700); err != nil {
@@ -1111,8 +1126,8 @@ func TestAFailedOpenNamesTheDatabaseFilesChange(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, path := armed(t, false)
+			dropWriter(t, d)
 			restore := failOpen(t, errors.New("disk I/O error (522)"), func() { c.change(t, path) })
-			cancelStatement(t, d.Writer)
 			_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 			restore()
 			var fce *FilesChangedError
