@@ -6,12 +6,14 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // Pure Go: every build is CGO_ENABLED=0.
@@ -52,6 +54,12 @@ type DB struct {
 	// combine in either order.
 	wait           time.Duration
 	selfCheckpoint bool
+	// files is the detection Arm starts (#451); nil until then.
+	files *watch
+	// armed is files once it has recorded the identities of the database's
+	// files; from then the pools open a new connection only while the
+	// files at the path are those (guard).
+	armed atomic.Pointer[watch]
 }
 
 const busyTimeout = 5 * time.Second
@@ -67,6 +75,12 @@ const (
 
 func dsn(path string, readOnly bool, wait time.Duration, selfCheckpoint bool) string {
 	q := url.Values{}
+	// Read-write, never create: every caller opens an existing file, and a
+	// connection opened once the live file was deleted or moved would
+	// otherwise make an empty database at the path, which SQLite would pair
+	// with the server's WAL there and checkpoint it into when it closed
+	// (#451 code review H1).
+	q.Set("mode", "rw")
 	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(wait/time.Millisecond))+")")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(FULL)")
@@ -93,20 +107,67 @@ func dsn(path string, readOnly bool, wait time.Duration, selfCheckpoint bool) st
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
 }
 
+// readerConns is the reader pool's size.
+const readerConns = 4
+
 func openPools(path string) (*DB, error) {
-	w, err := sql.Open("sqlite", dsn(path, false, busyTimeout, false))
-	if err != nil {
-		return nil, err
-	}
-	w.SetMaxOpenConns(1)
-	r, err := sql.Open("sqlite", dsn(path, true, busyTimeout, false))
-	if err != nil {
-		w.Close()
-		return nil, err
-	}
-	r.SetMaxOpenConns(4)
-	return &DB{Path: path, Writer: w, Reader: r, wait: busyTimeout}, nil
+	d := &DB{Path: path, wait: busyTimeout}
+	d.Writer = d.pool(dsn(path, false, busyTimeout, false))
+	d.Writer.SetMaxOpenConns(1)
+	d.Reader = d.pool(dsn(path, true, busyTimeout, false))
+	// Arm opens every reader connection and the pool keeps them while they
+	// stay usable. database/sql still drops one the driver reports broken,
+	// as a statement interrupted by its context's end leaves it, and the
+	// guard then decides whether a new one may open (#451).
+	d.Reader.SetMaxOpenConns(readerConns)
+	d.Reader.SetMaxIdleConns(readerConns)
+	return d, nil
 }
+
+// pool opens a pool on d's file whose connections pass the guard.
+func (d *DB) pool(dsn string) *sql.DB {
+	return sql.OpenDB(guard{d: d, dsn: dsn})
+}
+
+// sqliteDriver is the driver registered as "sqlite".
+var sqliteDriver = func() driver.Driver {
+	db, err := sql.Open("sqlite", "")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	return db.Driver()
+}()
+
+// beforeConnect, for tests, runs after the guard's look and before the
+// connection opens.
+var beforeConnect func()
+
+// guard opens a pool's connections. Once the database is armed it refuses a
+// new connection unless the database file, its WAL and its shared-memory
+// file at the path are the ones the server holds open. A connection opened
+// after a WAL was deleted would make a new WAL at the path, fail every read
+// and write through it with a short read, and, closing last, checkpoint that
+// empty WAL instead of the deleted one's saves (#451 code review round 2).
+// It looks with lstat only, before SQLite opens anything; a change between
+// that look and the open isn't seen, which is why the detection connection,
+// never reopened, closes last (Close).
+type guard struct {
+	d   *DB
+	dsn string
+}
+
+func (g guard) Connect(context.Context) (driver.Conn, error) {
+	if w := g.d.armed.Load(); w != nil && !w.atPaths(g.d.Path) {
+		return nil, ErrFilesChanged
+	}
+	if beforeConnect != nil {
+		beforeConnect()
+	}
+	return sqliteDriver.Open(g.dsn)
+}
+
+func (guard) Driver() driver.Driver { return sqliteDriver }
 
 // SetWriteWait replaces the writer pool with one that waits up to wait for
 // another process's write lock, instead of the default 5 s. Call it right
@@ -136,22 +197,30 @@ func (d *DB) SelfCheckpoint() error {
 
 // replaceWriter swaps the writer pool for one opened with dsn.
 func (d *DB) replaceWriter(dsn string) error {
-	w, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return err
-	}
+	w := d.pool(dsn)
 	w.SetMaxOpenConns(1)
 	old := d.Writer
 	d.Writer = w
 	return old.Close()
 }
 
-// Close closes both pools.
+// Close closes both pools, then the detection connection if Arm opened one.
+// That order matters when the WAL was deleted under the server: SQLite
+// copies the deleted WAL into the database only when the last connection to
+// close holds that WAL and can write. The detection connection does: it is
+// opened at arming, writable, and never reopened. A pool connection may have
+// been opened since, by path, onto a new WAL (#451 code review round 2).
 func (d *DB) Close() error {
+	var pools error
 	if d.Writer == nil {
-		return d.Reader.Close()
+		pools = d.Reader.Close()
+	} else {
+		pools = errors.Join(d.Reader.Close(), d.Writer.Close())
 	}
-	return errors.Join(d.Reader.Close(), d.Writer.Close())
+	if d.files != nil {
+		return errors.Join(pools, d.files.close())
+	}
+	return pools
 }
 
 // ErrReadOnly refuses a write through a database opened read-only.

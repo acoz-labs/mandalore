@@ -78,18 +78,21 @@ done
 go mod verify
 git --version
 # internal/server's race run took 514–542 s of Go's 600 s package limit
-# by 3.3.0, so it runs in two halves split on one pattern, -run and
-# -skip, which together run each test once: about 284 s and 257 s on
-# #407's timing run. internal/memory's took 583 s on a busy machine at
-# 3.8.0 and is split the same way (#433). Every other package runs under
-# -race in one step. TestRaceStepSplitsThisPackage in each of the two
-# packages fails if its halves stop matching (#405, #407).
+# by 3.3.0, so it runs in steps split on patterns: -run steps, then a -skip
+# step on a pattern matching all of theirs, which together run each test
+# once. Two halves took about 284 s and 257 s on #407's timing run; #451
+# made it three, after the halves took 583 s and 597 s at load averages of
+# 22 to 58. internal/memory's took 583 s on a busy machine at 3.8.0 and is
+# split in two the same way (#433). Every other package runs under -race in
+# one step. TestRaceStepSplitsThisPackage in each of the two packages fails
+# if its steps stop covering every test once (#405, #407).
 packages=$(go list ./... | grep -vx -e 'github.com/acoz-labs/mandalore/internal/server' -e 'github.com/acoz-labs/mandalore/internal/memory')
 go test -race $packages
 go test -race -run '^Test[A-C]' ./internal/memory/
 go test -race -skip '^Test[A-C]' ./internal/memory/
-go test -race -run '^Test[A-M]' ./internal/server/
-go test -race -skip '^Test[A-M]' ./internal/server/
+go test -race -run '^Test[A-K]' ./internal/server/
+go test -race -run '^Test[L-P]' ./internal/server/
+go test -race -skip '^Test[A-P]' ./internal/server/
 # The race detector slows memory_context several times over; on a plain build
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.

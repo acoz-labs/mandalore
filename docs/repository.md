@@ -204,7 +204,13 @@ Document any required deviation in `docs/development.md`.
   receipt), with other work on the machine, they took 116.0 s and 231.7 s,
   and 447.9 s and 441.4 s; at 4.0.1's acceptance receipt,
   run with no other test run on the machine (#453's addendum), 114.7 s and
-  228.5 s, and 399.1 s and 374.8 s.
+  228.5 s, and 399.1 s and 374.8 s. On #451, with its new tests, `internal/server`'s halves took
+  443.6 s and 399.0 s on the implementer's run and 564.8 s and 388.8 s on the
+  review receipt; a timing run at load averages of 22 to 58 took 583.5 s and
+  596.8 s, so #451 split the step in three (`^Test[A-K]`, `^Test[L-P]`, the
+  rest), about 323 s, 468 s and 387 s in that run. Choose split letters
+  from per-test times (`go test -race -json` on each step), not from one
+  step's total: the two halves' shares swapped between runs.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
@@ -715,6 +721,40 @@ Document any required deviation in `docs/development.md`.
   from #289). Read a database's bytes through SQLite (`sqlite_dbpage`), and
   check locks from another process (`internal/sqlstore/locktest`): a check
   that opens the file in the test process drops the lock itself.
+- To find the files SQLite holds, list the descriptor folder by name
+  (`/dev/fd` on macOS, `/proc/self/fd` on Linux) and name each descriptor with
+  `fcntl F_GETPATH` or `readlink`, taking `fstat` before and after to skip a
+  reused number; never open `/dev/fd/N`, which reopens the database file and
+  drops its locks when closed (#450). `os.ReadDir("/dev/fd")` fails on macOS;
+  use `Open` and `Readdirnames`. A connection that may close last must be able
+  to write: a deleted WAL's saves reach the database only through a writable
+  last close, and a `mode=ro` one drops them (#451).
+- A database/sql pool keeps an idle connection only while the driver says it
+  works: a statement its context's end interrupts leaves a modernc connection
+  unusable (`IsValid`), database/sql drops it, and the next use opens a new
+  one by path, though `SetMaxIdleConns` and an open at start looked like
+  they kept it. After a WAL deletion that connection makes a new WAL; a
+  writer reopened so fails every write and, closing last, checkpoints the
+  new, empty WAL (0 of 11 saves in #451 code review round 2). `sqlstore`'s
+  pools open through a connector that refuses once the files at the paths
+  changed, and the detection connection, never reopened, closes last. A test
+  interrupts a statement with an endless recursive CTE and a 20 ms timeout.
+- A guard against another program's file names the file it guards. #451's
+  first version stopped the backup for any of a database's three files, and a
+  deleted `signet.db` then lost every later save that main's backup kept (5 of
+  25 restored, against 25 of 25): with the database file gone, the server's
+  writes reach no file a restart can read, so the backup is their only copy.
+  A file put at the path is the other way round: SQLite pairs whatever
+  database file is at a path with the `-wal` and `-shm` there, so another
+  program writing the new file writes into the server's WAL. SQLite skips its
+  close checkpoint when the database file has moved or gone
+  (`SQLITE_FCNTL_HAS_MOVED`), leaving the saves in the `-wal` file at the
+  path, and a connection opened without `mode=rw` makes an empty database at
+  a vacated path; `sqlstore`'s connections are `mode=rw` from #451.
+- launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
+  job at once after a SIGTERM, even after `launchctl disable`; check a job's
+  limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`
+  60 from #451.
 
 ## Current delivery
 

@@ -91,6 +91,7 @@ var (
 	errBacklogDropped   = errors.New("backlog over its cap, dropped")
 	errWaitingNewGen    = errors.New("waiting for a new generation after its backlog was dropped")
 	errSealFailing      = errors.New("the stream's newest commits couldn't be sealed")
+	errFilesChanged     = errors.New("the database's files changed under the server")
 	errChangedWhileRead = errors.New("sftp: object changed while read")
 	errNoSFTP           = errors.New("the server refused the sftp subsystem")
 )
@@ -204,6 +205,8 @@ func classify(err error) (class, detail string) {
 		return ClassLocal, "object over the limit"
 	case errors.Is(err, errSealFailing):
 		return ClassLocal, "seal failing"
+	case errors.Is(err, errFilesChanged):
+		return ClassLocal, "database files changed"
 	case errors.Is(err, errBacklogDropped):
 		return ClassBacklog, "backlog dropped"
 	case errors.Is(err, errWaitingNewGen):

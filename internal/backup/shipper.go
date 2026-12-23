@@ -30,6 +30,20 @@ type Source struct {
 	// Newest reads the newest write inside the shipper's lock: a signet's
 	// newest writes row. Nil for server.db, which has none.
 	Newest func(ctx context.Context, tx *sql.Tx) (id string, at int64, err error)
+	// Files guards the database's files (#451). Verify reports when the WAL
+	// or shared-memory file at its path is no longer the one the server
+	// holds open, given the -wal the shipper opened or nil. The shipper asks
+	// under the write lock before it reads the WAL by path, and again for
+	// each WAL file it opens, so it never seals another process's WAL into
+	// the server's generation. DatabaseStamp is the size and time of the
+	// database file the server holds, read without its path, so a database
+	// file deleted under the server doesn't stop the backup, which then
+	// holds the only other copy of the saves made since. Nil checks nothing
+	// and reads the path.
+	Files interface {
+		Verify(wal *os.File) error
+		DatabaseStamp() (size, modTime int64, err error)
+	}
 }
 
 // Shipper backs up one stream. Its rules (docs/changes/283-sqlite-storage
@@ -96,8 +110,14 @@ type fileStamp struct {
 	modTime int64
 }
 
-func stamp(path string) (fileStamp, error) {
-	info, err := os.Stat(path)
+// stamp reads the database file's stamp: the file the server holds, when
+// Files can say, or the one at the path.
+func (s *Shipper) stamp() (fileStamp, error) {
+	if s.src.Files != nil {
+		size, mod, err := s.src.Files.DatabaseStamp()
+		return fileStamp{size, mod}, err
+	}
+	info, err := os.Stat(s.src.Path)
 	if err != nil {
 		return fileStamp{}, err
 	}
@@ -155,6 +175,7 @@ func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now fu
 		return nil, err
 	}
 	q := url.Values{}
+	q.Set("mode", "rw") // never create a database at a vacated path (#451)
 	q.Add("_pragma", "busy_timeout(0)")
 	q.Add("_pragma", "wal_autocheckpoint(0)")
 	ckpt, err := sql.Open("sqlite", "file:"+(&url.URL{Path: src.Path}).EscapedPath()+"?"+q.Encode())
@@ -168,6 +189,19 @@ func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now fu
 		return nil, err
 	}
 	pinDB.SetMaxOpenConns(1)
+	// Both connections open now, while the files at the path are the
+	// server's, and their pools keep them: opened later, after a database
+	// file was replaced, either would pair the new file with the server's
+	// WAL (#451). Defence in depth: every use already follows a passing
+	// verify under the write lock, which refuses another file at the path.
+	for _, db := range []*sql.DB{ckpt, pinDB} {
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
+			ckpt.Close()
+			pinDB.Close()
+			return nil, err
+		}
+	}
 	return &Shipper{cfg: cfg, keys: keys, state: state, src: src, now: now, cap: cfg.spoolCap(), ckpt: ckpt, pinDB: pinDB}, nil
 }
 
@@ -255,7 +289,21 @@ func (s *Shipper) locked(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		defer func() { lockHeld(time.Since(start)) }()
 	}
 	defer tx.Rollback()
+	if err := s.verify(nil); err != nil {
+		return err
+	}
 	return fn(tx)
+}
+
+// verify refuses work on a database whose files changed under the server.
+func (s *Shipper) verify(wal *os.File) error {
+	if s.src.Files == nil {
+		return nil
+	}
+	if err := s.src.Files.Verify(wal); err != nil {
+		return fmt.Errorf("%w: %w", errFilesChanged, err)
+	}
+	return nil
 }
 
 // checkpoint runs a PASSIVE checkpoint on the dedicated connection. The
@@ -304,7 +352,7 @@ func (s *Shipper) Start(ctx context.Context) error {
 			if err != nil || !complete {
 				return err
 			}
-			if pos, err = walEnd(s.src.Path + "-wal"); err != nil {
+			if pos, err = s.walEnd(s.src.Path + "-wal"); err != nil {
 				return err
 			}
 			h = Header{Stream: s.src.Stream, Generation: newGeneration(s.now()), Seq: 0, Kind: KindSnapshot, Prev: zeroHash,
@@ -312,7 +360,7 @@ func (s *Shipper) Start(ctx context.Context) error {
 			if err := s.newest(ctx, tx, &h); err != nil {
 				return err
 			}
-			if mark, err = stamp(s.src.Path); err != nil {
+			if mark, err = s.stamp(); err != nil {
 				return err
 			}
 			if err := s.renewPin(ctx); err != nil {
@@ -358,7 +406,7 @@ func (s *Shipper) Start(ctx context.Context) error {
 
 // walEnd is the position at the end of a WAL that has just been fully
 // checkpointed: its salts and committed frame count.
-func walEnd(path string) (walPosition, error) {
+func (s *Shipper) walEnd(path string) (walPosition, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return walPosition{}, nil
@@ -366,15 +414,18 @@ func walEnd(path string) (walPosition, error) {
 	if err != nil {
 		return walPosition{}, err
 	}
+	defer f.Close()
+	if err := s.verify(f); err != nil {
+		return walPosition{}, err
+	}
 	h, err := readWALHeader(f)
-	f.Close()
 	if errors.Is(err, errNoWAL) {
 		return walPosition{}, nil
 	}
 	if err != nil {
 		return walPosition{}, err
 	}
-	frames, ck, err := readCommitted(path, h, 0, h.Checksum)
+	frames, ck, err := readCommitted(f, h, 0, h.Checksum)
 	if err != nil {
 		return walPosition{}, err
 	}
@@ -431,7 +482,7 @@ func (s *Shipper) Checkpoint(ctx context.Context) (bool, error) {
 			return err
 		}
 		s.marked = true
-		if s.markedFile, err = stamp(s.src.Path); err != nil {
+		if s.markedFile, err = s.stamp(); err != nil {
 			return err
 		}
 		return s.renewPin(ctx)
@@ -459,7 +510,7 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 		if !s.marked {
 			return 0, s.pos.Frame > 0, nil
 		}
-		now, err := stamp(s.src.Path)
+		now, err := s.stamp()
 		if err != nil {
 			return 0, false, err
 		}
@@ -472,9 +523,12 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
+	defer f.Close()
+	if err := s.verify(f); err != nil {
+		return 0, false, err
+	}
 	h, err := readWALHeader(f)
 	info, statErr := f.Stat()
-	f.Close()
 	if errors.Is(err, errNoWAL) {
 		return gone()
 	}
@@ -498,7 +552,7 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	case s.marked:
 		// A restart after our complete checkpoint continues the generation,
 		// but only if nothing else has checkpointed into the file since.
-		now, err := stamp(s.src.Path)
+		now, err := s.stamp()
 		if err != nil {
 			return 0, false, err
 		}
@@ -509,7 +563,7 @@ func (s *Shipper) sealNew(ctx context.Context, tx *sql.Tx) (int, bool, error) {
 	default:
 		return 0, true, nil
 	}
-	frames, ck, err := readCommitted(path, h, after, from)
+	frames, ck, err := readCommitted(f, h, after, from)
 	if err != nil {
 		return 0, false, err
 	}
@@ -693,13 +747,17 @@ func (s *Shipper) setState(ctx context.Context, dest, state string, seq *uint64,
 }
 
 // MarkFailing records every destination of the stream as failing, for a
-// seal or snapshot that failed: nothing new reaches any destination until
+// seal or snapshot that failed with cause: nothing new reaches any destination until
 // the stream seals again, and an upload of what is already spooled must
 // not report it shipped meanwhile.
-func (s *Shipper) MarkFailing(ctx context.Context) error {
+func (s *Shipper) MarkFailing(ctx context.Context, cause error) error {
+	failure := errSealFailing
+	if errors.Is(cause, errFilesChanged) {
+		failure = errFilesChanged
+	}
 	var errs []error
 	for _, d := range s.cfg.Destinations {
-		s.recordFailure(newFailure(d, errSealFailing))
+		s.recordFailure(newFailure(d, failure))
 		errs = append(errs, s.setState(ctx, d.Name, "failing", nil, false))
 	}
 	return errors.Join(errs...)

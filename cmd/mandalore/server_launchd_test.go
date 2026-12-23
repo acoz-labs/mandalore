@@ -97,6 +97,10 @@ func TestLaunchdInstallPrintsAsksThenLoads(t *testing.T) {
 	if err != nil || !strings.Contains(shown, string(written)) {
 		t.Fatal("installed plist differs from the one shown", err)
 	}
+	// launchd waits 60 seconds for a clean stop, not its default 5 (#451).
+	if !strings.Contains(string(written), "<key>ExitTimeOut</key>\n\t<integer>60</integer>") {
+		t.Fatalf("the plist sets no 60-second ExitTimeOut:\n%s", written)
+	}
 	if info, _ := os.Stat(plist); info.Mode().Perm() != 0644 {
 		t.Fatal("plist mode", info.Mode())
 	}

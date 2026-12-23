@@ -17,6 +17,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 )
 
@@ -109,6 +110,9 @@ const (
 // daily and at every server start.
 const taskDatabaseCheck = "database check"
 
+// taskBackup checks each stream's backup against the thresholds.
+const taskBackup = "backup"
+
 // adoptionRunDays is how long ended adoption runs are kept; each source's
 // latest ended run stays whatever its age.
 const adoptionRunDays = 90
@@ -168,8 +172,12 @@ func (s *Server) tasks() []upkeep.Task {
 			return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("pruned %d adoption runs older than %d days, keeping each source's latest", n, adoptionRunDays)}
 		})
 		add(taskAdoptionSources, slug, time.Minute, false, func(context.Context) *upkeep.Result { return s.adoptionHealth(g, store) })
+		add(taskDatabaseFiles, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, slug) })
 		path := g.config.Database
 		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
+			if s.filesChanged(slug) {
+				return filesSkip
+			}
 			c, err := memory.CheckDB(path)
 			switch {
 			case err != nil:
@@ -226,6 +234,7 @@ func (s *Server) tasks() []upkeep.Task {
 		})
 	}
 	add("disk space", server, hourly, false, func(context.Context) *upkeep.Result { return s.diskHealth() })
+	add(taskDatabaseFiles, server, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, server) })
 	add("embedder", server, time.Minute, false, func(ctx context.Context) *upkeep.Result {
 		return embedderHealth(s.embed.Status(), s.now(), s.embedBacklog(ctx), s.unembeddableCount())
 	})
@@ -244,6 +253,9 @@ func (s *Server) tasks() []upkeep.Task {
 		add(taskDrill, st.name, weekly, true, func(ctx context.Context) *upkeep.Result {
 			// Each destination's drill records its own health; this result
 			// sums them up, and a failure retries within the hour.
+			if s.filesChanged(st.name) {
+				return filesSkip
+			}
 			failed := 0
 			for _, d := range s.config.Backup.Destinations {
 				if !backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet, 0).OK {
@@ -255,7 +267,7 @@ func (s *Server) tasks() []upkeep.Task {
 			}
 			return &upkeep.Result{State: serverdb.HealthOK, Message: "every destination passed the drill"}
 		})
-		add("backup", st.name, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.backupHealth(ctx, st.name) })
+		add(taskBackup, st.name, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.backupHealth(ctx, st.name) })
 	}
 	return out
 }
@@ -419,6 +431,14 @@ func (s *Server) backupHealth(ctx context.Context, stream string) *upkeep.Result
 		return &upkeep.Result{State: serverdb.HealthFail, Message: "backup state unreadable"}
 	}
 	defer rows.Close()
+	// A WAL or shared-memory file that changed under the server, or another
+	// file at the database's path, stops the shipper, so the backup can't be
+	// current (#451). A database file deleted or moved doesn't: the backup
+	// keeps shipping, and this check is how the owner sees it current before
+	// a restore.
+	if file, stopped := s.backupStopped(stream); stopped {
+		return &upkeep.Result{State: serverdb.HealthFail, Message: backupStoppedMessage(file)}
+	}
 	worst := &upkeep.Result{State: serverdb.HealthOK, Message: "every destination is current"}
 	set := func(state, msg string) {
 		if state == serverdb.HealthFail || worst.State == serverdb.HealthOK {
@@ -659,4 +679,17 @@ func (s *Server) adoptionHealth(g *signet, store *memory.Store) *upkeep.Result {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("%s last %d runs; signet_status lists each source's last run", what, adoptionFailRuns)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: fmt.Sprintf("no canon source has failed its last %d runs", adoptionFailRuns)}
+}
+
+// backupStoppedMessage is the backup check's message once the shipper
+// refuses the database's files, naming the file that stopped it.
+func backupStoppedMessage(file string) string {
+	cause := "the server can no longer check that the database's files are its own"
+	switch file {
+	case sqlstore.FileDatabase:
+		cause = "another file is, or was, at the database file's path"
+	case sqlstore.FileWAL, sqlstore.FileSHM:
+		cause = "the database's " + file + " changed under the server"
+	}
+	return "the backup isn't current and has stopped: " + cause + "; see the database files check"
 }
