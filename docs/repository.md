@@ -155,7 +155,7 @@ Document any required deviation in `docs/development.md`.
   the saves, and only a deletion was tested (#470). A narrowed claim that a
   current page repeats is corrected there too, or accepted by the reviewer
   with the issue that will correct it and named in the release record
-  (`docs/server.md`'s startup refusal waits for #465).
+  (`docs/server.md`'s startup refusal waited for #465).
   Plan the post-publication record (doc pointers) as its own contributor PR.
 - Any new public OAuth or HTTP path joins the live Cloudflare WAF path
   allowlist at rollout. Put that step in the release notes for the owner.
