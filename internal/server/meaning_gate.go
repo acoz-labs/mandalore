@@ -116,14 +116,14 @@ func distinctWords(prompt string) int {
 // gives, kept then added, and why, for the replay.
 type meaningDecision struct {
 	Records []memory.Revision
-	Kept    []meaningOutcome
-	Added   []meaningOutcome
+	Kept    []MeaningOutcome
+	Added   []MeaningOutcome
 	Long    bool
 }
 
-// meaningOutcome is one record the gate kept or added: its score and place
+// MeaningOutcome is one record the gate kept, added or was given: its score and place
 // in the ranking (0 and false without a vector), and the pair it came with.
-type meaningOutcome struct {
+type MeaningOutcome struct {
 	RecordID  string  `json:"record_id"`
 	Score     float64 `json:"score"`
 	Place     int     `json:"place"`
@@ -143,9 +143,9 @@ type meaningOutcome struct {
 func meaningDecide(picks []memory.Revision, newer map[string]memory.Revision, rank meaningRanking, given func(revisionID string) bool, long bool) meaningDecision {
 	d := meaningDecision{Long: long}
 	in := map[string]bool{} // record IDs given by the gate
-	outcome := func(r memory.Revision, withNewer bool) meaningOutcome {
+	outcome := func(r memory.Revision, withNewer bool) MeaningOutcome {
 		c, ok := rank.byRecord[r.RecordID]
-		return meaningOutcome{RecordID: r.RecordID, Score: c.score, Place: c.place, HasVector: ok, WithNewer: withNewer}
+		return MeaningOutcome{RecordID: r.RecordID, Score: c.score, Place: c.place, HasVector: ok, WithNewer: withNewer}
 	}
 	passes := func(r memory.Revision) bool {
 		c, ok := rank.byRecord[r.RecordID]

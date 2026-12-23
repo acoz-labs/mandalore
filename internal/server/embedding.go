@@ -556,6 +556,9 @@ func (s *Server) indexUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 		g.matrix.EndReload()
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the search index was checked, but vectors couldn't be reloaded"}
 	}
+	if hook := s.reloading.Load(); hook != nil {
+		(*hook)()
+	}
 	g.matrix.Replace(fresh)
 	if rebuilt {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("the search index differed from history (%d pieces) and was rebuilt", len(diffs))}

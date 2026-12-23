@@ -179,3 +179,41 @@ func fakeClient(t *testing.T, dir string, m Model, mode map[string]any) (*Client
 	}
 	return s.Client(), s.Stop
 }
+
+// A reload swaps a fresh matrix in whole: until Replace a search sees the
+// old vectors, and Sets and Removes made meanwhile survive the swap; a
+// failed reload (EndReload) keeps the matrix and stops the log (#478).
+func TestMatrixReplaceKeepsChangesMadeMeanwhile(t *testing.T) {
+	vec := func(i int) []float32 { v := make([]float32, 4); v[i] = 1; return v }
+	q := vec(0)
+	m := NewMatrix(4)
+	m.Set("a", "sha-a", "", vec(0))
+	m.Set("b", "sha-b", "", vec(1))
+	m.BeginReload()
+	fresh := NewMatrix(4)
+	fresh.Set("a", "sha-a", "", vec(0))
+	fresh.Set("b", "sha-b", "", vec(1))
+	fresh.Set("d", "sha-d", "", vec(0))
+	m.Set("b", "sha-b2", "", vec(0)) // the worker re-embeds b
+	m.Set("c", "sha-c", "", vec(0))  // and embeds a new c
+	m.Remove("a")                    // and a goes
+	if _, _, ok := m.Score(q, "d"); ok {
+		t.Fatal("the fresh matrix showed before Replace")
+	}
+	m.Replace(fresh)
+	for id, want := range map[string]string{"b": "sha-b2", "c": "sha-c", "d": "sha-d"} {
+		if s, sha, ok := m.Score(q, id); !ok || sha != want || s < 0.99 {
+			t.Errorf("%s: %v %q %v, want %q at 1", id, s, sha, ok, want)
+		}
+	}
+	if _, _, ok := m.Score(q, "a"); ok || m.Len() != 3 {
+		t.Errorf("after Replace: a present %v, %d vectors", ok, m.Len())
+	}
+	m.BeginReload()
+	m.Set("e", "sha-e", "", vec(2))
+	m.EndReload()
+	m.Replace(NewMatrix(4))
+	if m.Len() != 0 {
+		t.Errorf("a Set before EndReload was replayed: %d vectors", m.Len())
+	}
+}

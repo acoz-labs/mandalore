@@ -71,9 +71,12 @@ type Server struct {
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. yielded is a test hook, called while it waits.
-	embed     *embedder.Supervisor
-	lookups   atomic.Int64
-	yielded   func()
+	embed   *embedder.Supervisor
+	lookups atomic.Int64
+	yielded func()
+	// reloading is a test hook, called in index upkeep between loading a
+	// signet's fresh matrix and swapping it in.
+	reloading atomic.Pointer[func()]
 	embedding sync.WaitGroup
 	// extractor extracts attachment and chain-code text in a bounded child.
 	extractor *extract.Runner

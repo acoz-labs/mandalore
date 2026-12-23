@@ -29,6 +29,9 @@ const evalUsage = "eval requires --set FILE or --signet DATABASE, and --out DIR;
 // outside any Git repository (docs/design/3.0/02-retrieval.md). The output
 // carries no prompt text, and stdout only where it went and which sets ran.
 func runEval(args []string, out io.Writer) int {
+	if len(args) > 0 && args[0] == "replay" {
+		return runReplay(args[1:], out)
+	}
 	f := flag.NewFlagSet("eval", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	setPath := f.String("set", "", "Evaluation set file")

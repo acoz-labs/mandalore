@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -38,6 +41,9 @@ type gateRig struct {
 	axis    int
 	ids     map[string]string // summary → record ID
 	saves   int
+	config  Config
+	stop    func()
+	logs    *syncBuffer
 }
 
 type gateRecord struct {
@@ -96,13 +102,32 @@ func newEmbedRig(t *testing.T, gemma bool, records []gateRecord, mode map[string
 	for _, f := range tweak {
 		f(&c)
 	}
-	s, h, _ := startServer(t, c)
-	r.s = s
-	for _, g := range s.signets {
-		r.g = g
-	}
-	r.session = connect(t, h, "/mcp", writeToken)
+	r.start(c)
 	return r
+}
+
+func (r *gateRig) start(c Config) {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	s, h, logs := startServerUntil(r.t, ctx, c)
+	r.s, r.config, r.logs = s, c, logs
+	r.stop = func() { cancel(); s.wait(); s.Close() }
+	// The rig's signet is the first; a test may add others.
+	path := c.mcpPath(c.Signets[0].Slug)
+	r.g = s.signets[path]
+	r.session = connect(r.t, h, path, writeToken)
+}
+
+// restart stops the server and starts a new one on the same signet and
+// state directory, its configuration changed by tweak.
+func (r *gateRig) restart(tweak ...func(*Config)) {
+	r.t.Helper()
+	r.stop()
+	c := r.config
+	for _, f := range tweak {
+		f(&c)
+	}
+	r.start(c)
 }
 
 // recordText is what the model is given for a short record: under
@@ -741,5 +766,80 @@ func TestAddedPairWithoutTheNewersVector(t *testing.T) {
 				t.Fatalf("the newer isn't ahead of the older:\n%s", text)
 			}
 		})
+	}
+}
+
+// The replay's decision is the server's: the same kept and added records,
+// in the same order, for the same prompt and given records, whether it
+// reuses the stored vectors or embeds the signet afresh (#478 offline
+// replay; plan R32).
+func TestReplayMatchesTheServer(t *testing.T) {
+	r := newGateRig(t, []gateRecord{
+		{"Cedar raised beds", "The garden beds are cedar, 1.2 m wide.", 0.40, ""},
+		{"Cedar shed roof", "The shed roof is cedar shingle.", 0.10, ""},
+		{"Watering schedule", "Drip lines run at dawn in summer.", 0.62, ""},
+		{"Kettle descaling", "Citric acid on the first Sunday.", 0.55, ""},
+		{"Seed order", "Tomato seeds are ordered in February.", 0.57, ""},
+		{"Bike tyres", "The road bike's tyres run at 6 bar.", 0.56, ""},
+		{"Secret gate code", "The side gate code is synthetic.", 0.90, "sensitive"},
+	}, nil)
+	r.waitFilled()
+	prompt := "What is made of cedar?"
+	// The first answer gives the kettle record and adds the two best
+	// (watering, seeds); the second must add the bike record instead.
+	r.startSession("replay")
+	if first := r.askIn("replay", "When is the kettle descaling done?"); !r.gives(first, "Kettle descaling") {
+		t.Fatalf("setup: the kettle record must be given first:\n%s", first)
+	}
+	text := r.askIn("replay", prompt)
+	var served []string
+	for _, line := range strings.Split(text, "\n") {
+		for summary, id := range r.ids {
+			if strings.HasPrefix(line, "- "+summary+":") {
+				served = append(served, id)
+			}
+		}
+	}
+	if len(served) != 2 || served[1] != r.ids["Bike tyres"] {
+		t.Fatalf("setup: the server gave too little to compare (%v):\n%s", served, text)
+	}
+	check := func(name string, m *memory.Service) {
+		rp, err := ReplayPrompt(context.Background(), m, r.s.embed.Client(), r.s.embed.Version(), prompt,
+			[]string{r.ids["Kettle descaling"], r.ids["Watering schedule"], r.ids["Seed order"]})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var replayed []string
+		for _, o := range append(rp.Kept, rp.Added...) {
+			replayed = append(replayed, o.RecordID)
+		}
+		if strings.Join(replayed, " ") != strings.Join(served, " ") || rp.Fallback != "" {
+			t.Fatalf("%s: replayed %v (fallback %q), the server gave %v", name, replayed, rp.Fallback, served)
+		}
+	}
+	check("stored vectors", r.g.memory)
+	// A copy with no stored vectors: the replay embeds every piece itself.
+	store, _ := r.g.memory.Store()
+	copyPath := filepath.Join(t.TempDir(), "signet.db")
+	if _, err := store.DB().Writer().Exec("VACUUM INTO ?", copyPath); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", copyPath)
+	if err == nil {
+		_, err = raw.Exec("DELETE FROM embeddings")
+		raw.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := memory.OpenReadOnlyServiceDB(copyPath, memory.DBOptions{LocalDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	before := len(r.sent(embedder.EmbeddingGemma.RecordPrefix))
+	check("embedded afresh", m)
+	if after := len(r.sent(embedder.EmbeddingGemma.RecordPrefix)); after-before != len(r.ids) {
+		t.Fatalf("the replay embedded %d records afresh, want %d", after-before, len(r.ids))
 	}
 }

@@ -424,7 +424,9 @@ whose hash matches, embeds the rest with the supervised model, and prints JSON:
 
 It runs `meaningDecide`, with prompt and scores computed by the same code as
 the server. It never reads the given signet in place: it opens it read-only
-(`mode=ro`), so a leftover `-wal` never changes the given file, copies it with
+(`mode=ro`), so a leftover `-wal` never changes the given file (with no
+`-wal` beside it, also `immutable=1`, so SQLite creates no `-wal` or `-shm`
+there), copies it with
 SQLite's `VACUUM INTO` into a private 0700 temporary directory, works only on
 that copy, and removes it at the end (plan review, low). The replay test
 includes a signet with a leftover WAL and checks the given files' bytes are
