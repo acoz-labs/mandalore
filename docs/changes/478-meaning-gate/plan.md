@@ -78,10 +78,12 @@ gate can't run, a prompt gets exactly 4.0.2's output.
      the newer.
    - *Pairs among additions (ruling M3).* An added older record brings its
      newer one just ahead of it. Both count toward the 2 additions and the 5 in
-     all. The older one isn't added, and nor is the newer, when:
-     - they don't both fit;
-     - the newer was already given to the session;
-     - the newer is labelled `sensitive` or `restricted`.
+     all. The older one isn't added when:
+     - they don't both fit. Then only the older is dropped: the newer is
+       judged alone by rule 2 on its own score, in its own place in the
+       ranking (plan review, low);
+     - the newer was already given to the session, or is labelled `sensitive`
+       or `restricted`. Then neither is added.
 
      Only the pair data today's recall already returns is used, with no new
      lookup. An addition whose pair isn't known from recall counts as a single
@@ -191,11 +193,23 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
    to 7,000 bytes first, at a rune boundary, with the prefix counted. A shorter
    text is sent whole, and nothing longer is ever sent. It is cut to 4,000
    bytes, then 2,500, only when llama-server answers that the input is too
-   long for its context. A timeout, a lost connection, or a 5xx without that
-   answer leaves the item queued, as a failed batch is today, and the next try
-   starts again at 7,000. If 2,500 bytes is refused as too long, the item is
+   long for its context. If 2,500 bytes is refused as too long, the item is
    parked. Any other 4xx on an item sent alone, while health answers, parks it
-   as today, so one bad item can't stall the queue.
+   as today.
+
+   *A failure that isn't a refusal (plan review, medium).* A timeout, a lost
+   connection, or a 5xx without the too-long answer, on an item sent alone
+   while health answers, holds the item: it stays queued for a later pass and
+   the next try starts again at 7,000, while the rest of its batch is stored.
+   After 3 such failures in a row the item is parked and counts as refused, so
+   an item that always fails can't stall the queue. A success clears the
+   count. If health doesn't answer, the batch stays queued as today.
+   Qwen's parking is unchanged: under Qwen an item that fails alone, while
+   health answers, is parked at once, whatever the failure.
+
+   Journal pieces under gemma get the record prefix and the same cuts, on
+   their `EmbedText` text (they have no summary and body pair). Their refusals
+   don't count as refused records.
 
 ### Mechanics
 
@@ -323,17 +337,26 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
 - **Embedding client (`client.go`).** The client carries its model's settings.
   - `unit()` checks the model's dimension count.
   - `Query` adds the model's query prefix.
-  - New `EmbedRecords` adds the record prefix and cuts the prefixed text to
+  - The model's `ItemText` (`models.go`) adds the record prefix and cuts it to
     7,000 bytes. Only llama-server's too-long refusal sends it again at 4,000,
     then 2,500; refused at 2,500, it's parked. The client recognises that
-    refusal by its error body. The exact b12909 form is confirmed against the
-    real binary in the real-model check, and the fake answers with the same
-    body. Timeouts, lost connections and other 5xx return an error, so the
-    batch stays queued. There's no `/tokenize` call.
+    refusal by its error body, whatever the status: b12909 answers HTTP 500,
+    type `server_error`, message `input (N tokens) is too large to process.
+    increase the physical batch size (current batch size: 2048)` (checked
+    against the real binary: 2,048 tokens pass, 2,058 are refused). The
+    client matches the message's start, `input (N tokens) is too large to
+    process`, or the type `exceed_context_size_error`. The real-model check
+    asserts that wording against the real binary, so a llama.cpp bump that
+    changes it fails a test; the fake answers with the same body. Other
+    failures are held and retried as rule 5 says. There's no `/tokenize`
+    call.
 - **Supervisor (`supervisor.go`).** `args()` take pooling, context and batch
-  sizes from the entry. gemma runs with `--pooling mean --ctx-size 6144
-  --parallel 3 --batch-size 2048 --ubatch-size 2048`. Qwen's argument list
-  stays as it is.
+  sizes from the entry. gemma runs with `--pooling mean --ctx-size 8192
+  --parallel 4 --batch-size 2048 --ubatch-size 2048`: b12909 aborts at start
+  with gemma and `--parallel 3` (a `GGML_ASSERT` in pooling), while 1, 2 and 4
+  slots work (the requester accepted 4 slots; their check over 12,660 pairs
+  found a largest score difference of 0.0001). Qwen's argument list stays as
+  it is.
 - **Vector matrix (`matrix.go`).** `NewMatrix(dims)` replaces the global length.
 - **Fake llama-server for tests (`fakeembed`, `embedtest`).** New mode fields:
   - `dims`;
@@ -342,7 +365,9 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
   - `slow_start_ms`;
   - `refuse_over`: answer an input longer than this many bytes with
     llama-server's too-long error body;
-  - `fail_once`: time out, or answer 503, on the first request only;
+  - `fail_text`, `fail_status`, `fail_times`: a request with an input
+    containing the text fails, the given number of times (0: always), with
+    the status, by closing the connection (-1), or by hanging (0);
   - `inputs`: each received input is appended to a file, so tests can read the
     exact text sent.
 
@@ -372,7 +397,7 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
   reason, in place of today's fusion scores.
 - **Embedding worker and vector storage (`embedding.go`).**
   - Dimensions come from the model when vectors are encoded and decoded.
-  - The worker calls `EmbedRecords` for every piece under gemma. The stored
+  - The worker sends every piece under gemma through `ItemText`. The stored
     `content_sha256` stays `EmbedText`'s hash.
   - The fill set is tracked in the worker.
   - The nightly reload swaps in a new matrix.
@@ -393,9 +418,12 @@ whose hash matches, embeds the rest with the supervised model, and prints JSON:
 - any fallback reason.
 
 It runs `meaningDecide`, with prompt and scores computed by the same code as
-the server. It never reads the given signet in place: it first copies it with
+the server. It never reads the given signet in place: it opens it read-only
+(`mode=ro`), so a leftover `-wal` never changes the given file, copies it with
 SQLite's `VACUUM INTO` into a private 0700 temporary directory, works only on
-that copy, and removes it at the end. Its supervised llama-server's socket is
+that copy, and removes it at the end (plan review, low). The replay test
+includes a signet with a leftover WAL and checks the given files' bytes are
+unchanged. Its supervised llama-server's socket is
 in that directory too, under a short path. It writes to stdout only, and
 refuses an `--out` inside a Git worktree, as `eval` does.
 
@@ -406,7 +434,7 @@ refuses an `--out` inside a Git worktree, as `eval` does.
 - **`bin/context-golden-4.0.2` (new).** Records the byte-identity goldens from
   v4.0.2's own code in a temporary worktree, as `bin/eval-baseline` does. Two
   files: `internal/server/testdata/context-from-4.0.2-none.golden` and
-  `…-qwen.golden`.
+  `…-ranked.golden` (Byte identity, below).
 - **`bin/rollback-check-4.0.2` (new).** Builds a signet with gemma vectors with
   this tree, then opens and uses it with v4.0.2's code (Rollback).
 - **New test files:**
@@ -471,12 +499,15 @@ Each step leaves `bin/ci` green.
 - **A failure read as "too long".** A shorter cut would leave nothing visible:
   the search entry and stored text hash look the same. So only llama-server's
   too-long answer shortens the cut. Timeouts, lost connections and other 5xx
-  leave the item queued, and a test with `fail_once` pins that. The real-model
-  check records b12909's too-long body and embeds records needing each cut.
+  hold the item, and tests pin that (an item that always fails is parked
+  after 3; one that fails twice is embedded whole). The real-model check
+  asserts b12909's too-long wording and embeds records needing each cut.
 - **gemma's vectors differ from the replay's.** The real-model check compares
-  the server's cosines with `llama-embedding` (b12909, mean pooling,
-  normalised) on the same texts, to within 1e-4. The requester's
-  record-by-record replay is the final check.
+  the server's cosines with llama-server's own `/v1/embeddings` answer (b12909,
+  mean pooling, normalised) on hand-built prefixed texts, to within 2e-4. The
+  macOS b12909 release ships no `llama-embedding`. The requester's
+  record-by-record replay is the final check; there a threshold flip counts as
+  a mismatch only when the score is more than 0.0002 from the bar.
 - **The race step.** The `internal/server` race parts run about 280–320 s of
   600 s. New tests use the fake, few servers and no sleeps. I read each part's
   time in the `bin/ci` log and tell the lead if one passes about 540 s. The
@@ -600,15 +631,25 @@ sets are:
 - `either-or-probes.json`;
 - the calibration sets.
 
-Configurations and their goldens:
+As built, the test calls the answer function directly, in-process, through a
+driver file (`context_golden_test.go`) that compiles unchanged at v4.0.2 and
+at the head. `bin/context-golden-4.0.2` copies it into a v4.0.2 worktree,
+checks the test data there is identical and that no v4.0.2 file changed, and
+records. Each line is a prompt's ID and the SHA-256 of its answer, with minted
+IDs normalised. The run covers every public prompt, the session prompts in
+one session, and the either-or probes (each probe record saved in its own
+millisecond, so their order is fixed). Configurations and their goldens:
 
-- gate off, no embedder: the no-embedder golden;
-- gate off, fake embedder in Qwen shape: the Qwen golden. The Qwen mode's
-  vectors must be byte-identical to v4.0.2's fake for the same input.
-  `bin/context-golden-4.0.2` records a hash of v4.0.2's fake vectors for a
-  fixed input list, and `TestFakeQwenVectorsUnchanged` checks the head's fake
-  against it;
-- gate on with the embedder stopped: the no-embedder golden.
+- no embedder: `context-from-4.0.2-none.golden`;
+- with a meaning ranking: `context-from-4.0.2-ranked.golden`. The ranking is
+  a pure function in the driver (recallable records ordered by a hash of the
+  prompt, summary and body), passed to 4.0.2's ranked path, which is what an
+  embedder feeds it. That proves the fusion path with vectors is unchanged
+  without depending on any fake's vectors, so `TestFakeQwenVectorsUnchanged`
+  isn't needed;
+- gate on with the embedder stopped: compared with the no-embedder answer on
+  the same signet (`TestMeaningGateFallbacks`), the path the no-embedder
+  golden pins.
 
 The goldens hold answers only. No score is computed, and held-out answers sit
 in the file without any metric, per docs/retrieval.md's held-out rule. The
@@ -651,10 +692,11 @@ B43, harness and operator names: the grep over the diff that the PR lists.
 
 - **Real-model check (opt-in).** `MANDALORE_EMBEDDER_*` point at a fetched
   gemma copy outside the repository. Twelve synthetic records and six prompts. It checks:
-  - the server's cosines against `llama-embedding` on the same prefixed texts,
-    to within 1e-4;
-  - b12909's too-long error body, against the form the client recognises, and
-    the cut each of three long records used;
+  - the server's cosines against llama-server's `/v1/embeddings` called
+    directly with hand-built prefixed texts, to within 2e-4;
+  - b12909's too-long error body: the message starts `input (N tokens) is too
+    large to process`, the form the client recognises, so a llama.cpp bump
+    that changes it fails; and the cut each of three long records used;
   - one prompt per rule edge that real scores reach.
 
   The real fetch runs once into that folder, and its hashes go in the

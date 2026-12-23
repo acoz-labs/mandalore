@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,15 +33,67 @@ const (
 // keyword search.
 var ErrUnavailable = errors.New("embedder unavailable")
 
+// HTTPError is an embeddings request the server answered with a status
+// other than 200. It wraps ErrUnavailable.
+type HTTPError struct {
+	Status int
+	// TooLong: the server refused the input as too long for its context
+	// (tooLongMessage), whatever the status.
+	TooLong bool
+}
+
+func (e *HTTPError) Error() string {
+	if e.TooLong {
+		return fmt.Sprintf("%v: HTTP %d: input too long for the model's context", ErrUnavailable, e.Status)
+	}
+	return fmt.Sprintf("%v: HTTP %d", ErrUnavailable, e.Status)
+}
+
+func (e *HTTPError) Unwrap() error { return ErrUnavailable }
+
+// TooLong reports whether err is the server refusing an input as too long
+// for its context.
+func TooLong(err error) bool {
+	var h *HTTPError
+	return errors.As(err, &h) && h.TooLong
+}
+
+// tooLongMessage is llama-server's refusal of an input longer than its
+// batch: llama.cpp b12909 answers HTTP 500, type "server_error", with
+// "input (N tokens) is too large to process. increase the physical batch
+// size (current batch size: 2048)" (checked against the real binary,
+// TestRealModelSmoke). exceed_context_size_error is the type its context
+// check uses. A later build that words it otherwise fails that test rather
+// than parking long items.
+var tooLongMessage = regexp.MustCompile(`^input \(\d+ tokens\) is too large to process\b`)
+
+// tooLong reads an error response body for the refusal.
+func tooLong(raw []byte) bool {
+	var r struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return false
+	}
+	return tooLongMessage.MatchString(r.Error.Message) || r.Error.Type == "exceed_context_size_error"
+}
+
 // Client calls a compatible /v1/embeddings over a Unix socket or loopback.
 // It follows no redirects and checks every vector before returning it.
 type Client struct {
-	http *http.Client
-	base string
-	key  string
+	http  *http.Client
+	base  string
+	key   string
+	model Model
 }
 
-func newClient(dial func(ctx context.Context) (net.Conn, error), base, key string) *Client {
+// Model is the settings the client embeds with.
+func (c *Client) Model() Model { return c.model }
+
+func newClient(dial func(ctx context.Context) (net.Conn, error), base, key string, model Model) *Client {
 	t := &http.Transport{
 		DialContext:           func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
 		Proxy:                 nil,
@@ -53,19 +106,21 @@ func newClient(dial func(ctx context.Context) (net.Conn, error), base, key strin
 		http: &http.Client{Transport: t, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("embedder redirect refused")
 		}},
-		base: base,
-		key:  key,
+		base:  base,
+		key:   key,
+		model: model,
 	}
 }
 
-// unixClient talks to a server listening on socket.
-func unixClient(socket, key string) *Client {
+// unixClient talks to a server listening on socket, running model.
+func unixClient(socket, key string, model Model) *Client {
 	var d net.Dialer
-	return newClient(func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "unix", socket) }, "http://embedder", key)
+	return newClient(func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "unix", socket) }, "http://embedder", key, model)
 }
 
 // EndpointClient talks to a configured endpoint. An http endpoint's host is
-// resolved at every dial and must be a loopback address.
+// resolved at every dial and must be a loopback address. An endpoint's model
+// can't be checked, so it is embedded with Qwen3's settings, as before 4.1.
 func EndpointClient(raw string) (*Client, error) {
 	e, err := parseEndpoint(raw)
 	if err != nil {
@@ -81,7 +136,7 @@ func EndpointClient(raw string) (*Client, error) {
 				return nil, err
 			}
 			return d.DialContext(ctx, "unix", e.socket)
-		}, "http://embedder", ""), nil
+		}, "http://embedder", "", Qwen3), nil
 	}
 	var d net.Dialer
 	return newClient(func(ctx context.Context) (net.Conn, error) {
@@ -90,7 +145,7 @@ func EndpointClient(raw string) (*Client, error) {
 			return nil, err
 		}
 		return d.DialContext(ctx, "tcp", addr)
-	}, "http://embedder", ""), nil
+	}, "http://embedder", "", Qwen3), nil
 }
 
 // Health reports whether the server answers /health with 200.
@@ -152,7 +207,7 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: HTTP %d", ErrUnavailable, resp.StatusCode)
+		return nil, &HTTPError{Status: resp.StatusCode, TooLong: len(raw) <= maxResponse && tooLong(raw)}
 	}
 	if len(raw) > maxResponse {
 		return nil, errors.New("embedder response too large")
@@ -169,7 +224,7 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		if d.Index < 0 || d.Index >= len(texts) || out[d.Index] != nil {
 			return nil, errors.New("embedder response indexes don't match the input")
 		}
-		v, err := unit(d.Embedding)
+		v, err := unit(d.Embedding, c.model.Dimensions)
 		if err != nil {
 			return nil, err
 		}
@@ -180,9 +235,9 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 
 // unit checks a vector's length and values and scales it to unit length,
 // so a dot product is the cosine.
-func unit(v []float64) ([]float32, error) {
-	if len(v) != Dimensions {
-		return nil, fmt.Errorf("embedder returned %d dimensions, want %d", len(v), Dimensions)
+func unit(v []float64, dims int) ([]float32, error) {
+	if len(v) != dims {
+		return nil, fmt.Errorf("embedder returned %d dimensions, want %d", len(v), dims)
 	}
 	var sum float64
 	for _, x := range v {
@@ -202,9 +257,9 @@ func unit(v []float64) ([]float32, error) {
 	return out, nil
 }
 
-// Query embeds a search query with the model's retrieval instruction.
+// Query embeds a search query with the model's query prefix.
 func (c *Client) Query(ctx context.Context, query string) ([]float32, error) {
-	v, err := c.Embed(ctx, []string{QueryInstruction + query})
+	v, err := c.Embed(ctx, []string{c.model.QueryText(query)})
 	if err != nil {
 		return nil, err
 	}

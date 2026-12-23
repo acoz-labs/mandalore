@@ -17,13 +17,11 @@ import (
 	"strings"
 )
 
-// The model the server is built for: Qwen3-Embedding-0.6B, GGUF Q8_0,
-// 1024 dimensions, last-token pooling, context 8192.
+// Qwen3's settings and the llama.cpp build; each model's settings are in
+// models.go.
 const (
-	Dimensions = 1024
-	Context    = 8192
-	// QueryInstruction goes in front of queries only, as the model card
-	// prescribes; stored items are embedded as they are.
+	// QueryInstruction goes in front of Qwen3's queries only, as the model
+	// card prescribes; stored items are embedded as they are.
 	QueryInstruction = "Instruct: Given a question or request from the user, retrieve the saved memory that answers it\nQuery:"
 	// PinnedBuild is the llama.cpp build tested here: its llama-server
 	// listens on a Unix socket (a --host ending in .sock) and reads

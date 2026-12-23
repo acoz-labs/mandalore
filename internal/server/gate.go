@@ -16,7 +16,9 @@ import (
 
 // GateConfig chooses the per-prompt gate.
 type GateConfig struct {
-	// Kind is "rules" (the default, 2.x's rules) or "fitted".
+	// Kind is "rules" (the default, 2.x's rules), "fitted", or "meaning"
+	// (#478: embeddinggemma's score as a second check on the rules' picks,
+	// meaning_gate.go).
 	Kind string `json:"kind"`
 	// SecondStage, with the fitted gate only, is the small relevance model
 	// asked about prompts whose score falls in the band around the
@@ -27,8 +29,9 @@ type GateConfig struct {
 }
 
 const (
-	gateRules  = "rules"
-	gateFitted = "fitted"
+	gateRules   = "rules"
+	gateFitted  = "fitted"
+	gateMeaning = "meaning"
 )
 
 // validate checks the gate against the embedder it needs: the fitted gate
@@ -44,9 +47,11 @@ func (g *GateConfig) validate(c Config) error {
 			return errors.New("gate: second_stage needs the fitted gate")
 		}
 		return nil
+	case gateMeaning:
+		return validateMeaning(g, c)
 	case gateFitted:
 	default:
-		return errors.New(`gate: kind must be "rules" or "fitted"`)
+		return errors.New(`gate: kind must be "rules", "fitted" or "meaning"`)
 	}
 	fit, err := retrieval.Fitted()
 	if err != nil {
@@ -62,6 +67,25 @@ func (g *GateConfig) validate(c Config) error {
 		if err := g.SecondStage.Validate(); err != nil {
 			return fmt.Errorf("gate: second_stage: %w", err)
 		}
+	}
+	return nil
+}
+
+// validateMeaning checks the meaning gate against its model: its
+// thresholds were measured with embeddinggemma-300M Q8_0, so it takes only
+// that model, supervised, identified by its pinned hash (checked against the
+// file at every start). An endpoint's model can't be checked.
+func validateMeaning(g *GateConfig, c Config) error {
+	model := fmt.Sprintf("%s (model_sha256 %s)", embedder.EmbeddingGemma.Name, embedder.EmbeddingGemmaSHA256)
+	switch {
+	case g.SecondStage != nil:
+		return errors.New("gate: second_stage needs the fitted gate")
+	case c.Embedder == nil:
+		return fmt.Errorf("gate: the meaning gate's thresholds were measured with %s; configure it as the embedder", model)
+	case !c.Embedder.Supervised():
+		return fmt.Errorf("gate: the meaning gate needs %s supervised by the server (binary, model and model_sha256), not an endpoint, whose model can't be checked", model)
+	case !c.Embedder.IsEmbeddingGemma():
+		return fmt.Errorf("gate: the meaning gate's thresholds were measured with %s; this embedder is %s", model, c.Embedder.Version())
 	}
 	return nil
 }

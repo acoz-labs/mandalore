@@ -27,6 +27,8 @@ type Status struct {
 	// Refused means the server won't start the model at all (a model file
 	// whose hash differs); it stays down until the configuration changes.
 	Refused bool
+	// WasUp: it has been up since the server started.
+	WasUp   bool
 	Message string
 	// RecentDowns counts the times it went down in the last FlapWindow, so
 	// an embedder that keeps restarting shows even while it is briefly up.
@@ -133,6 +135,9 @@ func (s *Supervisor) Version() string {
 	return s.cfg.Version()
 }
 
+// Settings is the configured model's settings (Qwen3's with no embedder).
+func (s *Supervisor) Settings() Model { return s.cfg.Settings() }
+
 // Status reports the embedder's state.
 func (s *Supervisor) Status() Status {
 	s.mu.Lock()
@@ -174,7 +179,12 @@ func (s *Supervisor) set(up bool, client *Client, msg string) {
 		}
 	}
 	s.status.Up, s.status.Message, s.client = up, msg, client
+	s.status.WasUp = s.status.WasUp || up
 }
+
+// MissingModel is the message of an embedder down because its model file
+// can't be read.
+const MissingModel = "down: the model file can't be read"
 
 // Start runs the supervision loop until Stop.
 func (s *Supervisor) Start() {
@@ -241,10 +251,6 @@ func (s *Supervisor) loop() {
 	s.set(false, nil, "stopped")
 }
 
-// slots is llama-server's parallel sequences: BatchSize for the worker and
-// one for queries.
-const slots = BatchSize + 1
-
 // errRefused marks a failure restarting can't fix.
 var errRefused = errors.New("refused")
 
@@ -298,10 +304,12 @@ func (s *Supervisor) args() []string {
 		return []string{"--model", s.cfg.Model, "--ctx-size", fmt.Sprint(3 * JudgeContext), "--parallel", "3",
 			"--host", s.socket, "--no-webui", "--offline", "--log-disable"}
 	}
-	// Three slots: the worker's two-item batches take two, so a prompt's
-	// query never waits behind indexing.
-	return []string{"--model", s.cfg.Model, "--embedding", "--pooling", "last",
-		"--ctx-size", fmt.Sprint(slots * Context), "--parallel", fmt.Sprint(slots), "--batch-size", fmt.Sprint(Context), "--ubatch-size", fmt.Sprint(Context),
+	// The model's slots: the worker's two-item batches take two, so a
+	// prompt's query never waits behind indexing (Qwen3 runs three,
+	// EmbeddingGemma four; models.go).
+	m := s.cfg.Settings()
+	return []string{"--model", s.cfg.Model, "--embedding", "--pooling", m.Pooling,
+		"--ctx-size", fmt.Sprint(m.Slots * m.Context), "--parallel", fmt.Sprint(m.Slots), "--batch-size", fmt.Sprint(m.Context), "--ubatch-size", fmt.Sprint(m.Context),
 		"--host", s.socket, "--no-webui", "--offline", "--log-disable"}
 }
 
@@ -357,7 +365,7 @@ func (s *Supervisor) runChild() error {
 		os.Remove(s.socket)
 		os.Remove(s.pidFile())
 	}()
-	client := unixClient(s.socket, key)
+	client := unixClient(s.socket, key, s.cfg.Settings())
 	if err := s.awaitReady(client, exited, &waitErr); err != nil {
 		return err
 	}

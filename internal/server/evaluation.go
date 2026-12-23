@@ -80,7 +80,7 @@ func hybridEvalEngine(ctx context.Context, m *memory.Service, client *embedder.C
 		return evalEngine{}, err
 	}
 	db := store.DB().Reader()
-	matrix := embedder.NewMatrix()
+	matrix := embedder.NewMatrix(client.Model().Dimensions)
 	if err := embedAll(ctx, client, matrix, db); err != nil {
 		return evalEngine{}, err
 	}

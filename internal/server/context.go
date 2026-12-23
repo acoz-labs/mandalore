@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/acoz-labs/mandalore/internal/embedder"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
@@ -45,6 +46,17 @@ type ContextInput struct {
 	// startRoom, when above 0, also bounds a start's text before its
 	// notices go in: the room the notices leave under contextStartMaxBytes.
 	startRoom int
+	// meaning, when set, answers a prompt on the meaning gate's path
+	// (meaning_gate.go); nil is 4.0.2's path.
+	meaning *meaningPrompt
+}
+
+// meaningPrompt is what the meaning gate's path needs for one prompt: the
+// prompt's vector and the signet's matrix, and where to put the decision.
+type meaningPrompt struct {
+	query    []float32
+	matrix   *embedder.Matrix
+	decision *meaningDecision
 }
 
 // Function words (memory.IsFunctionWord) and a few common verbs match nearly
@@ -555,6 +567,37 @@ func chooseRanked(packets []memory.Packet, vector []string) ([]memory.Revision, 
 	return records, conflicted
 }
 
+// meaningPicks is the meaning gate's path to a prompt's records (ruling 3):
+// 4.0.2's recall and choice with no embedder, the relevance cut made over
+// every candidate, then session de-duplication, then the gate's rules. The
+// #264 second pass doesn't run; the gate's additions take its place.
+// Conflicts are 4.0.2's.
+func meaningPicks(m *memory.Service, in ContextInput, session *contextSession, p *memory.Packet) error {
+	packets, _, _, err := recallPrompt(m, in.Prompt)
+	if err != nil {
+		return err
+	}
+	records, conflicts := chooseRanked(packets, nil)
+	newer := map[string]memory.Revision{}
+	for _, pk := range packets {
+		for id, n := range pk.Newer {
+			newer[id] = n
+		}
+	}
+	recallable, err := m.RecallableRecordsAll()
+	if err != nil {
+		return err
+	}
+	rank := rankByMeaningAll(recallable, in.meaning.matrix, in.meaning.query)
+	given := func(id string) bool { return session != nil && session.injected[id] }
+	d := meaningDecide(session.fresh(records), newer, rank, given, distinctWords(in.Prompt) > meaningLongWords)
+	if in.meaning.decision != nil {
+		*in.meaning.decision = d
+	}
+	p.Current, p.Conflicts = d.Records, conflicts
+	return nil
+}
+
 // memoryContext ranks recall over the prompt across visible scopes and keeps
 // the records relevant enough to inject. The top ones always appear, their
 // claims clipped to share the budget; matching conflicts follow, then further
@@ -598,15 +641,22 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 		if vectors != nil {
 			vec = vectors(in.Prompt)
 		}
-		if p.Current, added, p.Conflicts, addedConflicts, err = relevantGated(m, in.Prompt, vec, gate); err != nil {
+		if in.meaning != nil {
+			err = meaningPicks(m, in, session, &p)
+		} else {
+			p.Current, added, p.Conflicts, addedConflicts, err = relevantGated(m, in.Prompt, vec, gate)
+		}
+		if err != nil {
 			if errors.Is(err, memory.ErrInvalidInput) {
 				return contextResult{}, err
 			}
 			return contextResult{}, unreadableError{err}
 		}
-		p.Current = session.fresh(p.Current)
-		for i := range added {
-			added[i] = session.fresh(added[i])
+		if in.meaning == nil {
+			p.Current = session.fresh(p.Current)
+			for i := range added {
+				added[i] = session.fresh(added[i])
+			}
 		}
 		if len(p.Current) == 0 && len(p.Conflicts) == 0 {
 			// 2.5.0 injects nothing here, so the additions have no line to keep.
@@ -628,7 +678,13 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 		for _, r := range p.Current {
 			entries = append(entries, entryFor(r))
 		}
-		top := packTop(entries[:min(len(entries), contextTopRecords)], budget-len(out)-reserved)
+		// On the meaning gate's path every record it gives (at most 5) shares
+		// the room as 4.0.2's top 3 do (the requester's change 1).
+		topRecords := contextTopRecords
+		if in.meaning != nil {
+			topRecords = len(entries)
+		}
+		top := packTop(entries[:min(len(entries), topRecords)], budget-len(out)-reserved)
 		for i, e := range top {
 			out += "\n" + e.line()
 			injected = append(injected, p.Current[i].ID)
