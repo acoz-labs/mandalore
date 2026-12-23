@@ -224,14 +224,36 @@ func (d *DB) CheckFiles(ctx context.Context) []Finding {
 		// stops the backup until a restart.
 		return append(slices.Clone(w.latched), Finding{FileDatabase, ChangeUnchecked})
 	}
-	// One finding per file, the first confirmed: a replacement appearing
-	// after a deletion changes nothing for the server's saves.
+	// One finding per file, the first confirmed, except that another file
+	// at the database's path, seen by this check or by Verify, makes the
+	// database's finding "replaced": the backup has stopped then, and the
+	// advice differs from a deletion's or a move's.
+	if w.foreignAtPath() {
+		w.foreign = true
+	}
+	if w.foreign {
+		first = append(first, Finding{FileDatabase, ChangeReplaced})
+	}
 	for _, f := range first {
-		if !slices.ContainsFunc(w.latched, func(l Finding) bool { return l.File == f.File }) {
+		i := slices.IndexFunc(w.latched, func(l Finding) bool { return l.File == f.File })
+		switch {
+		case i < 0:
 			w.latched = append(w.latched, f)
+		case f.File == FileDatabase && f.Change == ChangeReplaced && w.latched[i].Change != ChangeUnchecked:
+			w.latched[i] = f
 		}
 	}
 	return slices.Clone(w.latched)
+}
+
+// foreignAtPath reports another file at the database's path, which another
+// program could pair with the server's WAL.
+func (w *watch) foreignAtPath() bool {
+	if w.armErr {
+		return false
+	}
+	id, err := lstatID(w.paths[0])
+	return err == nil && id != w.ids[0]
 }
 
 // FileFindings returns the findings CheckFiles has latched, without
@@ -304,7 +326,9 @@ func (w *watch) compare(open []descriptor) []Finding {
 // check can't tell (arming failed, or an unchecked finding), the files at
 // the -wal or -shm path aren't the ones recorded at arming, wal (a
 // descriptor of the -wal file the caller opened) isn't the recorded WAL, or
-// another file is at the database's path, now or since arming.
+// another file is at the database's path, now or when this or the check
+// last looked. A file put there and gone again between two looks isn't
+// seen; the looks are at every poll and every minute's check.
 //
 // A database file deleted or moved away passes: nothing is at its path for
 // another program to pair with the server's WAL (the server's own
@@ -332,12 +356,10 @@ func (d *DB) Verify(wal *os.File) error {
 			return ErrFilesChanged
 		}
 	}
-	if id, err := lstatID(w.paths[0]); err == nil && id != w.ids[0] {
-		w.mu.Lock()
-		w.foreign = true
-		w.mu.Unlock()
-	}
 	w.mu.Lock()
+	if w.foreignAtPath() {
+		w.foreign = true
+	}
 	foreign := w.foreign
 	w.mu.Unlock()
 	if foreign {

@@ -312,7 +312,11 @@ the check runs inside it, where the server's descriptors are.
   change would otherwise make an empty database at the path, which SQLite
   pairs with the server's WAL there and checkpoints into at its close. The
   `database check` and `restore drill` tasks, which open the database by path
-  inside the server, skip a database whose files changed.
+  inside the server, skip a database whose files changed. A file put at the
+  path after a deletion or a move, seen by the shipper or the check, makes the
+  latched finding "replaced", so the advice matches the stopped backup. The
+  status file lists the databases the server holds (scope and role), and
+  `server status` reports a missing database file only for those.
 - **Pool connections stay open from arming (found while fixing H1).** A
   reader connection the pool opened after a WAL deletion made a new WAL at the
   path and read it by the deleted one's index; SQLite refused those reads
@@ -332,7 +336,9 @@ the check runs inside it, where the server's descriptors are.
   skips its close checkpoint into a file that has moved, so the message says
   to move the file back while the server runs, then stop cleanly. For
   `upkeep.db`'s file, which holds only bookkeeping: stop, move it and its
-  sidecars aside, start. `server status` beside a running server reports a
+  sidecars aside, start. Whether a deleted file's backup stopped too is
+  decided from that database's own findings, never another database's in the
+  same scope. `server status` beside a running server reports a
   missing database file as it does a missing WAL. The docs get a section for
   the database file.
 - **The status file:** `state_dir/live-check.json`, written after each run of

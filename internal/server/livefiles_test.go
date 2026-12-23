@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -188,12 +189,25 @@ func TestStatusSeesAMissingWALBeforeTheServer(t *testing.T) {
 				noWAL(t, db, "server status")
 				return
 			}
-			if !strings.Contains(row.Message, "its database file isn't at its path now") {
+			if !strings.Contains(row.Message, "its database file isn't at its path now (deleted or moved)") || !strings.HasSuffix(row.Message, missingAdvice+dbSection) {
 				t.Fatalf("server status: %s", row.Message)
 			}
-			checkGoneAdvice(t, row.Message, false)
 			if _, err := os.Lstat(db); !os.IsNotExist(err) {
 				t.Fatalf("server status made a database at the path: %v", err)
+			}
+			// Only a database the running server holds is reported missing:
+			// a signet it doesn't hold (added to the configuration since it
+			// started, say) isn't.
+			lc, ok := readLiveCheck(c, time.Now())
+			if !ok {
+				t.Fatal("no status file")
+			}
+			lc.Held = slices.DeleteFunc(lc.Held, func(h liveFinding) bool { return h.Role == roleSignet })
+			if err := writeState(c.liveCheckFile(), lc); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Status(context.Background(), c); err == nil || !strings.Contains(err.Error(), "database unreadable") {
+				t.Fatalf("server status for a database the server doesn't hold: %v", err)
 			}
 		})
 	}
@@ -795,9 +809,42 @@ func TestFilesAdviceFollowsTheFile(t *testing.T) {
 		{[]liveFinding{f(up, db, sqlstore.ChangeDeleted)}, stopAdvice + upkeepNote + dbSection},
 		{[]liveFinding{f(up, wal, sqlstore.ChangeDeleted)}, stopAdvice + walSection},
 		{[]liveFinding{f(roleServer, db, sqlstore.ChangeDeleted), f(up, db, sqlstore.ChangeMoved)}, goneAdvice + upkeepNote + dbSection},
+		// upkeep.db's WAL doesn't stop server.db's backup, and a passing
+		// "unchecked" doesn't stop a backup at all.
+		{[]liveFinding{f(roleServer, db, sqlstore.ChangeDeleted), f(up, wal, sqlstore.ChangeDeleted)}, goneAdvice + dbSection},
+		{[]liveFinding{{Role: sig, Findings: []sqlstore.Finding{{File: db, Change: sqlstore.ChangeDeleted}, {File: db, Change: sqlstore.ChangeUnchecked}}}}, goneAdvice + dbSection},
+		{[]liveFinding{{Role: sig, Findings: []sqlstore.Finding{{File: db, Change: sqlstore.ChangeDeleted}, {File: shm, Change: sqlstore.ChangeDeleted}}}}, goneStopped + dbSection},
+		{[]liveFinding{f(sig, db, changeMissing)}, missingAdvice + dbSection},
 	} {
 		if got := filesAdvice(c.found); got != c.want {
 			t.Errorf("filesAdvice(%v) =\n%q, want\n%q", c.found, got, c.want)
 		}
+	}
+}
+
+// A file put at the path of a database already found deleted stops the
+// backup, and the alarm then gives the replaced file's advice.
+func TestAFileAtADeletedDatabasesPathStopsTheBackup(t *testing.T) {
+	c, s, _, _ := backedUp(t)
+	db := c.Signets[0].Database
+	if err := os.Remove(db); err != nil {
+		t.Fatal(err)
+	}
+	if r := runFiles(t, s, "a"); !strings.Contains(r.Message, "its database was deleted") || !strings.HasSuffix(r.Message, goneAdvice+dbSection) {
+		t.Fatalf("after the deletion: %+v", r)
+	}
+	if err := os.WriteFile(db, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.shipperOf("a").Poll(context.Background()); err == nil {
+		t.Fatal("the shipper polled with another file at the database's path")
+	}
+	r := runFiles(t, s, "a")
+	if !strings.Contains(r.Message, "its database was replaced") {
+		t.Fatalf("after a file was put at the path: %+v", r)
+	}
+	checkGoneAdvice(t, r.Message, true)
+	if b := s.backupHealth(context.Background(), "a"); b.State != serverdb.HealthFail {
+		t.Fatalf("backup health: %+v", b)
 	}
 }

@@ -192,7 +192,8 @@ func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now fu
 	// Both connections open now, while the files at the path are the
 	// server's, and their pools keep them: opened later, after a database
 	// file was replaced, either would pair the new file with the server's
-	// WAL (#451).
+	// WAL (#451). Defence in depth: every use already follows a passing
+	// verify under the write lock, which refuses another file at the path.
 	for _, db := range []*sql.DB{ckpt, pinDB} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {

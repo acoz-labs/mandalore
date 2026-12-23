@@ -1433,7 +1433,9 @@ On macOS and Linux only.
 The same check finds the database file itself (`signet.db`, `server.db` or
 `upkeep.db`) deleted, replaced by another file, or moved away, and fails the
 same way. `server status` beside a running server also reports a database
-file missing from its path, as it does a missing `-wal`, without opening it.
+file the server holds missing from its path, as it does a missing `-wal`,
+without opening it; until the server's own check runs it can't tell a
+deletion from a move, and its advice covers both.
 While a database's files have changed, the `database check` and `restore
 drill` tasks skip it (`warn`, "skipped"), as they open it by path. What keeps
 the saves differs:
@@ -1461,7 +1463,8 @@ the saves differs:
   `-wal` and `-shm` files there, so another program that opens the new file
   writes into the server's write-ahead log. The backup therefore stops at the
   change (and stays stopped if the file goes again), and holds the saves up to
-  it. Open the database with no program. Stop the server cleanly (SIGTERM,
+  it. A file put at the path after a deletion or a move counts as a
+  replacement too. Open the database with no program. Stop the server cleanly (SIGTERM,
   allowing 60 seconds), move the file at the path aside with the `-wal` and
   `-shm` files beside it, restore the stream as above, and start the server.
 - **Moved away:** move the file back to its path while the server still runs,

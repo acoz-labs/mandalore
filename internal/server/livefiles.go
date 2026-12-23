@@ -58,20 +58,33 @@ const (
 )
 
 // filesAdvice is the advice for one scope's findings, the most serious
-// first, with upkeep.db's step after it.
+// first, with upkeep.db's step after it. Whether a deleted database file's
+// backup stopped too is decided from that database's own findings: a WAL
+// or shared-memory file change to it (not upkeep.db's, which isn't backed
+// up, and not a passing "unchecked").
 func filesAdvice(found []liveFinding) string {
-	var del, rep, moved, wal, upkeep bool
+	var del, delStopped, rep, moved, wal, upkeep, missing bool
+	sidecars := map[string]bool{} // by scope and role
 	for _, f := range found {
+		if slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool { return x.File != sqlstore.FileDatabase }) {
+			sidecars[f.Scope+"\x00"+f.Role] = true
+		}
+	}
+	for _, f := range found {
+		sidecar := sidecars[f.Scope+"\x00"+f.Role]
 		for _, x := range f.Findings {
 			switch {
 			case x.File != sqlstore.FileDatabase || x.Change == sqlstore.ChangeUnchecked:
 				wal = true
 			case f.Role == roleUpkeep:
 				upkeep = true
+			case x.Change == changeMissing:
+				missing = true
 			case x.Change == sqlstore.ChangeReplaced:
 				rep = true
 			case x.Change == sqlstore.ChangeDeleted:
 				del = true
+				delStopped = delStopped || sidecar
 			case x.Change == sqlstore.ChangeMoved:
 				moved = true
 			}
@@ -81,12 +94,14 @@ func filesAdvice(found []liveFinding) string {
 	switch {
 	case rep:
 		advice, section = replaced, dbSection
-	case del && wal:
+	case delStopped:
 		advice, section = goneStopped, dbSection
 	case del:
 		advice, section = goneAdvice, dbSection
 	case moved:
 		advice, section = movedAdvice, dbSection
+	case missing:
+		advice, section = missingAdvice, dbSection
 	case wal:
 		advice, section = stopAdvice, walSection
 	default:
@@ -98,6 +113,14 @@ func filesAdvice(found []liveFinding) string {
 	}
 	return advice + section
 }
+
+// changeMissing is server status's own kind for a database file missing
+// from its path beside a running server, which may have been deleted or
+// moved; the server's check says which.
+const changeMissing = "missing"
+
+// missingAdvice covers both until the server's check says which.
+const missingAdvice = "Don't stop the server yet, and don't SIGKILL it or reboot the machine. If the file was moved, move it back to its path while the server runs, then stop it cleanly (SIGTERM, allowing 60 seconds). If it was deleted, a clean stop won't keep the saves since: with a backup, wait until server status shows the backup check ok (every destination current), then stop it cleanly and restore the stream with mandalore backup restore. The server's own check says which within a minute."
 
 // liveDB is one database the server holds open, with its role and scope.
 type liveDB struct {
@@ -256,6 +279,9 @@ func (c Config) liveCheckFile() string { return filepath.Join(c.StateDir, "live-
 type liveCheck struct {
 	WrittenAt int64         `json:"written_at"`
 	Findings  []liveFinding `json:"findings"`
+	// Held lists the databases the server holds, by scope and role, so
+	// status reports a missing file only for those.
+	Held []liveFinding `json:"held"`
 }
 
 // liveCheckFresh is how recently a running server wrote its status file.
@@ -272,6 +298,7 @@ func (s *Server) writeLiveCheck() error {
 	defer s.files.mu.Unlock()
 	c := liveCheck{WrittenAt: s.now().UnixNano(), Findings: []liveFinding{}}
 	for _, l := range s.liveDBs() {
+		c.Held = append(c.Held, liveFinding{Scope: l.scope, Role: l.role})
 		if fs := l.db.FileFindings(); len(fs) > 0 {
 			c.Findings = append(c.Findings, liveFinding{l.scope, l.role, fs})
 		}
@@ -327,9 +354,12 @@ func readLiveCheck(c Config, now time.Time) (lc liveCheck, ok bool) {
 	for _, sc := range c.Signets {
 		scopes[sc.Slug] = true
 	}
+	shape := func(f liveFinding) bool {
+		return scopes[f.Scope] && (f.Role == roleSignet) == (f.Scope != serverdb.HealthScopeServer) && slices.Contains([]string{roleSignet, roleServer, roleUpkeep}, f.Role)
+	}
+	lc.Held = slices.DeleteFunc(lc.Held, func(f liveFinding) bool { return !shape(f) || len(f.Findings) != 0 })
 	lc.Findings = slices.DeleteFunc(lc.Findings, func(f liveFinding) bool {
-		role := (f.Role == roleSignet) == (f.Scope != serverdb.HealthScopeServer) && slices.Contains([]string{roleSignet, roleServer, roleUpkeep}, f.Role)
-		return !scopes[f.Scope] || !role || len(f.Findings) == 0 || slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool {
+		return !shape(f) || len(f.Findings) == 0 || slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool {
 			return !slices.Contains([]string{sqlstore.FileDatabase, sqlstore.FileWAL, sqlstore.FileSHM}, x.File) ||
 				!slices.Contains([]string{sqlstore.ChangeDeleted, sqlstore.ChangeReplaced, sqlstore.ChangeMoved, sqlstore.ChangeUnchecked}, x.Change)
 		})
@@ -364,7 +394,7 @@ func (h statusHold) row(scope string, at time.Time) serverdb.HealthRow {
 		}
 		what := "no write-ahead log is beside the database now"
 		if m.Findings[0].File == sqlstore.FileDatabase {
-			what = "its database file isn't at its path now"
+			what = "its database file isn't at its path now (deleted or moved)"
 		}
 		msg += "Recent saves to " + db + " are at risk: at " + when + ", when the server last reported, it was running, and " + what + ". "
 	}

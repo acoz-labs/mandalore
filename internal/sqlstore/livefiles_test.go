@@ -92,6 +92,11 @@ func TestCheckFilesFindsEachChange(t *testing.T) {
 					}
 					c.do(t, path+file.suffix)
 					want := []Finding{{file.name, c.want}}
+					if file.name == FileDatabase && c.name == "moved away and replaced" {
+						// Another file at the database's path, whatever came
+						// before it: the backup stops for it.
+						want = []Finding{{file.name, ChangeReplaced}}
+					}
 					if fs := d.CheckFiles(ctx); !slices.Equal(fs, want) {
 						t.Fatalf("CheckFiles = %v, want %v", fs, want)
 					}
@@ -574,5 +579,45 @@ func TestArmedPoolsOpenNoWALByPathLater(t *testing.T) {
 	}
 	if _, err := os.Lstat(path + "-wal"); !os.IsNotExist(err) {
 		t.Fatalf("a pool connection made a WAL at the path: %v", err)
+	}
+}
+
+// A file put at the database's path after a deletion or a move makes the
+// latched finding "replaced", whether the check or the shipper's Verify saw
+// it first, and stays so once the file is gone again.
+func TestAFileAtTheDatabasesPathUpgradesTheFinding(t *testing.T) {
+	for _, first := range []string{ChangeDeleted, ChangeMoved} {
+		for _, seenBy := range []string{"check", "verify"} {
+			t.Run(first+"/"+seenBy, func(t *testing.T) {
+				d, path := armed(t, false)
+				if first == ChangeDeleted {
+					os.Remove(path)
+				} else {
+					os.Rename(path, path+".moved")
+				}
+				if fs := d.CheckFiles(ctx); !slices.Equal(fs, []Finding{{FileDatabase, first}}) {
+					t.Fatalf("after the %s: %v", first, fs)
+				}
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if seenBy == "verify" {
+					if err := d.Verify(nil); err != ErrFilesChanged {
+						t.Fatalf("Verify = %v", err)
+					}
+					os.Remove(path)
+				}
+				if fs := d.CheckFiles(ctx); !slices.Equal(fs, []Finding{{FileDatabase, ChangeReplaced}}) {
+					t.Fatalf("after a file was put at the path: %v", fs)
+				}
+				os.Remove(path)
+				if fs := d.CheckFiles(ctx); !slices.Equal(fs, []Finding{{FileDatabase, ChangeReplaced}}) {
+					t.Fatalf("once it was gone again: %v", fs)
+				}
+				if d.Verify(nil) != ErrFilesChanged {
+					t.Fatal("Verify passed once the file was gone again")
+				}
+			})
+		}
 	}
 }
