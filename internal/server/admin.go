@@ -12,6 +12,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 type SignetStatus struct {
@@ -43,8 +44,9 @@ type BackupStatus struct {
 // server's first start with a backup there is no backup state.
 //
 // Beside a running server it opens no database the server reported changed
-// files for, and none whose WAL is missing: an open makes a new WAL, which
-// would hide the problem (#451). It reports those as failing database files
+// files for, and none whose WAL or database file is missing: an open makes
+// a new WAL, which would hide the problem, or fails without saying why
+// (#451). It reports those as failing database files
 // rows instead.
 func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 	if err := c.Validate(); err != nil {
@@ -56,7 +58,8 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		if h == nil {
 			return false
 		}
-		return slices.Contains(h.missing, role) || slices.ContainsFunc(h.found, func(f liveFinding) bool { return f.Role == role })
+		is := func(f liveFinding) bool { return f.Role == role }
+		return slices.ContainsFunc(h.missing, is) || slices.ContainsFunc(h.found, is)
 	}
 	for _, sc := range c.Signets {
 		if held(sc.Slug, roleSignet) {
@@ -131,7 +134,7 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 
 // statusHolds reads the running server's status file, if it is fresh, and
 // returns by scope what status must report and not open: each database the
-// server reported, and each whose WAL is missing beside it. at is when the
+// server reported, and each whose WAL or database file is missing. at is when the
 // server wrote the file.
 func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
 	lc, running := readLiveCheck(c, now)
@@ -154,11 +157,15 @@ func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
 		if reported[scope+"\x00"+role] {
 			return
 		}
-		if _, err := os.Lstat(path); err != nil {
-			return
+		gone := func(file string) {
+			hold(scope).missing = append(hold(scope).missing, liveFinding{scope, role, []sqlstore.Finding{{File: file, Change: sqlstore.ChangeDeleted}}})
 		}
-		if _, err := os.Lstat(path + "-wal"); errors.Is(err, os.ErrNotExist) {
-			hold(scope).missing = append(hold(scope).missing, role)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			gone(sqlstore.FileDatabase)
+		} else if _, err := os.Lstat(path + "-wal"); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return
+		} else {
+			gone(sqlstore.FileWAL)
 		}
 	}
 	for _, sc := range c.Signets {

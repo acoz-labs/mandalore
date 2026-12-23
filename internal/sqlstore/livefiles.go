@@ -64,6 +64,10 @@ type watch struct {
 
 	mu      sync.Mutex
 	latched []Finding
+	// foreign: Verify has seen another file at the database's path, which
+	// another program may have opened with the server's WAL; from then the
+	// shipper refuses until the close.
+	foreign bool
 }
 
 var fileNames = [3]string{FileDatabase, FileWAL, FileSHM}
@@ -91,11 +95,13 @@ func (d *DB) Arm(ctx context.Context) error {
 	w := &watch{}
 	d.files = w
 	err := w.arm(ctx, d.Path)
+	if err == nil {
+		err = d.warm(ctx)
+	}
 	if err != nil {
 		w.armErr = true
-		return err
 	}
-	return d.warm(ctx)
+	return err
 }
 
 // warm opens every connection the pools allow, and reads through each so
@@ -296,13 +302,19 @@ func (w *watch) compare(open []descriptor) []Finding {
 // Verify reports ErrFilesChanged when the shipper could read frames that
 // aren't the server's: a WAL or shared-memory file finding is latched, the
 // check can't tell (arming failed, or an unchecked finding), the files at
-// the -wal or -shm path aren't the ones recorded at arming, or wal, a
-// descriptor of the -wal file the caller opened, isn't the recorded WAL.
+// the -wal or -shm path aren't the ones recorded at arming, wal (a
+// descriptor of the -wal file the caller opened) isn't the recorded WAL, or
+// another file is at the database's path, now or since arming.
 //
-// A change to the database file alone passes: the shipper's seals still
-// read the server's own WAL, and its snapshots read through the server's
-// own connections, so the backup keeps the saves the server goes on making
-// into the file it holds, which is then the only other copy of them.
+// A database file deleted or moved away passes: nothing is at its path for
+// another program to pair with the server's WAL (the server's own
+// connections are mode=rw and never create one), so the shipper's seals
+// read only the server's frames, and the backup keeps the saves the server
+// goes on making into the file it holds, then their only other copy. A file
+// put at the path is different: SQLite pairs whatever database file is at
+// the path with the -wal and -shm there, so another program that opens and
+// writes it writes into the server's WAL, and those frames would be sealed.
+// Seeing one refuses until the close, as frames may have come in meanwhile.
 //
 // It needs no confirmation: the backup shipper calls it under the write
 // lock before it reads the WAL by path, and a refused poll is retried by
@@ -320,6 +332,17 @@ func (d *DB) Verify(wal *os.File) error {
 			return ErrFilesChanged
 		}
 	}
+	if id, err := lstatID(w.paths[0]); err == nil && id != w.ids[0] {
+		w.mu.Lock()
+		w.foreign = true
+		w.mu.Unlock()
+	}
+	w.mu.Lock()
+	foreign := w.foreign
+	w.mu.Unlock()
+	if foreign {
+		return ErrFilesChanged
+	}
 	if wal != nil {
 		var st unix.Stat_t
 		if err := unix.Fstat(int(wal.Fd()), &st); err != nil || statID(&st) != w.ids[1] {
@@ -330,8 +353,10 @@ func (d *DB) Verify(wal *os.File) error {
 }
 
 // stopsBackup reports a finding that makes Verify refuse: anything but a
-// change to the database file.
-func stopsBackup(f Finding) bool { return f.File != FileDatabase || f.Change == ChangeUnchecked }
+// database file deleted or moved away.
+func stopsBackup(f Finding) bool {
+	return f.File != FileDatabase || f.Change != ChangeDeleted && f.Change != ChangeMoved
+}
 
 // StopsBackup reports whether the backup shipper refuses this database now
 // (Verify, given no WAL).
@@ -340,13 +365,19 @@ func (d *DB) StopsBackup() bool { return d.Verify(nil) != nil }
 // DatabaseStamp is the size and modification time of the database file the
 // server holds open, read with fstat on the detection connection's
 // descriptor, so it holds once the path no longer names that file. An
-// unarmed database, or one whose descriptor isn't found, reads the path.
-// Like the check, it opens nothing but the descriptor folder.
+// unarmed database reads the path; an armed one whose descriptor isn't
+// found is an error, never another file's stamp. Like the check, it opens
+// nothing but the descriptor folder.
 func (d *DB) DatabaseStamp() (size, modTime int64, err error) {
-	if w := d.files; w != nil && !w.armErr {
-		if st, ok := heldStat(w.ids[0]); ok {
-			return st.Size, st.Mtim.Nano(), nil
+	if w := d.files; w != nil {
+		if w.armErr {
+			return 0, 0, ErrFilesChanged
 		}
+		st, ok := heldStat(w.ids[0])
+		if !ok {
+			return 0, 0, ErrFilesChanged
+		}
+		return st.Size, st.Mtim.Nano(), nil
 	}
 	var st unix.Stat_t
 	if err := unix.Stat(d.Path, &st); err != nil {

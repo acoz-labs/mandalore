@@ -18,17 +18,23 @@ checks each database's files every minute
   session start's notices, until the server restarts. Its message says recent
   saves are at risk and how to keep them. For the WAL or shared-memory file:
   no SIGKILL or reboot, close other programs using the database, stop the
-  server with SIGTERM and allow 60 seconds. For a deleted or replaced database
-  file, which no stop keeps: wait until the backup is current, then stop and
-  restore. For a moved one: stop cleanly, then move it back before starting.
-- For the WAL or shared-memory file, that database's backup stops and its
-  `backup` check fails, rather than shipping a WAL the server doesn't write.
-  For the database file, the backup keeps shipping, since it is then the only
-  other copy of the server's saves.
+  server with SIGTERM and allow 60 seconds. For a deleted database file, which
+  no stop keeps: wait until the backup is current, then stop and restore. For a
+  replaced one: open it with nothing, stop, and restore to the change. For a
+  moved one: move it back while the server runs, then stop cleanly.
+- For the WAL or shared-memory file, or a replaced database file, that
+  database's backup stops and its `backup` check fails at once, rather than
+  shipping frames the server didn't write. For a deleted or moved database
+  file, the backup keeps shipping, since it is then the only other copy of
+  the server's saves.
 - No new connection makes an empty database at a missing database file's
-  path: SQLite would pair it with the server's WAL there.
+  path, which SQLite would pair with the server's WAL there, and the server's
+  pool connections stay open from start.
+- The `database check` and `restore drill` tasks skip a database whose files
+  changed, since they open it by path.
 - `server status` no longer opens an affected database, or one whose `-wal`
-  is missing while the server runs, since that hid the problem.
+  or database file is missing while the server runs, since that hid the
+  problem.
 
 The check opens no database file. It keeps one idle SQLite connection per
 database, closed first at a stop so a deleted WAL's saves still reach the

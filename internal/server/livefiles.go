@@ -30,39 +30,73 @@ const (
 	roleUpkeep = "upkeep.db"
 )
 
-// The advice that ends a database files message depends on what changed.
-// For the WAL or shared-memory file, a clean stop keeps the saves: the
-// server's last connection copies its WAL into the database file at the
-// path. A moved database file keeps them too, in the moved file. A deleted
-// or replaced one doesn't: the server writes to a file nothing else can
-// reach, and it is freed when the server exits, so the backup is the copy
-// to keep (#451 code review H1).
+// The advice that ends a database files message depends on what changed
+// (#451 code review round 1, H1):
+//   - The WAL or shared-memory file: a clean stop keeps the saves, as the
+//     server's last connection copies its WAL into the database file.
+//   - A database file moved away: moved back while the server runs, the
+//     path names the server's file again and a clean stop keeps them; SQLite
+//     skips that copy into a file that has moved.
+//   - Deleted: the server writes to a file freed when it exits, so no stop
+//     keeps them, and the backup, which goes on shipping, is the copy to
+//     restore from, unless the WAL or shared-memory file changed too and
+//     stopped it.
+//   - Replaced: another program opening the new file would write into the
+//     server's WAL, so the backup stops at the change and holds the saves
+//     up to it.
+//   - upkeep.db's file: it holds only the server's bookkeeping, which a new
+//     one rebuilds.
 const (
-	stopAdvice = "Don't SIGKILL the server or reboot the machine. Close every other program using the database, then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner."
-	walSection = " See \"A deleted or replaced write-ahead log\" in docs/server.md."
-	moveBack   = " The saves are then in the moved database file and the write-ahead log beside its old path: move the file back to that path, leaving the -wal and -shm files there as they are, before you start the server again."
-	dbSection  = " See \"A deleted, replaced or moved database file\" in docs/server.md."
-	goneAdvice = "A clean stop won't keep them: the database file the server writes to is no longer at its path, and it is freed when the server exits. Don't stop the server yet, and don't SIGKILL it or reboot the machine. With a backup, wait until server status shows the backup check ok (every destination current), then stop the server cleanly (SIGTERM, allowing 60 seconds) and restore the stream with mandalore backup restore. Without a backup, read the docs before you stop it."
+	stopAdvice  = "Don't SIGKILL the server or reboot the machine. Close every other program using the database, then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner."
+	walSection  = " See \"A deleted or replaced write-ahead log\" in docs/server.md."
+	dbSection   = " See \"A deleted, replaced or moved database file\" in docs/server.md."
+	movedAdvice = "Don't SIGKILL the server or reboot the machine. Move the database file back to its path now, while the server still runs, and close every other program using the database; then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner."
+	goneAdvice  = "A clean stop won't keep them: the database file the server writes to is no longer at its path, and it is freed when the server exits. Don't stop the server yet, and don't SIGKILL it or reboot the machine. With a backup, wait until server status shows the backup check ok (every destination current), then stop the server cleanly (SIGTERM, allowing 60 seconds) and restore the stream with mandalore backup restore. Without a backup, read the docs before you stop it."
+	goneStopped = "A clean stop won't keep them, and the backup has stopped too, as the write-ahead log or shared-memory file also changed: the saves since the change are lost when the server exits. Don't SIGKILL it or reboot the machine. Stop it cleanly (SIGTERM, allowing 60 seconds), then restore the stream with mandalore backup restore, which returns it as it was before the change."
+	replaced    = "A clean stop won't keep them, and the backup stopped at the change: another program that opens the file now at the path would write into the server's write-ahead log. Don't open the database with any program, and don't SIGKILL the server or reboot the machine. Stop the server cleanly (SIGTERM, allowing 60 seconds), move the file now at the path aside with the -wal and -shm files beside it, and restore the stream with mandalore backup restore, which holds the saves up to the change."
+	upkeepNote  = " upkeep.db holds only the server's own bookkeeping (health, schedules, backup state), which a new one rebuilds: after the stop, move upkeep.db and its -wal and -shm files aside before you start the server."
 )
 
-// filesAdvice is the advice for a set of findings, the most serious first:
-// a database file deleted or replaced, then the WAL, shared-memory file or
-// an unchecked database, with a moved database file's step after it.
-func filesAdvice(findings []sqlstore.Finding) string {
-	gone, moved := false, false
-	for _, f := range findings {
-		if f.File == sqlstore.FileDatabase {
-			gone = gone || f.Change == sqlstore.ChangeDeleted || f.Change == sqlstore.ChangeReplaced
-			moved = moved || f.Change == sqlstore.ChangeMoved
+// filesAdvice is the advice for one scope's findings, the most serious
+// first, with upkeep.db's step after it.
+func filesAdvice(found []liveFinding) string {
+	var del, rep, moved, wal, upkeep bool
+	for _, f := range found {
+		for _, x := range f.Findings {
+			switch {
+			case x.File != sqlstore.FileDatabase || x.Change == sqlstore.ChangeUnchecked:
+				wal = true
+			case f.Role == roleUpkeep:
+				upkeep = true
+			case x.Change == sqlstore.ChangeReplaced:
+				rep = true
+			case x.Change == sqlstore.ChangeDeleted:
+				del = true
+			case x.Change == sqlstore.ChangeMoved:
+				moved = true
+			}
 		}
 	}
+	var advice, section string
 	switch {
-	case gone:
-		return goneAdvice + dbSection
+	case rep:
+		advice, section = replaced, dbSection
+	case del && wal:
+		advice, section = goneStopped, dbSection
+	case del:
+		advice, section = goneAdvice, dbSection
 	case moved:
-		return stopAdvice + moveBack + dbSection
+		advice, section = movedAdvice, dbSection
+	case wal:
+		advice, section = stopAdvice, walSection
+	default:
+		advice, section = stopAdvice, dbSection
 	}
-	return stopAdvice + walSection
+	if upkeep {
+		advice += upkeepNote
+		section = dbSection
+	}
+	return advice + section
 }
 
 // liveDB is one database the server holds open, with its role and scope.
@@ -117,12 +151,10 @@ func subject(role string, findings []sqlstore.Finding) string {
 // affected database, then the advice.
 func filesMessage(found []liveFinding) string {
 	var b strings.Builder
-	var all []sqlstore.Finding
 	for _, f := range found {
 		b.WriteString(subject(f.Role, f.Findings) + " ")
-		all = append(all, f.Findings...)
 	}
-	return b.String() + filesAdvice(all)
+	return b.String() + filesAdvice(found)
 }
 
 // liveFinding is one database's latched findings, as the status file
@@ -171,6 +203,26 @@ func (s *Server) backupStopped(stream string) bool {
 	}
 	return false
 }
+
+// filesChanged reports whether a stream's database (a signet's, or
+// server.db's for "server") has changed files: a latched finding, or one the
+// shipper refuses for now. The tasks that open the database by path from
+// inside the server, the database check and the restore drill, skip it
+// then: a connection opened on a file put at the path would pair it with
+// the server's WAL and shared-memory file, and its close drops the
+// process's locks on them (#450), and one opened after a WAL deletion makes
+// a new WAL at the path.
+func (s *Server) filesChanged(stream string) bool {
+	for _, l := range s.liveDBs() {
+		if l.scope == stream && l.role != roleUpkeep {
+			return len(l.db.FileFindings()) > 0 || l.db.StopsBackup()
+		}
+	}
+	return false
+}
+
+// filesSkip is the result of a task skipped for changed files.
+var filesSkip = &upkeep.Result{State: serverdb.HealthWarn, Message: "skipped: the database's files changed under the server; see the database files check"}
 
 // liveFiles is the server's bookkeeping for the check: which findings it
 // has logged, and whether it wrote the status file.
@@ -286,10 +338,11 @@ func readLiveCheck(c Config, now time.Time) (lc liveCheck, ok bool) {
 }
 
 // statusHold is what server status says, and doesn't open, for one
-// database while a server runs: its findings, or that its WAL is missing.
+// database while a server runs: its findings, or that its WAL or database
+// file is missing, as findings of their own (a WAL or database deleted).
 type statusHold struct {
 	found   []liveFinding
-	missing []string // roles whose -wal is gone
+	missing []liveFinding
 }
 
 // holdRow is the database files row status shows for a scope. It is worded
@@ -297,21 +350,23 @@ type statusHold struct {
 func (h statusHold) row(scope string, at time.Time) serverdb.HealthRow {
 	when := at.UTC().Format(time.RFC3339)
 	msg := ""
-	var all []sqlstore.Finding
 	if len(h.found) > 0 {
 		var b strings.Builder
 		for _, f := range h.found {
 			b.WriteString(subject(f.Role, f.Findings) + " ")
-			all = append(all, f.Findings...)
 		}
 		msg = "The server reported at " + when + ": " + b.String()
 	}
-	for _, role := range h.missing {
-		db := role
-		if role == roleSignet {
+	for _, m := range h.missing {
+		db := m.Role
+		if m.Role == roleSignet {
 			db = "this signet's database"
 		}
-		msg += "Recent saves to " + db + " are at risk: at " + when + ", when the server last reported, it was running, and no write-ahead log is beside the database now. "
+		what := "no write-ahead log is beside the database now"
+		if m.Findings[0].File == sqlstore.FileDatabase {
+			what = "its database file isn't at its path now"
+		}
+		msg += "Recent saves to " + db + " are at risk: at " + when + ", when the server last reported, it was running, and " + what + ". "
 	}
-	return serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles, State: serverdb.HealthFail, Since: at.UnixNano(), Message: msg + filesAdvice(all)}
+	return serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles, State: serverdb.HealthFail, Since: at.UnixNano(), Message: msg + filesAdvice(append(slices.Clone(h.found), h.missing...))}
 }

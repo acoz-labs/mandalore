@@ -176,13 +176,13 @@ func journalSummaries(t *testing.T, path string) []string {
 	return out
 }
 
-// A database file deleted or replaced under the server leaves the server
-// writing to a file nothing else can reach, and a clean stop frees it: the
-// backup is then the only other copy of the saves made since, so it keeps
-// shipping, across a checkpoint and the WAL restart after it, with the
-// finding latched (#451 code review H1).
+// A database file deleted or moved away under the server leaves the server
+// writing to a file a restart can't read at the path: the backup is then the
+// only other copy of the saves made since, so it keeps shipping, across a
+// checkpoint and the WAL restart after it, with the finding latched (#451
+// code review H1).
 func TestTheShipperKeepsShippingWhenTheDatabaseFileGoes(t *testing.T) {
-	for _, change := range []string{sqlstore.ChangeDeleted, sqlstore.ChangeReplaced} {
+	for _, change := range []string{sqlstore.ChangeDeleted, sqlstore.ChangeMoved} {
 		t.Run(change, func(t *testing.T) {
 			r := armedRig(t)
 			var want []string
@@ -194,25 +194,20 @@ func TestTheShipperKeepsShippingWhenTheDatabaseFileGoes(t *testing.T) {
 				save(fmt.Sprintf("before %d", i))
 			}
 			r.poll()
+			var err error
 			if change == sqlstore.ChangeDeleted {
-				if err := os.Remove(r.path); err != nil {
-					t.Fatal(err)
-				}
+				err = os.Remove(r.path)
 			} else {
-				// An older copy renamed over the path, as a restore by hand
-				// might put one.
-				old := r.path + ".old"
-				if err := os.WriteFile(old, []byte("not the server's database"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(old, r.path); err != nil {
-					t.Fatal(err)
-				}
+				err = os.Rename(r.path, r.path+".moved")
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 			for i := range 3 {
 				save(fmt.Sprintf("after %d", i))
 			}
 			r.poll()
+			gen := r.ship.Generation()
 			if ok, err := r.ship.Checkpoint(ctx); err != nil || !ok {
 				t.Fatalf("checkpoint after the change: %v %v", ok, err)
 			}
@@ -227,6 +222,11 @@ func TestTheShipperKeepsShippingWhenTheDatabaseFileGoes(t *testing.T) {
 			}
 			save("after the finding latched")
 			r.poll()
+			// The restart continued the generation: the stamp read the
+			// server's own file, as its checkpoint left it.
+			if got := r.ship.Generation(); got != gen {
+				t.Fatalf("a new generation after the checkpoint: %s, was %s", got, gen)
+			}
 			r.upload()
 			out, _, err := restoreLatest(t, r)
 			if err != nil {
@@ -234,6 +234,76 @@ func TestTheShipperKeepsShippingWhenTheDatabaseFileGoes(t *testing.T) {
 			}
 			if got := journalSummaries(t, out); !slices.Equal(got, want) {
 				t.Fatalf("the restore holds %d of %d saves: %q", len(got), len(want), got)
+			}
+		})
+	}
+}
+
+// A file put at the database's path: another program that opens it pairs it
+// with the server's WAL and shared-memory file, so its commits go into the
+// server's WAL. The shipper refuses from the moment it sees the file, and
+// goes on refusing once the file is gone again, since frames may have come
+// in meanwhile. The control, a shipper that doesn't check the database's
+// path, seals the other program's commits (#451 code review round 1's
+// self-review).
+func TestTheShipperRefusesAnotherFileAtTheDatabasesPath(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("guarded=%v", guarded), func(t *testing.T) {
+			var r *rig
+			if guarded {
+				r = armedRig(t)
+			} else {
+				r = newRig(t, false) // main's shipper, the control
+			}
+			for i := range 3 {
+				write(t, r.signet, fmt.Sprintf("before %d", i))
+			}
+			r.poll()
+			// An older copy renamed over the path, as a restore by hand might
+			// put one, then another program writing it.
+			// The copy is the backup's own restore, page for page the
+			// database as shipped, so the other program's frames fit the
+			// server's database and the control can seal them.
+			r.upload()
+			older, _, err := restoreLatest(t, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(older, r.path); err != nil {
+				t.Fatal(err)
+			}
+			locktest.Open(t, r.path, "write")
+			_, err = r.ship.Poll(ctx)
+			if !guarded {
+				if err != nil {
+					t.Fatalf("the control's poll failed: %v", err)
+				}
+				r.upload()
+				out, _, err := restoreLatest(t, r)
+				if err != nil {
+					t.Fatalf("the control's restore: %v", err)
+				}
+				if !hasForeign(t, out) {
+					t.Fatal("the control didn't seal the other program's commits; the test can't show the guard working")
+				}
+				return
+			}
+			if !errors.Is(err, errFilesChanged) {
+				t.Fatalf("Poll = %v, want a refusal", err)
+			}
+			if err := os.Remove(r.path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.ship.Poll(ctx); !errors.Is(err, errFilesChanged) {
+				t.Fatalf("Poll once the file is gone again = %v, want a refusal", err)
+			}
+			r.ship.Upload(ctx)
+			out, _, err := restoreLatest(t, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hasForeign(t, out) {
+				t.Fatal("the restored stream holds the other program's commits")
 			}
 		})
 	}

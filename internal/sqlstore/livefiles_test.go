@@ -96,10 +96,12 @@ func TestCheckFilesFindsEachChange(t *testing.T) {
 						t.Fatalf("CheckFiles = %v, want %v", fs, want)
 					}
 					// The shipper stops for a WAL or shared-memory file that isn't
-					// the server's, never for the database file alone: it then
-					// holds the only other copy of later saves (#451 review H1).
+					// the server's, or another file at the database's path, which
+					// another program could pair with the server's WAL; not for a
+					// database file deleted or moved away, whose saves the backup
+					// then holds the only other copy of (#451 review H1).
 					err := d.Verify(nil)
-					if file.name == FileDatabase {
+					if file.name == FileDatabase && (c.name == "deleted" || c.name == "moved away") {
 						if err != nil {
 							t.Fatalf("Verify = %v after a database file finding", err)
 						}

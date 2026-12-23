@@ -291,19 +291,28 @@ the check runs inside it, where the server's descriptors are.
   goes ahead if the identities match again. Once a WAL or shared-memory file
   finding is confirmed, the shipper refuses every call until the stop.
 - **A database file change (code review round 1, H1).** The shipper doesn't
-  refuse for the database file alone: its seals read the server's own WAL
-  and its snapshots read through the server's own connections, so nothing
-  another process wrote can reach the stream. A deleted or replaced database
-  file leaves the server writing into a file that is freed at the stop, so
-  the backup is then the only other copy of those saves, and stopping it
-  (as the first version of this plan did) lost them: a measured 5 of 25
-  restored, against 25 of 25 on main. The shipper's "unchanged since our
+  refuse for a database file deleted or moved away: nothing is then at the
+  path for another program to pair with the server's WAL, so its seals read
+  only the server's frames. A deleted file leaves the server writing into a
+  file freed at the stop, so the backup is then the only other copy of those
+  saves, and stopping it (as the first version of this plan did) lost them:
+  a measured 5 of 25 restored, against 25 of 25 on main. A file put at the
+  path is different: SQLite pairs whatever database file is at the path with
+  the `-wal` and `-shm` there, so another program that opens and writes it
+  writes into the server's WAL, and the shipper would seal those frames
+  (main's shipper does, in a test). The shipper refuses from the moment it
+  sees another file at the path, and until the stop, since frames may have
+  come in meanwhile; the backup then holds the saves up to the change. Its
+  checkpoint and pin connections open at setup, before arming, so neither
+  can open a later file at the path. The shipper's "unchanged since our
   checkpoint" test reads the database file's size and time with `fstat` on
-  the detection connection's descriptor (`DatabaseStamp`), not by path, so it
-  holds once the path no longer names the file. Every SQLite connection the
-  server opens is `mode=rw`, never create: a connection opened after the
+  the detection connection's descriptor (`DatabaseStamp`), not by path, so
+  it holds once the path no longer names the file. Every SQLite connection
+  `sqlstore` opens is `mode=rw`, never create: a connection opened after the
   change would otherwise make an empty database at the path, which SQLite
-  pairs with the server's WAL there and checkpoints into at its close.
+  pairs with the server's WAL there and checkpoints into at its close. The
+  `database check` and `restore drill` tasks, which open the database by path
+  inside the server, skip a database whose files changed.
 - **Pool connections stay open from arming (found while fixing H1).** A
   reader connection the pool opened after a WAL deletion made a new WAL at the
   path and read it by the deleted one's index; SQLite refused those reads
@@ -311,16 +320,21 @@ the check runs inside it, where the server's descriptors are.
   five of the clean-stop test on 3664837, and in some runs every save after
   the deletion. `Arm` now opens the writer and all four reader connections
   and reads through each, and the reader pool keeps four idle, so none opens
-  the WAL by path later. The clean-stop test counts acknowledged saves, which
-  is what a stop must keep, rather than requiring every attempt to succeed.
+  the WAL by path later. The clean-stop test requires every save to succeed,
+  as it did.
 - **The advice follows the file.** For the WAL or shared-memory file, a clean
-  stop keeps the saves (the requester's message). For a deleted or replaced
-  database file, no stop does: the message says not to stop yet, to wait for
-  the backup check to show every destination current, then to stop cleanly
-  and restore. For a moved one, SQLite doesn't checkpoint into a moved file
-  at its last close, so the saves stay in the WAL at the old path: stop
-  cleanly, then move the file back beside it before starting. The docs get a
-  section for the database file.
+  stop keeps the saves (the requester's message). For a deleted database
+  file, no stop does: the message says not to stop yet, to wait for the backup
+  check to show every destination current, then to stop cleanly and restore;
+  if the WAL changed too, the backup has stopped and the restore returns the
+  database as it was. For a replaced one: open it with nothing, stop cleanly,
+  move the file aside and restore to the change. For a moved one, SQLite
+  skips its close checkpoint into a file that has moved, so the message says
+  to move the file back while the server runs, then stop cleanly. For
+  `upkeep.db`'s file, which holds only bookkeeping: stop, move it and its
+  sidecars aside, start. `server status` beside a running server reports a
+  missing database file as it does a missing WAL. The docs get a section for
+  the database file.
 - **The status file:** `state_dir/live-check.json`, written after each run of
   the task with the time and the latched findings (database role, file,
   kind), by writing a temporary file in `state_dir` and renaming it. It holds

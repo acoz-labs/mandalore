@@ -1387,9 +1387,10 @@ When the check finds such a change it confirms it a second later, then:
   if a new file appears at the path.
 - **For a WAL or shared-memory file, that database's backup stops**, and its
   `backup` check fails at once, in the same minute: the backup would otherwise
-  ship a file the server doesn't write. `upkeep.db` isn't backed up. A change
-  to the database file alone doesn't stop the backup; see [A deleted, replaced
-  or moved database file](#a-deleted-replaced-or-moved-database-file).
+  ship a file the server doesn't write. `upkeep.db` isn't backed up. A
+  database file deleted or moved doesn't stop the backup, and a replaced one
+  does; see [A deleted, replaced or moved database
+  file](#a-deleted-replaced-or-moved-database-file).
 - **`server status` doesn't open that database**, nor one whose `-wal` is
   missing while the server runs, since an open makes a new WAL and hides the
   problem. It reads the server's report from `state_dir/live-check.json`,
@@ -1419,8 +1420,8 @@ opens no database file. It holds one idle SQLite connection per database,
 which closes first at a clean stop, so the last connection to close can still
 copy a deleted WAL in. At start it opens every connection the server's pools
 allow and the pools keep them, so none opens a WAL by path after a deletion:
-one that did would read a new, empty WAL by the deleted one's index, and its
-saves would fail. It can't see a change while it isn't running: one made
+one that did would read a new, empty WAL by the deleted one's index, and
+saves through it would fail. It can't see a change while it isn't running: one made
 while the server was stopped is a different problem, and a change while the
 server is still opening its databases at start is reported as "unchecked". A
 check that can't read its connection or list the server's descriptors fails
@@ -1431,13 +1432,17 @@ On macOS and Linux only.
 
 The same check finds the database file itself (`signet.db`, `server.db` or
 `upkeep.db`) deleted, replaced by another file, or moved away, and fails the
-same way. What keeps the saves differs:
+same way. `server status` beside a running server also reports a database
+file missing from its path, as it does a missing `-wal`, without opening it.
+While a database's files have changed, the `database check` and `restore
+drill` tasks skip it (`warn`, "skipped"), as they open it by path. What keeps
+the saves differs:
 
-- **Deleted or replaced:** the server goes on saving into a file nothing else
-  can reach, and it is freed when the server exits. No stop keeps those saves
-  at the path, a clean one included. The backup keeps shipping them, since the
-  shipper reads the server's own write-ahead log and its own open connections,
-  and is then their only other copy.
+- **Deleted:** the server goes on saving into a file nothing else can reach,
+  and it is freed when the server exits. No stop keeps those saves at the
+  path, a clean one included. The backup keeps shipping them, since nothing is
+  at the path for another program to pair with the server's write-ahead log,
+  and it is then their only other copy.
   1. Don't stop the server yet, and don't SIGKILL it or reboot the machine.
   2. With a backup, wait until `mandalore server status` shows the stream's
      `backup` check `ok` ("every destination is current"). Saves made after
@@ -1449,16 +1454,32 @@ same way. What keeps the saves differs:
   4. Start the server.
 
   Without a backup, the server holds the only copy of the saves since the
-  change, and loses it when it exits.
-- **Moved away:** stop the server cleanly as for the WAL (SIGTERM, allowing 60
-  seconds). SQLite doesn't copy the WAL into a moved file when it closes, so
-  the saves since the last checkpoint stay in the `-wal` file at the old path.
-  Move the database file back to that path, leaving the `-wal` and `-shm`
-  files there as they are, and then start the server, which takes them up.
+  change, and loses it when it exits. If the WAL or shared-memory file changed
+  too, the backup has stopped as well, and the restore returns the database as
+  it was before the change.
+- **Replaced:** SQLite pairs whatever database file is at the path with the
+  `-wal` and `-shm` files there, so another program that opens the new file
+  writes into the server's write-ahead log. The backup therefore stops at the
+  change (and stays stopped if the file goes again), and holds the saves up to
+  it. Open the database with no program. Stop the server cleanly (SIGTERM,
+  allowing 60 seconds), move the file at the path aside with the `-wal` and
+  `-shm` files beside it, restore the stream as above, and start the server.
+- **Moved away:** move the file back to its path while the server still runs,
+  close every other program using the database, and then stop the server
+  cleanly (SIGTERM, allowing 60 seconds). With the path naming its file again,
+  the server's last connection copies the WAL in as usual, a deleted one's
+  too. SQLite skips that copy into a file that has moved, so a stop before the
+  file is back leaves the saves since the last checkpoint in the `-wal` file
+  at the old path.
+- **`upkeep.db`:** it holds only the server's own bookkeeping (health,
+  schedules, backup state), and a new one is rebuilt: after a clean stop, move
+  `upkeep.db` and its `-wal` and `-shm` files aside before starting the
+  server, which refuses a `-wal` or `-shm` left without its database.
 
 The server opens no new connection to a missing database file: one made after
 the change fails rather than create an empty database at the path, which
-SQLite would pair with the server's WAL there.
+SQLite would pair with the server's WAL there. The backup's own connections,
+and every connection the server's pools allow, open at start and stay open.
 
 ## Upkeep and health
 

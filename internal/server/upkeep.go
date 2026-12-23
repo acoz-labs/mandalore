@@ -174,6 +174,9 @@ func (s *Server) tasks() []upkeep.Task {
 		add(taskDatabaseFiles, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, slug) })
 		path := g.config.Database
 		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
+			if s.filesChanged(slug) {
+				return filesSkip
+			}
 			c, err := memory.CheckDB(path)
 			switch {
 			case err != nil:
@@ -249,6 +252,9 @@ func (s *Server) tasks() []upkeep.Task {
 		add(taskDrill, st.name, weekly, true, func(ctx context.Context) *upkeep.Result {
 			// Each destination's drill records its own health; this result
 			// sums them up, and a failure retries within the hour.
+			if s.filesChanged(st.name) {
+				return filesSkip
+			}
 			failed := 0
 			for _, d := range s.config.Backup.Destinations {
 				if !backup.Drill(ctx, *s.config.Backup, s.keys, s.upkeep, d, st.name, st.path, st.signet, 0).OK {
