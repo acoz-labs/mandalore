@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,10 +16,12 @@ var ErrClosed = errors.New("database closed")
 
 // pathIDs is what lstat finds at a database's three paths: the database
 // file, its WAL and its shared-memory file. ok[i] is false when nothing is
-// there.
+// there. unknown[i] is set only by statKnown, when lstat failed other than
+// "not found": a check that couldn't run.
 type pathIDs struct {
-	ids [3]fileID
-	ok  [3]bool
+	ids     [3]fileID
+	ok      [3]bool
+	unknown [3]bool
 }
 
 func statPaths(path string) pathIDs {
@@ -29,6 +32,39 @@ func statPaths(path string) pathIDs {
 		}
 	}
 	return p
+}
+
+// statKnown is statPaths for a failed open's look: a file counts as gone
+// only when lstat says it doesn't exist, so a failure to check is never
+// evidence of a change (#459).
+func statKnown(path string) pathIDs {
+	var p pathIDs
+	for i, name := range [3]string{path, path + "-wal", path + "-shm"} {
+		switch id, err := lstatFile(name); {
+		case err == nil:
+			p.ids[i], p.ok[i] = id, true
+		case !errors.Is(err, os.ErrNotExist):
+			p.unknown[i] = true
+		}
+	}
+	return p
+}
+
+// changedDuring returns the findings for files an open saw change: with a
+// connection of ours live, or the database armed (held), a file that was
+// there before the open must still be, as the live connections hold it
+// (the guard's comparison found theirs there). One that wasn't, no live
+// connection holds, and the open may create it. Our open makes a WAL or
+// shared-memory file in place of a deleted one, so another one there reads
+// deleted.
+func changedDuring(held bool, before, after pathIDs) []Finding {
+	var fs []Finding
+	for i := range 3 {
+		if held && before.ok[i] && !after.unknown[i] && (!after.ok[i] || after.ids[i] != before.ids[i]) {
+			fs = append(fs, Finding{fileNames[i], changeAt(i, before.ids[i], i == 0 && after.ok[0])})
+		}
+	}
+	return fs
 }
 
 // conns is the guard's account of a database's pool connections (#459):
@@ -154,6 +190,11 @@ func (d *DB) changedFindings() []Finding {
 // connection aside, unserved, and refuses. With none live, a first open
 // creating the WAL and shared-memory file, or another process's last close
 // removing them meanwhile, is normal, and there is nothing to protect.
+//
+// When SQLite's own open fails (a short read on a WAL deleted while it
+// held saves, #465), a change it saw is latched and refused the same way,
+// with SQLite's error as the refusal's cause; otherwise SQLite's error
+// comes back as it is.
 func (c *conns) open(path, dsn string) (driver.Conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -175,23 +216,19 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 	if beforeConnectAt != nil {
 		beforeConnectAt(path)
 	}
-	raw, err := sqliteDriver.Open(dsn)
+	raw, err := driverOpen(dsn)
 	if err != nil {
+		if afterFailedOpenAt != nil {
+			afterFailedOpenAt(path, err)
+		}
+		if fs := changedDuring(held, before, statKnown(path)); len(fs) > 0 {
+			c.latch(fs)
+			return nil, &FilesChangedError{Cause: err}
+		}
 		return nil, err
 	}
 	after := statPaths(path)
-	// A file that was there before the open must still be: the live
-	// connections hold it (the comparison above found theirs there). One
-	// that wasn't, no live connection holds, and the open may create it.
-	var fs []Finding
-	for i := range 3 {
-		if held && before.ok[i] && (!after.ok[i] || after.ids[i] != before.ids[i]) {
-			// Our open makes a WAL or shared-memory file in place of a
-			// deleted one, so another one there reads deleted.
-			fs = append(fs, Finding{fileNames[i], changeAt(i, before.ids[i], i == 0 && after.ok[0])})
-		}
-	}
-	if len(fs) > 0 {
+	if fs := changedDuring(held, before, after); len(fs) > 0 {
 		// The new connection opened other files than the live ones: kept
 		// aside, never served, so it holds no save.
 		c.latch(fs)

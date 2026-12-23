@@ -155,7 +155,7 @@ Document any required deviation in `docs/development.md`.
   the saves, and only a deletion was tested (#470). A narrowed claim that a
   current page repeats is corrected there too, or accepted by the reviewer
   with the issue that will correct it and named in the release record
-  (`docs/server.md`'s startup refusal waits for #465).
+  (`docs/server.md`'s startup refusal waited for #465).
   Plan the post-publication record (doc pointers) as its own contributor PR.
 - Any new public OAuth or HTTP path joins the live Cloudflare WAF path
   allowlist at rollout. Put that step in the release notes for the owner.
@@ -800,6 +800,18 @@ Document any required deviation in `docs/development.md`.
   no checkpoint (#459's second code attacker review).
 - A brand-new database has no WAL until its first write, so a check that a
   first open leaves all three files refuses `Create` (#459's first build).
+- SQLite's own open can be what a file change breaks: with a WAL deleted
+  while it held saves, the next open makes a new WAL and fails with a short
+  read (522), all three files present, the WAL's identity changed. The
+  guard looks at the files after a failed open too, and reports a change
+  there with SQLite's error as the refusal's cause, counting a file gone
+  only when `lstat` says it doesn't exist (#465). On an armed database
+  `CheckFiles` words a WAL by the descriptor it holds, so the same change
+  can read "replaced" there and "deleted" in the guard's latch: a test
+  asserts the file, not the word. A cause an error exposes through `Unwrap`
+  reaches every `errors.As` on the way up: the refusal's SQLite cause made
+  `signetdb.IsBusy` read it as a busy writer, which opens anyway, until the
+  classifiers checked for the refusal first.
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`
