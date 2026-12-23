@@ -1437,7 +1437,12 @@ the file. When the change was a deleted WAL, the saves made before are kept.
 Make sure no other program moves, deletes or replaces the files, then start
 the server again. A check that
 can't read its connection or list the server's descriptors fails that run
-only, as "unchecked", and doesn't stop the backup. A change in place (a WAL
+only, as "unchecked", and doesn't stop the backup. So does one that can't
+look a file up at its path for a reason other than "no such file" (a
+permission or I/O error): the file isn't taken as gone, the pools still
+open new connections, a connection returned meanwhile is kept open until
+the stop, and the next check that can look clears it. The backup waits
+only while the lookup fails. A change in place (a WAL
 truncated, or another file's bytes copied over one of the files) keeps the
 file and isn't seen. On macOS and Linux only.
 
