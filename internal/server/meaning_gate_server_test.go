@@ -432,8 +432,12 @@ func TestRetriedFailuresPark(t *testing.T) {
 	t.Run("Qwen3", func(t *testing.T) {
 		r := newEmbedRig(t, false, []gateRecord{{"Qwen flaky record", "This one always fails.", 0.40, ""}},
 			map[string]any{"fail_text": "always fails", "fail_status": 503})
-		eventually(t, 10*time.Second, "the item parked", func() bool { return r.s.unembeddableCount() == 1 })
-		time.Sleep(200 * time.Millisecond) // ten idle passes: nothing more is sent
+		// Parked and off the queue, with nothing else queued: nothing more
+		// can be sent.
+		eventually(t, 10*time.Second, "the item parked", func() bool {
+			_, queued := vectorCount(t, r.s, r.s.embed.Version())
+			return r.s.unembeddableCount() == 1 && queued == 0
+		})
 		if n := len(r.sent("always fails")); n != 2 {
 			t.Fatalf("Qwen3 sent it %d times, want 2 (parked on the first pass)", n)
 		}
@@ -841,5 +845,26 @@ func TestReplayMatchesTheServer(t *testing.T) {
 	check("embedded afresh", m)
 	if after := len(r.sent(embedder.EmbeddingGemma.RecordPrefix)); after-before != len(r.ids) {
 		t.Fatalf("the replay embedded %d records afresh, want %d", after-before, len(r.ids))
+	}
+	// The prompt's embedding refused: a fallback, listing today's picks.
+	r.setMode("fail_text", "query:")
+	r.setMode("fail_status", 503)
+	rp, err := ReplayPrompt(context.Background(), r.g.memory, r.s.embed.Client(), r.s.embed.Version(), prompt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules, picked []string
+	for _, line := range strings.Split(r.rules(prompt), "\n") {
+		for summary, id := range r.ids {
+			if strings.HasPrefix(line, "- "+summary+":") {
+				rules = append(rules, id)
+			}
+		}
+	}
+	for _, o := range rp.Picks {
+		picked = append(picked, o.RecordID)
+	}
+	if rp.Fallback != fallbackError || len(rules) == 0 || !slices.Equal(picked, rules) || len(rp.Kept)+len(rp.Added) != 0 {
+		t.Fatalf("a refused prompt replayed %+v; the rules give %v", rp, rules)
 	}
 }

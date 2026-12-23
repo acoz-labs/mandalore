@@ -121,7 +121,8 @@ func runReplay(args []string, out io.Writer) int {
 // with VACUUM INTO. It opens src read-only (mode=ro), so nothing is
 // checkpointed into it: a leftover -wal's content is copied and left as it
 // was. With no -wal beside it the file is complete, and it is also opened
-// immutable, so SQLite creates no -wal or -shm there.
+// immutable, so SQLite creates no -wal or -shm there; a -wal with no -shm
+// is read from a copy in dst's directory.
 func copySignet(src, dst string) error {
 	abs, err := filepath.Abs(src)
 	if err != nil {
@@ -131,8 +132,26 @@ func copySignet(src, dst string) error {
 		return err
 	}
 	query := "?mode=ro"
-	if _, err := os.Lstat(abs + "-wal"); errors.Is(err, fs.ErrNotExist) {
+	_, walErr := os.Lstat(abs + "-wal")
+	_, shmErr := os.Lstat(abs + "-shm")
+	switch {
+	case errors.Is(walErr, fs.ErrNotExist):
 		query += "&immutable=1"
+	case errors.Is(shmErr, fs.ErrNotExist):
+		// A -wal with no -shm has no live connection (a live WAL database
+		// always has its -shm), and SQLite would create a -shm beside it
+		// even read-only: read a copy of the two files instead.
+		staged := filepath.Join(filepath.Dir(dst), "given.db")
+		for _, suffix := range []string{"", "-wal"} {
+			raw, err := os.ReadFile(abs + suffix)
+			if err == nil {
+				err = os.WriteFile(staged+suffix, raw, 0o600)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		abs = staged
 	}
 	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: abs}).EscapedPath()+query)
 	if err != nil {

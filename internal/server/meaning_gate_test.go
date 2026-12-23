@@ -322,7 +322,8 @@ func (w *gateWorld) exactRanking() meaningRanking {
 }
 
 // Each bar is inclusive, to the exact value: kept at 0.36 at any place, not
-// just below; added at 0.50, not at 0.49999; a long prompt keeps at 0.50,
+// just below, and at 0.28 in place 10, not just below; added at 0.50, not
+// at 0.49999; a long prompt keeps at 0.50,
 // not just below (#478 rules 1–3; the reviewer's G02, G05).
 func TestMeaningBarsAreInclusive(t *testing.T) {
 	below := func(x float64) float64 { return math.Nextafter(x, 0) }
@@ -332,17 +333,20 @@ func TestMeaningBarsAreInclusive(t *testing.T) {
 		pick  bool
 		long  bool
 		want  bool
+		ahead int // records ranked above it; 12 puts it out of the ten best
 	}{
-		{"kept at 0.36", 0.36, true, false, true},
-		{"dropped just below 0.36", below(0.36), true, false, false},
-		{"added at 0.50", 0.50, false, false, true},
-		{"not added just below 0.50", below(0.50), false, false, false},
-		{"long: kept at 0.50", 0.50, true, true, true},
-		{"long: dropped just below 0.50", below(0.50), true, true, false},
+		{"kept at 0.36", 0.36, true, false, true, 12},
+		{"dropped just below 0.36", below(0.36), true, false, false, 12},
+		{"added at 0.50", 0.50, false, false, true, 12},
+		{"not added just below 0.50", below(0.50), false, false, false, 12},
+		{"long: kept at 0.50", 0.50, true, true, true, 12},
+		{"long: dropped just below 0.50", below(0.50), true, true, false, 12},
+		{"place 10: kept at 0.28", 0.28, true, false, true, 9},
+		{"place 10: dropped just below 0.28", below(0.28), true, false, false, 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newGateWorld()
-			fillers(w, 12) // places 1–12, all below 0.50: the record is out of the ten best
+			fillers(w, tc.ahead) // all between 0.28 and 0.50
 			w.add("a", tc.score, "private")
 			var picks []memory.Revision
 			if tc.pick {

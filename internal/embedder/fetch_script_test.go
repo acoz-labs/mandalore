@@ -177,12 +177,15 @@ func TestFetchRefusesARepository(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	f.dest = filepath.Join(repo, "embedder")
+	f.dest = filepath.Join(repo, "models", "embedder")
 	if out, err := f.run(t, nil, "--model", "embeddinggemma"); err == nil || !strings.Contains(out, "inside a Git repository") {
 		t.Fatalf("not refused: %v: %s", err, out)
 	}
 	if len(f.curls()) != 0 {
 		t.Fatal("downloaded into a repository")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "models")); err == nil {
+		t.Fatal("created a directory inside the repository before refusing")
 	}
 }
 

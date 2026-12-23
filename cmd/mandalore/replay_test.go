@@ -92,6 +92,12 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		os.WriteFile(withWAL+suffix, raw, 0o600)
 	}
 	closeLive()
+	// The same with no -shm: as a crash can leave it.
+	noSHM := filepath.Join(t.TempDir(), "signet.db")
+	for _, suffix := range []string{"", "-wal"} {
+		raw, _ := os.ReadFile(withWAL + suffix)
+		os.WriteFile(noSHM+suffix, raw, 0o600)
+	}
 	// A closed signet: one file, no -wal or -shm.
 	closed, closeIt := replaySignet(t)
 	closeIt()
@@ -99,7 +105,7 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		t.Fatal("setup: the closed signet kept a -wal")
 	}
 
-	for name, db := range map[string]string{"leftover WAL": withWAL, "closed": closed} {
+	for name, db := range map[string]string{"leftover WAL": withWAL, "leftover WAL, no -shm": noSHM, "closed": closed} {
 		before := map[string]fileState{}
 		for _, suffix := range []string{"", "-wal", "-shm"} {
 			if st, ok := stateOf(t, db+suffix); ok {

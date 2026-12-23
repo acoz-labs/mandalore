@@ -68,8 +68,16 @@ func ReplayPrompt(ctx context.Context, m *memory.Service, client *embedder.Clien
 	q, err := client.Query(qctx, embedder.Clip(prompt, contextMaxPromptBytes))
 	cancel()
 	if err != nil {
-		// The server would answer with 4.0.2's no-embedder picks.
+		// The server would answer with 4.0.2's no-embedder picks: listed,
+		// with no scores.
 		out.Fallback = fallbackError
+		picks, _, _, err := todaysPicks(m, prompt, session)
+		if err != nil {
+			return out, err
+		}
+		for _, r := range picks {
+			out.Picks = append(out.Picks, MeaningOutcome{RecordID: r.RecordID})
+		}
 		return out, nil
 	}
 	c, err := meaningChoose(m, prompt, session, matrix, q)

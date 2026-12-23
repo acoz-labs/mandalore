@@ -772,5 +772,3 @@ In a temporary v4.0.2 worktree, a test then opens the signet:
 
 The output goes in the PR. The reviewer's probe 6 repeats it with the real
 binaries.
-
-https://claude.ai/code/session_01JAL5uk7xonp7cuyEgXmPKG

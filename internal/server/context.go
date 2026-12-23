@@ -596,17 +596,10 @@ type meaningChoice struct {
 // the gate's rules over the full ranking of matrix against query.
 func meaningChoose(m *memory.Service, prompt string, session *contextSession, matrix *embedder.Matrix, query []float32) (meaningChoice, error) {
 	var c meaningChoice
-	packets, _, _, err := recallPrompt(m, prompt)
-	if err != nil {
+	var newer map[string]memory.Revision
+	var err error
+	if c.picks, newer, c.conflicts, err = todaysPicks(m, prompt, session); err != nil {
 		return c, err
-	}
-	var records []memory.Revision
-	records, c.conflicts = chooseRanked(packets, nil)
-	newer := map[string]memory.Revision{}
-	for _, pk := range packets {
-		for id, n := range pk.Newer {
-			newer[id] = n
-		}
 	}
 	recallable, err := m.RecallableRecordsAll()
 	if err != nil {
@@ -614,9 +607,26 @@ func meaningChoose(m *memory.Service, prompt string, session *contextSession, ma
 	}
 	c.rank = rankByMeaningAll(recallable, matrix, query)
 	given := func(id string) bool { return session != nil && session.injected[id] }
-	c.picks = session.fresh(records)
 	c.decision = meaningDecide(c.picks, newer, c.rank, given, distinctWords(prompt) > meaningLongWords)
 	return c, nil
+}
+
+// todaysPicks is 4.0.2's choice for prompt with no embedder, relevance cut
+// over every candidate, then the session's records dropped; with recall's
+// pair data (older revision ID to newer) and conflicts.
+func todaysPicks(m *memory.Service, prompt string, session *contextSession) ([]memory.Revision, map[string]memory.Revision, []memory.RevisionConflict, error) {
+	packets, _, _, err := recallPrompt(m, prompt)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	records, conflicts := chooseRanked(packets, nil)
+	newer := map[string]memory.Revision{}
+	for _, pk := range packets {
+		for id, n := range pk.Newer {
+			newer[id] = n
+		}
+	}
+	return session.fresh(records), newer, conflicts, nil
 }
 
 // memoryContext ranks recall over the prompt across visible scopes and keeps
