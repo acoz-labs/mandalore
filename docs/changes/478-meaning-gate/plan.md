@@ -45,9 +45,13 @@ gate can't run, a prompt gets exactly 4.0.2's output.
      withheld, not conflicted or move-conflicted, content head in effect.
    - *Allowed scope*: the prompt path allows every scope, as 4.0.2 does.
    - *Has a vector* means the matrix holds a vector of the configured model for
-     the record's piece, and its stored text hash equals the hash of the
-     record's current text (the check `rankByMeaningScored` makes, done in
-     memory from the recallable revision's summary and body).
+     the record's piece, and its stored text hash equals
+     `searchindex.ContentSHA256(searchindex.EmbedText(summary, body, label))`
+     for the record's current text: the stored `content_sha256` exactly, label
+     line and 8,000-byte cut included, as `rankByMeaningScored` checks it. It is
+     worked out in memory from the recallable revision (a record piece has no
+     label). It is not a hash of the gemma text, or every long record would read
+     as stale.
 5. **Only a supervised embedder with the pinned gemma hash.** Any endpoint is
    refused.
 6. **Records without vectors.** This replaces "until every record has a
@@ -69,6 +73,42 @@ gate can't run, a prompt gets exactly 4.0.2's output.
    - Conflict lines and adopted items are unchanged.
    - Pairs and #264 prompts never occurred in the held-out set, so tests cover
      both.
+   - *Newer already given (plan, L2).* If the session already has the newer
+     record, the older one goes alone, as 4.0.2 does when `session.fresh` drops
+     the newer.
+   - *Pairs among additions (ruling M3).* An added older record brings its
+     newer one just ahead of it. Both count toward the 2 additions and the 5 in
+     all. The older one isn't added, and nor is the newer, when:
+     - they don't both fit;
+     - the newer was already given to the session;
+     - the newer is labelled `sensitive` or `restricted`.
+
+     Only the pair data today's recall already returns is used, with no new
+     lookup. An addition whose pair isn't known from recall counts as a single
+     record. Recall computes `Packet.Newer` for every record that matched one
+     of the prompt's queries by keyword (the whole prompt or a question clause),
+     before its 10-record cut. So pair data is known only for an addition that
+     keyword recall matched but today's rules didn't pick or the gate didn't
+     keep. A record found only by meaning has no pair data, and nor does
+     anything on a prompt with no distinctive word, where recall doesn't run.
+     The rule applies only in those cases; most additions are single records.
+8. **Session-start block in a fallback (ruling M2).** Byte identity with 4.0.2
+   covers the memory lines and the conflict lines. A session's first prompt
+   carries the session-start block (#368), which lists health checks that
+   warn. That block may show the `embedder` row's warning, for example when
+   the gemma file is missing. Tests cover a started session, where the whole
+   answer is identical, and a fresh one, where it's identical apart from that
+   health line.
+9. **No special case for empty picks (ruling M4).** Rule 2 applies when today's
+   rules pick nothing, and also to a prompt with no distinctive word, where
+   recall never runs. Additions at 0.50 or above can answer either prompt.
+   Tests expect this.
+
+**The requester's comparison.** The requester compares the candidate's picks
+with their replay record by record. Differences are expected only for
+newer/older pairs, conflicted records and sensitive records. Any other
+difference is a mismatch, so the candidate must match the replay everywhere
+else.
 
 **Explicit search** keeps 4.0.2's behaviour: hybrid ranking whenever the
 embedder is up, so with gemma it's gemma hybrid. That's accepted, on condition
@@ -98,8 +138,10 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
 
    Pairs follow ruling 7. Keeping stops at 3 records.
 
-   *Distinctive words* means `len(strings.Fields(significant(prompt)))`,
-   today's definition, duplicates counted.
+   *Distinctive words* means the words `significant()` keeps from the prompt
+   (cut at 2,048 bytes as now), each word counted once. 4.0.2 has no such
+   count, so this is new code on the gate path only. `significant()` itself and
+   gate-off recall are unchanged.
 3. **Add.** Up to `min(2, 5 − kept)` records, best cosine first (ties by record
    ID). Candidates must:
    - be in the ranking;
@@ -107,12 +149,37 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
    - not be kept already, and not given to this session;
    - not be labelled `sensitive` or `restricted`.
 
-   A long prompt (over 45 distinctive words) adds nothing.
-4. **Output.** The kept records, then the added ones, go through 4.0.2's
-   packing in the call's budget (default 2,048 bytes, range 256–4,096): the
-   first three share the room, clipped, and later records go in only if they
-   fit whole. Conflict lines, the scopes list and adopted items are built as in
-   4.0.2. Adopted items join only when at least one record is injected.
+   A long prompt (over 45 distinctive words) adds nothing. Pairs among
+   additions follow ruling 7 (M3). An empty pick list, or a prompt with no
+   distinctive word (recall not run, picks empty), still gets additions
+   (ruling 9).
+4. **Output.** The kept records, then the added ones, at most 5, all go to
+   `packTop` in the call's budget (default 2,048 bytes, range 256–4,096). They
+   share the room the way 4.0.2's top 3 do, each clipped to its share. If the
+   shares get too small, `packTop` drops from the end, as it does today.
+   Conflict lines keep their reserved room as now. The scopes list and adopted
+   items are built as in 4.0.2, and adopted items join only when at least one
+   record is injected. Gate off and every fallback keep 4.0.2's packing, top 3
+   shared and later records only if whole. Packing only three on the gate path
+   let long records fill the budget and push the additions out: in the
+   requester's replay, 39 of 260 held-out prompts changed and 45 of 398
+   records were lost.
+
+   The arithmetic, as 4.0.2's code does it:
+   - Conflict lines reserve at most (budget − header) / 4.
+   - room = budget − header − the conflict lines' reserved room.
+   - share = room / n, for n records.
+   - An entry fits when its provenance (the bracketed kind, scope, record ID
+     and device, which is never clipped) plus `min(len(claim), 24)` fits within
+     the share. Its claim is then clipped to the share.
+   - If any of the n doesn't fit, `packTop` tries n − 1, dropping from the end,
+     so additions go before kept records.
+
+   At the default 2,048 bytes, five entries get about 360–400 bytes each, even
+   with a conflict line, and all fit. A record `packTop` drops is then tried
+   whole after the conflict lines, as 4.0.2 does with `entries[len(top):]`, and
+   appears only if it fits whole. Only lines actually written count as given to
+   the session; a dropped record isn't counted.
 5. **Score.** The score is the dot product of unit vectors:
    - the query: the prefix `task: search result | query: ` plus the prompt, cut
      to 2,048 bytes at a rune boundary;
@@ -120,15 +187,23 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
      the body. The newline is there even when the body is empty, and there's no
      label line.
 
-   A record too long for the 2,048-token context is cut to 7,000 bytes, then
-   4,000, then 2,500, whichever fits first.
+   The prefixed record text (prefix, summary, newline and body) is always cut
+   to 7,000 bytes first, at a rune boundary, with the prefix counted. A shorter
+   text is sent whole, and nothing longer is ever sent. It is cut to 4,000
+   bytes, then 2,500, only when llama-server answers that the input is too
+   long for its context. A timeout, a lost connection, or a 5xx without that
+   answer leaves the item queued, as a failed batch is today, and the next try
+   starts again at 7,000. If 2,500 bytes is refused as too long, the item is
+   parked. Any other 4xx on an item sent alone, while health answers, parks it
+   as today, so one bad item can't stall the queue.
 
 ### Mechanics
 
 - **Ready.** The gate runs a prompt only when all three hold; otherwise the
   prompt falls back, and the fallback is counted under the reason in brackets:
   - the embedder is up and the prompt's embedding came back within 150 ms
-    (`absent`, `starting`, `down`, `deadline`);
+    (`absent`, `starting`, `down`, `deadline`, or `error` when the query
+    embedding fails another way, such as a refusal while healthy);
   - the signet's first fill is done (`filling`);
   - the vectors loaded at start (`filling`).
 - **Fallback** calls the gate-off code path with nil vectors. That's 4.0.2's
@@ -188,7 +263,7 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
    - `signet_status` gains a `prompt_gate` object, only while the gate is on:
      `{"kind": "meaning", "state": "on|filling|falling-back", "prompts": N,
      "fell_back": M, "fell_back_by": {"absent", "starting", "down", "deadline",
-     "filling"}, "refused_records": R}`. Counts run since start, per signet,
+     "error", "filling"}, "refused_records": R}`. Counts run since start, per signet,
      with no prompt text.
 3. **Gate off is byte-identical to 4.0.2**, with no embedder and with Qwen up.
    This is proven against goldens recorded from v4.0.2's own code (Proof).
@@ -248,12 +323,13 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
 - **Embedding client (`client.go`).** The client carries its model's settings.
   - `unit()` checks the model's dimension count.
   - `Query` adds the model's query prefix.
-  - New `EmbedRecords` adds the record prefix and applies the ladder. A text
-    whose prefixed form is over 2,040 bytes is measured with llama-server's
-    `/tokenize` (`add_special: true`). Every token covers at least one byte, so
-    shorter texts always fit. The first of the full text, 7,000, 4,000 or 2,500
-    bytes that fits in 2,048 tokens is sent. If a chosen cut fails while the
-    embedder is healthy, the next cut is tried before the item is parked.
+  - New `EmbedRecords` adds the record prefix and cuts the prefixed text to
+    7,000 bytes. Only llama-server's too-long refusal sends it again at 4,000,
+    then 2,500; refused at 2,500, it's parked. The client recognises that
+    refusal by its error body. The exact b12909 form is confirmed against the
+    real binary in the real-model check, and the fake answers with the same
+    body. Timeouts, lost connections and other 5xx return an error, so the
+    batch stays queued. There's no `/tokenize` call.
 - **Supervisor (`supervisor.go`).** `args()` take pooling, context and batch
   sizes from the entry. gemma runs with `--pooling mean --ctx-size 6144
   --parallel 3 --batch-size 2048 --ubatch-size 2048`. Qwen's argument list
@@ -264,7 +340,9 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
   - `vectors`: exact input text mapped to a vector, so tests set the cosines;
   - `delay_ms`;
   - `slow_start_ms`;
-  - `tokens_per_byte`, for `/tokenize`;
+  - `refuse_over`: answer an input longer than this many bytes with
+    llama-server's too-long error body;
+  - `fail_once`: time out, or answer 503, on the first request only;
   - `inputs`: each received input is appended to a file, so tests can read the
     exact text sent.
 
@@ -284,6 +362,8 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
   - the vectors are nil, so `fuseKept` never runs;
   - after `session.fresh`, `meaningDecide` replaces the picks;
   - the empty-answer return moves after the meaning step on this path only.
+  - `packTop` gets all the gate's records (at most 5) instead of the first 3,
+    on this path only.
 
   The gate-off and fallback paths call the existing code with the same
   arguments as 4.0.2.
@@ -312,9 +392,12 @@ whose hash matches, embeds the rest with the supervised model, and prints JSON:
 - kept and added records with scores;
 - any fallback reason.
 
-It runs `meaningDecide`. It refuses a signet path that a running server's
-configuration names, if `--config` is given, and an output inside a Git
-worktree, as `eval` does.
+It runs `meaningDecide`, with prompt and scores computed by the same code as
+the server. It never reads the given signet in place: it first copies it with
+SQLite's `VACUUM INTO` into a private 0700 temporary directory, works only on
+that copy, and removes it at the end. Its supervised llama-server's socket is
+in that directory too, under a short path. It writes to stdout only, and
+refuses an `--out` inside a Git worktree, as `eval` does.
 
 ### Scripts, tests and docs
 
@@ -361,7 +444,7 @@ Each step leaves `bin/ci` green.
    anything changes.
 2. **Per-model settings**, with Qwen pinned by tests before and after. Then
    the fake's new modes.
-3. **The ladder and `/tokenize`.**
+3. **The record cuts.**
 4. **Gate configuration and refusals.**
 5. **`meaningDecide`** and its edge tests.
 6. **Wiring.** The gate path in `context.go`, the ranking, the fill latch, the
@@ -385,9 +468,11 @@ Each step leaves `bin/ci` green.
 - **Qwen breaks.** Its table entry holds today's constants. Tests pin its
   arguments, instruction and 8,000-byte text. Its version string doesn't
   change. The existing tests and goldens run unchanged.
-- **Token counts.** `/tokenize` could disagree with what an embedding request
-  counts. The fallback to the next cut covers that, and the real-model check
-  embeds a record over 2,048 tokens and confirms the cut used.
+- **A failure read as "too long".** A shorter cut would leave nothing visible:
+  the search entry and stored text hash look the same. So only llama-server's
+  too-long answer shortens the cut. Timeouts, lost connections and other 5xx
+  leave the item queued, and a test with `fail_once` pins that. The real-model
+  check records b12909's too-long body and embeds records needing each cut.
 - **gemma's vectors differ from the replay's.** The real-model check compares
   the server's cosines with `llama-embedding` (b12909, mean pooling,
   normalised) on the same texts, to within 1e-4. The requester's
@@ -402,8 +487,7 @@ Each step leaves `bin/ci` green.
 - **Security** (the change is flagged risky):
   - The download is pinned by revision and sha256 and fetched with `--proto
     =https --tlsv1.2`; a mismatched file is removed.
-  - llama-server keeps its minimal environment and private socket. `/tokenize`
-    goes through the same authenticated client.
+  - llama-server keeps its minimal environment and private socket.
   - The model never enters the repository or my clone.
   - Its licence is named.
 - **Memory.** One model runs at a time. gemma Q8_0 is about half Qwen's size.
@@ -433,11 +517,16 @@ is planted alone, in its own worktree from the PR head.
 | `TestAddSkipsRestricted` | `restricted` at 0.9 not added | R11 |
 | `TestSensitivePickKept` | a `sensitive` pick at 0.40 is kept | R12 |
 | `TestLongPromptAt46` / `…At45` | 46 words: keep needs 0.50, nothing added; 45: normal rules | B10, B11, B12 |
-| `TestLongPromptCountsDistinctiveWords` | stopwords and function words don't count, duplicates do | B13 |
+| `TestLongPromptCountsDistinctiveWords` | new, gate path only: stopwords and function words don't count, and a repeated word counts once; 46 words of which 45 are distinct stay on the normal rules | B13, M6 |
 | `TestAtMostFive` | three kept plus two added, never six | B14 |
-| `TestNoVectorPickKept` | a pick with no vector is kept within the 3 | R17 |
+| `TestNoVectorPickKept` | a pick with no vector is kept within the 3, on a short prompt and on a long one | R17, L4 |
 | `TestNoVectorNeverAdded` | an unranked record is never added | R18 |
-| `TestPairOlderBringsNewer` | older passes: newer just ahead, both kept | R24, R25 |
+| `TestPairOlderBringsNewer` | older passes: newer just ahead, both kept; with the newer already given, the older goes alone | R24, R25, L2 |
+| `TestAddedOlderBringsNewer` | an added older record with recall's pair data brings its newer just ahead, both counting toward 2 and 5 | M3 |
+| `TestAddedOlderNotAlone` | the older isn't added when the pair doesn't fit, the newer was given, or the newer is `sensitive` or `restricted` | M3 |
+| `TestAddedWithoutPairDataIsSingle` | an older record found only by meaning is added alone; no pair lookup runs | M3 |
+| `TestAdditionsWithNoPicks` | today's rules pick nothing: additions at ≥ 0.50 still appear | M4 |
+| `TestAdditionsWithNoDistinctiveWord` | "ok, thanks, go ahead": recall doesn't run, the prompt is scored, and a 0.50 record is added | M4 |
 | `TestPairCountsTwo` | a pair plus two more passing keeps 3, not 4 | R26 |
 | `TestPairNewerAlone` | only the newer passes: it goes alone | R27 |
 | `TestPairLastPlaceToNewer` | two kept, then a passing pair: the newer alone | R28 |
@@ -451,14 +540,19 @@ is planted alone, in its own worktree from the PR head.
 | `TestDedupBeforeTakingThree` | three passing picks, one already given: the fourth fills the place | R2 |
 | `TestGatePathNoFusion` | a meaning ranking opposite to relevance doesn't reorder the kept records | R4 |
 | `TestGatePathSkips264` | on an either-or prompt the gate adds meaning additions only, no #264 lines | R9 |
-| `TestTopTenFromFullRanking` | 60 records, built so the 50-record list and the full ranking disagree about place 9 | R14 |
+| `TestTopTenFromFullRanking` | 60 records, built so the 50-record list and the full ranking disagree about place 9; a ranked record of 7,500 bytes counts as having a vector | R14 |
 | `TestGivenKeepTheirPlace` | given records at places 1–3 push a 0.30 pick to place 11, so it isn't kept | R15 |
-| `TestAdditionsExclude` | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash | R13, B16–B19 |
+| `TestAdditionsExclude` | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash, and a record of a second signet on the same server, which never reaches this signet's ranking | R13, B16–B19, L3 |
 | `TestConflictsAndAdoptedUnchanged` | conflict and adopted lines equal the gate-off answer's | R30 |
 | `TestBudgetProperty` | every budget 256–4,096 in steps, random records: output ≤ budget, ≤ 5 records | B15 |
 | `TestPromptCut` | the fake's recorded input is the prefix plus exactly 2,048 bytes; a marker after byte 2,048 is absent | B20 |
 | `TestRecordText` | the recorded input is `title: none \| text: ` + summary + `\n` + body, empty body included | B21 |
-| `TestRecordLadder` | with `tokens_per_byte`, records sized to need each cut use 7,000, 4,000 and 2,500 | B22 |
+| `TestRecordCuts` | a 9,000-byte record is sent as exactly 7,000 bytes, prefix counted; a record of 6,990 bytes before the prefix is cut to 7,000; a 6,000-byte record is sent whole; with `refuse_over` the cuts go 7,000, 4,000, 2,500, then parked | B22, M7 |
+| `TestTimeoutKeepsTheCut` | with `fail_once` (timeout, then 503), the item stays queued and its stored vector is the 7,000-byte one | M7 |
+| `TestGatePackingSharesFive` | five long records (3 kept, 2 added) at 2,048 bytes all appear, each clipped to its share | M5 |
+| `TestGatePackingDropsFromTheEnd` | with a conflict line at 512 bytes, the additions drop before the kept records are clipped further; a dropped record that fits whole appears after the conflict lines | M5 |
+| `TestDroppedRecordNotGiven` | a record packing left out is offered again on the session's next prompt | M5 |
+| `TestFallbackPackingStaysAtThree` | the same records on gate off and on a fallback pack 4.0.2's way, top 3 shared | — |
 | `TestRequestShapePerModel` | gemma's prefixes, never Qwen's instruction; Qwen's request unchanged | B23 |
 | `TestSupervisorArgsPerModel` | gemma's arguments; Qwen's equal 4.0.2's | B24 |
 | `TestPromptTextNeverLogged` | after gate prompts, including fallbacks, the log, health rows and `signet_status` hold none of the prompt text | R31 |
@@ -466,13 +560,15 @@ is planted alone, in its own worktree from the PR head.
 ### Fallback and first fill (`meaning_gate_fallback_test.go`)
 
 Every fallback answer is compared byte for byte with a no-embedder server's
-answer on the same signet, prompt and session. Each test runs a plain prompt
+answer on the same signet, prompt and session. In a fresh session, only the
+session-start block's health line may differ (ruling 8); each test runs a
+started session and a fresh one. Each test runs a plain prompt
 and an either-or prompt, so the #264 pass must run (R8), and checks that
 `fell_back_by` and the health message moved.
 
 | Test | Case | Breaks |
 |---|---|---|
-| `TestFallbackAbsent` | model file missing, so refused | B25 |
+| `TestFallbackAbsent` | model file missing, so refused; in a started session the whole answer is identical, and in a fresh session only the start block's health line differs | B25, M2 |
 | `TestFallbackStarting` | `slow_start_ms`, before the first health check | B26 |
 | `TestFallbackDown` | fake stopped by its PID | B27 |
 | `TestFallbackDeadline` | `delay_ms` 400 | B28 |
@@ -507,7 +603,11 @@ sets are:
 Configurations and their goldens:
 
 - gate off, no embedder: the no-embedder golden;
-- gate off, fake embedder in Qwen shape: the Qwen golden;
+- gate off, fake embedder in Qwen shape: the Qwen golden. The Qwen mode's
+  vectors must be byte-identical to v4.0.2's fake for the same input.
+  `bin/context-golden-4.0.2` records a hash of v4.0.2's fake vectors for a
+  fixed input list, and `TestFakeQwenVectorsUnchanged` checks the head's fake
+  against it;
 - gate on with the embedder stopped: the no-embedder golden.
 
 The goldens hold answers only. No score is computed, and held-out answers sit
@@ -527,7 +627,10 @@ they are. Breaks: B37, B38, R3.
 `TestReplayMatchesTheServer` replays one prompt on a copy of a synthetic signet
 with the fake. Its kept and added IDs and scores must equal what a gate-on
 server answered for the same prompt and given set. It also checks that the
-replay refuses an output inside a worktree. Break: R32.
+replay works on its own copy (the given file's bytes and modification time are
+unchanged, and no `-wal` or `-shm` file appears beside it), leaves no
+temporary directory behind, and refuses an output inside a worktree. Breaks:
+R32, L7.
 
 ### fetch-embedder (`fetch_script_test.go`)
 
@@ -550,7 +653,8 @@ B43, harness and operator names: the grep over the diff that the PR lists.
   gemma copy outside the repository. Twelve synthetic records and six prompts. It checks:
   - the server's cosines against `llama-embedding` on the same prefixed texts,
     to within 1e-4;
-  - the cut a long record used;
+  - b12909's too-long error body, against the form the client recognises, and
+    the cut each of three long records used;
   - one prompt per rule edge that real scores reach.
 
   The real fetch runs once into that folder, and its hashes go in the
@@ -561,22 +665,27 @@ B43, harness and operator names: the grep over the diff that the PR lists.
   test run on the machine. It should take
   under 10 minutes.
   - **Signet.** 1,000 deterministic synthetic records over 20 topics and 6
-    scopes. Bodies run 40 bytes to 8 KiB; 30 need the ladder, and some records
+    scopes. Bodies run 40 bytes to 8 KiB; 30 are over 7,000 bytes, and some records
     are pairs.
   - **Prompts.** 240 in all:
     - 140 short questions;
     - 40 prompts of over 45 distinctive words;
     - 30 prompts that match nothing;
     - 30 prompts of over 2,048 bytes.
-  - **Method.** `memory_context` on started servers sharing the signet copy and
-    one running embedder, gate on and off interleaved per prompt, a fresh
-    session each time.
+  - **Method.** `memory_context` on three started servers over copies of one
+    signet, interleaved per prompt, a fresh session each time:
+    - gate on, gemma up;
+    - gate off, no embedder: the baseline the pass condition uses;
+    - gate off, gemma up, reported as a second baseline. It already embeds
+      every prompt for fusion, so it hides the gate's largest cost.
   - **Reported.**
-    - p50 and p95 for each side, the paired p95, and the load average before
-      and after;
+    - p50 and p95 for each of the three, the paired p95 of gate on against
+      each baseline, and the load average before and after;
     - how many records each prompt's recall matched;
     - `search` p95 with gemma up against no embedder, as the requester asked.
-  - **Pass.** p95(on) − p95(off) < 100 ms, and the paired p95 < 100 ms.
+  - **Pass.** Against gate off with no embedder: p95(on) − p95(off) < 100 ms,
+    and the paired p95 < 100 ms. Planted break: measuring against the gemma-up
+    baseline alone leaves the report without the no-embedder figures.
 - **Rollback.** `bin/rollback-check-4.0.2`; see Rollback.
 
 The reviewer's probes run on the real artifact. The handoff candidate is what
