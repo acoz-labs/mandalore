@@ -1280,7 +1280,7 @@ func TestAnOpenAfterAnUncheckedLookServesNoNewWAL(t *testing.T) {
 // reports at most that it couldn't check, latches nothing, and the next
 // check that works reports nothing, with the backup running; a real change
 // found after it is named alone and latches, and stays through another
-// check that couldn't run (#469). Armed, both the guard's comparison and
+// check that couldn't run, and after the file is put back (#469). Armed, both the guard's comparison and
 // the descriptor check look at the paths; on main the first read the error
 // as the files deleted and the second as moved away, and both latched until
 // a restart. Not armed, the arming attempt's comparison looks.
@@ -1292,14 +1292,16 @@ func TestAnUncheckableFileInTheCheckLatchesNothing(t *testing.T) {
 			name   string
 			open   func(t *testing.T) (*DB, string)
 			change func(t *testing.T, path string)
+			undo   func(path string) // puts the file back, if it can be
 			want   []Finding
 		}{
 			{"armed, WAL deleted", func(t *testing.T) (*DB, string) { return armed(t, false) },
-				func(t *testing.T, p string) { os.Remove(p + "-wal") }, []Finding{{FileWAL, ChangeDeleted}}},
+				func(t *testing.T, p string) { os.Remove(p + "-wal") }, nil, []Finding{{FileWAL, ChangeDeleted}}},
 			{"armed, database moved away", func(t *testing.T) (*DB, string) { return armed(t, false) },
-				func(t *testing.T, p string) { os.Rename(p, p+".moved") }, []Finding{{FileDatabase, ChangeMoved}}},
+				func(t *testing.T, p string) { os.Rename(p, p+".moved") },
+				func(p string) { os.Rename(p+".moved", p) }, []Finding{{FileDatabase, ChangeMoved}}},
 			{"not armed, WAL deleted", unarmed,
-				func(t *testing.T, p string) { os.Remove(p + "-wal") }, []Finding{{FileWAL, ChangeDeleted}}},
+				func(t *testing.T, p string) { os.Remove(p + "-wal") }, nil, []Finding{{FileWAL, ChangeDeleted}}},
 		} {
 			t.Run(u.name+"/"+c.name, func(t *testing.T) {
 				d, path := c.open(t)
@@ -1330,8 +1332,11 @@ func TestAnUncheckableFileInTheCheckLatchesNothing(t *testing.T) {
 				on = u.force(t, path)
 				d.CheckFiles(ctx)
 				on()
+				if c.undo != nil {
+					c.undo(path)
+				}
 				if fs := d.CheckFiles(ctx); !slices.Equal(fs, c.want) || !wasArmed && !slices.Equal(d.FileFindings(), c.want) {
-					t.Fatalf("after a check that couldn't run: CheckFiles = %v, FileFindings = %v, want %v", fs, d.FileFindings(), c.want)
+					t.Fatalf("after a check that couldn't run and the file put back: CheckFiles = %v, FileFindings = %v, want %v", fs, d.FileFindings(), c.want)
 				}
 			})
 		}
