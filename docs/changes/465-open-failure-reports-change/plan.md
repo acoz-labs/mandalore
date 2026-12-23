@@ -67,6 +67,11 @@ catches no lost save.
   failure path's `lstat`, so an error other than "not found" can be planted
   where file permissions can't make one (the Linux container runs as root).
 - `internal/sqlstore/conns_test.go`: the new tests (Proof).
+- `internal/signetdb/signetdb.go`: `IsBusy` and `IsEnvironment` answer
+  no for the guard's refusal before looking for a SQLite error, since the
+  refusal now carries one as its cause (self-review: a refusal with a busy
+  cause read as "writer busy", and the busy writer opens anyway). Tested in
+  `internal/signetdb/signetdb_test.go` with a real `SQLITE_BUSY`.
 - `internal/server/livefiles_unarmed_test.go`: the "held" case of
   `TestStartRefusesAWALChangedDuringStartup` asserts #459's phrases too,
   and checks the saves are only in the WAL when it deletes it, by copying
@@ -74,7 +79,7 @@ catches no lost save.
   dropped, #450) and counting the copy's records.
 - `docs/repository.md`: any lesson the work turns up.
 
-`internal/server/signet.go`'s `startupError` needs no change: it already
+`startupError` (`internal/server/server.go`) needs no change: it already
 turns any `FilesChangedError` with findings into #459's message.
 
 ## Order of work
@@ -124,7 +129,10 @@ What the fix must not break, and how the plan keeps each:
 - **Existing callers.** `errors.Is(err, ErrFilesChanged)` and
   `startupError`'s `errors.As` keep working through the new `Unwrap`, which
   skips a nil cause. `Verify` returns the bare `ErrFilesChanged`, and its
-  callers' `!= ErrFilesChanged` comparisons don't see this error type.
+  callers' `!= ErrFilesChanged` comparisons don't see this error type. The
+  callers that classify by SQLite code (`signetdb.IsBusy`, which the busy
+  writer and `ensureIndex` read, and `IsEnvironment`, which import reads)
+  would see the cause; they check for the refusal first.
 - **The running alarm.** The latch goes through `latch`, which updates the
   view the alarm reads (`changedFindings`, through `look()` and
   `CheckFiles`), not just the guard's own list. A test reads that view and
@@ -156,7 +164,10 @@ Tests:
    "held"): the start is refused with all five #459 phrases, including
    "write-ahead log was deleted"; the startup text holds no path; at the
    deletion the saves are only in the WAL (a `cp` of the database file,
-   counted, lacks them); the next start finds every save with its body.
+   counted, lacks them); exactly one open failed inside SQLite, with a short
+   read (a tripwire: if SQLite's open stops failing here, this case no
+   longer covers the failure path; `sqlstore.SetAfterFailedOpen` reports
+   it); the next start finds every save with its body.
 2. **Failing open after a WAL deletion, connection live**
    (`TestAFailedOpenReportsAChangeItCanSee`), through a Writer call, so
    through the connector and database/sql: the error matches
@@ -190,9 +201,19 @@ Tests:
    holds the cause (`startupError` builds it from the findings alone);
    test 1 checks it names no folder.
 
+8. **Armed, none live** (`TestAFailedOpenOnAnArmedDatabaseWithNoneLiveReportsTheChange`):
+   with the pools' idle connections closed, only the armed detection
+   connection makes the open held; the failed open's WAL change is still
+   reported and latched.
+9. **The classifiers** (`TestAGuardRefusalIsNeitherBusyNorEnvironment`): a
+   real `SQLITE_BUSY` reads busy; the guard's refusal carrying it reads
+   neither busy nor environment.
+
 Tests 3, 4 and 5 pass on main as well: they guard against a fix that
 refuses too much, so the planted breaks B, D and I are what show them
-working.
+working. Tests 8 and 9 were added at self-review, after the tests-only
+commit: test 8 fails under break A (main's behaviour), and test 9 guards a
+cause that main's refusal doesn't carry.
 
 Planted breaks, each alone in its own worktree, each must turn a named test
 red:
@@ -210,6 +231,8 @@ red:
 | I | A non-not-found `lstat` error counted as gone | 5 |
 | J | `ChangeDeleted` hardcoded for the database file | 6 |
 | K | A checkpoint before the deletion (#466's open low) | 1 |
+| L | The classifiers' refusal check removed | 9 |
+| M | Held counts live connections only, not arming | 8 |
 
 Each break's red output goes in the PR's Validation section.
 

@@ -18,6 +18,8 @@ import (
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // serving starts s through serveOn, as mandalore serve does, and returns
@@ -320,8 +322,16 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 				}
 			})
 			t.Cleanup(restore)
+			var failed []error
+			restoreFailed := sqlstore.SetAfterFailedOpen(func(path string, err error) {
+				if path == db {
+					failed = append(failed, err)
+				}
+			})
+			t.Cleanup(restoreFailed)
 			s, err := newServer(c, &syncBuffer{}, fastTiming)
 			restore()
+			restoreFailed()
 			if err == nil {
 				s.Close()
 				t.Fatalf("the server started on a WAL deleted during startup (%d opens)", opens)
@@ -336,6 +346,12 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 				t.Fatalf("the refused start made %d opens; the WAL is deleted at the fifth", opens)
 			}
 			if held {
+				// The fifth open must fail inside SQLite with a short read, or
+				// this case no longer covers the guard's failed-open path.
+				var se *sqlite.Error
+				if len(failed) != 1 || !errors.As(failed[0], &se) || se.Code() != sqlite3.SQLITE_IOERR_SHORT_READ {
+					t.Errorf("SQLite's failed opens in the refused start: %v, want one short read", failed)
+				}
 				// The held connection kept SQLite from checkpointing at the
 				// earlier opens' closes, so the deleted WAL held the saves.
 				if got := records(t, filepath.Join(atDeletion, filepath.Base(db))); got != before {

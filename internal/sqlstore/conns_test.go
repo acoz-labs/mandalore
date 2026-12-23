@@ -906,6 +906,7 @@ func failOpen(t *testing.T, cause error, change func()) (restore func()) {
 // the refused start's fifth open). It returns the save's error.
 func failedOpenAfterAWALChange(t *testing.T, d *DB, path string, cause error) error {
 	t.Helper()
+	cancelStatement(t, d.Writer)
 	restore := failOpen(t, cause, func() {
 		os.Remove(path + "-wal")
 		if err := os.WriteFile(path+"-wal", nil, 0o644); err != nil {
@@ -913,7 +914,6 @@ func failedOpenAfterAWALChange(t *testing.T, d *DB, path string, cause error) er
 		}
 	})
 	defer restore()
-	cancelStatement(t, d.Writer)
 	_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 	return err
 }
@@ -948,6 +948,30 @@ func TestAFailedOpenReportsAChangeItCanSee(t *testing.T) {
 		t.Fatalf("CheckFiles = %v", fs)
 	}
 	s.kept(t, d, path)
+}
+
+// With no pool connection live, the armed detection connection alone holds
+// the files, and a failed open's change is still a change.
+func TestAFailedOpenOnAnArmedDatabaseWithNoneLiveReportsTheChange(t *testing.T) {
+	d, path := armed(t, false)
+	d.Writer.SetMaxIdleConns(0)
+	d.Reader.SetMaxIdleConns(0)
+	d.conns.mu.Lock()
+	live, armedFiles := len(d.conns.live), d.conns.armed != nil
+	d.conns.mu.Unlock()
+	if live > 0 || !armedFiles {
+		t.Fatalf("%d connections live, armed %v; want none live, armed", live, armedFiles)
+	}
+	cause := errors.New("disk I/O error (522)")
+	err := failedOpenAfterAWALChange(t, d, path, cause)
+	want := []Finding{{FileWAL, ChangeDeleted}}
+	var fce *FilesChangedError
+	if !errors.As(err, &fce) || !slices.Equal(fce.Findings, want) || !errors.Is(err, cause) {
+		t.Fatalf("the failed open's error: %v, want a refusal naming %v with its cause", err, want)
+	}
+	if fs := d.changedFindings(); !slices.Equal(fs, want) {
+		t.Fatalf("the alarm's view: %v, want %v", fs, want)
+	}
 }
 
 // The refusal's text holds fixed words only: SQLite's error, which may name

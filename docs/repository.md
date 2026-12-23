@@ -808,7 +808,10 @@ Document any required deviation in `docs/development.md`.
   only when `lstat` says it doesn't exist (#465). On an armed database
   `CheckFiles` words a WAL by the descriptor it holds, so the same change
   can read "replaced" there and "deleted" in the guard's latch: a test
-  asserts the file, not the word.
+  asserts the file, not the word. A cause an error exposes through `Unwrap`
+  reaches every `errors.As` on the way up: the refusal's SQLite cause made
+  `signetdb.IsBusy` read it as a busy writer, which opens anyway, until the
+  classifiers checked for the refusal first.
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

@@ -38,3 +38,15 @@ var driverOpen = func(dsn string) (driver.Conn, error) { return sqliteDriver.Ope
 // lstatFile is the lstat a failed open's look at the paths uses; tests
 // replace it to make lstat fail with something other than "not found".
 var lstatFile = lstatID
+
+// afterFailedOpenAt is SetAfterFailedOpen's hook.
+var afterFailedOpenAt func(path string, err error)
+
+// SetAfterFailedOpen runs f with the database's path and SQLite's error
+// whenever SQLite's own open fails inside the guard, until restore is
+// called; for other packages' tests that must know an open failed there
+// (#465). Set it while no connection opens.
+func SetAfterFailedOpen(f func(path string, err error)) (restore func()) {
+	afterFailedOpenAt = f
+	return func() { afterFailedOpenAt = nil }
+}

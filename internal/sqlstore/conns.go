@@ -218,6 +218,9 @@ func (c *conns) open(path, dsn string) (driver.Conn, error) {
 	}
 	raw, err := driverOpen(dsn)
 	if err != nil {
+		if afterFailedOpenAt != nil {
+			afterFailedOpenAt(path, err)
+		}
 		if fs := changedDuring(held, before, statKnown(path)); len(fs) > 0 {
 			c.latch(fs)
 			return nil, &FilesChangedError{Cause: err}
