@@ -99,7 +99,9 @@ takes effect on the next restart:
 
 An agent installed by an earlier version has no `ExitTimeOut`, so launchd gives
 a stop 5 seconds before SIGKILL, and a clean stop can take about 20. launchd
-reads the setting only when it loads the agent. After upgrading the binary:
+reads the setting only when it loads the agent. After upgrading the binary,
+with the agent's label in place of `dev.acoz.mandalore.server` if it was
+installed with `--label`:
 
 1. Check that the server is healthy: `/healthz` isn't `fail`, and
    `mandalore server status` shows no failing `database files` row. If it
