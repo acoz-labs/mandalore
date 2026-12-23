@@ -110,8 +110,9 @@ installed with `--label`:
 2. Note the agent's options: `plutil -p
    ~/Library/LaunchAgents/dev.acoz.mandalore.server.plist` shows its
    `ProgramArguments` (`--config`, and `--secrets-wrapper` if it has one).
-3. Replace the agent: `mandalore server uninstall-launchd`, then
-   `mandalore server install-launchd` with those options. Or add the key in
+3. Replace the agent: `mandalore server uninstall-launchd [--label LABEL]`,
+   then `mandalore server install-launchd` with those options (and `--label
+   LABEL`). Or add the key in
    place and reload it:
 
    ```sh
