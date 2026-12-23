@@ -413,10 +413,11 @@ timeout) and closes or keeps its connection before `Close` takes the lock.
   nothing else changing, succeeds with every save present (the requester's
   two conditions). `TestStartRefusesAWALChangedDuringStartup` proves both
   from five saves left in a crash-left WAL, checked by content (#464). As
-  built, `New`'s first handle closes last and copies that WAL in before the
-  deletion, so the WAL deleted there is empty; the test's second case holds
-  a connection of its own across that close, so the deleted WAL holds the
-  saves and only the refused start's close copies them in. That case's
+  built, the upgrade probe's check connection closes last when
+  `signetdb.Open` replaces the writer pool, and copies that WAL in before
+  the deletion, so the WAL deleted there is empty; the test's second case
+  holds a connection of its own across that close, so the deleted WAL holds
+  the saves and only the refused start's close copies them in. That case's
   refusal fails inside SQLite (a short read) before the guard's, and the
   error is the plain "cannot open its database for serving", without the
   wording above: a known gap, left to a follow-up. A deletion

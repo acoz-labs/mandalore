@@ -257,18 +257,21 @@ func TestUnarmedStopIsPrompt(t *testing.T) {
 // New opens the signet's database through two handles in turn: opens 1 and
 // 2 are the upgrade probe (its writer's check, then a reader for Meta), and
 // opens 3 to 5 the service handle (writer check, reader for Meta, then the
-// writer ensureIndex opens while that reader is live). The fifth is the
-// first with another connection of the same handle live, so a WAL deleted
-// there is a change to files a connection holds; the test deletes it there.
+// writer ensureIndex opens while that reader is live). Each handle closes
+// its check connection when signetdb.Open replaces the writer pool
+// (SetWriteWait), before its reader opens, so the fifth open is the first
+// with another connection of the same handle live, and a WAL deleted there
+// is a change to files a connection holds; the test deletes it there.
 //
-//   - literal: as the issue words it. The probe's close is the last, so it
-//     copies the crash-left WAL into the database file and removes it; the
-//     WAL deleted at the fifth open is the service handle's own, empty one.
-//     This case checks the refusal's message.
+//   - literal: as the issue words it. The probe's check connection closes
+//     last, before open 2, so it copies the crash-left WAL into the
+//     database file and removes it; the WAL deleted at the fifth open is
+//     the service handle's own, empty one. This case checks the refusal's
+//     message.
 //   - held: a connection of the test's own, opened before New and closed
-//     right after the deletion, keeps the probe's close from being the
-//     last, so the deleted WAL still holds the five saves and only the
-//     refused start's close can copy them in. This case is the one that
+//     right after the deletion, keeps that close from being the last, so
+//     the deleted WAL still holds the five saves and only the refused
+//     start's close can copy them in. This case is the one that
 //     catches a save lost on the refusal path. Its refusal fails inside
 //     SQLite (a short read) and reaches the caller as the plain "cannot
 //     open its database for serving", without #459's wording: a known gap,
@@ -309,17 +312,18 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 					}
 				}
 			})
+			t.Cleanup(restore)
 			s, err := newServer(c, &syncBuffer{}, fastTiming)
 			restore()
-			if walAtFirstOpen == 0 {
-				t.Fatal("the refused start's first open found no crash-left WAL")
-			}
 			if err == nil {
 				s.Close()
 				t.Fatalf("the server started on a WAL deleted during startup (%d opens)", opens)
 			}
 			if s != nil {
 				t.Fatal("a refused start returned a server")
+			}
+			if walAtFirstOpen == 0 {
+				t.Fatal("the refused start's first open found no crash-left WAL")
 			}
 			if !held {
 				for _, part := range []string{"signet a's database", "write-ahead log was deleted while the server was starting", "didn't start", "saves made before are kept", "start the server again"} {
