@@ -76,9 +76,10 @@ gate can't run, a prompt gets exactly 4.0.2's output.
      first-pass picks first. They share the budget like any kept record; the
      pair, session and sensitivity rulings for picks apply unchanged, and
      their conflicts show as 4.0.2 shows them. Meaning additions are as
-     before, and no record is exempt from the bars. As built, the pair data
-     the leads recall names is used only for #264's picks, so additions see
-     the first recall's pair data, as before. The requester's replay of
+     before, and no record is exempt from the bars. Recall's pair data covers
+     every current record in the query's scopes, matched or not, so the leads
+     recall names no pair the first recall doesn't; #264's picks and meaning
+     additions both read the first recall's. The requester's replay of
      the first candidate (5973e129) found 12 of 24 bare either-or questions
      answered, against 24 of 24 with no embedder; all 12 misses were
      lowercase, which only the #264 pass finds.
@@ -625,8 +626,10 @@ is planted alone, in its own worktree from the PR head.
 | `TestGateUnchangedFrom5973` (code round 2) | every public prompt the #264 pass doesn't reach (2,398 answers) gets the gate's answer byte for byte as 5973e129 gave it, with a fixed stand-in for the scores (`bin/context-golden-gate`) | the new picks list without the session's drop |
 | `TestGatePath264Conflicts` (code round 2) | a conflict only #264's pass finds gets 4.0.2's conflict lines, as the answer's only lines and after a kept first-pass record | #264's conflicts dropped on the gate path |
 | `TestGatePath264PairAndSession` (code round 2) | an older decision only #264's pass finds, passing, brings its failing newer one just ahead; in a session given both, the lowercase prompt gives neither again | #264's picks without pair data; the session's drop on first-pass picks only |
+| `TestGatePath264KeepsSensitivePicks` (code round 3) | a `sensitive`, then a `restricted`, record only #264's pass finds, at 0.40, is kept | sensitive or restricted #264 picks dropped |
+| `TestGatePath264LongPromptBar` (code round 3) | a 47-option bare either-or prompt drops #264's pick at 0.40 and keeps it at 0.55 | the long prompt's 0.50 bar skipped for #264's picks |
 | `TestReplayShows264Picks` (code round 2) | the replay lists the #264 records among the picks, marked `either_or`, after the first pass's, and keeps what the server gives | the replay not marking them; the replay's picks without the #264 pass |
-| `TestReplayLeavesTheSignetAlone` (its embedder forms, code round 2) | the embedder file wrapped in `"embedder"`, as `bin/fetch-embedder` prints it, runs; another key or more beside it is refused | no unwrapping; unwrapping any single key |
+| `TestReplayLeavesTheSignetAlone` (its embedder forms, code rounds 2 and 3) | the embedder file wrapped in `"embedder"`, as `bin/fetch-embedder` prints it, runs; another key, more beside it, or the key twice is refused | no unwrapping; unwrapping any single key; a wrapper read as a map, keeping the last copy |
 | `TestMeaningRankingIsFull` (in-process) | 60 records, built so the 50-record list and the full ranking disagree about place 9; a ranked record of 7,500 bytes counts as having a vector | R14 |
 | `TestGivenKeepTheirPlace` | given records at places 1–3 push a 0.30 pick to place 11, so it isn't kept | R15 |
 | `TestAdditionsExclude` (withdrawn; a second signet); `TestAdditionsExcludeConflicts` (content and move conflicts); `TestMeaningDecide` "a stale vector counts as none". A content head not yet in effect is left out by `RecallableRecordsAll`, unchanged from 4.0.2, with no gate test of its own | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash, and a record of a second signet on the same server, which never reaches this signet's ranking | R13, B16–B19, L3 |
@@ -648,9 +651,14 @@ is planted alone, in its own worktree from the PR head.
 
 As built, every fallback answer is compared byte for byte with 4.0.2's
 no-embedder answer on the same signet and prompt, worked out by the same
-server's `memoryContext` with no embedder. Each case asks a plain prompt and
-an either-or prompt, so the #264 pass must run (R8), and checks the reason's
-count. The started-server goldens (`TestContextServerUnchangedFrom402`) pin
+server's `memoryContext` with no embedder. Each case asks four prompts and
+checks the reason's count: a plain one, a capitalised either-or question in a
+sentence (which doesn't reach the #264 pass), the lowercase bare "kopia or
+borg?", where the first pass finds a drill log and only the #264 pass the three
+Kopia records, and a compost bed prompt whose 4.0.2 answer gives four records.
+The last two tell 4.0.2's answer from the gate's choice made with no vectors,
+which would cap them at 3 (the round 2 review's medium); setup checks assert
+both conditions. The started-server goldens (`TestContextServerUnchangedFrom402`) pin
 the no-embedder server path itself against v4.0.2, sessions included.
 
 | Test | Case | Breaks |
@@ -660,7 +668,7 @@ the no-embedder server path itself against v4.0.2, sessions included.
 | `TestMeaningGateFallbacks/down` | fake stopped by its PID | B27 |
 | `TestMeaningGateFallbacks/deadline` | `delay_ms` 400 | B28 |
 | `TestMeaningGateFallbacks/filling`; `TestFallbackWhileFillingDoesNotFuse` | vectors exist for most records, one record still waiting in the fill set: the output equals no-embedder 4.0.2, with no fusion | R7, R19, B31 |
-| `TestMeaningGateFallbacks` (its either-or prompt, compared byte for byte) | the either-or prompt in each case above gets 4.0.2's #264 lines | R8 |
+| `TestMeaningGateFallbacks` ("kopia or borg?" and the compost bed prompt, compared byte for byte) | in each case above, the #264 pass's records and a fourth record come as 4.0.2 gives them; each prompt alone fails when every fallback goes through the gate's choice with no vectors (`in.meaning` set without a query) | R8 |
 | `TestMeaningGateFallbacks` (each reason counted) | `signet_status` counts each reason | B29 |
 | `TestMeaningGateFallbacks/absent` | the `embedder` row names the state | B30 |
 | `TestFirstFillWithARefusedRecord` | one record the fake refuses: once it is tried, the latch sets and the gate runs | R20 |

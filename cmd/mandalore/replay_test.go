@@ -156,6 +156,7 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		{"wrapped, as bin/fetch-embedder prints it", `{"embedder": ` + string(conf) + `}`, true},
 		{"another key", `{"reranker": ` + string(conf) + `}`, false},
 		{"more beside it", `{"embedder": ` + string(conf) + `, "gate": {}}`, false},
+		{"the key twice", `{"embedder": ` + string(conf) + `, "embedder": ` + string(conf) + `}`, false},
 	} {
 		file := filepath.Join(dir, "embedder-form.json")
 		os.WriteFile(file, []byte(c.body), 0o600)

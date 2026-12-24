@@ -449,3 +449,64 @@ func TestGatePath264PairAndSession(t *testing.T) {
 		t.Fatalf("the session was given %v again:\n%s", order(text), text)
 	}
 }
+
+// A sensitive or restricted record only #264's pass finds is a pick, and
+// picks keep such records: passing at 0.40, it is given, where meaning
+// additions never give one (#478 code round 2; the round 2 review's low).
+func TestGatePath264KeepsSensitivePicks(t *testing.T) {
+	for _, label := range []string{"sensitive", "restricted"} {
+		t.Run(label, func(t *testing.T) {
+			m := migratedService(t, func(m *memory.Service) {
+				writes := []memory.Write{{Kind: "decision", Summary: "Kopia retention", Body: "Keep 14 daily snapshots.", Sensitivity: label}}
+				for i := range 30 {
+					writes = append(writes, memory.Write{Kind: "project-state", Summary: fmt.Sprintf("Session notes %d", i), Body: "Checked the garden, the shed and the kitchen lights again this year."})
+				}
+				rememberAll(t, m, writes...)
+			})
+			prompt := "kopia or borg?"
+			picks, err := todaysPicks(m, prompt, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(picks.picks) != 1 || picks.picks[0].Sensitivity != label || !picks.eitherOr[picks.picks[0].ID] {
+				t.Fatalf("setup: #264's pass must give the %s record as the only pick", label)
+			}
+			if text := gateContext(t, m, prompt, nil, map[string]float32{"Kopia retention": 0.40}); !strings.Contains(text, "- Kopia retention:") {
+				t.Fatalf("the %s pick wasn't kept:\n%s", label, text)
+			}
+		})
+	}
+}
+
+// A long bare either-or prompt (47 options) holds #264's picks to the long
+// prompt's bar: the Kopia record only that pass finds is dropped at 0.40
+// and kept at 0.55 (#478 code round 2; the round 2 review's low).
+func TestGatePath264LongPromptBar(t *testing.T) {
+	m := migratedService(t, func(m *memory.Service) {
+		writes := []memory.Write{{Kind: "decision", Summary: "Kopia retention", Body: "Keep 14 daily snapshots."}}
+		for i := range 30 {
+			writes = append(writes, memory.Write{Kind: "project-state", Summary: fmt.Sprintf("Session notes %d", i), Body: "Checked the garden, the shed and the kitchen lights again this year."})
+		}
+		rememberAll(t, m, writes...)
+	})
+	words := []string{"kopia"}
+	for i := 0; len(words) < 47; i++ {
+		words = append(words, fmt.Sprintf("zq%c%c", 'a'+i/26, 'a'+i%26))
+	}
+	prompt := strings.Join(words, " or ") + "?"
+	picks, err := todaysPicks(m, prompt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if distinctWords(prompt) <= meaningLongWords || len(picks.picks) != 1 || !picks.eitherOr[picks.picks[0].ID] {
+		t.Fatalf("setup: %d distinctive words, %d picks; want a long prompt whose only pick is #264's", distinctWords(prompt), len(picks.picks))
+	}
+	for _, c := range []struct {
+		score float32
+		want  bool
+	}{{0.40, false}, {0.55, true}} {
+		if text := gateContext(t, m, prompt, nil, map[string]float32{"Kopia retention": c.score}); strings.Contains(text, "- Kopia retention:") != c.want {
+			t.Fatalf("at %.2f the record was given %v, want %v:\n%s", c.score, !c.want, c.want, text)
+		}
+	}
+}

@@ -655,18 +655,13 @@ func todaysPicks(m *memory.Service, prompt string, session *contextSession) (pic
 			t.eitherOr[r.ID] = i >= len(records)
 		}
 	}
-	// Recall's pair data; the leads recall's only for #264's picks, so
-	// meaning additions see what they saw before (the ruling).
+	// Recall's pair data covers every current record in the query's scopes,
+	// matched or not (memory.Packet.Newer), so the leads recall names no
+	// pair the first recall doesn't: #264's picks and meaning additions read
+	// the first recall's.
 	for _, pk := range packets {
 		for id, n := range pk.Newer {
 			t.newer[id] = n
-		}
-	}
-	for _, pk := range withLeads {
-		for id, n := range pk.Newer {
-			if t.eitherOr[id] {
-				t.newer[id] = n
-			}
 		}
 	}
 	t.picks = session.fresh(t.picks)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -207,6 +208,31 @@ func hybridEngine(m *memory.Service, file string, fitted bool, judgeFile, work s
 	return engine, sup.Version(), stop, nil
 }
 
+// unwrapObject returns the value of raw's only key when raw is an object
+// with exactly that one key, object, once; anything else (another key, a
+// second key, the key twice) is left to the strict decode, which refuses
+// it.
+func unwrapObject(raw []byte, object string) ([]byte, bool) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	if t, err := d.Token(); err != nil || t != object {
+		return nil, false
+	}
+	var inner json.RawMessage
+	if err := d.Decode(&inner); err != nil {
+		return nil, false
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, false
+	}
+	return inner, true
+}
+
 // startModel starts the model a file's object configures and waits until
 // it is up.
 func startModel(file, object, state string, supervise func(*embedder.Config, string) (*embedder.Supervisor, error)) (*embedder.Supervisor, error) {
@@ -216,11 +242,8 @@ func startModel(file, object, state string, supervise func(*embedder.Config, str
 	}
 	// The object itself, or wrapped as {"embedder": {...}}, the form
 	// bin/fetch-embedder prints and the server's configuration holds.
-	var wrapped map[string]json.RawMessage
-	if json.Unmarshal(raw, &wrapped) == nil && len(wrapped) == 1 {
-		if inner, ok := wrapped[object]; ok {
-			raw = inner
-		}
+	if inner, ok := unwrapObject(raw, object); ok {
+		raw = inner
 	}
 	var cfg embedder.Config
 	if err := strictjson.Decode(raw, &cfg, 1<<16); err != nil {

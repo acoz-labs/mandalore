@@ -299,16 +299,42 @@ func TestMeaningGateServes(t *testing.T) {
 }
 
 // Each fallback answers with 4.0.2's no-embedder answer, byte for byte, and
-// is counted by its reason (#478 acceptance 2; plan R7, B25–B29).
+// is counted by its reason (#478 acceptance 2; plan R7, R8, B25–B29). Two
+// prompts tell 4.0.2's answer from the gate's choice made with no vectors
+// (the round 2 review's medium): "kopia or borg?", where the first pass
+// finds the drill log and only #264's pass the three Kopia records, and a
+// cedar bed prompt whose 4.0.2 answer gives four records, past the gate's 3.
 func TestMeaningGateFallbacks(t *testing.T) {
 	records := []gateRecord{
 		{"Cedar raised beds", "The garden beds are cedar, 1.2 m wide.", 0.10, ""},
 		{"Cedar shed roof", "The shed roof is cedar shingle.", 0.10, ""},
 		{"Watering schedule", "Drip lines run at dawn in summer.", 0.90, ""},
+		{"Offsite drill log", strings.Repeat("Ran kopia against the bucket. ", 20), 0.40, ""},
+		{"Kopia backup schedule", "Snapshots the NAS nightly to the offsite bucket.", 0.40, ""},
+		{"Kopia retention", "Keep 14 daily and 8 weekly snapshots.", 0.40, ""},
+		{"Kopia repository password", "Stored in the password manager under the NAS entry.", 0.40, ""},
+		{"Compost bed width", "The compost bed is 1.2 m wide.", 0.40, ""},
+		{"Compost bed edging", "The compost bed edging is 10 cm.", 0.40, ""},
+		{"Compost bed soil", "The compost bed soil is loam.", 0.40, ""},
+		{"Compost bed drainage", "The compost bed drains to the east.", 0.40, ""},
 	}
-	prompts := []string{"How wide are the cedar garden beds?", "Is the shed roof cedar or slate?"}
+	for i := range 30 { // IDF needs a signet of realistic size
+		records = append(records, gateRecord{fmt.Sprintf("Session notes %d", i), "Checked the garden, the shed and the kitchen lights again this year.", 0.05, ""})
+	}
+	prompts := []string{"How wide are the cedar garden beds?", "Is the shed roof cedar or slate?", "kopia or borg?", "What about the compost bed?"}
 	check := func(t *testing.T, r *gateRig, reason string) {
 		t.Helper()
+		// The two prompts must tell the answers apart.
+		kopia := r.rules("kopia or borg?")
+		if !r.gives(kopia, "Offsite drill log") || !r.gives(kopia, "Kopia retention") {
+			t.Fatalf("setup: 4.0.2 gives for the either-or prompt:\n%s", kopia)
+		}
+		if picks, err := todaysPicks(r.g.memory, "kopia or borg?", nil); err != nil || len(picks.picks) != 4 || picks.eitherOr[picks.picks[0].ID] || !picks.eitherOr[picks.picks[3].ID] {
+			t.Fatalf("setup: the drill log must be the first pass's only pick and the Kopia records #264's: %v", err)
+		}
+		if n := len(linesWith(r.rules("What about the compost bed?"), "- Compost bed")); n < 4 {
+			t.Fatalf("setup: 4.0.2 gives %d compost bed records, want more than 3", n)
+		}
 		for _, p := range prompts {
 			if got, want := r.ask(p), r.rules(p); got != want {
 				t.Fatalf("%s: %q answered\n%s\nwant 4.0.2's\n%s", reason, p, got, want)
