@@ -123,7 +123,7 @@ func TestSupervisorRunsEmbedsAndStops(t *testing.T) {
 	waitFor(t, "up", func() bool { return s.Status().Up })
 	c := s.Client()
 	vs, err := c.Embed(context.Background(), []string{"Garden beds are cedar", "The kettle descales monthly"})
-	if err != nil || len(vs) != 2 || len(vs[0]) != Dimensions {
+	if err != nil || len(vs) != 2 || len(vs[0]) != Qwen3.Dimensions {
 		t.Fatalf("embed: %v %d", err, len(vs))
 	}
 	var norm float64
@@ -134,7 +134,7 @@ func TestSupervisorRunsEmbedsAndStops(t *testing.T) {
 		t.Errorf("vector isn't unit length: %f", norm)
 	}
 	q, err := c.Query(context.Background(), "garden beds")
-	if err != nil || len(q) != Dimensions {
+	if err != nil || len(q) != Qwen3.Dimensions {
 		t.Fatalf("query: %v", err)
 	}
 	// The key is in the environment, never in argv; nothing else of the
@@ -162,7 +162,7 @@ func TestSupervisorRunsEmbedsAndStops(t *testing.T) {
 		t.Errorf("socket directory: %v %v", info.Mode(), err)
 	}
 	// A request without the key is refused: other local callers can't use it.
-	anon := unixClient(s.socket, "")
+	anon := unixClient(s.socket, "", Qwen3)
 	if _, err := anon.Embed(context.Background(), []string{"x"}); err == nil {
 		t.Error("a request without the key was answered")
 	}
@@ -439,16 +439,16 @@ func TestNoEmbedderIsKeywordOnly(t *testing.T) {
 }
 
 func TestMatrixSearchesExactly(t *testing.T) {
-	m := NewMatrix()
+	m := NewMatrix(Qwen3.Dimensions)
 	vec := func(i int) []float32 {
-		v := make([]float32, Dimensions)
+		v := make([]float32, Qwen3.Dimensions)
 		v[i] = 1
 		return v
 	}
 	m.Set("a", "sha-a", "project:p", vec(0))
 	m.Set("b", "sha-b", "project:p", vec(1))
 	m.Set("c", "sha-c", "project:p", vec(2))
-	q := make([]float32, Dimensions)
+	q := make([]float32, Qwen3.Dimensions)
 	q[1], q[2] = 0.8, 0.6
 	if got := m.Search(q, 2, nil); len(got) != 2 || got[0].ItemID != "b" || got[1].ItemID != "c" || got[0].ContentSHA256 != "sha-b" {
 		t.Errorf("search: %+v", got)

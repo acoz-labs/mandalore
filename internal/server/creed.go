@@ -373,6 +373,8 @@ type SignetStatusResult struct {
 	// Links are the signet's current links and its records with none
 	// (#392).
 	Links memory.LinkStatus `json:"links"`
+	// PromptGate is the meaning gate's state, only while it is on (#478).
+	PromptGate *PromptGateStatus `json:"prompt_gate,omitempty"`
 }
 
 // EmbedderStatus is meaning search's state: up, down, refused or off.
@@ -456,6 +458,9 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 		out.Embedder = EmbedderStatus{State: "refused", ModelVersion: srv.embed.Version(), Message: st.Message}
 	default:
 		out.Embedder = EmbedderStatus{State: "down", ModelVersion: srv.embed.Version(), Message: st.Message + "; search is keyword-only"}
+	}
+	if s.gate != nil {
+		out.PromptGate = s.gateStatus()
 	}
 	if store, err := s.memory.Store(); err == nil {
 		db := store.DB().Reader()

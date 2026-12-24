@@ -503,8 +503,10 @@ go build -o ~/mandalore-dev/mandalore ./cmd/mandalore
 ```
 
 - `bin/fetch-embedder` downloads llama.cpp build b12909's release asset
-  for this platform and Qwen3-Embedding-0.6B Q8_0 from a pinned revision,
-  refusing either unless its SHA-256 matches. It refuses a directory
+  for this platform and Qwen3-Embedding-0.6B Q8_0 from a pinned revision
+  (`--model embeddinggemma` for embeddinggemma-300M Q8_0, which the meaning
+  gate needs), refusing either unless its SHA-256 matches. Files already
+  there with the pinned hash aren't downloaded again. It refuses a directory
   inside a Git repository. `bin/ci` never runs it, and no test needs it:
   tests use a fake `llama-server` (`internal/embedder/fakeembed`) or a
   loopback test endpoint.
@@ -517,6 +519,19 @@ go build -o ~/mandalore-dev/mandalore ./cmd/mandalore
     go test -count=1 -run TestRealModelSmoke -v ./internal/embedder
   ```
 
+- The opt-in check of embeddinggemma compares the supervised client with a
+  hand-started reference `llama-server` within 2e-4 and checks b12909's
+  too-long refusal and the cuts:
+
+  ```sh
+  MANDALORE_EMBEDDER_BINARY=… MANDALORE_EMBEDDER_MODEL=… MANDALORE_EMBEDDER_SHA256=… \
+    go test -count=1 -run TestRealModelGemma -v ./internal/embedder
+  ```
+
+- `mandalore eval replay` shows the meaning gate's answer to one prompt on a
+  copy of a signet ([server](server.md#the-meaning-gate)), and
+  `TestMeaningGateLatency` measures its latency with the real model
+  (`docs/repository.md`).
 - `mandalore eval --embedder FILE --gate fitted` measures the fitted gate
   (on the model its fit was made for only), and `--second-stage FILE`
   adds a second stage from a file holding its object. The report's

@@ -77,6 +77,9 @@ type signet struct {
 	linkQueueMu sync.Mutex
 	matrix      *embedder.Matrix
 	embed       *embedder.Supervisor
+	// gate is the meaning gate's state for this signet, nil unless the
+	// server's gate is "meaning" (#478).
+	gate *meaningGate
 	// server is the server serving this signet, for its health,
 	// observations and embedder.
 	server *Server

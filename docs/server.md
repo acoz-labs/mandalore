@@ -1851,11 +1851,24 @@ and 100 in all, and `droid_report` takes up to 60 KiB from 3.3.
 
 ## Embedder
 
-Meaning search embeds every searchable item with Qwen3-Embedding-0.6B
-(GGUF Q8_0) in a `llama-server` process the server supervises
-([the design](design/3.0/02-retrieval.md)). The operator supplies the binary
-and the model file; `bin/fetch-embedder DIR` downloads both, pinned by
-SHA-256, and prints this section:
+Meaning search embeds every searchable item in a `llama-server` process the
+server supervises ([the design](design/3.0/02-retrieval.md)). Two models are
+known, each by its file's SHA-256, and each gets its own settings:
+
+- **Qwen3-Embedding-0.6B** (GGUF Q8_0), the default: 1,024 dimensions, last
+  pooling, a context of 8,192 tokens in 3 slots, and an instruction before
+  each query. It is under the Apache-2.0 licence.
+- **embeddinggemma-300M** (GGUF Q8_0, from `ggml-org/embeddinggemma-300M-GGUF`):
+  768 dimensions, mean pooling, a context of 2,048 tokens in 4 slots, the
+  prefix `task: search result | query: ` before a query and
+  `title: none | text: ` before an item. It is under the
+  Gemma Terms of Use and the Gemma Prohibited Use Policy (both published
+  by Google with the model), not Apache-2.0. The meaning gate needs it (below).
+
+Any other model file is run with Qwen3's settings. Mandalore ships neither
+model. The operator supplies the binary and the model file;
+`bin/fetch-embedder DIR` downloads both, pinned by SHA-256, and prints this
+section (`bin/fetch-embedder --model embeddinggemma DIR` for embeddinggemma):
 
 ```json
 "embedder": {
@@ -1900,7 +1913,15 @@ waits while a prompt lookup is in flight. Vectors are kept in `signet.db`
 (`embeddings`) with the model version and the hash of the text they
 embedded, so a restart or an unchanged item is never embedded again. A
 changed model version queues every item again; the old version's vectors
-are dropped once the new ones cover every item. With the embedder absent,
+are dropped once the new ones cover every item.
+
+Under embeddinggemma an item goes to the model as its prefix, the summary, a
+newline and the body. One the model refuses as too long is cut to 7,000
+bytes, then 4,000, then 2,500, and refused for good after that. An item that
+fails on its own for another reason (a 5xx or a lost connection, while the
+process answers its health check) is retried on the next pass and refused
+after three passes in a row; a 4xx refuses it at once. Under Qwen3 a failing
+item is refused after one pass, as before. With the embedder absent,
 stopped or crashing, every tool still answers and saves still work;
 search is keyword-only until it is back.
 
@@ -1927,6 +1948,65 @@ yet the default for any release ([retrieval](design/3.0/02-retrieval.md)):
   recommended yet.
 - Remove the `gate` key before rolling back to an earlier build: earlier
   builds refuse a configuration key they don't know.
+
+### The meaning gate
+
+`"gate": {"kind": "meaning"}` uses embeddinggemma's cosine score as a second
+check on the records the rules pick for a prompt, and can add up to two the
+rules missed. It is off by default. The server refuses it unless the embedder
+is supervised with embeddinggemma's pinned file (an `endpoint` is refused
+whatever version it claims), and refuses `second_stage` with it. For a
+prompt:
+
+1. The rules pick records as they do with no embedder. For a lowercase bare
+   either-or prompt ("kopia or borg?"), the records the rules' second pass
+   finds with the options as leads are more picks, after the first pass's.
+   The session's records are dropped, and each pick in order is kept if it
+   scores at least 0.36, or at least 0.28 and it is among the ten best scores
+   of every current record. At most 3 are kept. A pick with no vector yet is
+   kept. Conflicts show as they do with no embedder.
+2. Up to 2 other records scoring at least 0.50 are added, best first, never
+   one the session was given, nor one labelled `sensitive` or `restricted`,
+   nor one with no vector.
+3. A prompt of more than 45 distinctive words keeps only picks at 0.50 and
+   adds nothing.
+4. At most 5 records share the call's budget (2,048 bytes by default). The
+   prompt is cut to 2,048 bytes before it is scored.
+
+Until every record has a vector or has been refused (the first fill after a
+start or a model change), and whenever the prompt's vector isn't there within
+150 ms, the prompt gets exactly the rules' answer with no embedder. The
+`embedder` health row ends with `prompt gate: SLUG on`, `filling` or
+`falling-back`, and counts refused records; `signet_status` has `prompt_gate`
+with the prompts asked and those that fell back, by reason (`absent`,
+`starting`, `down`, `deadline`, `error`, `filling`). Prompt text is never
+logged, stored or reported. `search` keeps its hybrid ranking whenever the
+embedder is up, as before; `memory_compile` uses no vectors.
+
+`mandalore eval replay --signet SIGNET.DB --embedder FILE.json --prompt-file
+FILE [--given ID,…] [--out DIR]` prints the gate's answer to one prompt as
+JSON: today's picks (those the either-or pass found marked `either_or`), the
+kept and added records with their scores and places, and any fallback reason,
+by record ID only. The embedder file holds the `embedder` object, bare or
+wrapped in an `"embedder"` key as `bin/fetch-embedder` prints it. It never changes the given
+signet: it opens it read-only and works on a private copy with its own
+`llama-server`, which it removes at the end. `--out` must be outside any Git
+repository.
+
+To go back to 4.0.2:
+
+1. Stop the server.
+2. Remove the `gate` key; 4.0.2 refuses `kind: meaning`.
+3. Remove `embedder`, or point it back at Qwen3 (`bin/fetch-embedder DIR`).
+   A 4.0.2 server left with embeddinggemma's file runs it with Qwen3's
+   settings, refuses every vector for its size and leaves every item
+   keyword-only.
+4. Start 4.0.2.
+
+The database needs nothing: the schema doesn't change, embeddinggemma's
+queued items are dropped at 4.0.2's first start, and its vectors are kept
+under their own model version until a Qwen3 embedder covers every item,
+when index upkeep removes them. `bin/rollback-check-4.0.2` checks this.
 
 ## Moving from 2.x
 

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Check that a signet this tree served with the meaning gate on and
+# embeddinggemma rolls back to v4.0.2 as docs/server.md says (#478).
+#
+# This tree's TestRollbackFixture serves a synthetic signet with the gate on
+# and the fake llama-server as embeddinggemma, fills it, leaves three saves
+# waiting in gemma's queue, and copies the signet out. Then, in a temporary
+# v4.0.2 worktree, v4.0.2's own code (with internal/server/testdata/
+# rollback-4.0.2/rollback_402_test.go copied in, and no v4.0.2 file changed)
+# opens copies of it: (a) with no embedder, (b) pointed back at Qwen3, and
+# (c) with gemma's embedder file left in. It prints what each case found.
+set -euo pipefail
+
+tag=v4.0.2
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+fixture="$work/fixture"
+(cd internal/server && GOFLAGS=-count=1 MANDALORE_ROLLBACK_FIXTURE="$fixture" \
+  go test -run '^TestRollbackFixture$' -v . | grep 'fixture:' | sed 's/^ *//')
+test -f "$fixture/fixture.json"
+
+git worktree add --quiet --detach "$tree" "$tag"
+commit=$(git -C "$tree" rev-parse HEAD)
+driver=rollback_402_test.go
+cp "internal/server/testdata/rollback-4.0.2/$driver" "$tree/internal/server/$driver"
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ -n "$changed" ]; then
+    echo "rollback-check-4.0.2: $tag files changed:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
+echo "v4.0.2 ($commit):"
+(cd "$tree/internal/server" && GOFLAGS=-count=1 MANDALORE_ROLLBACK_FIXTURE="$fixture" \
+  go test -run '^TestRollbackTo402$' -v . | grep -E '^\s*(rollback_402_test.go:|--- |ok|FAIL)' | sed 's/^ *//')
+unchanged
+echo "rollback-check-4.0.2: v4.0.2 reads the gate's signet in all three cases"

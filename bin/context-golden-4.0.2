@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Regenerate internal/server/testdata/context-from-4.0.2-*.golden: v4.0.2's
+# own memory_context code run over this tree's public sets, in-process with
+# no embedder and with a fixed meaning ranking, and through a started server
+# with no embedder and with the fake llama-server (#478 acceptance 3).
+#
+# It checks v4.0.2 out in a temporary worktree, copies in this tree's
+# internal/server/context_golden_test.go (which uses only code v4.0.2 has),
+# edits no v4.0.2 file, runs its TestRecordContextGolden there, and copies
+# the four goldens back.
+set -euo pipefail
+
+tag=v4.0.2
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+git worktree add --quiet --detach "$tree" "$tag"
+commit=$(git -C "$tree" rev-parse HEAD)
+driver=internal/server/context_golden_test.go
+for f in internal/server/testdata/context-eval.json internal/server/testdata/either-or-probes.json; do
+  if ! cmp -s "$f" "$tree/$f"; then
+    echo "context-golden-4.0.2: $f differs from $tag's; the goldens are of $tag's sets" >&2
+    exit 1
+  fi
+done
+cp "$driver" "$tree/$driver"
+
+# Only the copied driver is new; no v4.0.2 file may change.
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ -n "$changed" ]; then
+    echo "context-golden-4.0.2: $tag files changed:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
+(cd "$tree/internal/server" && GOFLAGS=-count=1 MANDALORE_RECORD_CONTEXT_GOLDEN=1 \
+  go test -run '^TestRecordContextGolden$' . >/dev/null)
+unchanged
+for g in none ranked server-none server-qwen; do
+  g=context-from-4.0.2-$g.golden
+  cp "$tree/internal/server/testdata/$g" "internal/server/testdata/$g"
+done
+echo "wrote internal/server/testdata/context-from-4.0.2-{none,ranked,server-none,server-qwen}.golden from $tag ($commit)"
