@@ -21,7 +21,7 @@ func TestContextUnchangedFrom402(t *testing.T) {
 		{"no embedder", goldenContextNone, v402Answers(false)},
 		{"ranked", goldenContextRanks, v402Answers(true)},
 	} {
-		t.Run(c.name, func(t *testing.T) { compareContextGolden(t, c.golden, publicContextAnswers(t, c.answer)) })
+		t.Run(c.name, func(t *testing.T) { compareContextGolden(t, "v4.0.2", c.golden, publicContextAnswers(t, c.answer)) })
 	}
 }
 
@@ -33,13 +33,27 @@ func TestContextUnchangedFrom402(t *testing.T) {
 // detector, and the race steps' other server tests run the same paths.
 func TestContextServerUnchangedFrom402(t *testing.T) {
 	plainBuildOnly(t)
-	t.Run("no embedder", func(t *testing.T) { compareContextGolden(t, goldenServerNone, serverContextAnswers(t, false)) })
-	t.Run("Qwen3", func(t *testing.T) { compareContextGolden(t, goldenServerFakeEmb, serverContextAnswers(t, true)) })
+	t.Run("no embedder", func(t *testing.T) {
+		compareContextGolden(t, "v4.0.2", goldenServerNone, serverContextAnswers(t, false))
+	})
+	t.Run("Qwen3", func(t *testing.T) {
+		compareContextGolden(t, "v4.0.2", goldenServerFakeEmb, serverContextAnswers(t, true))
+	})
+}
+
+// Code round 2's acceptance 2 (#478): with the #264 pass on the gate path,
+// every public prompt the pass doesn't reach gets the gate's answer byte
+// for byte as 5973e129 gave it. The golden comes from 5973e129's own code
+// (bin/context-golden-gate).
+func TestGateUnchangedFrom5973(t *testing.T) {
+	plainBuildOnly(t)
+	compareContextGolden(t, "5973e129", goldenGate, gatePublicAnswers(t))
 }
 
 // compareContextGolden fails on every answer whose hash differs from the
-// golden's, or a question the golden lacks or has beyond these.
-func compareContextGolden(t *testing.T, golden string, got []string) {
+// golden's (recorded from base's code), or a question the golden lacks or
+// has beyond these.
+func compareContextGolden(t *testing.T, base, golden string, got []string) {
 	t.Helper()
 	raw, err := os.ReadFile(golden)
 	if err != nil {
@@ -53,7 +67,7 @@ func compareContextGolden(t *testing.T, golden string, got []string) {
 	for i := range min(len(want), len(got)) {
 		if want[i] != got[i] {
 			if bad++; bad <= 20 {
-				t.Errorf("answer differs from v4.0.2's: got %q, want %q", got[i], want[i])
+				t.Errorf("answer differs from %s's: got %q, want %q", base, got[i], want[i])
 			}
 		}
 	}

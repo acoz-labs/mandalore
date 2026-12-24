@@ -913,3 +913,60 @@ func TestReplayMatchesTheServer(t *testing.T) {
 		t.Fatalf("a refused prompt replayed %+v; the rules give %v", rp, rules)
 	}
 }
+
+// The replay lists #264's records among today's picks, marked, after the
+// first pass's, and keeps what the server keeps; capitalised, the first
+// pass finds them and none is marked (#478 code round 2, acceptance 3).
+func TestReplayShows264Picks(t *testing.T) {
+	records := []gateRecord{
+		{"Offsite drill log", strings.Repeat("Ran kopia against the bucket. ", 20), 0.40, ""},
+		{"Kopia backup schedule", "Snapshots the NAS nightly to the offsite bucket.", 0.40, ""},
+		{"Kopia retention", "Keep 14 daily and 8 weekly snapshots.", 0.40, ""},
+		{"Kopia repository password", "Stored in the password manager under the NAS entry.", 0.40, ""},
+	}
+	for i := range 30 {
+		records = append(records, gateRecord{fmt.Sprintf("Session notes %d", i), "Checked the garden, the shed and the kitchen lights again this year.", 0.05, ""})
+	}
+	r := newGateRig(t, records, nil)
+	r.waitFilled()
+	kopia := []string{r.ids["Kopia backup schedule"], r.ids["Kopia retention"], r.ids["Kopia repository password"]}
+	for _, c := range []struct {
+		prompt string
+		marked int
+	}{{"kopia or borg?", 3}, {"Kopia or Borg?", 0}} {
+		// The server first: asking sets the fake's vector for the prompt.
+		var served []string
+		for _, line := range strings.Split(r.ask(c.prompt), "\n") {
+			for summary, id := range r.ids {
+				if strings.HasPrefix(line, "- "+summary+":") {
+					served = append(served, id)
+				}
+			}
+		}
+		rp, err := ReplayPrompt(context.Background(), r.g.memory, r.s.embed.Client(), r.s.embed.Version(), c.prompt, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var picked, marked, kept []string
+		for _, o := range rp.Picks {
+			picked = append(picked, o.RecordID)
+			if o.EitherOr {
+				marked = append(marked, o.RecordID)
+			}
+		}
+		for _, o := range append(rp.Kept, rp.Added...) {
+			kept = append(kept, o.RecordID)
+		}
+		for _, id := range kopia {
+			if !slices.Contains(picked, id) {
+				t.Fatalf("%q: picks %v lack %s", c.prompt, picked, id)
+			}
+		}
+		if len(marked) != c.marked || c.marked > 0 && (picked[0] != r.ids["Offsite drill log"] || !slices.Equal(picked[1:], marked)) {
+			t.Fatalf("%q: picks %v, marked as #264's %v, want %d marked after the first pass's", c.prompt, picked, marked, c.marked)
+		}
+		if !slices.Equal(kept, served) || rp.Fallback != "" {
+			t.Fatalf("%q: replay kept %v (fallback %q), the server gave %v", c.prompt, kept, rp.Fallback, served)
+		}
+	}
+}

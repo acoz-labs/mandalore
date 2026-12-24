@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -212,6 +213,14 @@ func startModel(file, object, state string, supervise func(*embedder.Config, str
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
+	}
+	// The object itself, or wrapped as {"embedder": {...}}, the form
+	// bin/fetch-embedder prints and the server's configuration holds.
+	var wrapped map[string]json.RawMessage
+	if json.Unmarshal(raw, &wrapped) == nil && len(wrapped) == 1 {
+		if inner, ok := wrapped[object]; ok {
+			raw = inner
+		}
 	}
 	var cfg embedder.Config
 	if err := strictjson.Decode(raw, &cfg, 1<<16); err != nil {

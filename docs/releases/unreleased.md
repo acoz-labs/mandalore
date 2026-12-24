@@ -36,7 +36,8 @@ answers are unchanged from 4.0.2 (#478).
 - The embedder now has per-model settings, chosen by the model file's hash.
   Qwen3 runs exactly as before.
 - `mandalore eval replay` prints the gate's answer to one prompt on a
-  read-only copy of a signet, by record ID only.
+  read-only copy of a signet, by record ID only. It takes the embedder file
+  as `bin/fetch-embedder` prints it, or the bare object.
 - No new public path, so the Cloudflare WAF allowlist doesn't change.
 - No schema change. To go back to 4.0.2, remove the `gate` key and remove
   `embedder` or point it back at Qwen3; the database opens as it is

@@ -71,12 +71,12 @@ func ReplayPrompt(ctx context.Context, m *memory.Service, client *embedder.Clien
 		// The server would answer with 4.0.2's no-embedder picks: listed,
 		// with no scores.
 		out.Fallback = fallbackError
-		picks, _, _, err := todaysPicks(m, prompt, session)
+		t, err := todaysPicks(m, prompt, session)
 		if err != nil {
 			return out, err
 		}
-		for _, r := range picks {
-			out.Picks = append(out.Picks, MeaningOutcome{RecordID: r.RecordID})
+		for _, r := range t.picks {
+			out.Picks = append(out.Picks, MeaningOutcome{RecordID: r.RecordID, EitherOr: t.eitherOr[r.ID]})
 		}
 		return out, nil
 	}
@@ -87,7 +87,7 @@ func ReplayPrompt(ctx context.Context, m *memory.Service, client *embedder.Clien
 	out.Ranked, out.Long = len(c.rank.ranked), c.decision.Long
 	for _, r := range c.picks {
 		s, ok := c.rank.byRecord[r.RecordID]
-		out.Picks = append(out.Picks, MeaningOutcome{RecordID: r.RecordID, Score: s.score, Place: s.place, HasVector: ok})
+		out.Picks = append(out.Picks, MeaningOutcome{RecordID: r.RecordID, Score: s.score, Place: s.place, HasVector: ok, EitherOr: c.eitherOr[r.ID]})
 	}
 	out.Kept = append(out.Kept, c.decision.Kept...)
 	out.Added = append(out.Added, c.decision.Added...)

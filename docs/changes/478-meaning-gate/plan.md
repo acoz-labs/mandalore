@@ -68,8 +68,20 @@ gate can't run, a prompt gets exactly 4.0.2's output.
    - If only the newer one passes, it goes alone.
    - If one place is left when the older one passes, it goes to the newer one,
      alone.
-   - The #264 second pass is skipped on the gate path, and meaning additions
-     take its place.
+   - *Code round 2 (replaces "the #264 second pass is skipped on the gate
+     path").* The #264 pass runs on the gate path as 4.0.2 runs it. Its
+     records are appended after the first pass's picks as more of today's
+     picks, without duplicates, and go through the same keep rule (0.36, or
+     0.28 in the top ten, or 0.50 for a long prompt), at most 3 kept in all,
+     first-pass picks first. They share the budget like any kept record; the
+     pair, session and sensitivity rulings for picks apply unchanged, and
+     their conflicts show as 4.0.2 shows them. Meaning additions are as
+     before, and no record is exempt from the bars. As built, the pair data
+     the leads recall names is used only for #264's picks, so additions see
+     the first recall's pair data, as before. The requester's replay of
+     the first candidate (5973e129) found 12 of 24 bare either-or questions
+     answered, against 24 of 24 with no embedder; all 12 misses were
+     lowercase, which only the #264 pass finds.
    - Conflict lines and adopted items are unchanged.
    - Pairs and #264 prompts never occurred in the held-out set, so tests cover
      both.
@@ -133,9 +145,12 @@ stores or reports prompt text.
 
 For a prompt on the gate path, when the gate is ready (Mechanics):
 
-1. **Today's picks.** `relevantGated` runs with no vectors and without the #264
-   pass, producing `chooseRanked`'s records, cut and placement done.
-   `session.fresh` then drops what the session has.
+1. **Today's picks.** The rules' first pass with no vectors gives
+   `chooseRanked`'s records, cut and placement done; on a lowercase bare
+   either-or prompt the #264 pass's records (`leadAdditions`, the code 4.0.2's
+   path runs) follow them, each unit's newer record ahead of its older,
+   without duplicates (code round 2). `session.fresh` then drops what the
+   session has.
 2. **Keep.** Walk the picks in order. A record passes when:
    - its score is ≥ 0.36, or ≥ 0.28 with a place of 1–10 in the ranking;
    - or the prompt has more than 45 distinctive words and its score is ≥ 0.50
@@ -392,7 +407,9 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
     matching hash.
   - The fill latch, the fallback counters and the readiness check.
 - **Per-prompt context (`context.go`).** The gate path:
-  - `relevantGated` gets a flag that skips the #264 pass;
+  - `todaysPicks` runs the first pass and the #264 pass (`leadAdditions`,
+    taken out of `relevantGated` so both paths share it), and returns #264's
+    added conflicts for the gate path to show as 4.0.2 does (code round 2);
   - the vectors are nil, so `fuseKept` never runs;
   - after `session.fresh`, `meaningDecide` replaces the picks;
   - the empty-answer return moves after the meaning step on this path only.
@@ -448,6 +465,11 @@ refuses an `--out` inside a Git worktree, as `eval` does.
   `…-ranked.golden` (in-process), and `…-server-none.golden` and
   `…-server-qwen.golden` (a started server, no embedder and the fake as
   Qwen3) (Byte identity, below).
+- **`bin/context-golden-gate` (new, code round 2).** Records
+  `internal/server/testdata/context-gate-from-5973e129.golden`, the gate's
+  answers on every public prompt the #264 pass doesn't reach, from
+  5973e129's own code in a temporary worktree, with the driver
+  `internal/server/context_gate_golden_test.go` copied in.
 - **`bin/rollback-check-4.0.2` (new).** Builds a signet with gemma vectors with
   this tree, then opens and uses it with v4.0.2's code (Rollback).
 - **New test files (as built):**
@@ -470,7 +492,8 @@ refuses an `--out` inside a Git worktree, as `eval` does.
   - `cmd/mandalore/replay_test.go`
 - **Existing tests.** Embedder and server tests change for the dimension
   parameter only.
-- **`bin/ci`.** `TestContextUnchangedFrom402` joins its plain step, and
+- **`bin/ci`.** `TestContextUnchangedFrom402` and `TestGateUnchangedFrom5973`
+  join its plain step, and
   `TestContextServerUnchangedFrom402` runs in a plain step of its own.
 - **`docs/server.md`.**
   - Embedder: both models, how each is identified, and that Mandalore ships
@@ -597,7 +620,13 @@ is planted alone, in its own worktree from the PR head.
 | `TestRelativeCutBeforeDedup` | the session holds the best record; a weaker one under 0.65 of it isn't picked | R1, B4 |
 | `TestDedupBeforeTakingThree` | three passing picks, one already given: the fourth fills the place | R2 |
 | `TestGatePathNoFusion` | a meaning ranking opposite to relevance doesn't reorder the kept records | R4 |
-| `TestGatePathSkips264` | on an either-or prompt the gate adds meaning additions only, no #264 lines | R9 |
+| `TestGatePathRuns264` (code round 2) | lowercase and capitalised "kopia or borg?" give the record at 0.40 and at 0.30 first by meaning, and drop it at 0.20, where 4.0.2 gives it | no #264 pass on the gate path; #264 records exempt from the bars |
+| `TestGatePath264AfterTheFirstPass` (code round 2) | the first pass's record, then the first two of the #264 pass's three, are kept; the third isn't | #264 records ahead of the first pass's |
+| `TestGateUnchangedFrom5973` (code round 2) | every public prompt the #264 pass doesn't reach (2,398 answers) gets the gate's answer byte for byte as 5973e129 gave it, with a fixed stand-in for the scores (`bin/context-golden-gate`) | the new picks list without the session's drop |
+| `TestGatePath264Conflicts` (code round 2) | a conflict only #264's pass finds gets 4.0.2's conflict lines, as the answer's only lines and after a kept first-pass record | #264's conflicts dropped on the gate path |
+| `TestGatePath264PairAndSession` (code round 2) | an older decision only #264's pass finds, passing, brings its failing newer one just ahead; in a session given both, the lowercase prompt gives neither again | #264's picks without pair data; the session's drop on first-pass picks only |
+| `TestReplayShows264Picks` (code round 2) | the replay lists the #264 records among the picks, marked `either_or`, after the first pass's, and keeps what the server gives | the replay not marking them; the replay's picks without the #264 pass |
+| `TestReplayLeavesTheSignetAlone` (its embedder forms, code round 2) | the embedder file wrapped in `"embedder"`, as `bin/fetch-embedder` prints it, runs; another key or more beside it is refused | no unwrapping; unwrapping any single key |
 | `TestMeaningRankingIsFull` (in-process) | 60 records, built so the 50-record list and the full ranking disagree about place 9; a ranked record of 7,500 bytes counts as having a vector | R14 |
 | `TestGivenKeepTheirPlace` | given records at places 1–3 push a 0.30 pick to place 11, so it isn't kept | R15 |
 | `TestAdditionsExclude` (withdrawn; a second signet); `TestAdditionsExcludeConflicts` (content and move conflicts); `TestMeaningDecide` "a stale vector counts as none". A content head not yet in effect is left out by `RecallableRecordsAll`, unchanged from 4.0.2, with no gate test of its own | one subtest each: withdrawn, conflicted, move-conflicted, content head not in effect, stale hash, and a record of a second signet on the same server, which never reaches this signet's ranking | R13, B16–B19, L3 |

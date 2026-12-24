@@ -387,6 +387,16 @@ func relevantGated(m *memory.Service, prompt string, vec meaning, gate Gate) (re
 	if !reached || !gate.Leads(in) {
 		return records, nil, conflicts, nil, nil
 	}
+	added, addedConflicts = leadAdditions(in, gate, withLeads, records, conflicts)
+	return records, added, conflicts, addedConflicts, nil
+}
+
+// leadAdditions is #264's second pass: the gate's choice over withLeads
+// (an either-or prompt's recall with its options as leads), keeping only
+// the records that match the prompt in a summary or identifiers and aren't
+// in records already, each as a unit with the newer record choose placed
+// ahead of it, and the conflicts on such records not in conflicts already.
+func leadAdditions(in gateInput, gate Gate, withLeads []memory.Packet, records []memory.Revision, conflicts []memory.RevisionConflict) (added [][]memory.Revision, addedConflicts []memory.RevisionConflict) {
 	titled, newer := map[string]bool{}, map[string]memory.Revision{}
 	for _, p := range withLeads {
 		for id, ok := range p.Titled {
@@ -420,7 +430,7 @@ func relevantGated(m *memory.Service, prompt string, vec meaning, gate Gate) (re
 			addedConflicts = append(addedConflicts, c)
 		}
 	}
-	return records, added, conflicts, addedConflicts, nil
+	return added, addedConflicts
 }
 
 // choose keeps, from each query's recall (the whole prompt's first), the
@@ -568,26 +578,26 @@ func chooseRanked(packets []memory.Packet, vector []string) ([]memory.Revision, 
 }
 
 // meaningPicks is the meaning gate's path to a prompt's records (ruling 3):
-// meaningChoose's decision, with 4.0.2's conflicts. The #264 second pass
-// doesn't run; the gate's additions take its place.
-func meaningPicks(m *memory.Service, in ContextInput, session *contextSession, p *memory.Packet) error {
+// meaningChoose's decision, with 4.0.2's conflicts and #264's added
+// conflicts, which show as 4.0.2 shows them (the requester's code round 2
+// ruling).
+func meaningPicks(m *memory.Service, in ContextInput, session *contextSession, p *memory.Packet) ([]memory.RevisionConflict, error) {
 	c, err := meaningChoose(m, in.Prompt, session, in.meaning.matrix, in.meaning.query)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if in.meaning.decision != nil {
 		*in.meaning.decision = c.decision
 	}
 	p.Current, p.Conflicts = c.decision.Records, c.conflicts
-	return nil
+	return c.addedConflicts, nil
 }
 
 // meaningChoice is what the gate worked out for one prompt.
 type meaningChoice struct {
-	picks     []memory.Revision // today's picks, after the session's drop
-	rank      meaningRanking
-	decision  meaningDecision
-	conflicts []memory.RevisionConflict
+	picksToday // after the session's drop
+	rank       meaningRanking
+	decision   meaningDecision
 }
 
 // meaningChoose is the gate's choice for prompt, shared by the server and
@@ -596,9 +606,8 @@ type meaningChoice struct {
 // the gate's rules over the full ranking of matrix against query.
 func meaningChoose(m *memory.Service, prompt string, session *contextSession, matrix *embedder.Matrix, query []float32) (meaningChoice, error) {
 	var c meaningChoice
-	var newer map[string]memory.Revision
 	var err error
-	if c.picks, newer, c.conflicts, err = todaysPicks(m, prompt, session); err != nil {
+	if c.picksToday, err = todaysPicks(m, prompt, session); err != nil {
 		return c, err
 	}
 	recallable, err := m.RecallableRecordsAll()
@@ -607,26 +616,61 @@ func meaningChoose(m *memory.Service, prompt string, session *contextSession, ma
 	}
 	c.rank = rankByMeaningAll(recallable, matrix, query)
 	given := func(id string) bool { return session != nil && session.injected[id] }
-	c.decision = meaningDecide(c.picks, newer, c.rank, given, distinctWords(prompt) > meaningLongWords)
+	c.decision = meaningDecide(c.picks, c.newer, c.rank, given, distinctWords(prompt) > meaningLongWords)
 	return c, nil
 }
 
-// todaysPicks is 4.0.2's choice for prompt with no embedder, relevance cut
-// over every candidate, then the session's records dropped; with recall's
-// pair data (older revision ID to newer) and conflicts.
-func todaysPicks(m *memory.Service, prompt string, session *contextSession) ([]memory.Revision, map[string]memory.Revision, []memory.RevisionConflict, error) {
-	packets, _, _, err := recallPrompt(m, prompt)
+// picksToday is 4.0.2's choice for a prompt with no embedder.
+type picksToday struct {
+	// picks are the first pass's records (relevance cut over every
+	// candidate), then #264's records, each unit's newer record ahead of
+	// its older, without duplicates, then the session's records dropped.
+	picks []memory.Revision
+	// newer is recall's pair data: older revision ID to newer.
+	newer          map[string]memory.Revision
+	conflicts      []memory.RevisionConflict
+	addedConflicts []memory.RevisionConflict // #264's
+	// eitherOr holds the revision IDs of the picks #264's pass added.
+	eitherOr map[string]bool
+}
+
+// todaysPicks is 4.0.2's choice for prompt with no embedder, its #264
+// pass included (the requester's code round 2 ruling): #264's records are
+// more of today's picks, after the first pass's.
+func todaysPicks(m *memory.Service, prompt string, session *contextSession) (picksToday, error) {
+	packets, withLeads, reached, err := recallPrompt(m, prompt)
 	if err != nil {
-		return nil, nil, nil, err
+		return picksToday{}, err
 	}
-	records, conflicts := chooseRanked(packets, nil)
-	newer := map[string]memory.Revision{}
-	for _, pk := range packets {
-		for id, n := range pk.Newer {
-			newer[id] = n
+	in := gateInput{m: m, prompt: prompt, packets: packets}
+	records, conflicts := defaultGate.Choose(in)
+	t := picksToday{newer: map[string]memory.Revision{}, conflicts: conflicts, eitherOr: map[string]bool{}}
+	var added [][]memory.Revision
+	if reached && defaultGate.Leads(in) {
+		added, t.addedConflicts = leadAdditions(in, defaultGate, withLeads, records, conflicts)
+	}
+	for i, r := range slices.Concat(append([][]memory.Revision{records}, added...)...) {
+		if !slices.ContainsFunc(t.picks, func(k memory.Revision) bool { return k.ID == r.ID }) {
+			t.picks = append(t.picks, r)
+			t.eitherOr[r.ID] = i >= len(records)
 		}
 	}
-	return session.fresh(records), newer, conflicts, nil
+	// Recall's pair data; the leads recall's only for #264's picks, so
+	// meaning additions see what they saw before (the ruling).
+	for _, pk := range packets {
+		for id, n := range pk.Newer {
+			t.newer[id] = n
+		}
+	}
+	for _, pk := range withLeads {
+		for id, n := range pk.Newer {
+			if t.eitherOr[id] {
+				t.newer[id] = n
+			}
+		}
+	}
+	t.picks = session.fresh(t.picks)
+	return t, nil
 }
 
 // memoryContext ranks recall over the prompt across visible scopes and keeps
@@ -673,7 +717,7 @@ func memoryContextGated(m *memory.Service, in ContextInput, session *contextSess
 			vec = vectors(in.Prompt)
 		}
 		if in.meaning != nil {
-			err = meaningPicks(m, in, session, &p)
+			addedConflicts, err = meaningPicks(m, in, session, &p)
 		} else {
 			p.Current, added, p.Conflicts, addedConflicts, err = relevantGated(m, in.Prompt, vec, gate)
 		}

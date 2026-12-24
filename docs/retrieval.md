@@ -514,8 +514,14 @@ under 30%, so more work follows.
 The requester's rulings fix what the rules leave open:
 
 - The gate path starts from the rules' order with no embedder, with no
-  fusion and no #264 pass: the relative cut over every candidate, then the
-  session's records dropped, then the thresholds, then the first 3.
+  fusion: the relative cut over every candidate, then the #264 pass's
+  records after those, without duplicates, then the session's records
+  dropped, then the thresholds, then the first 3. The #264 pass first
+  stayed off the gate path; the requester's replay of the first candidate
+  found 12 of 24 bare either-or questions answered, against 24 of 24 with
+  no embedder, all 12 misses lowercase, so it runs as 4.0.2 runs it, its
+  records under the same bars (code round 2). Its conflicts show as 4.0.2
+  shows them.
 - The ten best are ranked over every current record with a vector whose
   stored text hash matches, places 1 to 10, ties by record ID; records the
   session has keep their places.

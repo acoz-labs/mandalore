@@ -131,6 +131,9 @@ type MeaningOutcome struct {
 	// WithNewer marks the newer record of a pair, brought ahead of its
 	// older one.
 	WithNewer bool `json:"with_newer,omitempty"`
+	// EitherOr marks, among the picks, a record #264's second pass found
+	// (the replay's picks only).
+	EitherOr bool `json:"either_or,omitempty"`
 }
 
 // meaningDecide applies the gate's rules to today's picks (after session

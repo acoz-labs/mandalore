@@ -13,22 +13,86 @@ import (
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
-// On an either-or prompt the gate path runs no #264 pass: a record only
-// that pass finds, at 0.40, is neither kept (it isn't a pick) nor added
-// (under 0.50), where 4.0.2's rules give it (#478 ruling 3; plan R9).
-func TestGatePathSkips264(t *testing.T) {
-	records := []gateRecord{{"Kopia retention", "Kopia keeps 14 daily snapshots.", 0.40, ""}}
-	for i := range 30 { // IDF needs a signet of realistic size
+// On a bare either-or prompt the gate path runs #264's pass as 4.0.2
+// does, and the records it finds are more of today's picks, under the same
+// keep rule: a record only that pass finds in lowercase ("kopia or borg?"),
+// and the first pass finds when capitalised, is given in both forms when it
+// passes a bar (0.36, or 0.28 in the top ten), and dropped below them, where
+// 4.0.2's rules give it (#478 code round 2, acceptance 1). At 0.40 or less
+// it can't be a meaning addition (0.50).
+func TestGatePathRuns264(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		score float64
+		want  bool
+	}{
+		{"kept at 0.40", 0.40, true},
+		{"kept at 0.30, first by meaning", 0.30, true},
+		{"dropped at 0.20", 0.20, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			records := []gateRecord{{"Kopia retention", "Kopia keeps 14 daily snapshots.", c.score, ""}}
+			for i := range 30 { // IDF needs a signet of realistic size
+				records = append(records, gateRecord{fmt.Sprintf("Session notes %d", i), "Checked the garden, the shed and the kitchen lights again this year.", 0.05, ""})
+			}
+			r := newGateRig(t, records, nil)
+			r.waitFilled()
+			for _, prompt := range []string{"kopia or borg?", "Kopia or Borg?"} {
+				if rules := r.rules(prompt); !r.gives(rules, "Kopia retention") {
+					t.Fatalf("setup: 4.0.2's rules don't give the record for %q:\n%s", prompt, rules)
+				}
+				if text := r.ask(prompt); r.gives(text, "Kopia retention") != c.want {
+					t.Fatalf("%q gave the record %v, want %v:\n%s", prompt, !c.want, c.want, text)
+				}
+			}
+		})
+	}
+}
+
+// #264's records come after the first pass's picks and count toward the
+// three kept: in lowercase the first pass finds only the drill log, and
+// #264's pass the three Kopia records, all over the bar; the log and the
+// first two Kopia records are kept, in that order, and the third isn't
+// (#478 code round 2).
+func TestGatePath264AfterTheFirstPass(t *testing.T) {
+	records := []gateRecord{
+		{"Offsite drill log", strings.Repeat("Ran kopia against the bucket. ", 20), 0.40, ""},
+		{"Kopia backup schedule", "Snapshots the NAS nightly to the offsite bucket.", 0.40, ""},
+		{"Kopia retention", "Keep 14 daily and 8 weekly snapshots.", 0.40, ""},
+		{"Kopia repository password", "Stored in the password manager under the NAS entry.", 0.40, ""},
+	}
+	for i := range 30 {
 		records = append(records, gateRecord{fmt.Sprintf("Session notes %d", i), "Checked the garden, the shed and the kitchen lights again this year.", 0.05, ""})
 	}
 	r := newGateRig(t, records, nil)
 	r.waitFilled()
 	prompt := "kopia or borg?"
-	if rules := r.rules(prompt); !r.gives(rules, "Kopia retention") {
-		t.Fatalf("setup: 4.0.2's #264 pass doesn't give the record:\n%s", rules)
+	picks, err := todaysPicks(r.g.memory, prompt, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if text := r.ask(prompt); r.gives(text, "Kopia retention") {
-		t.Fatalf("the gate path ran the #264 pass:\n%s", text)
+	var first, second []string
+	for _, p := range picks.picks {
+		if picks.eitherOr[p.ID] {
+			second = append(second, p.Summary)
+		} else {
+			first = append(first, p.Summary)
+		}
+	}
+	if !slices.Equal(first, []string{"Offsite drill log"}) || len(second) != 3 || picks.picks[0].Summary != "Offsite drill log" {
+		t.Fatalf("setup: first pass %v, #264's pass %v", first, second)
+	}
+	var given []string
+	text := r.ask(prompt)
+	for _, line := range strings.Split(text, "\n") {
+		for _, s := range append([]string{"Offsite drill log"}, second...) {
+			if strings.HasPrefix(line, "- "+s+":") {
+				given = append(given, s)
+			}
+		}
+	}
+	if want := []string{"Offsite drill log", second[0], second[1]}; !slices.Equal(given, want) {
+		t.Fatalf("the gate gave %v, want %v:\n%s", given, want, text)
 	}
 }
 
@@ -257,5 +321,131 @@ func TestBudgetProperty(t *testing.T) {
 		if len(text) > budget || lines > meaningTotalMax {
 			t.Fatalf("budget %d: %d bytes, %d records:\n%s", budget, len(text), lines, text)
 		}
+	}
+}
+
+// gateContext is the gate path's answer for prompt on m, in session (nil
+// for none), with gateMatrix's scores.
+func gateContext(t *testing.T, m *memory.Service, prompt string, session *contextSession, scores map[string]float32) string {
+	t.Helper()
+	matrix, q := gateMatrix(t, m, scores)
+	res, err := memoryContextGated(m, ContextInput{Event: "prompt", Prompt: prompt, meaning: &meaningPrompt{query: q, matrix: matrix}}, session, nil, defaultGate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.delivered(res)
+	return res.text
+}
+
+// On the gate path #264's conflicts show as 4.0.2 shows them: as the
+// answer's conflicts when nothing else is given (the conflicted record is
+// found only by #264's pass, in lowercase), and after the kept records when
+// the first pass gives one (#478 code round 2).
+func TestGatePath264Conflicts(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		drillLog bool
+	}{{"nothing else given", false}, {"after a kept record", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var record string
+			m := migratedService(t, func(m *memory.Service) {
+				writes := []memory.Write{{Kind: "decision", Summary: "Kopia retention", Body: "Keep 14 daily snapshots."}}
+				if c.drillLog {
+					writes = append(writes, memory.Write{Kind: "project-state", Summary: "Offsite drill log", Body: strings.Repeat("Ran kopia against the bucket. ", 20)})
+				}
+				for i := range 30 {
+					writes = append(writes, memory.Write{Kind: "project-state", Summary: fmt.Sprintf("Session notes %d", i), Body: "Checked the garden, the shed and the kitchen lights again this year."})
+				}
+				record = rememberAll(t, m, writes...)[0]
+				h, err := m.HistoryPage(record, 0, 50)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := m.Remember(memory.Write{Kind: "decision", RecordID: record, Supersedes: []string{h.Items[0].ID}, Summary: "Kopia retention", Body: "Keep 7 daily snapshots.", Basis: "user-direction", Reason: "Synthetic fork"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFork(t, m.Root(), r, "Keep 30 daily snapshots.")
+			})
+			prompt := "kopia or borg?"
+			conflict := "- Conflict: " + record + " has 2 competing revisions"
+			rules, err := memoryContext(m, ContextInput{Event: "prompt", Prompt: prompt}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(rules.text, conflict) {
+				t.Fatalf("setup: 4.0.2's rules don't flag the conflict:\n%s", rules.text)
+			}
+			picks, err := todaysPicks(m, prompt, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(picks.conflicts) != 0 || len(picks.addedConflicts) != 1 {
+				t.Fatalf("setup: the first pass found %d conflicts and #264's pass %d, want 0 and 1", len(picks.conflicts), len(picks.addedConflicts))
+			}
+			text := gateContext(t, m, prompt, nil, map[string]float32{"Offsite drill log": 0.40})
+			if got, want := linesWith(text, "- Conflict:"), linesWith(rules.text, "- Conflict:"); !slices.Equal(got, want) {
+				t.Fatalf("the gate's conflict lines %q, 4.0.2's %q:\n%s", got, want, text)
+			}
+			if c.drillLog && !strings.Contains(text, "- Offsite drill log:") {
+				t.Fatalf("setup: the drill log wasn't kept:\n%s", text)
+			}
+		})
+	}
+}
+
+// The pair and session rulings for picks apply to #264's records: an older
+// decision only #264's pass finds, passing at 0.40, brings its newer one
+// (0.10, failing alone) just ahead of it; and in a session that was given
+// both, the lowercase prompt gives neither again (#478 code round 2).
+func TestGatePath264PairAndSession(t *testing.T) {
+	var older, newer string
+	m := migratedService(t, func(m *memory.Service) {
+		writes := []memory.Write{
+			{Kind: "decision", Summary: "Kopia snapshot retention policy", Body: "Keep 14 daily snapshots of the NAS in the offsite bucket."},
+			{Kind: "decision", Summary: "Snapshot retention policy", Body: "Keep 30 daily snapshots of the NAS in the offsite bucket."},
+		}
+		for i := range 30 {
+			writes = append(writes, memory.Write{Kind: "project-state", Summary: fmt.Sprintf("Session notes %d", i), Body: "Checked the garden, the shed and the kitchen lights again this year."})
+		}
+		ids := rememberAll(t, m, writes...)
+		older, newer = ids[0], ids[1]
+	})
+	scores := map[string]float32{"Kopia snapshot": 0.40}
+	order := func(text string) []string {
+		var out []string
+		for _, line := range strings.Split(text, "\n") {
+			switch {
+			case strings.HasPrefix(line, "- Kopia snapshot retention policy:"):
+				out = append(out, older)
+			case strings.HasPrefix(line, "- Snapshot retention policy:"):
+				out = append(out, newer)
+			}
+		}
+		return out
+	}
+	prompt := "kopia or borg?"
+	picks, err := todaysPicks(m, prompt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marked []string
+	for _, p := range picks.picks {
+		if picks.eitherOr[p.ID] {
+			marked = append(marked, p.RecordID)
+		}
+	}
+	if !slices.Equal(marked, []string{newer, older}) || len(picks.picks) != 2 {
+		t.Fatalf("setup: #264's pass gave %v of %d picks, want the newer then the older only", marked, len(picks.picks))
+	}
+	if got := order(gateContext(t, m, prompt, nil, scores)); !slices.Equal(got, []string{newer, older}) {
+		t.Fatalf("the gate gave %v, want the newer %s then the older %s", got, newer, older)
+	}
+	session := &contextSession{injected: map[string]bool{}}
+	if got := order(gateContext(t, m, "Kopia or Borg?", session, scores)); !slices.Equal(got, []string{newer, older}) {
+		t.Fatalf("setup: the capitalised prompt gave %v in the session", got)
+	}
+	if text := gateContext(t, m, prompt, session, scores); len(order(text)) != 0 {
+		t.Fatalf("the session was given %v again:\n%s", order(text), text)
 	}
 }

@@ -1958,10 +1958,13 @@ is supervised with embeddinggemma's pinned file (an `endpoint` is refused
 whatever version it claims), and refuses `second_stage` with it. For a
 prompt:
 
-1. The rules pick records as they do with no embedder, the session's records
-   are dropped, and each pick in order is kept if it scores at least 0.36, or
-   at least 0.28 and it is among the ten best scores of every current record.
-   At most 3 are kept. A pick with no vector yet is kept.
+1. The rules pick records as they do with no embedder. For a lowercase bare
+   either-or prompt ("kopia or borg?"), the records the rules' second pass
+   finds with the options as leads are more picks, after the first pass's.
+   The session's records are dropped, and each pick in order is kept if it
+   scores at least 0.36, or at least 0.28 and it is among the ten best scores
+   of every current record. At most 3 are kept. A pick with no vector yet is
+   kept. Conflicts show as they do with no embedder.
 2. Up to 2 other records scoring at least 0.50 are added, best first, never
    one the session was given, nor one labelled `sensitive` or `restricted`,
    nor one with no vector.
@@ -1982,8 +1985,10 @@ embedder is up, as before; `memory_compile` uses no vectors.
 
 `mandalore eval replay --signet SIGNET.DB --embedder FILE.json --prompt-file
 FILE [--given ID,…] [--out DIR]` prints the gate's answer to one prompt as
-JSON: today's picks, the kept and added records with their scores and places,
-and any fallback reason, by record ID only. It never changes the given
+JSON: today's picks (those the either-or pass found marked `either_or`), the
+kept and added records with their scores and places, and any fallback reason,
+by record ID only. The embedder file holds the `embedder` object, bare or
+wrapped in an `"embedder"` key as `bin/fetch-embedder` prints it. It never changes the given
 signet: it opens it read-only and works on a private copy with its own
 `llama-server`, which it removes at the end. `--out` must be outside any Git
 repository.

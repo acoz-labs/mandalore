@@ -145,6 +145,30 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		}
 	}
 
+	// The embedder file as bin/fetch-embedder prints it, wrapped in an
+	// "embedder" key, works as the bare object does; another wrapper, or
+	// more beside it, is refused (#478 code round 2).
+	for _, c := range []struct {
+		name string
+		body string
+		ok   bool
+	}{
+		{"wrapped, as bin/fetch-embedder prints it", `{"embedder": ` + string(conf) + `}`, true},
+		{"another key", `{"reranker": ` + string(conf) + `}`, false},
+		{"more beside it", `{"embedder": ` + string(conf) + `, "gate": {}}`, false},
+	} {
+		file := filepath.Join(dir, "embedder-form.json")
+		os.WriteFile(file, []byte(c.body), 0o600)
+		v := runEvalCLI(t, "replay", "--signet", closed, "--embedder", file, "--prompt-file", promptFile)
+		if v["ok"] != c.ok {
+			t.Fatalf("%s: ok %v, want %v: %v", c.name, v["ok"], c.ok, v)
+		}
+		e, _ := v["error"].(map[string]any)
+		if msg, _ := e["message"].(string); !c.ok && (errorCode(v) != "eval.failed" || !strings.Contains(msg, "isn't an embedder object")) {
+			t.Fatalf("%s: refused with %v", c.name, v["error"])
+		}
+	}
+
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

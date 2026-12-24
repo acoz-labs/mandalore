@@ -76,6 +76,12 @@ Document any required deviation in `docs/development.md`.
   code in a temporary worktree, in-process and through a started server
   (#478). Run it only when the public sets change; healthy, it prints
   `wrote internal/server/testdata/context-from-4.0.2-{none,ranked,server-none,server-qwen}.golden from v4.0.2 (…)`.
+- `bin/context-golden-gate` regenerates the meaning gate's golden
+  (`internal/server/testdata/context-gate-from-5973e129.golden`) from
+  5973e129's code in a temporary worktree: the gate's answers, with a fixed
+  stand-in for the model's scores, on every public prompt #264's pass
+  doesn't reach (#478 code round 2). Run it only when the public set
+  changes; healthy, it prints `wrote … from 5973e129 (2398 answers)`.
 - `bin/rollback-check-4.0.2` serves a synthetic signet with the meaning gate
   on, then opens copies of it with v4.0.2's code (no embedder, Qwen3, and
   embeddinggemma's file left in). Healthy, it ends with
