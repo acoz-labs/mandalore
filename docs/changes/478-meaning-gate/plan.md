@@ -333,7 +333,7 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
   | Record prefix | none | `title: none \| text: ` |
   | Cut ladder | none | 7,000 / 4,000 / 2,500 bytes |
 
-  `Config.Model()` picks the entry. An unknown hash, or any endpoint, gets
+  `Config.Settings()` picks the entry. An unknown hash, or any endpoint, gets
   Qwen's entry, which is today's behaviour. No configuration key sets these
   values.
 - **Embedder configuration (`config.go`).** The globals become Qwen's entry.
@@ -363,6 +363,10 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
   found a largest score difference of 0.0001). Qwen's argument list stays as
   it is.
 - **Vector matrix (`matrix.go`).** `NewMatrix(dims)` replaces the global length.
+  `BeginReload`, `Replace` and `EndReload` swap in a reloaded matrix whole.
+- **Test pin (`testpin.go`, new).** `PinEmbeddingGemmaForTest` lets tests in
+  other packages give a synthetic model file gemma's identity; it panics
+  outside `go test` (`testing.Testing()`).
 - **Fake llama-server for tests (`fakeembed`, `embedtest`).** New mode fields:
   - `dims`;
   - `vectors`: exact input text mapped to a vector, so tests set the cosines;
@@ -411,7 +415,7 @@ For a prompt on the gate path, when the gate is ready (Mechanics):
 - **Status and server setup (`creed.go`, `server.go`).** `signet_status`'s
   `prompt_gate` object. The fill set is taken from `loadVectors` at start.
 
-### The replay command (`cmd/mandalore/eval.go`)
+### The replay command (`cmd/mandalore/replay.go`, `internal/server/meaning_replay.go`)
 
 `mandalore eval replay --signet COPY.db --embedder FILE.json --prompt-file FILE
 [--given ID,…]` opens the copy read-only. It reuses the stored gemma vectors
@@ -439,34 +443,50 @@ refuses an `--out` inside a Git worktree, as `eval` does.
 - **`bin/fetch-embedder`.** `--model qwen3|embeddinggemma`, default `qwen3`.
   The header names both licences.
 - **`bin/context-golden-4.0.2` (new).** Records the byte-identity goldens from
-  v4.0.2's own code in a temporary worktree, as `bin/eval-baseline` does. Two
-  files: `internal/server/testdata/context-from-4.0.2-none.golden` and
-  `…-ranked.golden` (Byte identity, below).
+  v4.0.2's own code in a temporary worktree, as `bin/eval-baseline` does. Four
+  files in `internal/server/testdata/`: `context-from-4.0.2-none.golden` and
+  `…-ranked.golden` (in-process), and `…-server-none.golden` and
+  `…-server-qwen.golden` (a started server, no embedder and the fake as
+  Qwen3) (Byte identity, below).
 - **`bin/rollback-check-4.0.2` (new).** Builds a signet with gemma vectors with
   this tree, then opens and uses it with v4.0.2's code (Rollback).
-- **New test files:**
-  - `internal/server/meaning_gate_test.go`
-  - `internal/server/meaning_gate_fallback_test.go`
+- **New test files (as built):**
+  - `internal/server/meaning_gate_test.go` (the decision, in-process)
+  - `internal/server/meaning_gate_server_test.go` (through the server)
+  - `internal/server/meaning_gate_path_test.go` (the gate path and packing)
+  - `internal/server/meaning_gate_life_test.go` (fill, restart, model change,
+    reload, logs, search and compile)
+  - `internal/server/meaning_gate_lines_test.go` (conflict and adopted lines)
   - `internal/server/meaning_gate_latency_test.go` (opt-in)
-  - `internal/server/context_from_402_test.go`
+  - `internal/server/context_golden_test.go` (the driver
+    `bin/context-golden-4.0.2` also runs at v4.0.2) and
+    `internal/server/context_from_402_test.go`
+  - `internal/server/rollback_fixture_test.go` and
+    `internal/server/testdata/rollback-4.0.2/rollback_402_test.go` (for
+    `bin/rollback-check-4.0.2`)
   - `internal/embedder/models_test.go`
   - `internal/embedder/fetch_script_test.go`
+  - `internal/embedder/realmodel_gemma_test.go` (opt-in)
   - `cmd/mandalore/replay_test.go`
 - **Existing tests.** Embedder and server tests change for the dimension
   parameter only.
-- **`bin/ci`.** New plain-only tests join its plain step.
+- **`bin/ci`.** `TestContextUnchangedFrom402` joins its plain step, and
+  `TestContextServerUnchangedFrom402` runs in a plain step of its own.
 - **`docs/server.md`.**
   - Embedder: both models, how each is identified, and that Mandalore ships
-    neither. embeddinggemma comes under the Gemma Terms of Use
-    (https://ai.google.dev/gemma/terms) and the Gemma Prohibited Use Policy, not
-    Apache-2.0.
+    neither. embeddinggemma comes under the Gemma Terms of Use and the Gemma
+    Prohibited Use Policy, not Apache-2.0. The page names them without a
+    link: `bin/ci`'s deployment-docs check allows no other host there.
   - The gate: kind `meaning`, its rules, the first fill, fallbacks, refusals,
     and the `embedder` health row and `prompt_gate`.
   - The replay.
   - The rollback steps.
 - **`docs/retrieval.md`.** The rules, the rulings, and the issue's aggregate
   evidence.
-- **`docs/repository.md`.** Entries for the two new scripts.
+- **`docs/repository.md`.** Entries for the two new scripts and the latency
+  test.
+- **`docs/development.md`.** The gemma fetch, its real-model check and the
+  replay.
 - **`docs/releases/unreleased.md`** (new). Notes, the WAF note (no new path),
   and the rollback keys. No `VERSION` bump.
 

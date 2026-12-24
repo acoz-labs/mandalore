@@ -1862,8 +1862,8 @@ known, each by its file's SHA-256, and each gets its own settings:
   768 dimensions, mean pooling, a context of 2,048 tokens in 4 slots, the
   prefix `task: search result | query: ` before a query and
   `title: none | text: ` before an item. It is under the
-  [Gemma Terms of Use](https://ai.google.dev/gemma/terms) and the Gemma
-  Prohibited Use Policy, not Apache-2.0. The meaning gate needs it (below).
+  Gemma Terms of Use and the Gemma Prohibited Use Policy (both published
+  by Google with the model), not Apache-2.0. The meaning gate needs it (below).
 
 Any other model file is run with Qwen3's settings. Mandalore ships neither
 model. The operator supplies the binary and the model file;
