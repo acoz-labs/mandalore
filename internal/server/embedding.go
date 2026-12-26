@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/embedder"
@@ -44,11 +46,13 @@ func encodeVector(v []float32) []byte {
 	return b
 }
 
-func decodeVector(b []byte) ([]float32, error) {
-	if len(b) != 4*embedder.Dimensions {
+// decodeVector reads a stored vector of dims values; a stored vector of
+// another length (another model's) is an error.
+func decodeVector(b []byte, dims int) ([]float32, error) {
+	if len(b) != 4*dims {
 		return nil, errors.New("stored vector has the wrong length")
 	}
-	v := make([]float32, embedder.Dimensions)
+	v := make([]float32, dims)
 	for i := range v {
 		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:]))
 	}
@@ -85,10 +89,22 @@ func (s *Server) embedLoop(ctx context.Context) {
 type queued struct {
 	itemID, version string
 	enqueuedAt      int64
-	text, sha       string
-	scope           string
-	exists          bool
+	// text is the piece's embedding text (searchindex.EmbedText), whose
+	// hash sha the stored vector carries; modelText is what the model is
+	// given for it before the model's prefix and cuts: text, except that
+	// embeddinggemma reads a record as its summary, a newline and its body
+	// (#478 rule 5).
+	text, modelText, sha string
+	scope                string
+	// owner is the record a record piece belongs to, "" for other pieces.
+	owner  string
+	exists bool
 }
+
+// parkedItem is what s.unembeddable holds for an item the embedder refused:
+// the record it belongs to, "" for a piece that isn't a record's, so health
+// can count refused records (#478).
+type parkedItem struct{ record string }
 
 // embedSome embeds up to one batch of g's queue and returns how many queue
 // rows it settled.
@@ -105,7 +121,9 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		return 0, err
 	}
 	db := store.DB()
-	rows, err := db.Reader().QueryContext(ctx, `SELECT q.item_id, q.model_version, q.enqueued_at, i.summary, i.body, i.label, COALESCE(i.scope, ''), i.item_id IS NOT NULL
+	gemma := s.embed.Settings().Name == embedder.EmbeddingGemma.Name
+	rows, err := db.Reader().QueryContext(ctx, `SELECT q.item_id, q.model_version, q.enqueued_at, i.summary, i.body, i.label, COALESCE(i.scope, ''), i.item_id IS NOT NULL,
+		COALESCE(i.class, ''), COALESCE(i.owner_id, '')
 		FROM embed_queue q LEFT JOIN search_items i ON i.item_id = q.item_id
 		WHERE q.model_version IN (?, ?) ORDER BY q.priority, q.enqueued_at, q.item_id LIMIT ?`, searchindex.AnyModel, version, embedder.BatchSize)
 	if err != nil {
@@ -116,13 +134,21 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		var q queued
 		var summary, body sql.NullString
 		var label sql.NullString
-		if err := rows.Scan(&q.itemID, &q.version, &q.enqueuedAt, &summary, &body, &label, &q.scope, &q.exists); err != nil {
+		var class, owner string
+		if err := rows.Scan(&q.itemID, &q.version, &q.enqueuedAt, &summary, &body, &label, &q.scope, &q.exists, &class, &owner); err != nil {
 			rows.Close()
 			return 0, err
 		}
 		if q.exists {
 			q.text = searchindex.EmbedText(summary.String, body.String, label)
 			q.sha = searchindex.ContentSHA256(q.text)
+			q.modelText = q.text
+			if class == searchindex.ClassRecord {
+				q.owner = owner
+				if gemma {
+					q.modelText = summary.String + "\n" + body.String
+				}
+			}
 		}
 		batch = append(batch, q)
 	}
@@ -148,14 +174,14 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 		var raw []byte
 		err := db.Reader().QueryRowContext(ctx, "SELECT content_sha256, vector FROM embeddings WHERE item_id = ? AND model_version = ?", q.itemID, version).Scan(&sha, &raw)
 		if err == nil && sha == q.sha {
-			if v, err := decodeVector(raw); err == nil {
+			if v, err := decodeVector(raw, s.embed.Settings().Dimensions); err == nil {
 				vectors[i], reused[i] = v, true
 				continue
 			}
 		}
 		need = append(need, i)
 	}
-	parked, err := s.embedBatch(ctx, client, batch, need, vectors)
+	parked, held, err := s.embedBatch(ctx, client, batch, need, vectors)
 	if err != nil {
 		return 0, err
 	}
@@ -167,6 +193,9 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 	g.mu.Lock()
 	err = db.Transact(ctx, func(tx *signetdb.Tx) error {
 		for i, q := range batch {
+			if held[i] {
+				continue // tried again on a later pass
+			}
 			if !q.exists {
 				if _, err := tx.ExecContext(ctx, "DELETE FROM embeddings WHERE item_id = ?", q.itemID); err != nil {
 					return err
@@ -201,8 +230,16 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	settled := 0
 	for i, q := range batch {
+		if held[i] {
+			continue
+		}
+		settled++
 		key := g.config.Slug + "\x00" + q.itemID
+		if q.exists == current[i] && g.gate != nil {
+			g.gate.settled(q.itemID) // embedded, refused or gone
+		}
 		switch {
 		case !q.exists:
 			// The piece is gone (withdrawn, superseded, moved to fewer heads).
@@ -214,13 +251,13 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 			g.matrix.Remove(q.itemID)
 		case parked[i]:
 			g.matrix.Remove(q.itemID)
-			s.unembeddable.Store(key, true)
+			s.unembeddable.Store(key, parkedItem{record: q.owner})
 		default:
 			g.matrix.Set(q.itemID, q.sha, q.scope, vectors[i])
 			s.unembeddable.Delete(key)
 		}
 	}
-	return len(batch), nil
+	return settled, nil
 }
 
 // embedBatch fills vectors for the batch's indexes in need. When a request
@@ -228,43 +265,91 @@ func (s *Server) embedSome(ctx context.Context, g *signet) (int, error) {
 // embedder still answers its health check is parked (it stays keyword-only
 // and is counted in health), so one bad item can't stall the queue. Any
 // other failure is returned and the batch stays queued.
-func (s *Server) embedBatch(ctx context.Context, client *embedder.Client, batch []queued, need []int, vectors [][]float32) (map[int]bool, error) {
-	parked := map[int]bool{}
+//
+// A model with cuts (embeddinggemma, #478) is given each item cut to its
+// first cut, and an item alone is sent again at the next cut only when the
+// model refuses it as too long; refused at the last cut, or with any other
+// 4xx, it is parked. After a timeout, a lost connection or another 5xx while
+// health answers, the item is held: it stays queued for a later pass while
+// the rest of the batch is stored, and a passing failure never cuts a record
+// shorter than it needs. The same item failing so itemFailLimit times in a
+// row is parked, so it can't stall the queue. Qwen3 parks an item after one
+// failure alone, as before.
+func (s *Server) embedBatch(ctx context.Context, client *embedder.Client, batch []queued, need []int, vectors [][]float32) (parked, held map[int]bool, err error) {
+	parked, held = map[int]bool{}, map[int]bool{}
 	if len(need) == 0 {
-		return parked, nil
+		return parked, held, nil
 	}
+	model := client.Model()
 	texts := make([]string, len(need))
 	for j, i := range need {
-		texts[j] = batch[i].text
+		texts[j], _ = model.ItemText(batch[i].modelText, 0)
 	}
 	if err := s.yieldToLookups(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	got, err := client.Embed(ctx, texts)
 	if err == nil {
 		for j, i := range need {
 			vectors[i] = got[j]
+			s.itemFailures.Delete(batch[i].itemID)
 		}
-		return parked, nil
+		return parked, held, nil
 	}
 	for _, i := range need {
 		if err := s.yieldToLookups(ctx); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		v, err := client.Embed(ctx, []string{batch[i].text})
+		v, err := embedItem(ctx, client, batch[i].modelText)
 		if err == nil {
-			vectors[i] = v[0]
+			vectors[i] = v
+			s.itemFailures.Delete(batch[i].itemID)
 			continue
 		}
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		herr := client.Health(hctx)
 		cancel()
 		if herr != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		var status *embedder.HTTPError
+		refused := embedder.TooLong(err) || errors.As(err, &status) && status.Status >= 400 && status.Status < 500
+		if len(model.Cuts) > 0 && !refused {
+			n, _ := s.itemFailures.LoadOrStore(batch[i].itemID, new(atomic.Int32))
+			if n.(*atomic.Int32).Add(1) < itemFailLimit {
+				held[i] = true
+				continue
+			}
+		}
+		s.itemFailures.Delete(batch[i].itemID)
 		parked[i] = true
 	}
-	return parked, nil
+	return parked, held, nil
+}
+
+// itemFailLimit is how many times in a row an item may fail alone with a
+// timeout, a lost connection or a 5xx, while health answers, before it is
+// parked (#478).
+const itemFailLimit = 3
+
+// embedItem embeds one item's text at the model's first cut, and at each
+// next cut while the model refuses it as too long.
+func embedItem(ctx context.Context, client *embedder.Client, text string) ([]float32, error) {
+	model := client.Model()
+	var err error
+	for step := 0; ; step++ {
+		t, ok := model.ItemText(text, step)
+		if !ok {
+			return nil, err
+		}
+		var v [][]float32
+		if v, err = client.Embed(ctx, []string{t}); err == nil {
+			return v[0], nil
+		}
+		if !embedder.TooLong(err) {
+			return nil, err
+		}
+	}
 }
 
 // yieldToLookups waits while any per-prompt lookup is in flight, so
@@ -288,46 +373,53 @@ func (s *Server) yieldToLookups(ctx context.Context) error {
 // (priority 1), which covers a changed model version and items indexed
 // while no embedder ran. Vectors of other versions stay stored until the
 // index upkeep finds the current version covers every item.
-func (s *Server) loadVectors(ctx context.Context, g *signet) error {
+//
+// It loads into matrix, g's own or a fresh one the caller swaps in, and
+// returns the record pieces it queued: at start, the meaning gate's first
+// fill (#478).
+func (s *Server) loadVectors(ctx context.Context, g *signet, matrix *embedder.Matrix) ([]string, error) {
 	version := s.embed.Version()
 	if version == "" {
-		return nil
+		return nil, nil
 	}
 	store, err := g.memory.Store()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	db := store.DB()
-	rows, err := db.Reader().QueryContext(ctx, `SELECT i.item_id, i.summary, i.body, i.label, COALESCE(i.scope, ''), e.content_sha256, e.vector
+	rows, err := db.Reader().QueryContext(ctx, `SELECT i.item_id, i.class, i.summary, i.body, i.label, COALESCE(i.scope, ''), e.content_sha256, e.vector
 		FROM search_items i LEFT JOIN embeddings e ON e.item_id = i.item_id AND e.model_version = ?
 		WHERE i.class IN (`+searchindex.EmbeddedSQL+`)`, version)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var missing []string
+	var missing, records []string
 	for rows.Next() {
-		var id, summary, body, scope string
+		var id, class, summary, body, scope string
 		var label, sha sql.NullString
 		var raw []byte
-		if err := rows.Scan(&id, &summary, &body, &label, &scope, &sha, &raw); err != nil {
+		if err := rows.Scan(&id, &class, &summary, &body, &label, &scope, &sha, &raw); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		if sha.Valid && sha.String == searchindex.ContentSHA256(searchindex.EmbedText(summary, body, label)) {
-			if v, err := decodeVector(raw); err == nil {
-				g.matrix.Set(id, sha.String, scope, v)
+			if v, err := decodeVector(raw, s.embed.Settings().Dimensions); err == nil {
+				matrix.Set(id, sha.String, scope, v)
 				continue
 			}
 		}
 		missing = append(missing, id)
+		if class == searchindex.ClassRecord {
+			records = append(records, id)
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		return nil, err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().UnixNano()
-	return db.Transact(ctx, func(tx *signetdb.Tx) error {
+	return records, db.Transact(ctx, func(tx *signetdb.Tx) error {
 		// Rows queued for a model version no longer configured would never
 		// be taken; drop them.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM embed_queue WHERE model_version NOT IN (?, ?)", searchindex.AnyModel, version); err != nil {
@@ -364,6 +456,19 @@ func embedderHealth(st embedder.Status, now time.Time, backlog, unembeddable int
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("down since %s (%s); search is keyword-only", st.Since.UTC().Format(time.RFC3339), st.Message)}
 	}
 	return &upkeep.Result{State: serverdb.HealthOK, Message: "starting or restarting; search is keyword-only meanwhile"}
+}
+
+// refusedRecords is how many of slug's records have a piece the embedder
+// refused alone: records, not items, and no journal entry (#478).
+func (s *Server) refusedRecords(slug string) int {
+	records := map[string]bool{}
+	s.unembeddable.Range(func(k, v any) bool {
+		if p, ok := v.(parkedItem); ok && p.record != "" && strings.HasPrefix(k.(string), slug+"\x00") {
+			records[p.record] = true
+		}
+		return true
+	})
+	return len(records)
 }
 
 // unembeddableCount is how many items the embedder refused alone.
@@ -443,10 +548,18 @@ func (s *Server) indexUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 	if err != nil {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the search index upkeep failed; it retries within the hour"}
 	}
-	g.matrix.Reset()
-	if err := s.loadVectors(ctx, g); err != nil {
+	// A fresh matrix, swapped in whole: a prompt never scores against a
+	// half-loaded one (#478). The worker's changes meanwhile are kept.
+	g.matrix.BeginReload()
+	fresh := embedder.NewMatrix(g.matrix.Dimensions())
+	if _, err := s.loadVectors(ctx, g, fresh); err != nil {
+		g.matrix.EndReload()
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: "the search index was checked, but vectors couldn't be reloaded"}
 	}
+	if hook := s.reloading.Load(); hook != nil {
+		(*hook)()
+	}
+	g.matrix.Replace(fresh)
 	if rebuilt {
 		return &upkeep.Result{State: serverdb.HealthWarn, Message: fmt.Sprintf("the search index differed from history (%d pieces) and was rebuilt", len(diffs))}
 	}

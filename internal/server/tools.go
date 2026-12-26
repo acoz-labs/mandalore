@@ -433,7 +433,16 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		return hookOutput(hookEvent, text)
 	}
 	var vec meaning
-	if in.Event == "prompt" {
+	switch {
+	case in.Event == "prompt" && s.gate != nil:
+		// The meaning gate (#478): the prompt's vector for its second check,
+		// or no vectors at all, which is 4.0.2's no-embedder answer.
+		mi := s.meaningQuery(ctx, in.Prompt)
+		s.gate.count(mi.fallback)
+		if mi.query != nil {
+			in.meaning = &meaningPrompt{query: mi.query, matrix: s.matrix}
+		}
+	case in.Event == "prompt":
 		vec = s.vectorScores(ctx, in.Prompt, func(string) bool { return true })
 	}
 	gate := defaultGate

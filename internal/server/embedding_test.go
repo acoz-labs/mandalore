@@ -87,10 +87,10 @@ func newFakeEndpoint(t *testing.T) *fakeEndpoint {
 		}
 		var data []item
 		for i, text := range in.Input {
-			v := make([]float64, embedder.Dimensions)
+			v := make([]float64, embedder.Qwen3.Dimensions)
 			for _, w := range strings.Fields(strings.ToLower(text)) {
 				h := sha256.Sum256([]byte(w))
-				v[int(binary.BigEndian.Uint32(h[:]))%embedder.Dimensions]++
+				v[int(binary.BigEndian.Uint32(h[:]))%embedder.Qwen3.Dimensions]++
 			}
 			v[0] += 0.01
 			data = append(data, item{i, v})
@@ -157,7 +157,7 @@ func TestEmbeddingFillsVectors(t *testing.T) {
 		t.Errorf("search: %+v, want %s", hits, cedar)
 	}
 	// Loading again queues nothing: every stored vector still matches.
-	if err := s.loadVectors(context.Background(), g); err != nil {
+	if _, err := s.loadVectors(context.Background(), g, g.matrix); err != nil {
 		t.Fatal(err)
 	}
 	if _, queued := vectorCount(t, s, "synthetic-v1"); queued != 0 {

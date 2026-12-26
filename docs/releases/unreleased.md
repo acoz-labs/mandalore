@@ -17,3 +17,28 @@ database's files, then start the server again, which succeeds with every
 save. A failed open with no file changed still gives SQLite's own error, and
 the pools refuse new connections only when a file has changed
 ([#465](https://github.com/acoz-labs/mandalore/issues/465)).
+
+## A meaning-score gate for per-prompt recall (off by default)
+
+A new gate kind, `"gate": {"kind": "meaning"}`, uses embeddinggemma-300M's
+meaning score as a second check on the records the rules pick for each
+prompt, and can add up to two records they missed. It is off by default and
+needs the embedder supervised with embeddinggemma's pinned file
+(`bin/fetch-embedder --model embeddinggemma DIR`); the server refuses it with
+any other embedder. Until the first fill is done, and whenever the
+embedder is absent, starting, down or slower than 150 ms, a prompt gets
+exactly 4.0.2's answer with no embedder. The `embedder` health row shows the
+gate's state and refused records, and `signet_status` counts prompts that
+fell back, by reason. embeddinggemma is under the Gemma Terms of Use and the
+Gemma Prohibited Use Policy; Mandalore doesn't ship it. With the gate off,
+answers are unchanged from 4.0.2 (#478).
+
+- The embedder now has per-model settings, chosen by the model file's hash.
+  Qwen3 runs exactly as before.
+- `mandalore eval replay` prints the gate's answer to one prompt on a
+  read-only copy of a signet, by record ID only. It takes the embedder file
+  as `bin/fetch-embedder` prints it, or the bare object.
+- No new public path, so the Cloudflare WAF allowlist doesn't change.
+- No schema change. To go back to 4.0.2, remove the `gate` key and remove
+  `embedder` or point it back at Qwen3; the database opens as it is
+  ([server](../server.md#the-meaning-gate)).

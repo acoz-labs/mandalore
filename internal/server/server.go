@@ -71,9 +71,12 @@ type Server struct {
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. yielded is a test hook, called while it waits.
-	embed     *embedder.Supervisor
-	lookups   atomic.Int64
-	yielded   func()
+	embed   *embedder.Supervisor
+	lookups atomic.Int64
+	yielded func()
+	// reloading is a test hook, called in index upkeep between loading a
+	// signet's fresh matrix and swapping it in.
+	reloading atomic.Pointer[func()]
 	embedding sync.WaitGroup
 	// extractor extracts attachment and chain-code text in a bounded child.
 	extractor *extract.Runner
@@ -94,6 +97,9 @@ type Server struct {
 	// unembeddable holds items the embedder refused alone while healthy
 	// (slug + "\x00" + item ID); they stay keyword-only, and health warns.
 	unembeddable sync.Map
+	// itemFailures counts, by item ID, an item's failures alone in a row
+	// that left it queued (embedBatch, #478).
+	itemFailures sync.Map
 }
 
 var defaultTiming = timing{debounce: time.Second, upkeep: time.Minute, embedIdle: embedIdle, observe: time.Minute, adopt: time.Minute}
@@ -236,7 +242,10 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		if err != nil {
 			return fail(err)
 		}
-		g.inflight, g.lookups, g.matrix, g.embed, g.server = &s.inflight, &s.lookups, embedder.NewMatrix(), s.embed, s
+		g.inflight, g.lookups, g.matrix, g.embed, g.server = &s.inflight, &s.lookups, embedder.NewMatrix(s.embed.Settings().Dimensions), s.embed, s
+		if c.Gate != nil && c.Gate.Kind == gateMeaning {
+			g.gate = newMeaningGate()
+		}
 		g.pulls.Slots = s.pullSlots
 		s.signets[c.mcpPath(sc.Slug)], bySlug[sc.Slug] = g, g
 	}
@@ -445,8 +454,14 @@ func (s *Server) Start(ctx context.Context) {
 	if s.embed.Version() != "" {
 		s.embed.Start()
 		for _, g := range s.signets {
-			if err := s.loadVectors(ctx, g); err != nil {
+			records, err := s.loadVectors(ctx, g, g.matrix)
+			if err != nil {
 				s.log.Printf("embedding %s: cannot load vectors; they are rebuilt from the queue", g.config.Slug)
+			} else if g.gate != nil {
+				// The record pieces still to embed are the first fill; a
+				// failed load never starts it, so the gate stays on 4.0.2's
+				// rules (#478).
+				g.gate.startFill(records)
 			}
 		}
 		s.embedding.Add(1)

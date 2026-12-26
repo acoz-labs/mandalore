@@ -53,7 +53,7 @@ func TestRealModelSmoke(t *testing.T) {
 		vecs = append(vecs, v...)
 	}
 	t.Logf("embedded %d documents in %s", len(docs), time.Since(t0).Round(time.Millisecond))
-	m := NewMatrix()
+	m := NewMatrix(c.Model().Dimensions)
 	for i, v := range vecs {
 		m.Set(docs[i][:4], "", "", v)
 	}

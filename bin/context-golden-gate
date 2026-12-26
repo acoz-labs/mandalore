@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Regenerate internal/server/testdata/context-gate-from-5973e129.golden: the
+# meaning gate's answers, from 5973e129's own code (the gate before the #264
+# pass joined its path), on every public prompt that pass doesn't reach,
+# with a fixed stand-in for the model's scores (#478 code round 2,
+# acceptance 2).
+#
+# It checks 5973e129 out in a temporary worktree, copies in this tree's
+# internal/server/context_gate_golden_test.go (which uses only code 5973e129
+# has), edits no 5973e129 file, runs its TestRecordGateGolden there, and
+# copies the golden back.
+set -euo pipefail
+
+base=5973e129f51cf1d3d44f5233f0285bd2520e4819
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+# A clone that lacks the base (a later rebase of the branch drops it from the
+# branch's history) fetches it by hash; GitHub keeps the PR's earlier heads.
+if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+  git fetch --quiet origin "$base"
+fi
+git worktree add --quiet --detach "$tree" "$base"
+driver=internal/server/context_gate_golden_test.go
+set_file=internal/server/testdata/context-eval.json
+if ! cmp -s "$set_file" "$tree/$set_file"; then
+  echo "context-golden-gate: $set_file differs from ${base:0:8}'s; the golden is of ${base:0:8}'s set" >&2
+  exit 1
+fi
+cp "$driver" "$tree/$driver"
+
+# Only the copied driver is new; no 5973e129 file may change.
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ -n "$changed" ]; then
+    echo "context-golden-gate: ${base:0:8} files changed:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
+if ! (cd "$tree/internal/server" && GOFLAGS=-count=1 MANDALORE_RECORD_GATE_GOLDEN=1 \
+  go test -run '^TestRecordGateGolden$' . >"$work/test.log" 2>&1); then
+  cat "$work/test.log" >&2
+  exit 1
+fi
+unchanged
+golden=internal/server/testdata/context-gate-from-5973e129.golden
+cp "$tree/$golden" "$golden"
+echo "wrote $golden from ${base:0:8} ($(wc -l <"$golden" | tr -d ' ') answers)"
