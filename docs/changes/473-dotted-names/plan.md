@@ -340,8 +340,7 @@ time in a worktree of their own.
 | 6 Public answers | existing `TestContextUnchangedFrom402`, `TestContextServerUnchangedFrom402`, `TestGateUnchangedFrom5973`, `TestEvaluationMeetsTheBaseline` | list `js` as an ending |
 | Speed | `TestNoMainPartNoExtraRanking`: a query with no main part, or one no record holds, takes no extra ranking; one that is held takes exactly two | rank twice for every query |
 
-No break has been run yet. Any that doesn't fail its test gets a better test
-before code review, and the PR lists all results.
+Every break was run, and each fails its test. The PR lists the results.
 
 **Public sets on main** (38e4e8d7, tuning split, no embedder; the reviewer's run
 gave the same figures), to be repeated on the branch:
