@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -125,6 +126,97 @@ func TestLookupPastTheHardDeadlineReturnsNothing(t *testing.T) {
 	eventually(t, 5*time.Second, "the next call answering", func() bool {
 		return strings.Contains(textOf(g.call(context.Background(), c, "memory_context", in)), "cedar")
 	})
+}
+
+// A prompt lookup the deadline cuts off answers nothing, in the hook's
+// shape and in text, and is counted in signet_status (with the gate off,
+// where prompt_gate is absent) and
+// logged in a fixed line with nothing of the prompt, session or client
+// (#476). A call whose caller has gone isn't counted.
+func TestPromptCutOffIsCountedAndLoggedWithoutThePrompt(t *testing.T) {
+	sig := testfixture.NewServerSignet(t, "cut-off")
+	m := openSignetService(t, sig)
+	rememberAll(t, m, synthWrite("Quokka beds", "Raised quokka beds in the zanzibar garden."))
+	m.Close()
+	s, _, logs := startServer(t, testConfig(t, sig))
+	var g *signet
+	for _, x := range s.signets {
+		g = x
+	}
+	old, oldDone := contextDeadline, contextAnswered
+	finished := make(chan struct{}, 8)
+	contextDeadline, contextAnswered = 100*time.Millisecond, func() { finished <- struct{}{} }
+	t.Cleanup(func() { contextDeadline, contextAnswered = old, oldDone })
+	c := Client{ID: "client-cutoff-7k2q", Kind: "claude.ai", Scope: ScopeRead}
+	status := func() SignetStatusResult {
+		env := g.signetStatus(context.Background(), c)
+		out, ok := env.Result.(SignetStatusResult)
+		if !ok {
+			t.Fatalf("signet_status: %+v", env)
+		}
+		return out
+	}
+	if st := status(); st.PromptCutOffs != 0 || st.PromptGate != nil {
+		t.Fatalf("before: %d cut-offs, gate %+v", st.PromptCutOffs, st.PromptGate)
+	}
+	prompt := func(shape string) []byte {
+		in := map[string]any{"event": "prompt", "prompt": "Where are the zanzibar quokka beds?", "session": "session-cutoff-9x4w"}
+		if shape != "" {
+			in["shape"] = shape
+		}
+		return mustJSON(t, in)
+	}
+	g.mu.Lock()
+	// A failure below must free the lock before the server's cleanup waits
+	// for its loops, or the package hangs until its timeout.
+	locked := true
+	t.Cleanup(func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	})
+	for _, shape := range []string{"", "text"} {
+		if r := g.call(context.Background(), c, "memory_context", prompt(shape)); r.IsError || textOf(r) != "" {
+			t.Fatalf("shape %q: a cut-off lookup answered %q", shape, textOf(r))
+		}
+	}
+	// Read while the lookups still wait for the lock.
+	if st := status(); st.PromptCutOffs != 2 {
+		t.Fatalf("after two cut-offs signet_status shows %d", st.PromptCutOffs)
+	}
+	// A caller that goes before the deadline isn't counted.
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	g.call(ctx, c, "memory_context", prompt(""))
+	if st := status(); st.PromptCutOffs != 2 {
+		t.Fatalf("a cancelled call was counted: %d", st.PromptCutOffs)
+	}
+	locked = false
+	g.mu.Unlock()
+	for range 3 {
+		<-finished // each late lookup ran, and its answer was dropped
+	}
+	var lines []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "deadline") {
+			lines = append(lines, line)
+		}
+	}
+	want := func(n int) *regexp.Regexp {
+		return regexp.MustCompile(`^mandalore: \d{4}/\d\d/\d\d \d\d:\d\d:\d\d memory_context ` + regexp.QuoteMeta(g.config.Slug) + fmt.Sprintf(`: a prompt lookup passed the 100ms deadline and returned nothing \(%d since start\)$`, n))
+	}
+	if len(lines) != 2 || !want(1).MatchString(lines[0]) || !want(2).MatchString(lines[1]) {
+		t.Fatalf("cut-off log lines:\n%s\nlog:\n%s", strings.Join(lines, "\n"), logs.String())
+	}
+	for _, private := range []string{"zanzibar", "quokka", "Where are", "session-cutoff", "client-cutoff", "claude.ai"} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatalf("the log holds %q:\n%s", private, logs.String())
+		}
+	}
+	// Through the tool, once the lock is free.
+	if r := textOf(g.call(context.Background(), c, "signet_status", []byte(`{}`))); !strings.Contains(r, `"prompt_cut_offs":2`) {
+		t.Fatalf("signet_status: %s", r)
+	}
 }
 
 // A session-start call isn't cut by the prompt deadline.

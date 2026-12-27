@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -443,20 +444,45 @@ func terms(text string) []string {
 // A small English inflection fallback for prose, not identifiers or synonyms.
 // Exact hits receive four times the weight. Do not expand arbitrary substrings.
 func inflected(base, word string) bool {
-	if len(base) < 4 {
+	if wordWork != nil {
+		wordWork.inflected++
+	}
+	if len(base) < 4 || !lowerLetters(base) || !lowerLetters(word) {
 		return false
 	}
-	for _, r := range base + word {
-		if r < 'a' || r > 'z' {
-			return false
-		}
+	// word == base+suffix, without building the string (#476).
+	plus := func(stem, suffix string) bool {
+		return len(word) == len(stem)+len(suffix) && strings.HasPrefix(word, stem) && strings.HasSuffix(word, suffix)
 	}
 	for _, suffix := range []string{"s", "es", "ed", "ing"} {
-		if word == base+suffix {
+		if plus(base, suffix) {
 			return true
 		}
 	}
-	return strings.HasSuffix(base, "e") && (word == base+"d" || word == strings.TrimSuffix(base, "e")+"ing")
+	stem, e := strings.CutSuffix(base, "e")
+	return e && (plus(base, "d") || plus(stem, "ing"))
+}
+
+// wordWork counts the ranker's word-form work for the guard on how it grows
+// with a prompt's terms (#476). It is nil except while that test, which
+// runs alone, measures one call.
+var wordWork *workCount
+
+type workCount struct {
+	lookups   int // weight's reads of a term, or one of its inflections, in a revision's terms
+	overlap   int // overlap's reads of a term, or one of its inflections, in the other set
+	inflected int // calls of inflected
+	pairs     int // same-subject checks newerFirst makes
+}
+
+// lowerLetters reports whether s is only the letters a to z.
+func lowerLetters(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) anyRelevant(revisions []Revision, query []string) bool {
@@ -510,21 +536,54 @@ func (ix termIndex) score(query []string) int {
 	}
 	score := 0
 	for _, t := range query {
-		score += ix.weight(t)
+		score += ix.weight(t, inflections(t))
 	}
 	return score
 }
 
 // weight is the term's matches in the revision: four per exact body hit, 16
-// per summary hit, 32 per identifier hit, and the plain weight of an inflection.
-func (ix termIndex) weight(t string) int {
+// per summary hit, 32 per identifier hit, and the plain weight of each of
+// its inflections, forms (inflections(t)). Inflections are read from the
+// revision's words only, never its identifiers.
+func (ix termIndex) weight(t string, forms []string) int {
+	if wordWork != nil {
+		wordWork.lookups++
+	}
 	w := 4 * (ix.tokens[t] + ix.identifiers[t])
-	for word, weight := range ix.tokens {
-		if word != t && (inflected(t, word) || inflected(word, t)) {
-			w += weight
+	for _, word := range forms {
+		if wordWork != nil {
+			wordWork.lookups++
 		}
+		w += ix.tokens[word]
 	}
 	return w
+}
+
+// inflections lists, each once, the words w other than t for which
+// inflected(t, w) or inflected(w, t) holds, so a term's weight costs a few
+// lookups rather than a pass over every word of every revision (#476).
+// inflected(t, w) holds only when w is t+"s", t+"es", t+"ed", t+"ing",
+// t+"d" or t[:-1]+"ing" (the last two when t ends in "e"), and
+// inflected(w, t) only when w is t less "s", "es", "ed", "ing" or "d", or
+// t[:-3]+"e" when t ends in "ing". It tries those twelve and keeps the ones
+// inflected accepts.
+func inflections(t string) []string {
+	try := []string{t + "s", t + "es", t + "ed", t + "ing", t + "d", strings.TrimSuffix(t, "e") + "ing"}
+	for _, suffix := range []string{"s", "es", "ed", "ing", "d"} {
+		if base, ok := strings.CutSuffix(t, suffix); ok {
+			try = append(try, base)
+		}
+	}
+	if base, ok := strings.CutSuffix(t, "ing"); ok {
+		try = append(try, base+"e")
+	}
+	var forms []string
+	for _, w := range try {
+		if w != t && !slices.Contains(forms, w) && (inflected(t, w) || inflected(w, t)) {
+			forms = append(forms, w)
+		}
+	}
+	return forms
 }
 
 // BM25 parameters: term-frequency saturation and length normalization.
@@ -596,12 +655,16 @@ func bm25(terms []string, names, leads map[string]bool, candidates []termIndex) 
 	inTitle = make([]bool, len(candidates))
 	weights := make([][]int, len(candidates))
 	df := make([]int, len(terms))
+	forms := make([][]string, len(terms))
+	for j, t := range terms {
+		forms[j] = inflections(t)
+	}
 	total := 0
 	for i, ix := range candidates {
 		total += ix.length
 		weights[i] = make([]int, len(terms))
 		for j, t := range terms {
-			if w := ix.weight(t); w > 0 {
+			if w := ix.weight(t, forms[j]); w > 0 {
 				weights[i][j] = w
 				df[j]++
 			}

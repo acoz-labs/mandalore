@@ -62,6 +62,9 @@ type signet struct {
 	// inflight is the server's count of requests being served; lookups its
 	// count of per-prompt lookups, which embedding yields to.
 	inflight, lookups *atomic.Int64
+	// cutOffs counts the prompt lookups that passed contextDeadline since
+	// the server started (#476); signet_status reads it without mu.
+	cutOffs atomic.Int64
 	// matrix holds this signet's vectors for the configured model, which
 	// embed runs (a supervisor with nothing configured when there is none).
 	// triggers decide when each droid job is due; triggersMu holds them

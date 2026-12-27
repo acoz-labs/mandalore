@@ -486,6 +486,7 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		case a = <-done:
 		case <-timer.C:
 			if settled.CompareAndSwap(false, true) {
+				s.cutOff(ctx)
 				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: output("")}}}
 			}
 			a = <-done
@@ -507,6 +508,21 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		return result(api.Failure("input.invalid", a.err.Error(), false))
 	}
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: output(a.text)}}}
+}
+
+// cutOff counts and logs a prompt lookup the deadline cut off, unless its
+// caller had already gone (#476). The line holds the signet's slug and the
+// count, never the prompt, session or client. Only time inside the call
+// counts: a request that waited for the signet's lock before it (in serve,
+// #483) and then answered within its own second isn't counted.
+func (s *signet) cutOff(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	n := s.cutOffs.Add(1)
+	if s.log != nil {
+		s.log.Printf("memory_context %s: a prompt lookup passed the %v deadline and returned nothing (%d since start)", s.config.Slug, contextDeadline, n)
+	}
 }
 
 // answer is a memory_context answer: its text, or an error.

@@ -71,3 +71,20 @@ WAL's saves. A real deletion is still found, also while another of the
 database's files can't be looked up, or, once the check is armed, while the
 deleted file itself can't be, from the server's own descriptors
 ([#469](https://github.com/acoz-labs/mandalore/issues/469)).
+
+## Faster prompt lookups, and counted deadline cut-offs
+
+A prompt's lookup no longer slows down with each word in the prompt. Matching
+a word's other forms ("caches" for "cache") walked every word of every record
+for each prompt term, so on a synthetic 1,000-record signet a 2,048-byte
+prompt took about 3 s and was cut off by the 1 s deadline. It now looks those
+forms up directly, and every prompt gets the same records in the same order
+as before (#476).
+
+- A lookup the 1 s deadline cuts off still answers nothing, so a prompt is
+  never held up. It is now counted in `signet_status`'s `prompt_cut_offs`
+  (since the server started) and logged in one line with the signet's slug
+  and the count, never the prompt. Time spent waiting for the signet's lock
+  before the call starts isn't counted (#483).
+- No new public path, so the Cloudflare WAF allowlist doesn't change.
+- No schema change, and nothing new is stored: going back needs no step.

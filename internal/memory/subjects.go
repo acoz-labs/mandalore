@@ -1,6 +1,9 @@
 package memory
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Two decisions (or two preferences) in one scope are on one subject when
 // their summaries share at least subjectSummaryOverlap of their content terms
@@ -18,38 +21,49 @@ var RankNewerFirst = true
 // OnOneSubject reports whether two records are on one subject: same scope,
 // both decisions or both preferences, near-identical summaries and
 // overlapping bodies. Neither supersedes the other; both stay current.
-func OnOneSubject(a, b Revision) bool { return onOneSubject(a, b, indexTerms(a), indexTerms(b)) }
+func OnOneSubject(a, b Revision) bool {
+	return onOneSubject(a, b, indexTerms(a), indexTerms(b), inflections)
+}
 
-func onOneSubject(a, b Revision, ia, ib termIndex) bool {
+// onOneSubject is OnOneSubject on the revisions' term indexes, with forms
+// giving a term's inflections (inflections, or a memo of it).
+func onOneSubject(a, b Revision, ia, ib termIndex, forms func(string) []string) bool {
 	if a.RecordID == b.RecordID || a.Scope != b.Scope || a.Kind != b.Kind || a.Kind != "decision" && a.Kind != "preference" {
 		return false
 	}
-	return overlap(ia.summary, ib.summary) >= subjectSummaryOverlap && overlap(ia.body, ib.body) >= subjectBodyOverlap
+	return overlap(ia.summary, ib.summary, forms) >= subjectSummaryOverlap && overlap(ia.body, ib.body, forms) >= subjectBodyOverlap
 }
 
 // overlap is the Jaccard index of two term sets' content terms, an inflection
-// of a term counting as the term.
-func overlap(a, b map[string]bool) float64 {
-	content := func(m map[string]bool) []string {
-		out := []string{}
+// of a term (one of forms(term)) counting as the term. Function words are
+// dropped from both sets before any matching, and each of a's terms counts
+// once however many of b's match it.
+func overlap(a, b map[string]bool, forms func(string) []string) float64 {
+	in := func(m map[string]bool, t string) bool {
+		if wordWork != nil {
+			wordWork.overlap++
+		}
+		return m[t] && !functionWords[t]
+	}
+	count := func(m map[string]bool) int {
+		n := 0
 		for t := range m {
 			if !functionWords[t] {
-				out = append(out, t)
+				n++
 			}
 		}
-		return out
+		return n
 	}
-	as, bs := content(a), content(b)
 	shared := 0
-	for _, x := range as {
-		for _, y := range bs {
-			if x == y || inflected(x, y) || inflected(y, x) {
-				shared++
-				break
-			}
+	for x := range a {
+		if functionWords[x] {
+			continue
+		}
+		if in(b, x) || slices.ContainsFunc(forms(x), func(y string) bool { return in(b, y) }) {
+			shared++
 		}
 	}
-	union := len(as) + len(bs) - shared
+	union := count(a) + count(b) - shared
 	if union == 0 {
 		return 0
 	}
@@ -93,10 +107,23 @@ func (s *Store) newerFirst(ranked, pool []Revision) map[string]Revision {
 			guidance[g] = append(guidance[g], r)
 		}
 	}
+	// Each term's inflections are worked out once per call, not per pair.
+	memo := map[string][]string{}
+	forms := func(t string) []string {
+		f, ok := memo[t]
+		if !ok {
+			f = inflections(t)
+			memo[t] = f
+		}
+		return f
+	}
 	pairs := map[string]Revision{}
 	for _, r := range ranked {
 		for _, other := range guidance[group{r.Scope, r.Kind}] {
-			if newer(other, r) && onOneSubject(r, other, s.reads.index(r), s.reads.index(other)) {
+			if wordWork != nil {
+				wordWork.pairs++
+			}
+			if newer(other, r) && onOneSubject(r, other, s.reads.index(r), s.reads.index(other), forms) {
 				if n, ok := pairs[r.ID]; !ok || newer(other, n) {
 					pairs[r.ID] = other
 				}

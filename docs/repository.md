@@ -82,6 +82,19 @@ Document any required deviation in `docs/development.md`.
   stand-in for the model's scores, on every public prompt #264's pass
   doesn't reach (#478 code round 2). Run it only when the public set
   changes; healthy, it prints `wrote … from 5973e129 (2398 answers)`.
+- `bin/context-golden-476` regenerates the speed change's golden
+  (`internal/server/testdata/context-speed-from-ba2254d9.golden`) from
+  ba2254d9's code in a temporary worktree: the ranking's answers on a
+  generated synthetic signet, every way it serves (#476). Run it only when
+  the generator in `context_speed_golden_test.go` changes; ba2254d9's
+  ranking is slow on long prompts, so it takes many minutes. Healthy, it
+  prints `wrote … from ba2254d9 (…)`.
+- `TestPromptLatencyAtTheLimit` (`internal/server`) times 2,048-byte prompts
+  on a synthetic 1,000-record signet, through a started server and
+  in-process (`MANDALORE_CONTEXT_TIMING=1`); run it alone on an idle
+  machine, never in `bin/ci`. It uses only code ba2254d9 has, so copying it
+  and `context_speed_golden_test.go` into an older worktree times that tree
+  the same way.
 - `bin/rollback-check-4.0.2` serves a synthetic signet with the meaning gate
   on, then opens copies of it with v4.0.2's code (no embedder, Qwen3, and
   embeddinggemma's file left in). Healthy, it ends with
