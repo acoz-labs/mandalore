@@ -1140,3 +1140,319 @@ func TestAFailedOpenNamesTheDatabaseFilesChange(t *testing.T) {
 		})
 	}
 }
+
+// searchOff takes away the search permission of the database's folder, so
+// lstat on its paths fails with a permission error, not "not found" (#469),
+// and returns the function that gives it back. It skips where lstat still
+// works (root ignores the permission).
+func searchOff(t *testing.T, path string) (on func()) {
+	t.Helper()
+	dir := filepath.Dir(path)
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	on = func() {
+		t.Helper()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lstatID(path); !errors.Is(err, os.ErrPermission) {
+		on()
+		t.Skipf("lstat with the folder's search permission off: %v, not a permission error", err)
+	}
+	return on
+}
+
+// failLstat makes the guard's and the check's lstat (lstatFile) fail with a
+// permission error on the paths match picks, until on is called.
+func failLstat(t *testing.T, match func(name string) bool) (on func()) {
+	t.Helper()
+	t.Cleanup(func() { lstatFile = lstatID })
+	lstatFile = func(name string) (fileID, error) {
+		if match(name) {
+			return fileID{}, &os.PathError{Op: "lstat", Path: name, Err: os.ErrPermission}
+		}
+		return lstatID(name)
+	}
+	return func() { lstatFile = lstatID }
+}
+
+// uncheckable forces an lstat error other than "not found" on every path,
+// both ways: the folder's search permission off, and the lstat hook.
+var uncheckable = []struct {
+	name  string
+	force func(t *testing.T, path string) (on func())
+}{
+	{"search permission off", searchOff},
+	{"lstat hook", func(t *testing.T, _ string) func() { return failLstat(t, func(string) bool { return true }) }},
+}
+
+// onlyUnchecked fails unless every finding says the files couldn't be
+// checked: an lstat error other than "not found" is never a change.
+func onlyUnchecked(t *testing.T, what string, fs []Finding) {
+	t.Helper()
+	for _, f := range fs {
+		if f.Change != ChangeUnchecked && f.Change != ChangeNotChecked {
+			t.Fatalf("%s = %v: an lstat that couldn't run read as a change", what, fs)
+		}
+	}
+}
+
+// backupRuns fails if the backup shipper would refuse the armed d.
+func backupRuns(t *testing.T, d *DB) {
+	t.Helper()
+	if file, stopped := d.StopsBackup(); stopped {
+		t.Fatalf("the backup stays stopped (%q) once lstat works", file)
+	}
+}
+
+// An lstat error other than "not found" before a pool connection's open is
+// a check that couldn't run (#469): the guard refuses nothing on it (the
+// open goes on; with the folder unsearchable SQLite's own open fails),
+// latches nothing, the next open is served once lstat works, and the backup
+// runs. A WAL deleted afterwards is still a change, named alone. On main
+// the guard read the error as all three files gone, latched it, refused
+// every later open and stopped the backup until a restart.
+func TestAnUncheckableFileBeforeAnOpenRefusesNothing(t *testing.T) {
+	for _, u := range uncheckable {
+		t.Run(u.name, func(t *testing.T) {
+			d, path := armed(t, false)
+			s := saves{acked: 3}
+			dropWriter(t, d)
+			on := u.force(t, path)
+			_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+			on()
+			if errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("an open with lstat failing was refused: %v", err)
+			}
+			if err == nil {
+				s.acked++
+			}
+			if fs := d.changedFindings(); fs != nil {
+				t.Fatalf("an lstat that couldn't run latched %v", fs)
+			}
+			backupRuns(t, d)
+			s.save(t, d, 2)
+			if s.refused > 0 {
+				t.Fatalf("%d saves refused once lstat worked", s.refused)
+			}
+			d.Reader.SetMaxIdleConns(0)
+			dropWriter(t, d)
+			os.Remove(path + "-wal")
+			if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); !errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("an open after the WAL was deleted: %v", err)
+			}
+			if want := []Finding{{FileWAL, ChangeDeleted}}; !slices.Equal(d.changedFindings(), want) {
+				t.Fatalf("findings after the deletion = %v, want %v", d.changedFindings(), want)
+			}
+			s.kept(t, d, path)
+		})
+	}
+}
+
+// An open whose look couldn't check the WAL, deleted meanwhile, goes on,
+// and SQLite makes a new WAL at the path; that connection is never served,
+// as it would read the saves' pages without their frames: the guard takes
+// the WAL to be the live connections' and sees the new one after the open.
+func TestAnOpenAfterAnUncheckedLookServesNoNewWAL(t *testing.T) {
+	d, path := armed(t, false)
+	s := saves{acked: 3}
+	s.save(t, d, 2)
+	dropWriter(t, d)
+	os.Remove(path + "-wal")
+	failLstat(t, func(name string) bool { return name == path+"-wal" })
+	beforeConnect = func() { lstatFile = lstatID } // only the look before the open fails
+	t.Cleanup(func() { beforeConnect = nil })
+	_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
+	beforeConnect = nil
+	if !errors.Is(err, ErrFilesChanged) {
+		t.Fatalf("an open onto a new WAL: %v", err)
+	}
+	if want := []Finding{{FileWAL, ChangeDeleted}}; !slices.Equal(d.changedFindings(), want) {
+		t.Fatalf("findings = %v, want %v", d.changedFindings(), want)
+	}
+	s.kept(t, d, path)
+}
+
+// The minute check (CheckFiles) with lstat failing other than "not found"
+// reports at most that it couldn't check, latches nothing, and the next
+// check that works reports nothing, with the backup running; a real change
+// found after it is named alone and latches, and stays through another
+// check that couldn't run, and after the file is put back (#469). Armed, both the guard's comparison and
+// the descriptor check look at the paths; on main the first read the error
+// as the files deleted and the second as moved away, and both latched until
+// a restart. Not armed, the arming attempt's comparison looks.
+func TestAnUncheckableFileInTheCheckLatchesNothing(t *testing.T) {
+	ConfirmDelay = 10 * time.Millisecond
+	t.Cleanup(func() { ConfirmDelay = time.Second })
+	for _, u := range uncheckable {
+		for _, c := range []struct {
+			name   string
+			open   func(t *testing.T) (*DB, string)
+			change func(t *testing.T, path string)
+			undo   func(path string) // puts the file back, if it can be
+			want   []Finding
+		}{
+			{"armed, WAL deleted", func(t *testing.T) (*DB, string) { return armed(t, false) },
+				func(t *testing.T, p string) { os.Remove(p + "-wal") }, nil, []Finding{{FileWAL, ChangeDeleted}}},
+			{"armed, database moved away", func(t *testing.T) (*DB, string) { return armed(t, false) },
+				func(t *testing.T, p string) { os.Rename(p, p+".moved") },
+				func(p string) { os.Rename(p+".moved", p) }, []Finding{{FileDatabase, ChangeMoved}}},
+			{"not armed, WAL deleted", unarmed,
+				func(t *testing.T, p string) { os.Remove(p + "-wal") }, nil, []Finding{{FileWAL, ChangeDeleted}}},
+		} {
+			t.Run(u.name+"/"+c.name, func(t *testing.T) {
+				d, path := c.open(t)
+				wasArmed := d.Armed()
+				s := saves{acked: 3}
+				on := u.force(t, path)
+				fs := d.CheckFiles(ctx)
+				file, stopped := d.StopsBackup()
+				on()
+				if wasArmed && (file != "" || !stopped) {
+					t.Fatalf("the backup with lstat failing: stopped %v, naming %q; want stopped, naming nothing", stopped, file)
+				}
+				if len(fs) == 0 {
+					t.Fatal("a check whose lstat failed reported nothing")
+				}
+				onlyUnchecked(t, "the check with lstat failing", fs)
+				if got := d.changedFindings(); got != nil {
+					t.Fatalf("the guard latched %v", got)
+				}
+				if fs := d.CheckFiles(ctx); fs != nil {
+					t.Fatalf("the next check, lstat working = %v, want nothing", fs)
+				}
+				backupRuns(t, d)
+				s.save(t, d, 2)
+				if s.refused > 0 {
+					t.Fatalf("%d saves refused after the check", s.refused)
+				}
+				c.change(t, path)
+				if fs := d.CheckFiles(ctx); !slices.Equal(fs, c.want) {
+					t.Fatalf("CheckFiles after the change = %v, want %v", fs, c.want)
+				}
+				on = u.force(t, path)
+				d.CheckFiles(ctx)
+				on()
+				if c.undo != nil {
+					c.undo(path)
+				}
+				if fs := d.CheckFiles(ctx); !slices.Equal(fs, c.want) || !slices.Equal(d.FileFindings(), c.want) {
+					t.Fatalf("after a check that couldn't run and the file put back: CheckFiles = %v, FileFindings = %v, want %v", fs, d.FileFindings(), c.want)
+				}
+				// Each latch holds it, the guard's and the descriptor
+				// check's, as either alone would hide the other's loss.
+				if fs := d.changedFindings(); !slices.Equal(fs, c.want) {
+					t.Fatalf("the guard's latch = %v, want %v", fs, c.want)
+				}
+				if w := d.files.Load(); wasArmed && !slices.Equal(w.findings(), c.want) {
+					t.Fatalf("the descriptor check's latch = %v, want %v", w.findings(), c.want)
+				}
+			})
+		}
+	}
+}
+
+// A WAL deleted while lstat can't check its path is still found by the
+// armed check: the server's descriptors show the file it holds unlinked.
+func TestADeletedWALIsFoundWhileItsPathCantBeChecked(t *testing.T) {
+	ConfirmDelay = 10 * time.Millisecond
+	t.Cleanup(func() { ConfirmDelay = time.Second })
+	d, path := armed(t, false)
+	os.Remove(path + "-wal")
+	failLstat(t, func(name string) bool { return strings.HasSuffix(name, "-wal") })
+	fs := d.CheckFiles(ctx)
+	if want := []Finding{{FileWAL, ChangeDeleted}}; !slices.Equal(d.files.Load().findings(), want) {
+		t.Fatalf("the descriptor check latched %v, want %v (CheckFiles = %v)", d.files.Load().findings(), want, fs)
+	}
+}
+
+// A connection opened while lstat fails on its WAL after the open records
+// the WAL it found before the open, so its later close still compares it.
+func TestAnOpenRecordsAFileItCouldntCheckAfterwards(t *testing.T) {
+	d, path := armed(t, false)
+	dropWriter(t, d)
+	beforeConnect = func() { failLstat(t, func(name string) bool { return name == path+"-wal" }) }
+	t.Cleanup(func() { beforeConnect = nil })
+	insert(t, d, 1)
+	beforeConnect = nil
+	lstatFile = lstatID
+	d.conns.mu.Lock()
+	defer d.conns.mu.Unlock()
+	for l := range d.conns.live {
+		if !l.ids.ok[1] {
+			t.Fatal("a live connection records no WAL")
+		}
+	}
+}
+
+// A file lstat can't check hides no change to another in the same look:
+// with the shared-memory file uncheckable and the WAL deleted, both the
+// guard's comparison and the descriptor check latch the WAL, and the check
+// adds that it couldn't check the rest.
+func TestAnUncheckableFileHidesNoOtherChange(t *testing.T) {
+	ConfirmDelay = 10 * time.Millisecond
+	t.Cleanup(func() { ConfirmDelay = time.Second })
+	d, path := armed(t, false)
+	os.Remove(path + "-wal")
+	w := d.files.Load()
+	failLstat(t, func(name string) bool { return strings.HasSuffix(name, "-shm") })
+	fs := d.CheckFiles(ctx)
+	want := []Finding{{FileWAL, ChangeDeleted}}
+	if !slices.Equal(d.changedFindings(), want) || !slices.Equal(w.findings(), want) {
+		t.Fatalf("the guard latched %v and the descriptor check %v, want %v for each", d.changedFindings(), w.findings(), want)
+	}
+	if !slices.Contains(fs, Finding{FileDatabase, ChangeUnchecked}) {
+		t.Fatalf("CheckFiles = %v, without that it couldn't check", fs)
+	}
+}
+
+// A pool connection closed while lstat fails other than "not found" is
+// kept open, the safe side (it may hold a deleted WAL's saves), but nothing
+// latches and the next open is served (#469; on main it latched all three
+// files gone and refused every later open). Afterwards the close path
+// still keeps the connection that holds a deleted WAL's saves, its only
+// holder here (not armed, readers closed), and a clean stop keeps every
+// acknowledged save.
+func TestAnUncheckableFileAtACloseKeepsItWithoutLatching(t *testing.T) {
+	for _, u := range uncheckable {
+		t.Run(u.name, func(t *testing.T) {
+			d, path := unarmed(t)
+			d.Reader.SetMaxIdleConns(0)
+			s := saves{acked: 3}
+			s.save(t, d, 2)
+			on := u.force(t, path)
+			cancelStatement(t, d.Writer) // the writer is dropped while lstat fails
+			on()
+			d.conns.mu.Lock()
+			kept, changed := len(d.conns.kept), d.conns.changed
+			d.conns.mu.Unlock()
+			if kept != 1 || changed != nil {
+				t.Fatalf("after a close with lstat failing: %d kept, latched %v; want the writer kept, nothing latched", kept, changed)
+			}
+			s.save(t, d, 2)
+			if s.refused > 0 {
+				t.Fatalf("%d saves refused after the close", s.refused)
+			}
+			os.Remove(path + "-wal")
+			cancelStatement(t, d.Writer)
+			if want := []Finding{{FileWAL, ChangeDeleted}}; !slices.Equal(d.changedFindings(), want) {
+				t.Fatalf("findings after the WAL was deleted = %v, want %v", d.changedFindings(), want)
+			}
+			d.conns.mu.Lock()
+			kept = len(d.conns.kept)
+			d.conns.mu.Unlock()
+			if kept != 2 {
+				t.Fatalf("%d kept after the deletion, want both writers", kept)
+			}
+			before := s.acked
+			s.save(t, d, 3)
+			if s.acked != before {
+				t.Fatal("saves after the deletion were served")
+			}
+			s.kept(t, d, path)
+		})
+	}
+}
