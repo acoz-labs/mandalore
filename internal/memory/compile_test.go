@@ -306,7 +306,7 @@ func TestCompileSeeds(t *testing.T) {
 		var seeds map[string]float64
 		err := g.store.traverse(func(st compileState) (map[string]float64, error) {
 			// Both tiers, merged as one map: this test is about who seeds.
-			ranked, err := g.queryRanking(st, in)
+			ranked, err := g.queryRanking(st, in, nil)
 			if err != nil {
 				return nil, err
 			}

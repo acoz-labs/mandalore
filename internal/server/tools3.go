@@ -146,61 +146,26 @@ func (s *signet) search(ctx context.Context, raw []byte) api.Envelope {
 		if in.Scope != nil {
 			scope = in.Scope
 		}
-		var p memory.RecallPacket
-		var err error
 		if in.AllScopes {
 			scope = nil
-			p, err = m.RecallEvery(in.Query, limit, budget)
-		} else {
-			p, err = m.Recall(in.Query, scope, limit, budget)
 		}
-		if err != nil {
-			return api.Failure("input.invalid", err.Error(), false)
-		}
-		out.Conflicts, out.Truncated = p.Conflicts, p.Truncated
-		ids, err := hybridSearchIn(m, func(q string, allow func(string) bool) []string {
+		a, err := searchRecords(m, func(q string, allow func(string) bool) []string {
 			return s.vectorRanks(ctx, q, allow)
-		}, in.Query, scope, limit, budget)
-		if err != nil {
-			return api.Failure("input.invalid", err.Error(), false)
+		}, in.Query, scope, limit, budget, func(a recordAnswer) ([]string, error) {
+			today := out
+			err := today.packRecords(m, a, scope, limit, budget)
+			return hitIDs(today.Records), err
+		})
+		if err == nil {
+			err = out.packRecords(m, a, scope, limit, budget)
 		}
-		byID := map[string]memory.Hit{}
-		for _, h := range p.Current {
-			byID[h.RecordID] = h
-		}
-		// Each hit's shown links, counted in one statement (#392).
-		counts, err := m.LinkCounts(ids[:min(len(ids), 50)])
-		if err != nil {
+		if errors.Is(err, errLinkCounts) {
 			out := api.Failure("store.unavailable", "Cannot count records' links; retry.", false)
 			out.Error.Retryable = true
 			return out
 		}
-		var recallable map[string]memory.Revision
-		for _, id := range ids {
-			h, ok := byID[id]
-			if !ok {
-				if recallable == nil {
-					if scope == nil {
-						recallable, err = m.RecallableRecordsAll()
-					} else {
-						recallable, err = m.RecallableRecords(scope)
-					}
-					if err != nil {
-						return api.Failure("input.invalid", err.Error(), false)
-					}
-				}
-				r, ok := recallable[id]
-				if !ok {
-					continue
-				}
-				h = memory.HitOf(r)
-			}
-			h.Links = counts[id]
-			out.Records = append(out.Records, h)
-			if !fitsJSON(out, budget) {
-				out.Records = out.Records[:len(out.Records)-1]
-				out.Truncated = true
-			}
+		if err != nil {
+			return api.Failure("input.invalid", err.Error(), false)
 		}
 	}
 	if slices.Contains(classes, "journal") {
@@ -277,6 +242,67 @@ func (s *signet) search(ctx context.Context, raw []byte) api.Envelope {
 		}
 	}
 	return api.Success(out)
+}
+
+var errLinkCounts = errors.New("cannot count records' links")
+
+// packRecords fits an explicit search's records and conflicts to budget.
+func (out *SearchResult) packRecords(m *memory.Service, a recordAnswer, scope *memory.Scope, limit, budget int) error {
+	out.Conflicts, out.Truncated = a.packet.Conflicts, a.packet.Truncated
+	byID := map[string]memory.Hit{}
+	for _, h := range a.packet.Current {
+		byID[h.RecordID] = h
+	}
+	// Each hit's shown links, counted in one statement (#392).
+	counts, err := m.LinkCounts(a.ids)
+	if err != nil {
+		return errLinkCounts
+	}
+	late := func() {
+		for _, c := range a.late {
+			// Clipped, so growing it never writes into the packet's array.
+			out.Conflicts = append(slices.Clip(out.Conflicts), c)
+			if len(out.Conflicts) > limit || !fitsJSON(out, budget) {
+				out.Conflicts = out.Conflicts[:len(out.Conflicts)-1]
+				out.Truncated = true
+				break
+			}
+		}
+	}
+	var recallable map[string]memory.Revision
+	for i, id := range a.ids {
+		if i == a.kept {
+			late()
+		}
+		h, ok := byID[id]
+		if !ok {
+			if recallable == nil {
+				if scope == nil {
+					recallable, err = m.RecallableRecordsAll()
+				} else {
+					recallable, err = m.RecallableRecords(scope)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			r, ok := recallable[id]
+			if !ok {
+				continue
+			}
+			h = memory.HitOf(r)
+		}
+		h.Links = counts[id]
+		out.Records = append(out.Records, h)
+		if !fitsJSON(out, budget) {
+			out.Records = out.Records[:len(out.Records)-1]
+			out.Truncated = true
+		}
+	}
+	if len(a.ids) <= a.kept {
+		late()
+	}
+	return nil
 }
 
 func fitsJSON(v any, bytes int) bool {

@@ -22,6 +22,10 @@ import (
 // work counts the rows the engine loads, validates and derives. The scaling
 // guard reads it to show a save's work doesn't grow with the signet (#301).
 var work struct {
+	// rankings counts the in-memory rankings of a query, queryRankings
+	// compile's full-text ones (#473).
+	rankings, queryRankings atomic.Int64
+
 	revisions, events, moves, sources, registrations, stateRows, derived, origins, adopted atomic.Int64
 	// linkRows counts the rows a link write's checks read; linkCounts
 	// counts LinkCounts' statements (#392).

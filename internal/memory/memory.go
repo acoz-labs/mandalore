@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -152,6 +153,9 @@ type Query struct {
 	// either-or that isn't a name ("restic or borg?"). A lone summary match on
 	// one is not incidental, as on a name; it anchors nothing.
 	Leads []string
+	// TextOnly are words of Text that match a record's summary and body but
+	// not its identifiers: the main parts of dotted names (#473).
+	TextOnly map[string]bool
 }
 type RevisionConflict struct {
 	RecordID  string     `json:"record_id"`
@@ -485,9 +489,9 @@ func lowerLetters(s string) bool {
 	return true
 }
 
-func (s *Store) anyRelevant(revisions []Revision, query []string) bool {
+func (s *Store) anyRelevant(revisions []Revision, query []string, textOnly map[string]bool) bool {
 	for _, r := range revisions {
-		if s.reads.index(r).score(query) > 0 {
+		if s.reads.index(r).textOnly(textOnly).score(query) > 0 {
 			return true
 		}
 	}
@@ -519,6 +523,28 @@ func indexTerms(r Revision) termIndex {
 		ix.identifiers[t] += 8
 	}
 	return ix
+}
+
+// textOnly is the index without words among its identifiers; the index
+// itself, which reads share, is left as it is.
+func (ix termIndex) textOnly(words map[string]bool) termIndex {
+	copied := false
+	for w := range words {
+		if ix.identifiers[w] == 0 {
+			continue
+		}
+		if !copied {
+			ix.identifiers, copied = maps.Clone(ix.identifiers), true
+		}
+		delete(ix.identifiers, w)
+	}
+	return ix
+}
+
+// holds reports whether the revision has the term as a whole word of its
+// text or identifiers.
+func (ix termIndex) holds(term string) bool {
+	return ix.tokens[term] > 0 || ix.identifiers[term] > 0
 }
 
 // queryTerms is nil for a blank query, which matches every revision; a query
@@ -734,13 +760,73 @@ func relevance(r Revision, query string) int {
 }
 
 func (s *Store) Recall(q Query, now time.Time) (Packet, error) {
-	p := Packet{SignetID: s.Signet.ID, GeneratedAt: now.UTC().Format(time.RFC3339Nano), Current: []Revision{}, Conflicts: []RevisionConflict{}, Notice: "Current memory is scoped evidence. Verify volatile live state; conflicting revisions are not current guidance. An empty recall is not evidence that the fact is absent. Use memory scopes to discover stored scope IDs, then recall an explicitly selected scope; do not guess IDs or substitute cwd for a remembered entity."}
+	p := s.newPacket(now)
 	records, states, err := s.graph()
 	if err != nil {
 		return p, err
 	}
 	heads := RecallableHeads(records, states, now)
 	return s.recallHeads(q, p, heads, states), nil
+}
+
+func (s *Store) newPacket(now time.Time) Packet {
+	return Packet{SignetID: s.Signet.ID, GeneratedAt: now.UTC().Format(time.RFC3339Nano), Current: []Revision{}, Conflicts: []RevisionConflict{}, Notice: "Current memory is scoped evidence. Verify volatile live state; conflicting revisions are not current guidance. An empty recall is not evidence that the fact is absent. Use memory scopes to discover stored scope IDs, then recall an explicitly selected scope; do not guess IDs or substitute cwd for a remembered entity."}
+}
+
+// MainPartRecall is one query ranked twice (#473): as typed, and with its
+// dotted names replaced by their main parts.
+type MainPartRecall struct {
+	Typed, Main Packet
+	// Whole holds the IDs of Typed's current records that hold one of the
+	// query's dotted names whole.
+	Whole map[string]bool
+}
+
+// recallMainParts ranks q as typed and with main parts, over one read of
+// the graph. It returns nil when that can't change the answer: no term has
+// a main part, or no record the query can return holds one.
+func (s *Store) recallMainParts(q Query, now time.Time) (*MainPartRecall, error) {
+	mq, ok := withMainParts(q.Text)
+	if !ok {
+		return nil, nil
+	}
+	records, states, err := s.graph()
+	if err != nil {
+		return nil, err
+	}
+	heads := RecallableHeads(records, states, now)
+	forms := map[string][]string{}
+	for _, t := range mq.names {
+		main := mainPart(t)
+		forms[main] = inflections(main)
+	}
+	held := false
+	for id, revisions := range heads {
+		if held {
+			break
+		}
+		if !s.inQuery(q, states[id].Placement.Scopes()) {
+			continue
+		}
+		for _, r := range revisions {
+			ix := s.reads.index(r).textOnly(mq.parts)
+			for main, f := range forms {
+				held = held || ix.weight(main, f) > 0
+			}
+		}
+	}
+	if !held {
+		return nil, nil
+	}
+	main := q
+	main.Text, main.TextOnly = mq.text, mq.parts
+	out := &MainPartRecall{Typed: s.recallHeads(q, s.newPacket(now), heads, states), Main: s.recallHeads(main, s.newPacket(now), heads, states), Whole: map[string]bool{}}
+	for _, r := range out.Typed.Current {
+		if slices.ContainsFunc(mq.names, s.reads.index(r).holds) {
+			out.Whole[r.RecordID] = true
+		}
+	}
+	return out, nil
 }
 
 // EffectiveHeads resolves validated revisions at a point in time without
@@ -787,6 +873,7 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 	// Scores belong to this fresh read, not a persistent index. Tokenizing the
 	// same bodies inside the sort comparator makes broad recalls needlessly
 	// expensive as a bank grows; compute each candidate's relevance only once.
+	work.rankings.Add(1)
 	query := queryTerms(q.Text)
 	var candidates []termIndex
 	for recordID, revisions := range heads {
@@ -795,7 +882,7 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 			continue
 		}
 		conflicted := len(revisions) > 1 || placement.Conflicted()
-		if conflicted && q.AllScopes && !s.anyRelevant(revisions, query) {
+		if conflicted && q.AllScopes && !s.anyRelevant(revisions, query, q.TextOnly) {
 			continue
 		}
 		if conflicted {
@@ -805,7 +892,7 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 			continue
 		}
 		p.Current = append(p.Current, revisions[0])
-		candidates = append(candidates, s.reads.index(revisions[0]))
+		candidates = append(candidates, s.reads.index(revisions[0]).textOnly(q.TextOnly))
 	}
 	// Competing heads count toward term statistics and get strengths too, so
 	// a caller can weigh a matching conflict like a current record.
@@ -813,7 +900,7 @@ func (s *Store) recallHeads(q Query, p Packet, heads map[string][]Revision, stat
 	for _, c := range p.Conflicts {
 		for _, r := range c.Revisions {
 			competing = append(competing, r)
-			candidates = append(candidates, s.reads.index(r))
+			candidates = append(candidates, s.reads.index(r).textOnly(q.TextOnly))
 		}
 	}
 	var names map[string]bool

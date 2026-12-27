@@ -158,9 +158,8 @@ not always the start of a longer one. The guarantee holds at each limit and
 budget on its own.
 
 **In compile** a record is shown if it appears in full or as a summary line, so
-today's answer is built first. This cut hasn't been tried there. If it moves or
-drops a shown whole-name record, compile uses the last one ranked instead, and I
-update this plan.
+today's answer is built first. The property test found no shown whole-name record
+moved, cut or dropped by this cut in 212 random compiles, so compile uses it too.
 
 *Whole-name record* means one that holds any of the query's dotted names in full.
 In the in-memory ranker that is a word lookup. In compile it is whatever the
@@ -279,7 +278,7 @@ and a test shows it gets no wider.
 - **Docs:** the new rule in `docs/retrieval.md`, which also says plainly that
   per-prompt recall doesn't match main parts, and why: the meaning gate can't
   tell a generic name from a distinctive one; `docs/design/3.0/02-retrieval.md`
-  and `docs/signet-format.md` where they describe matching; the new recording's
+  where it describes matching; the new recording's
   command in `docs/repository.md`.
 - **Tests** beside each of these.
 
@@ -320,11 +319,11 @@ time in a worktree of their own.
 | 2 Whole name first | `TestWholeNameFirstInACrowd`: one long record with `crowdname.net`, 260 short ones with "Crowdname", 900 unrelated | answer with the main-part list alone; and, separately, score the main part at the inflection weight in today's list |
 | 2 Candidate limit | `TestKeywordKeepsWholeNameInACrowd`: the same crowd in compile; the whole-name record is first and "Crowdname" records follow it | use the main-part list alone |
 | 2 Several names | `TestWholeNameKeptAcrossNames`: `twinname.com or twinname.net` | choose the last whole-name record from the first name only |
-| 2 Across scopes | `TestCompileKeepsWholeNameFromAnotherScope`: `main.go` elsewhere, 40 "main" records in scope; it is first and "main" records follow it | join each scope group on its own |
+| 2 Across scopes | `TestCompileKeepsWholeNameFromAnotherScope`: `main.go` elsewhere, 40 "main" records in scope; it is first, and more "main" records follow than today's answer shows, as that always lists the scope's five newest | join each scope group on its own |
 | 2 Compile without a scope | `TestCompileSeedsComeFromTheJoinedList`: `copper kettle tidewell.net`, the whole-name record ranked 61st, 3 "Tidewell" records after it | join the 50-hit read on its own |
 | 2 Compile's fall back | `TestCompileFallsBackWhenTheHeaderGrows`: a fixed signet and budget, found by stepping the budget a byte at a time | skip the fall back |
 | 2 Shown, not ranked | `TestCutIsTheLastWholeNameShown`: a whole-name record below the limit doesn't hold main-part matches back; the same query at limits 10 and 50 keeps every shown one in place | cut at the last one ranked |
-| 2 Any query | `TestWholeNamePlacesNeverMove`: random signets and queries, `search` with and without an embedder, one scope and all, and compile, at small budgets | join before fusion |
+| 2 Any query | `TestWholeNamePlacesNeverMove`: random signets and queries, `search` with and without an embedder, one scope and all, at small budgets; `TestCompileWholeNamePlacesNeverMove` does the same for compile | join before fusion |
 | 2 Newer decision | `TestWholeNameAheadOfNewerDecision` | pair after the join |
 | 1 Beside common words | `TestMainPartAheadOfFunctionWords`: "what is the plan for quillmarsh.net" | append main-part matches after all of today's list |
 | 1 Conflicts | `TestMainPartConflictShown`, and today's scores unchanged by it | drop them; add them to today's statistics |
@@ -335,9 +334,9 @@ time in a worktree of their own.
 | 5 Other joiners | `TestOtherJoinersUnchanged`: hyphen, underscore, slash, `@` | split on hyphens |
 | 1 Same as the bare word | `TestDottedNameSearchesAsBareWord`: `search` gives the same records in the same order when none holds the whole name and no scope is named for the bare word | leave the main part out |
 | 6 `memory_context` unchanged | `TestContextDottedNamesUnchangedFrom410`: generic and distinctive names, bare and in sentences, against the v4.1.0 recording, with the gate off, on and fallen back. Its records hold the main parts and not the whole names, so a leak shows | use the main-part list in `RecallAllNamed` |
-| 6 Callers left out | `TestLinkJobIgnoresMainParts`, and the same for attachments, chain codes, journal, adopted items and `Recall` | use the main-part list in every caller |
+| 6 Callers left out | `TestCallersThatIgnoreMainParts`: `Recall`, `RecallAll`, the journal, the link job, attachments and chain codes; `TestAdoptedSearchIgnoresMainParts` | use the main-part list in each |
 | 6 Public answers | existing `TestContextUnchangedFrom402`, `TestContextServerUnchangedFrom402`, `TestGateUnchangedFrom5973`, `TestEvaluationMeetsTheBaseline` | list `js` as an ending |
-| Speed | `TestRankingWorkGrowsWithTermsNotWords`, extended with dotted words: at most twice the work | scan every record word for each main part |
+| Speed | `TestNoMainPartNoExtraRanking`: a query with no main part, or one no record holds, takes no extra ranking; one that is held takes exactly two | rank twice for every query |
 
 No break has been run yet. Any that doesn't fail its test gets a better test
 before code review, and the PR lists all results.

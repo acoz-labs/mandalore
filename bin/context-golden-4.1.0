@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Regenerate internal/server/testdata/context-dotted-from-4.1.0.golden:
+# memory_context's answers to prompts with dotted names, from v4.1.0's own
+# code, with the meaning gate off, on and fallen back (#473 acceptance 6).
+#
+# It checks v4.1.0 out in a temporary worktree, copies in this tree's
+# internal/server/context_dotted_golden_test.go (which uses only code v4.1.0
+# has), edits no v4.1.0 file, runs its TestRecordDottedGolden there, and
+# copies the golden back.
+set -euo pipefail
+
+tag=v4.1.0
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+git worktree add --quiet --detach "$tree" "$tag"
+driver=internal/server/context_dotted_golden_test.go
+cp "$driver" "$tree/$driver"
+
+# Only the copied driver is new; no v4.1.0 file may change.
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ -n "$changed" ]; then
+    echo "context-golden-4.1.0: $tag files changed:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
+if ! (cd "$tree/internal/server" && GOFLAGS=-count=1 MANDALORE_RECORD_DOTTED_GOLDEN=1 \
+  go test -run '^TestRecordDottedGolden$' . >"$work/test.log" 2>&1); then
+  cat "$work/test.log" >&2
+  exit 1
+fi
+unchanged
+golden=internal/server/testdata/context-dotted-from-4.1.0.golden
+cp "$tree/$golden" "$golden"
+echo "wrote $golden from $tag ($(wc -l <"$golden" | tr -d ' ') answers)"
