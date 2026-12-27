@@ -2023,10 +2023,14 @@ To go back to 4.0.2:
    keyword-only.
 4. Start 4.0.2.
 
-The database needs nothing: the schema doesn't change, embeddinggemma's
-queued items are dropped at 4.0.2's first start, and its vectors are kept
-under their own model version until a Qwen3 embedder covers every item,
-when index upkeep removes them. `bin/rollback-check-4.0.2` checks this.
+The database needs nothing: the schema doesn't change. At 4.0.2's first
+start, queue rows tagged with embeddinggemma's model version (those a model
+change queued) are dropped; records saved while embeddinggemma ran wait in
+queue rows with no model version, which 4.0.2 keeps and a Qwen3 embedder
+embeds. embeddinggemma's vectors stay under their own model version, unused,
+until the first daily `search index` upkeep run (each start also runs it
+once) after a Qwen3 embedder covers every item, which removes them.
+`bin/rollback-check-4.0.2` checks the dropped rows and the vectors.
 
 ## Moving from 2.x
 

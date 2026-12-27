@@ -128,6 +128,16 @@ Document any required deviation in `docs/development.md`.
   `bin/promote-local-candidate`: on 3.2.0 the wrapper reached its default
   limit mid-upload. The publisher finished on its own; inspect the
   release's live state before any other step, and don't retry blindly.
+- `bin/promote-local-candidate`'s publisher has its own 10-minute limit per
+  run (`internal/distribution/publish.go`), and each run first downloads
+  again every file already on the draft to verify it, so under heavy load or
+  on a slow link it can stop mid-upload: 4.1.0 took three runs at a load
+  average above 290 (#484). A stopped run leaves a draft and no tag. Check
+  that no `v<version>` tag exists and that only that draft claims it, then
+  rerun with the same identity: the publisher refuses a second release
+  claiming the tag, a draft of another identity and a tag on another commit,
+  verifies the uploaded files and adds only the missing ones, replacing
+  nothing.
 - A release script run through the release secrets wrapper writes the
   publisher's receipt to a file, because the release secrets wrapper
   swallows the wrapped command's stdout. On 2.1.2 the receipt was lost that
@@ -253,7 +263,11 @@ Document any required deviation in `docs/development.md`.
   reviewed head (#470's receipt), at load averages of 12 to 14 with other
   suites running, the three parts took 289.9 s, 325.9 s and 321.4 s, and
   `internal/memory`'s halves 119.7 s and 239.2 s; at 4.0.2's acceptance
-  receipt, 433.4 s, 324.9 s and 323.8 s, and 166.7 s and 287.6 s.
+  receipt, 433.4 s, 324.9 s and 323.8 s, and 166.7 s and 287.6 s. On
+  4.1.0's reviewed head (#485's receipt) they took 403.2 s, 355.1 s and
+  335.1 s, and `internal/memory`'s halves 119.7 s and 231.9 s; at 4.1.0's
+  acceptance receipt, 400.5 s, 356.0 s and 334.4 s, and 118.0 s and
+  230.8 s.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
