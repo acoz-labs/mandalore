@@ -57,11 +57,12 @@ A query word has a main part only if all of these hold:
 1. It has at least two dot-separated labels, and every label contains a letter.
    This keeps versions, addresses and numbers whole.
 2. Its last label is a listed ending:
-   - **domains:** `com net org dev io ai app co`, plus `uk au nz jp` when the
+   - **domains:** `com net org dev ai app co`, plus `uk au nz jp` when the
      label before is `co com org net ac gov edu`;
    - **files:** `go md json py rb rs sh ts`.
 3. What is left gives a main part:
-   - a domain's is the label just before the ending;
+   - a domain's is the label just before the ending. Under `dev`, `ai`, `app` and
+     `co`, only a bare name or `www.` counts; a longer one has no main part;
    - a file's is its first label.
 4. The main part has at least 3 characters, and is neither a listed ending nor
    a function word.
@@ -81,21 +82,32 @@ A query word has a main part only if all of these hold:
 | a record ID | none | no dots |
 | `someone@examplename.net` | `examplename` | `@` already splits words |
 | `https://examplename.net/docs/examplefile.go` | `examplename`, `examplefile` | URL punctuation already splits words |
+| `docs.examplename.dev`, `mosslantern.pages.dev` | none | could be a shared host; see below |
+| `examplename.io`, `mosslantern.github.io` | none | `io` isn't listed; see below |
+| `release-4.0.1.md`, `2026.md` | none | a label with no letter |
 | `go.dev`, `json.org`, `about.md`, `x.com` | none | ending, function word or too short |
 | `os.path.join`, `user.address.city`, `heapq.heappush` | none | code, not a listed ending |
 
 **Endings beyond the issue's seven** (net, com, dev, org, go, md, json). With only
-those seven, `examplename.io` or `examplefile.py` would still find nothing, which
+those seven, `examplename.app` or `examplefile.py` would still find nothing, which
 is the fault the issue reports. Each addition has its reason:
 
 | Ending | Why it is in |
 | --- | --- |
-| `io`, `ai`, `app`, `co` | common domains for software projects and companies |
+| `ai`, `app`, `co` | common domains for software projects and companies |
 | `uk`, `au`, `nz`, `jp`, only after `co`, `com` and the like | without them, `examplename.co.uk` finds nothing |
 | `py`, `rb`, `rs`, `ts`, `sh` | source and script files, as `go` is |
 
-`io` and `app` also end some code names (`java.io`, `req.app`). In an explicit
-search that costs a weaker extra match, below any whole-name record.
+`app` also ends some code names (`req.app`). In an explicit search that costs a
+weaker extra match, below any whole-name record.
+
+**Shared hosts.** In `mosslantern.github.io` the name is the first label, but in
+`docs.examplename.net` it is the second, and only a list of hosts could tell them
+apart. So `io` is left out, and the endings where such hosts are common (`dev`,
+`app`, and with them `ai` and `co`) accept only a bare name. The cost is that
+`examplename.io` and `docs.examplename.dev` find nothing new. Shared hosts under
+`com`, `net` and `org` still give the host's name: `mosslantern.wordpress.com`
+gives "wordpress".
 
 **Endings left out.** `js` is mostly product names, and the public evaluation's
 "…SvelteKit or Next.js?" is a scored `search` question: 100 public records say
@@ -113,36 +125,77 @@ results.
 "two-factor" on "factor", which #227 and #232 guard against. Slash and `@`
 already split words, so only the dotted name beside them gains a match.
 
-### 2. Ranking: the whole name first, by construction
+### 2. Ranking: two rankings, joined after the last whole-name record
 
-A small weight can't promise this. The reviewer's prototype at the inflection
-weight dropped the exact record from `search`'s 10 results when 260 short
-records held the main part. So the rule has two cases, decided for each dotted
-name:
+**The guarantee (acceptance 2).** A record holding a whole name from the query is
+never pushed down or out by a main-part match, across scopes and across several
+dotted names.
 
-- **Some record being ranked holds the whole name.** The main part adds nothing
-  to any score. Records matched only by it are listed after every record that
-  matches today, so today's results keep their order.
-- **None does.** The main part counts as if the user had typed it, for records
-  that hold it in their summary or body. Other records' scores don't change.
+Main-part scores never enter today's ranking. A query with a main part is ranked
+twice, and the two lists are joined:
 
-An all-scope search also shows conflicts whose versions match. A conflict
-matched only by the main part is shown in the second case, as for the bare word.
-In the first it isn't, because adding it would change the word statistics and
-so today's order.
+1. **Today's list:** the query as typed, exactly as now.
+2. **The main-part list:** the same query with each dotted name replaced by its
+   main part, ranked as if the user had typed that.
+3. **The answer** is today's list up to and including its last whole-name record,
+   then the main-part list, without repeats.
 
-The main part is read in a record's summary and body, never its identifiers, so
-`orchard.dev` is not an exact hit on a scope named "orchard". It gets no
-inflections, and `inflections`, `terms` and `Terms` don't change.
+If today's list has no whole-name record, the answer is the main-part list. If no
+record holds a main part, it is today's list. A query with no main part is ranked
+once, as now.
 
-**In `searchindex.Keyword`** (used by `memory_compile`):
+*Whole-name record* means one that holds any of the query's dotted names in full.
+In the in-memory ranker that is a word lookup. In compile it is whatever the
+full-text index finds for the whole names alone.
 
-- Whether a record holds the whole name is checked over every scope, because
-  two calls' hits are merged on scores that mustn't depend on the filter.
-- If one does, today's two reads run unchanged and a third, with its own
-  `LIMIT`, adds main-part hits after them. Exact hits can't be crowded out.
-- If none does, the main part joins the text query.
-- `ExactIdentifiers` counts whole words only, as today.
+**What it does for the review's cases:**
+
+- *`twinname.com or twinname.net`:* the record holding `twinname.net` keeps its
+  place, and the short "Twinname" records follow it.
+- *"what is the plan for quillmarsh.net":* the record saying only "Quillmarsh"
+  comes right after the whole-name record, ahead of records sharing just "is" or
+  "the".
+- *`main.go` in another scope:* compile joins its complete rankings, across
+  scopes, so 40 in-scope "main" records follow the `main.go` record.
+
+I checked the first two, the newer/older case below and the 260-record crowd by
+joining main's own rankings in a throwaway test. In 400 random queries, none of
+532 whole-name places moved, with keyword ranking alone or with simulated
+meaning ranks. Compile's join hasn't been run.
+
+**What it costs:**
+
+- A main-part match comes after everything today's ranking puts above the last
+  whole-name record. If that record ranks low, as in a long query that names it
+  in passing, the main-part match can miss the answer.
+- After the last whole-name record, today's results can be reordered or pushed
+  out. The earlier promise that they stay an unchanged prefix is dropped.
+- Such a query is ranked twice.
+
+**One exception to "as if typed".** The main part isn't matched against
+identifiers, so `orchard.dev` is not an exact hit on a scope named "orchard".
+`inflections`, `terms` and `Terms` don't change.
+
+**Newer and older decisions.** Today's pairing puts the newer decision ahead of
+an older one only when both match. If the newer matches only by the main part, it
+now comes after the older whole-name record, by its own score. On main it isn't
+listed at all. Pairs that both match today keep their order, as do pairs within
+the main-part list, as for the bare word.
+
+**Conflicts.** An all-scope search also shows a contested record that matches only
+by the main part. It comes from the main-part list, so today's word statistics
+don't change.
+
+**Byte budgets** could also push a record out, so whole-name records are packed
+first:
+
+- `search` packs today's conflicts and today's list up to the last whole-name
+  record exactly as now, then the main-part conflicts, then the rest. With an
+  embedder, the join happens after fusion and pairing, so meaning ranks can't
+  lift a main-part match over a whole-name record.
+- `memory_compile` sizes its header for the total number of records, and a longer
+  total can take a few bytes from the last one shown. If a whole-name record
+  shown in today's answer would be cut or lost, compile returns today's answer.
 
 **Generic names match here too.** `search` for `main.go` can list a record about
 "Main street", below any record that holds "main.go". The ruling accepts this:
@@ -153,8 +206,8 @@ both tools answer an explicit question.
 No recorded answer should change. The public evaluation compares `search` with
 v2.5.1 question by question, and only one of its searched questions names a
 listed ending: `door.memory.example.com`. A record in its scope holds the whole
-name, so today's results keep their order, and the one record that says
-"example" is in another scope. "Next.js" is also searched, and `js` isn't an
+name, and the one record that says "example" is in another scope, so no record
+gains a match. "Next.js" is also searched, and `js` isn't an
 ending. If a recording does differ, I stop and report it; no recording is edited
 or skipped. The reviewer's first prototype, with only the issue's seven endings,
 kept the evaluation and the pinned 4.0.2 and gate answers unchanged. This longer
@@ -179,17 +232,21 @@ and a test shows it gets no wider.
 
 - **The rule** (`internal/memory/main_part.go`, new): the main part of a word,
   and the map from query word to main part that both rankers take.
-- **In-memory ranker** (`internal/memory/memory.go`): an opt-in on `Query`, off
-  by default, and the two ranking cases in `rank`, `bm25` and `recallHeads`.
-- **Entry points** (`internal/memory/service.go`): `RecallEvery`, `RecallScope`
-  and `RecallScopeEvery` opt in; `RecallAllNamed` doesn't. `Recall` stays as it
-  is, and a new `SearchRecords` is its opted-in form for `search`.
-- **Full-text ranker** (`internal/searchindex/keyword.go`): `Filter.MainParts`,
-  the whole-name check, the third read, and main-part hits last in `Before`.
-- **Compile** (`internal/memory/compile.go`): its four `Keyword` calls and the
-  rerank opt in.
+- **The join** (`internal/retrieval`): one function that both `search` and compile
+  use.
+- **In-memory ranker** (`internal/memory/memory.go`): words on `Query` that aren't
+  matched against identifiers. Scoring doesn't change otherwise.
+- **Entry points** (`internal/memory/service.go`): a new `SearchRecords` ranks
+  twice, joins and packs, for one scope or all. `Recall`, `RecallScope`,
+  `RecallScopeEvery` and `RecallAllNamed` keep today's behaviour.
+- **Full-text ranker** (`internal/searchindex/keyword.go`): the same exception for
+  identifiers, on `Filter`. Its reads, limits and order don't change.
+- **Compile** (`internal/memory/compile.go`): both rankings for the query seeds,
+  the backfill and the in-scope ranking, joined before seeds are chosen; and the
+  fall back to today's answer.
 - **Server** (`internal/server/tools3.go`, `evaluation.go`): `search` and the
-  evaluation call `SearchRecords`.
+  evaluation use `SearchRecords`, and join after fusion when there is an
+  embedder.
 - **Recording** (`bin/context-golden-4.1.0`, new, and its file in
   `internal/server/testdata`): `memory_context`'s answers to dotted-name prompts
   from v4.1.0's own code.
@@ -205,7 +262,7 @@ and a test shows it gets no wider.
 1. Failing tests for the issue's examples in `search` and `memory_compile`, and
    the v4.1.0 recording for `memory_context`.
 2. The rule, with the table above as a test.
-3. The in-memory ranker, then `search`.
+3. The join and the in-memory ranker, then `search`, with and without an embedder.
 4. `Keyword`, then `memory_compile`.
 5. Planted breaks, the public sets, latency, docs, `bin/ci`.
 6. After review: a darwin_arm64 candidate from the PR head, with its commit and
@@ -213,16 +270,14 @@ and a test shows it gets no wider.
 
 ## Risks
 
-- **Reordered search results.** When no record holds the whole name, a record
-  with its main part can now pass one that matches another word. That is the
+- **Reordered search results.** With no whole-name record, or after the last one,
+  a record with the main part can pass one that matches another word. That is the
   bare word's behaviour.
 - **Unrelated results for generic names.** `search` and `memory_compile` list
   them after whole-name records, or alone if there are none.
-- **Two notions of "held".** The full-text index treats `www.examplename.net` as
-  holding `examplename.net`; the in-memory ranker doesn't. In compile the
-  main-part hits then come later, but still come.
-- **Latency.** One more lookup per dotted word and record, and one index check
-  per dotted word in compile. `memory_context` does no new work.
+- **Latency.** A query with a main part is ranked twice in `search` and
+  `memory_compile`, and compile may pack twice. Every other query, and
+  `memory_context`, does no new work.
 - **Endings are a fixed list.** An unlisted ending behaves as today.
 - **CI time.** `internal/server`'s race parts run at about 280 to 320 s of 600 s.
   I report any part past 540 s. Single-goroutine tests join the plain-build step.
@@ -235,22 +290,28 @@ time in a worktree of their own.
 | Acceptance | Test | Planted break |
 | --- | --- | --- |
 | 1 Main part matches | `TestDottedNameFindsMainPart`: `search` (one scope and all) and `memory_compile`, through a started server | turn the opt-in off |
-| 1, 4 The rule's table | `TestMainPart` | drop the letter check: 4.0.1.md gains one |
-| 2 Whole name first | `TestWholeNameFirstInACrowd`: one long record with `crowdname.net`, 260 short ones with "Crowdname" | score the main part at the inflection weight |
-| 2 Candidate limit | `TestKeywordKeepsWholeNameInACrowd` | join the main part to the text query when the whole name is held |
-| 2 Today's order kept | `TestHeldNameKeepsTodaysResults`: today's results are an unchanged prefix | same |
+| 1, 4 The rule's table | `TestMainPart` | drop the letter check: `2026.md` and `release-4.0.1.md` gain one |
+| 2 Whole name first | `TestWholeNameFirstInACrowd`: one long record with `crowdname.net`, 260 short ones with "Crowdname", 900 unrelated | answer with the main-part list alone; and, separately, score the main part at the inflection weight in today's list |
+| 2 Candidate limit | `TestKeywordKeepsWholeNameInACrowd`: the same crowd in compile | order by the main part before the `LIMIT` |
+| 2 Several names | `TestWholeNameKeptAcrossNames`: `twinname.com or twinname.net` | choose the last whole-name record from the first name only |
+| 2 Across scopes | `TestCompileKeepsWholeNameFromAnotherScope`: `main.go` elsewhere, 40 "main" records in scope | join each scope group on its own |
+| 2 Any query | `TestWholeNamePlacesNeverMove`: random signets and queries, `search` with and without an embedder, one scope and all, and compile, at small budgets | join before fusion; skip compile's fall back |
+| 2 Newer decision | `TestWholeNameAheadOfNewerDecision` | pair after the join |
+| 1 Beside common words | `TestMainPartAheadOfFunctionWords`: "what is the plan for quillmarsh.net" | append main-part matches after all of today's list |
+| 1 Conflicts | `TestMainPartConflictShown`, and today's scores unchanged by it | drop them; add them to today's statistics |
 | 3 Endings never match | `TestEndingsNeverMatch`: `examplename.net` doesn't find "Fishing net"; bare "net" and "go" as today | look up every label |
-| 4 Versions, addresses, IDs | `TestVersionsAndIDsStayWhole`, with compile's "4.0" results the same set as with the opt-in off | drop the letter check |
-| 4 Identifiers | `TestMainPartIsNoIdentifierHit`: `orchard.dev`, scope "orchard" | add main parts to `Keyword`'s exact words |
+| 4 Versions, addresses, IDs | `TestVersionsAndIDsStayWhole`: `4.0.1`, `v4.0.1`, `10.0.0.1`, a record ID, `2026.md`, `release-4.0.1.md`, with records holding "2026" and "release-4"; compile's "4.0" results are the same set as main's | drop the letter check |
+| 4 Identifiers | `TestMainPartIsNoIdentifierHit`: `orchard.dev`, scope "orchard", in both rankers | match main parts against identifiers |
+| 1 Shared hosts | `TestSharedHostsHaveNoMainPart`: `mosslantern.github.io` and `mosslantern.pages.dev` don't find "GitHub token rotation" or "Pages" | list `io`; accept longer names under `dev` |
 | 5 Other joiners | `TestOtherJoinersUnchanged`: hyphen, underscore, slash, `@` | split on hyphens |
-| 1 Same as the bare word | `TestDottedNameSearchesAsBareWord`: `search` gives the same records when none holds the whole name and the bare word matches only summaries and bodies | leave the main part out of the score |
-| 6 `memory_context` unchanged | `TestContextDottedNamesUnchangedFrom410`: generic and distinctive names, bare and in sentences, against the v4.1.0 recording, with the gate off, on and fallen back. | opt `RecallAllNamed` in |
-| 6 Callers left out | `TestLinkJobIgnoresMainParts`, and the same for attachments, chain codes, journal, adopted items and `Recall` | opt every caller in |
+| 1 Same as the bare word | `TestDottedNameSearchesAsBareWord`: `search` gives the same records in the same order when none holds the whole name and no scope is named for the bare word | leave the main part out |
+| 6 `memory_context` unchanged | `TestContextDottedNamesUnchangedFrom410`: generic and distinctive names, bare and in sentences, against the v4.1.0 recording, with the gate off, on and fallen back. Its records hold the main parts and not the whole names, so a leak shows | use the main-part list in `RecallAllNamed` |
+| 6 Callers left out | `TestLinkJobIgnoresMainParts`, and the same for attachments, chain codes, journal, adopted items and `Recall` | use the main-part list in every caller |
 | 6 Public answers | existing `TestContextUnchangedFrom402`, `TestContextServerUnchangedFrom402`, `TestGateUnchangedFrom5973`, `TestEvaluationMeetsTheBaseline` | list `js` as an ending |
-| Speed | `TestRankingWorkGrowsWithTermsNotWords`, extended with dotted words | scan every record word for each main part |
+| Speed | `TestRankingWorkGrowsWithTermsNotWords`, extended with dotted words: at most twice the work | scan every record word for each main part |
 
-I haven't yet seen each break fail. Any that doesn't gets a better test before
-code review, and the PR lists all results.
+No break has been run yet. Any that doesn't fail its test gets a better test
+before code review, and the PR lists all results.
 
 **Public sets on main** (38e4e8d7, tuning split, no embedder; the reviewer's run
 gave the same figures), to be repeated on the branch:
@@ -270,8 +331,8 @@ behaviour. The tests above cover that. `memory_context`'s figures must be
 identical on the branch, not only no worse.
 
 **Latency.** `TestPromptLatencyAtTheLimit` on main and branch, alone on a quiet
-machine (`--exclusive`), as p50 and p95 with the load average. I add a
-2,048-byte prompt made of dotted names, and time `memory_compile` with one.
+machine (`--exclusive`), as p50 and p95 with the load average. I also
+time `search` and `memory_compile` with a 2,048-byte query made of dotted names.
 
 **The PR body** carries the before-and-after table for the issue's examples on
 all three surfaces (`memory_context`'s is unchanged), the joiner decision, and
