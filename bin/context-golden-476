@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Regenerate internal/server/testdata/context-speed-from-ba2254d9.golden:
+# ba2254d9's own ranking (main before #476's speed change) run over a
+# generated synthetic signet and prompts, every way the ranking serves
+# (memory_context's text with no ranking, with a fixed ranking and through
+# the meaning gate; every packet a prompt's recall builds, with its
+# measures; search's every-scope recall; memory_compile), for #476's
+# acceptance 1: the same answers, only faster.
+#
+# It checks ba2254d9 out in a temporary worktree, copies in this tree's
+# internal/server/context_speed_golden_test.go (which uses only code
+# ba2254d9 has), edits no ba2254d9 file, runs its TestRecordSpeedGolden
+# there, and copies the golden back. ba2254d9's ranking is slow on long
+# prompts: expect several minutes.
+set -euo pipefail
+
+base=ba2254d9
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d)
+tree="$work/tree"
+cleanup() {
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+git worktree add --quiet --detach "$tree" "$base"
+commit=$(git -C "$tree" rev-parse HEAD)
+driver=internal/server/context_speed_golden_test.go
+cp "$driver" "$tree/$driver"
+
+# Only the copied driver is new; no ba2254d9 file may change.
+unchanged() {
+  local changed
+  changed=$(git -C "$tree" status --porcelain --untracked-files=no)
+  if [ -n "$changed" ]; then
+    echo "context-golden-476: $base files changed:" >&2
+    echo "$changed" >&2
+    exit 1
+  fi
+}
+unchanged
+(cd "$tree/internal/server" && GOFLAGS=-count=1 MANDALORE_RECORD_SPEED_GOLDEN=1 \
+  go test -timeout 60m -run '^TestRecordSpeedGolden$' . >/dev/null)
+unchanged
+g=internal/server/testdata/context-speed-from-ba2254d9.golden
+cp "$tree/$g" "$g"
+echo "wrote $g from $base ($commit)"

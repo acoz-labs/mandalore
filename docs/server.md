@@ -488,6 +488,21 @@ harness's hooks. It returns Claude Code hook output JSON,
   so `get` can fetch the whole record. Matching conflicts follow,
   then further records that fit whole, then the scopes if there's room. At the
   256-byte minimum one record fits.
+- **Deadline.** A prompt's lookup has 1 s from when the call starts. Past it,
+  the answer is empty, as when nothing is relevant: the hook's text stays
+  empty, so a prompt is never held up or cluttered, and the late result
+  counts nothing as given to the session. Each cut-off adds one to
+  `signet_status`'s `prompt_cut_offs` (since the server started) and logs
+  `memory_context SLUG: a prompt lookup passed the 1s deadline and returned
+  nothing (N since start)`, with nothing of the prompt, session or client.
+  A call whose client has gone isn't counted. Only time inside the call
+  counts: a request that first waited for the signet's lock, held by another
+  tool call or a cut-off lookup still finishing, can take longer than 1 s
+  in all without being counted
+  ([#483](https://github.com/acoz-labs/mandalore/issues/483)). A lookup's
+  word-form matching costs a few lookups per prompt term and record, not a
+  pass over every record's words, so a 2,048-byte prompt stays well inside
+  the deadline ([#476](https://github.com/acoz-labs/mandalore/issues/476)).
 - **Session.** With a `session` (at most 128 bytes; a longer value is
   ignored), a record revision injected earlier in that session is left out
   until the record is revised, and the scopes are listed once. The server
