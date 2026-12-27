@@ -375,6 +375,9 @@ type SignetStatusResult struct {
 	Links memory.LinkStatus `json:"links"`
 	// PromptGate is the meaning gate's state, only while it is on (#478).
 	PromptGate *PromptGateStatus `json:"prompt_gate,omitempty"`
+	// PromptCutOffs counts the prompt lookups the deadline cut off since
+	// the server started, which answered nothing (#476).
+	PromptCutOffs int64 `json:"prompt_cut_offs"`
 }
 
 // EmbedderStatus is meaning search's state: up, down, refused or off.
@@ -462,6 +465,7 @@ func (s *signet) signetStatus(ctx context.Context, c Client) api.Envelope {
 	if s.gate != nil {
 		out.PromptGate = s.gateStatus()
 	}
+	out.PromptCutOffs = s.cutOffs.Load()
 	if store, err := s.memory.Store(); err == nil {
 		db := store.DB().Reader()
 		db.QueryRowContext(ctx, "SELECT count(*) FROM embed_queue").Scan(&out.Upkeep.EmbedQueue)
