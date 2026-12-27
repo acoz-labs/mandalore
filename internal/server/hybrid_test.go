@@ -129,7 +129,8 @@ func TestLookupPastTheHardDeadlineReturnsNothing(t *testing.T) {
 }
 
 // A prompt lookup the deadline cuts off answers nothing, in the hook's
-// shape and in text, and is counted in signet_status (gate on or off) and
+// shape and in text, and is counted in signet_status (with the gate off,
+// where prompt_gate is absent) and
 // logged in a fixed line with nothing of the prompt, session or client
 // (#476). A call whose caller has gone isn't counted.
 func TestPromptCutOffIsCountedAndLoggedWithoutThePrompt(t *testing.T) {
@@ -166,6 +167,14 @@ func TestPromptCutOffIsCountedAndLoggedWithoutThePrompt(t *testing.T) {
 		return mustJSON(t, in)
 	}
 	g.mu.Lock()
+	// A failure below must free the lock before the server's cleanup waits
+	// for its loops, or the package hangs until its timeout.
+	locked := true
+	t.Cleanup(func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	})
 	for _, shape := range []string{"", "text"} {
 		if r := g.call(context.Background(), c, "memory_context", prompt(shape)); r.IsError || textOf(r) != "" {
 			t.Fatalf("shape %q: a cut-off lookup answered %q", shape, textOf(r))
@@ -182,6 +191,7 @@ func TestPromptCutOffIsCountedAndLoggedWithoutThePrompt(t *testing.T) {
 	if st := status(); st.PromptCutOffs != 2 {
 		t.Fatalf("a cancelled call was counted: %d", st.PromptCutOffs)
 	}
+	locked = false
 	g.mu.Unlock()
 	for range 3 {
 		<-finished // each late lookup ran, and its answer was dropped
@@ -192,8 +202,10 @@ func TestPromptCutOffIsCountedAndLoggedWithoutThePrompt(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	want := regexp.MustCompile(`^mandalore: \d{4}/\d\d/\d\d \d\d:\d\d:\d\d memory_context ` + regexp.QuoteMeta(g.config.Slug) + `: a prompt lookup passed the 100ms deadline and returned nothing \([12] since start\)$`)
-	if len(lines) != 2 || !want.MatchString(lines[0]) || !want.MatchString(lines[1]) {
+	want := func(n int) *regexp.Regexp {
+		return regexp.MustCompile(`^mandalore: \d{4}/\d\d/\d\d \d\d:\d\d:\d\d memory_context ` + regexp.QuoteMeta(g.config.Slug) + fmt.Sprintf(`: a prompt lookup passed the 100ms deadline and returned nothing \(%d since start\)$`, n))
+	}
+	if len(lines) != 2 || !want(1).MatchString(lines[0]) || !want(2).MatchString(lines[1]) {
 		t.Fatalf("cut-off log lines:\n%s\nlog:\n%s", strings.Join(lines, "\n"), logs.String())
 	}
 	for _, private := range []string{"zanzibar", "quokka", "Where are", "session-cutoff", "client-cutoff", "claude.ai"} {

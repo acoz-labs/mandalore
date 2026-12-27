@@ -88,6 +88,23 @@ func TestRankingWorkGrowsWithTermsNotWords(t *testing.T) {
 		if b.lookups+b.inflected > 2*(a.lookups+a.inflected)*11/10 {
 			t.Errorf("%s: twice the terms took %d operations against %d", c.name, b.lookups+b.inflected, a.lookups+a.inflected)
 		}
+		// Exactly one lookup for each term and each of its inflections, in
+		// each record: a counter that undercounts fails here.
+		for _, w := range []struct {
+			query string
+			got   int
+		}{{short, a.lookups}, {long, b.lookups}} {
+			want, seen := 0, map[string]bool{}
+			for _, term := range terms(w.query) {
+				if !seen[term] {
+					seen[term] = true
+					want += (1 + len(inflections(term))) * len(c.heads)
+				}
+			}
+			if w.got != want {
+				t.Errorf("%s: %d lookups, want %d", c.name, w.got, want)
+			}
+		}
 		// A few lookups per term and record, however long the records.
 		if per := float64(b.lookups) / float64(100*len(c.heads)); per > 10 {
 			t.Errorf("%s: %.1f lookups per term and record", c.name, per)
@@ -121,6 +138,11 @@ func TestSubjectWorkGrowsLinearlyWithWords(t *testing.T) {
 		if w.lookups == 0 || w.overlap == 0 || w.inflected == 0 || w.pairs == 0 {
 			t.Fatalf("a counter counted nothing: %+v", w)
 		}
+	}
+	// Ten times the words: at least about ten times the overlap lookups,
+	// so a counter that stops counting fails.
+	if wordy.overlap < 5*brief.overlap {
+		t.Errorf("ten times the words took %d overlap lookups against %d", wordy.overlap, brief.overlap)
 	}
 	if brief.pairs != wordy.pairs {
 		t.Fatalf("the pairs checked differ: %d and %d", brief.pairs, wordy.pairs)

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -369,22 +370,54 @@ func speedCount(cov *speedCoverage, p memory.Packet) {
 	}
 }
 
-// speedQueryCount adds the cases that need the query: matches only through
-// an inflection, and lone generic-word matches.
+// speedQueryCount adds the cases that need the query: matches made only
+// through an inflection (no query term among the record's words, one an
+// inflection of one of them), and lone incidental matches on a two-term
+// query with a generic word.
 func speedQueryCount(cov *speedCoverage, query string, p memory.Packet) {
-	terms := strings.Fields(query)
+	terms := speedTerms(query)
 	generic := slices.ContainsFunc(terms, memory.IsGenericWord)
 	for _, r := range p.Current {
-		text := " " + strings.ToLower(strings.Join(strings.FieldsFunc(r.Summary+" "+r.Body, func(c rune) bool {
-			return !(c == '-' || c == '_' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c > utf8.RuneSelf || c >= 'A' && c <= 'Z')
-		}), " ")) + " "
-		if !slices.ContainsFunc(terms, func(t string) bool { return strings.Contains(text, " "+t+" ") }) {
+		words := speedTerms(r.Summary + " " + r.Body)
+		if !slices.ContainsFunc(terms, func(t string) bool { return slices.Contains(words, t) }) &&
+			slices.ContainsFunc(terms, func(t string) bool {
+				return slices.ContainsFunc(words, func(w string) bool { return speedInflected(t, w) || speedInflected(w, t) })
+			}) {
 			cov.inflectionOnly++
 		}
 		if len(terms) == 2 && generic && p.Incidental[r.ID] {
 			cov.genericLone++
 		}
 	}
+}
+
+// speedTerms and speedInflected are memory's tokenizer and inflection
+// fallback as of ba2254d9, kept here so the count needs no unexported code.
+var speedWordPattern = regexp.MustCompile(`[\pL\pN][\pL\pN._-]*`)
+
+func speedTerms(text string) []string {
+	out := speedWordPattern.FindAllString(strings.ToLower(text), -1)
+	for i := range out {
+		out[i] = strings.TrimRight(out[i], ".")
+	}
+	return out
+}
+
+func speedInflected(base, word string) bool {
+	if len(base) < 4 {
+		return false
+	}
+	for _, r := range base + word {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	for _, suffix := range []string{"s", "es", "ed", "ing"} {
+		if word == base+suffix {
+			return true
+		}
+	}
+	return strings.HasSuffix(base, "e") && (word == base+"d" || word == strings.TrimSuffix(base, "e")+"ing")
 }
 
 // TestRecordSpeedGolden writes goldenSpeed from the code it runs in:
