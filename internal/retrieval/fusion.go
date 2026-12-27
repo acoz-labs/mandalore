@@ -96,31 +96,3 @@ func NewerFirst(order []string, newer map[string]string) []string {
 	}
 	return out
 }
-
-// JoinAfter joins two rankings of one query (#473): typed up to and
-// including last, then main, then what is left of typed, each ID once. With
-// last empty, or not in typed, main comes first. Everything up to last
-// keeps the place typed gives it.
-func JoinAfter(typed, main []string, last string) []string {
-	out := make([]string, 0, len(typed)+len(main))
-	seen := map[string]bool{}
-	add := func(ids []string) {
-		for _, id := range ids {
-			if !seen[id] {
-				seen[id] = true
-				out = append(out, id)
-			}
-		}
-	}
-	if last != "" {
-		for i, id := range typed {
-			if id == last {
-				add(typed[:i+1])
-				break
-			}
-		}
-	}
-	add(main)
-	add(typed)
-	return out
-}

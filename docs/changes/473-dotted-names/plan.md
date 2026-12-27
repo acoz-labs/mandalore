@@ -257,7 +257,7 @@ and a test shows it gets no wider.
 
 - **The rule** (`internal/memory/main_part.go`, new): the main part of a word,
   and the map from query word to main part that both rankers take.
-- **The join** (`internal/retrieval`): one function that both `search` and compile
+- **The join** (`internal/memory/main_part.go`): one function that both `search` and compile
   use.
 - **In-memory ranker** (`internal/memory/memory.go`): words on `Query` that aren't
   matched against identifiers. Scoring doesn't change otherwise.

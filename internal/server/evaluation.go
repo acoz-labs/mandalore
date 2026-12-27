@@ -258,9 +258,9 @@ func searchRecords(m *memory.Service, vectors func(query string, allow func(stri
 		}
 	}
 	if len(vector) > 0 {
-		out.ids = firstIDs(retrieval.JoinAfter(typed, main, last), limit)
+		out.ids = firstIDs(memory.JoinAfter(typed, main, last), limit)
 	} else {
-		out.ids = firstIDs(retrieval.JoinAfter(today.ids[:kept], fitted, last), limit)
+		out.ids = firstIDs(memory.JoinAfter(today.ids[:kept], fitted, last), limit)
 	}
 	return out, nil
 }
@@ -274,7 +274,7 @@ func joinPackets(typed, main memory.Packet, last string) memory.Packet {
 		byID[r.RecordID] = r
 	}
 	out.Current = nil
-	for _, id := range retrieval.JoinAfter(revisionOwners(typed.Current), revisionOwners(main.Current), last) {
+	for _, id := range memory.JoinAfter(revisionOwners(typed.Current), revisionOwners(main.Current), last) {
 		out.Current = append(out.Current, byID[id])
 	}
 	out.Conflicts = slices.Clone(typed.Conflicts)

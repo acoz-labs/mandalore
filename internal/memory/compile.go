@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 )
 
@@ -578,7 +577,7 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 					last = id
 				}
 			}
-			joined := retrieval.JoinAfter(ranked, main, last)
+			joined := JoinAfter(ranked, main, last)
 			if lead, scope, err = s.compileSeeds(g, in, joined[:min(len(joined), compileQuerySeeds)]); err != nil {
 				return err
 			}
@@ -706,7 +705,7 @@ func (s *Service) queryRanking(g compileState, in CompileInput, textOnly map[str
 			}
 			first := recordsOf(g, best)
 			seeds = min(len(first), compileQuerySeeds)
-			return retrieval.JoinAfter(nil, append(first[:seeds], recordsOf(g, pieces)...), ""), nil
+			return JoinAfter(nil, append(first[:seeds], recordsOf(g, pieces)...), ""), nil
 		})
 		return ranked, seeds, err
 	}
