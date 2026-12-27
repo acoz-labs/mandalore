@@ -329,6 +329,7 @@ time in a worktree of their own.
 | No main part, no change | `TestCompileSeedsOnlyFromTheBestPieces`: with no scope, only records of the best 50 pieces seed a compile, as on main | seed from the longer read |
 | 1 Beside common words | `TestMainPartAheadOfFunctionWords`: "what is the plan for quillmarsh.net" | append main-part matches after all of today's list |
 | 1 Conflicts | `TestMainPartConflictShown`, and today's scores unchanged by it | drop them; add them to today's statistics |
+| 2 Conflicts and the budget | `TestMainPartConflictPackedAfterWholeName`: at every budget where today's search shows the whole-name record, it is still shown | pack main-part conflicts ahead of whole-name records |
 | 3 Endings never match | `TestDottedNameFindsMainPart`: `examplename.net` doesn't find "Fishing net"; bare "net" does | look up every label |
 | 4 Versions, addresses, IDs | `TestVersionsAndIDsStayWhole`: `4.0.1`, `v4.0.1`, `10.0.0.1`, a record ID, `2026.md`, `release-4.0.1.md`, with records holding "2026" and "release-4"; compile's "4.0" results are the same set as main's | drop the letter check |
 | 4 Identifiers | `TestMainPartIsNoIdentifierHit`: `orchard.dev`, scope "orchard", in both rankers | match main parts against identifiers |

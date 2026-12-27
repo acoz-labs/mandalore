@@ -582,6 +582,13 @@ a further whole-name record, and main-part matches then come after that one.
   isn't an exact hit on a scope named `orchard`.
 - With an embedder, the prompt is embedded once, as typed, and fused with each
   ranking before they are joined.
+- A record that holds only a longer name isn't protected in `search`. For
+  `examplename.com`, a record holding only `app.examplename.com` matches neither
+  the whole name nor the main part by keyword, because a dotted name is one word
+  there. Only meaning search finds it. Records that say just "Examplename" can
+  then rank above it, or push it out of the results. In `memory_compile`, whose
+  index splits names at the dots, that record counts as holding the whole name
+  and keeps its place.
 - A newer decision that matches only by the main part comes after the older one
   that holds the whole name.
 - If `memory_compile`'s longer header would cut, drop or move down a whole-name
