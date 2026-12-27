@@ -132,12 +132,14 @@ Document any required deviation in `docs/development.md`.
   run (`internal/distribution/publish.go`), and each run first downloads
   again every file already on the draft to verify it, so under heavy load or
   on a slow link it can stop mid-upload: 4.1.0 took three runs at a load
-  average above 290 (#484). A stopped run leaves a draft and no tag. Check
-  that no `v<version>` tag exists and that only that draft claims it, then
-  rerun with the same identity: the publisher refuses a second release
-  claiming the tag, a draft of another identity and a tag on another commit,
-  verifies the uploaded files and adds only the missing ones, replacing
-  nothing.
+  average above 290 (#484). A run stopped mid-upload leaves a draft and no
+  tag; one stopped in its final checks may already have published, so read
+  the release's live state first. Check that no `v<version>` tag exists and
+  that only that draft claims it, then rerun with the same identity: the
+  publisher refuses a second release claiming the tag, a draft of another
+  identity and a tag on another commit, verifies the uploaded files and adds
+  only the missing ones, replacing nothing. It refuses an asset left
+  incomplete by an interrupted upload rather than resume past it.
 - A release script run through the release secrets wrapper writes the
   publisher's receipt to a file, because the release secrets wrapper
   swallows the wrapped command's stdout. On 2.1.2 the receipt was lost that
