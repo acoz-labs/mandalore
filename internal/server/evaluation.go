@@ -146,11 +146,12 @@ func (e evalEngine) PromptSignals(prompt string) (retrieval.Signals, bool, error
 }
 
 // hybridSearch ranks record IDs for an explicit search in one scope, at
-// most limit. Callers apply budget to what they return. Without meaning search it is 2.x's recall exactly (its own
-// limit and byte budget); with it, 2.x's whole ranking in the scope is the
-// keyword list, fused with meaning search's by reciprocal rank fusion,
-// then the newer of two records on one subject goes just ahead of the older
-// (retrieval.NewerFirst), as 2.5 does.
+// most limit. Callers apply budget to what they return. Without meaning
+// search it is 2.x's recall exactly (its own limit and byte budget); with
+// it, 2.x's whole ranking in the scope is the keyword list, fused with
+// meaning search's by reciprocal rank fusion, then the newer of two records
+// on one subject goes just ahead of the older (retrieval.NewerFirst), as
+// 2.5 does. A query with a dotted name is ranked twice (searchRecords).
 func hybridSearch(m *memory.Service, vectors func(query string, allow func(string) bool) []string, query string, scope memory.Scope, limit, budget int) ([]string, error) {
 	return hybridSearchIn(m, vectors, query, &scope, limit, budget)
 }
@@ -158,7 +159,11 @@ func hybridSearch(m *memory.Service, vectors func(query string, allow func(strin
 // hybridSearchIn is hybridSearch in one scope, or in every scope ranked
 // together when scope is nil (search's all_scopes, #393).
 func hybridSearchIn(m *memory.Service, vectors func(query string, allow func(string) bool) []string, query string, scope *memory.Scope, limit, budget int) ([]string, error) {
-	a, err := searchRecords(m, vectors, query, scope, limit, budget, func(a recordAnswer) ([]string, error) { return a.ids, nil })
+	a, err := searchRecords(m, vectors, query, scope, limit, budget, func(a recordAnswer) ([]string, error) {
+		out := newSearchResult(m)
+		err := out.packRecords(m, a, scope, limit, budget)
+		return hitIDs(out.Records), err
+	})
 	return a.ids, err
 }
 
@@ -241,6 +246,9 @@ func searchRecords(m *memory.Service, vectors func(query string, allow func(stri
 		joined.Conflicts = both.Typed.Conflicts
 	}
 	out := recordAnswer{packet: m.PackRecall(joined, limit, budget), kept: kept}
+	fitted := hitIDs(out.packet.Current)
+	// The kept records' hits: a longer count can cost packet the last.
+	out.packet.Current = append(out.packet.Current, today.packet.Current...)
 	if last != "" || len(out.packet.Conflicts) < len(today.packet.Conflicts) {
 		out.packet.Conflicts = today.packet.Conflicts
 	}
@@ -252,7 +260,7 @@ func searchRecords(m *memory.Service, vectors func(query string, allow func(stri
 	if len(vector) > 0 {
 		out.ids = firstIDs(retrieval.JoinAfter(typed, main, last), limit)
 	} else {
-		out.ids = firstIDs(retrieval.JoinAfter(today.ids[:kept], hitIDs(out.packet.Current), last), limit)
+		out.ids = firstIDs(retrieval.JoinAfter(today.ids[:kept], fitted, last), limit)
 	}
 	return out, nil
 }

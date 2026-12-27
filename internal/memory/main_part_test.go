@@ -142,11 +142,11 @@ func todayCompile(t testing.TB, s *Service, in CompileInput) renderedCompile {
 	}
 	var out renderedCompile
 	if err := s.store.withGraph(func(g compileState) error {
-		ranked, err := s.queryRanking(g, in, nil)
+		ranked, n, err := s.queryRanking(g, in, nil)
 		if err != nil {
 			return err
 		}
-		lead, scope, err := s.compileSeeds(g, in, ranked)
+		lead, scope, err := s.compileSeeds(g, in, ranked[:n])
 		if err != nil {
 			return err
 		}
@@ -483,4 +483,30 @@ func nameQuery(rng *rand.Rand) string {
 		return "copper kettle"
 	}
 	return strings.Join(out, " ")
+}
+
+// With no scope, only the records of the best 50 pieces seed a compile,
+// however few they are: one record's 50 conflicting heads leave the others
+// to the backfill.
+func TestCompileSeedsOnlyFromTheBestPieces(t *testing.T) {
+	g := newGraph(t)
+	contested := bulk(t, g.Service, []Write{{Summary: "Kettle", Body: "Kettle."}})[0]
+	bulk(t, g.Service, repeated(10, Write{Summary: "Shelf", Body: longNote("the kettle", 60)}))
+	records, err := g.RecallableRecordsAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := records[contested]
+	for range 50 {
+		fork(t, g.Service, first, "Kettle")
+	}
+	if err := g.store.withGraph(func(st compileState) error {
+		ranked, seeds, err := g.queryRanking(st, CompileInput{Query: "kettle"}, nil)
+		if len(ranked) != 11 || ranked[0] != contested || seeds != 1 {
+			t.Errorf("%d records, %d seeds, want 11 and 1", len(ranked), seeds)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

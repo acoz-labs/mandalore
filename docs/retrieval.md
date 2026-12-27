@@ -587,7 +587,7 @@ a further whole-name record, and main-part matches then come after that one.
 - If `memory_compile`'s longer header would cut, drop or move down a whole-name
   record, it gives the answer it would have given without main parts.
 - As with any other match, more records leave less of `search`'s byte budget
-  for adopted items.
+  for the classes after them (journal, attachments, chain codes, adopted items).
 
 ## 3.0 search index
 

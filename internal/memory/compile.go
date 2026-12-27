@@ -540,7 +540,7 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 		return out, errors.New("memory_compile needs a SQLite signet")
 	}
 	err := s.store.withGraph(func(g compileState) error {
-		ranked, err := s.queryRanking(g, in, nil)
+		ranked, seeds, err := s.queryRanking(g, in, nil)
 		if err != nil {
 			return err
 		}
@@ -548,7 +548,7 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 		if err != nil {
 			return err
 		}
-		lead, scope, err := s.compileSeeds(g, in, ranked)
+		lead, scope, err := s.compileSeeds(g, in, ranked[:seeds])
 		if err != nil {
 			return err
 		}
@@ -579,7 +579,7 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 				}
 			}
 			joined := retrieval.JoinAfter(ranked, main, last)
-			if lead, scope, err = s.compileSeeds(g, in, joined); err != nil {
+			if lead, scope, err = s.compileSeeds(g, in, joined[:min(len(joined), compileQuerySeeds)]); err != nil {
 				return err
 			}
 			if t, err = s.compileTiers(q, g, in, lead, scope, joined, hops, edges); err != nil {
@@ -604,9 +604,8 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 // project-state records at 1.0 and its 5 newest other records at 0.7. A
 // record from several in one tier keeps its best.
 //
-// The query's records are the first compileQuerySeeds of ranked, the
-// compile's ranking (queryRanking).
-func (s *Service) compileSeeds(g compileState, in CompileInput, ranked []string) (lead, scope map[string]float64, err error) {
+// The query's records are best, at most compileQuerySeeds.
+func (s *Service) compileSeeds(g compileState, in CompileInput, best []string) (lead, scope map[string]float64, err error) {
 	lead, scope = map[string]float64{}, map[string]float64{}
 	seeds := lead
 	add := func(id string, score float64) { seeds[id] = max(seeds[id], score) }
@@ -620,7 +619,7 @@ func (s *Service) compileSeeds(g compileState, in CompileInput, ranked []string)
 		add(id, 1.0)
 	}
 	if strings.TrimSpace(in.Query) != "" {
-		for i, id := range ranked[:min(len(ranked), compileQuerySeeds)] {
+		for i, id := range best {
 			add(id, 1.0-0.1*float64(i))
 		}
 	}
@@ -671,8 +670,8 @@ func recordsOf(g compileState, pieces []searchindex.Hit) []string {
 var compileRerank = 100
 
 // queryRanking is a compile's full-text ranking of its query, nil without
-// one. The query seeds are its first compileQuerySeeds records and the
-// backfill walks the rest. textOnly are the query's words that never match
+// one. The query seeds are its first seeds records, at most
+// compileQuerySeeds, and the backfill walks the rest. textOnly are the query's words that never match
 // identifiers (searchindex.Filter.TextOnly).
 //
 // With no scope it is the records of the query's best KeywordLimit pieces,
@@ -687,14 +686,14 @@ var compileRerank = 100
 // today the index's scope and graph placement agree, so that adds nothing,
 // but the partition doesn't depend on it. Its best compileRerank records
 // are then reordered by search's keyword ranker over those records alone.
-func (s *Service) queryRanking(g compileState, in CompileInput, textOnly map[string]bool) ([]string, error) {
+func (s *Service) queryRanking(g compileState, in CompileInput, textOnly map[string]bool) (ranked []string, seeds int, err error) {
 	if strings.TrimSpace(in.Query) == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
 	work.queryRankings.Add(1)
 	record := []string{searchindex.ClassRecord}
 	if in.Scope == nil {
-		return readTx(s.store.db, func(q querier) ([]string, error) {
+		ranked, err = readTx(s.store.db, func(q querier) ([]string, error) {
 			filter := searchindex.Filter{Classes: record, AllScopes: true, TextOnly: textOnly, Limit: searchindex.KeywordLimit}
 			best, err := searchindex.Keyword(bg, q, in.Query, filter)
 			if err != nil {
@@ -705,12 +704,14 @@ func (s *Service) queryRanking(g compileState, in CompileInput, textOnly map[str
 			if err != nil {
 				return nil, err
 			}
-			seeds := recordsOf(g, best)
-			return retrieval.JoinAfter(nil, append(seeds[:min(len(seeds), compileQuerySeeds)], recordsOf(g, pieces)...), ""), nil
+			first := recordsOf(g, best)
+			seeds = min(len(first), compileQuerySeeds)
+			return retrieval.JoinAfter(nil, append(first[:seeds], recordsOf(g, pieces)...), ""), nil
 		})
+		return ranked, seeds, err
 	}
 	scope := *in.Scope
-	return readTx(s.store.db, func(q querier) ([]string, error) {
+	ranked, err = readTx(s.store.db, func(q querier) ([]string, error) {
 		inside, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, Scopes: []string{scopeKey(scope)}, Unscoped: true, TextOnly: textOnly, Limit: compileBackfillPieces})
 		if err != nil {
 			return nil, err
@@ -739,6 +740,7 @@ func (s *Service) queryRanking(g compileState, in CompileInput, textOnly map[str
 		sort.SliceStable(mine, func(i, j int) bool { return searchindex.Before(mine[i], mine[j]) })
 		return append(s.rerank(g, in.Query, textOnly, scope, recordsOf(g, mine)), recordsOf(g, theirs)...), nil
 	})
+	return ranked, min(len(ranked), compileQuerySeeds), err
 }
 
 // mainPartRanking is queryRanking with the query's dotted names replaced
@@ -762,7 +764,7 @@ func (s *Service) mainPartRanking(g compileState, in CompileInput) (ranked, name
 		return nil, nil, err
 	}
 	in.Query = mq.text
-	ranked, err = s.queryRanking(g, in, mq.parts)
+	ranked, _, err = s.queryRanking(g, in, mq.parts)
 	return ranked, mq.names, err
 }
 

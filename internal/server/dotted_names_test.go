@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
@@ -386,4 +387,48 @@ func TestAdoptedSearchIgnoresMainParts(t *testing.T) {
 			t.Errorf("%q: %d adopted items, want %d", query, len(hits), want)
 		}
 	}
+}
+
+// At every budget a whole-name record with a revision not yet in effect is
+// shown whenever today's search shows it: the longer count of a joined
+// ranking costs it nothing.
+func TestWholeNameWithAPendingRevision(t *testing.T) {
+	var whole string
+	m := migratedService(t, func(old *memory.Service) {
+		r, err := old.Remember(memory.Write{Kind: "fact", Summary: "Hosting renewals", Body: note("crowdname.net", 40), Basis: "observation", Reason: "Synthetic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole = r.RecordID
+		r.Supersedes, r.EffectiveFrom = []string{r.ID}, time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339Nano)
+		writeFork(t, old.Root(), r, "Renewal for crowdname.net moves to June.")
+	})
+	rememberAll(t, m, copies(150, synthWrite("Crowdname", "Crowdname is live."))...)
+	m.CacheReads()
+	if r, err := m.RecallableRecordsAll(); err != nil || r[whole].ID != "" {
+		t.Fatalf("setup: the record has no pending revision: %v", err)
+	}
+	scope := &memory.Scope{Kind: "signet", ID: m.ID()}
+	first := 0
+	for budget := 1024; budget < 1500; budget++ {
+		out := newSearchResult(m)
+		if err := out.packRecords(m, plainAnswer(t, m, nil, "crowdname.net", scope, 10, budget), scope, 10, budget); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Records) == 0 {
+			continue
+		}
+		if first == 0 {
+			first = budget
+		}
+		in := limited("crowdname.net", 10)
+		in.BudgetBytes = &budget
+		if got := hitIDs(searchTool(t, m, in).Records); len(got) == 0 || got[0] != whole {
+			t.Fatalf("budget %d: %v, want %s first", budget, got, whole)
+		}
+		if budget > first+20 {
+			return
+		}
+	}
+	t.Fatal("no budget just fits the record")
 }

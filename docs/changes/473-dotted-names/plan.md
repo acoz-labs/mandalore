@@ -139,7 +139,7 @@ twice, and the two lists are joined:
    main part, ranked as if the user had typed that.
 3. **The answer** is today's list up to and including the last whole-name record
    that today's answer *shows*, after its limit and byte budget, then the
-   main-part list, without repeats.
+   main-part list, then what is left of today's, without repeats.
 
 If today's answer shows no whole-name record, the answer is the main-part list.
 If no record holds a main part, it is today's list. A query with no main part is
@@ -261,8 +261,8 @@ and a test shows it gets no wider.
   use.
 - **In-memory ranker** (`internal/memory/memory.go`): words on `Query` that aren't
   matched against identifiers. Scoring doesn't change otherwise.
-- **Entry points** (`internal/memory/service.go`): a new `SearchRecords` ranks
-  twice, joins and packs, for one scope or all. `Recall`, `RecallScope`,
+- **Entry points** (`internal/memory/service.go`): a new `RecallMainParts`
+  ranks twice over one read, and `PackRecall` fits a ranking as `Recall` does. `Recall`, `RecallScope`,
   `RecallScopeEvery` and `RecallAllNamed` keep today's behaviour.
 - **Full-text ranker** (`internal/searchindex/keyword.go`): the same exception for
   identifiers, on `Filter`. Its reads, limits and order don't change.
@@ -270,8 +270,8 @@ and a test shows it gets no wider.
   the backfill and the in-scope ranking, joined before seeds are chosen; and the
   fall back to today's answer.
 - **Server** (`internal/server/tools3.go`, `evaluation.go`): `search` and the
-  evaluation use `SearchRecords`, and join after fusion when there is an
-  embedder.
+  evaluation share `searchRecords`, which joins, after fusion when there is an
+  embedder, and packs.
 - **Recording** (`bin/context-golden-4.1.0`, new, and its file in
   `internal/server/testdata`): `memory_context`'s answers to dotted-name prompts
   from v4.1.0's own code.
@@ -325,12 +325,14 @@ time in a worktree of their own.
 | 2 Shown, not ranked | `TestCutIsTheLastWholeNameShown`: a whole-name record below the limit doesn't hold main-part matches back; the same query at limits 10 and 50 keeps every shown one in place | cut at the last one ranked |
 | 2 Any query | `TestWholeNamePlacesNeverMove`: random signets and queries, `search` with and without an embedder, one scope and all, at small budgets; `TestCompileWholeNamePlacesNeverMove` does the same for compile | join before fusion |
 | 2 Newer decision | `TestWholeNameAheadOfNewerDecision` | pair after the join |
+| 2 Pending revision | `TestWholeNameWithAPendingRevision`: a whole-name record with a revision not yet in effect, at every budget near its size | take the hits from the joined ranking only |
+| No main part, no change | `TestCompileSeedsOnlyFromTheBestPieces`: with no scope, only records of the best 50 pieces seed a compile, as on main | seed from the longer read |
 | 1 Beside common words | `TestMainPartAheadOfFunctionWords`: "what is the plan for quillmarsh.net" | append main-part matches after all of today's list |
 | 1 Conflicts | `TestMainPartConflictShown`, and today's scores unchanged by it | drop them; add them to today's statistics |
-| 3 Endings never match | `TestEndingsNeverMatch`: `examplename.net` doesn't find "Fishing net"; bare "net" and "go" as today | look up every label |
+| 3 Endings never match | `TestDottedNameFindsMainPart`: `examplename.net` doesn't find "Fishing net"; bare "net" does | look up every label |
 | 4 Versions, addresses, IDs | `TestVersionsAndIDsStayWhole`: `4.0.1`, `v4.0.1`, `10.0.0.1`, a record ID, `2026.md`, `release-4.0.1.md`, with records holding "2026" and "release-4"; compile's "4.0" results are the same set as main's | drop the letter check |
 | 4 Identifiers | `TestMainPartIsNoIdentifierHit`: `orchard.dev`, scope "orchard", in both rankers | match main parts against identifiers |
-| 1 Shared hosts | `TestSharedHostsHaveNoMainPart`: `mosslantern.github.io` and `mosslantern.pages.dev` don't find "GitHub token rotation" or "Pages" | list `io`; accept longer names under `dev` |
+| 1 Shared hosts | `TestDottedNameFindsMainPart` and `TestMainPart`: `mosslantern.github.io` and `mosslantern.pages.dev` don't find "GitHub token rotation" or "Pages" | list `io`; accept longer names under `dev` |
 | 5 Other joiners | `TestOtherJoinersUnchanged`: hyphen, underscore, slash, `@` | split on hyphens |
 | 1 Same as the bare word | `TestDottedNameSearchesAsBareWord`: `search` gives the same records in the same order when none holds the whole name and no scope is named for the bare word | leave the main part out |
 | 6 `memory_context` unchanged | `TestContextDottedNamesUnchangedFrom410`: generic and distinctive names, bare and in sentences, against the v4.1.0 recording, with the gate off, on and fallen back. Its records hold the main parts and not the whole names, so a leak shows | use the main-part list in `RecallAllNamed` |
