@@ -125,10 +125,10 @@ results.
 "two-factor" on "factor", which #227 and #232 guard against. Slash and `@`
 already split words, so only the dotted name beside them gains a match.
 
-### 2. Ranking: two rankings, joined after the last whole-name record
+### 2. Ranking: two rankings, joined after the last whole-name record shown
 
-**The guarantee (acceptance 2).** A record holding a whole name from the query is
-never pushed down or out by a main-part match, across scopes and across several
+**The guarantee (acceptance 2).** A record that holds a whole name from the query
+and that today's answer shows is never pushed down or out by a main-part match, across scopes and across several
 dotted names.
 
 Main-part scores never enter today's ranking. A query with a main part is ranked
@@ -137,12 +137,30 @@ twice, and the two lists are joined:
 1. **Today's list:** the query as typed, exactly as now.
 2. **The main-part list:** the same query with each dotted name replaced by its
    main part, ranked as if the user had typed that.
-3. **The answer** is today's list up to and including its last whole-name record,
-   then the main-part list, without repeats.
+3. **The answer** is today's list up to and including the last whole-name record
+   that today's answer *shows*, after its limit and byte budget, then the
+   main-part list, without repeats.
 
-If today's list has no whole-name record, the answer is the main-part list. If no
-record holds a main part, it is today's list. A query with no main part is ranked
-once, as now.
+If today's answer shows no whole-name record, the answer is the main-part list.
+If no record holds a main part, it is today's list. A query with no main part is
+ranked once, as now.
+
+The cut is the last one shown, not the last one ranked, because protecting a
+place nobody sees costs answers. In the review's 100 longer queries whose whole
+name sat in a long note, `search` showed the main-part record in 50 with the cut
+at the last one ranked and in all 100 with this one, and no shown whole-name
+record moved.
+
+**A different limit or budget** can move the cut. A larger one may show a further
+whole-name record, and main-part matches then follow that one, so a main-part
+match can sit lower at limit 50 than at limit 10. A shorter answer is therefore
+not always the start of a longer one. The guarantee holds at each limit and
+budget on its own.
+
+**In compile** a record is shown if it appears in full or as a summary line, so
+today's answer is built first. This cut hasn't been tried there. If it moves or
+drops a shown whole-name record, compile uses the last one ranked instead, and I
+update this plan.
 
 *Whole-name record* means one that holds any of the query's dotted names in full.
 In the in-memory ranker that is a word lookup. In compile it is whatever the
@@ -157,20 +175,26 @@ full-text index finds for the whole names alone.
   "the".
 - *`main.go` in another scope:* compile joins its complete rankings, across
   scopes, so 40 in-scope "main" records follow the `main.go` record.
+- *Compile without a scope:* today a 50-hit read picks the five seeds and a
+  1,000-hit read fills the rest. For a query with a main part, both come from the
+  one joined 1,000-hit list. Joined separately, a whole-name record ranked 61st
+  isn't seen when seeds are picked, and it fell to 64th.
 
 I checked the first two, the newer/older case below and the 260-record crowd by
 joining main's own rankings in a throwaway test. In 400 random queries, none of
 532 whole-name places moved, with keyword ranking alone or with simulated
-meaning ranks. Compile's join hasn't been run.
+meaning ranks. The reviewer's prototype confirmed these through the tools.
 
 **What it costs:**
 
 - A main-part match comes after everything today's ranking puts above the last
-  whole-name record. If that record ranks low, as in a long query that names it
-  in passing, the main-part match can miss the answer.
-- After the last whole-name record, today's results can be reordered or pushed
-  out. The earlier promise that they stay an unchanged prefix is dropped.
-- Such a query is ranked twice.
+  whole-name record shown. If that record is near the end of the answer, the
+  main-part match can miss it.
+- After that record, today's results can be reordered or pushed out.
+- Such a query is ranked twice, which roughly doubles its time (the reviewer's
+  prototype: `search` 158 to 319 ms, compile 78 to 168 ms, on a busy machine).
+  The two rankings share what is simple to share: the loaded records, their word
+  index, and one embedding of the query as typed.
 
 **One exception to "as if typed".** The main part isn't matched against
 identifiers, so `orchard.dev` is not an exact hit on a scope named "orchard".
@@ -190,12 +214,13 @@ don't change.
 first:
 
 - `search` packs today's conflicts and today's list up to the last whole-name
-  record exactly as now, then the main-part conflicts, then the rest. With an
+  record shown exactly as now, then the main-part conflicts, then the rest. With an
   embedder, the join happens after fusion and pairing, so meaning ranks can't
   lift a main-part match over a whole-name record.
 - `memory_compile` sizes its header for the total number of records, and a longer
   total can take a few bytes from the last one shown. If a whole-name record
-  shown in today's answer would be cut or lost, compile returns today's answer.
+  shown in today's answer would be cut, lost or moved down, compile returns
+  today's answer.
 
 **Generic names match here too.** `search` for `main.go` can list a record about
 "Main street", below any record that holds "main.go". The ruling accepts this:
@@ -210,8 +235,9 @@ name, and the one record that says "example" is in another scope, so no record
 gains a match. "Next.js" is also searched, and `js` isn't an
 ending. If a recording does differ, I stop and report it; no recording is edited
 or skipped. The reviewer's first prototype, with only the issue's seven endings,
-kept the evaluation and the pinned 4.0.2 and gate answers unchanged. This longer
-list hasn't been run yet. `memory_context`'s recordings don't depend on it.
+kept the evaluation and the pinned 4.0.2 and gate answers unchanged. With this
+list, the evaluation, the pinned 4.0.2 and gate answers and the speed corpus all
+pass on the reviewer's later prototype; adding `js` fails the evaluation. `memory_context`'s recordings don't depend on it.
 
 ### Every caller
 
@@ -270,7 +296,7 @@ and a test shows it gets no wider.
 
 ## Risks
 
-- **Reordered search results.** With no whole-name record, or after the last one,
+- **Reordered search results.** With no whole-name record shown, or after the last,
   a record with the main part can pass one that matches another word. That is the
   bare word's behaviour.
 - **Unrelated results for generic names.** `search` and `memory_compile` list
@@ -292,10 +318,13 @@ time in a worktree of their own.
 | 1 Main part matches | `TestDottedNameFindsMainPart`: `search` (one scope and all) and `memory_compile`, through a started server | turn the opt-in off |
 | 1, 4 The rule's table | `TestMainPart` | drop the letter check: `2026.md` and `release-4.0.1.md` gain one |
 | 2 Whole name first | `TestWholeNameFirstInACrowd`: one long record with `crowdname.net`, 260 short ones with "Crowdname", 900 unrelated | answer with the main-part list alone; and, separately, score the main part at the inflection weight in today's list |
-| 2 Candidate limit | `TestKeywordKeepsWholeNameInACrowd`: the same crowd in compile | order by the main part before the `LIMIT` |
+| 2 Candidate limit | `TestKeywordKeepsWholeNameInACrowd`: the same crowd in compile; the whole-name record is first and "Crowdname" records follow it | use the main-part list alone |
 | 2 Several names | `TestWholeNameKeptAcrossNames`: `twinname.com or twinname.net` | choose the last whole-name record from the first name only |
-| 2 Across scopes | `TestCompileKeepsWholeNameFromAnotherScope`: `main.go` elsewhere, 40 "main" records in scope | join each scope group on its own |
-| 2 Any query | `TestWholeNamePlacesNeverMove`: random signets and queries, `search` with and without an embedder, one scope and all, and compile, at small budgets | join before fusion; skip compile's fall back |
+| 2 Across scopes | `TestCompileKeepsWholeNameFromAnotherScope`: `main.go` elsewhere, 40 "main" records in scope; it is first and "main" records follow it | join each scope group on its own |
+| 2 Compile without a scope | `TestCompileSeedsComeFromTheJoinedList`: `copper kettle tidewell.net`, the whole-name record ranked 61st, 3 "Tidewell" records after it | join the 50-hit read on its own |
+| 2 Compile's fall back | `TestCompileFallsBackWhenTheHeaderGrows`: a fixed signet and budget, found by stepping the budget a byte at a time | skip the fall back |
+| 2 Shown, not ranked | `TestCutIsTheLastWholeNameShown`: a whole-name record below the limit doesn't hold main-part matches back; the same query at limits 10 and 50 keeps every shown one in place | cut at the last one ranked |
+| 2 Any query | `TestWholeNamePlacesNeverMove`: random signets and queries, `search` with and without an embedder, one scope and all, and compile, at small budgets | join before fusion |
 | 2 Newer decision | `TestWholeNameAheadOfNewerDecision` | pair after the join |
 | 1 Beside common words | `TestMainPartAheadOfFunctionWords`: "what is the plan for quillmarsh.net" | append main-part matches after all of today's list |
 | 1 Conflicts | `TestMainPartConflictShown`, and today's scores unchanged by it | drop them; add them to today's statistics |
@@ -332,7 +361,9 @@ identical on the branch, not only no worse.
 
 **Latency.** `TestPromptLatencyAtTheLimit` on main and branch, alone on a quiet
 machine (`--exclusive`), as p50 and p95 with the load average. I also
-time `search` and `memory_compile` with a 2,048-byte query made of dotted names.
+time `search` and `memory_compile` on both, with one dotted name in a sentence and
+with a 2,048-byte query made of dotted names. The PR reports both timings. A test
+counts rankings: a query with no main part takes exactly one.
 
 **The PR body** carries the before-and-after table for the issue's examples on
 all three surfaces (`memory_context`'s is unchanged), the joiner decision, and
