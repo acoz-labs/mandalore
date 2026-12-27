@@ -128,8 +128,8 @@ already split words, so only the dotted name beside them gains a match.
 ### 2. Ranking: two rankings, joined after the last whole-name record shown
 
 **The guarantee (acceptance 2).** A record that holds a whole name from the query
-and that today's answer shows is never pushed down or out by a main-part match, across scopes and across several
-dotted names.
+and that today's answer shows is never pushed down or out by a main-part match,
+across scopes and across several dotted names.
 
 Main-part scores never enter today's ranking. A query with a main part is ranked
 twice, and the two lists are joined:
@@ -146,8 +146,8 @@ If no record holds a main part, it is today's list. A query with no main part is
 ranked once, as now.
 
 The cut is the last one shown, not the last one ranked, because protecting a
-place nobody sees costs answers. In the review's 100 longer queries whose whole
-name sat in a long note, `search` showed the main-part record in 50 with the cut
+place nobody sees costs answers. In the review's 100 queries whose whole name
+sat in a long note, `search` showed the main-part record in 50 with the cut
 at the last one ranked and in all 100 with this one, and no shown whole-name
 record moved.
 
