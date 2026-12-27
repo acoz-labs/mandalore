@@ -149,7 +149,7 @@ A throwaway prototype of the three changes below brought a 2,048-byte prompt to
 3. **Generated corpus against main.** `bin/context-golden-476` runs main's code
    (ba2254d9) in a temporary worktree, over a generated synthetic signet. The
    driver test file is copied in unchanged and uses only code main has.
-   - **Corpus:** about 400 records and 400 prompts, from a few bytes up to
+   - **Corpus:** 400 records and 310 prompts, from a few bytes up to
      2,400 bytes. It has inflected forms, punctuation, capitalised names,
      questions and non-ASCII words. It also has duplicate records, which tie
      exactly, and decision and preference families on one subject, some told
