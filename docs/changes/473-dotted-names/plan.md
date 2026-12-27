@@ -1,4 +1,4 @@
-# Plan: a dotted name also matches its main part
+# Plan: in search and compile, a dotted name also matches its main part
 
 > **No schema change and no re-index.** The main part is worked out from the
 > query only. The full-text index already stores a dotted name's words
@@ -13,12 +13,10 @@ A query for `examplename.net` will also find records that say only
 "examplename", in record search and `memory_compile`. A record holding the
 whole name still comes first.
 
-Per-prompt recall (`memory_context`) is conditional. The requester's
-[second ruling](https://github.com/acoz-labs/mandalore/issues/473#issuecomment-8130279028)
-lets it join only with the meaning gate on, and only if a measurement passes.
-It has its own section below, "`memory_context` (conditional)", its own step in
-the order of work and one row in the table of callers. If the measurement fails,
-those are cut back to "unchanged" and the rest of the plan stands.
+Per-prompt recall (`memory_context`) doesn't change. The requester's stop rule
+left it out after a measurement: with the meaning gate on, 49.7% of generic-name
+prompts that get nothing on 4.1.0 newly got an unrelated record, against a limit
+of 2% ([figures](https://github.com/acoz-labs/mandalore/issues/473#issuecomment-8130667654)).
 
 ### Why today's rule exists, and why it can change
 
@@ -35,11 +33,11 @@ matching fragments".
   by a piece of an ID".
 - **What it protects.** Versions, addresses and IDs from matching by a piece;
   exact matches from being outranked; and per-prompt recall from file names in
-  coding questions, which is why `memory_context` is treated apart. #227's
+  coding questions, which is why `memory_context` stays as it is. #227's
   evaluation holds such prompts on purpose ("How do I read a config.toml file in
   Rust?").
 
-None of this needs names to stay whole. The change keeps all three protections,
+None of this needs names to stay whole in an explicit search. The change keeps all three protections,
 and keeps the test above unedited: a bare word still doesn't match a longer
 dotted name in `search`.
 
@@ -61,7 +59,7 @@ A query word has a main part only if all of these hold:
 2. Its last label is a listed ending:
    - **domains:** `com net org dev io ai app co`, plus `uk au nz jp` when the
      label before is `co com org net ac gov edu`;
-   - **files:** `go md json py rb rs ts tsx sh sql css html`.
+   - **files:** `go md json py rb rs sh ts`.
 3. What is left gives a main part:
    - a domain's is the label just before the ending;
    - a file's is its first label.
@@ -86,11 +84,25 @@ A query word has a main part only if all of these hold:
 | `go.dev`, `json.org`, `about.md`, `x.com` | none | ending, function word or too short |
 | `os.path.join`, `user.address.city`, `heapq.heappush` | none | code, not a listed ending |
 
-**Endings left out.** `js` is mostly product names, and the pinned prompt
-"…SvelteKit or Next.js?" is also a scored `search` query: 100 public records
-say "next", so a match would reorder it. `toml`, `yaml`, `txt` and `lock` are
-mostly conventional file names. `info`, `name`, `id`, `is`, `it`, `me`, `to`,
-`log` and `test` are common in code (`logger.info`, `user.id`).
+**Endings beyond the issue's seven** (net, com, dev, org, go, md, json). With only
+those seven, `examplename.io` or `examplefile.py` would still find nothing, which
+is the fault the issue reports. Each addition has its reason:
+
+| Ending | Why it is in |
+| --- | --- |
+| `io`, `ai`, `app`, `co` | common domains for software projects and companies |
+| `uk`, `au`, `nz`, `jp`, only after `co`, `com` and the like | without them, `examplename.co.uk` finds nothing |
+| `py`, `rb`, `rs`, `ts`, `sh` | source and script files, as `go` is |
+
+`io` and `app` also end some code names (`java.io`, `req.app`). In an explicit
+search that costs a weaker extra match, below any whole-name record.
+
+**Endings left out.** `js` is mostly product names, and the public evaluation's
+"…SvelteKit or Next.js?" is a scored `search` question: 100 public records say
+"next", so a match could reorder it. `sql`, `css` and `html` often name a
+property in code (`page.html`). `toml`, `yaml`, `txt` and `lock` are mostly
+conventional file names. `info`, `name`, `id`, `is`, `it`, `me`, `to`, `log` and
+`test` are common in code (`logger.info`, `user.id`).
 
 **Common endings.** The ending itself is never looked up. My reading of
 acceptance 3: a user who types the bare word "go" or "net" keeps today's
@@ -134,7 +146,7 @@ inflections, and `inflections`, `terms` and `Terms` don't change.
 
 **Generic names match here too.** `search` for `main.go` can list a record about
 "Main street", below any record that holds "main.go". The ruling accepts this:
-both tools answer an explicit question. No word list is used anywhere.
+both tools answer an explicit question.
 
 ### Pinned answers
 
@@ -144,7 +156,9 @@ listed ending: `door.memory.example.com`. A record in its scope holds the whole
 name, so today's results keep their order, and the one record that says
 "example" is in another scope. "Next.js" is also searched, and `js` isn't an
 ending. If a recording does differ, I stop and report it; no recording is edited
-or skipped. This is from reading: the recordings haven't been run yet.
+or skipped. The reviewer's first prototype, with only the issue's seven endings,
+kept the evaluation and the pinned 4.0.2 and gate answers unchanged. This longer
+list hasn't been run yet. `memory_context`'s recordings don't depend on it.
 
 ### Every caller
 
@@ -152,64 +166,19 @@ or skipped. This is from reading: the recordings haven't been run yet.
 | --- | --- |
 | `search`, records, one scope or all, with or without an embedder | yes |
 | `mandalore eval`'s search, which must match the served one | yes |
-| `memory_context`, gate off or fallen back | no |
-| `memory_context`, gate on and answering | only if the measurement passes |
+| `memory_context`, gate off, on or fallen back | no |
 | `memory_compile`: seeds, backfill, in-scope ranking and its rerank | yes |
 | `search` of adopted items, attachments, chain codes, journal | no |
-| Adopted lines inside `memory_context` | no |
 | Droid's link job (its query is a whole record) | no |
 | CLI `memory_recall`, a foundling's recall, the 2.x import check | no |
 
 `memory_compile` already finds a record holding 4.0.1 for "4.0". That stays,
 and a test shows it gets no wider.
 
-## `memory_context` (conditional)
-
-**The stop rule.** The reviewer measures a throwaway prototype with the real
-model and the gate on, against 4.1.0, on made-up names the change wasn't
-designed around. If more than 2% of generic-name prompts that get nothing on
-4.1.0 start getting unrelated records, `memory_context` is left out, with no
-further tuning. The first small run, with an earlier prototype, had unrelated records
-for 16 of 22 generic-name prompts, so I expect it to be left out.
-
-**If it is left out,** `memory_context` never opts in, and a recording proves its
-output is unchanged from 4.1.0 (Proof). The PR says so, with the figures.
-
-**If it passes:**
-
-- *Gate off or fallen back* (absent, starting, filling, down, deadline or
-  error): no main-part matching, byte for byte 4.1.0's output.
-- *Gate on and answering:*
-  1. Today's picks are worked out as now, with no main parts.
-  2. A second recall, only for a prompt with a main part, opts in. Records that
-     pass today's relevance rules there and aren't picks already become
-     candidates, after every one of today's picks.
-  3. All of them go through the existing keep rule and the cap of 3. No
-     threshold changes.
-  4. A record matched only by its main part and with no vector is not kept.
-     Today's picks without a vector stay kept.
-- *A ranked record holds the whole name:* main-part matches are ignored. So an
-  unrelated record holding it can hide one that says only "examplename".
-- *Adopted lines* don't change: they have no relevance check of their own. A
-  prompt that newly gets a record can also get up to three of them, as any such
-  prompt does.
-- *Files:* `internal/server/context.go` and `meaning_gate.go`, and an opt-in on
-  `RecallAllNamed`.
-- *Risks:* unrelated records under the 2% bar, and a second recall's time on
-  prompts with a dotted name.
-
-| Test, only if it passes | Planted break |
-| --- | --- |
-| `TestGateMainPartCandidates`: a distinctive name's record is kept; today's picks come first | put the candidates first |
-| `TestGateMainPartNeedsAVector` | keep a main-part match with no vector |
-| `TestGateMainPartIgnoredWhenHeld` | drop the held check |
-| `TestFallbackHasNoMainParts`: every fallback reason, and the gate off | opt in on the fallback path |
-
 ## Files that change
 
 - **The rule** (`internal/memory/main_part.go`, new): the main part of a word,
-  and the map from query word to main part that both rankers take. It knows
-  nothing of `memory_context`.
+  and the map from query word to main part that both rankers take.
 - **In-memory ranker** (`internal/memory/memory.go`): an opt-in on `Query`, off
   by default, and the two ranking cases in `rank`, `bm25` and `recallHeads`.
 - **Entry points** (`internal/memory/service.go`): `RecallEvery`, `RecallScope`
@@ -224,7 +193,9 @@ output is unchanged from 4.1.0 (Proof). The PR says so, with the figures.
 - **Recording** (`bin/context-golden-4.1.0`, new, and its file in
   `internal/server/testdata`): `memory_context`'s answers to dotted-name prompts
   from v4.1.0's own code.
-- **Docs:** the new rule in `docs/retrieval.md`; `docs/design/3.0/02-retrieval.md`
+- **Docs:** the new rule in `docs/retrieval.md`, which also says plainly that
+  per-prompt recall doesn't match main parts, and why: the meaning gate can't
+  tell a generic name from a distinctive one; `docs/design/3.0/02-retrieval.md`
   and `docs/signet-format.md` where they describe matching; the new recording's
   command in `docs/repository.md`.
 - **Tests** beside each of these.
@@ -236,9 +207,8 @@ output is unchanged from 4.1.0 (Proof). The PR says so, with the figures.
 2. The rule, with the table above as a test.
 3. The in-memory ranker, then `search`.
 4. `Keyword`, then `memory_compile`.
-5. *Conditional:* `memory_context` with the gate on.
-6. Planted breaks, the public sets, latency, docs, `bin/ci`.
-7. After review: a darwin_arm64 candidate from the PR head, with its commit and
+5. Planted breaks, the public sets, latency, docs, `bin/ci`.
+6. After review: a darwin_arm64 candidate from the PR head, with its commit and
    sha256, in the handoff folder. It merges only on the requester's go.
 
 ## Risks
@@ -252,8 +222,7 @@ output is unchanged from 4.1.0 (Proof). The PR says so, with the figures.
   holding `examplename.net`; the in-memory ranker doesn't. In compile the
   main-part hits then come later, but still come.
 - **Latency.** One more lookup per dotted word and record, and one index check
-  per dotted word in compile. `memory_context` does no new work if it is left
-  out.
+  per dotted word in compile. `memory_context` does no new work.
 - **Endings are a fixed list.** An unlisted ending behaves as today.
 - **CI time.** `internal/server`'s race parts run at about 280 to 320 s of 600 s.
   I report any part past 540 s. Single-goroutine tests join the plain-build step.
@@ -275,7 +244,7 @@ time in a worktree of their own.
 | 4 Identifiers | `TestMainPartIsNoIdentifierHit`: `orchard.dev`, scope "orchard" | add main parts to `Keyword`'s exact words |
 | 5 Other joiners | `TestOtherJoinersUnchanged`: hyphen, underscore, slash, `@` | split on hyphens |
 | 1 Same as the bare word | `TestDottedNameSearchesAsBareWord`: `search` gives the same records when none holds the whole name and the bare word matches only summaries and bodies | leave the main part out of the score |
-| 6 `memory_context` unchanged | `TestContextDottedNamesUnchangedFrom410`: generic and distinctive names, bare and in sentences, against the v4.1.0 recording, with the gate off, on and fallen back. If the conditional part ships, the gate-on answers leave this test | opt `RecallAllNamed` in |
+| 6 `memory_context` unchanged | `TestContextDottedNamesUnchangedFrom410`: generic and distinctive names, bare and in sentences, against the v4.1.0 recording, with the gate off, on and fallen back. | opt `RecallAllNamed` in |
 | 6 Callers left out | `TestLinkJobIgnoresMainParts`, and the same for attachments, chain codes, journal, adopted items and `Recall` | opt every caller in |
 | 6 Public answers | existing `TestContextUnchangedFrom402`, `TestContextServerUnchangedFrom402`, `TestGateUnchangedFrom5973`, `TestEvaluationMeetsTheBaseline` | list `js` as an ending |
 | Speed | `TestRankingWorkGrowsWithTermsNotWords`, extended with dotted words | scan every record word for each main part |
@@ -283,8 +252,8 @@ time in a worktree of their own.
 I haven't yet seen each break fail. Any that doesn't gets a better test before
 code review, and the PR lists all results.
 
-**Public sets on main** (38e4e8d7, tuning split, no embedder), to be repeated on
-the branch:
+**Public sets on main** (38e4e8d7, tuning split, no embedder; the reviewer's run
+gave the same figures), to be repeated on the branch:
 
 | Set | False injections | Hook top 1 / top 3 | Search top 1 / top 3 |
 | --- | --- | --- | --- |
@@ -305,8 +274,8 @@ machine (`--exclusive`), as p50 and p95 with the load average. I add a
 2,048-byte prompt made of dotted names, and time `memory_compile` with one.
 
 **The PR body** carries the before-and-after table for the issue's examples on
-all three surfaces, the joiner decision, and whether `memory_context` shipped,
-with the reviewer's figures.
+all three surfaces (`memory_context`'s is unchanged), the joiner decision, and
+that `memory_context` was left out, with a link to the figures.
 
 **The independent verifier** runs the issue's examples, and names of their own
 choosing, against a server built from the PR head.
