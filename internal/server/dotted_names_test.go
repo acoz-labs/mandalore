@@ -432,3 +432,49 @@ func TestWholeNameWithAPendingRevision(t *testing.T) {
 	}
 	t.Fatal("no budget just fits the record")
 }
+
+// A contested record matched only by its main part never takes the bytes a
+// whole-name record needs: at every budget where today's search shows that
+// record, it is still shown first.
+func TestMainPartConflictPackedAfterWholeName(t *testing.T) {
+	var whole string
+	m := migratedService(t, func(old *memory.Service) {
+		remember := func(w memory.Write) memory.Revision {
+			w.Kind, w.Basis, w.Reason = "fact", "observation", "Synthetic conflict"
+			r, err := old.Remember(w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		first := remember(memory.Write{Summary: "Ferncastle", Body: "Ferncastle is up."})
+		writeFork(t, old.Root(), remember(memory.Write{RecordID: first.RecordID, Supersedes: []string{first.ID}, Summary: "Ferncastle", Body: "Ferncastle is down."}), "Ferncastle is paused.")
+		whole = remember(memory.Write{Summary: "Hosting renewals", Body: note("ferncastle.net", 60)}).RecordID
+	})
+	shown, without, with := 0, 0, 0
+	for budget := 1024; budget < 2048; budget += 16 {
+		today := newSearchResult(m)
+		if err := today.packRecords(m, plainAnswer(t, m, nil, "ferncastle.net", nil, 10, budget), nil, 10, budget); err != nil {
+			t.Fatal(err)
+		}
+		if len(today.Records) == 0 {
+			continue
+		}
+		shown++
+		in := limited("ferncastle.net", 10)
+		in.AllScopes, in.BudgetBytes = true, &budget
+		out := searchTool(t, m, in)
+		if len(out.Records) == 0 || out.Records[0].RecordID != whole {
+			t.Fatalf("budget %d: %d records and %d conflicts, want %s first", budget, len(out.Records), len(out.Conflicts), whole)
+		}
+		if len(out.Conflicts) == 0 {
+			without++
+		} else {
+			with++
+		}
+	}
+	// Both sides of the budget where the conflict starts to fit.
+	if without == 0 || with == 0 {
+		t.Fatalf("%d budgets show the record, %d without the conflict and %d with it", shown, without, with)
+	}
+}
