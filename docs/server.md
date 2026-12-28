@@ -488,18 +488,21 @@ harness's hooks. It returns Claude Code hook output JSON,
   so `get` can fetch the whole record. Matching conflicts follow,
   then further records that fit whole, then the scopes if there's room. At the
   256-byte minimum one record fits.
-- **Deadline.** A prompt's lookup has 1 s from when the call starts. Past it,
+- **Deadline.** A prompt's lookup has 1 s from when its request has been read,
+  which covers meaning search and any wait for the signet's lock, held by
+  another tool call or a cut-off lookup still finishing
+  ([#483](https://github.com/acoz-labs/mandalore/issues/483)). Past it,
   the answer is empty, as when nothing is relevant: the hook's text stays
   empty, so a prompt is never held up or cluttered, and the late result
   counts nothing as given to the session. Each cut-off adds one to
   `signet_status`'s `prompt_cut_offs` (since the server started) and logs
   `memory_context SLUG: a prompt lookup passed the 1s deadline and returned
   nothing (N since start)`, with nothing of the prompt, session or client.
-  A call whose client has gone isn't counted. Only time inside the call
-  counts: a request that first waited for the signet's lock, held by another
-  tool call or a cut-off lookup still finishing, can take longer than 1 s
-  in all without being counted
-  ([#483](https://github.com/acoz-labs/mandalore/issues/483)). A lookup's
+  A call whose client has gone isn't counted, though one that leaves in the
+  last few milliseconds can be, before the server sees it go. The OAuth token
+  check comes before the request is read, so its time isn't part of the 1 s. A
+  session start, a `pre-compact` and every other tool have no deadline and wait
+  for the lock; `tools/list` doesn't need it. A lookup's
   word-form matching costs a few lookups per prompt term and record, not a
   pass over every record's words, so a 2,048-byte prompt stays well inside
   the deadline ([#476](https://github.com/acoz-labs/mandalore/issues/476)).
@@ -514,8 +517,8 @@ harness's hooks. It returns Claude Code hook output JSON,
   client, installation and access scope; without the ID it resets nothing.
   A `pre-compact` refused because the signet can't be read still resets the
   session, as the harness compacts anyway. So does one cancelled once the
-  server has begun it, but a client that gives up while another call holds
-  the signet's lock may never reach that point, and then nothing is reset. A
+  server has begun it, even while it waits for another call to release the
+  signet's lock. One whose client gives up before that resets nothing. A
   harness that sends no `pre-compact` gets no reset: what the session was
   given stays left out after a compaction.
 

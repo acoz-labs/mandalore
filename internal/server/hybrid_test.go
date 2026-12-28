@@ -194,7 +194,7 @@ func TestPromptCutOffIsCountedAndLoggedWithoutThePrompt(t *testing.T) {
 	locked = false
 	g.mu.Unlock()
 	for range 3 {
-		<-finished // each late lookup ran, and its answer was dropped
+		<-finished // each call got the lock and ended, too late to look anything up
 	}
 	var lines []string
 	for _, line := range strings.Split(logs.String(), "\n") {

@@ -893,9 +893,10 @@ func hookOutput(event, text string) string {
 }
 
 // contextDeadline is a prompt lookup's hard deadline: a lookup that takes
-// longer returns nothing (02-retrieval.md, the per-prompt context). It is
-// well above the 300 ms p95 bound and meaning search's own 150 ms, so it
-// cuts only a stalled lookup.
+// longer, its wait for the signet's lock included, returns nothing
+// (02-retrieval.md, the per-prompt context). It is well above the 300 ms p95
+// bound and meaning search's own 150 ms, so it cuts only a stalled lookup or
+// one held up by another call.
 var contextDeadline = time.Second
 
 // fuseKept reorders the records the rules gate kept (best first) by
