@@ -9,9 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +19,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // seedLinkRecords saves n records in the garden before the server
@@ -339,13 +340,123 @@ func servedUnstarted(t *testing.T, c Config) (*Server, *httptest.Server) {
 	return s, h
 }
 
-// promptsDuring sends prompt memory_context calls, a few each 20 ms, as
-// sessions do, while queue runs, and checks each answers with its record
-// within the deadline. It returns how many link jobs were queued.
-func promptsDuring(t *testing.T, s *Server, h *httptest.Server, queue func()) int {
+// overlap makes prompts meet the link queue's builder on purpose (#496).
+// Before its first candidate search, and every so many after it, the
+// builder calls for a prompt and stops until that prompt's lookup is in
+// flight. The prompt is then held, before it takes the signet's lock, until
+// the builder has waited for it twice, so a builder that waits only once is
+// caught going on. From there the server's own code decides whether the
+// prompt is answered.
+type overlap struct {
+	every    int
+	turn     chan struct{} // the builder calls for a prompt
+	inFlight chan struct{} // the prompt's lookup is counted
+	stop     chan struct{} // closed once nobody may wait any more
+
+	mu       sync.Mutex
+	searches int
+	due      bool          // the next lookup is the one called for (answering)
+	held     chan struct{} // the held prompt; closed by the builder's second wait
+	waits    int           // the builder's waits for it
+	wentOn   int           // the search the builder went on to with a prompt held
+	ended    bool
+}
+
+func newOverlap(every int) *overlap {
+	return &overlap{every: every, turn: make(chan struct{}), inFlight: make(chan struct{}), stop: make(chan struct{})}
+}
+
+// end releases both sides.
+func (o *overlap) end() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.endLocked()
+}
+
+func (o *overlap) endLocked() {
+	if o.ended {
+		return
+	}
+	o.ended = true
+	if o.held != nil {
+		o.wentOn = o.searches
+	}
+	close(o.stop)
+}
+
+// yielding is the builder about to check for lookups.
+func (o *overlap) yielding() {
+	o.mu.Lock()
+	o.searches++
+	if o.held != nil {
+		o.endLocked()
+	}
+	if o.ended || (o.searches-1)%o.every != 0 {
+		o.mu.Unlock()
+		return
+	}
+	o.mu.Unlock()
+	for _, wait := range []chan struct{}{o.turn, o.inFlight} {
+		select {
+		case <-wait:
+		case <-o.stop:
+			return
+		}
+	}
+}
+
+// answering says the next prompt is the one the builder called for.
+func (o *overlap) answering() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.due = true
+}
+
+// looking is a prompt lookup now in flight.
+func (o *overlap) looking() {
+	o.mu.Lock()
+	if !o.due || o.ended {
+		o.mu.Unlock()
+		return
+	}
+	held := make(chan struct{})
+	o.due, o.held, o.waits = false, held, 0
+	o.mu.Unlock()
+	select {
+	case o.inFlight <- struct{}{}:
+	case <-o.stop:
+		return
+	}
+	select {
+	case <-held:
+	case <-o.stop:
+	}
+}
+
+// yielded is the builder waiting for a lookup.
+func (o *overlap) yielded() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.held == nil {
+		return
+	}
+	if o.waits++; o.waits == 2 {
+		close(o.held)
+		o.held = nil
+	}
+}
+
+// promptsDuring runs queue and sends a prompt memory_context call each time
+// the builder calls for one (overlap): before its first candidate search
+// and every so many after it. At least want of those must be answered with
+// the queueing still unfinished. Between them it sends one about each 20 ms,
+// as sessions do, which may land anywhere, the insert included; those don't
+// count as overlap. Every prompt must answer with its record within the
+// deadline. It returns how many link jobs were queued.
+func promptsDuring(t *testing.T, s *Server, h *httptest.Server, every, want int, queue func(context.Context) error) int {
 	t.Helper()
-	var yielded atomic.Int64
-	s.yielded = func() { yielded.Add(1) }
+	o := newOverlap(every)
+	s.yielding, s.yielded, s.looking = o.yielding, o.yielded, o.looking
 	agent := connect(t, h, "/mcp", writeToken)
 	save := saveArgs("claim-prompts-000001", "The cedar beds are oiled with linseed every April")
 	save["record"].(map[string]any)["scope"] = map[string]any{"kind": "project", "id": "garden"}
@@ -358,38 +469,93 @@ func promptsDuring(t *testing.T, s *Server, h *httptest.Server, queue func()) in
 	if n := linkJobCount(t, g); n != 0 {
 		t.Fatalf("%d link jobs before the queueing", n)
 	}
-	var done atomic.Bool
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	var queueErr error
 	var took time.Duration
-	var wg sync.WaitGroup
-	wg.Add(1)
 	go func() {
-		defer wg.Done()
+		defer close(done)
+		defer o.end() // a prompt still held now was never waited for twice
 		began := time.Now()
-		queue()
+		queueErr = queue(ctx)
 		took = time.Since(began)
-		done.Store(true)
 	}()
+
+	// ask sends one prompt and says what is wrong with its answer.
 	var slowest time.Duration
-	answered := 0
-	for !done.Load() {
+	ask := func() string {
+		ctx, cancel := context.WithTimeout(ctx, lockFailsafe)
+		defer cancel()
 		began := time.Now()
-		_, text := call(t, agent, "memory_context", prompt)
+		r, err := agent.CallTool(ctx, &sdk.CallToolParams{Name: "memory_context", Arguments: prompt})
 		d := time.Since(began)
 		slowest = max(slowest, d)
-		if !strings.Contains(text, "linseed") {
-			t.Fatalf("an answer without the record after %v while link jobs queued: %q", d, text)
+		if err != nil {
+			return fmt.Sprintf("a prompt failed after %v while link jobs queued: %v", d, err)
 		}
-		if d >= contextDeadline {
-			t.Fatalf("a prompt took %v, past the %v deadline", d, contextDeadline)
+		switch text := textOf(r); {
+		case !strings.Contains(text, "linseed"):
+			return fmt.Sprintf("an answer without the record after %v while link jobs queued: %q", d, text)
+		case d >= contextDeadline:
+			return fmt.Sprintf("a prompt took %v, past the %v deadline", d, contextDeadline)
 		}
-		answered++
-		time.Sleep(20 * time.Millisecond)
+		return ""
 	}
-	wg.Wait()
+	var problem string
+	answered, during, others := 0, 0, 0
+	moved := time.Now()
+	for running := true; running && problem == ""; {
+		select {
+		case <-done:
+			running = false
+		case o.turn <- struct{}{}:
+			moved = time.Now()
+			o.answering()
+			if problem = ask(); problem != "" {
+				break
+			}
+			answered++
+			select {
+			case <-done:
+			default:
+				during++
+			}
+		case <-time.After(20 * time.Millisecond):
+			if time.Since(moved) > lockFailsafe {
+				problem = fmt.Sprintf("the queueing neither called for a prompt nor finished in %v", lockFailsafe)
+				break
+			}
+			problem = ask()
+			others++
+		}
+	}
+	o.end() // nobody waits at a hook from here, so a failed run ends too
+	select {
+	case <-done:
+	case <-time.After(lockFailsafe):
+		// Closing h would wait for a claim stuck on a lock until the package
+		// timeout, and a panic here runs that cleanup first, so panic on a
+		// goroutine of its own, with every goroutine's stack.
+		debug.SetTraceback("all")
+		go panic(fmt.Sprintf("the queueing didn't end within %v of the last prompt; %s", lockFailsafe, problem))
+		select {}
+	}
+	o.mu.Lock()
+	searches, wentOn := o.searches, o.wentOn
+	o.mu.Unlock()
 	n := linkJobCount(t, g)
-	t.Logf("load %s; queueing %d jobs took %v; %d prompts answered meanwhile, slowest %v; the builder waited %d times", loadAverage(), n, took, answered, slowest, yielded.Load())
-	if answered < 3 || yielded.Load() == 0 {
-		t.Fatalf("the prompts didn't overlap the queueing: %d answered, %d waits", answered, yielded.Load())
+	t.Logf("load %s; queueing %d jobs took %v; %d candidate searches; %d overlapping prompts answered, %d before it finished, and %d others, slowest %v", loadAverage(), n, took, searches, answered, during, others, slowest)
+	switch {
+	case wentOn > 0:
+		t.Fatalf("the builder went on with a prompt in flight, at candidate search %d; prompt: %q, queueing: %v", wentOn, problem, queueErr)
+	case problem != "":
+		t.Fatal(problem)
+	case queueErr != nil:
+		t.Fatalf("the queueing: %v", queueErr)
+	case during < want:
+		t.Fatalf("the prompts didn't overlap the queueing: %d answered while it was unfinished, want at least %d", during, want)
 	}
 	return n
 }
@@ -473,10 +639,20 @@ func TestClaimQueueingLeavesPromptsAnswered(t *testing.T) {
 	plainBuildOnly(t)
 	s, h := servedUnstarted(t, droidConfig(t, promptSignet(t, "claimprompts")))
 	robot := connect(t, h, "/mcp", droidToken)
-	n := promptsDuring(t, s, h, func() {
-		if c := okResult(t, robot, "droid_claim", map[string]any{"types": []string{"link"}}); c["job"] == nil {
-			t.Errorf("claim: %v", c)
+	// A claim's one job is 20 candidate searches: 4 prompts, the last of which
+	// may be answered as the queueing finishes.
+	n := promptsDuring(t, s, h, 5, 3, func(ctx context.Context) error {
+		r, err := robot.CallTool(ctx, &sdk.CallToolParams{Name: "droid_claim", Arguments: map[string]any{"types": []string{"link"}}})
+		if err != nil {
+			return err
 		}
+		var env struct {
+			Result ClaimResult `json:"result"`
+		}
+		if text := textOf(r); json.Unmarshal([]byte(text), &env) != nil || env.Result.Job == nil {
+			return fmt.Errorf("claim: %s", text)
+		}
+		return nil
 	})
 	if n != 1 {
 		t.Fatalf("%d link jobs from one claim: a claim builds only the job it takes", n)
@@ -488,10 +664,12 @@ func TestUpkeepQueueingLeavesPromptsAnswered(t *testing.T) {
 	plainBuildOnly(t)
 	s, h := servedUnstarted(t, droidConfig(t, promptSignet(t, "upkeepprompts")))
 	g := s.signets["/mcp"]
-	n := promptsDuring(t, s, h, func() {
-		if r := s.droidUpkeep(context.Background(), g); r.State != "ok" {
-			t.Errorf("upkeep: %+v", r)
+	// 301 candidate searches, about 19 a job: 16 prompts, about one a job.
+	n := promptsDuring(t, s, h, 19, 15, func(ctx context.Context) error {
+		if r := s.droidUpkeep(ctx, g); r.State != "ok" {
+			return fmt.Errorf("upkeep: %+v", r)
 		}
+		return nil
 	})
 	if n != 16 {
 		t.Fatalf("%d link jobs for 301 records", n)

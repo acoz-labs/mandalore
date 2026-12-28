@@ -355,6 +355,9 @@ func embedItem(ctx context.Context, client *embedder.Client, text string) ([]flo
 // yieldToLookups waits while any per-prompt lookup is in flight, so
 // embedding never delays a prompt (02-retrieval.md).
 func (s *Server) yieldToLookups(ctx context.Context) error {
+	if s.yielding != nil {
+		s.yielding()
+	}
 	for s.lookups.Load() > 0 {
 		if s.yielded != nil {
 			s.yielded()

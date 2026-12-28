@@ -432,6 +432,9 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		s.lookups.Add(1)
 		defer s.lookups.Add(-1)
 	}
+	if s.server != nil && s.server.looking != nil {
+		s.server.looking()
+	}
 	var in ContextInput
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil {
 		return result(api.Failure("input.invalid", "Invalid memory_context input.", false))
