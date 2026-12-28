@@ -876,6 +876,11 @@ Document any required deviation in `docs/development.md`.
   or finds nothing; the `lstatFile` hook doesn't reach them. A test forces
   a real one by removing the folder's search permission (`searchOff`, which
   skips as root), and one on a chosen path with the `lstatFile` hook.
+- A test that makes a signet unreadable after a read can be answered from the
+  cached graph, and pass without testing the refusal: renaming `records`
+  away did nothing to a `pre-compact` once a prompt had filled the cache.
+  Rename `writes`, which the cache's freshness check reads on every call,
+  and assert the refusal's code (#474).
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

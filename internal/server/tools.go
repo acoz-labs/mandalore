@@ -455,6 +455,12 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		defer contextAnswered()
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if in.Event == "pre-compact" {
+			// Before the answer, which lists the scopes, and whatever becomes
+			// of this call: the harness compacts even when it is refused or
+			// cancelled, and a record given twice costs less than one lost.
+			s.contexts.session(c, in.Session).compacting()
+		}
 		if ctx.Err() != nil {
 			if settled.CompareAndSwap(false, true) {
 				done <- answer{err: errCancelled}
@@ -600,8 +606,9 @@ func (s *signet) contextAnswer(ctx context.Context, c Client, in ContextInput, s
 		return answer{err: err}, nil
 	}
 	if in.Event == "pre-compact" {
-		// pre-compact delivers nothing to the session: the session start
-		// that follows a compaction still lists the scopes.
+		// pre-compact delivers nothing to the session, and contextCall has
+		// reset its scopes, so the session start that follows a compaction
+		// lists them.
 		return answer{text: r.text}, nil
 	}
 	return answer{text: r.text}, func() { session.delivered(r) }

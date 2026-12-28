@@ -505,8 +505,21 @@ harness's hooks. It returns Claude Code hook output JSON,
   the deadline ([#476](https://github.com/acoz-labs/mandalore/issues/476)).
 - **Session.** With a `session` (at most 128 bytes; a longer value is
   ignored), a record revision injected earlier in that session is left out
-  until the record is revised, and the scopes are listed once. The server
-  keeps this in memory only, per installation, client scope and session, for
+  until the record is revised, and the scopes are listed once. A
+  `pre-compact` resets both for that session, since the compaction may drop
+  them from the model's context
+  ([#474](https://github.com/acoz-labs/mandalore/issues/474)): its answer
+  lists the scopes, and the records and scopes can then each be given once
+  more. It must carry the same `session` as the prompts, from the same
+  client, installation and access scope; without the ID it resets nothing.
+  A `pre-compact` refused because the signet can't be read still resets the
+  session, as the harness compacts anyway. So does one cancelled once the
+  server has begun it, but a client that gives up while another call holds
+  the signet's lock may never reach that point, and then nothing is reset. A
+  harness that sends no `pre-compact` gets no reset: what the session was
+  given stays left out after a compaction.
+
+  The server keeps this in memory only, per installation, client scope and session, for
   up to 1,024 sessions of up to 512 revisions each, each forgotten after 12
   hours idle; a restart forgets them all. The 2.x Claude plugin sent Claude
   Code's session ID from 2.1.1 on
@@ -529,8 +542,11 @@ harness's hooks. It returns Claude Code hook output JSON,
   So does a session whose block went out without its health lines because
   the checks couldn't be read. A `session-start` that comes after the
   first prompt is still answered in full (a resume or a compaction sends
-  one), so a harness that calls it late gets the block twice. A cancelled
-  call delivers and spends nothing.
+  one), so a harness that calls it late gets the block twice. A
+  `pre-compact` doesn't bring the block back: a harness that sends only
+  prompts gets the scopes again with its next prompt that finds a record,
+  but no second block and no notices. A cancelled call
+  delivers and spends nothing.
 
 A session start's text, and the block on a first prompt, are at most 4,096
 bytes. Its notices come first; the scopes list takes the room they leave,
