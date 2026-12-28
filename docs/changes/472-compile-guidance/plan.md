@@ -14,7 +14,8 @@ working.
 In a private test on 4.0.1, the share of needed records returned in full was:
 
 - `memory_compile` with only a query: 53% at 8 KB, 62% at 16 KB.
-- `search` with `all_scopes`: 63% at 8 KB, 79% at 16 KB.
+- `search` with `all_scopes`, its hits' full text packed to the same size: 63%
+  at 8 KB, 79% at 16 KB.
 
 ### Considered and not built
 
@@ -65,8 +66,8 @@ can hold both, then says what each form does:
 > pass it. If you don't, run search with all_scopes first, then memory_compile
 > with the scope it points to, or with the best record IDs as seeds. With only
 > a query, memory_compile finds fewer of the needed records than search with
-> all_scopes. That form starts from the query's 5 best full-text hits in every
-> scope and what their links reach, then adds further hits.
+> all_scopes. The query-only form starts from the query's 5 best full-text hits
+> in every scope and what their links reach, then adds further hits.
 
 The rest of today's description follows, without repeating this. The whole
 stays under 2,048 bytes, since some clients cut longer ones.
