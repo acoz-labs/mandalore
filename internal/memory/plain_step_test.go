@@ -7,22 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
-// Every test that skips under the race detector (if raceEnabled) runs in
-// bin/ci's plain-build step for this package, so none is left unrun
-// (#393 plan review L1).
+// Every test that skips under the race detector (if raceEnabled) runs in one
+// of bin/ci's plain-build steps for this package, so none is left unrun
+// (#393 plan review L1). The compile latency tests only log their p95
+// (#495), and go test prints a passing test's log only with -v, so theirs is
+// a -v step.
 func TestPlainStepRunsTheRaceSkippedTests(t *testing.T) {
 	ci, err := os.ReadFile("../../bin/ci")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`go test -count=1 -run '([^']+)' \./internal/memory/`).FindSubmatch(ci)
-	if m == nil {
+	steps := regexp.MustCompile(`(?m)^go test( -v)? -count=1 -run '([^']+)' \./internal/memory/$`).FindAllSubmatch(ci, -1)
+	if len(steps) == 0 {
 		t.Fatal("bin/ci has no plain-build step for internal/memory")
 	}
-	step := regexp.MustCompile(string(m[1]))
+	runs := func(name string) (run, printed bool) {
+		for _, m := range steps {
+			if regexp.MustCompile(string(m[2])).MatchString(name) {
+				run, printed = true, printed || len(m[1]) > 0
+			}
+		}
+		return run, printed
+	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {
 		t.Fatal(err)
@@ -51,8 +61,11 @@ func TestPlainStepRunsTheRaceSkippedTests(t *testing.T) {
 				continue
 			}
 			found++
-			if !step.MatchString(fn.Name.Name) {
-				t.Errorf("%s (%s) skips under -race but bin/ci's plain-build step doesn't run it", fn.Name.Name, name)
+			run, printed := runs(fn.Name.Name)
+			if !run {
+				t.Errorf("%s (%s) skips under -race but no plain-build step in bin/ci runs it", fn.Name.Name, name)
+			} else if strings.HasPrefix(fn.Name.Name, "TestCompileLatency") && !printed {
+				t.Errorf("%s (%s) only logs its p95, but bin/ci runs it without -v, which hides the log", fn.Name.Name, name)
 			}
 		}
 	}

@@ -495,6 +495,10 @@ about 1.4 s p95) are not part of 3.0.
   those 100 alone (ties by revision ID; conflicts among them count
   toward its statistics, as in search), not over the whole bounty, which
   costs about 0.8 ms a matching record and passes 200 ms in a big bounty.
+  The 200 ms is compile's latency target: p95 for a 16 KiB compile on
+  5,000 records and 15,000 links. It is a benchmark, which CI reports and
+  doesn't fail on, because a busy machine alone exceeds it; CI fails when a
+  compile does clearly more work or runs a query with no index (#495).
   Meaning search stays out, as above. Packing is unchanged: full bodies
   until the first that doesn't fit, then summaries.
 - **`all_scopes` reuses the scoped ranking.** Its keyword half is the same

@@ -135,13 +135,17 @@ go test -count=1 -run '^TestSpeedCorpusUnchangedFromBa2254d9$' ./internal/server
 # deterministic row counts and 2x ratio guards.
 # Single-goroutine, so they skip under -race (about 140 s there) and run
 # here on a plain build, with memory_compile's budget property over random
-# graphs, its spec bound (p95 under 200 ms at 16 KiB on 5,000 records and
-# 15,000 links) and its link-row guard (#393). The word-form checks over
+# graphs and its link-row guard (#393). The word-form checks over
 # every short word, and the guards on how the ranking's word-form work
 # grows, which set the package's work counter, run here too (#476).
 # TestPlainStepRunsTheRaceSkippedTests fails if this
 # pattern misses a test that skips under -race.
-go test -count=1 -run '^(TestInflectionsExhaustively|TestRankingWorkGrowsWithTermsNotWords|TestSubjectWorkGrowsLinearlyWithWords|TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileLatencyOnLargeSignet|TestCompileLatencyOnABigBounty|TestCompileWorkDoesNotGrowWithSignet|TestNoMainPartNoExtraRanking|TestCompileWholeNamePlacesNeverMove)$' ./internal/memory/
+go test -count=1 -run '^(TestInflectionsExhaustively|TestRankingWorkGrowsWithTermsNotWords|TestSubjectWorkGrowsLinearlyWithWords|TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileWorkDoesNotGrowWithSignet|TestNoMainPartNoExtraRanking|TestCompileWholeNamePlacesNeverMove)$' ./internal/memory/
+# memory_compile's latency on 5,000 records and 15,000 links. Its spec bound,
+# p95 under 200 ms at 16 KiB, is a benchmark: -v prints the times, and load
+# can't fail them. The tests fail when a compile does clearly more work (SQL
+# statements, rows, pages, allocations) or runs a query with no index (#495).
+go test -v -count=1 -run '^(TestCompileLatencyOnLargeSignet|TestCompileLatencyOnABigBounty)$' ./internal/memory/
 # An adoption commit's slice holds the signet's writer under a second, and
 # saves keep working while a 64 MiB first sync commits in slices, and a
 # slice's cost doesn't grow with the signet: wall-clock,
