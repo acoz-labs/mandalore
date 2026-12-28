@@ -9,7 +9,8 @@ its request being read, whatever else holds the signet's lock.
 
 - **Handler cache** (`internal/server/signet.go`, `tools.go`, `server.go`). The
   map of MCP handlers gets its own mutex, held only to look up or build a
-  handler, never while a request is served. No other lock is taken under it.
+  handler, never while a request is served. It is released with `defer`, since
+  building can panic. The signet's lock is never taken under it.
   Building reads the client's fields, the tool catalogue and the Creed's
   instructions, none of the signet's data, so a client's first request also
   answers while the signet's lock is held. The key doesn't change. The device
@@ -33,9 +34,12 @@ its request being read, whatever else holds the signet's lock.
   HTTP request's has ended. The second check is needed because the SDK passes
   a disconnect to the tool only on protocol 2026-07-28. If a disconnect and the
   deadline come close together, the call isn't counted when the request had
-  ended by the time of the check.
-- **Text.** The comment on `cutOff`, `docs/server.md` (Deadline) and
-  `docs/design/3.0/02-retrieval.md` (Deadlines).
+  ended by the time of the check. A client that leaves 1 to 2 ms before the
+  deadline can still be counted, as the server may not have seen it go.
+- **Text.** In `tools.go`, the comments on `cutOff`, on `handler` ("The caller
+  holds s.mu"), on `contextCall` (where meaning search runs and when the
+  deadline starts) and on its lookup count. In the docs, `docs/server.md`
+  (Deadline) and `docs/design/3.0/02-retrieval.md` (Deadlines).
 - **Tests** in `internal/server`, and `bin/ci`'s plain-build pattern.
 
 No release, version bump, schema change or new state on disk.
@@ -110,9 +114,17 @@ A throwaway prototype, with the lock held, answered first prompts over HTTP in
 - **T9, late waiter:** after a cut-off the lock is freed. A counting gate shows
   no lookup ran, `contextAnswered` ran, and the next prompt still gets the
   session's records and one-time notices.
+- **T9b, late lookup:** a lookup gets the signet's lock and is held there, at a
+  blocking gate, until the deadline has answered, then released. It runs to its
+  end (`contextAnswered`), and the session's next prompt still gets its records
+  and one-time notices. `TestDroppedFirstPromptSpendsNothing` holds the lock
+  instead, so with the early return it no longer reaches this check.
 - **T10, count over HTTP:** one cut-off gives `prompt_cut_offs` exactly 1 and
-  one log line in the fixed form. A call cancelled while waiting adds none, on
-  both protocols. Cancels raced against the deadline add 0 or 1, never 2.
+  one log line in the fixed form. Neither the tool's context nor the HTTP
+  request's has a deadline. A call cancelled while waiting adds none, on both
+  protocols: the count is read once the lookups in flight are back to 0 with the
+  lock still held, which comes after any cut-off is counted. Cancels raced
+  against the deadline add 0 or 1, never 2.
 
 **The 18 planted breaks**, each run alone in a scratch worktree:
 
@@ -134,8 +146,10 @@ A throwaway prototype, with the lock held, answered first prompts over HTTP in
 14. Wait not counted: T10.
 15. Cancelled call counted: T10, on both protocols.
 16. Call counted twice: T10's exact count and single log line.
-17. Deadline put on the request's context: T10, as the count stays 0.
-18. Late waiter records a delivery or spends a notice: T9.
+17. Deadline put on the request's context: T10's check that neither context has
+    one. The count alone can miss it, as the two timers race.
+18. Late answer records a delivery or spends a notice: T9b, planted with the
+    early return in place.
 
 The existing cut-off, first-prompt, compaction and golden tests must pass
 unchanged, then `bin/ci` in full.
