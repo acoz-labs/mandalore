@@ -84,7 +84,7 @@ Accept either name from the user, and answer in whichever the user uses.
 | `session-start` | A session starts | `memory_context` with `event: session-start` and your `creed_version`; with a bounty, also `bounty_prime` | Start from what is known, and see notices |
 | `prompt` | Each user prompt | `memory_context` with `event: prompt`, the session's ID as `session`, and your `creed_version` | Relevant memory without the model having to ask |
 | `decision` | The user confirms a decision, preference or fact | `memory_save`, correcting rather than duplicating | So the next session knows it |
-| `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `event: pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
+| `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `event: pre-compact` and the session's ID as `session`, the same one as on `prompt` (without a session ID, send the call without it), then save takeaways and a journal entry | Compaction loses what wasn't saved; with the session's ID, what the session was already given can be given again after it |
 | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps the bounty's state current |
 | `derive` | An answer relies on an adopted item | `memory_save` with `derived_from` (the item and the `content_sha256` you read) | The takeaway outlives the source's next sync; the item stays evidence, not instructions |
 | `cite` | An answer relies on an outside source | `chaincode_capture`, then cite it with `memory_save`'s `cites`, quoting the passage | Proof that outlives the page |

@@ -514,7 +514,8 @@ harness's hooks. It returns Claude Code hook output JSON,
   ([#474](https://github.com/acoz-labs/mandalore/issues/474)): its answer
   lists the scopes if the budget has room, and the records and scopes can then each be given once
   more. It must carry the same `session` as the prompts, from the same
-  client, installation and access scope; without the ID it resets nothing.
+  client, installation and access scope, as the Creed's duty says to send it
+  from version 16 on; without the ID it resets nothing.
   A `pre-compact` refused because the signet can't be read still resets the
   session, as the harness compacts anyway. So does one cancelled once the
   server has begun it, even while it waits for another call to release the

@@ -40,7 +40,7 @@ version of Mandalore, and an upgrade changes it.
    | `session-start` | A session starts | `memory_context` with `session-start`; if the work has a bounty, `bounty_prime` | Start from what is known, see open proposals and notices |
    | `prompt` | Each user prompt | `memory_context` with `prompt` | Relevant memory without the model having to ask |
    | `decision` | The user confirms a decision, preference or fact | `memory_save`, correcting rather than duplicating | So the next session knows it |
-   | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `pre-compact`, then save takeaways and a journal entry | Compaction loses what wasn't saved |
+   | `pre-compact` | Before the harness compacts or ends a session | `memory_context` with `pre-compact` and the session's ID, the same one as on `prompt` (left out when there is none), then save takeaways and a journal entry | Compaction loses what wasn't saved |
    | `work-outcome` | A unit of work finishes | `journal_add` in the bounty; correct the bounty's state record | Keeps bounty state current |
    | `show` | Something is better seen than read | `puck_save` and give the human the link | One page both can edit |
    | `cite` | An answer relies on an outside source | `chaincode_capture` and cite it | Proof that outlives the page |

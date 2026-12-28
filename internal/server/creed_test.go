@@ -68,11 +68,11 @@ func TestCreedGetAndResource(t *testing.T) {
 // The served Creed names Mandalore's themed terms with their tools (#381),
 // and the initialize instructions point at them. A harness fitted to the
 // current version is not told to refit, at session start or on its first
-// prompt; one fitted to version 14 is, since version 15 dropped the show
-// duty (#441).
+// prompt; one fitted to version 15 is, since version 16 changed the
+// pre-compact duty's call (#489).
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 15 || creed.Revision != 0 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 15; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 16 || creed.Revision != 0 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 16; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -81,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(15) || r["revision"] != float64(0) {
+	if r["creed_version"] != float64(16) || r["revision"] != float64(0) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -118,22 +118,22 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 			t.Errorf("the Names section lacks %s", want)
 		}
 	}
-	fitted := map[string]any{"shape": "text", "creed_version": 15}
+	fitted := map[string]any{"shape": "text", "creed_version": 16}
 	for _, in := range []map[string]any{{"event": "session-start"}, {"event": "prompt", "prompt": "check the mission log", "session": "names-session-1"}} {
 		for k, v := range fitted {
 			in[k] = v
 		}
 		if _, got := call(t, session, "memory_context", in); strings.Contains(got, "Creed") {
-			t.Errorf("%v: a harness fitted to version 15 was told about the Creed:\n%s", in["event"], got)
+			t.Errorf("%v: a harness fitted to version 16 was told about the Creed:\n%s", in["event"], got)
 		}
 	}
 	if fit := okResult(t, session, "signet_status", map[string]any{})["installation"].(map[string]any); fit["fitted_to_current"] != true {
 		t.Errorf("fit: %v", fit)
 	}
-	// The positive control: a harness fitted to version 14 refits on
-	// upgrade (#441), as one fitted to 13 did on 3.7 (#428).
-	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 14}); !strings.Contains(got, "Mandalore's Creed changed (v14 → v15); refit this harness: call creed_get.") {
-		t.Errorf("version 14 wasn't told to refit:\n%s", got)
+	// The positive control: a harness fitted to version 15 refits on
+	// upgrade (#489), as one fitted to 14 did on 4.0 (#441).
+	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 15}); !strings.Contains(got, "Mandalore's Creed changed (v15 → v16); refit this harness: call creed_get.") {
+		t.Errorf("version 15 wasn't told to refit:\n%s", got)
 	}
 }
 

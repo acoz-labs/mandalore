@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/creed"
 )
 
 const (
@@ -191,5 +195,57 @@ func TestPreCompactListsTheScopesAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A harness that sends only what the Creed's prompt and pre-compact duties
+// say is given a record again after a compaction (#489). A call gets the
+// session's ID only because its duty's text says to pass it, so this fails
+// if the pre-compact duty stops saying so. The control is a harness with no
+// session ID at the compaction: its call succeeds and resets nothing.
+func TestCompactionAsTheCreedSays(t *testing.T) {
+	g, _ := contextStoreServer(t)
+	var fitted struct {
+		Result struct {
+			Duties []creed.Duty `json:"duties"`
+		} `json:"result"`
+	}
+	served := textOf(g.call(context.Background(), writer, "creed_get", json.RawMessage(`{}`)))
+	if err := json.Unmarshal([]byte(served), &fitted); err != nil {
+		t.Fatal(err)
+	}
+	const session = "creed-only-0001"
+	send := func(id, session string, event map[string]any) string {
+		t.Helper()
+		for _, d := range fitted.Result.Duties {
+			if d.ID != id {
+				continue
+			}
+			args := maps.Clone(d.Args)
+			maps.Copy(args, event)
+			if session != "" && strings.Contains(d.Why, "Pass the session's ID as session") {
+				args["session"] = session
+			}
+			return contextText(t, g, writer, args)
+		}
+		t.Fatalf("the Creed has no %s duty", id)
+		return ""
+	}
+	prompt := map[string]any{"prompt": compactionPrompt}
+	if text := send("prompt", session, prompt); !strings.Contains(text, compactionClaim) {
+		t.Fatalf("the first prompt lacks the record: %s", text)
+	}
+	if text := send("prompt", session, prompt); strings.Contains(text, compactionClaim) {
+		t.Fatalf("the record was given twice before the compaction: %s", text)
+	}
+	if text := send("pre-compact", "", nil); !strings.Contains(text, preCompactLine) {
+		t.Fatalf("pre-compact without a session ID: %s", text)
+	}
+	if text := send("prompt", session, prompt); strings.Contains(text, compactionClaim) {
+		t.Fatalf("a pre-compact without a session ID reset the session: %s", text)
+	}
+	send("pre-compact", session, nil)
+	if text := send("prompt", session, prompt); !strings.Contains(text, compactionClaim) {
+		t.Fatalf("after the compaction the prompt lacks the record: %s", text)
 	}
 }
