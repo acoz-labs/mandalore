@@ -16,7 +16,7 @@ import (
 // refit.
 const (
 	Version  = 16
-	Revision = 0
+	Revision = 1
 )
 
 // Duty is one entry of the duties block: when to do what, and why.
@@ -51,7 +51,10 @@ type Duty struct {
 // duty with the tools it called, and the cite duty's second save tool.
 // Version 16 (#489) changes the pre-compact duty's call: it passes the
 // session's ID, as the prompt duty does, so the server can reset what that
-// session was given (#474).
+// session was given (#474). Its revision 1 (#472) changes the rule on
+// memory_compile: search first when the scope isn't known. A rule change
+// raises Version once a release holds it; version 16 was unreleased, so a
+// harness fitted to a release still refits once, from 15 to 16.
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},

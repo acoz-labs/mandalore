@@ -719,6 +719,14 @@ the best five) or a `scope` (the bounty's project-state records and its
 five newest others), and follows shown links both ways for `hops` (1–3,
 default 2).
 
+If you know the scope, pass it. If you don't, run `search` with `all_scopes`
+first, then `memory_compile` with the `scope` it points to, or with the best
+record IDs as `seeds` (the way in for signet-wide records, which have no scope
+to pass). With only a query, `memory_compile` finds fewer of the needed records
+than `search` with `all_scopes`: in a private test on 4.0.1 it returned 53% of
+them in full at 8 KB and 62% at 16 KB, against 63% and 79% for `search`'s hits,
+full text packed to the same sizes (#472).
+
 With both `query` and `scope`, the query's hits rank the bounty's records
 first (a record moved into the bounty counts, as does one whose
 conflicting moves name it), then every other scope's, each group in

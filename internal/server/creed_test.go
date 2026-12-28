@@ -71,8 +71,8 @@ func TestCreedGetAndResource(t *testing.T) {
 // prompt; one fitted to version 15 is, since version 16 changed the
 // pre-compact duty's call (#489).
 func TestCreedNamesServedWithoutRefit(t *testing.T) {
-	if creed.Version != 16 || creed.Revision != 0 {
-		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 0 of version 16; update it with the Creed", creed.Version, creed.Revision)
+	if creed.Version != 16 || creed.Revision != 1 {
+		t.Fatalf("Creed v%d revision %d: this test pins the Names section to revision 1 of version 16; update it with the Creed", creed.Version, creed.Revision)
 	}
 	sig := testfixture.NewServerSignet(t, "creednames")
 	_, h, _ := startServer(t, testConfig(t, sig))
@@ -81,7 +81,7 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 		t.Errorf("instructions: %s", got)
 	}
 	r := okResult(t, session, "creed_get", map[string]any{})
-	if r["creed_version"] != float64(16) || r["revision"] != float64(0) {
+	if r["creed_version"] != float64(16) || r["revision"] != float64(1) {
 		t.Fatalf("creed_get: version %v revision %v", r["creed_version"], r["revision"])
 	}
 	text := r["text"].(string)
@@ -134,6 +134,45 @@ func TestCreedNamesServedWithoutRefit(t *testing.T) {
 	// upgrade (#489), as one fitted to 14 did on 4.0 (#441).
 	if _, got := call(t, session, "memory_context", map[string]any{"event": "session-start", "shape": "text", "creed_version": 15}); !strings.Contains(got, "Mandalore's Creed changed (v15 → v16); refit this harness: call creed_get.") {
 		t.Errorf("version 15 wasn't told to refit:\n%s", got)
+	}
+}
+
+// The tool description and the Creed's rule on memory_compile give one route
+// in the same words (#472): pass a known scope, or search every scope first.
+// Reword both together, with this test. Only the rule is read, as the
+// Creed's other sections name the same tools.
+func TestCompileRouteInDescriptionAndCreed(t *testing.T) {
+	const route = "If you know the scope, pass it. " +
+		"If you don't, run search with all_scopes first, then memory_compile with the scope it points to, or with the best record IDs as seeds. " +
+		"With only a query, memory_compile finds fewer of the needed records than search with all_scopes."
+	_, h, _ := startServer(t, testConfig(t, testfixture.NewServerSignet(t, "compileroute")))
+	session := connect(t, h, "/mcp", writeToken)
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	description := ""
+	for _, tool := range list.Tools {
+		if tool.Name == "memory_compile" {
+			description = tool.Description
+		}
+	}
+	// Some clients cut a longer description.
+	if len(description) > 2048 {
+		t.Errorf("memory_compile's description is %d bytes, over 2,048", len(description))
+	}
+	_, rules, _ := strings.Cut(okResult(t, session, "creed_get", map[string]any{})["text"].(string), "\n## Rules\n")
+	rules, _, _ = strings.Cut(rules, "\n## ")
+	rule := ""
+	for _, r := range strings.Split(rules, "\n- ") {
+		if strings.HasPrefix(r, "Use `memory_compile` for ") {
+			rule = r
+		}
+	}
+	for where, text := range map[string]string{"tool description": description, "Creed's rule": rule} {
+		if plain := strings.Join(strings.Fields(strings.ReplaceAll(text, "`", "")), " "); !strings.Contains(plain, route) {
+			t.Errorf("the %s lacks the route %q:\n%s", where, route, text)
+		}
 	}
 }
 

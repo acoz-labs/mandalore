@@ -23,9 +23,9 @@ import (
 
 // CompileInput is memory_compile's input.
 type CompileInput struct {
-	Seeds       []string `json:"seeds,omitempty" jsonschema:"Record IDs to start from, at most 16."`
-	Query       string   `json:"query,omitempty" jsonschema:"Full-text query, at most 2048 bytes: its 5 best records start the compile. Every scope; with scope, the bounty's records first."`
-	Scope       *Scope   `json:"scope,omitempty" jsonschema:"A bounty (project, account or task scope): its project-state records and 5 newest records start the compile last. With a query, the query searches every scope, the bounty's records first."`
+	Seeds       []string `json:"seeds,omitempty" jsonschema:"Record IDs to start from, at most 16: when you don't know the scope, the best ones from search with all_scopes."`
+	Query       string   `json:"query,omitempty" jsonschema:"Full-text query, at most 2048 bytes: its 5 best records start the compile. Every scope; with scope, the bounty's records first. Without scope or seeds it finds fewer of the needed records than search with all_scopes: run that first, then pass the scope or the record IDs it finds."`
+	Scope       *Scope   `json:"scope,omitempty" jsonschema:"A bounty (project, account or task scope); pass it when you know it. A signet-wide record has none to pass: use seeds. The bounty's project-state records and 5 newest records start the compile last. With a query, the query searches every scope, the bounty's records first."`
 	Hops        *int     `json:"hops,omitempty" jsonschema:"How many links to follow from a start, 1–3; default 2."`
 	BudgetBytes *int     `json:"budget_bytes,omitempty" jsonschema:"The most bytes the answer takes, 2048–32768; default 16384."`
 }

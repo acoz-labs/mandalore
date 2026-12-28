@@ -249,6 +249,16 @@ plugins or skills. The 2.x Claude plugin retires with the 3.0 release
   rises and every harness refits; no duty changes, so version 10's duty
   list is version 9's.
 
+### Build decisions (#472)
+
+- Revision 1 of `creed_version` 16: the rule on `memory_compile` says to pass
+  a known scope, and otherwise to run `search` with `all_scopes` first, then
+  compile with the scope or record IDs it finds. The tool description says it
+  in the same words, and a test holds the two together.
+- A rule change raises the version once a release holds it. Version 16 was
+  unreleased, so the rule joins it: a harness fitted to a release refits once,
+  from 15 to 16, and no duty changes.
+
 ## Reasons
 
 - Harnesses differ in what they read: instructions reach everyone, tools

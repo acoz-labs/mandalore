@@ -461,7 +461,9 @@ about 1.4 s p95) are not part of 3.0.
   index (`searchindex.Keyword`) over current visible records in every
   scope; meaning search is left out so the answer doesn't depend on the
   embedder being up. With `scope` too, the bounty's records come first
-  (below).
+  (below). A query alone finds fewer of the needed records than `search` with
+  `all_scopes`, so agents that don't know the scope are told to run that
+  first (#472, [compiling records](../../server.md#compiling-records)).
 - **Byte stability has one limit.** Seed and scope compiles give the same
   bytes while memory is unchanged. A query compile does only while the
   full-text index is unchanged: BM25 statistics cover every class, so any
