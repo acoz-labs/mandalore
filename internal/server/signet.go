@@ -55,8 +55,14 @@ type signet struct {
 
 	mu       sync.Mutex
 	devices  map[string]string // Client.device() → enrolled device ID
-	handlers map[string]http.Handler
 	contexts contextSessions
+
+	// handlersMu guards handlers alone. It is held only to look one up or
+	// build it, never while a request is served, and mu is never taken
+	// under it, so a request gets its handler while a tool call holds mu
+	// (#483).
+	handlersMu sync.Mutex
+	handlers   map[string]http.Handler
 
 	kick chan struct{}
 	// inflight is the server's count of requests being served; lookups its

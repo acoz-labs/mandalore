@@ -187,7 +187,7 @@ func TestDroppedFirstPromptSpendsNothing(t *testing.T) {
 	if late != "" {
 		t.Fatalf("a held-up first prompt answered %q", late)
 	}
-	<-finished // the late lookup ran, and its answer was dropped
+	<-finished // the call got the lock and ended, too late to look anything up
 	next := contextText(t, g, writer, in)
 	for _, want := range []string{"Mandalore: synthetic check has recovered.", "Mandalore has a Creed"} {
 		if !strings.Contains(next, want) {

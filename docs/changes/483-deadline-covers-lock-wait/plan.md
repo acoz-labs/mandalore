@@ -102,7 +102,8 @@ A throwaway prototype, with the lock held, answered first prompts over HTTP in
 - **T4, meaning search:** the embedder is held, with `vectorDeadline` long, and
   the prompt answers before the embedder does. Run with the gate on and off.
 - **T5, no deadline:** `session-start` and `pre-compact` sent over HTTP wait
-  past the deadline and answer in full. `pre-compact` still resets its session.
+  past the deadline and answer in full. `pre-compact` still resets its session,
+  even when its client gives up while it waits.
 - **T6, handler key:** clients that differ in one field, for each of the six,
   get different handlers, with the right tools and authorship.
 - **T7, race:** first requests released together, many from one client and some
@@ -120,11 +121,12 @@ A throwaway prototype, with the lock held, answered first prompts over HTTP in
   and one-time notices. `TestDroppedFirstPromptSpendsNothing` holds the lock
   instead, so with the early return it no longer reaches this check.
 - **T10, count over HTTP:** one cut-off gives `prompt_cut_offs` exactly 1 and
-  one log line in the fixed form. Neither the tool's context nor the HTTP
-  request's has a deadline. A call cancelled while waiting adds none, on both
-  protocols: the count is read once the lookups in flight are back to 0 with the
-  lock still held, which comes after any cut-off is counted. Cancels raced
-  against the deadline add 0 or 1, never 2.
+  one log line in the fixed form, ten times over on each protocol. Neither the
+  context `serve` hands the SDK nor the HTTP request's has a deadline. A call
+  cancelled while waiting adds none, on both protocols: the count is read once
+  the lookups in flight are back to 0 with the lock still held, which comes
+  after any cut-off is counted. Cancels raced against the deadline add 0 or 1,
+  never 2.
 
 **The 18 planted breaks**, each run alone in a scratch worktree:
 
@@ -146,8 +148,9 @@ A throwaway prototype, with the lock held, answered first prompts over HTTP in
 14. Wait not counted: T10.
 15. Cancelled call counted: T10, on both protocols.
 16. Call counted twice: T10's exact count and single log line.
-17. Deadline put on the request's context: T10's check that neither context has
-    one. The count alone can miss it, as the two timers race.
+17. Deadline put on the request's context: in `serve`, T10's check that neither
+    context has one. In `contextCall`, T10's twenty exact counts, as one count
+    alone can miss it when the two timers race.
 18. Late answer records a delivery or spends a notice: T9b, planted with the
     early return in place.
 

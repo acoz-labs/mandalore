@@ -350,9 +350,11 @@ about 1.4 s p95) are not part of 3.0.
   the hybrid one from PR 5.
 - **Deadlines** (PR 4a): a query's embedding gets 150 ms, past which the
   lookup is keyword-only; meaning search runs before the signet's lock is
-  taken. A prompt lookup has a hard deadline of 1 s from when the call
-  arrives: past it the hook gets nothing at once, and the late result's
-  records aren't counted as delivered. Session-start calls have no
+  taken. A prompt lookup has a hard deadline of 1 s from when its request has
+  been read, which covers meaning search and the wait for the signet's lock
+  (#483): past it the hook gets nothing at once. A lookup still waiting for
+  the lock then never runs, and one already running has its result dropped,
+  its records not counted as delivered. Session-start calls have no
   deadline. The evaluation gives a query 30 s and reports how many fell
   back (`meaning_fallbacks`), so its figures never mix in keyword-only
   answers silently.

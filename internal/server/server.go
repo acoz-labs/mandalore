@@ -627,9 +627,10 @@ func (g *signet) serve(c Client, w http.ResponseWriter, r *http.Request) {
 			counted = false
 		}
 	}
-	g.mu.Lock()
+	// The request is read: a prompt's deadline runs from here, whatever it
+	// then waits for (#483).
+	r = r.WithContext(context.WithValue(r.Context(), arrivalKey{}, arrival{at: time.Now(), request: r.Context()}))
 	h := g.handler(c)
-	g.mu.Unlock()
 	issueSession(w, r)
 	h.ServeHTTP(w, r)
 }

@@ -103,8 +103,13 @@ func catalog() map[string]api.Operation {
 }
 
 // handler returns the client's MCP handler, built once per installation and
-// scope. The caller holds s.mu.
+// scope. It reads nothing of the signet's and takes only handlersMu, so it
+// doesn't wait for a running tool call. The cache decides no access: the
+// caller has authenticated c on this request.
 func (s *signet) handler(c Client) http.Handler {
+	s.handlersMu.Lock()
+	// Deferred, as building can panic.
+	defer s.handlersMu.Unlock()
 	// The role is part of the key: a role change takes effect on the
 	// installation's next request, with the tools that role gets.
 	key := c.ID + "\x00" + c.Installation + "\x00" + c.Kind + "\x00" + c.Harness + "\x00" + string(c.Scope) + "\x00" + c.Role
@@ -397,16 +402,33 @@ func result(v api.Envelope) *sdk.CallToolResult {
 	return &sdk.CallToolResult{IsError: !v.OK, StructuredContent: v, Content: []sdk.Content{&sdk.TextContent{Text: string(b)}}}
 }
 
+// arrival is when a request had been read, and the HTTP request's own
+// context, which ends when the client goes: the SDK passes that on to the
+// tool only from protocol 2026-07-28. serve puts one in each request's
+// context.
+type arrival struct {
+	at      time.Time
+	request context.Context
+}
+
+type arrivalKey struct{}
+
 // contextCall serves memory_context. Meaning search ranks the prompt's
 // records before the signet's lock is taken, so its embedding never holds
 // up other tools; the rest runs under the lock. A prompt lookup has a hard
-// deadline from when the call arrives (contextDeadline): past it the hook
-// gets nothing at once, and the late result is dropped without counting its
-// records as delivered (02-retrieval.md, the per-prompt context).
+// deadline from when its request was read (contextDeadline), which covers
+// meaning search and the wait for the lock: past it the hook gets nothing
+// at once. A lookup still waiting for the lock then never runs, and one
+// already running has its result dropped without counting its records as
+// delivered (02-retrieval.md, the per-prompt context).
 func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.CallToolResult {
 	start := time.Now()
+	if a, ok := ctx.Value(arrivalKey{}).(arrival); ok {
+		start = a.at
+	}
 	if s.lookups != nil {
-		// Embedding waits while a prompt lookup is waiting or running.
+		// Embedding waits until this call answers. A lookup the deadline cut
+		// off may still be waiting or running after that.
 		s.lookups.Add(1)
 		defer s.lookups.Add(-1)
 	}
@@ -432,19 +454,6 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 		}
 		return hookOutput(hookEvent, text)
 	}
-	var vec meaning
-	switch {
-	case in.Event == "prompt" && s.gate != nil:
-		// The meaning gate (#478): the prompt's vector for its second check,
-		// or no vectors at all, which is 4.0.2's no-embedder answer.
-		mi := s.meaningQuery(ctx, in.Prompt)
-		s.gate.count(mi.fallback)
-		if mi.query != nil {
-			in.meaning = &meaningPrompt{query: mi.query, matrix: s.matrix}
-		}
-	case in.Event == "prompt":
-		vec = s.vectorScores(ctx, in.Prompt, func(string) bool { return true })
-	}
 	gate := defaultGate
 	if s.server != nil && s.server.gate != nil {
 		gate = s.server.gate
@@ -453,6 +462,19 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 	done := make(chan answer, 1)
 	go func() {
 		defer contextAnswered()
+		var vec meaning
+		switch {
+		case in.Event == "prompt" && s.gate != nil:
+			// The meaning gate (#478): the prompt's vector for its second check,
+			// or no vectors at all, which is 4.0.2's no-embedder answer.
+			mi := s.meaningQuery(ctx, in.Prompt)
+			s.gate.count(mi.fallback)
+			if mi.query != nil {
+				in.meaning = &meaningPrompt{query: mi.query, matrix: s.matrix}
+			}
+		case in.Event == "prompt":
+			vec = s.vectorScores(ctx, in.Prompt, func(string) bool { return true })
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if in.Event == "pre-compact" {
@@ -460,6 +482,11 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 			// of this call: the harness compacts even when it is refused or
 			// cancelled, and a record given twice costs less than one lost.
 			s.contexts.session(c, in.Session).compacting()
+		}
+		if settled.Load() {
+			// The deadline answered while this waited for the lock: nobody
+			// takes the lookup, so it doesn't hold up the next caller (#483).
+			return
 		}
 		if ctx.Err() != nil {
 			if settled.CompareAndSwap(false, true) {
@@ -518,11 +545,11 @@ func (s *signet) contextCall(ctx context.Context, c Client, raw []byte) *sdk.Cal
 
 // cutOff counts and logs a prompt lookup the deadline cut off, unless its
 // caller had already gone (#476). The line holds the signet's slug and the
-// count, never the prompt, session or client. Only time inside the call
-// counts: a request that waited for the signet's lock before it (in serve,
-// #483) and then answered within its own second isn't counted.
+// count, never the prompt, session or client. The deadline runs from when
+// the request was read, so a call cut off while it waited for the signet's
+// lock counts too (#483).
 func (s *signet) cutOff(ctx context.Context) {
-	if ctx.Err() != nil {
+	if a, ok := ctx.Value(arrivalKey{}).(arrival); ctx.Err() != nil || ok && a.request.Err() != nil {
 		return
 	}
 	n := s.cutOffs.Add(1)

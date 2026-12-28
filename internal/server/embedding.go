@@ -567,8 +567,9 @@ func (s *Server) indexUpkeep(ctx context.Context, g *signet) *upkeep.Result {
 }
 
 // vectorDeadline bounds a query's embedding: past it the lookup goes on
-// keyword-only, so meaning search never costs a prompt more than this.
-const vectorDeadline = 150 * time.Millisecond
+// keyword-only, so meaning search never costs a prompt more than this. A
+// variable so tests can lengthen it.
+var vectorDeadline = 150 * time.Millisecond
 
 // vectorRanks ranks record IDs by meaning for query in this signet (see
 // rankByMeaning). It returns nil when there is no embedder or it is down:
