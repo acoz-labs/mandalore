@@ -35,8 +35,8 @@ Latency on 5,000 synthetic records, on main:
 - One- and two-word queries, nearly every record matching: `memory_compile`
   about 70 ms at the 95th percentile; `search` over every scope, keyword half,
   397 ms (the slowest of 10 calls).
-- Six-word queries, about 3,600 records matching (the reviewer's run): 41 ms at
-  the 95th percentile against 250 ms.
+- Six-word queries, about 3,600 records matching (the reviewer's run, on a busy
+  machine): 41 ms at the 95th percentile against 250 ms.
 
 ### The Creed's version
 
@@ -52,19 +52,21 @@ an unreleased build of 16 isn't told. The duties don't change, so
 The Creed's rule on `memory_compile` becomes:
 
 > Use `memory_compile` for "why", "what depends on" and "what's the whole
-> picture" questions, with the `scope` when you know it. When you don't, run
+> picture" questions. If you know the `scope`, pass it. If you don't, run
 > `search` with `all_scopes` first, then `memory_compile` with the `scope` it
 > points to, or with the best record IDs as `seeds`. With only a query,
-> `memory_compile` finds fewer of the needed records than that `search`.
+> `memory_compile` finds fewer of the needed records than `search` with
+> `all_scopes`.
 
-The tool description opens with the same route, then says what each form does:
+The tool description opens with the same route in the same words, so one test
+can hold both, then says what each form does:
 
 > For why, what-depends-on and whole-picture questions. If you know the scope,
 > pass it. If you don't, run search with all_scopes first, then memory_compile
 > with the scope it points to, or with the best record IDs as seeds. With only
-> a query, it starts from the query's 5 best full-text hits in every scope,
-> follows their links, then adds further hits; that finds fewer of the needed
-> records than search with all_scopes.
+> a query, memory_compile finds fewer of the needed records than search with
+> all_scopes. That form starts from the query's 5 best full-text hits in every
+> scope and what their links reach, then adds further hits.
 
 The rest of today's description follows, without repeating this. The whole
 stays under 2,048 bytes, since some clients cut longer ones.
@@ -79,10 +81,13 @@ stays under 2,048 bytes, since some clients cut longer ones.
   points to it. `internal/creed/creed.go`: `Revision` 1 and the comment.
 - `docs/server.md` (compiling records) and `docs/interface.md`: the same route
   and what the query-only form does. `docs/server.md` gives the figures above.
+  `docs/interface.md` also says that `search` isn't on the command line, where
+  `mandalore operations` prints the same description.
+- `docs/design/3.0/02-retrieval.md` and `05-mcp-surface.md`: a pointer to the
+  route.
 - `docs/design/3.0/06-creed-and-armorer.md`: a build decision for revision 1.
-- `docs/releases/unreleased.md`: the rule, in the version 16 section.
-- `docs/repository.md`: the lesson that the keyword ranker costs about 0.8 ms a
-  matching record is out of date. The six-word run gives about 0.07 ms.
+- `docs/releases/unreleased.md`: the rule, in the version 16 section, and the
+  `bounty_prime` section's advice on breadth, which now passes the scope.
 - `internal/server/creed_test.go`: the new test, and the existing test that pins
   version 16 to revision 0 moves to revision 1.
 
@@ -106,12 +111,14 @@ No recorded file changes: none holds the tool description or the Creed's text.
 
 ## Proof
 
-- One test reads the served tool description and the Creed's rule. In each it
-  requires the whole route, in order: `search` with `all_scopes`, then
-  `memory_compile` with the `scope` or with `seeds`. It also requires the
-  statement that a query alone finds fewer records.
-- That test fails on main. It is also shown to fail when either text loses any
-  one step, by removing each in turn.
+- One test reads the served tool description and the Creed's rule (not the rest
+  of the Creed) and requires the same three sentences in each: pass a known
+  scope; otherwise `search` with `all_scopes` first, then `memory_compile` with
+  the `scope` or with `seeds`; and a query alone finds fewer. Rewording either
+  text fails it, so someone looks at both.
+- That test fails on main. It is also shown to fail, for each text, when a step
+  or a condition is removed, the order is reversed or "fewer" is turned round,
+  and when the Creed's rule is gone but its words stand elsewhere.
 - `TestDutiesPinnedToVersion` passes untouched, and the existing refit test
   still tells a harness on version 15 to refit and one on 16 nothing.
 - Every compile test and golden passes untouched.

@@ -57,7 +57,7 @@ that work across every kind of item.
 | `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
 | `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
 | `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
-| `memory_compile` | read | The records connected to seeds, a query's hits or a bounty by typed links, as one budgeted Markdown text (3.2, #393) | New |
+| `memory_compile` | read | The records connected to seeds, a query's hits or a bounty by typed links, as one budgeted Markdown text (3.2, #393); without a known scope, `search` with `all_scopes` comes first (#472) | New |
 | `memory_link` | read-write | Add a typed link between two records, or withdraw one (3.2, #392) | New |
 | `memory_withdraw` | read-write | Withhold a record from search and context, keeping its history | Kept |
 | `memory_restore` | read-write | Restore a withdrawn record | Kept |

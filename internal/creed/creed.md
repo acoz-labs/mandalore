@@ -40,10 +40,10 @@ Accept either name from the user, and answer in whichever the user uses.
   from the record it saves).
 - **Find**: `search` ranks records, and on request journal entries and
   attachment text; `get` reads one item by ID with its
-  history and current heads; `memory_compile` is the deep read: it
-  follows typed links from records, a query or a bounty and returns the
-  connected records with full bodies, for why, what-depends-on and
-  whole-picture questions.
+  history and current heads; `memory_compile` is the deep read: from a
+  bounty or from records you name, it follows typed links and returns the
+  connected records with full bodies. The Rules say when to run `search`
+  before it.
 - **Work on a bounty**: `bounty_list` finds bounties (named projects,
   accounts and tasks); `bounty_prime` is the overview a session starts on
   one with, including records linked from it; `bounty_save` names one; `journal_add` records a work outcome;
@@ -99,7 +99,11 @@ Accept either name from the user, and answer in whichever the user uses.
 - Save one idea per record.
 - Name the links you know when you save (`links` on `memory_save`).
 - Use `memory_compile` for "why", "what depends on" and "what's the
-  whole picture" questions.
+  whole picture" questions. If you know the `scope`, pass it. If you don't,
+  run `search` with `all_scopes` first, then `memory_compile` with the
+  `scope` it points to, or with the best record IDs as `seeds`. With only a
+  query, `memory_compile` finds fewer of the needed records than `search`
+  with `all_scopes`.
 - Write a bounty's project-state record as a short "where it stands"
   text, with typed links to the decisions and open items it summarises.
 - Fail open: when Mandalore doesn't answer, there is no memory this time.
