@@ -15,7 +15,7 @@ import (
 // harness refits. Revision rises for wording-only edits, which ask for no
 // refit.
 const (
-	Version  = 15
+	Version  = 16
 	Revision = 0
 )
 
@@ -49,6 +49,9 @@ type Duty struct {
 // 14 (#428) adds one: when a result has link_note, tell the user what it
 // says, since the link can't open yet. Version 15 (#441) drops the show
 // duty with the tools it called, and the cite duty's second save tool.
+// Version 16 (#489) changes the pre-compact duty's call: it passes the
+// session's ID, as the prompt duty does, so the server can reset what that
+// session was given (#474).
 var Duties = []Duty{
 	{ID: "session-start", Trigger: "A session starts", Call: "memory_context", Args: map[string]any{"event": "session-start", "creed_version": Version},
 		Why: "Start from what is known, and see notices (failing upkeep, a changed Creed). If the work has a bounty, also call bounty_prime."},
@@ -57,7 +60,7 @@ var Duties = []Duty{
 	{ID: "decision", Trigger: "The user confirms a decision, preference or fact", Call: "memory_save",
 		Why: "So the next session knows it. Search first and correct the existing record rather than add a duplicate."},
 	{ID: "pre-compact", Trigger: "Before the harness compacts or ends a session", Call: "memory_context", Args: map[string]any{"event": "pre-compact"},
-		Why: "Compaction loses what wasn't saved: save takeaways with memory_save and the work's outcome with journal_add."},
+		Why: "Compaction loses what wasn't saved: save takeaways with memory_save and the work's outcome with journal_add. Pass the session's ID as session, the same one as on prompt: what the session was already given can then be given again after the compaction. Without a session ID, send the call without it."},
 	{ID: "work-outcome", Trigger: "A unit of work finishes", Call: "journal_add",
 		Why: "Keeps the bounty's state current: add the outcome in the bounty, and correct its project-state record."},
 	{ID: "derive", Trigger: "An answer relies on an adopted item (search and memory_context label them by source)", Call: "memory_save",

@@ -81,6 +81,10 @@ var dutiesByVersion = map[int][]string{
 	// Version 15 (#441): the show duty goes with the tools it called.
 	15: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
 		"derive:memory_save", "cite:chaincode_capture"},
+	// Version 16 (#489): the pre-compact duty calls the same tool; it now
+	// passes the session's ID.
+	16: {"session-start:memory_context", "prompt:memory_context", "decision:memory_save", "pre-compact:memory_context", "work-outcome:journal_add",
+		"derive:memory_save", "cite:chaincode_capture"},
 }
 
 func TestDutiesPinnedToVersion(t *testing.T) {
@@ -94,6 +98,36 @@ func TestDutiesPinnedToVersion(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("version %d's duties are %v; recorded %v. A duty change needs a new version.", Version, got, want)
+	}
+}
+
+// The pre-compact duty says, in the JSON and in the table, to pass the same
+// session ID as on prompt, why, and what to do without one (#489). The ID
+// is no argument in the JSON, where a harness could copy a made-up value.
+func TestPreCompactSaysToPassTheSession(t *testing.T) {
+	i := slices.IndexFunc(Duties, func(d Duty) bool { return d.ID == "pre-compact" })
+	if i < 0 {
+		t.Fatal("no pre-compact duty")
+	}
+	duty := Duties[i]
+	if len(duty.Args) != 1 || duty.Args["event"] != "pre-compact" {
+		t.Errorf("the JSON's args are more than the event: %v", duty.Args)
+	}
+	row := regexp.MustCompile("(?m)^\\| `pre-compact` .*$").FindString(body)
+	for where, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"JSON": {duty.Why, []string{"Pass the session's ID as session, the same one as on prompt", "given again after the compaction",
+			"Without a session ID, send the call without it", "save takeaways with memory_save and the work's outcome with journal_add"}},
+		"table": {row, []string{"the session's ID as `session`, the same one as on `prompt`", "given again after it",
+			"without a session ID, send the call without it", "save takeaways and a journal entry"}},
+	} {
+		for _, want := range c.want {
+			if !strings.Contains(c.text, want) {
+				t.Errorf("the %s lacks %q: %s", where, want, c.text)
+			}
+		}
 	}
 }
 
