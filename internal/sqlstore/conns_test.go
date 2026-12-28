@@ -223,6 +223,7 @@ func TestADeletionBetweenOpensKeepsTheSaves(t *testing.T) {
 	}
 	s.save(t, d, 5)
 	cancelStatement(t, d.Writer)
+	wantKept(t, d, 1)
 	s.save(t, d, 1)
 	s.kept(t, d, path)
 }
@@ -418,10 +419,11 @@ func TestALaterAttemptArms(t *testing.T) {
 					return
 				default:
 				}
-				if err := interrupttest.Drop(d.Reader); err != nil {
-					t.Error(err)
-					return
-				}
+				// Background noise: no test event waits on this timeout.
+				cctx, cancel := context.WithTimeout(ctx, time.Millisecond)
+				var n int
+				d.Reader.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 100000) SELECT count(*) FROM c").Scan(&n)
+				cancel()
 			}
 		}()
 	}
@@ -616,13 +618,8 @@ func TestAnInterruptedKeptConnectionClosesClean(t *testing.T) {
 	if fs := d.CheckFiles(ctx); !slices.Contains(fs, Finding{FileWAL, ChangeDeleted}) {
 		t.Fatalf("CheckFiles = %v", fs)
 	}
-	cancelStatement(t, d.Writer) // the writer is dropped and kept, interrupted
-	d.conns.mu.Lock()
-	kept := len(d.conns.kept)
-	d.conns.mu.Unlock()
-	if kept != 1 {
-		t.Fatalf("%d kept, want the writer", kept)
-	}
+	cancelStatement(t, d.Writer)
+	wantKept(t, d, 1) // the writer, interrupted
 	s.kept(t, d, path)
 }
 
@@ -678,6 +675,17 @@ func interruptOn(t *testing.T, c *sql.Conn) {
 	}
 	if err := s.Interrupt(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// wantKept fails unless the guard keeps n connections the pools dropped.
+func wantKept(t *testing.T, d *DB, n int) {
+	t.Helper()
+	d.conns.mu.Lock()
+	kept := len(d.conns.kept)
+	d.conns.mu.Unlock()
+	if kept != n {
+		t.Fatalf("the guard keeps %d dropped connections open, want %d", kept, n)
 	}
 }
 
@@ -797,6 +805,7 @@ func TestAReturnedConnectionComparesFirst(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+		wantKept(t, d, len(cs))
 		s.kept(t, d, path)
 	})
 }

@@ -296,9 +296,9 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 // server was starting, it names the file and what to do (#459), in fixed
 // words with no path; otherwise it is plain.
 //
-// A start can't give those words for server.db or upkeep.db: the errors that
-// come here for those two are from the database's first connection, and the
-// guard refuses only one opened after another (#480).
+// A start can't give those words for server.db or upkeep.db: each has one
+// guarded open here (openStateDB), with no other guarded connection to it
+// live, and the guard reports a change only beside a live one (#480).
 func startupError(role string, err, plain error) error {
 	var changed *sqlstore.FilesChangedError
 	if !errors.As(err, &changed) || len(changed.Findings) == 0 {
