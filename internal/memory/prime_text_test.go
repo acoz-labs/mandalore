@@ -195,6 +195,42 @@ func TestPrimeTextSkips(t *testing.T) {
 	}
 }
 
+// The first linked record and the first name in omitted, which bring their
+// list with them, are given as soon as they fit to the byte.
+func TestPrimeTextFirstOfAList(t *testing.T) {
+	linked := newPrimeText(t)
+	linked.save("project-state", "State", prose(200))
+	linked.saveIn(&Scope{Kind: "project", ID: "shed"}, "fact", "Outside", prose(600))
+	linked.link("State", "because", "Outside")
+	named := newPrimeText(t)
+	named.save("fact", strings.Repeat("<", 100), prose(8000)) // 600 bytes in JSON
+	for _, c := range []struct {
+		name string
+		b    *primeText
+		list func(primeAnswer) []map[string]any
+	}{
+		{"linked", linked, func(a primeAnswer) []map[string]any { return a.Result.Linked }},
+		{"omitted", named, func(a primeAnswer) []map[string]any { return a.Result.Omitted }},
+	} {
+		budget := 1024
+		for budget < 4096 && len(c.list(c.b.prime(budget))) == 0 {
+			budget++
+		}
+		if budget == 1024 || budget == 4096 {
+			t.Fatalf("%s: no least budget in range", c.name)
+		}
+		a := c.b.prime(budget)
+		// Packing measures truncated as false, a byte longer than true.
+		want := budget
+		if a.Result.Truncated {
+			want--
+		}
+		if len(a.text) != want {
+			t.Fatalf("%s: first given at budget %d, in %d bytes: an exact fit was refused", c.name, budget, len(a.text))
+		}
+	}
+}
+
 // A state record that nearly fills the budget: whole, then only what fits.
 func TestPrimeTextStateNearlyFills(t *testing.T) {
 	b := newPrimeText(t)
