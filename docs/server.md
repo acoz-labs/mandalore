@@ -644,7 +644,7 @@ are corrected as things change.
     `conflict` and no summary. Read one with `get`. It lists only what fits
     in room no whole record could use, so in a large bounty it is often
     absent. `matching_counts` always gives the totals, and `truncated` is
-    true whenever a record isn't shown whole. A state record left out is
+    true whenever a record is left out. A state record left out is
     named unless the state records shown, conflicts and proposals leave no
     room; `matching_counts.state` and `truncated` still show the gap.
   - **A long journal takes room from record text.** The journal has as many

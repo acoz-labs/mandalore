@@ -173,6 +173,13 @@ func TestPrimeTextSkips(t *testing.T) {
 	if !slices.Equal(recordIDs(a.Omitted), []string{mid}) || a.Omitted[0]["summary"] != "Middle" || a.Omitted[0]["body"] != nil || !a.Truncated || a.MatchingCounts["current"] != 3 {
 		t.Fatalf("omitted %v truncated %v counts %v", a.Omitted, a.Truncated, a.MatchingCounts)
 	}
+	// A name that doesn't fit is skipped, and the next is tried.
+	n := newPrimeText(t)
+	short := n.save("fact", "Short name", prose(5000))
+	n.save("fact", strings.Repeat("<", 256), prose(5000)) // 1,536 bytes in JSON
+	if o := n.prime(2048).Result.Omitted; !slices.Equal(recordIDs(o), []string{short}) {
+		t.Fatalf("omitted %v, want the short name alone", o)
+	}
 	// A record that fits to the byte is packed, first in its list and later
 	// in it. Packing measures truncated as false, a byte longer than true.
 	for _, want := range [][]string{{d}, {d, c}} {
@@ -185,6 +192,19 @@ func TestPrimeTextSkips(t *testing.T) {
 		if len(a.text) != budget-1 {
 			t.Fatalf("%d records first fit at budget %d, in %d bytes: an exact fit was refused", len(want), budget, len(a.text))
 		}
+	}
+}
+
+// A state record that nearly fills the budget: whole, then only what fits.
+func TestPrimeTextStateNearlyFills(t *testing.T) {
+	b := newPrimeText(t)
+	small, big := b.save("fact", "Small", prose(100)), b.save("fact", "Big", prose(1500))
+	state := b.save("project-state", "Where it stands", prose(6300))
+	r := b.prime(8192).Result
+	b.whole("state", r.State, state)
+	b.whole("current", r.Current, small)
+	if !slices.Equal(recordIDs(r.Omitted), []string{big}) || !r.Truncated || r.MatchingCounts["current"] != 2 {
+		t.Fatalf("omitted %v truncated %v counts %v", r.Omitted, r.Truncated, r.MatchingCounts)
 	}
 }
 
@@ -224,6 +244,37 @@ func TestPrimeTextStateNames(t *testing.T) {
 	}
 	if o := b.prime(2600).Result.Omitted; len(o) != 1 {
 		t.Fatalf("omitted %v, want the state record's name", o)
+	}
+
+	// A state record that fits stays whole, though the next has no room for
+	// its name.
+	newest := b.save("project-state", "Newest", prose(1200))
+	for budget := 2800; budget < 3400; budget += 20 {
+		r := b.prime(budget).Result
+		b.whole("state beside a name that can't fit", r.State, newest)
+		if len(r.Omitted) != 0 || !r.Truncated || r.MatchingCounts["state"] != 2 {
+			t.Fatalf("budget %d: omitted %v truncated %v counts %v", budget, r.Omitted, r.Truncated, r.MatchingCounts)
+		}
+	}
+}
+
+// Small records of the bounty's own take the room after the 3 newest
+// attachments, before other attachments and linked records, which are larger.
+func TestPrimeTextOrder(t *testing.T) {
+	b := newPrimeText(t)
+	b.extras.Attachments = 6
+	b.save("project-state", "State", prose(200))
+	for i := range 3 {
+		n := fmt.Sprintf("Outside %d", i)
+		b.saveIn(&Scope{Kind: "project", ID: "shed"}, "fact", n, prose(500))
+		b.link("State", "because", n)
+	}
+	for i := range 60 {
+		b.save("fact", fmt.Sprintf("Own %02d", i), prose(20))
+	}
+	r := b.prime(8192).Result
+	if len(r.Current) == 0 || len(r.Current) >= 60 || len(r.Attachments) != 3 || len(r.Linked) != 0 {
+		t.Fatalf("%d of 60 current, %d attachments, %d linked; want some, 3 and 0", len(r.Current), len(r.Attachments), len(r.Linked))
 	}
 }
 
@@ -403,7 +454,7 @@ func TestPrimeTextLinked(t *testing.T) {
 	if _, err := b.ChangeVisibility(t.Context(), "withdraw", VisibilityWrite{RecordID: gone.RecordID, ContentHeads: []string{gone.ID}, VisibilityHeads: visibilityHeads(t, b.Service, gone.RecordID), Reason: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	conflicted := 0
+	conflicted, scoped := 0, 0
 	for budget := 1024; budget <= 8192; budget += 16 {
 		a := b.prime(budget)
 		for _, bad := range []string{gone.RecordID, "SECRET Gone", "SECRET Forked", "SECRET Moved", "One side", "Other side"} {
@@ -412,6 +463,12 @@ func TestPrimeTextLinked(t *testing.T) {
 			}
 		}
 		for _, o := range a.Result.Omitted {
+			if id := o["record_id"]; id == b.ids["Out 1"] || id == b.ids["Out big"] || id == b.ids["Out 2"] {
+				scoped++
+				if asText(t, o["scope"]) != `{"id":"shed","kind":"project"}` {
+					t.Fatalf("budget %d: omitted linked record without its scope: %v", budget, o)
+				}
+			}
 			if o["conflict"] == true {
 				conflicted++
 				if o["summary"] != nil || o["record_id"] == b.ids["Moved"] && (o["scope"] != nil || o["move_scopes"] == nil) {
@@ -420,8 +477,8 @@ func TestPrimeTextLinked(t *testing.T) {
 			}
 		}
 	}
-	if conflicted == 0 {
-		t.Fatal("no budget named a conflict in omitted")
+	if conflicted == 0 || scoped == 0 {
+		t.Fatalf("omitted named %d conflicts and %d other linked records; the budgets must reach both", conflicted, scoped)
 	}
 	a := b.prime(8192).Result
 	b.whole("state", a.State, state)
@@ -454,4 +511,16 @@ func TestPrimeTextCostAndNotice(t *testing.T) {
 		t.Fatalf("%d whole-answer measurements for %d items", b.sizes, len(r.Current)+len(r.Omitted))
 	}
 	t.Logf("%d measurements, %d current, %d omitted", b.sizes, len(r.Current), len(r.Omitted))
+
+	// Records of one size: wherever the room ends, a refused one isn't
+	// measured, or every record left out would be.
+	b = newPrimeText(t)
+	for i := range 200 {
+		b.save("fact", fmt.Sprintf("Fact %03d", i), prose(700))
+	}
+	for budget := 8192; budget < 8192+1100; budget += 4 {
+		if b.prime(budget); b.sizes > 80 {
+			t.Fatalf("budget %d: %d whole-answer measurements in a bounty of 200", budget, b.sizes)
+		}
+	}
 }

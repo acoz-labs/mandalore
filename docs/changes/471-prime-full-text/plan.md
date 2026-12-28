@@ -59,7 +59,8 @@ The issue's 82% for 8192 was too high; about 67% is expected.
 500 synthetic records (bodies of 150 to 8,000 bytes, one in three linked, 40
 journal entries and 6 attachments a bounty), measured over MCP on an otherwise
 quiet machine, load average 3 to 4. Main and the prototype ran in turns, 120
-calls a cell. **The "after" figures are prototype figures.** Times are in ms;
+calls a cell. **The "after" figures are the prototype's, now superseded:** the
+finished code's are in the pull request's description. Times are in ms;
 each cell gives the range of two runs.
 
 About 95 records in the bounty (500 across 5 bounties):
@@ -201,8 +202,9 @@ main shows none, at a cost of about one full record.
 
 **Cost.** Skipping must not mean one marshal of the whole answer for each
 record in the bounty. A record is rejected first on its raw body and summary
-length, which JSON never shortens, then on its own marshalled length, with no
-comma counted for the first item of a list. Only one
+length, which JSON never shortens, then on its own marshalled length and the
+bytes its list adds: a comma, or for a first `linked` or `omitted` item the list
+itself, but nothing for the first item of a list always given. Only one
 that passes both is added and the real whole answer measured, and it is taken
 out again if over. So whole-answer marshals grow with the records that fit
 (bounded by the budget), not with the bounty, and the hard limit is still
@@ -210,7 +212,7 @@ measured on the real response.
 
 **`truncated` and `matching_counts`.** Counts are taken before packing, so
 they don't change. `truncated` compares lengths, which stays right when the
-gaps aren't at the end: anything not shown whole sets it, even if `omitted`
+gaps aren't at the end: any record left out sets it, even if `omitted`
 names it. The traversal cap still sets it for a bounty with links.
 Descriptions are still packed as a prefix, so `described()` holds; the
 comments that promise "always the oldest of a section" are corrected.
@@ -320,8 +322,10 @@ with fixed times instead.
 | A capped traversal sets `truncated` when the bounty has links (existing) | Can't fail | Leave the cap out of `truncated` |
 | Random budgets from 1024 to 32768 stay within budget (existing, extended to large bodies and `memory_prime`'s envelope), in a bounty with proposals, attachments, links, a journal and text JSON escapes | Fails for the envelope | Each on its own: accept on the length estimate alone; measure without the envelope, proposals and attachments, escaping, or authorship |
 | The default budget is 16384 in the input schema's text, in `bounty_prime`, in `memory_prime` and in `docs/server.md`, together | Fails | Change it in the server only |
-| The descriptions of `bounty_prime` and `memory_prime` say current records come in full and name `omitted`, and no longer say "without bodies" | Fails | Restore either old description |
-| Whole-answer measurements in a 500-record bounty stay near the number of items returned | Can't fail: main stops early | Remove the two length checks |
+| The descriptions of `bounty_prime` and `memory_prime` say records come in full, except a linked one in conflict, and name `omitted`, and no longer say "without bodies" | Fails | Restore either old description |
+| Whole-answer measurements in a 500-record bounty stay near the number of items returned, and in one of 200 equal records at every budget over a record's length | Can't fail: main stops early | Remove the two length checks; leave out the bytes the list adds |
+| Many small records, more attachments and larger linked records compete: the bounty's own take the room after the 3 newest attachments | Fails | Attachments after bodies; linked before the bounty's own |
+| A name that doesn't fit is skipped and the next is given; a linked record's entry has its `scope` | Fails (no `omitted`) | Stop at the first name that doesn't fit; leave out the scope |
 
 **Existing tests that change.** The prototype, at the new default, fails seven,
 all because they pin the old shape:

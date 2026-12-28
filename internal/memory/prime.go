@@ -34,11 +34,11 @@ type PrimeItem struct {
 
 // PrimeLinked is a record outside the bounty that links reach from it
 // (#393), whole unless it is conflicted, with the link lines that reached
-// it, as memory_compile writes them ("← because rec-…"). Nothing picks a side of a conflict (#393 code
-// review M1, L2): a content conflict lists its head IDs instead of one
-// revision ID and summary, and its kind only when every head has it; a
-// move conflict gives the contested scopes instead of a scope. Either
-// sets conflict. recorded_at is the newest head's.
+// it, as memory_compile writes them ("← because rec-…"). Nothing picks a
+// side of a conflict (#393 code review M1, L2): a content conflict lists its
+// head IDs instead of one revision ID and summary, and its kind only when
+// every head has it; a move conflict gives the contested scopes instead of a
+// scope. Either sets conflict. recorded_at is the newest head's.
 type PrimeLinked struct {
 	ID         string   `json:"id,omitempty"`
 	HeadIDs    []string `json:"head_ids,omitempty"`
@@ -301,14 +301,23 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 	entries := len(p.Journal)
 	p.Current, p.Linked, kept.Attachments = []PrimeItem{}, nil, 0
 	room := budgetBytes - size(p, kept)
+	// beside is what an item adds to a list of n besides its own JSON: a
+	// comma, or for the first the list itself, when an empty one isn't given.
+	beside := func(n int, list string) int {
+		if n > 0 {
+			return len(",")
+		}
+		return len(list)
+	}
 	// try adds an item if the answer still fits. An item whose text, or then
-	// whose JSON, is larger than the room is refused without measuring the
-	// whole answer, so the cost grows with the items that fit, not the scope.
-	try := func(text int, item any, add, undo func()) bool {
+	// whose JSON and more bytes, is larger than the room is refused without
+	// measuring the whole answer, so the measurements grow with the items
+	// that fit, not with the scope.
+	try := func(text, more int, item any, add, undo func()) bool {
 		if text > room {
 			return false
 		}
-		if data, err := json.Marshal(item); err != nil || len(data) > room {
+		if data, err := json.Marshal(item); err != nil || len(data)+more > room {
 			return false
 		}
 		add()
@@ -321,10 +330,10 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 		return true
 	}
 	name := func(o PrimeOmitted) {
-		try(len(o.Summary), o, func() { p.Omitted = append(p.Omitted, o) }, func() { p.Omitted = p.Omitted[:len(p.Omitted)-1] })
+		try(len(o.Summary), beside(len(p.Omitted), `"omitted":[],`), o, func() { p.Omitted = append(p.Omitted, o) }, func() { p.Omitted = p.Omitted[:len(p.Omitted)-1] })
 	}
 	attach := func(most int) {
-		for kept.Attachments < min(most, extras.Attachments) && try(0, nil, func() { kept.Attachments++ }, func() { kept.Attachments-- }) {
+		for kept.Attachments < min(most, extras.Attachments) && try(0, 0, nil, func() { kept.Attachments++ }, func() { kept.Attachments-- }) {
 		}
 	}
 	if len(p.State) < len(state) {
@@ -334,19 +343,19 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 		for _, r := range state[len(p.State):] {
 			name(PrimeOmitted{RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary})
 		}
-		for len(p.Journal) < entries && try(0, journal[len(p.Journal)], func() { addJournal(0) }, undoJournal) {
+		for len(p.Journal) < entries && try(0, beside(len(p.Journal), ""), journal[len(p.Journal)], func() { addJournal(0) }, undoJournal) {
 		}
 	}
 	attach(primeAttachmentsFirst)
 	var left []PrimeOmitted
 	for _, r := range current {
 		item := PrimeItem{ID: r.ID, RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary, Body: r.Body, RecordedAt: r.RecordedAt, Basis: r.Evidence.Basis, Confidence: r.Evidence.Confidence, Links: links[r.RecordID]}
-		if !try(len(r.Summary)+len(r.Body), item, func() { p.Current = append(p.Current, item) }, func() { p.Current = p.Current[:len(p.Current)-1] }) {
+		if !try(len(r.Summary)+len(r.Body), beside(len(p.Current), ""), item, func() { p.Current = append(p.Current, item) }, func() { p.Current = p.Current[:len(p.Current)-1] }) {
 			left = append(left, PrimeOmitted{RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary})
 		}
 	}
 	for _, l := range linked {
-		if !try(len(l.Summary)+len(l.Body), l, func() { p.Linked = append(p.Linked, l) }, func() { p.Linked = p.Linked[:len(p.Linked)-1] }) {
+		if !try(len(l.Summary)+len(l.Body), beside(len(p.Linked), `"linked":[],`), l, func() { p.Linked = append(p.Linked, l) }, func() { p.Linked = p.Linked[:len(p.Linked)-1] }) {
 			o := PrimeOmitted{RecordID: l.RecordID, Kind: l.Kind, Scope: l.Scope, MoveScopes: l.MoveScopes, Summary: l.Summary, Conflict: l.Conflict}
 			if o.Conflict {
 				o.Summary = ""

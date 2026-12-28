@@ -382,7 +382,7 @@ func TestPrimeDefaultBudgetAndDescriptions(t *testing.T) {
 	}
 	for _, name := range []string{"bounty_prime", "memory_prime"} {
 		d := descriptions[name]
-		if !strings.Contains(d, "every record in full") || !strings.Contains(d, "listed in omitted") || strings.Contains(d, "without bodies") || strings.Contains(d, "as summaries") {
+		if !strings.Contains(d, "Records come in full, except a linked one in conflict") || !strings.Contains(d, "listed in omitted") || strings.Contains(d, "without bodies") || strings.Contains(d, "as summaries") {
 			t.Errorf("%s's description: %q", name, d)
 		}
 	}
