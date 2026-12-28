@@ -41,6 +41,15 @@ its request being read, whatever else holds the signet's lock.
   deadline starts) and on its lookup count. In the docs, `docs/server.md`
   (Deadline) and `docs/design/3.0/02-retrieval.md` (Deadlines).
 - **Tests** in `internal/server`, and `bin/ci`'s plain-build pattern.
+- **Race steps** (`bin/ci`). `internal/server`'s go from three parts to six
+  and `internal/memory`'s from two to three, with the 600 s limits unchanged.
+  Each package keeps one catch-all `-skip` part.
+- **Memory's split guard** (`internal/memory/race_step_test.go`). It allowed
+  only two parts. It now takes several `-run` parts and exactly one catch-all,
+  requires every test in exactly one part, as `internal/server`'s guard does,
+  and keeps its minimum of 75 tests a part.
+- **Comment** on `contextAnswered` (`tools.go`): it also runs when a late
+  lookup is skipped. `docs/repository.md` records the new race parts.
 
 No release, version bump, schema change or new state on disk.
 
@@ -73,9 +82,12 @@ No release, version bump, schema change or new state on disk.
 - **Upkeep.** A prompt cut off while waiting leaves the in-flight and lookup
   counts after about 1 s, where it used to stay in them for the whole wait.
   Both still rise and fall in pairs.
-- **Race step time.** Wall-clock tests run in the plain-build step. The others
-  are named to run in the shortest of the three race parts. I report each
-  part's time and split any that passes 540 s.
+- **Race step time.** Wall-clock tests run in the plain-build step; the others
+  add about 47 s to the race run. Both review runs of `bin/ci` hit the 600 s
+  limit on a loaded machine, in a part this change adds no tests to. Such a
+  machine runs a part about 1.8 times slower, so both packages' steps are
+  split to stay under about 500 s even then. Only part of the new times is
+  measured; the review's run gives the rest.
 
 ## Proof
 

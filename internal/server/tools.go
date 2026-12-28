@@ -565,7 +565,8 @@ type answer struct {
 }
 
 // contextAnswered runs when a memory_context lookup has finished, whether
-// or not its answer was taken. Tests replace it to wait for a late lookup.
+// or not its answer was taken, and when a late lookup is skipped. Tests
+// replace it to wait for a late lookup.
 var contextAnswered = func() {}
 
 // contextAnswer works out a memory_context answer under the signet's lock,

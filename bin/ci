@@ -82,17 +82,24 @@ git --version
 # step on a pattern matching all of theirs, which together run each test
 # once. Two halves took about 284 s and 257 s on #407's timing run; #451
 # made it three, after the halves took 583 s and 597 s at load averages of
-# 22 to 58. internal/memory's took 583 s on a busy machine at 3.8.0 and is
-# split in two the same way (#433). Every other package runs under -race in
-# one step. TestRaceStepSplitsThisPackage in each of the two packages fails
-# if its steps stop covering every test once (#405, #407).
+# 22 to 58, and #483 six, after Test[A-K] hit the limit twice on a loaded
+# machine. internal/memory's took 583 s on a busy machine at 3.8.0 and was
+# split in two the same way (#433), and in three once its second half took
+# 575 s (#483). A loaded machine can run a step about 1.8 times slower, so
+# leave each that much room. Every other package runs under -race in one
+# step. TestRaceStepSplitsThisPackage in each of the two packages fails if
+# its steps stop covering every test once (#405, #407).
 packages=$(go list ./... | grep -vx -e 'github.com/acoz-labs/mandalore/internal/server' -e 'github.com/acoz-labs/mandalore/internal/memory')
 go test -race $packages
 go test -race -run '^Test[A-C]' ./internal/memory/
-go test -race -skip '^Test[A-C]' ./internal/memory/
-go test -race -run '^Test[A-K]' ./internal/server/
-go test -race -run '^Test[L-P]' ./internal/server/
-go test -race -skip '^Test[A-P]' ./internal/server/
+go test -race -run '^Test[D-P]' ./internal/memory/
+go test -race -skip '^Test[A-P]' ./internal/memory/
+go test -race -run '^Test[A-C]' ./internal/server/
+go test -race -run '^Test[D-K]' ./internal/server/
+go test -race -run '^Test[LM]' ./internal/server/
+go test -race -run '^Test[N-P]' ./internal/server/
+go test -race -run '^TestS' ./internal/server/
+go test -race -skip '^Test[A-PS]' ./internal/server/
 # The race detector slows memory_context several times over; on a plain build
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.

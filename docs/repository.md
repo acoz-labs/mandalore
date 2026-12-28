@@ -274,7 +274,15 @@ Document any required deviation in `docs/development.md`.
   4.1.0's reviewed head (#485's receipt) they took 403.2 s, 355.1 s and
   335.1 s, and `internal/memory`'s halves 119.7 s and 231.9 s; at 4.1.0's
   acceptance receipt, 400.5 s, 356.0 s and 334.4 s, and 118.0 s and
-  230.8 s.
+  230.8 s. #483's two review runs, on a loaded machine (load averages of 82
+  and 42 just after them), hit the 600 s limit in `^Test[A-K]`, which had
+  gained no test, and `internal/memory`'s second half took 390.7 s and
+  574.7 s. A step can take about 1.8 times its usual time there, so leave
+  each that much room under the limit. #483 split `internal/server`'s step
+  in six (`^Test[A-C]`, `^Test[D-K]`, `^Test[LM]`, `^Test[N-P]`, `^TestS`,
+  the rest) and `internal/memory`'s in three (`^Test[A-C]`, `^Test[D-P]`,
+  the rest). Measure before choosing letters: tests added since the last
+  per-test times made an estimate of 269 s come out at 440 s.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary

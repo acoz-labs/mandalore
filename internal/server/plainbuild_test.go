@@ -73,7 +73,7 @@ func TestPlainBuildStepRunsEverySkippedTest(t *testing.T) {
 // then a -skip step on a pattern that matches every -run step's tests, so
 // together they run every test once, and runs every other package under
 // -race in its own step (#405, #407). Each step then stays well under Go's
-// 600 s package limit; #451 went from two steps to three.
+// 600 s package limit; #451 went from two steps to three, #483 to six.
 func TestRaceStepSplitsThisPackage(t *testing.T) {
 	ci, err := os.ReadFile(filepath.Join("..", "..", "bin", "ci"))
 	if err != nil {
