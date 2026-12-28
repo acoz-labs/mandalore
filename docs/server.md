@@ -509,7 +509,7 @@ harness's hooks. It returns Claude Code hook output JSON,
   `pre-compact` resets both for that session, since the compaction may drop
   them from the model's context
   ([#474](https://github.com/acoz-labs/mandalore/issues/474)): its answer
-  lists the scopes, and the records and scopes can then each be given once
+  lists the scopes if the budget has room, and the records and scopes can then each be given once
   more. It must carry the same `session` as the prompts, from the same
   client, installation and access scope; without the ID it resets nothing.
   A `pre-compact` refused because the signet can't be read still resets the
@@ -544,8 +544,8 @@ harness's hooks. It returns Claude Code hook output JSON,
   first prompt is still answered in full (a resume or a compaction sends
   one), so a harness that calls it late gets the block twice. A
   `pre-compact` doesn't bring the block back: a harness that sends only
-  prompts gets the scopes again with its next prompt that finds a record,
-  but no second block and no notices. A cancelled call
+  prompts gets the scopes again with its next prompt that finds a record
+  and has room for them, but no second block and no notices. A cancelled call
   delivers and spends nothing.
 
 A session start's text, and the block on a first prompt, are at most 4,096
