@@ -58,32 +58,27 @@ The issue's 82% for 8192 was too high; about 67% is expected.
 
 500 synthetic records (bodies of 150 to 8,000 bytes, one in three linked, 40
 journal entries and 6 attachments a bounty), measured over MCP on an otherwise
-quiet machine, load average 3 to 4. Main and the prototype ran in turns, 120
-calls a cell. **The "after" figures are the prototype's, now superseded:** the
-finished code's are in the pull request's description. Times are in ms;
-each cell gives the range of two runs.
+quiet machine, load average 3 to 4. Main and the finished code ran in turns,
+120 calls a cell. Times are in ms; each cell gives the range of two runs.
 
 About 95 records in the bounty (500 across 5 bounties):
 
 | Budget | Packing p50, main → after | Whole call p50, main → after | Whole call p95, main → after |
 | --- | --- | --- | --- |
-| 8192 | 0.21–0.22 → 0.33 | 10.0–10.3 → 10.3–10.4 | 10.9–13.2 → 10.9–11.3 |
-| 16384 | 0.75 → 1.04–1.06 | 11.0–11.3 → 11.4–11.7 | 11.9–13.6 → 12.0–12.5 |
-| 32768 | 2.89–2.90 → 3.57–3.65 | 14.1–14.4 → 14.9–15.1 | 15.2–18.6 → 15.6 |
+| 8192 | 0.21 → 0.35–0.36 | 9.9 → 10.1–10.2 | 10.4–10.5 → 10.6–11.0 |
+| 16384 | 0.75–0.76 → 1.05–1.08 | 10.9 → 11.3–11.4 | 11.4–11.6 → 11.7–12.1 |
+| 32768 | 2.81–2.82 → 3.52–3.63 | 13.9 → 14.6–14.8 | 15.1 → 15.2–15.9 |
 
 About 480 records in the bounty (all in one):
 
 | Budget | Packing p50, main → after | Whole call p50, main → after | Whole call p95, main → after |
 | --- | --- | --- | --- |
-| 8192 | 0.22 → 0.36–0.37 | 10.5 → 10.3–10.7 | 10.9–11.0 → 11.1–11.3 |
-| 16384 | 0.75 → 1.09–1.11 | 11.4 → 11.5–11.8 | 11.9–12.2 → 12.4–12.5 |
-| 32768 | 2.80–2.88 → 3.71–3.76 | 14.6 → 15.2–15.6 | 15.1–15.3 → 15.9–16.2 |
+| 8192 | 0.20–0.21 → 0.36 | 10.0 → 10.2 | 10.7–10.9 → 10.6 |
+| 16384 | 0.73–0.74 → 1.11–1.14 | 11.0 → 11.4 | 11.4–11.7 → 11.9 |
+| 32768 | 2.76–2.78 → 3.65–3.69 | 14.0–14.1 → 14.9–15.0 | 14.7–15.0 → 15.7 |
 
 Moving the default from main's 8192 to the new 16384 takes a call from about
-10.5 ms to 11.8 ms. The timed prototype packed the attachments beyond the
-first three before linked records; this plan packs them after, which moves
-items but adds no work. It also had no step for naming state records left out;
-every state record fit in these bounties, so that step would have done nothing.
+10.0 ms to 11.4 ms.
 
 ## What the answer looks like
 

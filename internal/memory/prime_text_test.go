@@ -370,6 +370,9 @@ func TestPrimeTextKeepsWhatMainShows(t *testing.T) {
 					names = append(names, o)
 				}
 			}
+			if c.name == "names and conflicts compete" && len(names) < len(r.Omitted) {
+				t.Errorf("%s at %d: omitted names a conflicted record of the bounty: %v", c.name, budget, r.Omitted)
+			}
 			if len(r.State) < r.MatchingCounts["state"] {
 				if !r.Truncated {
 					t.Errorf("%s at %d: a state record is left out, but truncated is false", c.name, budget)
