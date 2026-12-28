@@ -903,6 +903,13 @@ Document any required deviation in `docs/development.md`.
   away did nothing to a `pre-compact` once a prompt had filled the cache.
   Rename `writes`, which the cache's freshness check reads on every call,
   and assert the refusal's code (#474).
+- `bounty_prime`'s journal is sized by packing summaries first, as before
+  #471 (`PrimeSized`), and that packing measures the notice, so a notice of
+  another length, or a new field on a compact item, changes which entries a
+  bounty shows at a few budgets only: sweep budgets, never test four. A sweep
+  recorded from an earlier commit needs fixed record times, as a saved time
+  drops trailing zeros and changes an answer's size from run to run
+  (`TestPrimeTextKeepsWhatMainShows`).
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

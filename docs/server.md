@@ -611,33 +611,48 @@ are corrected as things change.
   droid's notes (kind `droid-note`). Without the filter the journal returns
   scoped and unscoped entries together; `query` applies alongside `scope`.
 - `bounty_prime` (read) takes a `scope` and `budget_bytes` (1024–32768,
-  default 8192) and returns, in order: `labels`; `state`, the current
-  `project-state` records in full; `conflicts`, records with several heads,
-  as record and head IDs; `current`, every other current record as a summary
-  without its body (`id`, `record_id`, `kind`, `summary`, `recorded_at`,
-  `basis`, `confidence`); and `journal`, the scope's entries. Each section is
-  newest first by `recorded_at`, then by revision ID. It is exact-scope:
-  signet-wide records and withdrawn records are left out. Over MCP the
-  answer also carries the bounty's open upkeep `proposals` (from 3.4 only
-  while any from before 3.4 remain open) and its
-  `attachments`; its journal lists the droid's notes with their kind,
-  `droid-note`. From 3.2 (#393) state and current items carry a
-  `links` count, and `linked` lists the records outside the bounty that
-  its records' links reach within two hops, best first, each with the
-  link lines that reached it (`→ type rec-…` outgoing, `← type rec-…`
-  incoming, at most five). A conflicted record is marked `conflict` and
-  shows no side: a content conflict lists its `head_ids` instead of an
-  `id` and summary, and its `kind` only when every head has it; a move
-  conflict gives the contested `move_scopes` instead of a `scope`. A
-  bounty without links gets no counts and no `linked`
-  section. A bounty of over a thousand records follows links from its
-  first thousand and, if its records have links, sets `truncated`. The
-  budget is a hard limit on the whole returned text, and
-  whole items are dropped, never clipped, in this order of priority:
-  names, descriptions, state, conflicts, proposals, the newest three
-  journal entries, current, attachments, linked, the rest of the
-  journal. `matching_counts` and `truncated` say what was left out. Fetch
-  a body with `get`, or a connected whole with `memory_compile`.
+  default 16384) and returns `labels`; `state`, the current `project-state`
+  records in full; `conflicts`, records with several heads, as record and
+  head IDs; `current`, the other current records in full (`id`, `record_id`,
+  `kind`, `summary`, `body`, `recorded_at`, `basis`, `confidence`);
+  `omitted`, records left out; and `journal`, the scope's entries. Each
+  section is newest first by `recorded_at`, then by revision ID. It is
+  exact-scope: signet-wide records and withdrawn records are left out. Over
+  MCP the answer also carries the bounty's open upkeep `proposals` (from 3.4
+  only while any from before 3.4 remain open) and its `attachments`; its
+  journal lists the droid's notes with their kind, `droid-note`.
+  - **Links.** From 3.2 (#393) state and current items carry a `links`
+    count, and `linked` lists the records outside the bounty that its
+    records' links reach within two hops, in full, best first, each with the
+    link lines that reached it (`→ type rec-…` outgoing, `← type rec-…`
+    incoming, at most five). A conflicted record is marked `conflict` and has
+    no `body`: a content conflict lists its `head_ids` instead of an `id` and
+    summary, and its `kind` only when every head has it; a move conflict
+    gives the contested `move_scopes` instead of a `scope`. A bounty without
+    links gets no counts and no `linked` section. A bounty of over a thousand
+    records follows links from its first thousand and, if its records have
+    links, sets `truncated`.
+  - **Budget.** `budget_bytes` is a hard limit on the whole returned text.
+    Items are left out whole, never clipped. Room goes, in this order, to:
+    names, descriptions, state, conflicts, proposals, the names of state
+    records left out, the journal, the 3 newest attachments, current records,
+    linked records, the other attachments, and the names of other records
+    left out. A current or linked record that doesn't fit is skipped and the
+    next is tried.
+  - **What was left out.** `omitted` lists records by `record_id`, `kind` and
+    `summary`, with the `scope` of a linked one; a conflicted one has
+    `conflict` and no summary. Read one with `get`. It lists only what fits
+    in room no whole record could use, so in a large bounty it is often
+    absent. `matching_counts` always gives the totals, and `truncated` is
+    true whenever a record is left out. A state record left out is
+    named unless the state records shown, conflicts and proposals leave no
+    room; `matching_counts.state` and `truncated` still show the gap.
+  - **A long journal takes room from record text.** The journal has as many
+    entries as it had when current records came as summaries: the newest
+    three first, then as many as fitted after the summaries. A small bounty
+    with a long journal therefore gets few records in full, even at a larger
+    budget. For the records alone, use `memory_compile` with the bounty as
+    `scope`.
 
 `memory_context` doesn't use names or scoped journal entries.
 

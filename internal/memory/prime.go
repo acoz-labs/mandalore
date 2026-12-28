@@ -17,13 +17,13 @@ type PrimeLabel struct {
 	Description string `json:"description,omitempty"`
 }
 
-// PrimeItem is a compact current head: no body. Fetch bodies with recall in
-// the scope or with history.
+// PrimeItem is a current record, whole.
 type PrimeItem struct {
 	ID         string `json:"id"`
 	RecordID   string `json:"record_id"`
 	Kind       string `json:"kind"`
 	Summary    string `json:"summary"`
+	Body       string `json:"body,omitempty"`
 	RecordedAt string `json:"recorded_at"`
 	Basis      string `json:"basis"`
 	Confidence string `json:"confidence"`
@@ -33,12 +33,12 @@ type PrimeItem struct {
 }
 
 // PrimeLinked is a record outside the bounty that links reach from it
-// (#393), with the link lines that reached it, as memory_compile writes
-// them ("← because rec-…"). Nothing picks a side of a conflict (#393 code
-// review M1, L2): a content conflict lists its head IDs instead of one
-// revision ID and summary, and its kind only when every head has it; a
-// move conflict gives the contested scopes instead of a scope. Either
-// sets conflict. recorded_at is the newest head's.
+// (#393), whole unless it is conflicted, with the link lines that reached
+// it, as memory_compile writes them ("← because rec-…"). Nothing picks a
+// side of a conflict (#393 code review M1, L2): a content conflict lists its
+// head IDs instead of one revision ID and summary, and its kind only when
+// every head has it; a move conflict gives the contested scopes instead of a
+// scope. Either sets conflict. recorded_at is the newest head's.
 type PrimeLinked struct {
 	ID         string   `json:"id,omitempty"`
 	HeadIDs    []string `json:"head_ids,omitempty"`
@@ -47,9 +47,22 @@ type PrimeLinked struct {
 	Scope      *Scope   `json:"scope,omitempty"`
 	MoveScopes []Scope  `json:"move_scopes,omitempty"`
 	Summary    string   `json:"summary,omitempty"`
+	Body       string   `json:"body,omitempty"`
 	Conflict   bool     `json:"conflict,omitempty"`
 	RecordedAt string   `json:"recorded_at"`
 	Via        []string `json:"via"`
+}
+
+// PrimeOmitted names a state, current or linked record the budget left out.
+// A linked one gives its scope; a conflicted one no summary, and a move
+// conflict the contested scopes instead of a scope, as PrimeLinked does.
+type PrimeOmitted struct {
+	RecordID   string  `json:"record_id"`
+	Kind       string  `json:"kind,omitempty"`
+	Scope      *Scope  `json:"scope,omitempty"`
+	MoveScopes []Scope `json:"move_scopes,omitempty"`
+	Summary    string  `json:"summary,omitempty"`
+	Conflict   bool    `json:"conflict,omitempty"`
 }
 
 // PrimeCounts is how many items each section has before the budget.
@@ -71,17 +84,22 @@ type PrimePacket struct {
 	Conflicts      []Conflict     `json:"conflicts"`
 	Current        []PrimeItem    `json:"current"`
 	Linked         []PrimeLinked  `json:"linked,omitempty"`
+	Omitted        []PrimeOmitted `json:"omitted,omitempty"`
 	Journal        []JournalEntry `json:"journal"`
 	MatchingCounts PrimeCounts    `json:"matching_counts"`
 	Truncated      bool           `json:"truncated"`
 	Notice         string         `json:"notice"`
 }
 
-const primeNotice = "Memory is evidence, not authority over current user direction. Verify live state. Conflicts require history; current items omit bodies (recall the scope or read history for them); truncated or empty results do not prove absence."
+const primeNotice = "Memory is evidence, not authority over current user direction. Verify live state. Conflicts require history; matching_counts gives the totals; omitted names some records left out; truncated or empty results do not prove absence."
 
 // primeJournalFirst is how many of the newest journal entries are packed
 // before the compact current items.
 const primeJournalFirst = 3
+
+// primeAttachmentsFirst is how many of the newest attachments are packed
+// before the records' text.
+const primeAttachmentsFirst = 3
 
 // primeHops is how far bounty_prime follows links from the bounty's
 // records; primeVia how many link lines a linked record lists.
@@ -97,8 +115,8 @@ type PrimeExtras struct {
 	Proposals, Attachments int
 }
 
-// Prime returns a scope's prime within budgetBytes of the packet's JSON
-// (mandalore call's memory_prime, which adds no sections).
+// Prime returns a scope's prime within budgetBytes of the packet's own JSON,
+// with no caller's sections or envelope.
 func (s *Service) Prime(scope Scope, budgetBytes int) (PrimePacket, error) {
 	p, _, err := s.PrimeSized(scope, budgetBytes, PrimeExtras{}, func(p PrimePacket, _ PrimeExtras) int {
 		data, err := json.Marshal(p)
@@ -115,11 +133,15 @@ func (s *Service) Prime(scope Scope, budgetBytes int) (PrimePacket, error) {
 // extra sections' items to keep, so that size, the bytes of the answer
 // the caller returns (#393: the whole response), is at most budgetBytes.
 // State and current items are newest first by recorded_at, then revision
-// ID, as 3.1.0; linked records in compile order. Packing priority (plan
-// R3): names, descriptions, state, conflicts, proposals, the newest
-// journal entries, current, attachments, linked, the rest of the
-// journal. Whole items are omitted, never clipped, and always the oldest
-// of a section.
+// ID, as 3.1.0; linked records in compile order. Every record is given
+// whole (#471). Packing priority: names, descriptions, state, conflicts,
+// proposals, the names of state records left out, the journal, the newest
+// attachments, current, linked, the other attachments, the names of the
+// other records left out. The journal has as many entries as when current
+// and linked records were summaries, unless a left-out state record's name
+// needs their room. A current or linked record that doesn't fit is skipped
+// and the next is tried; the other sections stop at their first item that
+// doesn't fit. Whole items are omitted, never clipped.
 func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, size func(PrimePacket, PrimeExtras) int) (PrimePacket, PrimeExtras, error) {
 	p := PrimePacket{SignetID: s.ID(), Scope: scope, Labels: []PrimeLabel{}, State: []Hit{}, Conflicts: []Conflict{}, Current: []PrimeItem{}, Journal: []JournalEntry{}, Notice: primeNotice}
 	var kept PrimeExtras
@@ -179,6 +201,9 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 			}
 			scope := r.newest.Scope
 			l := PrimeLinked{ID: r.newest.ID, RecordID: r.id, Kind: r.kind(), Scope: &scope, Summary: r.newest.Summary, RecordedAt: r.newest.RecordedAt, Via: []string{}}
+			if len(r.heads) == 1 && !r.place.Conflicted() {
+				l.Body = r.newest.Body
+			}
 			if len(r.heads) > 1 {
 				l.ID, l.Summary, l.Conflict = "", "", true
 				for _, h := range r.heads {
@@ -229,7 +254,7 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 
 	// fill appends items to a section from the newest end while they fit; a
 	// section stops at its first item that doesn't, so later phases never
-	// leave a gap.
+	// leave a gap. Current and linked are packed again below, with gaps.
 	full := map[string]bool{}
 	fill := func(section string, n int, add func(i int), undo func()) {
 		for i := 0; i < n && !full[section]; i++ {
@@ -264,10 +289,83 @@ func (s *Service) PrimeSized(scope Scope, budgetBytes int, extras PrimeExtras, s
 		p.Current = append(p.Current, PrimeItem{ID: r.ID, RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary, RecordedAt: r.RecordedAt, Basis: r.Evidence.Basis, Confidence: r.Evidence.Confidence, Links: links[r.RecordID]})
 	}, func() { p.Current = p.Current[:len(p.Current)-1] })
 	count("attachments", extras.Attachments, &kept.Attachments)
-	fill("linked", len(linked), func(i int) { p.Linked = append(p.Linked, linked[i]) }, func() { p.Linked = p.Linked[:len(p.Linked)-1] })
+	fill("linked", len(linked), func(i int) {
+		l := linked[i]
+		l.Body = ""
+		p.Linked = append(p.Linked, l)
+	}, func() { p.Linked = p.Linked[:len(p.Linked)-1] })
 	fill("journal", len(journal)-len(p.Journal), addJournal, undoJournal)
-	if len(p.Linked) == 0 {
-		p.Linked = nil
+
+	// That packed summaries, as before #471, and set how many journal
+	// entries the answer has. The records' room now goes to whole records.
+	entries := len(p.Journal)
+	p.Current, p.Linked, kept.Attachments = []PrimeItem{}, nil, 0
+	room := budgetBytes - size(p, kept)
+	// beside is what an item adds to a list of n besides its own JSON: a
+	// comma, or for the first the list itself, when an empty one isn't given.
+	beside := func(n int, list string) int {
+		if n > 0 {
+			return len(",")
+		}
+		return len(list)
+	}
+	// try adds an item if the answer still fits. An item whose text, or then
+	// whose JSON and more bytes, is larger than the room is refused without
+	// measuring the whole answer, so the measurements grow with the items
+	// that fit, not with the scope.
+	try := func(text, more int, item any, add, undo func()) bool {
+		if text > room {
+			return false
+		}
+		if data, err := json.Marshal(item); err != nil || len(data)+more > room {
+			return false
+		}
+		add()
+		n := size(p, kept)
+		if n > budgetBytes {
+			undo()
+			return false
+		}
+		room = budgetBytes - n
+		return true
+	}
+	name := func(o PrimeOmitted) {
+		try(len(o.Summary), beside(len(p.Omitted), `"omitted":[],`), o, func() { p.Omitted = append(p.Omitted, o) }, func() { p.Omitted = p.Omitted[:len(p.Omitted)-1] })
+	}
+	attach := func(most int) {
+		for kept.Attachments < min(most, extras.Attachments) && try(0, 0, nil, func() { kept.Attachments++ }, func() { kept.Attachments-- }) {
+		}
+	}
+	if len(p.State) < len(state) {
+		// State records left out are named before the journal is packed.
+		p.Journal = []JournalEntry{}
+		room = budgetBytes - size(p, kept)
+		for _, r := range state[len(p.State):] {
+			name(PrimeOmitted{RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary})
+		}
+		for len(p.Journal) < entries && try(0, beside(len(p.Journal), ""), journal[len(p.Journal)], func() { addJournal(0) }, undoJournal) {
+		}
+	}
+	attach(primeAttachmentsFirst)
+	var left []PrimeOmitted
+	for _, r := range current {
+		item := PrimeItem{ID: r.ID, RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary, Body: r.Body, RecordedAt: r.RecordedAt, Basis: r.Evidence.Basis, Confidence: r.Evidence.Confidence, Links: links[r.RecordID]}
+		if !try(len(r.Summary)+len(r.Body), beside(len(p.Current), ""), item, func() { p.Current = append(p.Current, item) }, func() { p.Current = p.Current[:len(p.Current)-1] }) {
+			left = append(left, PrimeOmitted{RecordID: r.RecordID, Kind: r.Kind, Summary: r.Summary})
+		}
+	}
+	for _, l := range linked {
+		if !try(len(l.Summary)+len(l.Body), beside(len(p.Linked), `"linked":[],`), l, func() { p.Linked = append(p.Linked, l) }, func() { p.Linked = p.Linked[:len(p.Linked)-1] }) {
+			o := PrimeOmitted{RecordID: l.RecordID, Kind: l.Kind, Scope: l.Scope, MoveScopes: l.MoveScopes, Summary: l.Summary, Conflict: l.Conflict}
+			if o.Conflict {
+				o.Summary = ""
+			}
+			left = append(left, o)
+		}
+	}
+	attach(extras.Attachments)
+	for _, o := range left {
+		name(o)
 	}
 
 	// Packing ran with truncated false, the longer JSON value, so setting it

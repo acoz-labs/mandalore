@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"syscall"
 
@@ -102,9 +103,14 @@ type JournalWrite struct {
 	Summary string        `json:"summary"`
 	Scope   *memory.Scope `json:"scope,omitempty" jsonschema:"The project, account or task scope (topic) this work belongs to, named first with bounty_save; an unnamed one is refused. Omit for signet-wide work."`
 }
+
+// PrimeBudget is memory_prime's and bounty_prime's default budget_bytes;
+// PrimeInput's schema text states it.
+const PrimeBudget = 16384
+
 type PrimeInput struct {
 	Scope       memory.Scope `json:"scope" jsonschema:"The project, account or task scope (topic) to load; find it with bounty_list."`
-	BudgetBytes *int         `json:"budget_bytes,omitempty" jsonschema:"Default 8192; range 1024–32768 for the whole result."`
+	BudgetBytes *int         `json:"budget_bytes,omitempty" jsonschema:"Default 16384; range 1024–32768 for the whole answer."`
 }
 type Inspection struct {
 	SignetID string `json:"signet_id"`
@@ -165,7 +171,15 @@ var operations = []Operation{
 		return s.ScopePage(in.Query, in.Offset, number(in.Limit, 5))
 	}),
 	operation("memory_prime", primeDescription, true, func(_ context.Context, s *memory.Service, in PrimeInput) (memory.PrimePacket, error) {
-		return s.Prime(in.Scope, number(in.BudgetBytes, 8192))
+		// Measured as returned: the whole envelope (#471).
+		p, _, err := s.PrimeSized(in.Scope, number(in.BudgetBytes, PrimeBudget), memory.PrimeExtras{}, func(p memory.PrimePacket, _ memory.PrimeExtras) int {
+			data, err := json.Marshal(Success(p))
+			if err != nil {
+				return math.MaxInt
+			}
+			return len(data)
+		})
+		return p, err
 	}),
 	operation("memory_compile", CompileDescription, true, func(_ context.Context, s *memory.Service, in memory.CompileInput) (memory.CompileResult, error) {
 		// Measured as returned: the whole envelope (#393).
