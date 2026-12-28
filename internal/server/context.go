@@ -39,7 +39,7 @@ type ContextInput struct {
 	Event        string        `json:"event" jsonschema:"session-start (2.x's start is the same), prompt or pre-compact"`
 	Prompt       string        `json:"prompt,omitempty" jsonschema:"The user's prompt; only the first 2048 bytes are used."`
 	BudgetBytes  *int          `json:"budget_bytes,omitempty" jsonschema:"Default 2048; range 256–4096."`
-	Session      string        `json:"session,omitempty" jsonschema:"The hook's session ID, at most 128 bytes; within one session a record is injected once."`
+	Session      string        `json:"session,omitempty" jsonschema:"The hook's session ID, at most 128 bytes; within one session a record is injected once until a pre-compact event with the same ID."`
 	Shape        string        `json:"shape,omitempty" jsonschema:"hook-json (the default): Claude Code hook output JSON wrapping the text; text: the text alone."`
 	Bounty       *memory.Scope `json:"bounty,omitempty" jsonschema:"The session's bounty, a project, account or task scope, as a hint."`
 	CreedVersion *int          `json:"creed_version,omitempty" jsonschema:"The Creed version this harness was fitted to (creed_get)."`

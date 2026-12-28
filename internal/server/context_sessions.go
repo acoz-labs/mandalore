@@ -22,8 +22,10 @@ const (
 // contextSessions remembers, per installation, client scope and session, the
 // revisions memory_context has injected, so one session gets each revision
 // once; a record revised since gets its new revision; and whether it has
-// had its session-start block, so only its first prompt carries one. It holds only revision
-// IDs, in memory: nothing is persisted and a restart forgets every session.
+// had its session-start block, so only its first prompt carries one. A
+// pre-compact event forgets the revisions and that the scopes were listed,
+// so both can be given again. It holds only revision IDs, in memory: nothing
+// is persisted and a restart forgets every session.
 // Without a session, every call is independent. The signet's mu guards it.
 type contextSessions struct {
 	now      func() time.Time
@@ -96,6 +98,16 @@ func (s *contextSession) delivered(r contextResult) {
 		}
 	}
 	s.scopes = s.scopes || r.listed
+}
+
+// compacting forgets the revisions the session was given and that its scopes
+// were listed: the compaction may drop them from the model's context (#474).
+// The session stays started. A nil session has nothing to forget.
+func (s *contextSession) compacting() {
+	if s != nil {
+		clear(s.injected)
+		s.scopes = false
+	}
 }
 
 // markStarted records that the session has had its session-start block.

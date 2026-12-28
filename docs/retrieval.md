@@ -87,7 +87,8 @@ prompts got a record. 2.1.0 changes all three:
 - **Packing (the hook only).** The default budget is 2048 bytes. The top 3
   records always appear, each clipped to an even share with a `…` mark and
   never losing its provenance. Further records appear only whole. Within a
-  session (an optional `session` input) a revision is injected once. See
+  session (an optional `session` input) a revision is injected once,
+  until a `pre-compact` event with the same `session`. See
   [the server](server.md#tools).
 
 Explicit `memory_recall` has no threshold and no de-duplication.

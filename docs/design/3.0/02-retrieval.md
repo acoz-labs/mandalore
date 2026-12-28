@@ -159,7 +159,7 @@ health ([upkeep](10-upkeep.md)).
 - Conflict lines, then further whole items, then the scopes list if room
   remains, as in 2.x.
 - Within a session (the `session` input), an item injected once is not
-  repeated until it changes; this state stays in server memory only.
+  repeated until it changes or the session sends `pre-compact`; this state stays in server memory only.
 - The p95 bound for a prompt lookup stays 300 ms. The lookup has a hard
   deadline; past it, the hook gets nothing.
 
