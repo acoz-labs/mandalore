@@ -19,8 +19,12 @@ Nothing is clipped, and the whole answer stays within `budget_bytes`.
 2. **The default budget rises from 8192 to 16384.** A call takes about 1 ms
    longer. A session that primes a large bounty gets up to 8 KB more text.
 3. **Output as in "What the answer looks like"**, and a state record that
-   doesn't fit must always be named in `omitted`. Room for its entry is taken
-   before the journal and record text.
+   doesn't fit is named in `omitted`: named unless the state records shown,
+   conflicts and proposals leave no room. Its entry comes after conflicts and
+   proposals, so it never costs one that today's answer shows, and before the
+   journal and record text. Where no name fits, `truncated` and
+   `matching_counts.state` show the gap. A full state record is never dropped to
+   name the next one.
 4. **A large bounty's answer may name fewer records.** At 8192 bytes main lists
    16 by summary; the change gives 4 in full and usually no summaries. At
    16384 it is 46 against 9 to 11. A caller who wants breadth uses `search`, or
@@ -119,10 +123,13 @@ procedure didn't fit; the older decision after it did.
   summary.
 - **`omitted`** covers state, current and linked records, in that order, each
   in its section's order. It has `record_id`, `kind` and `summary`; a linked
-  record adds its `scope`; a conflicted one has `conflict` and no summary. The
-  key is absent when empty.
-- **A state record left out is named first**, ahead of everything packed after
-  state ("How it packs" gives the cases where there is no room even for that).
+  record adds its `scope`. A conflicted linked record has `conflict` and no
+  summary, and its `kind` only when every head has it; one with a move conflict
+  gives the contested `move_scopes` instead of a `scope`. The key is absent
+  when empty.
+- **A state record left out is named first**, before the journal and record
+  text can use the room ("How it packs" gives the cases where there is no room
+  even for that).
 - **When `omitted` can't name everything**, `matching_counts` less the items
   shown gives the number left out. Conflicts, proposals and attachments keep
   their own lists and aren't repeated there.
@@ -135,44 +142,55 @@ displace one.
 
 ## How it packs
 
-1. **First pass: today's packing**, with compact items. It decides the labels,
-   descriptions, state, conflicts, proposals and journal entries. One step is
-   new: straight after state, before conflicts, each state record left out gets
-   its entry in `omitted`.
-2. **Second pass:** empty `current` and `linked`, keep the rest, and fill the
-   freed room in this order: up to 3 newest attachments, current records in
-   full, linked records in full, the remaining attachments, `omitted`.
+1. **First packing: today's**, with compact items and no `omitted`. It decides
+   the labels, descriptions, state, conflicts, proposals and journal entries.
+2. **Only if a state record was left out:** take the journal out, add an
+   `omitted` entry for each state record left out, then put journal entries
+   back, newest first, up to the number the first packing returned. Each step
+   is measured on the real answer.
+3. **Fill the rest.** Empty `current` and `linked`, and fill the freed room in
+   this order: up to 3 newest attachments, current records in full, linked
+   records in full, the remaining attachments, `omitted`.
 
 **State records left out.** State stops at its first record that doesn't fit,
 as now. That record and every older state record are then named, newest first,
-each entry that fits. The entries are really in the answer from that point, so
-conflicts, proposals and the journal can only use what is left. An older,
-smaller state record after an oversized one is named, not packed: the issue
-keeps state "as now", and an old "where it stands" shown in full while the
-current one is only named would mislead. There is no cap on the entries, so a
-bounty with many state records left out spends room on their names.
+each entry that fits. Names, descriptions, state, conflicts and proposals are
+exactly the first packing's, so a name never pushes one out. Naming state
+records before conflicts would: in the reviewer's prototype it cost a conflict
+at 118 of 332 budgets in one synthetic bounty and 109 of 255 in another.
+
+An older, smaller state record after an oversized one is named, not packed: the
+issue keeps state "as now", and an old "where it stands" shown in full while
+the current one is only named would mislead. There is no cap on the entries, so
+a bounty with many state records left out spends room on their names.
 
 An entry can be missing in three cases, and `truncated` and
-`matching_counts.state` show the gap in both:
+`matching_counts.state` show the gap in each:
 
-- The names and descriptions, which pack first, leave too little room for it.
-  That happens at budgets near 1024.
-- A state record packed in full leaves too little room to name the next one,
-  at any budget. The full record stays: it is worth more than another's name.
+- What packs before it (names, descriptions, conflicts and proposals) leaves
+  too little room. This isn't only near 1024: state packs until a record
+  doesn't fit, so the room left can be small at any budget. In the same two
+  bounties, no state record could be named at 53 of 332 budgets and 71 of 255.
+- A state record packed in full leaves too little room to name the next one.
+  The full record stays: it is worth more than another's name.
 - So many state records are left out that their entries fill the budget. The
   newest are named.
 
-**Journal.** The entries are the first pass's own result. They always fit,
-because names, state, state entries, conflicts, proposals and journal are part
-of an answer that was within budget. Whether they are exactly today's:
+**Journal.** The first packing sets the number of entries. Whether the answer
+has exactly today's:
 
 - **No state record left out:** exactly the entries today's `bounty_prime`
-  returns at that budget. The new notice is the same length in bytes as
-  today's, so the first pass sees the same sizes. (A shorter one could let in
-  one more compact record and so push out an entry.) Its changed clause becomes
-  "matching_counts gives the totals; omitted names some records left out".
-- **A state record left out:** its entry uses room the journal had, so the
-  answer can have fewer entries than today's.
+  returns at that budget. They always fit, being part of an answer that was
+  within budget. The new notice is the same length in bytes as today's, so the
+  first packing sees the same sizes; a test pins the length. (A shorter one
+  could let in one more compact record and so push out an entry.) Its changed
+  clause becomes "matching_counts gives the totals; omitted names some records
+  left out".
+- **A state record left out:** the journal is capped at the first packing's
+  count. It has exactly that many entries unless the names take room it
+  needed, and then the oldest of them go. The names stay out of the first
+  packing because there they would compete with compact records that step 3
+  removes, and could cost an entry that still fits.
 - **`memory_prime`:** its envelope now counts, so near the limit the entries
   can differ from today's.
 
@@ -183,7 +201,8 @@ main shows none, at a cost of about one full record.
 
 **Cost.** Skipping must not mean one marshal of the whole answer for each
 record in the bounty. A record is rejected first on its raw body and summary
-length, which JSON never shortens, then on its own marshalled length. Only one
+length, which JSON never shortens, then on its own marshalled length, with no
+comma counted for the first item of a list. Only one
 that passes both is added and the real whole answer measured, and it is taken
 out again if over. So whole-answer marshals grow with the records that fit
 (bounded by the budget), not with the bounty, and the hard limit is still
@@ -198,9 +217,10 @@ comments that promise "always the oldest of a section" are corrected.
 
 ## Files that change
 
-- `internal/memory/prime.go`: the two passes, `body` on current and linked
-  items, `omitted` with state records named first, the notice and comments. The linked bodies come from the
-  same graph read, and only for records with one head and no move conflict.
+- `internal/memory/prime.go`: the packing, `body` on current and linked items,
+  `omitted` with state records named first, the notice and comments. The linked
+  bodies come from the same graph read, and only for records with one head and
+  no move conflict.
 - `internal/server/droid.go`: the default budget, and the wrapper's comments.
 - `internal/api/api.go`: the default budget and its schema text. `mandalore
   call`'s `memory_prime` shares the packing, so it behaves the same way. It is
@@ -211,10 +231,14 @@ comments that promise "always the oldest of a section" are corrected.
   description says neither): both say current records come in full, newest
   first, and what `omitted` is.
 - `docs/interface.md`, `docs/server.md` (fields, order, default, the
-  long-journal limit and when a state record can't be named) and a build
-  decision in `docs/design/3.0/05-mcp-surface.md`.
+  long-journal limit, and the exception for a state record left out in the
+  requester's words: "named unless the state records shown, conflicts and
+  proposals leave no room") and a build
+  decision in `docs/design/3.0/05-mcp-surface.md`, with its tool table's row and
+  #393's note that prime keeps its JSON shape brought up to date.
 - `docs/releases/unreleased.md`: a note with the new shape, order and default,
-  the long-journal limit, and that no refit is needed for it.
+  the long-journal limit, the same exception in the same words, and that no
+  refit is needed for it.
 - `docs/repository.md`: any lesson the work turns up.
 - Tests and goldens (Proof).
 
@@ -248,9 +272,11 @@ instructions name.
   `truncated`, `omitted` and the docs say so.
 - **A long journal crowds out text** in a small bounty, at any budget (ruling
   1). Documented, not fixed.
-- **Fewer journal entries, conflicts or proposals than today** when a state
-  record is left out, as its entry takes their room. An entry is at most a few
-  hundred bytes; several cost more.
+- **Fewer journal entries than today** when a state record is left out and its
+  entry needs their room. An entry is usually under 400 bytes, but a 256-byte
+  summary of characters JSON escapes takes over 1,500, and several cost more.
+- **A state record left out and not named**, when conflicts and proposals use
+  the room. `truncated` and `matching_counts.state` say so, and so do the docs.
 - **A client that reads `current` as the full list of records.** That was
   already wrong when `truncated` was set; it now happens at smaller sizes.
 - **Newest first with skipping favours short records.** A long recent record
@@ -262,24 +288,39 @@ instructions name.
 Limits in tests are written as literals. "Fails on main" was judged from
 main's code and the prototype run; step 1 confirms it.
 
+**The journal sweep** compares with counts recorded from main's code and kept
+as a test file. Saved times drop trailing zeros, so sizes would vary by a few
+bytes between runs; the sweep's bounty saves its records and journal entries
+with fixed times instead.
+
 | Test | On main | Planted break it catches |
 | --- | --- | --- |
-| Large bounty at 8192: whole records with bodies, newest first, 3 attachments, within 8192 | Fails | Stop at the first record that doesn't fit |
+| Large bounty at 8192: exactly the expected records, listed by ID and including one after a misfit, newest first, each body equal to the saved one, 3 attachments, within 8192 | Fails | Stop at the first record that doesn't fit; oldest first; smallest first; clip a body; attachments after bodies |
+| Twelve oversized records in a row, then small ones: the small ones in full | Fails | Give up after 8 misfits |
+| Open proposals beside large bodies: all listed at a budget the bodies would fill | Can't fail: main packs them first | Proposals after bodies |
 | A state record that nearly fills the budget: whole, then only what fits; the rest in `omitted` or counted | Fails (no `body`, no `omitted`) | Pack current records before state |
-| A state record too big for 8192, beside conflicts, proposals and a long journal: named in `omitted` | Fails (no `omitted`) | Add its entry after the journal instead of before conflicts |
+| A state record too big for 8192, beside conflicts, proposals and a long journal: named in `omitted` | Fails (no `omitted`) | Add its entry after the journal |
+| Conflicts and proposals beside a left-out state record, at a budget where its name and they compete: every conflict and proposal main shows is there | Can't fail: main names nothing | Name state records before conflicts |
 | An oversized state record, then an older small one: both named, newest first, neither in `state` | Fails (no `omitted`) | Skip past the oversized one and pack the older |
-| Budget 1024 with no room even for the entry: `state` empty, `truncated` true, `matching_counts.state` 1 | Can't fail: main already says so | Leave state out of the `truncated` check |
+| A bounty holding only a state record, its name and description shown in full, at a budget where the entry can't fit: no entry, within budget, `truncated` true, `matching_counts.state` 1 | Can't fail: main already says so | Leave state out of the `truncated` check; count only what is shown; add the entry without measuring the answer |
+| State records, conflicts and proposals that leave no room for any name: no state record in `omitted`, every conflict and proposal main shows is there, `truncated` true, `matching_counts.state` the full count | Can't fail: main already says so | Count only the state records shown or named; name state records before conflicts |
 | A full state record that leaves no room to name the next: it stays whole, `truncated` true, both counted | Can't fail: main keeps it | Drop the full record to make room for the name |
 | One oversized record, then small ones: the small ones in full, the big one in `omitted` | Fails | Stop instead of skip |
-| No state record: current records in full | Fails | Skip the second pass when `state` is empty |
+| No state record: current records in full | Fails | Skip step 3 when `state` is empty |
 | Empty bounty: empty lists, zero counts, no `omitted` key, not truncated | Can't fail: the answer is the same | Emit `omitted` always; set `truncated` always |
-| Linked records in full when there is room | Fails | Leave out the linked bodies |
-| A conflicted record, in the bounty or linked, has no body anywhere | Can't fail: main has no bodies there | Fill the body before the conflict check |
+| Small bounty with many links, among them an oversized record and both kinds of conflict, all asserted present: linked records in full after the bounty's own, the oversized one skipped, no record in both lists. At a smaller budget, a move conflict in `omitted` gives `move_scopes` and no `scope` | Fails | Leave out the linked bodies; stop linked at a misfit; linked before the bounty's own; list a bounty record again as linked; give a move conflict one `scope` |
+| A conflicted record has no body anywhere; one in the bounty is in `conflicts` and nowhere else | Can't fail: main does this | Fill the body before the conflict check; list a bounty conflict in `current` |
 | A withdrawn record appears nowhere, `omitted` included | Can't fail | Build the lists from heads that ignore withdrawal |
-| No state record left out: `bounty_prime`'s journal entries are exactly main's, at 2048, 8192, 16384 and 32768 (main's counts recorded as literals) | Can't fail: it is main's behaviour | Run the first pass with bodies |
-| A state record left out: its entry is there, the journal is a newest-first run, and the answer is within budget | Fails (no `omitted`) | Add the entry without measuring the answer |
-| `truncated` is true when only a middle record is missing; counts are whole | Fails (nothing is skipped) | Set `truncated` only when the last item is missing |
-| Random budgets from 1024 to 32768 stay within budget (existing, extended to large bodies and `memory_prime`'s envelope) | Fails for the envelope | Accept on the length estimate alone |
+| No state record left out: the journal is exactly main's over a sweep of budgets from 1024 to 32768, in a bounty where main returns more than 3 entries but not all | Can't fail: it is main's behaviour | First packing with current or linked bodies; 16 extra bytes in it; only three entries; all of the journal first; the rest after bodies; journal after bodies |
+| A state record left out, and its name takes no room the journal needed: the entry is there and the journal is exactly main's, over the same sweep | Fails (no `omitted`) | Put the name in the first packing |
+| A state record left out, and its name needs the journal's room: the entry is there and only the oldest entries go | Fails (no `omitted`) | Leave out the name's room; let the journal pass the first packing's count |
+| The notice's length in bytes, as a literal | Can't fail: the length is main's | Reword the notice 8 bytes longer |
+| A record that fits to the byte is packed, as the first item of its list and as a later one | Fails | Count a comma for the first item |
+| `truncated` is true when only a middle record is missing, even though `omitted` names it; counts are whole | Fails (nothing is skipped) | Set `truncated` only when the last item is missing; count a named record as shown |
+| A capped traversal sets `truncated` when the bounty has links (existing) | Can't fail | Leave the cap out of `truncated` |
+| Random budgets from 1024 to 32768 stay within budget (existing, extended to large bodies and `memory_prime`'s envelope), in a bounty with proposals, attachments, links, a journal and text JSON escapes | Fails for the envelope | Each on its own: accept on the length estimate alone; measure without the envelope, proposals and attachments, escaping, or authorship |
+| The default budget is 16384 in the input schema's text, in `bounty_prime`, in `memory_prime` and in `docs/server.md`, together | Fails | Change it in the server only |
+| The descriptions of `bounty_prime` and `memory_prime` say current records come in full and name `omitted`, and no longer say "without bodies" | Fails | Restore either old description |
 | Whole-answer measurements in a 500-record bounty stay near the number of items returned | Can't fail: main stops early | Remove the two length checks |
 
 **Existing tests that change.** The prototype, at the new default, fails seven,
