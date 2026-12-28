@@ -77,20 +77,21 @@ for path in plugins .claude-plugin; do
 done
 go mod verify
 git --version
-# internal/server's race run took 514–542 s of Go's 600 s package limit
-# by 3.3.0, so it runs in steps split on patterns: -run steps, then a -skip
-# step on a pattern matching all of theirs, which together run each test
-# once. Two halves took about 284 s and 257 s on #407's timing run; #451
-# made it three, after the halves took 583 s and 597 s at load averages of
-# 22 to 58, and #483 six, after Test[A-K] hit the limit twice on a loaded
-# machine. internal/memory's took 583 s on a busy machine at 3.8.0 and was
-# split in two the same way (#433), and in three once its second half took
-# 575 s (#483). A loaded machine can run a step about 1.8 times slower, so
-# leave each that much room. Every other package runs under -race in one
-# step. TestRaceStepSplitsThisPackage in each of the two packages fails if
-# its steps stop covering every test once (#405, #407).
-packages=$(go list ./... | grep -vx -e 'github.com/acoz-labs/mandalore/internal/server' -e 'github.com/acoz-labs/mandalore/internal/memory')
+# A package whose race run nears Go's 600 s package limit runs in steps split
+# on patterns: -run steps, then a -skip step on a pattern matching all of
+# theirs, which together run each test once. A loaded machine can run a step
+# about 1.8 times slower, so leave each that much room. internal/server has
+# six (#407, #451, #483), internal/memory three (#433, #483), and
+# internal/droid and internal/backup two each, after they took 530 s and
+# 492 s in the shared step (#492). Every other package runs under -race in
+# one shared step. internal/racesteps fails if a package's steps stop
+# covering every test once or another package leaves the shared step.
+packages=$(go list ./... | grep -vx -e 'github.com/acoz-labs/mandalore/internal/server' -e 'github.com/acoz-labs/mandalore/internal/memory' -e 'github.com/acoz-labs/mandalore/internal/droid' -e 'github.com/acoz-labs/mandalore/internal/backup')
 go test -race $packages
+go test -race -run '^Test[A-K]' ./internal/droid/
+go test -race -skip '^Test[A-K]' ./internal/droid/
+go test -race -run '^Test[A-CR]' ./internal/backup/
+go test -race -skip '^Test[A-CR]' ./internal/backup/
 go test -race -run '^Test[A-C]' ./internal/memory/
 go test -race -run '^Test[D-P]' ./internal/memory/
 go test -race -skip '^Test[A-P]' ./internal/memory/

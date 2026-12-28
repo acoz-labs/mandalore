@@ -283,6 +283,15 @@ Document any required deviation in `docs/development.md`.
   the rest) and `internal/memory`'s in three (`^Test[A-C]`, `^Test[D-P]`,
   the rest). Measure before choosing letters: tests added since the last
   per-test times made an estimate of 269 s come out at 440 s.
+  #492 took `internal/droid` (`^Test[A-K]`, the rest) and `internal/backup`
+  (`^Test[A-CR]`, the rest) out of the shared step, where #483's receipt had
+  them at 530.3 s and 492.3 s. On #492's timing run the parts took 91.4 s and
+  144.3 s at load averages of 26 to 36, and 209.7 s and 98.3 s while the load
+  passed 240. The shared step's slowest package is now `internal/adoption`:
+  281.8 s and 308.1 s on #492's runs, 379.9 s on #483's receipt.
+  A package leaves the shared step only with steps of its own, a guard test
+  calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
+  test checks every split package from the shared step.
 - A Unix socket path holds at most 103 bytes on macOS, and `t.TempDir()`
   there is already about 95, so tests that start the embedder use
   `embedtest.ShortDir` (under `/tmp`), not `t.TempDir()`. A test binary
