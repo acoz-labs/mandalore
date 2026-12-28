@@ -300,7 +300,12 @@ Document any required deviation in `docs/development.md`.
   with `ps` and stop each by its PID (#296 PR 3).
 - Latency asserts in `bin/ci` assert only the bound the spec sets (the warm
   path); everything else gets a loose tripwire. Post-write p95 runs near
-  300 ms under load.
+  300 ms under load. `memory_compile`'s 200 ms p95 is the exception: load
+  alone took it to 1.5 s, so `bin/ci` prints it and never fails on it, and
+  `compileWatch` (`internal/memory/compile_work_test.go`) fails on the work a
+  compile does (#495). It records the SQL that reaches the driver. Counts
+  alone aren't enough: a join that lost its key took seconds and looked at no
+  more pages, and only its query plan showed it.
 - Timing tests use fetch hooks, not wall-clock sleeps; sleeps caused a
   load-sensitive flake on #162.
 - A started server's first upkeep runs (the start-time database check
