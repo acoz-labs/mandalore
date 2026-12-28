@@ -70,10 +70,14 @@ type Server struct {
 	files liveFiles
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
-	// lookups in flight. yielded is a test hook, called while it waits.
-	embed   *embedder.Supervisor
-	lookups atomic.Int64
-	yielded func()
+	// lookups in flight. Test hooks: yielding is called before the worker or
+	// the link queue checks for lookups, yielded while it waits, and looking
+	// once a lookup is counted, before it takes the signet's lock.
+	embed    *embedder.Supervisor
+	lookups  atomic.Int64
+	yielding func()
+	yielded  func()
+	looking  func()
 	// reloading is a test hook, called in index upkeep between loading a
 	// signet's fresh matrix and swapping it in.
 	reloading atomic.Pointer[func()]
