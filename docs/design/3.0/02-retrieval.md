@@ -46,7 +46,9 @@ FTS5 with the `porter unicode61` tokenizer over columns `summary`, `body`,
 2.x (identifiers 8, summary 4, body 1) and label 2 for the new context
 labels, which 2.x doesn't have. Identifiers (record IDs,
 scope IDs, names) also go through an exact-token check so versions and
-hostnames match exactly, never by stem.
+hostnames match exactly, never by stem. Record search and `memory_compile` also
+rank a dotted name by its main part, after records holding the whole name
+([dotted names](../../retrieval.md#dotted-names-473)).
 
 ### Meaning search
 

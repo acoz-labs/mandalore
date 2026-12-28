@@ -54,6 +54,9 @@ type Filter struct {
 	// Unscoped adds pieces with no scope (a record in move conflict) to a
 	// search of Scopes (#393, evaluation fix 2).
 	Unscoped bool
+	// TextOnly are query terms that match text but never count as exact
+	// identifiers: the main parts of dotted names (#473).
+	TextOnly map[string]bool
 	Limit    int
 }
 
@@ -150,14 +153,21 @@ func Keyword(ctx context.Context, q Reader, query string, f Filter) ([]Hit, erro
 	}
 	// The identifier column's tokens are stemmed and split on hyphens and
 	// dots, so this finds candidates; the exact check below decides.
-	identIDs, err := read(columns+`0.0`+from+filter+` ORDER BY i.item_id LIMIT ?`,
-		append(append([]any{"{identifiers} : (" + match + ")"}, filterArgs...), identifierCandidates), false)
-	if err != nil {
-		return nil, err
-	}
 	want := map[string]bool{}
+	var exact []string
 	for _, t := range terms {
-		want[t] = true
+		if !f.TextOnly[t] {
+			want[t] = true
+			exact = append(exact, t)
+		}
+	}
+	identIDs := map[string]string{}
+	if match := phrases(exact); match != "" {
+		identIDs, err = read(columns+`0.0`+from+filter+` ORDER BY i.item_id LIMIT ?`,
+			append(append([]any{"{identifiers} : (" + match + ")"}, filterArgs...), identifierCandidates), false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := []Hit{}
 	for _, h := range hits {
@@ -181,6 +191,33 @@ func Keyword(ctx context.Context, q Reader, query string, f Filter) ([]Hit, erro
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// Holding are the owners, among owners, of indexed pieces that hold any of
+// names, each matched as one phrase in any column (#473).
+func Holding(ctx context.Context, q Reader, names, owners []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	match := phrases(names)
+	if match == "" || len(owners) == 0 {
+		return out, nil
+	}
+	args := []any{match}
+	for _, o := range owners {
+		args = append(args, o)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT i.owner_id FROM search_fts JOIN search_items i ON i.rowid = search_fts.rowid WHERE search_fts MATCH ? AND i.owner_id IN (`+placeholders(len(owners))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // Before is Keyword's order: more of the query's terms exact among the

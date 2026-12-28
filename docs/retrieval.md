@@ -19,7 +19,8 @@ an absent synonym and a terminal period on a word both missed. The period case
 was discovered by the fixture sanity test, not hidden by the benchmark. A focused
 failing-first correction now ignores terminal periods while preserving internal
 dots/hyphens and exact-match priority. Domains, versions and identifiers are not
-split into matching fragments. Absent synonyms remain a lexical limitation.
+split into matching fragments; [dotted names](#dotted-names-473) are the one
+exception. Absent synonyms remain a lexical limitation.
 
 `TestRetrievalSameServiceObservesExternalChanges` holds one reader open while
 another writer adds, corrects and branches a record, then introduces corruption
@@ -543,6 +544,57 @@ With the gate off, and on every fallback, answers are byte-identical to
 v4.0.2's on the public sets, in-process and through a started server with
 no embedder and with Qwen3 (`TestContextUnchangedFrom402`,
 `TestContextServerUnchangedFrom402`, recorded by `bin/context-golden-4.0.2`).
+
+## Dotted names (#473)
+
+In record `search` and `memory_compile`, `examplename.net` also finds records
+that say only "Examplename", and `examplefile.go` those that say
+"Examplefile". The per-prompt context (`memory_context`) doesn't do this. There,
+nobody asked for a search, and neither a rarity rule nor the meaning gate told a
+generic name from a distinctive one: `main.go` would have brought up a record
+about Main Street. Searches of adopted items, attachments, chain codes and the
+journal don't do it either.
+
+**The main part** is worked out from the query's words alone
+(`internal/memory/main_part.go`). Nothing is stored or re-indexed.
+
+- A domain's is the label before its ending: `com`, `net`, `org`, `dev`, `ai`,
+  `app` or `co`, or `uk`, `au`, `nz` or `jp` after `co`, `com` and the like. After
+  `dev`, `ai`, `app` and `co`, only a bare name or `www.` counts, because longer
+  ones are often a shared host's. For that reason `io` isn't an ending.
+- A file's is its first label, when it ends in `go`, `md`, `json`, `py`, `rb`,
+  `rs`, `sh` or `ts`. `js` isn't an ending, as it is mostly product names
+  ("Next.js").
+- A name with a label that has no letter (`4.0.1`, `10.0.0.1`,
+  `release-4.0.1.md`) has none. Nor does one whose main part would be an ending,
+  a function word or shorter than three characters.
+- The ending itself is never looked up. Hyphenated and underscored names stay
+  whole.
+
+**A record holding the whole name comes first.** The query is ranked twice: as
+typed, and with each dotted name replaced by its main part. The answer keeps the
+first ranking's order through the last record it would show that holds any of the
+whole names. The second ranking follows. So a main-part match never moves or
+removes such a record. After it, results may be reordered. A larger limit can show
+a further whole-name record, and main-part matches then come after that one.
+
+- The main part matches a record's text, never its identifiers: `orchard.dev`
+  isn't an exact hit on a scope named `orchard`.
+- With an embedder, the prompt is embedded once, as typed, and fused with each
+  ranking before they are joined.
+- A record that holds only a longer name isn't protected in `search`. For
+  `examplename.com`, a record holding only `app.examplename.com` matches neither
+  the whole name nor the main part by keyword, because a dotted name is one word
+  there. Only meaning search finds it. Records that say just "Examplename" can
+  then rank above it, or push it out of the results. In `memory_compile`, whose
+  index splits names at the dots, that record counts as holding the whole name
+  and keeps its place.
+- A newer decision that matches only by the main part comes after the older one
+  that holds the whole name.
+- If `memory_compile`'s longer header would cut, drop or move down a whole-name
+  record, it gives the answer it would have given without main parts.
+- As with any other match, more records leave less of `search`'s byte budget
+  for the classes after them (journal, attachments, chain codes, adopted items).
 
 ## 3.0 search index
 

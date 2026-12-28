@@ -384,15 +384,21 @@ func (s *Service) recallPacked(p RecallPacket, q Query, limit, budgetBytes int) 
 	if err != nil {
 		return p, err
 	}
+	return packRecall(p, full, limit, budgetBytes), nil
+}
+
+// PackRecall fits a whole ranking (RecallScope's or RecallMainParts') to
+// limit and budgetBytes, as Recall fits its own.
+func (s *Service) PackRecall(full Packet, limit, budgetBytes int) RecallPacket {
+	return packRecall(RecallPacket{SignetID: s.ID(), Current: []Hit{}, Conflicts: []Conflict{}, Notice: recallNotice}, full, limit, budgetBytes)
+}
+
+func packRecall(p RecallPacket, full Packet, limit, budgetBytes int) RecallPacket {
 	p.MatchingCount, p.ConflictCount = len(full.Current), len(full.Conflicts)
 	// Reserve the longer JSON boolean before fitting entries.
 	p.Truncated = false
 	for _, c := range full.Conflicts {
-		v := Conflict{RecordID: c.RecordID, HeadIDs: []string{}, MoveScopes: c.MoveScopes}
-		for _, r := range c.Revisions {
-			v.HeadIDs = append(v.HeadIDs, r.ID)
-		}
-		p.Conflicts = append(p.Conflicts, v)
+		p.Conflicts = append(p.Conflicts, ConflictOf(c))
 		if len(p.Conflicts) > limit || !fits(p, budgetBytes) {
 			p.Conflicts = p.Conflicts[:len(p.Conflicts)-1]
 			break
@@ -410,7 +416,34 @@ func (s *Service) recallPacked(p RecallPacket, q Query, limit, budgetBytes int) 
 		}
 	}
 	p.Truncated = len(p.Current) < p.MatchingCount || len(p.Conflicts) < p.ConflictCount
-	return p, nil
+	return p
+}
+
+// ConflictOf is a contested record as search shows it: its heads' IDs.
+func ConflictOf(c RevisionConflict) Conflict {
+	v := Conflict{RecordID: c.RecordID, HeadIDs: []string{}, MoveScopes: c.MoveScopes}
+	for _, r := range c.Revisions {
+		v.HeadIDs = append(v.HeadIDs, r.ID)
+	}
+	return v
+}
+
+// RecallMainParts ranks a query with a dotted name twice, whole and
+// unbounded, in one scope or, when scope is nil, every one: as RecallScope
+// does, and with main parts (#473). It returns nil when main parts can't
+// change the answer; the caller then ranks the query as typed.
+func (s *Service) RecallMainParts(query string, scope *Scope) (*MainPartRecall, error) {
+	q := Query{Text: query, AllScopes: true, Limit: int(^uint(0) >> 1)}
+	if scope != nil {
+		if err := s.validateScope(s.scope(scope)); err != nil {
+			return nil, err
+		}
+		q.Scope, q.AllScopes, q.ExactScope = s.scope(scope), false, true
+	}
+	if len(query) > 2048 {
+		return nil, errors.New("recall requires query <=2048 bytes")
+	}
+	return s.store.recallMainParts(q, time.Now())
 }
 
 // RecallAll ranks current evidence across every stored scope for lifecycle

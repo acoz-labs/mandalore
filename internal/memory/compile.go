@@ -292,9 +292,10 @@ func walk(q querier, g compileState, seeds map[string]float64, hops int, edges m
 // query tier (explicit seeds, query seeds and what they reach), then, with
 // a query, the backfill, then the scope tier (a bounty's state and newest
 // records and what they reach). Each tier walks on its own, through every
-// record; a record is placed in the first tier that reached it, once.
-func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead, scope map[string]float64, ranked []string, hops int) (compileTraversal, error) {
-	out := compileTraversal{edges: map[string][]compileEdge{}}
+// record; a record is placed in the first tier that reached it, once. edges caches
+// the links read.
+func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead, scope map[string]float64, ranked []string, hops int, edges map[string][]compileEdge) (compileTraversal, error) {
+	out := compileTraversal{edges: edges}
 	placed := map[string]bool{}
 	place := func(records []*reached) {
 		for _, r := range records {
@@ -314,7 +315,7 @@ func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead,
 	}
 	if strings.TrimSpace(in.Query) != "" {
 		// backfill marks what it places itself, as it goes.
-		records, err := s.store.db.backfill(q, g, in, ranked, placed, scope, out.edges)
+		records, err := backfill(q, g, ranked, placed, scope, out.edges)
 		if err != nil {
 			return out, err
 		}
@@ -343,16 +344,8 @@ func (s *Service) compileTiers(q querier, g compileState, in CompileInput, lead,
 // taken as neighbours: they stay in their tier, counted as omitted if the
 // backfill leaves them no room.
 //
-// With a scope too, hits is the compile's one ranking (queryRanking);
-// without one, the backfill reads its own, in every scope.
-func (b *sqliteStore) backfill(q querier, g compileState, in CompileInput, hits []string, placed map[string]bool, scopeSeeds map[string]float64, edges map[string][]compileEdge) ([]*reached, error) {
-	if in.Scope == nil {
-		pieces, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, Limit: compileBackfillPieces})
-		if err != nil {
-			return nil, err
-		}
-		hits = recordsOf(g, pieces)
-	}
+// hits is the compile's ranking (queryRanking).
+func backfill(q querier, g compileState, hits []string, placed map[string]bool, scopeSeeds map[string]float64, edges map[string][]compileEdge) ([]*reached, error) {
 	var out []*reached
 	taken := 0
 	for start := 0; start < len(hits) && taken < compileBackfill; start += compileBackfillChunk {
@@ -546,11 +539,15 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 		return out, errors.New("memory_compile needs a SQLite signet")
 	}
 	err := s.store.withGraph(func(g compileState) error {
-		ranked, err := s.queryRanking(g, in)
+		ranked, seeds, err := s.queryRanking(g, in, nil)
 		if err != nil {
 			return err
 		}
-		lead, scope, err := s.compileSeeds(g, in, ranked)
+		main, names, err := s.mainPartRanking(g, in)
+		if err != nil {
+			return err
+		}
+		lead, scope, err := s.compileSeeds(g, in, ranked[:seeds])
 		if err != nil {
 			return err
 		}
@@ -558,13 +555,43 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 			afterCompileGraph()
 		}
 		return s.store.db.inGraph(g, func(q querier) error {
-			t, err := s.compileTiers(q, g, in, lead, scope, ranked, hops)
+			edges := map[string][]compileEdge{}
+			t, err := s.compileTiers(q, g, in, lead, scope, ranked, hops, edges)
 			if err != nil {
 				return err
 			}
-			text, err := s.renderCompile(q, in, hops, budget, t, size)
-			out.Text = text
-			return err
+			today, err := s.renderCompile(q, in, hops, budget, t, size)
+			out.Text = today.text
+			if err != nil || len(main) == 0 {
+				return err
+			}
+			// Main parts (#473): today's ranking through the last record it
+			// shows that holds a whole dotted name, then the main parts'.
+			whole, err := searchindex.Holding(bg, q, names, today.shown)
+			if err != nil {
+				return err
+			}
+			last := ""
+			for _, id := range ranked {
+				if whole[id] {
+					last = id
+				}
+			}
+			joined := JoinAfter(ranked, main, last)
+			if lead, scope, err = s.compileSeeds(g, in, joined[:min(len(joined), compileQuerySeeds)]); err != nil {
+				return err
+			}
+			if t, err = s.compileTiers(q, g, in, lead, scope, joined, hops, edges); err != nil {
+				return err
+			}
+			next, err := s.renderCompile(q, in, hops, budget, t, size)
+			if err != nil {
+				return err
+			}
+			if next.keeps(today, whole) {
+				out.Text = next.text
+			}
+			return nil
 		})
 	})
 	return out, err
@@ -576,9 +603,8 @@ func (s *Service) Compile(in CompileInput, size func(CompileResult) int) (Compil
 // project-state records at 1.0 and its 5 newest other records at 0.7. A
 // record from several in one tier keeps its best.
 //
-// With a query and a scope, the query's records are the first
-// compileQuerySeeds of ranked, the compile's one ranking (queryRanking).
-func (s *Service) compileSeeds(g compileState, in CompileInput, ranked []string) (lead, scope map[string]float64, err error) {
+// The query's records are best, at most compileQuerySeeds.
+func (s *Service) compileSeeds(g compileState, in CompileInput, best []string) (lead, scope map[string]float64, err error) {
 	lead, scope = map[string]float64{}, map[string]float64{}
 	seeds := lead
 	add := func(id string, score float64) { seeds[id] = max(seeds[id], score) }
@@ -592,13 +618,7 @@ func (s *Service) compileSeeds(g compileState, in CompileInput, ranked []string)
 		add(id, 1.0)
 	}
 	if strings.TrimSpace(in.Query) != "" {
-		ids := ranked[:min(len(ranked), compileQuerySeeds)]
-		if in.Scope == nil {
-			if ids, err = s.store.db.querySeeds(g, in.Query); err != nil {
-				return nil, nil, err
-			}
-		}
-		for i, id := range ids {
+		for i, id := range best {
 			add(id, 1.0-0.1*float64(i))
 		}
 	}
@@ -625,22 +645,6 @@ func (s *Service) compileSeeds(g compileState, in CompileInput, ranked []string)
 	return lead, scope, nil
 }
 
-// querySeeds are the records of a query's best full-text pieces (#393)
-// with no scope: Keyword's own order over at most KeywordLimit record
-// pieces in every scope; a piece counts while its record is visible with
-// its effective heads indexed. The first compileQuerySeeds distinct
-// records.
-func (b *sqliteStore) querySeeds(g compileState, query string) ([]string, error) {
-	return readTx(b, func(q querier) ([]string, error) {
-		hits, err := searchindex.Keyword(bg, q, query, searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, Limit: searchindex.KeywordLimit})
-		if err != nil {
-			return nil, err
-		}
-		ids := recordsOf(g, hits)
-		return ids[:min(len(ids), compileQuerySeeds)], nil
-	})
-}
-
 // recordsOf is pieces' distinct records in the pieces' order, each at its
 // best piece, keeping those visible with their effective heads indexed:
 // while the index holds other heads it holds text not yet in effect.
@@ -664,10 +668,15 @@ func recordsOf(g compileState, pieces []searchindex.Hit) []string {
 // records search's keyword ranker reorders (evaluation fix 2, #393).
 var compileRerank = 100
 
-// queryRanking is a compile's one full-text ranking when it has both a
-// query and a scope (evaluation fix 2, #393; nil otherwise). The query
-// seeds are its first compileQuerySeeds records and the backfill walks
-// the rest. Records inside the scope, by graph placement, come first, then
+// queryRanking is a compile's full-text ranking of its query, nil without
+// one. The query seeds are its first seeds records, at most
+// compileQuerySeeds, and the backfill walks the rest. textOnly are the query's words that never match
+// identifiers (searchindex.Filter.TextOnly).
+//
+// With no scope it is the records of the query's best KeywordLimit pieces,
+// at most compileQuerySeeds, then those of its best compileBackfillPieces.
+//
+// With a scope (evaluation fix 2, #393), records inside the scope, by graph placement, come first, then
 // the rest, each group in Keyword's order at its best piece. The in-scope
 // group comes from its own read (the scope's pieces and the unscoped ones
 // of move-conflicted records), so better pieces in other scopes never push
@@ -676,18 +685,37 @@ var compileRerank = 100
 // today the index's scope and graph placement agree, so that adds nothing,
 // but the partition doesn't depend on it. Its best compileRerank records
 // are then reordered by search's keyword ranker over those records alone.
-func (s *Service) queryRanking(g compileState, in CompileInput) ([]string, error) {
-	if in.Scope == nil || strings.TrimSpace(in.Query) == "" {
-		return nil, nil
+func (s *Service) queryRanking(g compileState, in CompileInput, textOnly map[string]bool) (ranked []string, seeds int, err error) {
+	if strings.TrimSpace(in.Query) == "" {
+		return nil, 0, nil
+	}
+	work.queryRankings.Add(1)
+	record := []string{searchindex.ClassRecord}
+	if in.Scope == nil {
+		ranked, err = readTx(s.store.db, func(q querier) ([]string, error) {
+			filter := searchindex.Filter{Classes: record, AllScopes: true, TextOnly: textOnly, Limit: searchindex.KeywordLimit}
+			best, err := searchindex.Keyword(bg, q, in.Query, filter)
+			if err != nil {
+				return nil, err
+			}
+			filter.Limit = compileBackfillPieces
+			pieces, err := searchindex.Keyword(bg, q, in.Query, filter)
+			if err != nil {
+				return nil, err
+			}
+			first := recordsOf(g, best)
+			seeds = min(len(first), compileQuerySeeds)
+			return JoinAfter(nil, append(first[:seeds], recordsOf(g, pieces)...), ""), nil
+		})
+		return ranked, seeds, err
 	}
 	scope := *in.Scope
-	return readTx(s.store.db, func(q querier) ([]string, error) {
-		record := []string{searchindex.ClassRecord}
-		inside, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, Scopes: []string{scopeKey(scope)}, Unscoped: true, Limit: compileBackfillPieces})
+	ranked, err = readTx(s.store.db, func(q querier) ([]string, error) {
+		inside, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, Scopes: []string{scopeKey(scope)}, Unscoped: true, TextOnly: textOnly, Limit: compileBackfillPieces})
 		if err != nil {
 			return nil, err
 		}
-		everywhere, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, AllScopes: true, Limit: compileBackfillPieces})
+		everywhere, err := searchindex.Keyword(bg, q, in.Query, searchindex.Filter{Classes: record, AllScopes: true, TextOnly: textOnly, Limit: compileBackfillPieces})
 		if err != nil {
 			return nil, err
 		}
@@ -709,8 +737,34 @@ func (s *Service) queryRanking(g compileState, in CompileInput) ([]string, error
 		// keys, since both reads rank alike); recordsOf keeps the record at
 		// its first place.
 		sort.SliceStable(mine, func(i, j int) bool { return searchindex.Before(mine[i], mine[j]) })
-		return append(s.rerank(g, in.Query, scope, recordsOf(g, mine)), recordsOf(g, theirs)...), nil
+		return append(s.rerank(g, in.Query, textOnly, scope, recordsOf(g, mine)), recordsOf(g, theirs)...), nil
 	})
+	return ranked, min(len(ranked), compileQuerySeeds), err
+}
+
+// mainPartRanking is queryRanking with the query's dotted names replaced
+// by their main parts (#473), and those names. It is nil when no name has
+// a main part or no record holds one: the answer is then today's.
+func (s *Service) mainPartRanking(g compileState, in CompileInput) (ranked, names []string, err error) {
+	mq, ok := withMainParts(in.Query)
+	if !ok {
+		return nil, nil, nil
+	}
+	parts, textOnly := []string{}, map[string]bool{}
+	for _, name := range mq.names {
+		parts = append(parts, mainPart(name))
+		textOnly[mainPart(name)] = true
+	}
+	held, err := readTx(s.store.db, func(q querier) (bool, error) {
+		hits, err := searchindex.Keyword(bg, q, strings.Join(parts, " "), searchindex.Filter{Classes: []string{searchindex.ClassRecord}, AllScopes: true, TextOnly: textOnly, Limit: 1})
+		return len(hits) > 0, err
+	})
+	if err != nil || !held {
+		return nil, nil, err
+	}
+	in.Query = mq.text
+	ranked, _, err = s.queryRanking(g, in, mq.parts)
+	return ranked, mq.names, err
 }
 
 // rerank reorders the first compileRerank of a scope's ranked records as
@@ -719,7 +773,7 @@ func (s *Service) queryRanking(g compileState, in CompileInput) ([]string, error
 // order, then the others among them (conflicts, which count toward the
 // statistics as in search, and records its terms don't match) in their
 // order, then the records after them unchanged.
-func (s *Service) rerank(g compileState, query string, scope Scope, ids []string) []string {
+func (s *Service) rerank(g compileState, query string, textOnly map[string]bool, scope Scope, ids []string) []string {
 	top := ids[:min(len(ids), compileRerank)]
 	if len(top) == 0 {
 		return ids
@@ -729,7 +783,7 @@ func (s *Service) rerank(g compileState, query string, scope Scope, ids []string
 		// recallHeads sorts a conflict's heads in place; g is shared.
 		heads[id] = append([]Revision{}, g.heads[id]...)
 	}
-	p := s.store.recallHeads(Query{Text: query, Scope: scope, ExactScope: true, Limit: len(top)}, Packet{}, heads, g.states)
+	p := s.store.recallHeads(Query{Text: query, TextOnly: textOnly, Scope: scope, ExactScope: true, Limit: len(top)}, Packet{}, heads, g.states)
 	out := make([]string, 0, len(ids))
 	done := map[string]bool{}
 	for _, r := range p.Current {
@@ -925,17 +979,44 @@ func echoQuery(q string) string {
 
 const summariesHeading = "\n## Summaries\n"
 
+// renderedCompile is a compile's text and the records it shows, in order:
+// the first full of them in full, the rest as summary lines.
+type renderedCompile struct {
+	text  string
+	shown []string
+	full  int
+}
+
+// keeps reports whether each of today's records in whole is still shown, no
+// lower and not cut to a summary (#473).
+func (c renderedCompile) keeps(today renderedCompile, whole map[string]bool) bool {
+	at := map[string]int{}
+	for i, id := range c.shown {
+		at[id] = i
+	}
+	for i, id := range today.shown {
+		if !whole[id] {
+			continue
+		}
+		if now, ok := at[id]; !ok || now > i || i < today.full && now >= c.full {
+			return false
+		}
+	}
+	return true
+}
+
 // renderCompile packs the compile's text: records in tier order in full
 // while that fits, then from the first that doesn't, as summary lines
 // while they fit. The rest are omitted, except backfill records, which
 // nobody selected and so aren't counted. The header is sized with every
 // count at the total and the further hits at compileBackfill, its widest
 // form, so the final header is never longer.
-func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t compileTraversal, size func(CompileResult) int) (string, error) {
+func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t compileTraversal, size func(CompileResult) int) (renderedCompile, error) {
+	var out renderedCompile
 	total := len(t.records)
 	room := budget - size(CompileResult{SignetID: s.ID()}) - escapedLen(compileHeader(in, hops, budget, total, total, total, max(total, compileBackfill), t.capped))
 	if room < 0 {
-		return "", errors.New("memory_compile's header doesn't fit the budget")
+		return out, errors.New("memory_compile's header doesn't fit the budget")
 	}
 	inSet := map[string]bool{}
 	for _, r := range t.records {
@@ -944,6 +1025,7 @@ func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t 
 	var body strings.Builder
 	full, summaries, shownTraversal, further := 0, 0, 0, 0
 	shown := func(r *reached) {
+		out.shown = append(out.shown, r.id)
 		if !r.backfill {
 			shownTraversal++
 		}
@@ -956,7 +1038,7 @@ func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t 
 		if !summarising {
 			if _, ok := t.edges[r.id]; !ok {
 				if err := readEdges(q, []string{r.id}, t.edges); err != nil {
-					return "", err
+					return out, err
 				}
 			}
 			edges := append([]compileEdge{}, t.edges[r.id]...)
@@ -992,9 +1074,10 @@ func (s *Service) renderCompile(q querier, in CompileInput, hops, budget int, t 
 	}
 	text := compileHeader(in, hops, budget, full, summaries, traversal-shownTraversal, further, t.capped) + body.String()
 	if size(CompileResult{SignetID: s.ID(), Text: text}) > budget {
-		return "", errors.New("memory_compile's answer exceeds its budget")
+		return out, errors.New("memory_compile's answer exceeds its budget")
 	}
-	return text, nil
+	out.text, out.full = text, full
+	return out, nil
 }
 
 // revisionIDs are revisions' IDs.

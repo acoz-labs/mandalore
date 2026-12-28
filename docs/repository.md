@@ -76,6 +76,11 @@ Document any required deviation in `docs/development.md`.
   code in a temporary worktree, in-process and through a started server
   (#478). Run it only when the public sets change; healthy, it prints
   `wrote internal/server/testdata/context-from-4.0.2-{none,ranked,server-none,server-qwen}.golden from v4.0.2 (…)`.
+- `bin/context-golden-4.1.0` regenerates `memory_context`'s answers to prompts
+  with dotted names (`internal/server/testdata/context-dotted-from-4.1.0.golden`)
+  from v4.1.0's own code in a temporary worktree, with the meaning gate off, on
+  and fallen back (#473). Run it only when `context_dotted_golden_test.go`'s
+  records or prompts change; healthy, it prints `wrote … from v4.1.0 (69 answers)`.
 - `bin/context-golden-gate` regenerates the meaning gate's golden
   (`internal/server/testdata/context-gate-from-5973e129.golden`) from
   5973e129's code in a temporary worktree: the gate's answers, with a fixed
