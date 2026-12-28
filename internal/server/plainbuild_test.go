@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/acoz-labs/mandalore/internal/racesteps"
 )
 
 // plainStepPatterns are the -run patterns of bin/ci's plain-build steps for
@@ -69,61 +71,8 @@ func TestPlainBuildStepRunsEverySkippedTest(t *testing.T) {
 	}
 }
 
-// bin/ci runs this package's race tests in steps: one or more -run steps,
-// then a -skip step on a pattern that matches every -run step's tests, so
-// together they run every test once, and runs every other package under
-// -race in its own step (#405, #407). Each step then stays well under Go's
-// 600 s package limit; #451 went from two steps to three, #483 to six.
+// bin/ci's race steps for this package run each test once (#405, #451,
+// #483).
 func TestRaceStepSplitsThisPackage(t *testing.T) {
-	ci, err := os.ReadFile(filepath.Join("..", "..", "bin", "ci"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := regexp.MustCompile(`(?m)^go test -race -run '([^']+)' \./internal/server/$`).FindAllSubmatch(ci, -1)
-	skip := regexp.MustCompile(`(?m)^go test -race -skip '([^']+)' \./internal/server/$`).FindAllSubmatch(ci, -1)
-	if len(run) < 1 || len(skip) != 1 {
-		t.Fatalf("bin/ci needs -run race steps and one -skip race step for internal/server: %q, %q", run, skip)
-	}
-	var steps []*regexp.Regexp
-	for _, r := range run {
-		steps = append(steps, regexp.MustCompile(string(r[1])))
-	}
-	rest := regexp.MustCompile(string(skip[0][1]))
-	// Every test runs in exactly one step, and every step holds tests.
-	files, _ := filepath.Glob("*_test.go")
-	names := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
-	counts := make([]int, len(steps)+1)
-	for _, f := range files {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, x := range names.FindAllSubmatch(src, -1) {
-			in := 0
-			for i, st := range steps {
-				if st.Match(x[1]) {
-					in++
-					counts[i]++
-				}
-			}
-			if !rest.Match(x[1]) {
-				in++
-				counts[len(steps)]++
-			}
-			if in != 1 {
-				t.Errorf("%s runs in %d race steps", x[1], in)
-			}
-		}
-	}
-	for i, n := range counts {
-		if n < 50 {
-			t.Errorf("race step %d holds %d tests: %v", i+1, n, counts)
-		}
-	}
-	// Every other package still runs under -race, and only this one is
-	// left out of that step.
-	all := regexp.MustCompile(`(?m)^packages=\$\(go list \./\.\.\. \| grep -vx -e 'github\.com/acoz-labs/mandalore/internal/server' -e 'github\.com/acoz-labs/mandalore/internal/memory'\)\ngo test -race \$packages$`)
-	if !all.Match(ci) || regexp.MustCompile(`(?m)^go test -race \./\.\.\.`).Match(ci) {
-		t.Error("bin/ci must run every package but internal/server and internal/memory in one -race step")
-	}
+	racesteps.Check(t, "internal/server")
 }
