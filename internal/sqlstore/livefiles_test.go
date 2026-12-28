@@ -1,7 +1,6 @@
 package sqlstore
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoz-labs/mandalore/internal/sqlstore/interrupttest"
 	"github.com/acoz-labs/mandalore/internal/sqlstore/locktest"
 )
 
@@ -646,17 +646,17 @@ func TestAFileAtTheDatabasesPathUpgradesTheFinding(t *testing.T) {
 	}
 }
 
-// cancelStatement runs a statement on p that its context's end interrupts,
-// which leaves the connection broken: database/sql then drops it, and the
-// pool's next use opens a new one (#451 code review round 2).
+// cancelStatement interrupts a statement running on p, which leaves the
+// connection broken: database/sql then drops it, and the pool's next use
+// opens a new one (#451 code review round 2). It fails unless p dropped it.
 func cancelStatement(t *testing.T, p *sql.DB) {
 	t.Helper()
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	var n int
-	err := p.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
-	if err == nil {
-		t.Fatal("the endless statement wasn't interrupted")
+	before := p.Stats().OpenConnections
+	if err := interrupttest.Drop(p); err != nil {
+		t.Fatal(err)
+	}
+	if after := p.Stats().OpenConnections; after != before-1 {
+		t.Fatalf("the pool had %d connections before the interrupted statement and has %d after it, want one fewer", before, after)
 	}
 }
 

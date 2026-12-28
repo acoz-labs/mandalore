@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/acoz-labs/mandalore/internal/sqlstore/interrupttest"
 )
 
 func init() { retryEvery = 20 * time.Millisecond }
@@ -172,8 +174,8 @@ func TestAChangeDuringAnOpenIsNeverServed(t *testing.T) {
 				})
 			}
 			t.Cleanup(func() { beforeConnect = nil })
+			cancelStatement(t, d.Writer)
 			for range 3 {
-				cancelStatement(t, d.Writer)
 				before := s.refused
 				s.save(t, d, 1)
 				if s.refused == before {
@@ -416,10 +418,10 @@ func TestALaterAttemptArms(t *testing.T) {
 					return
 				default:
 				}
-				cctx, cancel := context.WithTimeout(ctx, time.Millisecond)
-				var n int
-				d.Reader.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 100000) SELECT count(*) FROM c").Scan(&n)
-				cancel()
+				if err := interrupttest.Drop(d.Reader); err != nil {
+					t.Error(err)
+					return
+				}
 			}
 		}()
 	}
@@ -464,9 +466,13 @@ func TestAFailedWarmUpLeavesItArmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if err := d.Arm(cctx); !errors.Is(err, ErrWarmUp) {
+	arming := make(chan error, 1)
+	go func() { arming <- d.Arm(cctx) }()
+	eventually(t, func() bool { return d.Reader.Stats().WaitCount > 0 }) // the warm-up wants the held connection
+	cancel()
+	if err := <-arming; !errors.Is(err, ErrWarmUp) {
 		t.Fatalf("Arm = %v", err)
 	}
 	held.Close()
@@ -492,16 +498,12 @@ func TestCloseFindsAChangeAndClosesInOrder(t *testing.T) {
 	}
 	closed := make(chan error, 1)
 	go func() { closed <- d.Close() }()
-	eventually(t, func() bool {
+	eventually(t, func() bool { // the pools' idle connections close first
 		d.conns.mu.Lock()
 		defer d.conns.mu.Unlock()
-		return d.conns.closing
+		return d.conns.closing && len(d.conns.live) == 1
 	})
-	time.Sleep(50 * time.Millisecond) // the pools' idle connections close first
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	var n int
-	c.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
-	cancel()
+	interruptOn(t, c)
 	c.Close()
 	if err := <-closed; err != nil {
 		t.Logf("close: %v", err)
@@ -638,12 +640,16 @@ func TestKeptConnectionsAreBounded(t *testing.T) {
 	}
 	os.Remove(path + "-wal")
 	d.CheckFiles(ctx)
+	cancelStatement(t, d.Writer)
+	for range readerConns {
+		cancelStatement(t, d.Reader)
+	}
 	for range 50 {
-		cancelStatement(t, d.Writer)
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-		var n int
-		d.Reader.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
-		cancel()
+		for _, p := range []*sql.DB{d.Writer, d.Reader} {
+			if err := interrupttest.Drop(p); !errors.Is(err, ErrFilesChanged) {
+				t.Fatalf("a statement with the pools empty: %v", err)
+			}
+		}
 	}
 	d.conns.mu.Lock()
 	kept, live := len(d.conns.kept), len(d.conns.live)
@@ -660,6 +666,18 @@ func TestKeptConnectionsAreBounded(t *testing.T) {
 	}
 	if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); !errors.Is(err, ErrFilesChanged) {
 		t.Fatalf("a save with the pools empty: %v", err)
+	}
+}
+
+// interruptOn interrupts a statement running on c, a connection in use.
+func interruptOn(t *testing.T, c *sql.Conn) {
+	t.Helper()
+	s, err := interrupttest.Start(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Interrupt(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -759,15 +777,22 @@ func TestAReturnedConnectionComparesFirst(t *testing.T) {
 			cs = append(cs, c)
 		}
 		os.Remove(path + "-wal")
-		var wg sync.WaitGroup
+		var running []*interrupttest.Statement
 		for _, c := range cs {
+			s, err := interrupttest.Start(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			running = append(running, s)
+		}
+		var wg sync.WaitGroup
+		for i, c := range cs {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				cctx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
-				defer cancel()
-				var n int
-				c.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
+				if err := running[i].Interrupt(); err != nil {
+					t.Error(err)
+				}
 				c.Close()
 			}()
 		}
@@ -794,10 +819,7 @@ func TestALateInterruptedCloseKeepsTheSaves(t *testing.T) {
 	}
 	d.CloseBy(time.Now().Add(100 * time.Millisecond))
 	d.Close()
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	var n int
-	c.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n)
-	cancel()
+	interruptOn(t, c)
 	c.Close()
 	os.Remove(path + "-wal")
 	os.Remove(path + "-shm")
@@ -885,21 +907,6 @@ func TestCloseWaitsForAConnectionInUse(t *testing.T) {
 
 // failOpen makes the guard's SQLite open fail with cause, after running
 // change once, until restore is called.
-// dropWriter makes the writer pool's next use open a new connection:
-// it interrupts statements until database/sql has dropped the pool's one
-// connection. Under heavy load the statement's deadline can pass before it
-// runs, which drops nothing (#465's rebased receipt, load average 59).
-func dropWriter(t *testing.T, d *DB) {
-	t.Helper()
-	for range 20 {
-		cancelStatement(t, d.Writer)
-		if d.Writer.Stats().OpenConnections == 0 {
-			return
-		}
-	}
-	t.Fatal("20 interrupted statements left the writer's connection in the pool")
-}
-
 func failOpen(t *testing.T, cause error, change func()) (restore func()) {
 	t.Helper()
 	orig := driverOpen
@@ -915,13 +922,16 @@ func failOpen(t *testing.T, cause error, change func()) (restore func()) {
 	return restore
 }
 
-// failedOpenAfterAWALChange makes a writer save need a new connection whose
+// failedOpenAfterAWALChange makes a writer save, with no writer connection
+// in the pool (the caller sees to that), open a new connection whose
 // SQLite open fails with cause after the WAL was deleted and a new one made
 // at its path, as SQLite's own failed open makes it (#465: a short read on
 // the refused start's fifth open). It returns the save's error.
 func failedOpenAfterAWALChange(t *testing.T, d *DB, path string, cause error) error {
 	t.Helper()
-	dropWriter(t, d)
+	if n := d.Writer.Stats().OpenConnections; n != 0 {
+		t.Fatalf("the writer pool holds %d connections, so a save opens none", n)
+	}
 	restore := failOpen(t, cause, func() {
 		os.Remove(path + "-wal")
 		if err := os.WriteFile(path+"-wal", nil, 0o644); err != nil {
@@ -942,6 +952,7 @@ func TestAFailedOpenReportsAChangeItCanSee(t *testing.T) {
 	s := saves{acked: 3}
 	s.save(t, d, 2)
 	cause := errors.New("disk I/O error (522)")
+	cancelStatement(t, d.Writer)
 	err := failedOpenAfterAWALChange(t, d, path, cause)
 	want := []Finding{{FileWAL, ChangeDeleted}}
 	var fce *FilesChangedError
@@ -994,6 +1005,7 @@ func TestAFailedOpenOnAnArmedDatabaseWithNoneLiveReportsTheChange(t *testing.T) 
 func TestAFailedOpensRefusalNamesNoPath(t *testing.T) {
 	d, path := armed(t, false)
 	cause := errors.New("unable to open /private/example/signet.db")
+	cancelStatement(t, d.Writer)
 	err := failedOpenAfterAWALChange(t, d, path, cause)
 	if !errors.Is(err, ErrFilesChanged) || !errors.Is(err, cause) {
 		t.Fatalf("the failed open's error: %v", err)
@@ -1010,7 +1022,7 @@ func TestAFailedOpensRefusalNamesNoPath(t *testing.T) {
 func TestAFailedOpenWithNothingChangedPassesItsError(t *testing.T) {
 	d, _ := armed(t, false)
 	cause := errors.New("database is locked (5)")
-	dropWriter(t, d)
+	cancelStatement(t, d.Writer)
 	restore := failOpen(t, cause, nil)
 	_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 	restore()
@@ -1062,7 +1074,7 @@ func TestAFailedOpenWithAnUncheckableFileIsNoChange(t *testing.T) {
 	t.Run("lstat seam", func(t *testing.T) {
 		d, _ := armed(t, false)
 		cause := errors.New("disk I/O error (10)")
-		dropWriter(t, d)
+		cancelStatement(t, d.Writer)
 		restore := failOpen(t, cause, func() {
 			lstatFile = func(string) (fileID, error) { return fileID{}, os.ErrPermission }
 		})
@@ -1091,7 +1103,7 @@ func TestAFailedOpenWithAnUncheckableFileIsNoChange(t *testing.T) {
 		if !errors.Is(err, os.ErrPermission) {
 			t.Skipf("lstat with the folder's search permission off: %v, not a permission error (root ignores it); the lstat seam covers this", err)
 		}
-		dropWriter(t, d)
+		cancelStatement(t, d.Writer)
 		var once sync.Once
 		beforeConnect = func() { once.Do(func() { os.Chmod(dir, 0o600) }) }
 		t.Cleanup(func() { beforeConnect = nil })
@@ -1126,7 +1138,7 @@ func TestAFailedOpenNamesTheDatabaseFilesChange(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, path := armed(t, false)
-			dropWriter(t, d)
+			cancelStatement(t, d.Writer)
 			restore := failOpen(t, errors.New("disk I/O error (522)"), func() { c.change(t, path) })
 			_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 			restore()
@@ -1220,7 +1232,7 @@ func TestAnUncheckableFileBeforeAnOpenRefusesNothing(t *testing.T) {
 		t.Run(u.name, func(t *testing.T) {
 			d, path := armed(t, false)
 			s := saves{acked: 3}
-			dropWriter(t, d)
+			cancelStatement(t, d.Writer)
 			on := u.force(t, path)
 			_, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)")
 			on()
@@ -1239,7 +1251,7 @@ func TestAnUncheckableFileBeforeAnOpenRefusesNothing(t *testing.T) {
 				t.Fatalf("%d saves refused once lstat worked", s.refused)
 			}
 			d.Reader.SetMaxIdleConns(0)
-			dropWriter(t, d)
+			cancelStatement(t, d.Writer)
 			os.Remove(path + "-wal")
 			if _, err := d.Writer.ExecContext(ctx, "INSERT INTO a VALUES (1)"); !errors.Is(err, ErrFilesChanged) {
 				t.Fatalf("an open after the WAL was deleted: %v", err)
@@ -1260,7 +1272,7 @@ func TestAnOpenAfterAnUncheckedLookServesNoNewWAL(t *testing.T) {
 	d, path := armed(t, false)
 	s := saves{acked: 3}
 	s.save(t, d, 2)
-	dropWriter(t, d)
+	cancelStatement(t, d.Writer)
 	os.Remove(path + "-wal")
 	failLstat(t, func(name string) bool { return name == path+"-wal" })
 	beforeConnect = func() { lstatFile = lstatID } // only the look before the open fails
@@ -1373,7 +1385,7 @@ func TestADeletedWALIsFoundWhileItsPathCantBeChecked(t *testing.T) {
 // the WAL it found before the open, so its later close still compares it.
 func TestAnOpenRecordsAFileItCouldntCheckAfterwards(t *testing.T) {
 	d, path := armed(t, false)
-	dropWriter(t, d)
+	cancelStatement(t, d.Writer)
 	beforeConnect = func() { failLstat(t, func(name string) bool { return name == path+"-wal" }) }
 	t.Cleanup(func() { beforeConnect = nil })
 	insert(t, d, 1)

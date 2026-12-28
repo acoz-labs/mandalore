@@ -837,7 +837,9 @@ Document any required deviation in `docs/development.md`.
   new, empty WAL (0 of 11 saves in #451 code review round 2). `sqlstore`'s
   pools open through a connector that refuses once the files at the paths
   changed, and the detection connection, never reopened, closes last. A test
-  interrupts a statement with an endless recursive CTE and a 20 ms timeout.
+  interrupts a statement with `internal/sqlstore/interrupttest`, which cancels
+  only once SQLite is running it. A fixed timeout can end before the
+  statement starts on a loaded machine, and then drops nothing (#480).
 - A guard against another program's file names the file it guards. #451's
   first version stopped the backup for any of a database's three files, and a
   deleted `signet.db` then lost every later save that main's backup kept (5 of
@@ -914,6 +916,13 @@ Document any required deviation in `docs/development.md`.
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`
   60 from #451.
+- A test helper that commits to a Git repository passes `-c
+  maintenance.auto=false -c gc.auto=0`: a commit can start packing in the
+  background, which removes the loose object folders while a test copies the
+  repository. When it packs depends on the Git version. Apple Git 2.54.0
+  packed once two objects were in `.git/objects/17`, so by the random IDs only
+  some runs did; 2.56.1 didn't at the same size. Reproduce a Git flake with
+  the Git version the failed receipt names (#480).
 
 ## Current delivery
 

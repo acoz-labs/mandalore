@@ -17,6 +17,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
+	"github.com/acoz-labs/mandalore/internal/sqlstore/interrupttest"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -44,11 +45,8 @@ func serving(t *testing.T, s *Server) (*httptest.Server, context.CancelFunc, <-c
 // mid-save does: database/sql then drops the connection.
 func interrupt(t *testing.T, db *sqlstore.DB) {
 	t.Helper()
-	cctx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer stop()
-	var n int
-	if err := db.Writer.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n); err == nil {
-		t.Fatal("the endless statement wasn't interrupted")
+	if err := interrupttest.Drop(db.Writer); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -218,6 +216,145 @@ func TestUnarmedReportedCaseKeepsTheSaves(t *testing.T) {
 				t.Fatalf("a clean stop kept %d of %d acknowledged saves", got, acked)
 			}
 		})
+	}
+}
+
+// server.db or upkeep.db deleted, moved or replaced after New, while the
+// server holds it open and before Start arms the check: the server runs, its
+// log and its failed check name that database and what happened to it, and
+// the rows saved before are where the message implies. The connection held
+// here reads them throughout, as the server's own open ones do. A moved file
+// put back while the server runs, as the message says, has them after a
+// clean stop; a deleted one is gone, and a replacement doesn't have them,
+// though the file it displaced does (#480).
+func TestStartNamesAHeldDatabasesChange(t *testing.T) {
+	const saved = 5
+	for _, role := range []string{roleServer, roleUpkeep} {
+		for _, change := range []string{sqlstore.ChangeDeleted, sqlstore.ChangeMoved, sqlstore.ChangeReplaced} {
+			t.Run(role+"/"+change, func(t *testing.T) {
+				c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+				s, err := newServer(c, &syncBuffer{}, fastTiming)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := dbOf(s, role).Writer.Exec("CREATE TABLE cancel_probe (n)"); err != nil {
+					t.Fatal(err)
+				}
+				for n := range saved {
+					if _, err := dbOf(s, role).Writer.Exec("INSERT INTO cancel_probe VALUES (?)", n); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				logs := &syncBuffer{}
+				if s, err = newServer(c, logs, fastTiming); err != nil {
+					t.Fatal(err)
+				}
+				db := dbOf(s, role)
+				held, err := db.Reader.Conn(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Close()
+				aside := db.Path + ".aside"
+				if change == sqlstore.ChangeDeleted {
+					err = os.Remove(db.Path)
+				} else {
+					err = os.Rename(db.Path, aside)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if change == sqlstore.ChangeReplaced {
+					other, err := serverdb.Create(context.Background(), filepath.Join(t.TempDir(), "other.db"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := other.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(other.DB.Path, db.Path); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				_, cancel, done := serving(t, s)
+				if want := "server: " + role + ": its files changed before the server could check them"; !strings.Contains(logs.String(), want) {
+					t.Errorf("the start's log lacks %q:\n%s", want, logs.String())
+				}
+				want := "Recent saves to " + role + " are at risk: its database was " + change + " while the server held it open."
+				if r := s.filesHealth(context.Background(), serverdb.HealthScopeServer); r.State != serverdb.HealthFail || !strings.HasPrefix(r.Message, want) {
+					t.Errorf("the check after the start: %+v, want a failure beginning %q", r, want)
+				}
+				if row, ok := statusRow(t, c, serverdb.HealthScopeServer); !ok || row.State != serverdb.HealthFail || !strings.Contains(row.Message, want) {
+					t.Errorf("server status: %+v %v, want a failure saying %q", row, ok, want)
+				}
+				var n int
+				if err := held.QueryRowContext(context.Background(), "SELECT count(*) FROM cancel_probe").Scan(&n); err != nil || n != saved {
+					t.Errorf("the running server's open connection reads %d of %d rows: %v", n, saved, err)
+				}
+				if change == sqlstore.ChangeMoved {
+					if err := os.Rename(aside, db.Path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				held.Close()
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatalf("serveOn returned %v", err)
+				}
+				switch change {
+				case sqlstore.ChangeMoved:
+					if n := probeRows(t, db.Path); n != saved {
+						t.Errorf("the file put back has %d of %d rows after a clean stop", n, saved)
+					}
+				case sqlstore.ChangeDeleted:
+					if _, err := os.Lstat(db.Path); !os.IsNotExist(err) {
+						t.Errorf("a file is at the deleted database's path after the stop: %v", err)
+					}
+				case sqlstore.ChangeReplaced:
+					if n := probeRows(t, aside); n != saved {
+						t.Errorf("the displaced file has %d of %d rows", n, saved)
+					}
+					after, err := serverdb.OpenReadOnly(context.Background(), db.Path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer after.Close()
+					if err := after.DB.Reader.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name = 'cancel_probe'").Scan(&n); err != nil || n != 0 {
+						t.Errorf("the replacement holds the saved rows' table: %d %v", n, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The words New refuses with when the guard finds a file changed, for each
+// database (#465). This is not an end-to-end test: a real start can give
+// only a signet's (TestStartRefusesAWALChangedDuringStartup), and
+// startupError says why it can't give the other two.
+func TestStartupErrorNamesTheDatabase(t *testing.T) {
+	plain := errors.New("plain")
+	for role, whose := range map[string]string{roleServer: "server.db", roleUpkeep: "upkeep.db", "a": "signet a's database"} {
+		for change, says := range map[string]string{
+			sqlstore.ChangeDeleted:  "its database was deleted",
+			sqlstore.ChangeMoved:    "its database was moved away",
+			sqlstore.ChangeReplaced: "its database was replaced",
+		} {
+			refusal := &sqlstore.FilesChangedError{Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: change}}, Cause: errors.New("/private/example")}
+			got := startupError(role, fmt.Errorf("open: %w", refusal), plain).Error()
+			want := whose + ": " + says + " while the server was starting, so it didn't start; the saves made before are kept."
+			if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "then start the server again") || strings.Contains(got, "/private/example") {
+				t.Errorf("%s %s: %q, want it to begin %q and end with the advice, without the cause", role, change, got, want)
+			}
+		}
+		if got := startupError(role, errors.New("other"), plain); got != plain {
+			t.Errorf("%s: an error with no change gave %v", role, got)
+		}
 	}
 }
 
