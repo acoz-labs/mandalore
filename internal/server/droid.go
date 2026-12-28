@@ -400,7 +400,7 @@ func (s *signet) bountyPrime(raw []byte) api.Envelope {
 			Attachments []memory.AttachmentReceipt `json:"attachments"`
 		}{p, proposals(k.Proposals), attachments[:k.Attachments]})
 	}
-	budget := 8192
+	budget := api.PrimeBudget
 	if in.BudgetBytes != nil {
 		budget = *in.BudgetBytes
 	}

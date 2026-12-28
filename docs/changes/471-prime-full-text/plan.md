@@ -144,13 +144,13 @@ displace one.
 
 1. **First packing: today's**, with compact items and no `omitted`. It decides
    the labels, descriptions, state, conflicts, proposals and journal entries.
-2. **Only if a state record was left out:** take the journal out, add an
-   `omitted` entry for each state record left out, then put journal entries
-   back, newest first, up to the number the first packing returned. Each step
-   is measured on the real answer.
-3. **Fill the rest.** Empty `current` and `linked`, and fill the freed room in
-   this order: up to 3 newest attachments, current records in full, linked
-   records in full, the remaining attachments, `omitted`.
+2. **Take out `current`, `linked` and the attachments.** Then, only if a state
+   record was left out, take the journal out too, add an `omitted` entry for
+   each state record left out, and put journal entries back, newest first, up
+   to the number the first packing returned. Each step is measured on the real
+   answer.
+3. **Fill the rest** in this order: up to 3 newest attachments, current records
+   in full, linked records in full, the remaining attachments, `omitted`.
 
 **State records left out.** State stops at its first record that doesn't fit,
 as now. That record and every older state record are then named, newest first,
@@ -189,7 +189,7 @@ has exactly today's:
 - **A state record left out:** the journal is capped at the first packing's
   count. It has exactly that many entries unless the names take room it
   needed, and then the oldest of them go. The names stay out of the first
-  packing because there they would compete with compact records that step 3
+  packing because there they would compete with compact records that step 2
   removes, and could cost an entry that still fits.
 - **`memory_prime`:** its envelope now counts, so near the limit the entries
   can differ from today's.
@@ -334,7 +334,8 @@ all because they pin the old shape:
   change's additions out of the new answer. Where the budget cut the old
   answer, records are checked by rule instead, and names, state and journal
   are still compared; where a state record was left out, the journal is checked
-  by rule too.
+  by rule too. Where 2.2.0's answer overran the budget by its envelope, only
+  names and counts are.
 - Three state the old rule (`TestPrimeOrdersSectionsNewestFirst`: current
   items carry no body; `TestPrimeStaysUsefulOnALargeTopic`: all 40 summaries
   fit; `TestPrimeKeepsTheNewestProposals`: its budgets no longer reach a

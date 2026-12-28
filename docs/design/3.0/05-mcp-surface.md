@@ -53,7 +53,7 @@ that work across every kind of item.
 | `search` | read | Ranked search over records and adopted items (by default), and on request journal entries, pucks, attachments and chain codes, with scope, class and source filters | Merged: `memory_recall`, `memory_journal`, `foundling_search`, `foundling_canon_recall` |
 | `get` | read | One item by ID with its current content, history, visibility, moves, citations and provenance | Merged: `memory_history`, `memory_visibility_history`, `foundling_read`, `foundling_canon_heads` |
 | `bounty_list` | read | List bounties and scopes, optionally matching a query, with names, descriptions and counts | Renamed: `memory_scopes` |
-| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records, open proposals (only while any from before 3.4 remain), pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
+| `bounty_prime` | read | Everything a session needs to start on a bounty: names, state records, conflicts, current records in full (#471), open proposals (only while any from before 3.4 remain), pucks, attachments, recent journal | Renamed: `memory_prime`, extended |
 | `puck_render` | read | A puck's board as PNG or SVG, including the human's freehand marks | New |
 | `signet_status` | read | Health, backup, adoption sources and their last sync, upkeep backlog, and what the server has observed of the calling installation | Merged: `foundling_status`, `foundling_list`; new content |
 | `memory_save` | read-write | Save or correct a record; may cite chain codes and name an adopted item it derives from | Renamed: `memory_remember`; merged: `foundling_promote`, `foundling_canon_promote` |
@@ -454,9 +454,22 @@ that work across every kind of item.
   after the budget was applied, now pack inside it (names, descriptions,
   state, conflicts, proposals, the newest three journal entries,
   current, pucks, attachments, linked, the rest of the journal).
+  #471 changed that shape and order, below.
 - `search` keeps its default of signet-wide records and gains
   `all_scopes`, a boolean, rather than a scope wildcard: a scope names
   one place, and a wildcard there would be read as one more.
+
+### Build decisions (#471)
+
+- `bounty_prime` gives every record in full, linked ones too, and skips one
+  that doesn't fit: a session picking work up needs the text, and summaries
+  of many records gave it less. The default budget is 16384 bytes.
+- Records left out are named in a list of their own, `omitted`, rather than
+  as items without a body: the list says which kind an item is. Names never
+  take room a whole record could use, except a left-out state record's.
+- The journal keeps the number of entries the earlier packing gave it, by
+  running that packing first. The cost is that a long journal leaves a small
+  bounty little room for record text; the requester chose that over a cap.
 
 ### Build decisions (#407, 3.3)
 

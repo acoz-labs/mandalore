@@ -111,12 +111,53 @@ func TestNoMoveReadsMatchGoldens(t *testing.T) {
 				t.Fatalf("%d calls, golden has %d", len(got), len(want))
 			}
 			for i := range want {
-				if got[i] != want[i] {
+				if got[i] != want[i] && !samePrimeAs220(t, got[i], want[i]) {
 					t.Errorf("%s differs from 2.2.0:\n got %s\nwant %s", want[i].Name, got[i].Output, want[i].Output)
 				}
 			}
 		})
 	}
+}
+
+// samePrimeAs220 reports whether a memory_prime answer is 2.2.0's but for
+// what #471 changed: records come with their text, and the envelope counts
+// towards the budget. An answer the budget cuts names the records left out;
+// its other sections are still 2.2.0's. Where 2.2.0 overran the budget by
+// its envelope, its last item no longer fits, so only the names and the
+// counts must be the same.
+func samePrimeAs220(t *testing.T, got, want goldenCall) bool {
+	t.Helper()
+	if got.Name != want.Name || !strings.HasPrefix(got.Name, "memory_prime ") {
+		return false
+	}
+	if withoutPrimeText(got.Output) == want.Output {
+		return true
+	}
+	if !strings.Contains(got.Name, `"budget_bytes":1024`) || len(got.Output) > 1024 {
+		return false
+	}
+	var g, w struct {
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(got.Output), &g); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want.Output), &w); err != nil {
+		t.Fatal(err)
+	}
+	if g.Result["truncated"] != true || asJSON(g.Result["matching_counts"]) != asJSON(w.Result["matching_counts"]) {
+		return false
+	}
+	sections := []string{"labels", "state", "conflicts", "journal"}
+	if len(want.Output) > 1024 {
+		sections = sections[:1]
+	}
+	for _, section := range sections {
+		if asJSON(g.Result[section]) != asJSON(w.Result[section]) {
+			return false
+		}
+	}
+	return true
 }
 
 // noMoveReads runs every read whose scope selection #250 changes. Canon

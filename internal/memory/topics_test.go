@@ -396,8 +396,8 @@ func TestPrimeOrdersSectionsNewestFirst(t *testing.T) {
 			t.Fatalf("section order: %s", b)
 		}
 	}
-	if strings.Contains(string(b), "Body of") {
-		t.Fatal("current items carry bodies")
+	if p.Current[0].Body != "Body of Third fact" || p.Current[1].Body != "Body of First fact" || strings.Contains(string(b), "Second fact") {
+		t.Fatalf("current records aren't whole, or a withdrawn one shows: %s", b)
 	}
 	if _, err := s.Prime(Scope{Kind: "signet", ID: s.ID()}, 8192); !errors.Is(err, ErrInvalidInput) {
 		t.Fatal(err)
@@ -482,18 +482,18 @@ func TestPrimeStaysUsefulOnALargeTopic(t *testing.T) {
 	if len(b) > 8192 {
 		t.Fatalf("%d bytes", len(b))
 	}
-	if len(p.Current) != 40 && !p.Truncated {
-		t.Fatalf("%d of 40 summaries without disclosure", len(p.Current))
+	if len(p.Current) != 1 || !p.Truncated || p.MatchingCounts.Current != 40 {
+		t.Fatalf("%d of 40 records of 4 KiB in 8 KiB, truncated %v, counts %+v", len(p.Current), p.Truncated, p.MatchingCounts)
 	}
 	if len(p.Journal) < 3 || p.Journal[0].ID != journal[4] || p.Journal[2].ID != journal[2] {
 		t.Fatalf("journal %+v", p.Journal)
 	}
 	for _, item := range p.Current {
-		if item.Summary == "" {
-			t.Fatal("current item without summary")
+		if item.Summary == "" || len(item.Body) != 4096 {
+			t.Fatal("current item without its summary or whole body")
 		}
 	}
-	if wide, err := s.Prime(atlas, 32768); err != nil || len(wide.Current) != 40 || len(wide.Journal) != 5 || wide.Truncated {
+	if wide, err := s.Prime(atlas, 32768); err != nil || len(wide.Current) != 7 || len(wide.Journal) != 5 || !wide.Truncated {
 		t.Fatalf("largest budget: %d current, %d journal, %v", len(wide.Current), len(wide.Journal), err)
 	}
 	t.Logf("default budget: %d of 40 current, %d of 5 journal, %d bytes", len(p.Current), len(p.Journal), len(b))

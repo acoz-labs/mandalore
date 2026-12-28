@@ -137,10 +137,11 @@ go test -count=1 -run '^TestSpeedCorpusUnchangedFromBa2254d9$' ./internal/server
 # here on a plain build, with memory_compile's budget property over random
 # graphs and its link-row guard (#393). The word-form checks over
 # every short word, and the guards on how the ranking's word-form work
-# grows, which set the package's work counter, run here too (#476).
+# grows, which set the package's work counter, run here too (#476). So does
+# the sweep of bounty_prime's budgets against main's journal (#471).
 # TestPlainStepRunsTheRaceSkippedTests fails if this
 # pattern misses a test that skips under -race.
-go test -count=1 -run '^(TestInflectionsExhaustively|TestRankingWorkGrowsWithTermsNotWords|TestSubjectWorkGrowsLinearlyWithWords|TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileWorkDoesNotGrowWithSignet|TestNoMainPartNoExtraRanking|TestCompileWholeNamePlacesNeverMove)$' ./internal/memory/
+go test -count=1 -run '^(TestInflectionsExhaustively|TestRankingWorkGrowsWithTermsNotWords|TestSubjectWorkGrowsLinearlyWithWords|TestSave(Work|Cost)DoesNotGrowWithSignet|TestLinkWorkDoesNotGrowWithSignet|TestHistoryWrite(Work|Cost)DoesNotGrowWithSignet|TestItemSaveCostDoesNotGrowWithSignet|TestChaincodeCaptureCostDoesNotGrowWithSignet|TestCitedSaveCostDoesNotGrowWithSignet|TestCitationCheckReadsEachTextOnce|TestCarryingManyCitations|TestManyQuotesIntoOneLargeText|TestImportTwentyThousandBookmarks|TestRemovalScanOverManyCitedChaincodes|TestCompileStaysWithinBudget|TestCompileWorkDoesNotGrowWithSignet|TestNoMainPartNoExtraRanking|TestCompileWholeNamePlacesNeverMove|TestPrimeTextKeepsWhatMainShows)$' ./internal/memory/
 # memory_compile's latency on 5,000 records and 15,000 links. Its spec bound,
 # p95 under 200 ms at 16 KiB, is a benchmark: -v prints the times, and load
 # can't fail them. The tests fail when a compile does clearly more work (SQL
