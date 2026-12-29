@@ -650,6 +650,8 @@ func TestEnrolFailures(t *testing.T) {
 		{"signet.db can't be read", "signet.db", "device-lost", fmt.Sprintf(hidden, "devices"), fmt.Sprintf(back, "devices")},
 		{"signet.db can't be written", "signet.db", "device-lost", "CREATE TRIGGER synthetic BEFORE INSERT ON devices BEGIN SELECT RAISE(ABORT, 'synthetic'); END", "DROP TRIGGER synthetic"},
 		{"server.db can't be read", "server.db", "not a device ID", fmt.Sprintf(hidden, "client_devices"), fmt.Sprintf(back, "client_devices")},
+		{"server.db's row can't be read", "server.db", "not a device ID", fmt.Sprintf(hidden, "client_devices") + "; CREATE TABLE client_devices AS SELECT signet_slug, device_key, NULL AS device_id FROM hidden_client_devices",
+			"DROP TABLE client_devices; " + fmt.Sprintf(back, "client_devices")},
 		{"server.db can't be written", "server.db", "", "CREATE TRIGGER synthetic BEFORE INSERT ON client_devices BEGIN SELECT RAISE(ABORT, 'synthetic'); END", "DROP TRIGGER synthetic"},
 		{"server.db can't be updated", "server.db", "not a device ID", "CREATE TRIGGER synthetic BEFORE UPDATE ON client_devices BEGIN SELECT RAISE(ABORT, 'synthetic'); END", "DROP TRIGGER synthetic"},
 	} {
