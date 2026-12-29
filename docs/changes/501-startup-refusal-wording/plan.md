@@ -40,37 +40,50 @@ replaced by the registry text.
 
 ### What each message says
 
-Each names the database and every change, gives the next step, and points to
-`docs/server.md`. Where a restart does harm (next section), it says to stop the
-server first, as a service may be restarting it: a replaced `signet.db` or
-`server.db`, and a deleted or moved `server.db`.
+Each gives the cause and the next step only, and ends "See docs/server.md." The
+texts, for `signet.db`:
 
-- **WAL or -shm deleted or replaced, in any mix, database file untouched** (a
-  moved WAL reads as deleted): the saves made before are kept, unless another
-  program had the database open. Keep other programs off the files, then start
-  again.
-- **Database deleted, whatever else changed:** its records went with the file.
-  Don't start again yet: move any leftover -wal and -shm aside, then restore a
-  backup if you have one. If the file was moved to another disk, put it back.
-- **Database moved:** put it back together with its -wal, which may still be at
-  the original path, before you start again.
-- **Database moved and its WAL changed too:** the same step, but no claim that
-  saves are kept or are in the moved file. Any that were only in the -wal may be
-  lost.
-- **Database replaced:** the saves made before may be in the file that was
-  replaced, if it still exists. Don't start again until that file is back with
-  its -wal, or a backup is restored. "May be", because of #505.
-- **Database replaced and its WAL changed too:** the same step, with no
-  statement of where the saves are.
-- **`upkeep.db` deleted, moved or replaced:** it holds only the server's
-  bookkeeping, which a new file rebuilds. Move what is left of it aside and
-  start. It isn't backed up, so no backup is mentioned.
-- **`server.db` can't be read, with no change recorded:** if it is moved or
-  deleted before the first device query, no connection is live and there is no
-  evidence of a change. The message says that `server.db`'s client device
-  registry can't be read, and claims no change. It adds: if the file was moved
-  or deleted, stop the server first, then put it back or restore a backup if you
-  have one, as a start without it can make a new, empty one.
+- **WAL or -shm deleted or replaced, database file untouched** (a moved WAL reads
+  as deleted): "signet a's database: its write-ahead log was deleted while the
+  server was starting, so it didn't start. The saves made before are kept, unless
+  another program had the database open. Keep other programs off its files, then
+  start again."
+- **Database deleted, whatever else changed:** "signet a's database was deleted
+  while the server was starting, so it didn't start. Its records went with the
+  file. Don't start again yet. If the file was only moved to another disk, put it
+  back with its -wal, which may still be at the original path. Otherwise move any
+  leftover -wal and -shm aside, then restore a backup if you have one."
+- **Database moved, whatever else changed:** "signet a's database was moved while
+  the server was starting, so it didn't start. Before you start again, put it back
+  with its -wal, which may still be at the original path."
+- **Database replaced:** "signet a's database was replaced while the server was
+  starting, so it didn't start. Stop the server first. The saves made before may be
+  in the replaced file, if it still exists. Don't start again until that file is
+  back with its -wal, or a backup is restored if you have one." "May be", because
+  of #505.
+- **Database replaced and its WAL changed too:** the same without the sentence on
+  where the saves are.
+
+The other databases and cases:
+
+- **More than one change:** the first sentence names them all, as in "signet a's
+  database was moved, and its write-ahead log was deleted, while the server was
+  starting". The database file's change decides the rest.
+- **`server.db`:** the same texts, starting "server.db was deleted" or "server.db:
+  its write-ahead log was deleted". Deleted and moved also say "Stop the server
+  first.", since a restart can make an empty one (next section).
+- **`server.db` unreadable with no change recorded** (moved or deleted before the
+  first device query, when no connection is live): "server.db: its client device
+  registry can't be read, so the server didn't start. If the file was moved or
+  deleted, stop the server, then put it back, or restore a backup if you have one,
+  before you start again."
+- **`upkeep.db` deleted, moved or replaced:** "upkeep.db was deleted while the
+  server was starting, so it didn't start. It holds only the server's own
+  bookkeeping, which a new one rebuilds. Move what is left of it aside, with its
+  -wal and -shm, then start again." It isn't backed up, so no backup is mentioned.
+- **`mandalore adopt`:** the same texts with "while this command was opening it, so
+  it stopped" in place of the words about the server starting. It doesn't say that
+  nothing changed, as its open may have upgraded the database.
 
 `mandalore backup restore` takes a signet's slug or `server`, so a backup can be
 restored for `signet.db` and `server.db`.
@@ -112,19 +125,49 @@ unless-stopped` does the same. Measured on `main` with saves only in the -wal:
 
 1. Stop the service, so nothing restarts the server. For the installed agent:
    `launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server`, or its own label;
-   for Docker, `docker stop`. Close every program using the database. Copy every
-   file first: the database, -wal, -shm, any moved or replaced file, and any
-   pre-upgrade copy (`*.pre-v*`).
-2. **Choose.** Use the backup (step 4) if the old file is gone, if the server has
-   started since the refusal on a replaced file, or if step 3's check fails.
-   Otherwise use step 3.
-3. **Old or moved file.** Move the new file aside, if there is one. Put the old
-   file back **with** its -wal: the one that moved with it, or else the one still
-   at the path. Move the -shm aside; SQLite rebuilds it. Run an integrity check
-   on a copy of the pair.
-4. **Backup.** Move the file at the path and any leftover -wal and -shm aside,
-   never deleting them, then put the restored file at the path.
+   for Docker, `docker stop --timeout 60`. Close every program using the database.
+   Copy every file first: the database, -wal, -shm, any moved or replaced file, and
+   any pre-upgrade copy (`*.pre-v*`).
+2. **Compare before you choose.** The backup holds only what had shipped, and an
+   old file without its -wal lacks the saves that were only there. Work on copies:
+   restore the backup to a new folder, then compare the newest save in the old file
+   (with its -wal, if you have it; step 3 says which one is its own), the restored
+   file and any pre-upgrade copy made during that start. Use the one with the newest saves that passes the integrity
+   check: step 3 for the old file, step 4 for either of the others. Keep the rest.
+3. **Old or moved file.** If a start has made a new `server.db` since the refusal,
+   move that file aside together with the -wal and -shm at the path: they belong to
+   it. Then put the old file back with the -wal that moved with it, if any.
+   Otherwise, move the new file aside, if there is one, and put the old file back
+   **with** its -wal: the one that moved with it, or else the one still at the path.
+   Move the -shm aside; SQLite rebuilds it.
+4. **Backup or pre-upgrade copy.** Move the file at the path and any leftover -wal
+   and -shm aside, never deleting them, then put the restored file or the copy at
+   the path.
 5. Start the service.
+
+The comparison uses `sqlite3` read-only, on copies. A copy that
+has no -wal gets an empty one first, as macOS's `sqlite3 -readonly` can't open it
+otherwise; `touch` leaves an existing -wal as it is. For `signet.db`, it prints the
+integrity check, then how many saves there are and when the newest was made (UTC):
+
+```sh
+touch COPY-wal
+sqlite3 -readonly COPY "PRAGMA integrity_check;
+  SELECT count(*), datetime(max(at)/1000000000,'unixepoch')
+  FROM writes WHERE via IN ('mcp','page','cli')"
+```
+
+`server.db` has no saves. Compare how many passkeys, clients, installations and
+client devices each copy holds, then when an installation was last used. The last
+is empty when there are no installations, as under `loopback-trust`:
+
+```sh
+touch COPY-wal
+sqlite3 -readonly COPY "PRAGMA integrity_check;
+  SELECT (SELECT count(*) FROM passkeys), (SELECT count(*) FROM oauth_clients),
+    (SELECT count(*) FROM installations), (SELECT count(*) FROM client_devices),
+    (SELECT datetime(max(last_used)/1000000000,'unixepoch') FROM installations)"
+```
 
 - **Has the server started since?** Under a service that restarts it, assume so
   unless its log shows otherwise: the refusal is the last line, with no earlier
@@ -132,11 +175,12 @@ unless-stopped` does the same. Measured on `main` with saves only in the -wal:
   no longer at the path though nobody moved it, also means yes.
 - **Why the check alone isn't enough:** after such a start the -wal is gone, and
   the old file alone passes the check with saves missing (measured: 3 of 6).
-- **No backup, and the server has started since:** the old file still has what
-  was in it before the crash. The docs promise only that.
-- A start after `server.db` was deleted or moved may have made an empty one.
-  That one is moved aside with its own -wal and -shm.
-- After a deletion during an upgrade, the pre-upgrade copy may hold the records.
+- **The server has started since on a replaced file:** the old file still has what
+  was in it before the crash, which is every save after a clean stop. The docs
+  promise only that, and the comparison shows whether the backup holds more.
+- After a deletion, a move or a replacement during an upgrade, the pre-upgrade copy
+  may hold the records, unless the file was replaced just before that copy was made
+  (#505).
 
 ### Who receives the new error
 
@@ -173,7 +217,8 @@ and returns.
   pre-upgrade copy, and that the next start adds none.
 - **A start that works today failing.** Tests keep these starting: `upkeep.db`
   changed in its own upgrade, with and without a backup, where a save must also
-  succeed; `server.db` replaced after its upgrade; and a crash-left WAL deleted before the first open.
+  succeed; `server.db` replaced after its upgrade; and a crash-left WAL deleted
+  before the first open.
 - **A change claimed without evidence.** A failed `lstat` or an ordinary open
   error stays a plain error.
 - **Hiding a schema step's error.** Only a recorded file change outranks it.
@@ -184,8 +229,19 @@ and returns.
 
 - **Refusals.** Each end-to-end test checks the exact sentence, where the saved
   rows are, by content, and that no file is left at a vacated path. Changes
-  during an upgrade are made inside a wrapped last schema step, so they need no
-  new production hook.
+  after the pre-upgrade copy are made inside a wrapped last schema step, so they
+  need no new production hook.
+- **Just before the copy** (`TestStartNamesAChangeJustBeforeThePreUpgradeCopy`).
+  Another process holds the database's write lock, so the upgrade waits; the test
+  changes the file, then releases the lock. Run for `server.db` and `signet.db`:
+  WAL deleted, and database deleted and moved. It catches the reviewer's break 4,
+  the plain "server state unavailable" returning. A file replaced at that point is
+  #505's.
+- **No change, no claim** (`TestAnOpenErrorWithoutAChangeStaysPlain`). Replacing
+  the writer, and an open that fails, each run with an `lstat` that fails other than
+  "not found", and with an ordinary SQLite error and untouched files. Each keeps its
+  plain error and records nothing. It catches break 18, a failed `lstat` or an
+  ordinary error reported as a change.
 - **After `server.db`'s WAL is deleted,** the next start succeeds with every row.
 - **Recovery, `signet.db`,** following the written steps with saves only in the
   -wal, for both routes:
@@ -193,6 +249,10 @@ and returns.
   - replaced, with no start since the refusal: old file back, all saves;
   - replaced, with one start since: the old file has only the saves that were in
     it, as the docs promise, and the backup route has every save in the backup;
+  - replaced after a clean stop, with a backup older than the last save: following
+    the steps leads to the old file, with every save;
+  - moved and its -wal deleted during an upgrade: following the steps leads to the
+    pre-upgrade copy, with every save;
   - deleted, with a backup restored.
 
   Each counts the saves by content and runs SQLite's integrity check and the
@@ -205,6 +265,10 @@ and returns.
   refuse and leave the -wal as it was.
 - **Recovery, `server.db`:** `mandalore backup restore` for `server` with a
   leftover -wal and -shm present, then its clients are back.
+- **`server.db` moved with no -wal left,** one start and one write since, then
+  killed: following step 3 brings back every client.
+- **The comparison commands** run as written in `docs/server.md`, against each copy
+  in the recovery tests that compare, when `sqlite3` is installed.
 - **Wording.** A test covers every mix of file and change, the exception at start
   and in the running server's advice, and that `adopt` never says "while the
   server was starting".
@@ -215,10 +279,14 @@ and returns.
 
 ## Not covered
 
-- #505: saves only in a crash-left WAL can be lost when `signet.db` is replaced
-  just before the pre-upgrade copy opens. No message here promises them.
-- #506: a start on a replaced `signet.db` applies the old -wal to the new file
-  and deletes it. Here the message and docs only say to stop the server first.
+- #505: when a database is replaced just before the pre-upgrade copy opens, the
+  copy's own connection applies the old WAL to the new file and deletes it, so saves
+  only in that WAL are lost. An outside process can cause this on the real binary
+  while something holds the write lock. No message here promises those saves.
+- #506: a start on a replaced database applies the old -wal to the new file and
+  deletes it. Here the message and docs only say to stop the server first.
+- #505 and #506 cover all three databases: `signet.db`, `server.db` and
+  `upkeep.db`.
 - A crash-left WAL that vanishes before the server opens it, followed by a second
   WAL deleted later in the same start: the message says "kept", which is true only
   of the second. The first was never opened, so nothing recorded it, and a missing
