@@ -40,7 +40,7 @@ const (
 	saysNotYet  = "Don't start again until that file is back with its -wal, or a backup is restored if you have one. See docs/server.md."
 	saysNoWAL   = "Don't start again until that file is back, with its -wal if that moved with it, but not with one now at the original path, or a backup is restored if you have one. See docs/server.md."
 	saysStop    = "Stop the server first. "
-	saysUpkeep  = "It holds only the server's own bookkeeping, which a new one rebuilds. Move what is left of it aside, with its -wal and -shm, then start again. See docs/server.md."
+	saysUpkeep  = "It holds only the server's own bookkeeping, which a new one rebuilds, except the record of each signet's last write: the next start can't tell whether a signet.db is an older copy. Move what is left of it aside, with its -wal and -shm, then start again. See docs/server.md."
 	unreadable  = "server.db: its client device registry can't be read, so the server didn't start. If the file was moved or deleted, stop the server, then put it back, or restore a backup if you have one, before you start again. See docs/server.md."
 )
 

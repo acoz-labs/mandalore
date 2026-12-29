@@ -89,10 +89,12 @@ func (c Config) selfCheckpoint() bool { return c.Backup == nil }
 
 // UpkeepDB is the server's operational state, in state_dir beside server.db:
 // the backup's bookkeeping (each stream's position, each destination's
-// progress and state), the upkeep schedule and health. It isn't backed up:
+// progress and state), the upkeep schedule, health and the last write served
+// for each signet (last_write.go). It isn't backed up:
 // recording an upload in server.db would itself be the next thing to ship,
 // a restore starts a new generation, and the schedule and health rebuild
-// themselves.
+// themselves. The last writes don't: a start without them can't tell whether a
+// signet.db is an older copy.
 func (c Config) UpkeepDB() string { return filepath.Join(c.StateDir, "upkeep.db") }
 
 type Owner struct {

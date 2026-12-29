@@ -110,6 +110,14 @@ func TestDatabaseFilesAlarm(t *testing.T) {
 			if r := runFiles(t, s, scope); r.State != serverdb.HealthOK {
 				t.Fatalf("before the change: %+v", r)
 			}
+			if role == roleUpkeep {
+				// The first start made a table here (#502), which leaves the
+				// first page in the WAL; without that WAL, SQLite refuses the
+				// other program's open below.
+				if _, err := s.upkeep.DB.Writer.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			os.Remove(path + "-wal")
 			r := runFiles(t, s, scope)
 			if r.State != serverdb.HealthFail || !strings.Contains(r.Message, "write-ahead log was deleted") {

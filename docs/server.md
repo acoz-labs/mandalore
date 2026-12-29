@@ -59,7 +59,7 @@ placeholders for your own.
 | `listen` | Host and port to listen on. |
 | `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). The owner's pages need a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. `oauth` refuses an IP address; `loopback-trust` starts with one and serves MCP, but no page. |
 | `pages_url`, `pages_listen` | From 3.8, only with `loopback-trust`, and only together. `pages_url` is the one private HTTPS origin where the owner's pages open from other devices, written as a browser sends it: lower case, a host name with a dot, no path, trailing slash or `:443`. `pages_listen` is the loopback address a proxy relays it to, with a port other than `listen`'s and `public_url`'s ([private address](#the-private-address)). |
-| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule and health. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
+| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule, health and the last write served for each signet. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
 | `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. It doesn't limit the signed-in owner ([the session cookie](#the-session-cookie)). |
@@ -1379,6 +1379,8 @@ identity offline, and delete the files.
   (twice the live database plus 64 MiB, at most 8 GiB; 8 GiB with no live
   database) before reading it; `--max-object` raises that bound to the given
   number of bytes and never lowers it. It needs the age identity, not the signing key.
+  Once a restored `signet.db` is in place, expect the server to
+  [say it is older](#a-signetdb-older-than-the-last-write-served), if it is.
 - `mandalore backup drill --config FILE --stream NAME [--destination NAME]
   [--max-object BYTES]` restores the latest point into a private temporary
   directory, checks it, compares it with the live database the configuration
@@ -1583,9 +1585,11 @@ the saves differs:
   file is back leaves the saves since the last checkpoint in the `-wal` file
   at the old path.
 - **`upkeep.db`:** it holds only the server's own bookkeeping (health,
-  schedules, backup state), and a new one is rebuilt: after a clean stop, move
-  `upkeep.db` and its `-wal` and `-shm` files aside before starting the
-  server, which refuses a `-wal` or `-shm` left without its database.
+  schedules, backup state), and a new one is rebuilt, except the record of each
+  signet's last write: the next start can't tell whether a `signet.db` is
+  [an older copy](#a-signetdb-older-than-the-last-write-served). After a clean
+  stop, move `upkeep.db` and its `-wal` and `-shm` files aside before starting
+  the server, which refuses a `-wal` or `-shm` left without its database.
 
 The server opens no new connection to a changed database: its pools refuse
 one while the files at the paths aren't the ones its connections opened,
@@ -1609,6 +1613,9 @@ start, and the error names the database and every change. What it means:
   isn't, follow the steps below.
 - **`upkeep.db`:** it holds only the server's own bookkeeping, and isn't backed
   up. Move what is left of it aside, with its `-wal` and `-shm`, and start again.
+  The record of each signet's last write goes with it, so that start can't tell
+  whether a `signet.db` is
+  [an older copy](#a-signetdb-older-than-the-last-write-served).
 
 **These steps are for a refused start.** If the server was already running when the
 files changed, don't stop it or move any file: `mandalore server status` gives the
@@ -1733,6 +1740,48 @@ opens it can cost it too
 ([#506](https://github.com/acoz-labs/mandalore/issues/506)). Saves that were only
 there are then lost.
 
+### A signet.db older than the last write served
+
+About every second, the server records each signet's last write in `upkeep.db`.
+When it starts on a `signet.db` that lacks that write, it starts and serves as
+usual, but warns in its log and in the `last write` check, which
+`signet_status`, `server status` and a session start show. `/healthz` says
+`warn`, still with status 200. The warning gives the time of the missing write
+and of the newest save the file held then.
+
+- **You restored an older copy on purpose:** there is nothing to do. The warning
+  ends by itself after 7 days, and its text says when.
+- **Nobody did:** writes were lost, for example with a `-wal` file deleted while
+  the server was stopped. Look for a newer copy: a backup, or a file moved aside.
+  - **A backup:** the newest one is already of the older copy, as each start backs
+    up the file it serves. Restore into a new folder with `mandalore backup restore`
+    and add `--at` with a time just before the start that first logged this warning,
+    in RFC 3339 with its time zone. Don't wait: old backups are pruned
+    (`retain_generations`).
+  - **Compare it** with the file in use, using [the `signet.db` command
+    above](#a-start-refused-because-a-databases-files-changed). That command counts
+    saves from tools and the command line only. If only adopted items or a client's
+    enrolment were lost, it shows no difference: replace its last line with
+    `FROM writes"` to count every write.
+  - **Put it in place:** stop the server first, then follow steps 3 and 4 there. A
+    file moved aside goes back with its own `-wal`, if it has one. Anything saved
+    since the start is only in the file you replace, so keep it, with its `-wal`.
+- **The newer file is back:** the warning ends at that start. If something was
+  saved on the older copy meanwhile, a new warning says that write is missing.
+
+The missing write can be a client's enrolment rather than a save. That client's
+saves are then refused with `client.unenrolled`.
+
+No warning doesn't prove that nothing was lost. The server can't tell when:
+
+- the only writes lost were made in about the last second before it was killed;
+- the record is gone too: `upkeep.db` was deleted or moved aside, all of
+  `state_dir` was restored, or the `-wal` files in it were deleted after a kill;
+- an old `-wal` was left beside the older copy. SQLite applies it to that file,
+  which can bring the writes back, damage the file or stop the server from
+  starting ([#506](https://github.com/acoz-labs/mandalore/issues/506)). When you
+  put a file back, move a `-wal` and `-shm` that aren't its own aside.
+
 ## Upkeep and health
 
 The server runs its own upkeep on a schedule kept in `upkeep.db`
@@ -1756,6 +1805,7 @@ in flight to finish, at most 5 minutes, before they start.
 | `observations` | Daily | `server` | Deletes client observations older than 90 days |
 | `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
 | `database files` | Every minute and at every start | Each signet, `server` | `fail` from the first confirmed change to a database's files under the server until it restarts ([A deleted or replaced write-ahead log](#a-deleted-or-replaced-write-ahead-log)) |
+| `last write` | Every minute and at every start | Each signet | `warn` for 7 days after a start on a `signet.db` that lacks the last write served ([A signet.db older than the last write served](#a-signetdb-older-than-the-last-write-served)), and while that write can't be checked or recorded |
 | `embedder` | Every minute | `server` | `ok` while the embedder is up (with how many items wait for vectors) or none is configured; `warn` once a configured one has been down 5 minutes, or the server refused to start it |
 | `search index` | Daily, heavy | Each signet | Checks the search index against history and FTS5's own check, rebuilding it (and warning) if either differs; optimizes FTS5; drops vectors of removed items, and of an older model once the current one covers every item |
 
@@ -2213,8 +2263,9 @@ model change. What 4.0.2 does with them depends on step 3:
 
 - **No embedder:** both kinds stay in the queue and wait, as untagged rows do
   on any 4.0.2 without one.
-- **Qwen3:** the first start drops the tagged rows, queues their items again
-  for Qwen3 and keeps the untagged rows. Qwen3 then embeds every item.
+- **Qwen3:** the first start drops the tagged rows, keeps the untagged ones, and
+  queues every item that has no Qwen3 vector and isn't already waiting. Qwen3
+  then embeds what is queued, after which every item has a Qwen3 vector.
 - **embeddinggemma's file left in:** the start keeps both kinds, and also
   queues the items whose stored vectors it refuses. The worker then takes every
   row and refuses its vector for its size, which leaves every item

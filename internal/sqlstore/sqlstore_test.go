@@ -544,3 +544,55 @@ func TestWriteWaitAndSelfCheckpointCombine(t *testing.T) {
 		d.Close()
 	}
 }
+
+// TransactWithin gives up after its own wait, works when nothing holds the
+// lock, and leaves the writer its usual wait either way.
+func TestTransactWithin(t *testing.T) {
+	d, path := create(t, kind(v1))
+	defer d.Close()
+	waits := func() {
+		t.Helper()
+		var ms int
+		if err := d.Writer.QueryRow("PRAGMA busy_timeout").Scan(&ms); err != nil || ms != int(busyTimeout/time.Millisecond) {
+			t.Fatalf("the writer waits %d ms: %v", ms, err)
+		}
+	}
+	other, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	fn := func(*sql.Tx) error { ran = true; return nil }
+	for _, wait := range []time.Duration{-time.Second, 50 * time.Millisecond} {
+		began := time.Now()
+		if err := d.TransactWithin(ctx, wait, fn); err == nil || ran {
+			t.Fatalf("behind the lock: %v, ran %v", err, ran)
+		}
+		if took := time.Since(began); took > busyTimeout/2 {
+			t.Fatalf("waited %s for %s", took, wait)
+		}
+		waits()
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.TransactWithin(ctx, 0, fn); err != nil || !ran {
+		t.Fatalf("without the lock: %v, ran %v", err, ran)
+	}
+	fail := errors.New("fn failed")
+	if err := d.TransactWithin(ctx, 0, func(*sql.Tx) error { return fail }); !errors.Is(err, fail) {
+		t.Fatalf("fn's error: %v", err)
+	}
+	waits()
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := d.TransactWithin(done, 0, fn); err == nil {
+		t.Fatal("ran after its context ended")
+	}
+	waits()
+}

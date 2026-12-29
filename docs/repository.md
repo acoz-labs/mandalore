@@ -296,6 +296,9 @@ Document any required deviation in `docs/development.md`.
   and 310.3 s at load averages of 2 to 11. With #505's start tests in the last step
   it took 361.3 s, over the 333 s that leaves 1.8 times the room, and `^TestS`
   217.8 s, so those are named `TestStart…`.
+  #502's tests, 93 s of them, took `^Test[LM]` to 316 s at load averages of 3 to 13,
+  beside `^Test[N-P]`'s 135 s, so it moved the letters: `^TestL` (203 s) and
+  `^Test[M-P]` (248 s), added up from that run's per-test times.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
@@ -929,6 +932,18 @@ Document any required deviation in `docs/development.md`.
   or finds nothing; the `lstatFile` hook doesn't reach them. A test forces
   a real one by removing the folder's search permission (`searchOff`, which
   skips as root), and one on a chosen path with the `lstatFile` hook.
+- `upkeep.db` shares `server.db`'s schema, and 4.1.0 and earlier refuse to start on
+  a newer one, so a schema step there breaks a rollback. State that an older
+  version can ignore goes in a table outside the steps, made with `CREATE TABLE IF
+  NOT EXISTS` (`served_writes`, #502); a later step that uses that name must allow
+  for the table.
+- To find a signet's newest write, order `writes` by `rowid`, never by `at` or the
+  write ID: a clock can move back. To ask whether a write is there, look its ID up;
+  an older copy with a few new saves can have a later time and a higher row number
+  than the write it lost (#502).
+- A clean stop leaves no `-wal`, so a test that deletes one after it loses nothing.
+  Leave the files as a kill does (`leaveAsKilled`), and check first that the
+  database file alone lacks the save (#502).
 - A test that makes a signet unreadable after a read can be answered from the
   cached graph, and pass without testing the refusal: renaming `records`
   away did nothing to a `pre-compact` once a prompt had filled the cache.

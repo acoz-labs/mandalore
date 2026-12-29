@@ -587,7 +587,11 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) (o
 					health: true, rank: rank, spend: func(o *observations) { o.unhealthy[check] = true }})
 			case serverdb.HealthWarn:
 				warn = append(warn, r.Check)
-				warnChecks = append(warnChecks, check)
+				// A last write notice ends with the write still missing, so it
+				// never "recovers" (#502).
+				if r.Check != taskLastWrite {
+					warnChecks = append(warnChecks, check)
+				}
 			default:
 				if o.unhealthy[check] {
 					out = append(out, notice{text: fmt.Sprintf("Mandalore: %s has recovered.", r.Check),

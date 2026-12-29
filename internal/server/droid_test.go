@@ -91,6 +91,13 @@ func TestDroidTidyEndToEnd(t *testing.T) {
 	if len(report["applied"].([]any)) != 2 || len(report["proposals"].([]any)) != 0 || report["converted"] != float64(0) {
 		t.Fatalf("report: %v", report)
 	}
+	// The droid's own write is recorded as the last one served (#502).
+	signet, _ := s.signets["/mcp"].memory.Store()
+	var last string
+	if err := signet.DB().Reader().QueryRow("SELECT write_id FROM writes WHERE job_id = ? AND rowid = (SELECT max(rowid) FROM writes)", jobID).Scan(&last); err != nil {
+		t.Fatalf("the newest write isn't the job's: %v", err)
+	}
+	eventually(t, 10*time.Second, "the droid's write recorded", func() bool { return lastRecorded(t, s, "a") == last })
 	revision := okResult(t, agent, "get", map[string]any{"id": pine["record_id"]})["record"].(map[string]any)
 	if !strings.Contains(asJSON(revision), "upkeep: tidy: superseded by a newer record") {
 		t.Errorf("the fix isn't labelled: %v", revision)
