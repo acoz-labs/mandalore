@@ -1661,10 +1661,12 @@ tell. The steps below depend on it:
 5. **For `server.db`, check who has access.** An older one (the old file without
    its `-wal`, a backup or a pre-upgrade copy) can bring back a client or passkey
    that was revoked later, access that was narrowed later, and an owner's browser
-   session. Before you start the server, run `mandalore server clients list
-   --config FILE` and check each client, its grants and its role. Correct them with
-   `mandalore server clients revoke`, `set-scope` or `role`. No command lists the
-   passkeys. If one was lost and replaced, run `mandalore server owner enroll
+   session. With `auth` `oauth`, before you start the server, run `mandalore server
+   clients list --config FILE` and check each client, its grants and its role.
+   Remove one with `mandalore server clients revoke --config FILE --client ID`;
+   `server clients set-scope` and `role` correct the rest
+   ([Admin commands](#admin-commands)). `loopback-trust` has no clients to check.
+   With either, no command lists the passkeys. If one was lost and replaced, run `mandalore server owner enroll
    --config FILE --replace`, start the server and open the link within 10 minutes:
    the new passkey becomes the only one, and earlier sessions end.
 6. **Start the service.**

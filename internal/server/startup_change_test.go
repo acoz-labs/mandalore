@@ -626,8 +626,8 @@ func TestStartupErrorSaysOnlyWhatIsTrue(t *testing.T) {
 	}
 }
 
-// adopt add beside a running server, its database deleted as adopt opens it:
-// it stops, and sends the reader to the running server.
+// The open adopt's commands share, the database deleted during it: it stops,
+// and the message is adopt's own, not a start's.
 func TestStartAdoptOpenNamesTheChangeWithoutRecoverySteps(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	db := c.Signets[0].Database
