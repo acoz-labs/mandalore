@@ -1617,12 +1617,10 @@ advice, within two minutes of the change. A server that a service manager starte
 by then, so its status can say `ok` while it saves to the wrong file.
 
 **Has the server started since the refusal?** With no file at the database's path,
-no: a `-wal` still there is the old file's, and holds saves you need. With a file
-there, it has if it is running, or if its log shows it serving since; under a
-service that restarts it, assume so when you can't tell. If it has started:
+no. With a file there, it has if it is running, or if its log shows it serving
+since; under a service that restarts it, assume so when you can't tell. If it has
+started:
 
-- The `-wal` and `-shm` at the path then belong to the file now at the path, not
-  to the old one.
 - After a replacement, even a start that was refused again can have applied the
   old file's `-wal` to the new file and deleted it. The old file then passes the
   integrity check with saves missing. It still has what was in it before, which
@@ -1660,12 +1658,20 @@ service that restarts it, assume so when you can't tell. If it has started:
      nothing else is left: choose among the others, and keep a copy of it.
    - Keep the rest too.
 3. **To use the old file**, move the file now at the path aside, if there is one.
-   - If the server has started since the refusal, move the `-wal` and `-shm` at
-     the path aside too. Put the old file back, with the `-wal` that moved with
-     it, if any.
-   - Otherwise put the old file back **with** its `-wal`: the one that moved with
-     it, or else the one still at the path. Without it, the newest saves are
-     lost. Move the `-shm` aside; SQLite rebuilds it.
+   - If the server has started since the refusal, the `-wal` and `-shm` at the path
+     belong to the new file: move them aside too. Put the old file back, with the
+     `-wal` that moved with it, if any.
+   - Otherwise put the old file back **with** its own `-wal`: the one that moved
+     with it, or else the one still at the path. Without it, the newest saves are
+     lost. But if the error also says the write-ahead log was deleted or replaced,
+     a `-wal` at the path isn't the old file's: move it aside, and put the old file
+     back alone unless its `-wal` moved with it. Saves that were only in a lost
+     `-wal` are gone, unless the backup or the pre-upgrade copy has them. Move the
+     `-shm` aside; SQLite rebuilds it.
+   - For `signet.db`, check the choice first: run the command below on a copy of
+     the old file alone, and on a copy with the `-wal` you chose. If the file alone
+     shows more, that `-wal` isn't its own: use the file alone. If the pair shows
+     more, that doesn't prove the `-wal` is right, so the rules above still decide.
 4. **To use the restored file or the pre-upgrade copy**, move the file at the path
    and any leftover `-wal` and `-shm` aside, never deleting them: a leftover
    `-wal` isn't this file's. Then put the file at the path.
@@ -1711,11 +1717,12 @@ sqlite3 -readonly COPY "PRAGMA integrity_check;
     (SELECT datetime(max(last_used)/1000000000,'unixepoch') FROM installations)"
 ```
 
-Also run the command on the old file without a `-wal`. If that shows more, or only
-that passes the integrity check, find out whose `-wal` it is before you choose. If
-a start has made a new `server.db` since the refusal, or served the file now at the
-path, the `-wal` at the path belongs to that one: use the old file without it.
-Otherwise keep the `-wal` with the old file: it may hold a client you revoked.
+For `server.db`, also run the command on the old file without a `-wal`. If that
+shows more, or only that passes the integrity check, find out whose `-wal` it is
+before you choose. If a start has made a new `server.db` since the refusal, or
+served the file now at the path, or the error says the write-ahead log was deleted
+or replaced, the `-wal` at the path isn't the old file's: use the old file without
+it. Otherwise keep the `-wal` with the old file: it may hold a client you revoked.
 
 A pre-upgrade copy is made only when a start upgrades the database. If the file was
 replaced just before that copy was made, the copy may not hold the newest saves

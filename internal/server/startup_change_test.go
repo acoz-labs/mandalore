@@ -36,6 +36,7 @@ const (
 	saysMoved   = "Before you start again, put it back with its -wal, which may still be at the original path. See docs/server.md."
 	saysMayBe   = "The saves made before may be in the replaced file, if it still exists. "
 	saysNotYet  = "Don't start again until that file is back with its -wal, or a backup is restored if you have one. See docs/server.md."
+	saysNoWAL   = "Don't start again until that file is back, without any -wal now at the original path, or a backup is restored if you have one. See docs/server.md."
 	saysStop    = "Stop the server first. "
 	saysUpkeep  = "It holds only the server's own bookkeeping, which a new one rebuilds. Move what is left of it aside, with its -wal and -shm, then start again. See docs/server.md."
 	unreadable  = "server.db: its client device registry can't be read, so the server didn't start. If the file was moved or deleted, stop the server, then put it back, or restore a backup if you have one, before you start again. See docs/server.md."
@@ -290,8 +291,8 @@ func fileChanges() []fileChange {
 			must(t, os.WriteFile(db, []byte("another file"), 0600))
 			must(t, os.Remove(db+"-wal"))
 		},
-			signet + " was replaced, and its write-ahead log was deleted," + startedOver + saysStop + saysNotYet,
-			"server.db was replaced, and its write-ahead log was deleted," + startedOver + saysStop + saysNotYet},
+			signet + " was replaced, and its write-ahead log was deleted," + startedOver + saysStop + saysNoWAL,
+			"server.db was replaced, and its write-ahead log was deleted," + startedOver + saysStop + saysNoWAL},
 	}
 }
 
@@ -585,7 +586,7 @@ func TestRefusalSaysOnlyWhatIsTrue(t *testing.T) {
 					case role == roleUpkeep:
 						advice = saysUpkeep
 					case d == sqlstore.ChangeReplaced && wal != "":
-						advice = saysStop + saysNotYet
+						advice = saysStop + saysNoWAL
 					case role == roleServer && d == sqlstore.ChangeDeleted:
 						advice = strings.Replace(saysDeleted, "Don't start", saysStop+"Don't start", 1)
 					case role == roleServer && d == sqlstore.ChangeMoved:
@@ -737,6 +738,16 @@ func compared(t *testing.T, block, file string) []string {
 	return strings.Split(strings.Replace(strings.TrimRight(string(out), "\n"), "\n", "|", 1), "|")
 }
 
+// savesShown is the number of saves a signet comparison printed.
+func savesShown(t *testing.T, got []string) int {
+	t.Helper()
+	n, err := strconv.Atoi(got[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // leadsTo fails unless the signet comparison says to use copies[want]: the
 // one with the most saves, then the newest.
 func leadsTo(t *testing.T, want int, copies ...string) {
@@ -750,11 +761,7 @@ func leadsTo(t *testing.T, want int, copies ...string) {
 		if len(got) != 3 || got[0] != "ok" {
 			t.Fatalf("the comparison of copy %d: %v", i, got)
 		}
-		n, err := strconv.Atoi(got[1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if key := fmt.Sprintf("%09d %s", n, got[2]); key > most {
+		if key := fmt.Sprintf("%09d %s", savesShown(t, got), got[2]); key > most {
 			best, most = i, key
 		}
 	}
@@ -999,4 +1006,77 @@ func shippedSaves(t *testing.T, c Config, name string, n int) shippedSet {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// A database replaced together with its -wal, as a folder copy or a restore
+// script does: the refusal names both changes, so by docs/server.md's step 3
+// the -wal at the path isn't the old file's, and goes aside with the new
+// file. Paired with it, the old file loses saves and can still pass the
+// integrity check.
+func TestRecoversADatabaseReplacedWithItsWAL(t *testing.T) {
+	for _, role := range []string{roleServer, roleSignet} {
+		t.Run(role, func(t *testing.T) {
+			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+			db, kind := c.ServerDB(), &serverdb.Kind
+			var clients []string
+			var saved map[string]string
+			// The files put at the path: an earlier state of the same
+			// database, its newest rows only in its -wal.
+			earlier := t.TempDir()
+			keep := func() { locktest.Copy(t, earlier, db, db+"-wal") }
+			if role == roleServer {
+				clients = crashLeftDevices(t, c)
+				keep()
+				st, err := serverdb.Open(context.Background(), db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.DB.Writer.Exec("INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES ('a', 'client-4', 'device')"); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.Close(); err != nil {
+					t.Fatal(err)
+				}
+				clients = append(clients, "client-4")
+			} else {
+				db, kind = c.Signets[0].Database, &signetdb.Kind
+				saved = crashLeftSaves(t, c, 3)
+				keep()
+				maps.Copy(saved, savedThenStopped(t, c, 5))
+			}
+			old, aside := db+".old", t.TempDir()
+			needsUpgrade(t, kind, once(func() {
+				must(t, os.Rename(db, old))
+				must(t, os.Remove(db+"-wal"))
+				for _, suffix := range []string{"", "-wal"} {
+					must(t, os.Rename(filepath.Join(earlier, filepath.Base(db)+suffix), db+suffix))
+				}
+			}))
+			if got := refusedStart(t, c); !strings.Contains(got, " was replaced, and its write-ahead log was replaced,") {
+				t.Errorf("the refusal: %s", got)
+			}
+			if role == roleSignet {
+				// The check step 3 asks for: the file alone shows more.
+				alone, pair := compared(t, "compare-signet", copied(t, old, "")), compared(t, "compare-signet", copied(t, old, db+"-wal"))
+				if alone != nil && (alone[0] != "ok" || pair[0] == "ok" && !(savesShown(t, alone) > savesShown(t, pair))) {
+					t.Errorf("the comparison shows %v for the old file alone and %v with the -wal at the path", alone, pair)
+				}
+			}
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				if !gone(db + suffix) {
+					must(t, os.Rename(db+suffix, filepath.Join(aside, "set-aside.db"+suffix)))
+				}
+			}
+			must(t, os.Rename(old, db))
+			startsAgain(t, c)
+			if role == roleServer {
+				if got := deviceKeys(t, db, false); !slices.Equal(got, clients) {
+					t.Errorf("recovered server.db holds %v, want %v", got, clients)
+				}
+			} else {
+				holdsSaves(t, db, saved)
+			}
+			sound(t, db, role == roleSignet)
+		})
+	}
 }

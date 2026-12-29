@@ -61,8 +61,9 @@ texts, for `signet.db`:
   in the replaced file, if it still exists. Don't start again until that file is
   back with its -wal, or a backup is restored if you have one." "May be", because
   of #505.
-- **Database replaced and its WAL changed too:** the same without the sentence on
-  where the saves are.
+- **Database replaced and its WAL changed too:** "Stop the server first. Don't start
+  again until that file is back, without any -wal now at the original path, or a
+  backup is restored if you have one." That -wal came with the new file.
 
 The other databases and cases:
 
@@ -150,11 +151,14 @@ opened the changed files, so its status can say ok.
    path may hold saves that are nowhere else, or be a mix of two files (#506): keep a
    copy, but don't use it unless nothing else is left. Keep the rest.
 3. **Old or moved file.** If a start has made a new `server.db` since the refusal,
-   or served the file now at the path, move that file aside together with the -wal and -shm at the path: they belong to
-   it. Then put the old file back with the -wal that moved with it, if any.
+   or served the file now at the path, move that file aside together with the -wal
+   and -shm at the path: they belong to it. Then put the old file back with the -wal that moved with it, if any.
    Otherwise, move the new file aside, if there is one, and put the old file back
    **with** its -wal: the one that moved with it, or else the one still at the path.
-   Move the -shm aside; SQLite rebuilds it.
+   If the error also says the write-ahead log was deleted or replaced, a -wal at the
+   path isn't the old file's: move it aside too. Move the -shm aside; SQLite rebuilds
+   it. For `signet.db`, compare the old file alone with the chosen pair first: if the
+   file alone shows more, that -wal isn't its own.
 4. **Backup or pre-upgrade copy.** Move the file at the path and any leftover -wal
    and -shm aside, never deleting them, then put the restored file or the copy at
    the path.
@@ -188,10 +192,12 @@ sqlite3 -readonly COPY "PRAGMA integrity_check;
 
 Also run it on the old file without a -wal. If that shows more, find out whose
 -wal it is before you choose. If a start has made a new server.db since the
-refusal, or served the file now at the path, the -wal at the path belongs to that one: use the old file without it.
+refusal, or served the file now at the path, or the error says the write-ahead log
+was deleted or replaced, the -wal at the path isn't the old file's: use the old file
+without it.
 Otherwise keep the -wal with the old file: it may hold a client you revoked.
 
-The same check applies to `signet.db`. An older `server.db` can bring back a client
+An older `server.db` can bring back a client
 or passkey revoked later, or access narrowed later, so the docs say to check for them
 before the server starts again.
 
@@ -279,6 +285,8 @@ and returns.
     the steps leads to the old file, with every save;
   - moved and its -wal deleted during an upgrade: following the steps leads to the
     pre-upgrade copy, with every save;
+  - replaced together with its -wal, for `signet.db` and `server.db`: old file back
+    without the -wal at the path, every save and client;
   - deleted, with a backup restored.
 
   Each counts the saves by content and runs SQLite's integrity check and the

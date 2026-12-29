@@ -330,11 +330,10 @@ func startupError(role string, err, plain error) error {
 	case database == sqlstore.ChangeMoved:
 		advice = first + "Before you start again, put it back with its -wal, which may still be at the original path."
 	default: // replaced
-		where := "The saves made before may be in the replaced file, if it still exists. "
-		if wal {
-			where = ""
+		advice = stop + "The saves made before may be in the replaced file, if it still exists. Don't start again until that file is back with its -wal, or a backup is restored if you have one."
+		if wal { // the -wal at the path, if any, came with the new file
+			advice = stop + "Don't start again until that file is back, without any -wal now at the original path, or a backup is restored if you have one."
 		}
-		advice = stop + where + "Don't start again until that file is back with its -wal, or a backup is restored if you have one."
 	}
 	return errors.New(cause + " while the server was starting, so it didn't start. " + advice + " See docs/server.md.")
 }
