@@ -59,7 +59,7 @@ placeholders for your own.
 | `listen` | Host and port to listen on. |
 | `public_url` | The origin clients use, such as `https://memory.example.com`. HTTPS unless loopback. It is the OAuth issuer and the passkey origin, and sets the Host and Origin allowlist (plus loopback names on the listen port). The owner's pages need a host name, not an IP address, since passkeys bind to names: use `http://localhost:PORT` on loopback. `oauth` refuses an IP address; `loopback-trust` starts with one and serves MCP, but no page. |
 | `pages_url`, `pages_listen` | From 3.8, only with `loopback-trust`, and only together. `pages_url` is the one private HTTPS origin where the owner's pages open from other devices, written as a browser sends it: lower case, a host name with a dot, no path, trailing slash or `:443`. `pages_listen` is the loopback address a proxy relays it to, with a port other than `listen`'s and `public_url`'s ([private address](#the-private-address)). |
-| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule, health and the last write served for each signet. `upkeep.db` isn't backed up. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
+| `state_dir` | Holds `server.db`: OAuth clients, installations, grants, token hashes, owner passkeys and sessions, and the client device registry; and `upkeep.db`, the server's operational state: backup bookkeeping, the upkeep schedule, health and the last write served for each signet. `upkeep.db` isn't backed up. A `leftover-*.json` for each database says which files belonged together at the last start. `migrate from-2x --to DIR` writes `DIR/server.db`, so a migrated server uses that `DIR`. |
 | `owner.name` | The actor recorded on every write, and the passkey's display name. |
 | `auth` | `oauth` (the default when omitted), or `loopback-trust`. `loopback-trust` is refused unless `listen` and `public_url` are loopback. Test builds also accept `insecure-test`. |
 | `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. It doesn't limit the signed-in owner ([the session cookie](#the-session-cookie)). |
@@ -1682,8 +1682,8 @@ started:
 
 - After a replacement, even a start that was refused again can have applied the
   old file's `-wal` to the new file and deleted it. The old file then passes the
-  integrity check with saves missing. It still has what was in it before, which
-  after a clean stop is every save.
+  integrity check with saves missing. Each start copies that `-wal` first: [the
+  copy goes with the old file](#a-database-replaced-beside-its-old-write-ahead-log).
 - The newest backup may be of the file now at the path.
 
 1. **Stop the service**, so nothing starts the server again. A service manager
@@ -1691,7 +1691,11 @@ started:
    `launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server`, or its own label.
    For Docker: `docker stop --timeout 60 NAME`. Close every program using the
    database. Then copy every file somewhere safe: the database, its `-wal` and
-   `-shm`, any moved or replaced file, and any pre-upgrade copy (`*.pre-v*`).
+   `-shm`, any moved or replaced file, any pre-upgrade copy (`*.pre-v*`) and the
+   [copies the start kept](#a-database-replaced-beside-its-old-write-ahead-log)
+   (`*.replaced-wal.*`, `*.new-file.*`). Do it before you run `server status`,
+   `upkeep changes`, `adopt list`, `signet check` or `signet export`, which open
+   the databases ([#514](https://github.com/acoz-labs/mandalore/issues/514)).
 2. **Compare before you choose.** A backup holds only what had shipped, and an
    old file without its `-wal` lacks the saves that were only there. Restore the
    backup, if you have one, to a new folder with `mandalore backup restore`
@@ -1712,14 +1716,15 @@ started:
      Otherwise use the restored file or the pre-upgrade copy, whichever is newer.
    - Compare the file now at the path too, with its `-wal`. If it shows the most
      saves, it may hold ones that are nowhere else, but it can also be a mix of
-     two files ([#506](https://github.com/acoz-labs/mandalore/issues/506)), even
+     two files, even
      when it passes the integrity check. Don't use it as the database unless
      nothing else is left: choose among the others, and keep a copy of it.
    - Keep the rest too.
 3. **To use the old file**, move the file now at the path aside, if there is one.
    - If the server has started since the refusal, the `-wal` and `-shm` at the path
-     belong to the new file: move them aside too. Put the old file back, with the
-     `-wal` that moved with it, if any.
+     belong to the new file: move them aside too. Put the old file back with its own
+     `-wal`: the one that moved with it, or else a copy of the newest
+     `*.replaced-wal.*` with the old file's number. With neither, put it back alone.
    - Otherwise put the old file back **with** its own `-wal`: the one that moved
      with it, or else the one still at the path. Without it, the newest saves are
      lost. But if the error also says the write-ahead log was deleted or replaced,
@@ -1786,11 +1791,69 @@ it. Otherwise keep the `-wal` with the old file: it may hold a client you revoke
 A pre-upgrade copy is made only when a start upgrades the database. If the file was
 replaced while a start was about to make that copy, the start is refused and leaves
 no copy; one you find was made by another start, perhaps a later one on the new
-file. The old file's `-wal` is normally still at the path then, but not always. The
-next start on the new file uses it up, and a file replaced in the instant the server
-opens it can cost it too
-([#506](https://github.com/acoz-labs/mandalore/issues/506)). Saves that were only
-there are then lost.
+file. The old file's `-wal` is normally still at the path then, but not always: the
+next start on the new file uses it up, and so can a file replaced in the instant the
+server opens it. The start's copy still has every save made before that start began.
+
+### A database replaced beside its old write-ahead log
+
+After a crash, the newest saves can be only in the `-wal`. If the database file is
+then replaced and its `-wal` left there, SQLite writes that log into the new file and
+deletes it. So before a start opens any database, it copies a `-wal` it finds there.
+If it sees that the database file was replaced, it copies the new file too, and
+warns: in the log, in the `leftover log` check, which `signet_status` shows, and at a
+session start. The start still opens the new file and serves it.
+
+The copies are beside the database, readable only by the server's account:
+
+| Name | What it is | Kept |
+| --- | --- | --- |
+| `signet.db.crash-wal.*` | The log after an ordinary crash. Nothing to do | The newest 3, up to 7 days |
+| `signet.db.unsure-wal.*` | The log where the server can't tell: no record yet, a copied folder, or a filesystem with no birth times | The first for each of 5 database files and the newest 3, up to 30 days |
+| `signet.db.replaced-wal.*` | The replaced file's log | The first 5, up to 30 days |
+| `signet.db.new-file.*` | The file that replaced it, as it was before the start | The first 5, up to 30 days |
+
+After the kind come the start's time (UTC) and `file-NUMBER-BIRTH`. NUMBER is the
+file number of the database file the copy goes with, as `ls -i` shows it. For a
+`new-file` it is the new file's own.
+
+**If nobody meant to replace the file**, stop the service, then copy every file
+somewhere safe before you run any command, as in [step 1
+above](#a-start-refused-because-a-databases-files-changed). Move the file at the path
+aside with its `-wal` and `-shm`. Then:
+
+- **To use the replaced file**, find its log: the `-wal` that moved with it, or else
+  the newest `replaced-wal` copy with its number, or else the `-wal` that was at the
+  path. On copies, compare the file alone with the file plus that log, using [the
+  commands above](#a-start-refused-because-a-databases-files-changed). Use the pair
+  if it passes the integrity check and shows more. If both show the same, or there is
+  no such log, put the file back alone.
+- **To use the new file**, copy (don't move) its `new-file` copy to the path, alone.
+  That is exactly the file as it was before the start.
+
+**A copy goes only with the replaced file.** Beside any other file, the one in use
+included, it can hide later saves, and the integrity check still says ok. Never use
+a `crash-wal` copy this way: it can be older than saves the file already has.
+
+What the copies don't cover:
+
+- Saves made after the start began, a copy that failed (the log says so) and a
+  replacement past the limit of 5.
+- A file written over in place (`cp` onto it). The server takes that for an ordinary
+  crash.
+- A file replaced before this version's first start, or on a filesystem with no birth
+  times. The log is kept as `unsure-wal`, but nothing warns you.
+
+The warning ends when the replaced file is back, or its copies are moved away or
+expire: at the next hourly check, or at a start. With no log to copy it ends after 7
+days. Moving the file back keeps its number; a copy of it has a new one, so then
+delete the kept copies once you're sure.
+
+A copy needs twice its size in free space, or it isn't made. While it is made, other
+programs wait to open that database. After about 10 seconds `server status` or a
+second server gives up, which takes over 10 GB on a fast disk, or about 300 MB at
+100 MB/s. The worst case for each database is 16 `-wal` copies, about 130 MB at the
+usual size, and 5 copies of a database file.
 
 ### A signet.db older than the last write served
 
@@ -1837,7 +1900,8 @@ No warning doesn't prove that nothing was lost. The server can't tell when:
   `state_dir` was restored, or the `-wal` files in it were deleted after a kill;
 - an old `-wal` was left beside the older copy. SQLite applies it to that file,
   which can bring the writes back, damage the file or stop the server from
-  starting ([#506](https://github.com/acoz-labs/mandalore/issues/506)). When you
+  starting. The server [keeps a copy of
+  both](#a-database-replaced-beside-its-old-write-ahead-log) first. When you
   put a file back, move a `-wal` and `-shm` that aren't its own aside.
 
 ## Upkeep and health
@@ -1864,6 +1928,7 @@ in flight to finish, at most 5 minutes, before they start.
 | `disk space` | Hourly | `server` | Checks free space in `state_dir`, each signet's folder and the spool |
 | `database files` | Every minute and at every start | Each signet, `server` | `fail` from the first confirmed change to a database's files under the server until it restarts ([A deleted or replaced write-ahead log](#a-deleted-or-replaced-write-ahead-log)) |
 | `last write` | Every minute and at every start | Each signet | `warn` for 7 days after a start on a `signet.db` that lacks the last write served ([A signet.db older than the last write served](#a-signetdb-older-than-the-last-write-served)), and while that write can't be checked or recorded |
+| `leftover log` | Hourly and at every start | Each signet, `server` | `warn` while the server keeps a copy for a database file that was replaced ([A database replaced beside its old write-ahead log](#a-database-replaced-beside-its-old-write-ahead-log)). Deletes copies past their age |
 | `embedder` | Every minute | `server` | `ok` while the embedder is up (with how many items wait for vectors) or none is configured; `warn` once a configured one has been down 5 minutes, or the server refused to start it |
 | `search index` | Daily, heavy | Each signet | Checks the search index against history and FTS5's own check, rebuilding it (and warning) if either differs; optimizes FTS5; drops vectors of removed items, and of an older model once the current one covers every item |
 
