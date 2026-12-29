@@ -8,8 +8,10 @@ Closes [#508](https://github.com/acoz-labs/mandalore/issues/508). Merge only: no
 that result. It says "ok" only when the server checked for this answer. In every other case it says so and
 names the last check's time, or says none is known.
 
-**For the requester:** the server gets one new entry in the state folder, a socket (`live-check.sock`). It is
-made at start and removed at a clean stop. Status itself writes nothing there.
+The server gets one new entry in the state folder, a socket (`live-check.sock`). It is made at start and removed at
+a clean stop. Status itself writes nothing there. The requester allowed this, and the change from `ok` to `warn` below, with
+[conditions](https://github.com/acoz-labs/mandalore/issues/508#issuecomment-8202836985) worked in here. This version also
+answers the [plan review](https://github.com/acoz-labs/mandalore/pull/519#issuecomment-8203167571).
 
 "Measured" means macOS, the built program, synthetic signets, no test hooks. "Prototype" means a throwaway
 build of the design below.
@@ -43,7 +45,11 @@ to mode 0600. No network listener changes, so nothing remote can reach it. Anyon
 stop the server.
 
 **What the answer holds:** a format version, when the check began, and for each database its scope, role, configured path and
-findings. Status accepts only the fixed words, as it does for `live-check.json`, and reads at most 1 MiB.
+findings. Status reads at most 1 MiB.
+
+**An answer counts only if** it is complete, has a format version status knows, names every database status reports on (each configured signet,
+`server.db` and `upkeep.db`) once and at the configured path, and holds only known words. "Couldn't be checked", the word for failed arming, is one of
+them. Any other answer is "not checked for this answer", with its own reason. Nothing is dropped from an answer to make it fit, as the reader of `live-check.json` does.
 
 ### 2. When the server doesn't answer
 
@@ -52,22 +58,47 @@ since the server looks again a second later to confirm. An answer can also wait 
 
 The `database files` row then never says "ok". Its state is `warn`, or `fail` where a problem is known:
 
-> Not checked for this answer: REASON. The last check, at TIME, found no change; a later change wouldn't show here. If a file
-> may have changed, don't stop the server or move any file, and run this again.
+> Not checked for this answer: REASON. The last check, at TIME, found no change; a later change wouldn't show here. NEXT.
 
-- **Stopped, starting, stopping, or an older server:** there is no socket, or it refuses. REASON is "no server answered (it may
+NEXT depends on whether the server may have been stopped on purpose:
+
+- **It may have been (no socket, a refusal, or a connection closed without a full answer):** "If the server was stopped on purpose or hasn't
+  started yet, this is expected: its files are checked once it runs. If it may be running, don't stop it or move any file, and run this again."
+- **It was running (no answer in time, or a full answer that doesn't count):** "Don't stop the server or move any file, and run this again."
+
+The reasons:
+
+- **Stopped, never started, starting, stopping, or an older server:** there is no socket, or it refuses. REASON is "no server answered (it may
   be stopped, starting, stopping or an older version)". Status can't reliably tell these apart, so it doesn't guess.
+- **Stopping during the question:** the answer is empty or cut off. REASON is "the server closed the question without a full answer".
 - **Hung or too busy:** the connection opens but no answer comes. REASON is "the server didn't answer within 10 seconds".
+- **A newer server:** an unknown version or word. REASON is "the server's answer holds something this version doesn't know".
+- **A server started with another configuration:** its answer lacks a database, or has another path for one. REASON is "the running server
+  doesn't hold every database in this configuration".
 - **A server that can't make the socket** (a `state_dir` too long for one, over 103 bytes with the name, or a filesystem without
   sockets): it logs that once at start and runs as before. REASON is as for a stopped server, or names the length.
-- **A server started with another configuration:** if its answer lacks a signet, or has another path for it, REASON is "the
-  running server doesn't hold this database".
 
 **The last check's time** comes from `live-check.json`, else from the row's last "ok" time in `upkeep.db`. With neither, the
-text says "no earlier check is known". A row that was already failing keeps its advice, after the same first sentence.
+text says "No earlier check is known." It says "found no change" only if that check recorded nothing at all, not even a word status doesn't know. A row that was already failing stays `fail`. After the same first sentence it says "The last
+check recorded found a problem, and its advice is for a server that is still running:", then that advice.
 
-What status finds by itself stays: a missing database file or WAL beside a server that reported in the last 3 minutes. One case joins it:
-another signet's file at the path of a database that server holds gets the "replaced" advice.
+**Exit code and JSON shape stay as on main.** Status exits 0 whenever it can report, whatever its rows say, and nothing in this
+repository reads the row's state. `warn` is already one of its three values.
+
+**Before a server's first start,** where main shows no `database files` row, there is now the `warn` row above, with "No earlier check is known." Its
+fields are the same as any row's. The upgrade steps run status at that point, so the "expected" sentence covers it.
+
+**One exception, [allowed by the requester](https://github.com/acoz-labs/mandalore/issues/508#issuecomment-8202866758):** another signet's file under a running
+server, asked at once. Main exits 1 with an error then, and exits 0 with a `fail` row after the minute. With this change the first ask already exits 0 with
+the `fail` row and the full advice for a replaced file. The release note will say that a script must read the row's state, not the exit code, to notice this.
+Without an answer it still exits 1 with "database holds another signet", since status can't tell a replaced file from a wrong
+`signet_id`. If a server reported the file unchanged in the last 3 minutes, the error adds the last check's time and "Don't stop the server or move any file, and run this again."
+
+**A problem the server already recorded is kept.** If its minute's check found the replaced file and it then froze or was killed, status shows that finding with
+its advice, as a `fail` row and exit 0, while the record is under 3 minutes old. Main does this now. Status doesn't open that database, so the bare error can't replace the advice.
+Exit 1 is only for when no fresh record names the change.
+
+What status finds by itself stays: a missing database file or WAL beside a server that reported in the last 3 minutes.
 
 ### 3. How the answer is tied to the question
 
@@ -119,26 +150,39 @@ opens and closes one connection under the pool-opening lock, so it can't be mist
 - **By status:** nothing in `state_dir`. SQLite may still make a `-shm` or an empty `-wal` beside an untouched database it reads, as
   `docs/server.md` says now.
 - **By the server at start and stop:** the socket. A kill leaves it behind, harmless, until the next start. Before removing it, the server
-  checks that the path is a socket, and at a stop that it is its own.
+  checks that the path is a socket, and at a stop that it is its own. Go's listener would delete the path by name when it closes, whoever's it is, so that is
+  turned off.
 - **By the server for a question:** a line in its log the first time it finds a change, as now. It doesn't write
   `live-check.json` or `upkeep.db`; the minute's check does, with what the question found.
-- **Database files and `-wal`** stay byte-identical, and so does the `-shm` of a changed database, which status doesn't open.
+- **Database files and `-wal`** stay byte-identical. Status doesn't open a database the answer calls changed, so that one's `-shm` stays as it is too, unless the change
+  came between the answer and the read.
 
 ### 6. The order inside status
 
 1. Ask the server.
 2. Open and read each database the answer calls unchanged.
 3. Close them and ask again.
-4. If the second answer names a new change, drop what was read and repeat from step 2. Findings never go away, so this ends; it
-   stops after 4 rounds or at the 10-second limit, and then says "not checked for this answer".
+4. If the two answers differ in anything but their time, drop what was read and repeat from step 2 with the newer one. Any difference counts, not only a new
+   change: "unchecked" and "couldn't be checked" can clear, and a question can itself arm a database.
 
-So "ok" is true after everything in the report was read. An error in step 2, such as "database holds another signet", is shown only if
-the second answer finds no change. If it does, the advice is shown instead.
+**When it ends:** at two equal answers, after 4 rounds, or when the 10 seconds are used up. In the last two cases, databases with a finding in the last answer show
+it, and the rest say "not checked for this answer", with the reason "the server's answers kept changing".
+
+**No second question follows an unanswered first one.** If the second goes unanswered, the row is the unanswered one, but a finding from the first
+answer is kept with its advice.
+
+**The 10 seconds limit the questions, not the reading,** which takes as long as on main. Beside a changed file every question takes about a second, later ones too,
+so status takes about 2 seconds there.
+
+So "ok" is true after everything in the report was read. An error in step 2, such as "database holds another signet" or "database unreadable", is held back until
+the second answer. If that names a change, the advice is shown instead.
+
+A database that couldn't be armed is still read, as on main, and its row says `fail`.
 
 ### 7. Another signet's file
 
 With an answer, the row is the server's own message, word for word what the minute's check records. "Database holds another
-signet" remains for a real mismatch: a stopped server, or a wrong `signet_id`.
+signet" remains, with exit 1, when no server answers and no fresh record names the change, or when the `signet_id` in the configuration is wrong.
 
 ### 8. Texts that carry the old delay
 
@@ -147,11 +191,21 @@ signet" remains for a real mismatch: a stopped server, or a wrong `signet_id`.
   time and says to change nothing and ask again.
 - **The advice for a missing file:** "The server's own check says which within a minute" becomes "Run server status again: once the
   server has checked, it says which."
+- **The step before replacing a launchd agent (`docs/deploy/local.md`):** it asks for no failing `database files` row, which a
+  `warn` would pass. It will ask for a row that says `ok`.
 - **`docs/server.md`:** "within two minutes of the change" goes. The parts on the minute's check, `live-check.json`, missing files, commands
-  that only report and `server status` describe the question, the socket and the unanswered case.
+  that only report and `server status` describe the question, the socket and the unanswered case. Two limits go in too:
+  - Only the `database files` row is checked for the answer. The `backup` row beside it can be a minute old, and can still say `ok` just after a change that stopped the
+    backup. Where the advice says to wait for that row, the docs will say to wait for one written after the change.
+  - With two servers on one `state_dir`, the one started last answers, so status says nothing about the other's files.
 
-**Not changed:** `signet_status`, `/healthz` and a session start still show the minute's check, up to a minute old. The issue is about
-`server status` only.
+**Not changed:** `signet_status`, `/healthz` and a session start still show the minute's check, up to a minute old, and the docs will say so.
+
+### 9. Copying a state folder
+
+A kill can leave the socket behind, and copying tools differ: some skip it, some copy it, some fail on it. A copied socket has no
+server behind it, so it refuses as a leftover one does. `docs/server.md` will say, where it describes copying the folder, that
+`live-check.sock` can be left out, or deleted while the server is stopped.
 
 ## Files that change
 
@@ -161,7 +215,7 @@ signet" remains for a real mismatch: a stopped server, or a wrong `signet_id`.
 - `internal/server/admin.go`: the order in section 6.
 - `internal/server/adopt.go` and `internal/server/startup_change_test.go`: the message.
 - Tests in `internal/server` and `cmd/mandalore`.
-- `docs/server.md`, `docs/releases/unreleased.md`, and `docs/repository.md` for lessons and any new race-step times.
+- `docs/server.md`, `docs/deploy/local.md`, `docs/releases/unreleased.md` (with the `ok` to `warn` change and the exit code note), and `docs/repository.md` for lessons and any new race-step times.
 
 `CheckFiles` in `internal/sqlstore` doesn't change.
 
@@ -181,31 +235,68 @@ signet" remains for a real mismatch: a stopped server, or a wrong `signet_id`.
   issue allows that answer, and the log says why.
 - **Status takes up to 10 seconds** beside a hung server, where it took 65 ms and said "ok".
 - **A crash in the check** must not stop the server: it is caught as an upkeep task's is, and the question gets no answer.
-- **Two servers on one `state_dir`** already overwrite each other's `live-check.json`; the socket belongs to the last one started.
+- **Two servers on one `state_dir`** already overwrite each other's `live-check.json`; the socket belongs to the last one started, so status answers for that one only. The docs will say so.
 
 ## Proof
 
 **With the built program and no hooks, asked at once after each change:** `signet.db` replaced by an older copy, `signet.db` replaced by another
 signet's file, WAL replaced, `-shm` deleted. Each must give the text the minute's check gives. Then the cases already right (file deleted, file moved, WAL deleted), and an
 untouched server, which says "ok". The first four must fail on main.
+The tests for a deleted or moved file and a deleted WAL fail there too, but only on wording: main gives the right kind of advice, and the tests expect the
+server's own, more exact text.
+
+**Another signet's file, exit code included:** under a running server, the first ask exits 0 with state `fail` and the whole message for a replaced
+file. With no server running, and with a wrong `signet_id` in the configuration (server running or stopped), it exits 1 with "database holds another signet".
+These last three already pass on main and must keep passing. So does a finding recorded before the server froze or was killed, which must still
+show with its full advice and exit 0.
 
 **No answer, with the built program:** a frozen server (`SIGSTOP`), one that was killed, one stopped cleanly, one starting, and main's build as the older
-server. None says "ok", each names a time or says none is known, and none takes much over 10 seconds. Main's status beside the new server still works.
+server. Also one that has never started, and one that recorded a change and then froze (after a real minute's check, in a script). None says "ok", each names a time or says none is known, and none takes much over 10 seconds. Main's status beside the new server still works.
 
 **Tests of the parts:**
 
 - A question during a check gets the next one; many at once share it.
 - A caller with another user ID is refused (the comparison is tested directly, and a second user is tried in a Linux container).
-- A change made between the first answer and the read, and one between the read and the second answer.
-- A database that couldn't be armed; a signet missing from the answer, or with another path; a leftover socket; a file that isn't a socket at its path; a path too long.
+- A change made between the first answer and the read, one between the read and the second answer, and a finding that clears between the two answers.
+- An answer that is empty, cut off, of an unknown version, holds an unknown word, or lacks `server.db`, `upkeep.db` or a signet: each is "not checked".
+- A second question that goes unanswered after a first answer that named a change.
+- Two servers on one `state_dir`: the first one's stop leaves the second one's socket.
+- A database that couldn't be armed; a database at another path in the answer; a leftover socket; a file that isn't a socket at its path; a path too long.
 - Two changed databases answer in about a second, not two.
 
-**Nothing changed or slowed:** hashes of the database, `-wal` and `-shm` of the server's files before and after status, on an idle server. The timings in section 4
+**A socket left in the state folder, or copied into another:** start, the pre-upgrade copy, export, backup, restore and adopt each run beside one
+and work as without it.
+
+**Exit code and shape:** on main and on this branch, the same runs give the same exit code and the same JSON fields, except the exception in section 2.
+
+**`server.db` and `upkeep.db` too:** each replaced, and each with its WAL replaced or its `-shm` deleted, asked at once.
+
+**Nothing changed or slowed:** hashes of the database, `-wal` and `-shm` files before and after status, on an idle server and in every changed case. The timings in section 4
 again on the final build, on a quiet machine, with a backup configured too. A run of questions beside saves, checkpoints, snapshots and stops,
 with no finding and every save kept.
 
-**Planted breaks**, one at a time, each failing a named test: share the running check, skip the user ID, skip the second question, say "ok" without an answer,
-open the socket before arming, leave a check running into the close.
+**Planted breaks**, one at a time in a throwaway copy, each failing a named test (the reviewer's list):
+
+1. A question that arrives during a check gets that check's result.
+2. `live-check.json` is taken as this question's answer.
+3. A silent server reads as ok; the 10-second limit is removed.
+4. A refused or missing socket reads as ok (stopped, killed, older server).
+5. An unknown word is dropped from an answer; a cut-off or empty answer is accepted; a missing database is accepted.
+6. "Couldn't be checked" is removed from the known words.
+7. The caller's user ID check is skipped, or inverted for root.
+8. The second question is skipped; an error from reading is shown before the second answer.
+9. Status repeats only on a new change, not on any difference.
+10. The socket opens before arming; a check is left running into the database close.
+11. The socket is removed at a stop without checking whose it is, or by Go's own removal on close.
+12. A file that isn't a socket is removed at start.
+13. The check takes the signet's lock or the write lock.
+14. The recorded advice for a replaced file is dropped when the server then hangs.
+15. The exit code or JSON shape changes for a wrong `signet_id` or a stopped server.
+
+**What must keep working:** the backup after a deleted or moved file, the refusals on a stopped server from #514, clean stops within 60 seconds, `/healthz`, `signet_status`
+and session start as they are, and no descriptor opened on a live database (#450).
+
+**The final report gives** the save latency and check time on the final build, whether a real second user was refused, and what isn't covered.
 
 New built-program tests go in `cmd/mandalore`. The slowest `internal/server` race step was 277.7 s of 333 s, so new tests there are named for a step with
 room, going by times measured on this branch.
