@@ -326,8 +326,9 @@ func TestLastWriteMissingAfterADeletedWAL(t *testing.T) {
 }
 
 // Losing only a client's enrolment, a housekeeping write, gives a notice
-// too: that client can't save any more (#502 plan review M1). And a signet
-// that never held a save has no time to show for one.
+// too (#502 plan review M1), though the client's next save puts its device
+// back (#511). And a signet that never held a save has no time to show for
+// one.
 func TestLastWriteMissingEnrolment(t *testing.T) {
 	for _, saves := range []int{0, 2} {
 		t.Run(fmt.Sprintf("%d saves before", saves), func(t *testing.T) {

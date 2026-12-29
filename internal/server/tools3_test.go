@@ -439,11 +439,7 @@ func TestTwoXAndThreeZeroWritesStayApart(t *testing.T) {
 	// Only the generation differs from the memory_save below.
 	c1 := Client{ID: "c1", Kind: "claude-code", Scope: ScopeReadWrite}
 	g := s.signets["/mcp"]
-	author, err := g.author(c1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := g.memory.As(author)
+	m, err := g.authored(c1, "")
 	if err != nil {
 		t.Fatal(err)
 	}

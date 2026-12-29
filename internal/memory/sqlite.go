@@ -484,7 +484,7 @@ func (b *sqliteStore) device(q querier, id string) (Device, error) {
 	d := Device{Version: 1, ID: id}
 	err := q.QueryRowContext(bg, "SELECT label FROM devices WHERE device_id = ?", id).Scan(&d.Label)
 	if errors.Is(err, sql.ErrNoRows) {
-		return d, fmt.Errorf("unknown device %s: %w", id, os.ErrNotExist)
+		return d, fmt.Errorf("%w %s: %w", ErrUnknownDevice, id, os.ErrNotExist)
 	}
 	return d, err
 }
@@ -506,18 +506,22 @@ func (b *sqliteStore) deviceIDs() ([]string, error) {
 	return ids, rows.Err()
 }
 
+// putDevice adds a device, and leaves one already there as it is.
 func (b *sqliteStore) putDevice(d Device) error {
 	tx, err := b.writing()
 	if err != nil {
 		return err
 	}
-	if b.migration != "" {
-		// 2.x device files hold no time; the server device already exists.
-		_, err := tx.ExecContext(bg, `INSERT INTO devices (device_id, label, enrolled_at) SELECT ?, ?, NULL
-			WHERE NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1)`, d.ID, d.Label)
+	var at any // 2.x device files hold no time
+	if b.migration == "" {
+		at = time.Now().UnixNano()
+	}
+	r, err := tx.ExecContext(bg, `INSERT INTO devices (device_id, label, enrolled_at) SELECT ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1)`, d.ID, d.Label, at)
+	if err != nil || b.migration != "" {
 		return err
 	}
-	if _, err := tx.ExecContext(bg, "INSERT INTO devices (device_id, label, enrolled_at) VALUES (?, ?, ?)", d.ID, d.Label, time.Now().UnixNano()); err != nil {
+	if n, err := r.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
 	return b.systemRecord(tx)

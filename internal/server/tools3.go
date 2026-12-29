@@ -472,13 +472,9 @@ var errNotTool3 = errors.New("not a 3.0 write")
 // call3Write serves the 3.0 writes with typed IDs; a 3.0 write records no
 // transport session (01-data-model.md, writes).
 func (s *signet) call3Write(ctx context.Context, c Client, name string, raw []byte) (api.Envelope, error) {
-	author, err := s.author(c, nil)
+	m, err := s.authored(c, "")
 	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false), nil
-	}
-	m, err := s.memory.As(author)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false), nil
+		return enrolFailure(err), nil
 	}
 	m = m.Typed()
 	switch name {

@@ -65,6 +65,8 @@ func visibilityFailureEnvelope(e *visibilityFailure) Envelope {
 		code, message = "store.busy", "Another writer holds the signet lock; inspect current heads after it finishes."
 	}
 	out := Failure(code, message, e.result.WriteMayHaveOccurred)
+	// The lock is taken before anything is written, as for every other save.
+	out.Error.Retryable = code == "store.busy"
 	out.Error.VisibilityResult = &e.result
 	return out
 }

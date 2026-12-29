@@ -106,3 +106,38 @@ backs up as before.
 - `/healthz` says `warn` meanwhile, still with status 200.
 - The record is a new table in `upkeep.db`. The schema doesn't change, and 4.1.0 and
   4.0.2 ignore the table after a rollback.
+
+## Clients can save after an older signet.db is put back
+
+After an older `signet.db` was put back, a client enrolled since that copy had every
+save refused with `client.unenrolled`, and nothing repaired it. Now its next save
+works, with nothing to do
+([#511](https://github.com/acoz-labs/mandalore/issues/511)). The save is recorded
+under the same device as before, whose label says "device record added" and the date.
+Access doesn't change: a client that was revoked, expired or limited to reading
+stays so, whichever `signet.db` is in place.
+
+- **A lock timeout while a client's device is recorded** is now `store.busy` with
+  `retryable: true`, and names the database. It was `client.unenrolled`
+  ([#404](https://github.com/acoz-labs/mandalore/issues/404)). `memory_withdraw` and
+  `memory_restore` now also say `retryable: true` when they find the database locked,
+  in `mandalore call` too.
+- **`client.unenrolled` now means one thing:** the client's device record in
+  `signet.db` is damaged
+  ([what to do](../server.md#a-damaged-device-record)). Other failures to record a
+  device are `store.unavailable`, which can be retried.
+- **A client on a very long host name** could never save, as its device label was too
+  long. The label now shortens the host.
+- **A slug used again for a new signet:** clients of the old signet could already read
+  the new one, but their saves were refused. Those saves now work. This covers OAuth
+  clients, whose access `server.db` keeps by slug, and the `local` client, whose access
+  comes from `loopback-trust` and `local_scope`. To keep the OAuth clients out until you
+  approve them, [give a new signet a new slug](../server.md#a-new-signet-needs-a-new-slug).
+- **Choosing between two copies of `signet.db`:** `docs/server.md` now says plainly to
+  use the file with more of your saves, not the one with the newer time, and to compare
+  copies made with each file's own `-wal`.
+- **Before a rollback, let each new client save once.** A new client's first save now
+  writes `server.db` first. If it stopped between the two databases, 4.1.0 refuses that
+  client with `client.unenrolled`; one save on this version completes it.
+
+No schema changes, and older versions read a device put back.

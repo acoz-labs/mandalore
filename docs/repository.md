@@ -299,6 +299,10 @@ Document any required deviation in `docs/development.md`.
   #502's tests, 93 s of them, took `^Test[LM]` to 316 s at load averages of 3 to 13,
   beside `^Test[N-P]`'s 135 s, so it moved the letters: `^TestL` (203 s) and
   `^Test[M-P]` (248 s), added up from that run's per-test times.
+  #511's tests, about 147 s of them, took `^Test[D-K]` to 368.4 s as `TestEnrol…`, so
+  it split `^TestR` (222.7 s) from the last step, which that left at 111.2 s, and named
+  them `TestUnenrolled…` to run there: 254.4 s, with `^Test[D-K]` at 222.6 s, at load
+  averages of 2 to 4.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
@@ -941,6 +945,14 @@ Document any required deviation in `docs/development.md`.
   write ID: a clock can move back. To ask whether a write is there, look its ID up;
   an older copy with a few new saves can have a later time and a higher row number
   than the write it lost (#502).
+- State kept in both `server.db` and `signet.db` can fall out of step: either file
+  can be put back from another time, and no transaction spans both. Write the name in
+  `server.db` first, let the next permitted write complete the other side under the
+  same ID, and never repair at start (#511). Tell "the row isn't there" from "the read
+  failed" with a typed error (`memory.ErrUnknownDevice`), or a fault adds rows.
+- A server closed without ending its context first leaves loops running and a `-wal`
+  behind, so a copy of its `signet.db` alone lacks saves. A test that swaps the file
+  stops as a real stop does: cancel, `wait`, then `Close` (`startStop`, #511).
 - A clean stop leaves no `-wal`, so a test that deletes one after it loses nothing.
   Leave the files as a kill does (`leaveAsKilled`), and check first that the
   database file alone lacks the save (#502).

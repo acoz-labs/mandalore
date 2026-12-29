@@ -24,6 +24,13 @@ import (
 const FormatVersion = 1
 
 var ErrWriterBusy = errors.New("signet writer busy; retry the operation")
+
+// ErrUnknownDevice means a signet.db was read and holds no such device. A
+// read that failed is never this error.
+var ErrUnknownDevice = errors.New("unknown device")
+
+// ErrInvalidDevice means a stored device record is damaged.
+var ErrInvalidDevice = errors.New("invalid device identity")
 var ErrIdentityChanged = errors.New("store identity changed; reopen the intended signet")
 
 //go:embed schemas/*.json

@@ -87,7 +87,8 @@ CREATE INDEX tokens_by_family ON tokens(family);
 CREATE TABLE client_devices (         -- who writes as which device, per signet
   signet_slug TEXT NOT NULL,
   device_key  TEXT NOT NULL,          -- an installation ID, a DCR client ID, or 'local'
-  device_id   TEXT NOT NULL,          -- a device in that signet's signet.db
+  device_id   TEXT NOT NULL,          -- a device in that signet's signet.db; written here first,
+                                      -- and added there by the client's next save if missing (#511)
   PRIMARY KEY (signet_slug, device_key)
 ) STRICT;
 

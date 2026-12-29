@@ -65,7 +65,7 @@ placeholders for your own.
 | `local_scope` | `read` or `read-write`, the scope of the `local` client under `loopback-trust`. It doesn't limit the signed-in owner ([the session cookie](#the-session-cookie)). |
 | `test_clients` | `insecure-test` only: `id`, `kind`, `scope`, bearer `token` (16+ bytes) and the `signets` slugs it may use. |
 | `canon_refresh_minutes` | How often a canon adoption source is pulled, 1–1440 minutes; default 10. |
-| `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server`, its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
+| `signets[]` | 1–16 to serve. Each has a unique lowercase `slug` other than `server` ([give a new signet a new one](#a-new-signet-needs-a-new-slug)), its `database` (the absolute path of its `signet.db`, unique and not `state_dir/server.db`) and its `signet_id`. The server's own device is recorded inside `signet.db`. |
 | `signets[].canon` | Optional, up to 64: the canon foundling IDs a 2.x server served; `migrate from-2x` keeps those sources active and pauses the rest. See [Foundlings](#foundlings). |
 | `signets[].legacy` | Optional, up to 64: legacy foundling ID → clean absolute root the server can read. |
 | `signets[].adoption` | Optional: adoption sources' local settings, `sources` keyed by source ID (up to 256), each with `root` (a folder source's directory, or a local Git repository to read instead of the locator), `https_token_env` (the name of the environment variable holding an HTTPS token for a Git locator) and `https_token_user` (the user sent with it), or `ssh_key_file` and `ssh_known_hosts` (an SSH locator's deploy key and the only known-hosts file it trusts, set together, never beside `https_token_env`). A `root` is a clean absolute path outside every signet's folder and `state_dir`; so is each SSH file, also outside every adoption root, in letters, digits and `. _ + @ - /` only. A 2.x `legacy` root is used as the root of the source with that ID. `limits` overrides note 08's defaults within hard maximums: `items_per_source` (100,000; at most 1,000,000), `text_bytes_per_item` (256 KiB; at most 1 MiB), `bytes_per_run` (512 MiB; at most 2 GiB), `pull_deadline_minutes` (10; at most 60), `push_deadline_minutes` (30; at most 120), `push_batches_per_minute` (10; at most 60). See [Adoption](#adoption). |
@@ -88,14 +88,24 @@ its own database, memory service, backup stream and client authenticator; a
 request to one signet never touches another. `/healthz` answers `GET` from
 loopback peers only.
 
+#### A new signet needs a new slug
+
+`server.db` keeps each OAuth client's access under the signet's slug, not its
+`signet_id`. Give a new signet a slug that was used before, and every OAuth client
+approved for the old signet can use the new one at once, with the same scope. Under
+a slug never used before, each has to be approved first. The `local` client's access
+comes from `loopback-trust` and `local_scope`, which cover every signet served,
+whatever its slug.
+
 ### Writes
 
 Each `signet.db` has one writer at a time. The server holds it between
 requests; an admin command takes it briefly (a bookmark import, longer: see
 [Importing bookmarks](#importing-bookmarks)). A tool's save waits up to 1 second
 for another process's write lock, then returns `store.busy`: nothing was saved,
-and a retry with the same `request_id` is safe. The admin CLI waits up to
-5 seconds. Request keys are kept 30 days and pruned at each start.
+and a retry with the same `request_id` is safe. A client's first save also
+records its [device](#who-wrote-it) in `server.db` and `signet.db`, and waits up to
+1 second for each. The admin CLI waits up to 5 seconds. Request keys are kept 30 days and pruned at each start.
 
 Machine-local state (foundling connections and canon snapshots) lives beside
 the database, in a directory named after it with `.local` added.
@@ -426,7 +436,9 @@ so non-ASCII text can be refused below it. The save errors:
 | `item.stale` | No | An `attachment_save` change named a `base_version` that is no longer current. Read the attachment with `get` and retry with its version. |
 | `limit.exceeded` | No | An attachment or chain code over its size limit or the signet's blob limit. |
 | `request.conflict` | No | Use a new `request_id` for different input. |
-| `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). Retry with the same `request_id`. |
+| `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). When the client's device was being recorded, the message calls it a lock timeout and names the database. Retry with the same `request_id`. |
+| `store.unavailable` | No | The client's device couldn't be recorded, for example because the disk is full. Retry with the same `request_id`; if it keeps failing, look at `signet_status`, and at the server's log, which has the cause. |
+| `client.unenrolled` | No | The client's device record in `signet.db` is damaged, which only another program can do. A retry won't help: [restore a copy from before the damage](#a-damaged-device-record). |
 | `save.incomplete` | Maybe | Retry only identical input with the same `request_id`; it completes or returns the original receipt. |
 
 A bad correction's code depends on the signet format, because format 2 checks
@@ -1179,6 +1191,16 @@ The device is per installation, so two installations that share one
 - **A DCR client** (a hosted app such as claude.ai) is one installation, with
   one device labelled `<client name> (<kind>), approved <date>`.
 
+A label is at most 256 bytes; a longer host keeps its rightmost part behind `…`.
+
+A `signet.db` can lack a client's device: an older copy was put back, or the server
+stopped halfway through recording it. The client's next permitted save, or its next
+approval, adds the device again under the same ID, with a label that ends in
+`device record added <date>`. Nobody has to do anything. Starting the server never
+adds one, and a device that is there is never changed. This gives no client access:
+who may read or write is in `server.db` alone. If `server.db` holds an ID that no
+device can have, the client gets a new one the same way, and the server logs it.
+
 Before 2.0.3 every installation of a metadata-document client wrote as the
 client's one device. Those records keep that authorship; nothing is rewritten.
 From 2.0.3 each installation enrolls its own device on its approval or first
@@ -1192,6 +1214,34 @@ connectors into its own MCP servers and its agents can call them. To keep
 Claude Code's writes on its own installation, add the server to Claude Code as
 its own HTTP MCP server and deny the synced connector there with a
 `deniedMcpServers` entry.
+
+#### A damaged device record
+
+A save is refused with `client.unenrolled` when the client's device record in
+`signet.db` has a blank label. Mandalore never writes one, so another program
+changed the file. Other clients can fail too: `search` and `bounty_list` are
+refused for everyone while the record is there. Put back a copy from before that change,
+**even if it has fewer saves**: here the file with more is the damaged one.
+
+1. **Find when the file was last good.** In the `health` list of `signet_status` or
+   `mandalore server status`, find the entry whose `check` is `database check` and
+   whose `scope` is the signet's slug; the one with scope `server` is for `server.db`.
+   Take its `last_ok_at` without the last nine digits, and convert it to the form
+   `--at` takes. For `1798533200819974000`:
+   - macOS: `date -u -r 1798533200 +%Y-%m-%dT%H:%M:%SZ`
+   - Linux: `date -u -d @1798533200 +%Y-%m-%dT%H:%M:%SZ`
+
+   Don't go by when the check began to fail: it runs only daily and at each start, so
+   the damage can be about a day older, and until its next run the check still says
+   `ok`.
+2. **Restore the backup** of that time to a new folder, with `mandalore backup restore`
+   and `--at` ([Backup](#backup)). Without a backup, use any copy of the file made
+   before that time.
+3. **Put it in place:** stop the server, then follow
+   [step 4](#a-start-refused-because-a-databases-files-changed) of the restore steps
+   for a backup, or step 3 for a file moved aside. Keep the damaged file with its
+   `-wal`: saves made since the copy are only there.
+4. **Start the server.** Its `database check` should say `ok` within a few minutes.
 
 ## Backup
 
@@ -1381,6 +1431,8 @@ identity offline, and delete the files.
   number of bytes and never lowers it. It needs the age identity, not the signing key.
   Once a restored `signet.db` is in place, expect the server to
   [say it is older](#a-signetdb-older-than-the-last-write-served), if it is.
+  Clients that `server.db` allows can save to it at once, also ones approved since
+  that copy was made.
 - `mandalore backup drill --config FILE --stream NAME [--destination NAME]
   [--max-object BYTES]` restores the latest point into a private temporary
   directory, checks it, compares it with the live database the configuration
@@ -1650,10 +1702,10 @@ started:
    compare copies of the old file (with its `-wal`, if you have it; step 3 says
    which one is its own), the restored file and any pre-upgrade copy made during
    that start, with the commands below.
-   - For `signet.db`, use the one with the newest saves that passes the integrity
-     check: step 3 for the old file, step 4 for either of the others. A file with a
-     newer save but fewer saves in all isn't the best one: it is another or an
-     older file that has been saved to since. Use the one with more.
+   - For `signet.db`, use the one with more of your saves that passes the integrity
+     check, even if another has a newer time: step 3 for the old file, step 4 for
+     either of the others. A file with a newer save but fewer saves in all is
+     another or an older file that has been saved to since.
    - For `server.db`, more isn't better: a revoked client is a deleted row, so the
      copy with more can be the one that brings it back. Use the old file, with the
      `-wal` that is its own, if you have it and it passes the integrity check.
@@ -1758,19 +1810,25 @@ and of the newest save the file held then.
     and add `--at` with a time just before the start that first logged this warning,
     in RFC 3339 with its time zone. Don't wait: old backups are pruned
     (`retain_generations`).
-  - **Compare it** with the file in use, using [the `signet.db` command
-    above](#a-start-refused-because-a-databases-files-changed). That command counts
-    saves from tools and the command line only. If only adopted items or a client's
-    enrolment were lost, it shows no difference: replace its last line with
-    `FROM writes"` to count every write.
-  - **Put it in place:** stop the server first, then follow steps 3 and 4 there. A
-    file moved aside goes back with its own `-wal`, if it has one. Anything saved
-    since the start is only in the file you replace, so keep it, with its `-wal`.
+  - **Compare it** with the file in use. Stop the server first. Copy each `.db`
+    together with its own `-wal`, if it has one: for a file moved aside, the one
+    moved with it. Without its `-wal` a file can show too few saves. Run [the
+    `signet.db` command above](#a-start-refused-because-a-databases-files-changed)
+    on the copies, never on the originals, since opening a file can apply its `-wal`.
+  - **Use the file with more of your saves** that passes the integrity check, even if
+    the other has a newer time: an older copy that was saved to since has the newer
+    time and fewer saves. The command counts saves from tools, the owner's pages and
+    the command line only. If only adopted items or a client's enrolment were lost, it
+    shows no difference: replace its last line with `FROM writes"` to count every
+    write.
+  - **Put it in place** with steps 3 and 4 there, the server still stopped. A file
+    moved aside goes back with its own `-wal`, if it has one. Keep the file you
+    replace, with its `-wal`: it can hold saves the chosen one lacks.
 - **The newer file is back:** the warning ends at that start. If something was
   saved on the older copy meanwhile, a new warning says that write is missing.
 
-The missing write can be a client's enrolment rather than a save. That client's
-saves are then refused with `client.unenrolled`.
+The missing write can be a client's enrolment rather than a save. That client can
+still save: its next save [adds its device again](#who-wrote-it).
 
 No warning doesn't prove that nothing was lost. The server can't tell when:
 
