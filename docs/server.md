@@ -2598,9 +2598,10 @@ file beside it:
   is found through the configuration.
 
 [Before a start](#before-a-start-whose-write-ahead-log-is-it) says what to do when a
-message sends you there. A warning that the log is damaged doesn't always mean lost
-saves: a power cut can leave the pages of a save that never completed in the log out of
-order, and that looks the same.
+message sends you there. Two warnings don't always mean lost saves. One says that the end
+of the log can't be read: a crash in the middle of a save leaves it so, and so does a
+large save that was rolled back. The other says that the log is damaged: a power cut can
+leave the pages of a save that never completed out of order, and that looks the same.
 
 An older schema is refused: start the server on this version, which upgrades it and
 keeps a copy first.

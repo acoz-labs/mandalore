@@ -163,8 +163,8 @@ For a `signet.db`, the first line that fits decides:
 | The record says the database file was replaced, and the contents fit | Refuse, text I |
 | The record says it was replaced, and both fail their checks | Refuse, text D |
 | Both fail their checks | Undecided, text C |
-| The `-wal` is damaged before its end | Undecided, text L |
-| The last save in the `-wal` is incomplete | Undecided, text B |
+| The `-wal` is damaged before its last finished save ends | Undecided, text L |
+| The `-wal` ends in frames of an unfinished save | Undecided, text B |
 | All pass, and the record says the log is its own | Belongs: no warning |
 | All pass, and there is no record, or it can't tell | Undecided, text A |
 
@@ -220,11 +220,16 @@ cut at a random byte, and in 96 of 104 with one byte changed. A cut exactly betw
 in mid-save left one in 3 of 110 logs, and in 7 of 108 for the reviewer, with no acknowledged save missing.
 
 **A damaged log** (added after the early read of the code). SQLite ignores the whole log when its header is damaged, and
-every frame after one it can't use. So the check verifies the header's checksum and reads to the end of the file: a
-damaged header, a frame of this run after an unusable one, or a frame with half of this run's salts gives text L, also
-when the end is cut too. A power cut can leave an unfinished save's pages out of order, so L doesn't prove a loss.
-Frames of an earlier run are not: each reuse of the log changes both halves of its salts. A log that ends between two
-frames of one save counts as a broken end, text B.
+every frame after one it can't use. So the check verifies the header's checksum and reads to the end of the file:
+
+- **Text L:** the header is damaged; a save's last frame of this run follows a frame SQLite can't use, so a finished save
+  can't be read; or a frame has just one half of this run's salts. L wins when B would fit too.
+- **Text B:** what can't be read holds no finished save's last frame. That is a save cut by a crash, or the rest of a large
+  one that was rolled back, which stays in the log behind later saves.
+- **Neither:** frames of an earlier run. Each reuse of the log adds one to the first half of its salts and draws the second at
+  random, so such a frame practically never shares just one half.
+
+A power cut can leave an unfinished save's pages out of order, its last frame included, so L doesn't prove a loss.
 
 **Cost of the check:** 1.9 to 3.8 s on 40,000 records (156 MB), 0.3 s on 4,000. The reviewer measured 0.03 s for
 rule A on 120,000 writes.
@@ -450,7 +455,7 @@ All on a built binary, with the server stopped by SIGKILL and rows shown to be o
 refusal; skip the check; read the pair before the file alone; drop the write IDs, the integrity check, the
 foreign keys, rule A or its "one first version" part; drop each of rule A's exceptions, "no row in the file alone
 either" among them; read an unknown record as "own"; ignore a record that says
-"replaced"; ignore the broken end; ignore a wrong header checksum; stop at the first frame with other salts; count any lock holder as a server; ask only for the oldest holder; look once on
+"replaced"; ignore the broken end; ignore a wrong header checksum; stop at the first frame with other salts; take an unfinished save after an unreadable frame for damage; count any lock holder as a server; ask only for the oldest holder; look once on
 Linux; take an error for "no server"; don't retry an open; drop the warning from stderr, from the JSON or from the
 manifest;
 run the check beside a running server; upgrade an older schema; create `server.db`; write the archive

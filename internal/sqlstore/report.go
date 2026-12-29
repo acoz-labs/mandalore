@@ -468,17 +468,18 @@ type logEnd int
 
 const (
 	endWhole logEnd = iota
-	// endCut: the last save is incomplete, as a crash in the middle of one
-	// leaves it.
+	// endCut: it ends in frames of a save that was never finished, as a crash
+	// or a rollback of a large save leaves them.
 	endCut
 	// endBroken: something the log holds can't be reached: the header is
-	// damaged, or a damaged frame has others of the same run after it.
+	// damaged, or a finished save of the same run follows a frame SQLite
+	// can't use.
 	endBroken
 )
 
 // readLog finds which. Each reuse of a -wal from its start adds one to the
 // first half of its salts and draws the second again, so frames of an earlier
-// run, which are no damage, share neither half with the header.
+// run, which are no damage, practically never share just one with the header.
 func readLog(wal string) logEnd {
 	f, err := os.Open(wal)
 	if err != nil {
@@ -525,8 +526,10 @@ func readLog(wal string) logEnd {
 			return endBroken
 		case !first:
 			reading = false // an earlier run's
+		case !reading && binary.BigEndian.Uint32(frame[4:]) != 0:
+			return endBroken // a save's last frame: it was finished
 		case !reading:
-			return endBroken
+			end = endCut // of a save that wasn't
 		case err != nil:
 			return endCut
 		default:

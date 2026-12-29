@@ -492,9 +492,10 @@ func TestARefusalFromAChangingFileIsCheckedAgain(t *testing.T) {
 func TestAFaultOnlyTheIntegrityCheckSees(t *testing.T) {
 	path, _ := killed(t)
 	server := hold(t, path, "serve")
-	server.run("CREATE TABLE c (x CHECK (x > 0))")
-	server.run("PRAGMA ignore_check_constraints = on")
-	server.run("INSERT INTO c VALUES (-1)")
+	server.run("CREATE TABLE c (x INTEGER)")
+	server.run("INSERT INTO c VALUES (NULL)")
+	server.run("PRAGMA writable_schema = on")
+	server.run("UPDATE sqlite_schema SET sql = 'CREATE TABLE c (x INTEGER NOT NULL)' WHERE name = 'c'")
 	server.kill()
 	if _, _, err := reported(t, path, Report{}); !errors.Is(err, ErrLogRefused) {
 		t.Errorf("%v", err)
@@ -709,6 +710,43 @@ func TestADamagedLogIsNeverSilent(t *testing.T) {
 		if i < walHeader && (err != nil || !strings.Contains(l.Warning(), "is damaged, and what it holds")) {
 			t.Errorf("header byte %d damaged: %q, %v", i, l.Warning(), err)
 		}
+	}
+}
+
+// A save too large for SQLite's cache writes frames before it commits. Rolled
+// back, they stay behind the next save's: no damage. A damaged page inside a
+// large save that did commit is.
+func TestALargeSaveInTheLog(t *testing.T) {
+	large := func(end string) (path, record string) {
+		path, record = killed(t)
+		h := hold(t, path, "write")
+		h.run("PRAGMA cache_size = 20")
+		h.run("CREATE TABLE big (x)")
+		h.run("BEGIN")
+		h.run("INSERT INTO big WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 300) SELECT randomblob(4000) FROM n")
+		h.run(end)
+		h.run("INSERT INTO a VALUES (5)")
+		h.kill()
+		return path, record
+	}
+	path, record := large("ROLLBACK")
+	if size := len(contentOf(t, path+"-wal")); size < 200*4096 {
+		t.Fatalf("the rolled-back save left only %d bytes", size)
+	}
+	if rows, l, err := reported(t, path, Report{Record: record}); err != nil || rows != 5 || !strings.Contains(l.Warning(), "A crash in the middle of a save") {
+		t.Errorf("rolled back: %d rows, %q, %v", rows, l.Warning(), err)
+	}
+	path, record = large("COMMIT")
+	if _, l, err := reported(t, path, Report{Record: record}); err != nil || l.Warning() != "" {
+		t.Errorf("committed: %q, %v", l.Warning(), err)
+	}
+	raw := contentOf(t, path+"-wal")
+	raw[len(raw)/2] ^= 1
+	if err := os.WriteFile(path+"-wal", raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, l, err := reported(t, path, Report{Record: record}); err != nil || !strings.Contains(l.Warning(), "is damaged, and what it holds") {
+		t.Errorf("damaged inside: %q, %v", l.Warning(), err)
 	}
 }
 
