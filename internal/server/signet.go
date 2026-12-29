@@ -253,10 +253,15 @@ func writeState(path string, v any) error {
 // put back does, is added again under the same ID, so a retried request
 // still finds its receipt (#511). Call it only for a client that may write,
 // or that the owner is approving, holding s.mu.
-func (s *signet) authored(c Client, job string) (*memory.Service, error) {
+func (s *signet) authored(c Client, job string) (_ *memory.Service, err error) {
+	defer func() {
+		// The client's answer names only the database; the log has the cause.
+		if err != nil && !lockTimeout(err) {
+			s.log.Printf("signet %s: cannot record a client's device: %v", s.config.Slug, err)
+		}
+	}()
 	device, first := s.devices[c.device()], false
 	if memory.ValidateDeviceID(device) != nil {
-		var err error
 		if device, first, err = s.register(c.device()); err != nil {
 			return nil, &enrolError{roleServer, err}
 		}
@@ -333,6 +338,12 @@ type enrolError struct {
 func (e *enrolError) Error() string { return e.database + ": " + e.err.Error() }
 func (e *enrolError) Unwrap() error { return e.err }
 
+// lockTimeout reports whether err is either database's write lock, held by
+// another writer for longer than the wait.
+func lockTimeout(err error) bool {
+	return errors.Is(err, memory.ErrWriterBusy) || signetdb.IsBusy(err)
+}
+
 // enrolFailure is a write's answer when authored fails. Nothing of the
 // write itself was stored, whatever became of the device.
 func enrolFailure(err error) api.Envelope {
@@ -344,7 +355,7 @@ func enrolFailure(err error) api.Envelope {
 	switch {
 	case errors.Is(err, memory.ErrInvalidDevice):
 		return api.Failure("client.unenrolled", "This client's device record in signet.db is damaged; nothing was saved, and a retry won't help. Another program must have changed the file. The owner should keep the current file and restore a signet.db from before that change, even if it has fewer saves; saves made since that copy are only in the file it replaces.", false)
-	case errors.Is(err, memory.ErrWriterBusy), signetdb.IsBusy(err):
+	case lockTimeout(err):
 		code, message = "store.busy", "Lock timeout: another writer held the lock on "+database+" while this client's device was being recorded; nothing was saved. Retry with the same request_id."
 	}
 	out := api.Failure(code, message, false)

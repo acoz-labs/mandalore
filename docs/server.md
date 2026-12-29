@@ -437,7 +437,7 @@ so non-ASCII text can be refused below it. The save errors:
 | `limit.exceeded` | No | An attachment or chain code over its size limit or the signet's blob limit. |
 | `request.conflict` | No | Use a new `request_id` for different input. |
 | `store.busy` | No | Another process held the write lock for over a second ([Writes](#writes)). When the client's device was being recorded, the message calls it a lock timeout and names the database. Retry with the same `request_id`. |
-| `store.unavailable` | No | The client's device couldn't be recorded, for example because the disk is full. Retry with the same `request_id`; if it keeps failing, look at `signet_status`. |
+| `store.unavailable` | No | The client's device couldn't be recorded, for example because the disk is full. Retry with the same `request_id`; if it keeps failing, look at `signet_status`, and at the server's log, which has the cause. |
 | `client.unenrolled` | No | The client's device record in `signet.db` is damaged, which only another program can do. A retry won't help: [restore a copy from before the damage](#a-damaged-device-record). |
 | `save.incomplete` | Maybe | Retry only identical input with the same `request_id`; it completes or returns the original receipt. |
 
@@ -1201,15 +1201,6 @@ adds one, and a device that is there is never changed. This gives no client acce
 who may read or write is in `server.db` alone. If `server.db` holds an ID that no
 device can have, the client gets a new one the same way, and the server logs it.
 
-#### A damaged device record
-
-A save is refused with `client.unenrolled` when the client's device record in
-`signet.db` has a blank label. Mandalore never writes one, so another program
-changed the file. Stop the server, keep the current file with its `-wal`, and
-restore a copy from before that change, **even if it has fewer saves**: here the
-file with more is the damaged one. Saves made since that copy are only in the file
-it replaces.
-
 Before 2.0.3 every installation of a metadata-document client wrote as the
 client's one device. Those records keep that authorship; nothing is rewritten.
 From 2.0.3 each installation enrolls its own device on its approval or first
@@ -1223,6 +1214,15 @@ connectors into its own MCP servers and its agents can call them. To keep
 Claude Code's writes on its own installation, add the server to Claude Code as
 its own HTTP MCP server and deny the synced connector there with a
 `deniedMcpServers` entry.
+
+#### A damaged device record
+
+A save is refused with `client.unenrolled` when the client's device record in
+`signet.db` has a blank label. Mandalore never writes one, so another program
+changed the file. Stop the server, keep the current file with its `-wal`, and
+restore a copy from before that change, **even if it has fewer saves**: here the
+file with more is the damaged one. Saves made since that copy are only in the file
+it replaces.
 
 ## Backup
 

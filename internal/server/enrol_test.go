@@ -368,6 +368,9 @@ func TestEnrolWidensNoAccess(t *testing.T) {
 					if names := toolNames(t, e, "/mcp", token()); slices.Contains(names, "memory_save") {
 						t.Errorf("offered write tools: %v", names)
 					}
+					if text := callAs(g, holderOf(t, en.server(), token()), "memory_save", rememberArgs("enrol-access-request-2", "Synthetic")); !strings.Contains(text, `"access.denied"`) {
+						t.Errorf("a save: %s", text)
+					}
 				}
 				if after := devicesIn(t, g); fmt.Sprint(after) != fmt.Sprint(before) {
 					t.Errorf("devices %v, were %v", after, before)
@@ -375,6 +378,16 @@ func TestEnrolWidensNoAccess(t *testing.T) {
 			})
 		}
 	}
+}
+
+// holderOf is the client a token names, as server.db has it now.
+func holderOf(t *testing.T, s *Server, token string) Client {
+	t.Helper()
+	info, err := s.oauth.verifier("a")(context.Background(), token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Extra["client"].(Client)
 }
 
 // writeCalls is every write tool, with arguments that get as far as
@@ -674,12 +687,17 @@ func TestEnrolFailures(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			logs := &syncBuffer{}
+			g.log.SetOutput(logs)
 			devices, registry := devicesIn(t, g), registered(t, s)
 			do(tc.breaks)
 			args := rememberArgs("enrol-failed-request-1", "Synthetic")
 			e := failure(t, callAs(g, enrolAgent, "memory_save", args))
 			if e.Code != "store.unavailable" || !e.Retryable || e.WriteMayHaveOccurred || !strings.Contains(e.Message, tc.db) || strings.Contains(e.Message, "synthetic") {
 				t.Errorf("refusal: %+v", e)
+			}
+			if !strings.Contains(logs.String(), "signet a: cannot record a client's device: "+tc.db) {
+				t.Errorf("the log:\n%s", logs.String())
 			}
 			do(tc.mends)
 			if fmt.Sprint(devicesIn(t, g)) != fmt.Sprint(devices) || fmt.Sprint(registered(t, s)) != fmt.Sprint(registry) {
