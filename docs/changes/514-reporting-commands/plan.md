@@ -3,17 +3,20 @@
 ## Issue
 
 Closes [#514](https://github.com/acoz-labs/mandalore/issues/514), following the
-[three rulings](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188048149)
-of 2026-12-29. Merge only.
+[first](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188048149),
+[second](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188471223) and
+[third](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188843321) set of rulings.
+Merge only. This is version 2, after
+[plan review round 1](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8188831926).
 
 Every command that only reports opens its databases read-only, in place, and never
 creates or upgrades one. On a stopped server it first checks whether a leftover `-wal`
-belongs to the file beside it. If the check shows it doesn't, the command refuses. If the
-check can't decide, the command prints its result with a warning.
+belongs to the file beside it. It refuses if the log doesn't belong, or if the file was
+replaced. If it can't decide, it prints its result with a warning.
 
 "Measured" means macOS, real binaries, synthetic data, on `main` (22d94472) or on a
-throwaway build that opens read-only. The check itself was tried in a script, not yet in
-Go. Nothing ran on Linux.
+throwaway build that opens read-only. The check ran as a throwaway Go program, with rule A
+(section 4) in a script. On Linux only the order of lock holders was tried.
 
 ### What is wrong on main
 
@@ -78,73 +81,137 @@ will say so and how to find it.
 
 **One instant stays open.** If someone puts an empty file at the path between the check and
 SQLite's open, SQLite deletes the `-wal`. Swapping one in at a random moment of `adopt list` did
-that in 24 of 300 runs. It's the same instant #506 leaves open for a start. Only a private copy
-closes it, at the cost above.
+that in 24 of 300 runs. It's the same instant #506 leaves open for a start. The requester accepted
+it: no private copy, and a reporting command never writes a `-wal`. `docs/server.md` will say so.
 
-### 3. Beside a running server
+### 3. Beside a running server or another command
 
-A command asks whether any process holds SQLite's lock on the `-shm`. It only queries the lock,
-so it can't disturb a server. If one does, there is no check and no warning: results are as today.
+**The gap in version 1.** It skipped the check when any process held SQLite's lock on the `-shm`. A
+reporting command holds that lock too. With one read-only connection held open beside another file's
+`-wal`, the check was skipped, and `adopt list` printed a mixed result without a warning.
 
-- **Measured:** 2,233 commands in a loop beside 33 clean stops and 10 kills, with saves going on.
-  No command failed, 532 of 532 saves were kept, and the slowest took 0.23 s.
-- **Eight of the nine `call` operations gave the same JSON** as on `main`: beside a server,
-  beside a leftover `-wal` and after a clean stop. `memory_prime` was only compared on an error,
-  so a test covers its real answer.
-- **A server that starts during a read** waits for nothing: SQLite gives the command one
-  consistent view. That start keeps no #506 copy of the `-wal`, as today when any program has the
-  database open. A server that stops then may leave its `-wal` for the next start, saves included.
-- **If a file changes identity between the check and the read,** the command runs the check
-  again, three times at most, and then refuses.
-- **Limits:** another program holding the database open looks like a running server. A server in
-  a virtual machine, such as Docker on macOS, doesn't show at all.
+**The fix: ask who holds the lock.** The query names a process. The command reads that process's
+arguments, from the kernel on macOS and from `/proc` on Linux. Only `serve` as its first argument means a
+running server: then there is no check and no warning, and results are as today. For anyone else, such as
+another command or program, or a process it can't read, the check runs. It needs only the database's path, so
+`signet check` and the other path-only commands work the same way.
+
+- **A command can't hide a server that was there first.** The query names the holder that has been there
+  longest: 12 of 12 tries on macOS, and 12 of 12 on Linux.
+- **Beside a server:** 11,724 queries named the server each time, also with other read-only connections
+  opening and closing and 6,829 saves going on. A query takes under 0.2 ms.
+- **Beside a held connection** and another file's `-wal`, the check ran and said "doesn't belong".
+- **A server that starts while a command is running** is hidden until that command ends, so the check
+  runs beside it. 120 of 120 such checks passed. The record may not be settled then, so a needless warning
+  is possible, never a silent result.
+
+**The check beside a server that is saving** can't always finish: the file kept changing through 4 tries in 149
+of 580 checks. That is why a known server skips it. In the hidden case above, a file that still changes after
+3 tries counts as undecided (text J).
+
+**Results as today.** 2,233 commands in a loop beside 33 clean stops and 10 kills: none failed, 532 of 532
+saves were kept, and the slowest took 0.23 s. All nine `call` operations gave the same JSON as on `main`: beside
+a server, beside a leftover `-wal` and after a clean stop.
+
+**A server that starts or stops during a read:** SQLite gives the command one consistent view. That start
+keeps no #506 copy of the `-wal`, as today when any program has the database open. An open that fails is tried
+again for up to a second before text F, since a starting or stopping server can cause it (6 of 5,479,
+reviewer).
+
+**Limits:** a server in a virtual machine, such as Docker on macOS, doesn't show. A server whose arguments
+can't be read, such as another user's or one in a container, gets the check and perhaps a needless warning. Any
+other program run as `NAME serve` that has the database open counts as a server.
 
 ### 4. Whose `-wal` is it?
 
-Only checked when the server is stopped and the `-wal` holds more than its header.
+Checked when no server is known to run and the `-wal` holds more than its header.
 
-The command reads the file alone, then the file with its `-wal`, and checks both: SQLite's
-integrity check and its foreign keys. For a `signet.db` it also checks that the pair has the
-same signet ID and still has every write the file alone has.
+**The check.** Read the file alone, then the file with its `-wal`, in that order. Run SQLite's integrity and
+foreign-key checks on both. For a `signet.db`, the pair must also have the same signet ID and every write the
+file alone has. The reviewer got 17 false "doesn't belong" in 2,723 with the order swapped, and none in 2,756
+this way.
 
-- **The pair fails and the file alone passes:** the `-wal` doesn't belong.
-- **Both fail:** undecided.
-- **The pair passes, for a `signet.db`:** it belongs.
-- **The pair passes, for `server.db` or `upkeep.db`:** this proves nothing, as unrelated files pass
-  too (reviewer). #506's record of file numbers decides. Both files as recorded: it belongs. Another
-  database file beside the recorded `-wal`: it doesn't. Anything else: undecided.
-- **The end of the `-wal` is broken:** undecided, whatever else passes.
+**Rule A**, for a `signet.db`: every write in the pair still has at least one row it made. It leaves out:
 
-**How good the signet check is.** 676 pairs, made by real servers, saves and kills:
+- writes made by adoption, whose rows later syncs replace or delete;
+- writes made by the system: the sweep of unused blobs, a device added, a schema step;
+- the one write that `migrate from-2x` makes for an empty 2.x signet, which has no row either;
+- writes that have no row in the file alone either;
+- everything, when the file alone has another schema than the pair, since a schema step drops tables.
 
-- 104 of 104 of a file's own `-wal` passed.
-- 104 of 104 unrelated files were refused.
-- 354 of 364 older copies and 71 of 104 newer files were refused. The other 43 passed, and each
-  showed exactly the true state, table by table: there the pair is complete.
-- In earlier runs without the foreign-key check, 2 older copies passed wrongly. The one I looked into
-  lacked a device row.
+**The record** is #506's: the file numbers of the database and its `-wal`. The server configuration locates it.
+Path-only commands do without it: `--config` has no default, so there is nothing to look up.
 
-So a pass needs no record, and commands that take only a path decide as well as the others. These
-were small signets, so this is strong evidence, not proof.
+For a `signet.db`, the first line that fits decides:
 
-**What the record can't see.** For `server.db` and `upkeep.db`, a file written over in place (`cp`
-onto it) keeps its number and counts as the old one. This can't be closed; the docs say so. For a
-`signet.db` the check above doesn't use the record.
+| What is found | Outcome |
+| --- | --- |
+| The pair fails and the file alone passes, or the signet ID, a write or a write's rows are missing | Doesn't belong: refuse, text D |
+| The record says the database file was replaced, and the contents fit | Refuse, text I |
+| The record says it was replaced, and both fail their checks | Refuse, text D |
+| Both fail their checks | Undecided, text C |
+| The end of the `-wal` can't be read | Undecided, text B |
+| All pass, and the record says the log is its own | Belongs: no warning |
+| All pass, and there is no record, or it can't tell | Undecided, text A |
 
-**A broken end** means a cut or unreadable last part that carries the log's own mark. Cutting a
-log at a random byte showed in 191 of 208 cases, and changing one byte in 96 of 104. A cut exactly
-between two saves can't be seen. A kill in mid-save left such an end in 3 of 110 logs, so that
-warning can be needless.
+For `server.db` and `upkeep.db`, passing the check proves nothing, as unrelated files pass too (reviewer). There
+the record decides: its own, no warning; replaced, text I, or D if the pair fails and the file alone passes; no
+record, text A. Texts B and C apply as above.
 
-**Cost:** on 3,882 records (64 MB) the integrity check took 0.2 s, and it runs twice.
+**What each write leaves**, from the code:
+
+- **Save, correction or bookmark import:** a revision, with its evidence. A new record, links and citations are
+  extra rows.
+- **Withdraw, restore, move, journal entry, bounty name:** one row of that kind.
+- **Link, or withdrawing a link or a job's links:** a link or an event for each. Withdrawing a job's links when
+  none is left makes no write.
+- **Attachment or chain code:** a version or a capture, also when the content was there already. Hiding one
+  makes an event.
+- **Upkeep job, or a decision on a proposal:** the rows of what it applied, a label, a probe question, or the
+  proposal it decided.
+- **A repeated request ID, a refused call or a lapse** makes no write.
+
+This was also logged for every write while the test suites of six packages ran: about 35,000 writes. Outside
+adoption and system, only 8 had no row, and all 8 were inserted directly by tests. The `internal/server` run
+stopped at its time limit, so it is incomplete.
+
+**How good it is.** With the reviewer's recipe (a copy, one change, a stop, more changes, a kill), 330 rounds, 169 of
+them with a correction as the first change:
+
+- 330 of 330 own logs passed.
+- 268 older copies were refused by the check alone.
+- 57 more passed the check with something missing. Rule A caught 54 and missed 3.
+- 5 passed and equalled the true state.
+
+**What it missed**, the same way all 3 times: a correction, followed by saves that carry links. The correction kept
+its new version and lost only its link to the version it corrects. In the 2 cases tried further, `signet check` failed
+the pair on its own rules, and `memory_recall` and `memory_history` refused to answer; the other commands weren't
+tried. With such a copy moved to the path, the record says "replaced" and every command refuses. Only a `cp` onto the
+old file gets past the record.
+
+The reviewer's runs: 449 of 449 own logs passed, and rule A caught 15 of 15.
+
+**What stays unseen**, for `docs/server.md`:
+
+- A copy put back with `cp` onto the old file keeps its number, so the record calls it the old file. If it lacks
+  only adopted items or system work, or only some rows of a write, it passes without a warning. The second was measured: 3 of 330 older copies.
+- For `server.db` and `upkeep.db`, `cp` onto the file always looks like the old file.
+- The safe way to restore a backup is to move the old `-wal` and `-shm` aside first.
+
+**A broken end** is a cut or unreadable last part that carries the log's own mark. It showed in 191 of 208 logs
+cut at a random byte, and in 96 of 104 with one byte changed. A cut exactly between two saves can't be seen. A kill
+in mid-save left one in 3 of 110 logs, and in 7 of 108 for the reviewer, with no acknowledged save missing.
+
+**Cost of the check:** 1.9 to 3.8 s on 40,000 records (156 MB), 0.3 s on 4,000. The reviewer measured 0.03 s for
+rule A on 120,000 writes.
 
 ### 5. What the person sees
 
-**Refuse when the `-wal` doesn't belong,** in every reporting command. Reading the file alone
-instead would report something the next start won't serve, since the start writes that log into the
-file. An empty file can't be read alone at all. And moving the `-wal` aside already gives exactly
-that result, without a new flag. `server status` refuses as a whole and names each such
-database; `migrate verify` puts the refusal in that signet's `error`.
+**Refuse when the `-wal` doesn't belong or the file was replaced,** in every reporting command. Reading the
+file alone instead would report something the next start won't serve, since the start writes that log into the
+file. And an empty file can't be read alone at all. `server status` checks every database first, then
+refuses as a whole: it names each one that doesn't belong or was replaced, and adds any warnings.
+`migrate verify` puts the refusal in that signet's `error`.
 
 **Where a warning goes:** to stderr as `warning: TEXT`, and into the JSON as a top-level `warnings`
 list of strings beside `result`. It can't go inside `result`, which is a plain list for some
@@ -154,25 +221,31 @@ only. Exit 0.
 NAME is `signet SLUG's signet.db`, `server.db` or `upkeep.db`; for a path, the file's own name.
 Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
 
-- **A. Undecided, no record:** "Can't tell whether the write-ahead log beside NAME belongs to it. This
-  result includes what the log holds. If NAME was replaced or restored since the server last ran,
-  don't rely on this result and don't start the server: follow "A database replaced beside its old
-  write-ahead log" in docs/server.md. Otherwise there is nothing to do."
-- **B. Undecided, broken end:** "The end of the write-ahead log beside NAME can't be read. A crash can
-  leave it so, and so can damage. This result includes the saves before that point; any later ones are
-  missing. Before you start the server, copy NAME and its -wal somewhere safe."
-- **C. Undecided, both fail:** "NAME fails its checks with and without the write-ahead log beside it, so
-  nothing shows whether the log is its own. This result includes what the log holds. Don't start the
-  server. Copy both files somewhere safe, then see docs/server.md."
-- **D. Doesn't belong:** "The write-ahead log beside NAME isn't its own, or is damaged, so nothing was
-  reported. Neither file was changed. Don't start the server: it would write that log into NAME. Copy
-  both files somewhere safe, then follow "A database replaced beside its old write-ahead log" in
-  docs/server.md. To report on NAME alone, move its -wal and -shm aside first."
+- **A. Undecided:** "Can't tell whether the write-ahead log beside NAME belongs to it. This result includes
+  what the log holds. If NAME was replaced or restored since the server last ran, don't rely on this result, and
+  don't start the server or move the log: see "Before a start: whose write-ahead log is it" in docs/server.md.
+  Otherwise there is nothing to do."
+- **B. Broken end:** "The end of the write-ahead log beside NAME can't be read. A crash in the middle of a save can
+  leave it so with nothing lost, and so can damage. This result includes the saves before that point; any later
+  ones would be missing. Before you start the server, copy NAME and its -wal somewhere safe."
+- **C. Both fail:** "NAME fails its checks with and without the write-ahead log beside it, so nothing shows whether
+  the log is its own. This result includes what the log holds. Don't start the server. Copy both files somewhere
+  safe, then see "Before a start: whose write-ahead log is it" in docs/server.md."
+- **D. Doesn't belong:** "The write-ahead log beside NAME isn't its own, or is damaged, so nothing was reported.
+  Neither file was changed. Don't start the server: it would write that log into NAME. Copy both files somewhere
+  safe, then see "Before a start: whose write-ahead log is it" in docs/server.md."
+- **I. Replaced, contents fit:** "NAME was replaced since the server last ran, and what is in it fits the
+  write-ahead log beside it. It may be a copy of the same file, so the log may hold saves that are nowhere else.
+  Nothing was reported or changed. Leave the log where it is and don't start the server yet. Copy both files to
+  another folder and compare them there: see "Before a start: whose write-ahead log is it" in docs/server.md." For
+  `server.db` and `upkeep.db`, "and what is in it fits" becomes "and nothing shows whether it goes with".
+- **J. Kept changing:** "NAME kept changing while this command checked its write-ahead log, so it can't tell
+  whether the log belongs to it. This result includes what the log holds. Run the command again."
 - **E. Older schema:** "NAME has schema N and this version reads M. This command only reports, so it
   changed nothing. Start the server on this version: it upgrades NAME and keeps a copy first." With an
   undecided `-wal`, the last sentence is replaced by "Don't start the server yet:" and text A, B or C
   without its sentence about the result.
-- **F. Can't be read:** "NAME can't be read: SQLite needs to create a file beside it and couldn't.
+- **F. Can't be read, after the retries:** "NAME can't be read: SQLite needs to create a file beside it and couldn't.
   Nothing was changed. Check that the folder is writable and the disk isn't full, or run this on a copy
   of NAME and its -wal in another folder."
 - **G. No `server.db`:** "server.db doesn't exist, so there are no clients to list. Nothing was created.
@@ -181,30 +254,66 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
   Start the server, which rebuilds it." With an undecided `-wal`, the last sentence becomes "Don't start the
   server until the warning about its write-ahead log is settled."
 
+**Older schemas.** `signet check`, `signet export`, `eval --signet`, `eval replay`, `migrate verify`, `server
+status`, `adopt list` and `call` already refuse schema 12 on `main` (measured), so text E takes nothing away.
+Only `upkeep changes` upgraded it.
+
+**The docs section those texts name**, for the time before any start. It never says to move the `-wal` aside while
+the log may be the file's own:
+
+1. Stop the service. Copy the database and its `-wal` to a new folder, under the same names. Leave the
+   originals.
+2. For a `signet.db`, run `signet check` on the copy.
+   - **It refuses:** the log isn't this file's. If you still have the file that was replaced, put it back at the
+     path with this `-wal`. If you don't, its newest saves are only in that log: keep a copy, then move the `-wal`
+     and `-shm` aside, and the file serves what it holds alone.
+   - **It passes, with warning A or none:** go on. If you put an older copy there yourself and still have the
+     replaced file, use that file with this `-wal` instead.
+3. Compare the copy alone with the copy and its `-wal`, using the page's existing command, which counts saves and
+   shows the newest.
+   - **The pair shows your latest saves:** start the server with the `-wal` in place.
+   - **It doesn't:** don't start. Restore a backup, after moving all three files aside.
+4. **`server.db`:** no check can show whose log it is. If the file is a copy of the one that was there, made after
+   the server stopped, start with the `-wal` in place: it may hold a client you revoked. If it is an older copy or
+   another file, put the replaced file back with this `-wal`. Without that file, check every client before you
+   start, as the page already describes.
+5. **`upkeep.db`:** only the server's bookkeeping. Move it aside with its `-wal` and `-shm`, and start.
+
+Followed literally on `signet.db`, with 15 saves made, 5 of them only in the log, and a script standing in for
+the new `signet check`:
+
+- **Identical copy:** passed; the pair showed 15 and the file alone 10; the start served 15. Moving the `-wal` aside
+  served 10.
+- **Older copy or unrelated file, replaced file kept:** refused; putting it back served 15.
+- **Older copy, replaced file gone:** refused; it served the 4 it held.
+- **`upkeep.db` moved aside:** the start served 15.
+- **`server.db`:** its log was empty in that run, so the proof must repeat it with a client revoked only in the
+  log.
+
 ### 6. `signet export`
 
-- **Doesn't belong:** text D, exit 1, no archive.
+- **Doesn't belong, or replaced:** text D or I, exit 1, no archive.
 - **Undecided, and the pair passes its checks:** archive, warning, exit 0. The warning also goes into
   `manifest.json` as an extra `warnings` key. 4.0.0, 4.0.1, 4.0.2, 4.1.0 and `main` import such an
   archive (measured). 3.x refuses any archive from this schema, with or without the key.
 - **Undecided, and the pair fails its checks:** exit 1, no archive, since import would refuse it. Text C,
-  with "No archive was written." for the sentence about the result, then: "To export NAME alone, move its
-  -wal and -shm aside first." That keeps
+  with "No archive was written." for the sentence about the result, then: "To export NAME alone, put a copy of it
+  without the -wal in another folder and export that." That keeps
   [#301](https://github.com/acoz-labs/mandalore/issues/301)'s way out of a damaged signet.
 - **No `-wal`, or a server running:** as today, also for a damaged signet.
 - **Killed in mid-command:** today that leaves a partial archive under the final name (33 of 40,
-  reviewer). It will be written as `.NAME.partial-*` and renamed when complete, never over a file.
+  reviewer). It will be written as `.NAME.partial-*` and moved to its name when complete, with a rename that fails if that
+  name exists by then.
 
 ### 7. The search index and `.local`
 
 Today `call` and `upkeep changes` rebuild a stale index inside the database file. A read-only open
-can't. With 5 records missing from the index, only `memory_compile` answered differently, of the eight
-operations compared (all but `memory_prime`).
+can't. With 5 records missing from the index, only `memory_compile` of the nine operations answered
+differently.
 
 - `memory_compile` compares the index with the records and gives warning H. So do `eval --signet` and
   `eval replay`, whose figures would silently be too low.
-- The other operations and `upkeep changes` don't use the index and ignore it. The test with a stale
-  index covers `memory_prime` too.
+- The other operations and `upkeep changes` don't use the index and ignore it.
 - **Cost:** under a second on 3,882 records, which every `call` pays today.
 - **Limit:** damage inside SQLite's own search table isn't found, as that check needs to write. The
   server's start still finds it.
@@ -212,8 +321,8 @@ operations compared (all but `memory_prime`).
 
 ### 8. `backup drill`
 
-It checks the live `signet.db` first, before it writes anything. A `-wal` that doesn't belong refuses the
-drill, with nothing recorded. An undecided one warns. An older `upkeep.db` is refused instead of
+It checks the live `signet.db` first, before it writes anything. A `-wal` that doesn't belong, or a replaced
+file, refuses the drill, with nothing recorded. An undecided one warns. An older `upkeep.db` is refused instead of
 upgraded. A leftover `upkeep.db-wal` can still be written into `upkeep.db`; ruling 2 accepts that, and the
 docs say so. The server's own drill doesn't change.
 
@@ -226,7 +335,7 @@ docs say so. The server's own drill doesn't change.
   `internal/migrate2x`, `internal/backup/drill.go` and `cmd/mandalore`.
 - **The JSON field and the archive:** `internal/api`, `internal/portable`.
 - **`docs/server.md`:** the commands, the warnings, that an empty `-wal` and a `-shm` may appear or
-  change (criterion 5), the limits above, and the recovery steps. The advice to copy every file first
+  change (criterion 5), the limits above, and the new section "Before a start: whose write-ahead log is it". The advice to copy every file first
   stays, for a new reason: these commands no longer change anything, but the next start does.
 - **`docs/interface.md`, `docs/signet-export-format.md`, `docs/privacy.md`** (the replay folder and a
   partial archive, with a command that finds them) and **`docs/repository.md`**.
@@ -236,25 +345,27 @@ docs say so. The server's own drill doesn't change.
   > with an older schema, one way, and to write a leftover `-wal` into the file. Now it refuses an older
   > signet and tells you to start the server, which upgrades it. `server clients list` no longer creates or
   > upgrades `server.db`. If a script relied on either command to upgrade a database, start the server
-  > instead. After a crash, these commands may warn that they can't tell whose `-wal` they read, and they
-  > refuse when it belongs to another file.
+  > instead. After a crash, these commands may warn that they can't tell whose `-wal` they read, and commands
+  > given only a file's path always do. They refuse when the `-wal` belongs to another file, or the database
+  > file was replaced.
 
 ## Order of work
 
 1. The tests that compare bytes, failing on today's code.
 2. The read-only open, for every command on the list. Refuse instead of creating or upgrading.
-3. The lock query and the check, then the warnings and refusals.
+3. Telling a server from a command, the check, rule A and the record, then the warnings and refusals.
 4. `signet export`, `backup drill`, `eval replay` and the stale index.
 5. Docs and the release note, then a self-review with the risky-change security pass.
 
 ## Risks
 
-- **A command refuses beside a healthy crash.** 0 of 104 did. The files are untouched, and the message
-  says how to go on.
-- **A wrong pair is called right.** 0 of 572 for a signet. For `server.db` and `upkeep.db` it can happen
-  after a `cp` in place, as said above.
+- **A command refuses beside a healthy crash.** None of 330 did, nor of the reviewer's 449. The files are
+  untouched, and the message says how to go on.
+- **A new kind of write makes no row,** and rule A then refuses a healthy log. A test runs rule A after every
+  kind of write, so a new kind must be added to it.
+- **A wrong pair is called right without a warning.** Only after a `cp` onto the old file, as section 4 says.
 - **Scripts that relied on an upgrade** by `upkeep changes` now fail. The release note says so.
-- **Dropped locks (#450).** The query opens and closes the `-shm`, which would drop the locks of a process
+- **Dropped locks (#450).** The lock query opens and closes the `-shm`, which would drop the locks of a process
   that has the database open. Only commands run it, before they open that database. The server never
   does, and a test guards that.
 - **Slower commands after a crash:** two integrity checks for each database with a leftover `-wal`.
@@ -266,25 +377,33 @@ All on a built binary, with the server stopped by SIGKILL and rows shown to be o
 - **Bytes:** every command, for every database it opens, beside its own file, an unrelated one, an older
   copy and an empty one, with and without a `-shm`. The database file and the `-wal` are the same bytes
   after each run.
-- **Belonging, foreign, undecided:** every command prints its rows without a warning, refuses with
-  text D, or prints with the right warning on stderr and in the JSON. Undecided is made with a
-  broken end for signets, and also with a missing record for `server.db` and `upkeep.db`.
+- **Every line of the table in section 4,** for every command that can reach it: no warning, the right warning on
+  stderr and in the JSON, or the right refusal. The review's 6 wrong passes are among the cases, made as it
+  describes: each refuses or warns.
+- **Rule A:** no refusal after any kind of write the server makes, repeated requests and calls that change nothing
+  included; nor for signets upgraded from an older schema or migrated from 2.x.
+- **Two commands at once:** one command is held open beside another file's `-wal`, and each other command runs beside
+  it, path-only ones included. None is silent. The same with a server started behind the held command.
 - **Rows:** the result has the rows that are only in the `-wal`. For `signet export`, the archive is
   imported and its rows counted.
 - **A running server:** every command works without a warning, during saves, a start and a stop; and every
   `call` operation, `memory_prime` included, answers as before.
 - **Ruling 1:** an older schema and a missing `server.db` are refused, with no new file except an empty
   `-wal` or a `-shm`.
-- **Export:** each case in section 6, a kill in mid-command, and an import on 4.0.0 and 4.1.0.
-- **The rest:** a stale index, no `.local` created, an unwritable folder, a full disk, and a file swapped
-  between the check and the read.
-- **The recovery steps** in `docs/server.md`, followed literally, with rows counted.
+- **Export:** each case in section 6, a kill in mid-command, a file that appears under the final name during the
+  export, and an import on 4.0.0 and 4.1.0.
+- **The rest:** a stale index, no `.local` created, an unwritable folder, a full disk, an open that fails once, and a
+  file swapped between the check and the read.
+- **The new docs section,** followed literally with the built commands and rows counted: an identical copy, an older
+  copy and an unrelated file for `signet.db`; an identical copy of `server.db` with a client revoked only in the
+  log; and `upkeep.db`.
 
 **Breaks to plant, each of which must fail a test:** open one command for writing; drop the empty-file
-refusal; skip the check; drop the write IDs, the integrity check or the foreign keys; read an unknown
-record as "own"; ignore the broken end; drop the warning from stderr, from the JSON or from the manifest;
+refusal; skip the check; read the pair before the file alone; drop the write IDs, the integrity check, the
+foreign keys or rule A; drop each of rule A's exceptions; read an unknown record as "own"; ignore a record that says
+"replaced"; ignore the broken end; count any lock holder as a server; don't retry an open; drop the warning from stderr, from the JSON or from the manifest;
 run the check beside a running server; upgrade an older schema; create `server.db`; write the archive
-under its final name; leave a command off the list.
+under its final name; let its rename replace a file; leave a command off the list.
 
 The tests go in `cmd/mandalore` and `internal/sqlstore`, so `internal/server`'s race steps don't grow.
 
