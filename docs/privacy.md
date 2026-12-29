@@ -145,18 +145,20 @@ Pre-upgrade copies (`*.db.pre-v*`) can hold the same text and never expire.
 
 ## Copies a killed command leaves
 
-Two commands write a signet's contents outside it while they run, and remove or rename
-the file when they end. Killed with SIGKILL, or by a power cut, they leave it, and
-nothing deletes it later:
+Two commands write a signet's contents outside it while they run, and clean up when they
+end. Killed with SIGKILL, or by a power cut, they leave them, and nothing deletes them
+later:
 
 - `mandalore eval replay` works on a copy in `/tmp/mandalore-replay-*`;
-- `mandalore signet export` writes `.NAME.partial-*` beside the archive's final name.
+- `mandalore signet export` keeps a folder of plain, uncompressed tables and files,
+  `.mandalore-export-*`, and the unfinished archive, `.mandalore-export-*.partial`, in
+  the folder the archive goes to.
 
 With neither command running, find them with:
 
 ```sh
 find /tmp/ -maxdepth 1 -name 'mandalore-replay-*'
-find DIR -maxdepth 1 -name '.*.partial-*'
+find DIR -maxdepth 1 -name '.mandalore-export-*'
 ```
 
 `DIR` is the folder the archive was going to.

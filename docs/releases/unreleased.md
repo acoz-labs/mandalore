@@ -182,5 +182,6 @@ read, or that it is damaged, and commands given only a file's path always warn
 beside one. They refuse when the `-wal` belongs to another file, or the
 database file was replaced. `signet export` also writes no archive when it read
 such a `-wal` and the signet fails `signet check`; it used to write one that
-import refuses. [Which commands, and what they don't
+import refuses. `eval replay` now needs a folder it can write to, or a copy
+of the signet in one, as the other commands do. [Which commands, and what they don't
 see](../server.md#commands-that-only-report).

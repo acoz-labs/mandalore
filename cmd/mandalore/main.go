@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/acoz-labs/mandalore/internal/extract"
 
@@ -129,7 +130,14 @@ func report(out, errout io.Writer, warnings sqlstore.Warnings, v api.Envelope) i
 
 func warn(errout io.Writer, warnings sqlstore.Warnings) {
 	for _, w := range warnings {
-		fmt.Fprintln(errout, "warning: "+w)
+		// It can name a file or folder, so nothing that moves a terminal's
+		// cursor or reorders its text gets through.
+		fmt.Fprintln(errout, "warning: "+strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+				return '?'
+			}
+			return r
+		}, w))
 	}
 }
 

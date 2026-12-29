@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
@@ -62,6 +63,29 @@ func runSignet(args []string, out, errout io.Writer) int {
 // beforeNaming, for tests, runs before a finished archive gets its name.
 var beforeNaming func()
 
+// renameNew is memory.RenameNew; tests make it fail as some filesystems do.
+var renameNew = memory.RenameNew
+
+// nameArchive gives a finished archive its name, unless something has it. A
+// filesystem without such a rename (exFAT, some network ones) gets an empty
+// file first, which claims the name and which the archive then replaces.
+func nameArchive(from, to string) error {
+	err := renameNew(from, to)
+	if !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOSYS) {
+		return err
+	}
+	claim, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	claim.Close()
+	if err := os.Rename(from, to); err != nil {
+		os.Remove(to)
+		return err
+	}
+	return nil
+}
+
 // runSignetExport writes a SQLite signet to a new archive. It reads one
 // consistent snapshot, so it can run beside the server.
 func runSignetExport(args []string, out, errout io.Writer) int {
@@ -103,7 +127,7 @@ func runSignetExport(args []string, out, errout io.Writer) int {
 	}
 	// Entries are staged beside the archive, which this command owns. It gets
 	// its name only when it is complete, so a killed export leaves none.
-	file, err := os.CreateTemp(filepath.Dir(*to), "."+filepath.Base(*to)+".partial-*") // 0600
+	file, err := os.CreateTemp(filepath.Dir(*to), ".mandalore-export-*.partial") // 0600
 	if err != nil {
 		return report(out, errout, warnings, refuse(taken))
 	}
@@ -112,7 +136,7 @@ func runSignetExport(args []string, out, errout io.Writer) int {
 		if beforeNaming != nil {
 			beforeNaming()
 		}
-		err = memory.RenameNew(file.Name(), *to)
+		err = nameArchive(file.Name(), *to)
 	}
 	if err != nil {
 		os.Remove(file.Name()) // only the file this command created

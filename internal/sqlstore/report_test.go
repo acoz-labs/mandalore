@@ -442,6 +442,47 @@ func TestTheFileAloneIsReadFirst(t *testing.T) {
 	}
 }
 
+// A database file of another program beside the log: only the log makes the
+// pair look like this one.
+func TestAnotherProgramsFileIsRefused(t *testing.T) {
+	path, _ := killed(t)
+	server := hold(t, path, "serve")
+	server.run("CREATE TABLE b (x)") // writes the first page, with the application's ID
+	server.kill()
+	other := filepath.Join(t.TempDir(), "other.db")
+	if err := os.WriteFile(other, contentOf(t, path), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+other+"?mode=rw")
+	if err == nil {
+		_, err = db.Exec("PRAGMA application_id = 7")
+		err = errors.Join(err, db.Close())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	moveIn(t, path, contentOf(t, other))
+	if _, _, err := reported(t, path, Report{}); !errors.Is(err, ErrLogRefused) {
+		t.Errorf("%v", err)
+	}
+}
+
+// A file this account can't read is called that, not a full disk.
+func TestAnUnreadableFileSaysSo(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	for _, s := range []string{"", "-wal"} {
+		path, _ := killed(t)
+		if err := os.Chmod(path+s, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := reported(t, path, Report{Name: "server.db"}); err == nil || !strings.Contains(err.Error(), "this account has no permission") {
+			t.Errorf("server.db%s: %v", s, err)
+		}
+	}
+}
+
 // The pair is the later look. With the reads the other way round, a fault the
 // log held only until the second one makes the file's own log look foreign.
 func TestThePairIsTheLaterLook(t *testing.T) {

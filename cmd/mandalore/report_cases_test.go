@@ -521,7 +521,7 @@ func TestAnExportIsNamedWhenComplete(t *testing.T) {
 	l := crashed(t)
 	l.settle(t)
 	partial := func(dir string) bool {
-		m, _ := filepath.Glob(filepath.Join(dir, ".archive.tar.zst.partial-*"))
+		m, _ := filepath.Glob(filepath.Join(dir, ".mandalore-export-*.partial"))
 		return len(m) == 1
 	}
 	killed := 0
@@ -551,16 +551,32 @@ func TestAnExportIsNamedWhenComplete(t *testing.T) {
 		t.Error("no export was caught before it was complete")
 	}
 
-	archive := filepath.Join(t.TempDir(), "archive.tar.zst")
-	beforeNaming = func() {
-		if err := os.WriteFile(archive, []byte("someone else's"), 0600); err != nil {
-			t.Error(err)
+	// The second round is a filesystem that can't rename without replacing,
+	// such as exFAT.
+	was := renameNew
+	defer func() { renameNew, beforeNaming = was, nil }()
+	for _, rename := range []func(string, string) error{was, func(string, string) error { return syscall.ENOTSUP }} {
+		renameNew = rename
+		archive := filepath.Join(t.TempDir(), "archive.tar.zst")
+		args := []string{"signet", "export", l.signet(), "--out", archive}
+		beforeNaming = func() {
+			if err := os.WriteFile(archive, []byte("someone else's"), 0600); err != nil {
+				t.Error(err)
+			}
 		}
-	}
-	defer func() { beforeNaming = nil }()
-	out, code := cli(t, []string{"signet", "export", l.signet(), "--out", archive}, "")
-	if code != 1 || out.Error.Code != "signet.export_failed" || string(mustRead(t, archive)) != "someone else's" || partial(filepath.Dir(archive)) {
-		t.Errorf("a name taken during the export: %d %+v", code, out.Error)
+		out, code := cli(t, args, "")
+		if code != 1 || out.Error.Code != "signet.export_failed" || string(mustRead(t, archive)) != "someone else's" || partial(filepath.Dir(archive)) {
+			t.Errorf("a name taken during the export: %d %+v", code, out.Error)
+		}
+		beforeNaming = nil
+		if err := os.Remove(archive); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := cli(t, args, ""); code != 0 || partial(filepath.Dir(archive)) {
+			t.Errorf("a free name: %d %+v", code, out.Error)
+		} else {
+			imported(t, archive)
+		}
 	}
 }
 
@@ -593,6 +609,15 @@ func (s scene) from380(t *testing.T) (signetID string) {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// A warning can carry a file's name, which is anyone's text.
+func TestAWarningCantDriveATerminal(t *testing.T) {
+	var out strings.Builder
+	warn(&out, []string{"a\x1b[2J\u2028b\u202ec\nd é"})
+	if out.String() != "warning: a?[2J?b?c?d é\n" {
+		t.Errorf("%q", out.String())
+	}
 }
 
 // A signet that an upgrade left with writes without rows, and one migrated

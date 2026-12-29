@@ -2582,7 +2582,8 @@ create or upgrade a database, whether or not a server runs:
 `upkeep.db`, and can write that file's leftover `-wal` into it.
 
 **An empty `-wal` and a `-shm` may appear or change** beside a database they read.
-Neither holds a save.
+Neither holds a save. In a folder a command can't write to, or on a full disk, it may
+fail and ask for a copy in another folder; it changes nothing then either.
 
 **After a crash or a kill,** the newest saves can be only in the `-wal`. With no server
 running, a command reads them too, but first checks whether that log belongs to the

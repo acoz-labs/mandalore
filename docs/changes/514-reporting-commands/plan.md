@@ -286,13 +286,16 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
   saves that are nowhere else: leave it where it is. See "Before a start: whose write-ahead log is it" in docs/server.md."
 - **E. Older schema:** "NAME has schema N and this version reads M. This command only reports, so it
   changed nothing. Start the server on this version: it upgrades NAME and keeps a copy first." With an
-  undecided `-wal`, the last sentence is replaced by text A, B, C, J or L without what it says about the result. A's last
+  undecided `-wal`, the last sentence is replaced by text A, B, C, J or L without what it says about the result (L then
+  says "Any saves from there on may be nowhere else"). A's last
   sentence becomes "Otherwise start the server on this version, which upgrades NAME and keeps a copy first", and B's
   "Then start it with the log in place" gains "on this version, which upgrades NAME and keeps a copy first". C and L say
   not to start. D and I refuse before the schema is read, so E never goes with them.
 - **F. Can't be read, after the retries:** "NAME can't be read: SQLite needs to create a file beside it and couldn't.
   Nothing was changed. Check that the folder is writable and the disk isn't full, or run this on a copy
   of NAME and its -wal in another folder."
+  When this account may not read NAME or its -wal: "NAME or its -wal can't be read: this account has no permission.
+  Nothing was changed."
 - **G. No `server.db`:** "server.db doesn't exist, so there are no clients to list. Nothing was created.
   If this server has run before, check state_dir; otherwise its first start creates the file."
 - **H. Stale search index:** "The search index of NAME is out of date, so this result may lack records.
@@ -342,8 +345,8 @@ were all moved, so both checks are needed.
   [#301](https://github.com/acoz-labs/mandalore/issues/301)'s way out: once the log is settled and the server has run and
   stopped, the damaged signet exports as before.
 - **Killed in mid-command:** today that leaves a partial archive under the final name (33 of 40,
-  reviewer). It will be written as `.NAME.partial-*` and moved to its name when complete, with a rename that fails if that
-  name exists by then.
+  reviewer). It will be written as `.mandalore-export-*.partial` and moved to its name when complete, with a rename that fails if that
+  name exists by then. A filesystem without such a rename, such as exFAT, gets an empty file that claims the name first.
 
 ### 7. The search index and `.local`
 

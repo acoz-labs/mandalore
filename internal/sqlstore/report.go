@@ -117,11 +117,12 @@ func (l Log) undecided(older bool) string {
 			" Before you start the server, stop its service, so that nothing starts it by itself, and copy " + l.name + " and its -wal somewhere safe. " +
 			"Then start it with the log in place" + upgrade + ". Only if " + l.name + " was replaced or restored since the server last ran, don't start it: see" + seeDocs + "."
 	case logBroken:
-		if result != "" {
-			result = " This result lacks any saves from there on."
+		result = " This result lacks any saves from there on. They"
+		if older {
+			result = " Any saves from there on"
 		}
 		return "The write-ahead log beside " + l.name + " is damaged, and what it holds from the damage on can't be read." + result +
-			" They may be nowhere else, and a start can overwrite them: leave the log where it is, and don't start the server yet. " +
+			" may be nowhere else, and a start can overwrite them: leave the log where it is, and don't start the server yet. " +
 			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."
 	case logDamaged:
 		return l.name + " fails its checks with and without the write-ahead log beside it, so " + l.name + " itself is damaged, and they can't show whether the log is its own." + result +
@@ -211,7 +212,9 @@ func OpenReport(ctx context.Context, path string, k Kind, r Report) (*DB, Log, e
 				time.Sleep(20 * time.Millisecond)
 				continue
 			}
-			if cannotCreate(err) {
+			if denied(path) {
+				err = &ReportError{r.Name + " or its -wal can't be read: this account has no permission. Nothing was changed.", err}
+			} else if cannotCreate(err) {
 				err = &ReportError{r.Name + " can't be read: SQLite needs to create a file beside it and couldn't. Nothing was changed. " +
 					"Check that the folder is writable and the disk isn't full, or run this on a copy of " + r.Name + " and its -wal in another folder.", err}
 			}
@@ -413,6 +416,12 @@ func isEnvironment(err error) bool {
 		return true
 	}
 	return cannotCreate(err)
+}
+
+// denied asks without opening either file, which would drop this process's
+// locks on them (#450).
+func denied(path string) bool {
+	return errors.Is(unix.Access(path, unix.R_OK), unix.EACCES) || errors.Is(unix.Access(path+"-wal", unix.R_OK), unix.EACCES)
 }
 
 func cannotCreate(err error) bool {
