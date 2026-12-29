@@ -1223,12 +1223,17 @@ changed the file. Other clients can fail too: `search` and `bounty_list` are
 refused for everyone while the record is there. Put back a copy from before that change,
 **even if it has fewer saves**: here the file with more is the damaged one.
 
-1. **Find when the file was last good.** In `signet_status`, or `mandalore server
-   status`, take `last_ok_at` of the signet's `database check`. It is in nanoseconds;
-   its first 10 digits are seconds, and `date -u -r SECONDS +%Y-%m-%dT%H:%M:%SZ`
-   prints them as `--at` takes them (on Linux, `-d @SECONDS` for `-r SECONDS`). Don't go by when the check began to fail: it runs only
-   daily and at each start, so the damage can be about a day older, and until its next
-   run the check still says `ok`.
+1. **Find when the file was last good.** In the `health` list of `signet_status` or
+   `mandalore server status`, find the entry whose `check` is `database check` and
+   whose `scope` is the signet's slug; the one with scope `server` is for `server.db`.
+   Take its `last_ok_at` without the last nine digits, and convert it to the form
+   `--at` takes. For `1798533200819974000`:
+   - macOS: `date -u -r 1798533200 +%Y-%m-%dT%H:%M:%SZ`
+   - Linux: `date -u -d @1798533200 +%Y-%m-%dT%H:%M:%SZ`
+
+   Don't go by when the check began to fail: it runs only daily and at each start, so
+   the damage can be about a day older, and until its next run the check still says
+   `ok`.
 2. **Restore the backup** of that time to a new folder, with `mandalore backup restore`
    and `--at` ([Backup](#backup)). Without a backup, use any copy of the file made
    before that time.

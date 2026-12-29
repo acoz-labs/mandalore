@@ -28,7 +28,12 @@ import (
 // devicesIn is the running signet's devices, by ID.
 func devicesIn(t *testing.T, g *signet) map[string]string {
 	t.Helper()
-	r, err := signetStore(t, g).DB().Reader().Query("SELECT device_id, label, coalesce(enrolled_at, 0) FROM devices")
+	return readDevices(t, signetStore(t, g).DB().Reader())
+}
+
+func readDevices(t *testing.T, db *sql.DB) map[string]string {
+	t.Helper()
+	r, err := db.Query("SELECT device_id, label, coalesce(enrolled_at, 0) FROM devices")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +51,17 @@ func devicesIn(t *testing.T, g *signet) map[string]string {
 		t.Fatal(r.Err())
 	}
 	return out
+}
+
+// devicesInCopy is devicesIn for a stopped signet.db, read from a copy.
+func devicesInCopy(t *testing.T, path string) map[string]string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: copied(t, path, "")}).EscapedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	return readDevices(t, db)
 }
 
 func labelOf(device string) string { label, _, _ := strings.Cut(device, "|"); return label }
@@ -314,6 +330,40 @@ func TestUnenrolledAtAnotherApproval(t *testing.T) {
 	}
 }
 
+// A device put back is a write of its own, so the backup is told of it even
+// when the save after it is refused.
+func TestUnenrolledDeviceIsBackedUpWhenTheSaveFails(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.Backup = backupConfig(t, t.TempDir())
+	register(t, c, "c1", "device-lost")
+	s, _ := servedUnstarted(t, c)
+	g := s.signets["/mcp"]
+	refused := func(id string) (nudged bool) {
+		t.Helper()
+		args := rememberArgs(id, "Synthetic")
+		args["record"].(map[string]any)["record_id"] = "record-none"
+		args["record"].(map[string]any)["supersedes"] = []string{"revision-none"}
+		if ok, _, code := envelope(t, callAs(g, enrolAgent, "memory_save", args)); ok || code == "client.unenrolled" {
+			t.Fatalf("the save: %v %s", ok, code)
+		}
+		select {
+		case <-g.kick:
+			return true
+		default:
+			return false
+		}
+	}
+	if !refused("enrol-nudge-request-01") {
+		t.Error("the device was put back and the backup not told")
+	}
+	if _, ok := devicesIn(t, g)["device-lost"]; !ok {
+		t.Error("the device wasn't put back")
+	}
+	if refused("enrol-nudge-request-02") {
+		t.Error("a refused save alone told the backup")
+	}
+}
+
 // Criterion 3: access is server.db's alone, whichever signet.db is in place.
 func TestUnenrolledWidensNoAccess(t *testing.T) {
 	for _, tc := range []struct {
@@ -358,9 +408,9 @@ func TestUnenrolledWidensNoAccess(t *testing.T) {
 				}
 				en.stop()
 				must(t, os.WriteFile(en.db, older, 0600))
+				before := devicesInCopy(t, en.db)
 				en.start()
 				g := en.server().signets["/mcp"]
-				before := devicesIn(t, g)
 				if got := e.mcpStatus(t, "/mcp", token()); got != tc.status {
 					t.Errorf("status %d, want %d", got, tc.status)
 				}

@@ -107,7 +107,7 @@ saved" is true of all of these, so `write_may_have_occurred` is false.
   for each database, as today.
 - **Any other failure,** such as a full disk or changed database files:
   `store.unavailable`, `retryable: true`. It says to retry with the same `request_id`,
-  and to look at `signet_status` if that keeps failing.
+  and to look at `signet_status` if that keeps failing. The server's log has the cause.
 - **A device record with a blank label:** `client.unenrolled`, not retryable, and the
   code's only use.
 
@@ -158,7 +158,7 @@ put-back label is 11 bytes longer than the first one, so both are tested at the 
   323 s, against the 333 s that leaves room for a loaded machine. It is split at
   `^TestR` (67 tests). The new tests first ran in `^Test[D-K]` as `TestEnrol…` and took
   it to 368 s, so they are named `TestUnenrolled…` and run in the last step, which the
-  split left at 111 s.
+  split left at 111 s. It then took 254 s, and `^Test[D-K]` 223 s.
 - **`docs/server.md`**:
   - the save errors: add `client.unenrolled` and `store.unavailable`, and say that
     `store.busy` covers recording a device;
