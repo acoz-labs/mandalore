@@ -120,8 +120,9 @@ func openUpkeep(c Config) (*serverdb.Store, error) {
 		return nil, err
 	}
 	// It isn't backed up, so no shipper checkpoints it (#445). A change to its
-	// files doesn't refuse the start: it holds only bookkeeping, and the
-	// database files check reports the change (#501).
+	// files found here doesn't refuse the start: it holds only bookkeeping, and
+	// the database files check reports the change (#501). One found
+	// before its pre-upgrade copy is made does (#505).
 	if err := st.DB.SelfCheckpoint(); err != nil && !errors.Is(err, sqlstore.ErrFilesChanged) {
 		st.Close()
 		return nil, err

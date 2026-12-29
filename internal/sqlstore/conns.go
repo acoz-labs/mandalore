@@ -77,7 +77,8 @@ func changedDuring(held bool, before, after pathIDs) []Finding {
 // change during its open) is kept aside and never served, so it holds no
 // save. Once a file has changed, that is what lets Close put the saves'
 // WAL last: it closes the connections kept aside first, then the served
-// ones, then the detection connection.
+// ones, then the detection connection. What it can't cover is a database
+// file replaced during an open: see open.
 type conns struct {
 	path string
 	mu   sync.Mutex
@@ -200,6 +201,15 @@ func (d *DB) changedFindings() []Finding {
 // held saves, #465), a change it saw is latched and refused the same way,
 // with SQLite's error as the refusal's cause; otherwise SQLite's error
 // comes back as it is.
+//
+// Not covered: a database file replaced between the comparison and SQLite's
+// open. SQLite then pairs the new file with the live connections' WAL, by
+// path. An empty file opens without an error, and SQLite deletes that WAL as
+// it reads; on a file it can't read, the driver closes the connection itself,
+// which can write the WAL into the file and delete it. Either way every save
+// only in the WAL is lost. Another process can hit this instant on a normal
+// build (#505); #506 has it. Keeping the connection aside helps only when the
+// new file is a readable database of the same kind.
 func (c *conns) open(path, dsn string) (driver.Conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

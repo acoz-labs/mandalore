@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -394,7 +396,7 @@ func inUpgrade() bool {
 // fails, and the refusal still names the change (#501). On 4.1.0 it said
 // "server state unavailable" or "cannot open its database". Another process
 // holds the write lock, so the upgrade waits while the test makes the change.
-// A database replaced there is #505's.
+// A database replaced there has its own test, below (#505).
 func TestRefusalNamesAChangeJustBeforeThePreUpgradeCopy(t *testing.T) {
 	for _, role := range []string{roleServer, roleSignet} {
 		for _, change := range fileChanges() {
@@ -413,23 +415,7 @@ func TestRefusalNamesAChangeJustBeforeThePreUpgradeCopy(t *testing.T) {
 					saved = crashLeftSaves(t, c, 3)
 				}
 				needsUpgrade(t, kind, func(int) {})
-				release := locktest.HoldWriteLock(t, db)
-				refused := make(chan error, 1)
-				go func() {
-					s, err := newServer(c, &syncBuffer{}, fastTiming)
-					if err == nil {
-						s.Close()
-					}
-					refused <- err
-				}()
-				eventually(t, 5*time.Second, "the upgrade waits for the write lock", inUpgrade)
-				change.do(t, db)
-				release()
-				err := <-refused
-				if err != nil && change.name == "WAL deleted" {
-					// The copy's own connection made a new WAL, so either word is true.
-					err = errors.New(strings.Replace(err.Error(), "log was replaced", "log was deleted", 1))
-				}
+				err := startChangedBeforeTheCopy(t, c, db, func() { change.do(t, db) })
 				if err == nil || err.Error() != want {
 					t.Errorf("the refusal:\n%v\nwant\n%s", err, want)
 				}
@@ -451,6 +437,237 @@ func TestRefusalNamesAChangeJustBeforeThePreUpgradeCopy(t *testing.T) {
 					holdsSaves(t, db, saved)
 				}
 			})
+		}
+	}
+}
+
+// startChangedBeforeTheCopy starts a server while another process holds db's
+// write lock, makes the change while db's upgrade waits for that lock, just
+// before the pre-upgrade copy, then releases it. It returns the start's
+// error. An upgrade can be another database's (server.db's runs before
+// upkeep.db's), so it waits for db's own first connection too, and fails
+// rather than make the change before that.
+func startChangedBeforeTheCopy(t *testing.T, c Config, db string, change func()) error {
+	t.Helper()
+	release := locktest.HoldWriteLock(t, db)
+	var opened atomic.Bool
+	t.Cleanup(sqlstore.SetBeforeConnect(func(path string) {
+		if path == db {
+			opened.Store(true)
+		}
+	}))
+	started := make(chan error, 1)
+	go func() {
+		s, err := newServer(c, &syncBuffer{}, fastTiming)
+		if err == nil {
+			err = s.Close()
+		}
+		started <- err
+	}()
+	eventually(t, 5*time.Second, "the upgrade waits for the write lock", func() bool { return opened.Load() && inUpgrade() })
+	if !opened.Load() {
+		t.Error("the change came before the database was opened")
+	}
+	change()
+	release()
+	return <-started
+}
+
+// crashLeftKeys leaves five client devices in server.db or upkeep.db as a
+// killed server does, only in the WAL, or, checkpointed, only in the file
+// beside a WAL that holds nothing. It returns their keys.
+func crashLeftKeys(t *testing.T, db string, checkpointed bool) []string {
+	t.Helper()
+	open := serverdb.Open
+	if gone(db) {
+		open = serverdb.Create
+	}
+	st, err := open(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"left-1", "left-2", "left-3", "left-4", "left-5"}
+	for _, key := range keys {
+		if _, err := st.DB.Writer.Exec("INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES ('a', ?, 'device')", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alone := 0
+	if checkpointed {
+		alone = len(keys)
+		if _, err := st.DB.Writer.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaveAsKilled(t, db, func() { st.Close() })
+	if n := keysIn(t, db, "", keys); n != alone {
+		t.Fatalf("the database file alone holds %d of the 5 keys, want %d", n, alone)
+	}
+	return keys
+}
+
+// keysIn counts which of keys the database holds, read from a copy with wal
+// as its WAL ("": none).
+func keysIn(t *testing.T, db, wal string, keys []string) int {
+	t.Helper()
+	got := deviceKeys(t, copied(t, db, wal), wal != "")
+	n := 0
+	for _, key := range keys {
+		if slices.Contains(got, key) {
+			n++
+		}
+	}
+	return n
+}
+
+// A database replaced just before its pre-upgrade copy opens, with its newest
+// saves only in the WAL a crash left (#505): the start is refused, the old
+// file and that WAL still give every save, and the new file is untouched. On
+// 4.1.0 the copy's own connection wrote the WAL into the new file and deleted
+// it, so none was left anywhere.
+func TestStartKeepsTheWALOfADatabaseReplacedBeforeItsCopy(t *testing.T) {
+	const replaced = " was replaced" + startedOver
+	for _, role := range []string{roleSignet, roleServer, roleUpkeep} {
+		t.Run(role, func(t *testing.T) {
+			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+			var db, want, other string
+			var count func(db, wal string) int
+			if role == roleSignet {
+				db, want = c.Signets[0].Database, "signet a's database"+replaced+saysStop+saysMayBe+saysNotYet
+				saved := crashLeftSaves(t, c, 5)
+				count = func(db, wal string) int {
+					got, n := recordBodies(t, copied(t, db, wal)), 0
+					for id, body := range saved {
+						if got[id] == body {
+							n++
+						}
+					}
+					return n
+				}
+				other = testfixture.NewServerSignet(t, "beta").Database
+				needsUpgrade(t, &signetdb.Kind, func(int) {})
+			} else {
+				db, want = c.ServerDB(), "server.db"+replaced+saysStop+saysMayBe+saysNotYet
+				if role == roleUpkeep {
+					db, want = c.UpkeepDB(), "upkeep.db"+replaced+saysUpkeep
+					crashLeftKeys(t, c.ServerDB(), true) // upgraded first, as in a real start
+				}
+				keys := crashLeftKeys(t, db, false)
+				count = func(db, wal string) int { return keysIn(t, db, wal, keys) }
+				other = filepath.Join(t.TempDir(), "other.db")
+				st, err := serverdb.Create(context.Background(), other)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.Close(); err != nil {
+					t.Fatal(err)
+				}
+				needsUpgrade(t, &serverdb.Kind, func(int) {})
+			}
+			if alone, both := count(db, ""), count(db, db+"-wal"); alone != 0 || both != 5 {
+				t.Fatalf("before: %d saves in the file alone, %d with its WAL, want 0 and 5", alone, both)
+			}
+			newFile, err := os.ReadFile(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := db + ".old"
+			err = startChangedBeforeTheCopy(t, c, db, func() {
+				must(t, os.Rename(db, old))
+				must(t, os.Rename(other, db))
+			})
+			if err == nil || err.Error() != want {
+				t.Errorf("the refusal:\n%v\nwant\n%s", err, want)
+			}
+			wal := db + "-wal"
+			if gone(wal) {
+				t.Error("the start deleted the old WAL")
+				wal = ""
+			}
+			if n := count(old, wal); n != 5 {
+				t.Errorf("the old file with its WAL holds %d of 5 saves", n)
+			}
+			if now, err := os.ReadFile(db); err != nil || !bytes.Equal(now, newFile) {
+				t.Errorf("the start changed the new file (%v)", err)
+			}
+			if left := copiesBeside(t, db); len(left) != 0 {
+				t.Errorf("the refused start left a copy: %v", left)
+			}
+		})
+	}
+}
+
+// upkeep.db's WAL or shared-memory file changed just before its pre-upgrade
+// copy: refused since #505, and the next start works with nobody doing
+// anything and loses no row, as the rulings on it require.
+func TestStartRefusedOverUpkeepSidecarsWorksTheNextTime(t *testing.T) {
+	replaceWAL := func(t *testing.T, db string, with []byte) {
+		must(t, os.WriteFile(db+"-new", with, 0600))
+		must(t, os.Rename(db+"-new", db+"-wal"))
+	}
+	for _, change := range []struct {
+		name, says string
+		inWAL      bool // the rows are only in the WAL
+		do         func(t *testing.T, db string)
+	}{
+		{"WAL deleted", "its write-ahead log was deleted", false, func(t *testing.T, db string) { must(t, os.Remove(db+"-wal")) }},
+		{"WAL replaced", "its write-ahead log was replaced", false, func(t *testing.T, db string) { replaceWAL(t, db, nil) }},
+		{"WAL replaced by a copy of itself", "its write-ahead log was replaced", true, func(t *testing.T, db string) {
+			wal, err := os.ReadFile(db + "-wal")
+			must(t, err)
+			replaceWAL(t, db, wal)
+		}},
+		{"shared-memory file deleted", "its shared-memory file was deleted", false, func(t *testing.T, db string) { must(t, os.Remove(db+"-shm")) }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+			db := c.UpkeepDB()
+			keys := crashLeftKeys(t, db, !change.inWAL)
+			crashLeftKeys(t, c.ServerDB(), true) // upgraded first, as in a real start
+			needsUpgrade(t, &serverdb.Kind, func(int) {})
+			err := startChangedBeforeTheCopy(t, c, db, func() { change.do(t, db) })
+			if want := "upkeep.db: " + change.says + startedOver + saysKept; err == nil || err.Error() != want {
+				t.Errorf("the refusal:\n%v\nwant\n%s", err, want)
+			}
+			if left := copiesBeside(t, db); len(left) != 0 {
+				t.Errorf("the refused start left a copy: %v", left)
+			}
+			startsAgain(t, c)
+			if n := keysIn(t, db, "", keys); n != len(keys) {
+				t.Errorf("after the next start upkeep.db holds %d of %d rows", n, len(keys))
+			}
+			if made := copiesBeside(t, db); len(made) != 1 {
+				t.Errorf("pre-upgrade copies after the next start: %v, want one", made)
+			}
+			sound(t, db, false)
+		})
+	}
+}
+
+// An ordinary start after a crash, with every database's newest rows only in
+// its WAL: it succeeds, and each database and its pre-upgrade copy hold them
+// all (#505).
+func TestStartAfterACrashKeepsEverySaveAsItUpgrades(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	signet := c.Signets[0].Database
+	saved := crashLeftSaves(t, c, 5)
+	keys := crashLeftKeys(t, c.ServerDB(), false)
+	crashLeftKeys(t, c.UpkeepDB(), false)
+	needsUpgrade(t, &serverdb.Kind, func(int) {})
+	needsUpgrade(t, &signetdb.Kind, func(int) {})
+	startsAgain(t, c)
+	for _, db := range []string{signet, c.ServerDB(), c.UpkeepDB()} {
+		copies := copiesBeside(t, db)
+		if len(copies) != 1 {
+			t.Fatalf("pre-upgrade copies of %s: %v, want one", filepath.Base(db), copies)
+		}
+		for _, file := range []string{db, copies[0]} {
+			if db == signet {
+				holdsSaves(t, file, saved)
+			} else if n := keysIn(t, file, "", keys); n != len(keys) {
+				t.Errorf("%s holds %d of %d rows", filepath.Base(file), n, len(keys))
+			}
+			sound(t, file, false)
 		}
 	}
 }
@@ -541,6 +758,18 @@ func TestRefusalSparesStartsThatWork(t *testing.T) {
 		st.Close()
 		needsUpgrade(t, &signetdb.Kind, once(func() { must(t, os.Rename(other, c.ServerDB())) }))
 		startsAgain(t, c)
+	})
+	t.Run("upkeep.db moved aside while stopped", func(t *testing.T) {
+		c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+		db := c.UpkeepDB()
+		keys := crashLeftKeys(t, db, false)
+		for _, suffix := range []string{"", "-wal"} {
+			must(t, os.Rename(db+suffix, db+".old"+suffix))
+		}
+		startsAgain(t, c)
+		if n := keysIn(t, db, "", keys); n != 0 {
+			t.Errorf("the new upkeep.db holds %d of the old one's rows", n)
+		}
 	})
 	t.Run("a crash-left WAL deleted before the first open", func(t *testing.T) {
 		c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))

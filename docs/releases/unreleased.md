@@ -64,5 +64,28 @@ that database and every change
 - The running server's advice for a changed `-wal` or `-shm` now says that a clean
   stop can't keep the saves if another program still has the database open.
 
-A start refused before is still refused, and one that worked still works. No
-schema or stored data changes.
+A start refused before is still refused, and one that worked still works, except
+for the `upkeep.db` changes in the next section. No schema or stored data changes.
+
+## A database replaced before its pre-upgrade copy no longer uses up the old WAL
+
+When a start upgrades a database, it first makes a copy. If the file was replaced
+while that start waited for another program's write lock, the copy wrote the old
+file's `-wal` into the new file and deleted it. Saves that were only in that `-wal`
+were lost, and the new file could be damaged. The start is now refused, the old
+file with its `-wal` keeps those saves, and the new file is unchanged
+([#505](https://github.com/acoz-labs/mandalore/issues/505)). This covers
+`signet.db`, `server.db` and `upkeep.db`.
+
+- **Stop the server after such a refusal.** The next start on the new file still uses
+  up the old `-wal`, and a service manager can make that start within seconds
+  ([#506](https://github.com/acoz-labs/mandalore/issues/506)).
+- **Still open:** a file replaced in the instant the server opens it can still cost
+  the `-wal` and the saves that were only there. This release doesn't make that less
+  likely (#506).
+- **`upkeep.db`:** a start is now refused when its file is replaced, or its `-wal` or
+  `-shm` is deleted or replaced, just before its copy. Most of these were served
+  before. If only the `-wal` or `-shm` changed, the next start works with nothing to
+  do. If the file was replaced, follow the error.
+
+No schema or stored data changes.
