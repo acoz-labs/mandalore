@@ -42,7 +42,10 @@ The refusal now reads "cannot prepare the spool"; it gets the #501 wording.
 - **When:** once, for all three kinds of database, before the start's first open.
 - **What:** the whole `-wal`, if it holds more than its 32-byte header. Mode 0600,
   written under a temporary name, synced, then linked to its final name, never over
-  an existing file. A `-wal` identical to a copy already there isn't copied again.
+  an existing file. A `-wal` identical to a copy already there isn't copied again. If the
+  file now counts as replaced, that copy is renamed to `replaced` with this start's time:
+  the start that made it may have been refused over another database (reviewer: 0 of 9
+  without it, 9 of 9 with it).
 - **Name:** `signet.db.KIND-wal.START.file-INODE-BIRTH`. KIND is `crash`, `unsure` or
   `replaced` (section 3), START the start's time to the millisecond, and INODE and BIRTH
   the database file it goes with: the recorded file, if the one at the path has replaced
@@ -60,9 +63,10 @@ The refusal now reads "cannot prepare the spool"; it gets the #501 wording.
 - **If the `-wal` changes during the copy:** the start reads its header, copies up to the size
   it had then, and reads the header again. The same header means the copy is kept, however
   much the `-wal` grew; every earlier save was there in 134 of 134 copies (reviewer). A
-  changed header means SQLite began the `-wal` anew, after moving its saves into the old
-  file; the start copies again, three times at most. If it never settles, none is kept and
-  the log says that another program was writing.
+  changed header means SQLite began the `-wal` anew, after moving its saves into whichever
+  file that program has open; the start copies again, three times at most. If it never
+  settles, none is kept. The log says that another program was writing and that the old
+  saves may be lost.
 
 **Cost.** A copy with a full disk sync took about 10 ms for 4 and 8 MB, 50 ms for 64 MB and
 0.2 s for 512 MB. A `-wal` is normally 4 to 8 MB. It needs that much disk space again.
@@ -94,14 +98,17 @@ number, which changes when a volume is attached again. It is written:
 - before the first open, if there is none;
 - when a start is refused because the database file changed: the old file, and the `-wal`
   the server held;
-- when a start finds the file replaced: the new file, after the copies and **before the
-  first open**. SQLite can go on using the same `-wal` file for the new database, so a later
-  start must not take that for the old file's.
+- when a start finds the file replaced: the new file, **just before that database's own first
+  open**. If the start is refused over another database before that, the next one still sees
+  the replacement and retries a copy that failed. SQLite can go on using the same `-wal`
+  file for the new database, so a later start must not take that for the old file's.
 
 **The file counts as replaced** when another database file is at the path and the recorded
-`-wal` is beside it, and that file has no copy yet (see [What happens to the new
-file](#what-happens-to-the-new-file)). It also does when the file changes between a start's
-check and arming, whether or not that start is refused.
+`-wal` is beside it, unless that file has a copy made after the record was last written (see
+[What happens to the new file](#what-happens-to-the-new-file)): then an earlier start found
+it and couldn't write the record. An older copy doesn't count, so the same backup moved in
+a second time, after the old file was back, is seen again. The file also counts as replaced
+when it changes between a start's check and arming, whether or not that start is refused.
 
 | What the start finds | Copies kept | Notice |
 |---|---|---|
@@ -115,7 +122,8 @@ check and arming, whether or not that start is refused.
   11 and 12, and number 6 held the old saves. **At the cap of 5 files,** a sixth file's copy
   is still made, but it is only one of the newest 3, so three more crashes push it out. The
   log says so. Files are told apart by inode alone where there is no birth time.
-- **An ordinary crash's copy is never offered as the old file's.** It may be outdated: in the
+- **An ordinary crash's copy is never offered as the old file's**, unless the `-wal` at the path
+  is still identical to it. It may be outdated: in the
   review, 20 saves, a crash, 200 more, a clean stop and a refusal ended at 20 of 220 that
   way. A copy is `replaced` only if the start that found the replacement made it, or the
   start during which it happened; that start renames its own copy.
@@ -165,7 +173,7 @@ running `upkeep changes`, `server status`, `adopt list`, `signet check` or
 - **To use the old file,** find its log: the `-wal` that moved with it; else the newest
   `replaced` copy with its number; else the `-wal` that was at the path. On copies, compare
   the old file alone with the old file plus that log. Use the one that passes the integrity
-  check and has the later saves. If there is no such log, the old file goes back alone.
+  check and has the later saves; if both show the same, the old file alone. If there is no such log, the old file goes back alone.
 - **To use the new file,** copy its copy to the path, alone. Copied, not moved, so the good
   one stays.
 
@@ -185,10 +193,9 @@ So when the file counts as replaced and a non-empty `-wal` is beside it, the sta
 the database file as well, before opening it: `signet.db.new-file.START.file-INODE-BIRTH`.
 Mode, space check, 30 days and "a failed copy doesn't stop the start" are as for the `-wal`.
 
-- **One copy per replacing file**, made after the `-wal`'s so that it can't use up its space.
+- **One copy per replacement**, made after the `-wal`'s so that it can't use up its space.
   Its own inode and birth time are in the name, and applying a `-wal` changes neither. A
-  start that finds a copy with that name part makes no other, whatever the record says by
-  then. So a damaged file is never copied after the good one, and the first copy is never
+  start that finds such a copy, made after the record was last written, makes no other. So a damaged file is never copied after the good one, and the first copy is never
   overwritten. The record names the new file from then on, so later crashes are ordinary;
   the notice still stands.
 - **If the record can't be written,** that copy still shows the next start that the file isn't
@@ -198,7 +205,10 @@ Mode, space check, 30 days and "a failed copy doesn't stop the start" are as for
   `-wal` is copied, but the new file isn't and there is no notice.
 - **A refused start in between:** a file replaced during a start is copied by the next
   start, before that one opens it.
-- **At most 5** in 30 days, for five different replacing files.
+- **How ruling 3 is read:** its "one copy per replacing file" means one per replacement. Its
+  reason was that restarts after a refusal must not make a second copy or overwrite the
+  first, and that holds. The same backup moved in again later is a new replacement.
+- **At most 5** in 30 days.
 - **Not copied:** a file that replaces another between a start's check and its open, if
   that same start then changes it. The old saves are still in the `-wal` copy.
 - **Safe for locks (#450).** Closing a file drops only this process's locks on it. The
@@ -292,6 +302,9 @@ contract; I agree with it and won't run the same breaks.
 - **A record that can't be written** after a refusal: no later `-wal` gets the old file's
   number, and a changed file is never kept as the untouched new one.
 - **A refusal with an empty `-wal`,** for `server.db`: the next start still shows a notice.
+- **An identical copy from an earlier start,** refused over another database: it becomes
+  `replaced`, and the steps give every save back.
+- **The same backup moved in twice,** with the old file served in between: found both times.
 - **Expiry** without a restart.
 - **A `-wal` written during the copy:** grown, begun anew once, and never settling. The new file
   written during its copy.
