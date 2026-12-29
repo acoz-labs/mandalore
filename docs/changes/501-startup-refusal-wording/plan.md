@@ -81,9 +81,13 @@ The other databases and cases:
   server was starting, so it didn't start. It holds only the server's own
   bookkeeping, which a new one rebuilds. Move what is left of it aside, with its
   -wal and -shm, then start again." It isn't backed up, so no backup is mentioned.
-- **`mandalore adopt`:** the same texts with "while this command was opening it, so
-  it stopped" in place of the words about the server starting. It doesn't say that
-  nothing changed, as its open may have upgraded the database.
+- **`mandalore adopt`:** the cause, then one next step for every change, as a
+  server may be running: "signet a's database was deleted while this command was
+  opening it, so it stopped. Don't run it again yet. If the server is running,
+  don't stop it or move any file: wait two minutes, then run mandalore server
+  status and follow its advice. If the server is stopped, don't start it until you
+  have followed docs/server.md." It makes no claim about saves, and doesn't say
+  that nothing changed, as its open may have upgraded the database.
 
 `mandalore backup restore` takes a signet's slug or `server`, so a backup can be
 restored for `signet.db` and `server.db`.
@@ -123,6 +127,9 @@ unless-stopped` does the same. Measured on `main` with saves only in the -wal:
 
 ### Recovery steps for `docs/server.md`
 
+The section starts by saying that these steps are for a stopped server. Beside a
+running one, `mandalore server status` gives the advice instead.
+
 1. Stop the service, so nothing restarts the server. For the installed agent:
    `launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server`, or its own label;
    for Docker, `docker stop --timeout 60`. Close every program using the database.
@@ -145,7 +152,8 @@ unless-stopped` does the same. Measured on `main` with saves only in the -wal:
    the path.
 5. Start the service.
 
-The comparison uses `sqlite3` read-only, on copies. A copy that
+The comparison uses `sqlite3` read-only, on copies in a folder you can write to. A
+copy that
 has no -wal gets an empty one first, as macOS's `sqlite3 -readonly` can't open it
 otherwise; `touch` leaves an existing -wal as it is. For `signet.db`, it prints the
 integrity check, then how many saves there are and when the newest was made (UTC):
@@ -168,6 +176,9 @@ sqlite3 -readonly COPY "PRAGMA integrity_check;
     (SELECT count(*) FROM installations), (SELECT count(*) FROM client_devices),
     (SELECT datetime(max(last_used)/1000000000,'unixepoch') FROM installations)"
 ```
+
+Also run it on the old file without a -wal. If that shows more, the -wal isn't its
+own: use the old file without it.
 
 - **Has the server started since?** Under a service that restarts it, assume so
   unless its log shows otherwise: the refusal is the last line, with no earlier
@@ -271,7 +282,9 @@ and returns.
   in the recovery tests that compare, when `sqlite3` is installed.
 - **Wording.** A test covers every mix of file and change, the exception at start
   and in the running server's advice, and that `adopt` never says "while the
-  server was starting".
+  server was starting"; and that for every change `adopt` tells the reader to check
+  the running server first, and never says that saves are kept or to move, restore
+  or put back a file.
 - **Planted breaks.** The reviewer's 20 are the target. I remove each fix in turn
   to show its test fails.
 - **Independent check:** the outside-process WAL deletion against the built
@@ -296,6 +309,9 @@ and returns.
   isn't refused.
 - `signet.db` deleted or moved between two of startup's opens, with no connection
   live, keeps its plain error. It claims nothing about saves.
+- `mandalore server status` can say ok for up to a minute after a replaced
+  database, a replaced WAL or a deleted -shm, because only the server's own check,
+  once a minute, notices those. Hence the two-minute wait in `adopt`'s message.
 - A `server.db` or `upkeep.db` swapped before the server opens it goes unnoticed
   (declined in #480). An older copy of the same `signet.db` is #502.
 
