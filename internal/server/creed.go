@@ -588,8 +588,8 @@ func (s *signet) startNotices(ctx context.Context, c Client, in ContextInput) (o
 			case serverdb.HealthWarn:
 				warn = append(warn, r.Check)
 				// A last write notice ends with the write still missing, so it
-				// never "recovers" (#502).
-				if r.Check != taskLastWrite {
+				// never "recovers" (#502). Neither does a leftover log's.
+				if r.Check != taskLastWrite && r.Check != taskLeftover {
 					warnChecks = append(warnChecks, check)
 				}
 			default:

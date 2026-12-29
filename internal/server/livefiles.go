@@ -162,7 +162,9 @@ func (s *Server) liveDBs() []liveDB {
 // first check.
 func (s *Server) armFiles(ctx context.Context) {
 	for _, l := range s.liveDBs() {
-		switch err := l.db.Arm(ctx); {
+		err := l.db.Arm(ctx)
+		s.leftoverArmed(l, err)
+		switch {
 		case err == nil:
 		case errors.Is(err, sqlstore.ErrFilesChanged):
 			s.log.Printf("%s: %s: its files changed before the server could check them; its database files check fails", l.scope, l.role)

@@ -174,6 +174,7 @@ func (s *Server) tasks() []upkeep.Task {
 		add(taskAdoptionSources, slug, time.Minute, false, func(context.Context) *upkeep.Result { return s.adoptionHealth(g, store) })
 		add(taskDatabaseFiles, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, slug) })
 		add(taskLastWrite, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.lastWriteHealth(ctx, g) })
+		add(taskLeftover, slug, hourly, false, func(context.Context) *upkeep.Result { return s.leftoverHealth(slug) })
 		path := g.config.Database
 		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
 			if s.filesChanged(slug) {
@@ -236,6 +237,7 @@ func (s *Server) tasks() []upkeep.Task {
 	}
 	add("disk space", server, hourly, false, func(context.Context) *upkeep.Result { return s.diskHealth() })
 	add(taskDatabaseFiles, server, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, server) })
+	add(taskLeftover, server, hourly, false, func(context.Context) *upkeep.Result { return s.leftoverHealth(roleServer, roleUpkeep) })
 	add("embedder", server, time.Minute, false, func(ctx context.Context) *upkeep.Result {
 		r := embedderHealth(s.embed.Status(), s.now(), s.embedBacklog(ctx), s.unembeddableCount())
 		r.Message += s.gateHealth()

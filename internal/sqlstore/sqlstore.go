@@ -135,6 +135,16 @@ func (d *DB) pool(dsn string) *sql.DB {
 	return sql.OpenDB(guard{d: d, dsn: dsn})
 }
 
+// Guarded opens a pool of one connection on d's file for the backup shipper,
+// with its own settings, through the same guard: opened by path alone after
+// the database was replaced, it would write the server's WAL into the new
+// file and delete the WAL as it closed (#506).
+func (d *DB) Guarded(dsn string) *sql.DB {
+	db := d.pool(dsn)
+	db.SetMaxOpenConns(1)
+	return db
+}
+
 // sqliteDriver is the driver registered as "sqlite".
 var sqliteDriver = func() driver.Driver {
 	db, err := sql.Open("sqlite", "")
@@ -320,6 +330,9 @@ func regularFile(path string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("database path must be a regular file, not a link")
+	}
+	if info.Size() == 0 { // opening one makes SQLite delete the -wal beside it (#506)
+		return fmt.Errorf("%w: the file is empty", ErrNotDatabase)
 	}
 	return nil
 }

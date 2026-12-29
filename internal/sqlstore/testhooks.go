@@ -40,6 +40,10 @@ var driverOpen = func(dsn string) (driver.Conn, error) { return sqliteDriver.Ope
 // than "not found".
 var lstatFile = lstatID
 
+// duringCopy, for tests, runs in each try at a copy of a leftover file, once
+// it is written and before the source is looked at again.
+var duringCopy func(name string)
+
 // afterFailedOpenAt is SetAfterFailedOpen's hook.
 var afterFailedOpenAt func(path string, err error)
 
@@ -50,4 +54,12 @@ var afterFailedOpenAt func(path string, err error)
 func SetAfterFailedOpen(f func(path string, err error)) (restore func()) {
 	afterFailedOpenAt = f
 	return func() { afterFailedOpenAt = nil }
+}
+
+// FailLeftoverCopies makes every copy of a leftover file fail, as a full disk
+// does, until restore is called.
+func FailLeftoverCopies() (restore func()) {
+	was := freeSpace
+	freeSpace = func(string) (uint64, error) { return 0, nil }
+	return func() { freeSpace = was }
 }
