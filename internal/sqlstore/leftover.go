@@ -335,7 +335,8 @@ func (l *Leftover) Armed() error {
 	// This file is served from here on, so a copy of its log falls behind it.
 	for _, c := range ofKind(l.copies(), copyReplaced) {
 		if c.file.is(file) {
-			os.Rename(c.name, strings.Replace(c.name, "."+copyReplaced+".", "."+copyUnsure+".", 1))
+			dir, name := filepath.Split(c.name)
+			os.Rename(c.name, filepath.Join(dir, strings.Replace(name, "."+copyReplaced+".", "."+copyUnsure+".", 1)))
 		}
 	}
 	wal, _ := fileNumber(l.path + "-wal")
@@ -451,7 +452,8 @@ func (l *Leftover) Expire(now time.Time) {
 	dir, base := filepath.Split(l.path)
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), copyTemp(base)) {
+		digits, ours := strings.CutPrefix(e.Name(), copyTemp(base))
+		if !ours || digits == "" || strings.Trim(digits, "0123456789") != "" {
 			continue
 		}
 		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > time.Hour {

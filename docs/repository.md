@@ -303,6 +303,11 @@ Document any required deviation in `docs/development.md`.
   it split `^TestR` (222.7 s) from the last step, which that left at 111.2 s, and named
   them `TestUnenrolled…` to run there: 254.4 s, with `^Test[D-K]` at 222.6 s, at load
   averages of 2 to 4.
+  #506 split `internal/server`'s step in eight. Its `TestWAL…` tests still took the last
+  one to 512.3 s at a load average near 3: a race-built process sleeps 1 s as it exits,
+  and `locktest` starts one for each copy of a live database. With that sleep off in the
+  child (`GORACE=atexit_sleep_ms=0`) the step took 273.4 s, with the same tests. Look for
+  such waits before splitting: a CPU profile with far fewer samples than seconds shows one.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.

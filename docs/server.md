@@ -1851,6 +1851,7 @@ What the copies don't cover:
 - A file replaced before this version's first start, or on a filesystem with no birth
   times. The log is kept as `unsure-wal`, but nothing warns you. If you know that
   happened, that copy is the replaced file's log: compare it with that file as above.
+- A clock that jumps ahead by weeks: the copies then count as expired and are deleted.
 
 The warning ends when the replaced file is back, or its copies are moved away or
 expire: at the next hourly check, or at a start. With no log to copy it ends after 7

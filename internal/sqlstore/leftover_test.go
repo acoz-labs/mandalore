@@ -562,11 +562,18 @@ func TestLeftoverExpires(t *testing.T) {
 	if _, err := os.Stat(partial); err != nil {
 		t.Error("a copy being made was removed")
 	}
-	r.must(os.Chtimes(partial, r.now, r.now.Add(-2*time.Hour)))
+	notes := filepath.Join(filepath.Dir(r.db), copyTemp("signet.db")+"my-notes.txt")
+	r.put(notes, "someone's own")
+	for _, f := range []string{partial, notes} {
+		r.must(os.Chtimes(f, r.now, r.now.Add(-2*time.Hour)))
+	}
 	l.Expire(r.now.Add(crashAge - 2*time.Minute))
 	r.wantKept(copyCrash, copyNewFile, copyReplaced)
 	if _, err := os.Stat(partial); err == nil {
 		t.Error("a killed copy's file stayed")
+	}
+	if r.read(notes) != "someone's own" {
+		t.Error("a file that isn't ours changed")
 	}
 	l.Expire(r.now.Add(crashAge))
 	r.wantKept(copyNewFile, copyReplaced)
@@ -608,6 +615,11 @@ func TestLeftoverBesideAnEmptyDatabase(t *testing.T) {
 // it: it is no longer offered, whatever replaces the file later.
 func TestLeftoverCopyOfAFileServedAgain(t *testing.T) {
 	r := newPairRig(t)
+	// The folder's own name may look like a copy's.
+	dir := filepath.Join(filepath.Dir(r.db), "my."+copyReplaced+".folder")
+	r.must(os.Mkdir(dir, 0700))
+	r.must(os.Rename(r.db, filepath.Join(dir, "signet.db")))
+	r.db = filepath.Join(dir, "signet.db")
 	r.serve()
 	l, _ := r.keep()
 	r.must(l.Opening())
@@ -734,5 +746,35 @@ func TestLeftoverNewFileNeverCopied(t *testing.T) {
 	l, _ := r.keep()
 	if s := l.Standing(r.now); s == nil || !s.Copy || s.NewFile || !s.NoNewFile {
 		t.Errorf("the notice: %+v", s)
+	}
+}
+
+// The new file's copy fails once and works at the next start, at a plain retry
+// or once a start has opened that file and a second one was moved in: the
+// notice offers the copy and no longer says there is none.
+func TestLeftoverNewFileCopiedAtTheRetry(t *testing.T) {
+	for _, opened := range []bool{false, true} {
+		r := newPairRig(t)
+		r.serve()
+		r.replace("the only backup")
+		n := 0
+		duringCopy = func(name string) {
+			if n++; strings.Contains(name, copyNewFile) {
+				r.put(r.db, fmt.Sprintf("%-60d", n))
+			}
+		}
+		l, _ := r.keep()
+		duringCopy = nil
+		if s := l.Standing(r.now); s == nil || !s.NoNewFile {
+			t.Fatalf("opened %v: the first start's notice: %+v", opened, s)
+		}
+		if opened {
+			r.must(l.Opening()) // records the notice
+			r.replace("a second backup")
+		}
+		l, _ = r.keep()
+		if s := l.Standing(r.now); s == nil || !s.Copy || !s.NewFile || s.NoNewFile {
+			t.Errorf("opened %v: the notice after the retry: %+v", opened, s)
+		}
 	}
 }

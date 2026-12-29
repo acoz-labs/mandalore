@@ -81,6 +81,13 @@ func Child(t *testing.T) {
 	fmt.Println(marker + out)
 }
 
+// childEnv is the child's environment. A race-built process sleeps a second
+// as it exits, which a test that copies many times pays each time (#506).
+func childEnv(op string, args []byte) []string {
+	return append(os.Environ(), opEnv+"="+op, argsEnv+"="+string(args),
+		"GORACE="+strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+}
+
 func run(t *testing.T, op string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLockChild$", "-test.count=1")
@@ -88,7 +95,7 @@ func run(t *testing.T, op string, args ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = append(os.Environ(), opEnv+"="+op, argsEnv+"="+string(raw))
+	cmd.Env = childEnv(op, raw)
 	raw, err = cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("locktest %s: %v\n%s", op, err, raw)
@@ -155,7 +162,7 @@ func HoldWriteLock(t *testing.T, database string) (release func()) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLockChild$", "-test.count=1")
-	cmd.Env = append(os.Environ(), opEnv+"=writelock", argsEnv+"="+string(raw))
+	cmd.Env = childEnv("writelock", raw)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
