@@ -530,9 +530,10 @@ func TestLeftoverFailedCopy(t *testing.T) {
 	freeSpace = func(string) (uint64, error) { return 2*uint64(len(r.read(r.db+"-wal"))) - 1, nil }
 	check("a full disk")
 	freeSpace = free
-	r.must(os.Mkdir(NewLeftover(r.db, "", r.now.Add(time.Minute)).name(copyCrash, number(t, r.db)), 0700))
-	if _, logs := r.keep(); !strings.HasPrefix(logs, "no copy") {
-		t.Errorf("a folder at the copy's path: %q", logs)
+	taken := NewLeftover(r.db, "", r.now.Add(time.Minute)).name(copyCrash, number(t, r.db))
+	r.put(taken, "another start's copy")
+	if _, logs := r.keep(); !strings.HasPrefix(logs, "no copy") || r.read(taken) != "another start's copy" {
+		t.Errorf("a file at the copy's path: %q, now %q", logs, r.read(taken))
 	}
 	if os.Getuid() != 0 {
 		r2 := newPairRig(t)
@@ -693,5 +694,45 @@ func TestLeftoverCrashCopyBecomesUnsure(t *testing.T) {
 	r.wantKept(copyUnsure)
 	if c := r.copiesOf(copyUnsure)[0]; c.file != id {
 		t.Errorf("named for %+v", c.file)
+	}
+}
+
+// Linux gives a deleted file's inode to the next one, so the birth time tells
+// them apart; without one nothing is told.
+func TestLeftoverReusedInode(t *testing.T) {
+	a, b, unknown := FileNumber{7, 100}, FileNumber{7, 200}, FileNumber{7, 0}
+	if !a.is(a) || a.is(b) || !a.isNot(b) || unknown.is(unknown) || unknown.isNot(a) || a.isNot(unknown) {
+		t.Error("files are told apart wrongly")
+	}
+	r := newPairRig(t)
+	r.serve()
+	id := number(t, r.db)
+	raw := r.read(r.record)
+	was := strings.Replace(raw, fmt.Sprint(id.Born), fmt.Sprint(id.Born-1), 1)
+	if was == raw {
+		t.Fatalf("the record: %s", raw)
+	}
+	r.put(r.record, was) // the recorded file had this inode, and is gone
+	r.keep()
+	r.wantKept(copyNewFile, copyReplaced)
+}
+
+// The new file's copy fails at every try: the notice says so, though the old
+// log was copied by an earlier one.
+func TestLeftoverNewFileNeverCopied(t *testing.T) {
+	r := newPairRig(t)
+	r.serve()
+	r.replace("the only backup")
+	defer func() { duringCopy = nil }()
+	n := 0
+	duringCopy = func(name string) {
+		if n++; strings.Contains(name, copyNewFile) {
+			r.put(r.db, fmt.Sprintf("%-60d", n))
+		}
+	}
+	r.keep() // refused over another database
+	l, _ := r.keep()
+	if s := l.Standing(r.now); s == nil || !s.Copy || s.NewFile || !s.NoNewFile {
+		t.Errorf("the notice: %+v", s)
 	}
 }

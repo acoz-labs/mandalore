@@ -1823,8 +1823,10 @@ above](#a-start-refused-because-a-databases-files-changed). Move the file at the
 aside with its `-wal` and `-shm`. Then:
 
 - **To use the replaced file**, find its log: the `-wal` that moved with it, or else
-  the newest `replaced-wal` copy with its number, or else the `-wal` that was at the
-  path. On copies, compare the file alone with the file plus that log, using [the
+  the newest `replaced-wal` copy with its number. The `-wal` that was at the path is
+  its log only if the server hasn't started since the refusal; after that it is the
+  new file's, and can bring back a client you revoked. If the warning says the log
+  held nothing, there is none. On copies, compare the file alone with the file plus that log, using [the
   commands above](#a-start-refused-because-a-databases-files-changed). For
   `signet.db`, use the pair if it passes the integrity check and shows more. If both
   show the same, use the file alone. For `server.db`, use the pair whenever it passes
@@ -1837,7 +1839,8 @@ aside with its `-wal` and `-shm`. Then:
 included, it can hide later saves, and the integrity check still says ok. Never use
 a `crash-wal` or `unsure-wal` copy this way: it can be older than saves the file
 already has. That is why a `replaced-wal` becomes an `unsure-wal` once its file is
-back and served.
+back and served. If you put the file back without its log by mistake, stop the
+server at once: that copy is still its log as long as nothing was saved since.
 
 What the copies don't cover:
 

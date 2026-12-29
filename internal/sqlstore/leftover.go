@@ -394,6 +394,7 @@ type Replaced struct {
 func (l *Leftover) Standing(now time.Time) *Replaced {
 	current, _ := fileNumber(l.path)
 	var r *Replaced
+	var old FileNumber // the file r tells of
 	copies := l.copies()
 	for _, c := range ofKind(copies, copyReplaced) {
 		if c.file.is(current) || expired(c, now) {
@@ -403,6 +404,7 @@ func (l *Leftover) Standing(now time.Time) *Replaced {
 		if r != nil {
 			n = r.Earlier + 1
 		}
+		old = c.file
 		r = &Replaced{Inode: c.file.Inode, At: c.start, Until: c.start.Add(otherAge), Copy: true, Earlier: n}
 	}
 	rec := readLeftRecord(l.record)
@@ -419,12 +421,13 @@ func (l *Leftover) Standing(now time.Time) *Replaced {
 				earlier = r.Earlier + 1
 			}
 			r = &Replaced{Inode: n.Old.Inode, At: at, Until: at.Add(noticeAge), Empty: n.Empty, NoNewFile: n.NoNewFile, Earlier: earlier}
-		case r != nil && r.At.Equal(at):
+		case r != nil && n.Old == old: // perhaps a later try than the copy's
 			r.NoNewFile = n.NoNewFile
 		}
 	}
 	if r != nil {
 		r.NewFile = slices.ContainsFunc(copies, func(c leftCopy) bool { return c.kind == copyNewFile && !c.start.Before(r.At) })
+		r.NoNewFile = r.NoNewFile && !r.NewFile
 	}
 	return r
 }

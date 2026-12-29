@@ -175,7 +175,9 @@ running `upkeep changes`, `server status`, `adopt list`, `signet check` or
 `signet export` (#514). Move the file at the path aside with its `-wal` and `-shm`, then:
 
 - **To use the old file,** find its log: the `-wal` that moved with it; else the newest
-  `replaced` copy with its number; else the `-wal` that was at the path. On copies, compare
+  `replaced` copy with its number; else, only if no start followed the refusal, the
+  `-wal` that was at the path: after a start it is the new file's, and can bring back a
+  revoked client (reviewer). If the notice says the log held nothing, there is none. On copies, compare
   the old file alone with the old file plus that log. Use the one that passes the integrity
   check and has the later saves; if both show the same, the old file alone.
   For `server.db`, the pair whenever it passes the check, as a revoked client is a deleted

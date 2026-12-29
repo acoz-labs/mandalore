@@ -525,6 +525,25 @@ func TestWALCopiedBeforeAnyOpen(t *testing.T) {
 	r.run(3)
 	dbs := []string{r.c.ServerDB(), r.c.UpkeepDB(), r.db}
 	looked := false
+	write := func(s *Server) { // so each database's -wal holds something
+		for _, db := range []*sqlstore.DB{s.state.DB, s.upkeep.DB} {
+			_, err := db.Writer.Exec("INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES ('a', hex(randomblob(8)), 'device')")
+			must(t, err)
+		}
+	}
+	s, stop := r.start()
+	r.save(s, 1)
+	write(s)
+	r.kill(stop)
+	for _, f := range r.copiesOf("*") {
+		must(t, os.Remove(f))
+	}
+	for _, db := range dbs[:2] {
+		found, _ := filepath.Glob(db + ".crash-wal.*")
+		for _, f := range found {
+			must(t, os.Remove(f))
+		}
+	}
 	restore := sqlstore.SetBeforeConnect(func(string) {
 		if looked {
 			return
@@ -536,19 +555,22 @@ func TestWALCopiedBeforeAnyOpen(t *testing.T) {
 			}
 		}
 	})
-	r.run(1)
+	s, stop = r.start()
 	restore()
+	r.save(s, 1)
+	write(s)
+	r.kill(stop)
 	if !looked {
 		t.Fatal("no open was seen")
 	}
 	defer sqlstore.FailLeftoverCopies()()
-	_, stop := r.start()
+	_, stop = r.start()
 	if n := strings.Count(r.log.String(), "no copy of its write-ahead log kept: too little free space"); n != 3 || strings.Contains(r.log.String(), "warning") {
 		t.Errorf("%d failures logged:\n%s", n, r.log)
 	}
 	stop()
-	if n := r.holds(r.db, ""); n != 4 {
-		t.Errorf("%d of 4 saves", n)
+	if n := r.holds(r.db, ""); n != 5 {
+		t.Errorf("%d of 5 saves", n)
 	}
 	if n := len(r.copiesOf("*")); n != 1 {
 		t.Errorf("%d copies, want the older one", n)
@@ -673,5 +695,31 @@ func TestWALNoticeAtASessionStart(t *testing.T) {
 	must(t, s.upkeep.SetHealth(t.Context(), "a", taskLeftover, h.State, h.Message, time.Now().UnixNano()))
 	if got := lines(); h.State != serverdb.HealthOK || strings.Contains(got, taskLeftover) {
 		t.Errorf("%s; the session start says: %s", h.State, got)
+	}
+}
+
+// A replacement's record is written at that database's own open: a start
+// refused over server.db before that leaves a signet's as it was.
+func TestWALRecordWaitsForTheSignetsOpen(t *testing.T) {
+	r := newWALRig(t, roleSignet)
+	r.run(3)
+	record := filepath.Join(r.c.StateDir, "leftover-signet-a.json")
+	was, err := os.ReadFile(record)
+	must(t, err)
+	must(t, os.Rename(r.db, filepath.Join(t.TempDir(), "old.db")))
+	must(t, os.Rename(r.pristine, r.db))
+	server := newWALRig(t, roleServer).another()
+	needsUpgrade(t, &serverdb.Kind, once(func() {
+		must(t, os.Rename(r.c.ServerDB(), filepath.Join(t.TempDir(), "server.db")))
+		must(t, os.Rename(server, r.c.ServerDB()))
+	}))
+	if got := refusedStart(t, r.c); !strings.HasPrefix(got, "server.db was replaced") {
+		t.Fatalf("the refusal: %s", got)
+	}
+	if now, err := os.ReadFile(record); err != nil || !bytes.Equal(now, was) {
+		t.Errorf("the record changed before the signet was opened (%v)", err)
+	}
+	if len(r.copiesOf("replaced-wal")) != 1 || len(r.copiesOf("new-file")) != 1 {
+		t.Errorf("kept %v", r.copiesOf("*"))
 	}
 }
