@@ -148,7 +148,7 @@ opened the changed files, so its status can say ok.
    with more. That rule is for `signet.db` only: in `server.db` a revoked client is a
    deleted row, so the old file with its own -wal comes first. The file now at the
    path may hold saves that are nowhere else, or be a mix of two files (#506): keep a
-   copy, but don't use it. Keep the rest.
+   copy, but don't use it unless nothing else is left. Keep the rest.
 3. **Old or moved file.** If a start has made a new `server.db` since the refusal,
    or served the file now at the path, move that file aside together with the -wal and -shm at the path: they belong to
    it. Then put the old file back with the -wal that moved with it, if any.
@@ -257,7 +257,7 @@ and returns.
   rows are, by content, and that no file is left at a vacated path. Changes
   after the pre-upgrade copy are made inside a wrapped last schema step, so they
   need no new production hook.
-- **Just before the copy** (`TestStartNamesAChangeJustBeforeThePreUpgradeCopy`).
+- **Just before the copy** (`TestRefusalNamesAChangeJustBeforeThePreUpgradeCopy`).
   Another process holds the database's write lock, so the upgrade waits; the test
   changes the file, then releases the lock. Run for `server.db` and `signet.db`:
   WAL deleted, and database deleted and moved. It catches the reviewer's break 4,

@@ -291,6 +291,9 @@ Document any required deviation in `docs/development.md`.
   144.3 s at load averages of 26 to 36, and 209.7 s and 98.3 s while the load
   passed 240. The shared step's slowest package is now `internal/adoption`:
   281.8 s and 308.1 s on #492's runs, 379.9 s on #483's receipt.
+  #501's start tests took `^TestS` to 396.8 s; named `TestRefusal…` and
+  `TestRecovers…` they run in the last step instead, and the two took 212.0 s
+  and 310.3 s at load averages of 2 to 11.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.

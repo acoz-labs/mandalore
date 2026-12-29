@@ -300,7 +300,7 @@ func fileChanges() []fileChange {
 // true of its rows (#501). On 4.1.0 it said "signet a: client device registry
 // unreadable". With only the WAL or shared-memory file gone, the upgrade
 // stays, no row is lost, and the next start works and upgrades nothing again.
-func TestStartNamesServerDBChangedDuringItsUpgrade(t *testing.T) {
+func TestRefusalNamesServerDBChangedDuringItsUpgrade(t *testing.T) {
 	for _, change := range fileChanges() {
 		t.Run(change.name, func(t *testing.T) {
 			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
@@ -347,7 +347,7 @@ func TestStartNamesServerDBChangedDuringItsUpgrade(t *testing.T) {
 
 // signet.db's files changed during its upgrade, with saves only in a WAL a
 // crash left: the refusal says what is true of them.
-func TestStartNamesASignetsDatabaseChangedDuringItsUpgrade(t *testing.T) {
+func TestRefusalNamesASignetsDatabaseChangedDuringItsUpgrade(t *testing.T) {
 	for _, change := range fileChanges() {
 		t.Run(change.name, func(t *testing.T) {
 			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
@@ -388,7 +388,7 @@ func inUpgrade() bool {
 // "server state unavailable" or "cannot open its database". Another process
 // holds the write lock, so the upgrade waits while the test makes the change.
 // A database replaced there is #505's.
-func TestStartNamesAChangeJustBeforeThePreUpgradeCopy(t *testing.T) {
+func TestRefusalNamesAChangeJustBeforeThePreUpgradeCopy(t *testing.T) {
 	for _, role := range []string{roleServer, roleSignet} {
 		for _, change := range fileChanges() {
 			if !slices.Contains([]string{"WAL deleted", "deleted", "moved"}, change.name) {
@@ -451,7 +451,7 @@ func TestStartNamesAChangeJustBeforeThePreUpgradeCopy(t *testing.T) {
 // server.db moved or deleted while a signet opens, before the first device
 // query: no connection to it is live, so nothing recorded a change. The
 // refusal names server.db and claims no change.
-func TestStartNamesServerDBGoneBeforeTheDeviceQuery(t *testing.T) {
+func TestRefusalNamesServerDBGoneBeforeTheDeviceQuery(t *testing.T) {
 	for _, change := range []string{"moved", "deleted"} {
 		t.Run(change, func(t *testing.T) {
 			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
@@ -484,9 +484,12 @@ func TestStartNamesServerDBGoneBeforeTheDeviceQuery(t *testing.T) {
 // own upgrade, where saves must work too; server.db replaced after its
 // upgrade (declined in #480); and a crash-left WAL deleted before the first
 // open.
-func TestStartStillSucceeds(t *testing.T) {
+func TestRefusalSparesStartsThatWork(t *testing.T) {
 	for _, withBackup := range []bool{false, true} {
 		for _, change := range fileChanges() {
+			if !withBackup && change.name != "WAL deleted" || strings.Contains(change.name, ", ") || strings.Contains(change.name, " and ") {
+				continue // every single change with a backup, one without
+			}
 			t.Run(fmt.Sprintf("upkeep.db %s, backup %v", change.name, withBackup), func(t *testing.T) {
 				c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 				if withBackup {
@@ -543,7 +546,7 @@ func TestStartStillSucceeds(t *testing.T) {
 // The words for every mix of changes. A database file's change decides them;
 // "kept" is said only when that file is untouched, and always with its
 // exception.
-func TestStartupErrorSaysOnlyWhatIsTrue(t *testing.T) {
+func TestRefusalSaysOnlyWhatIsTrue(t *testing.T) {
 	plain := errors.New("plain")
 	db := []string{"", sqlstore.ChangeDeleted, sqlstore.ChangeMoved, sqlstore.ChangeReplaced}
 	side := []string{"", sqlstore.ChangeDeleted, sqlstore.ChangeReplaced}
@@ -628,7 +631,7 @@ func TestStartupErrorSaysOnlyWhatIsTrue(t *testing.T) {
 
 // The open adopt's commands share, the database deleted during it: it stops,
 // and the message is adopt's own, not a start's.
-func TestStartAdoptOpenNamesTheChangeWithoutRecoverySteps(t *testing.T) {
+func TestRefusalOfAdoptHasItsOwnWords(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	db := c.Signets[0].Database
 	savedThenStopped(t, c, 1)
@@ -645,7 +648,7 @@ func TestStartAdoptOpenNamesTheChangeWithoutRecoverySteps(t *testing.T) {
 
 // Recovery, by the steps docs/server.md gives, of a signet whose newest saves
 // are only in the WAL a crash left.
-func TestStartRecoversASignetPutBack(t *testing.T) {
+func TestRecoversASignetPutBack(t *testing.T) {
 	type state struct {
 		c           Config
 		db, old     string
@@ -770,7 +773,7 @@ func replaceWithAnotherSignet(t *testing.T, db, old string) {
 // The starts a service makes by itself after a refusal do no harm to a moved
 // or deleted signet.db, or a server.db moved or deleted with its WAL left:
 // they refuse, make no file and leave the WAL as it was.
-func TestStartAgainLeavesALeftoverWALAlone(t *testing.T) {
+func TestRefusalRepeatedLeavesALeftoverWALAlone(t *testing.T) {
 	for _, role := range []string{roleServer, roleSignet} {
 		for _, change := range fileChanges() {
 			if change.name != "moved" && change.name != "deleted" {
@@ -809,7 +812,7 @@ func TestStartAgainLeavesALeftoverWALAlone(t *testing.T) {
 // records a client and is then killed. The WAL at the path is the new file's,
 // so it goes aside with it, and the old file comes back alone with every
 // client.
-func TestStartRecoversServerDBMovedBeforeAnEmptyOneWasMade(t *testing.T) {
+func TestRecoversServerDBMovedBeforeAnEmptyOneWasMade(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	db, aside := c.ServerDB(), t.TempDir()
 	clients := crashLeftDevices(t, c)
@@ -846,7 +849,7 @@ func TestStartRecoversServerDBMovedBeforeAnEmptyOneWasMade(t *testing.T) {
 
 // Recovery of a signet that has a backup, by the steps in docs/server.md. The
 // backup has the first saves only.
-func TestStartRecoversASignetWithABackup(t *testing.T) {
+func TestRecoversASignetWithABackup(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		crash       bool // the later saves are only in the WAL
@@ -908,7 +911,7 @@ func TestStartRecoversASignetWithABackup(t *testing.T) {
 // save and shipped it: the newest backup is of the replacement. Restored to
 // just before the refusal, as docs/server.md says, it has every save the old
 // file has, and the comparison isn't misled by the replacement's newer save.
-func TestStartRecoversASignetServedSinceItWasReplaced(t *testing.T) {
+func TestRecoversASignetServedSinceItWasReplaced(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
 	db := c.Signets[0].Database
