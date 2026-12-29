@@ -210,7 +210,9 @@ false alarm on 693 own logs, on three upgraded 3.x signets and on one migrated f
   only adopted items or system work, or only some rows of a write, it passes without a warning. One such case is a
   correction that merges several versions and lost only one of its links.
 - For `server.db` and `upkeep.db`, `cp` onto the file always looks like the old file.
-- The safe way to restore a backup is to move the old `-wal` and `-shm` aside first.
+- The safe way to restore a backup is to stop the service and copy all three files first, then move the old `-wal` and
+  `-shm` aside. In `docs/server.md` this goes with the restore instructions: it's for a restore someone chooses to do, not
+  for a reader a warning sent to "Before a start", who moves nothing.
 
 **A broken end** is a cut or unreadable last part that carries the log's own mark. It showed in 191 of 208 logs
 cut at a random byte, and in 96 of 104 with one byte changed. A cut exactly between two saves can't be seen. A kill
