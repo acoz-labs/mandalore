@@ -1,0 +1,464 @@
+package sqlstore
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strconv"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+)
+
+// A command that only reports opens a database without changing it (#514).
+// SQLite pairs a -wal with whatever database file is at the path, so on a
+// stopped server the command first checks whether a leftover -wal is that
+// file's own. It refuses when it isn't, and warns when nothing can tell.
+
+// Report says how a reporting command names a database and what more it
+// knows of it.
+type Report struct {
+	// Name is the database in messages: "server.db".
+	Name string
+	// Record is the server's record of which files belong together
+	// (NewLeftover), "" for a command given only a path.
+	Record string
+	// Kept reports whether pair, the file read with its -wal, still holds
+	// what alone, the file by itself, shows was saved. nil for a kind whose
+	// contents can't show that.
+	Kept func(ctx context.Context, alone, pair *sql.Conn) (bool, error)
+}
+
+// logState is what the check found out about a -wal.
+type logState int
+
+const (
+	logNone      logState = iota // no -wal with content
+	logServed                    // a running server has the database open
+	logOwn                       // the server's record names both files
+	logUndecided                 // it passes, and nothing says whose it is
+	logCutShort                  // its end can't be read
+	logDamaged                   // the file fails its checks with and without it
+	logChanging                  // the files kept changing during the check
+	logForeign                   // it isn't this file's
+	logReplaced                  // the file was replaced since the server ran
+)
+
+// Log is what a report knows about the -wal it read.
+type Log struct {
+	name   string
+	signet bool // Kept could show more
+	state  logState
+	at     pairStamp
+}
+
+// Leftover reports that a stopped server's -wal with content was read.
+func (l Log) Leftover() bool { return l.state > logServed }
+
+const seeDocs = ` "Before a start: whose write-ahead log is it" in docs/server.md`
+
+// Warning is what to tell someone beside the result, or "".
+func (l Log) Warning() string { return l.undecided(" This result includes what the log holds.") }
+
+func (l Log) undecided(result string) string {
+	switch l.state {
+	case logUndecided:
+		return "Can't tell whether the write-ahead log beside " + l.name + " belongs to it." + result + " If " + l.name +
+			" was replaced or restored since the server last ran, don't rely on this result, and don't start the server or move the log. " +
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + ". Otherwise there is nothing to do."
+	case logCutShort:
+		if result != "" {
+			result = " This result includes the saves before that point; any later ones would be missing."
+		}
+		return "The end of the write-ahead log beside " + l.name + " can't be read. A crash in the middle of a save can leave it so with nothing lost, and so can damage." + result +
+			" Before you start the server, stop its service, so that nothing starts it by itself, and copy " + l.name + " and its -wal somewhere safe. " +
+			"Then start it with the log in place. Only if " + l.name + " was replaced or restored since the server last ran, don't start it: see" + seeDocs + "."
+	case logDamaged:
+		return l.name + " fails its checks with and without the write-ahead log beside it, so " + l.name + " itself is damaged, and they can't show whether the log is its own." + result +
+			" The log may hold saves that are nowhere else: leave it where it is, and don't start the server yet. " +
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."
+	case logChanging:
+		return l.name + " kept changing while this command checked its write-ahead log, so it can't tell whether the log belongs to it." + result + " Run the command again."
+	}
+	return ""
+}
+
+// ErrLogRefused is a report's refusal beside a -wal that isn't the
+// database's own, or beside a replaced database.
+var ErrLogRefused = errors.New("the write-ahead log doesn't belong to the database")
+
+type logRefusal struct{ text string }
+
+func (e logRefusal) Error() string { return e.text }
+func (e logRefusal) Unwrap() error { return ErrLogRefused }
+
+func (l Log) refusal() error {
+	switch l.state {
+	case logForeign:
+		return logRefusal{"The write-ahead log beside " + l.name + " isn't its own, or one of them is damaged, so nothing was reported. Neither file was changed. " +
+			"If " + l.name + " was never replaced or restored, the log is its own and may hold saves that are nowhere else: don't move it. " +
+			"If it was, a start would write another file's log into " + l.name + ". Don't start the server yet. " +
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."}
+	case logReplaced:
+		fits := "what is in it fits the write-ahead log beside it"
+		if !l.signet {
+			fits = "nothing shows whether it goes with the write-ahead log beside it"
+		}
+		return logRefusal{l.name + " was replaced since the server last ran, and " + fits + ". It may be a copy of the same file, so the log may hold saves that are nowhere else. " +
+			"Nothing was reported or changed. Leave the log where it is and don't start the server yet. " +
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."}
+	}
+	return nil
+}
+
+const (
+	reportTries = 3
+	// reportWait is how long an open that fails is tried again: a server
+	// starting or stopping can cause one.
+	reportWait = time.Second
+)
+
+// duringReport, for tests, runs at named points of a report's open.
+var duringReport func(point, path string)
+
+func reportPoint(point, path string) {
+	if duringReport != nil {
+		duringReport(point, path)
+	}
+}
+
+// OpenReport opens a database of kind k to report from it. It never changes
+// the database file or a -wal with content; SQLite may create an empty -wal
+// and a -shm, or change the -shm. It refuses a -wal that isn't the file's
+// own (ErrLogRefused) and an older schema (ErrOlderSchema).
+func OpenReport(ctx context.Context, path string, k Kind, r Report) (*DB, Log, error) {
+	deadline := time.Now().Add(reportWait)
+	for try := 1; ; {
+		d, l, err := openReport(ctx, path, k, r)
+		switch {
+		case err == nil && l.state != logServed && l.state != logChanging && stampPair(path) != l.at:
+			// The files changed after the check, so what was opened may not
+			// be what was checked. A server that started is found next time.
+			if try++; try <= reportTries {
+				d.Close()
+				continue
+			}
+			if l.at.logged() || stampPair(path).logged() {
+				l.state = logChanging
+			}
+		case err != nil && isEnvironment(err) && ctx.Err() == nil:
+			if time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			if cannotCreate(err) {
+				err = fmt.Errorf("%s can't be read: SQLite needs to create a file beside it and couldn't. Nothing was changed. "+
+					"Check that the folder is writable and the disk isn't full, or run this on a copy of %s and its -wal in another folder: %w", r.Name, r.Name, err)
+			}
+		}
+		return d, l, err
+	}
+}
+
+func openReport(ctx context.Context, path string, k Kind, r Report) (*DB, Log, error) {
+	l, err := checkLog(ctx, path, k, r)
+	if err == nil {
+		err = l.refusal()
+	}
+	if err != nil {
+		return nil, l, err
+	}
+	reportPoint("checked", path)
+	d, err := OpenReadOnly(ctx, path, k)
+	if old := (schemaError{}); errors.As(err, &old) && errors.Is(err, ErrOlderSchema) {
+		text := fmt.Sprintf("%s has schema %d and this version reads %d. This command only reports, so it changed nothing. ", r.Name, old.have, old.want)
+		if w := l.undecided(""); w != "" {
+			text += "Don't start the server yet: " + w
+		} else {
+			text += "Start the server on this version: it upgrades " + r.Name + " and keeps a copy first."
+		}
+		err = schemaError{message: text, cause: ErrOlderSchema, have: old.have, want: old.want}
+	}
+	return d, l, err
+}
+
+// checkLog finds out whose the -wal beside the database at path is. A
+// running server's is its own.
+func checkLog(ctx context.Context, path string, k Kind, r Report) (Log, error) {
+	l := Log{name: r.Name, signet: r.Kept != nil}
+	for try := 1; ; try++ {
+		l.at = stampPair(path)
+		if !l.at.logged() {
+			l.state = logNone
+			return l, regularFile(path)
+		}
+		if serverHas(path) {
+			l.state = logServed
+			return l, nil
+		}
+		var err error
+		l.state, err = judge(ctx, path, k, r)
+		if err != nil {
+			return l, err
+		}
+		if stampPair(path) == l.at {
+			return l, nil
+		}
+		if try == reportTries {
+			l.state = logChanging
+			return l, nil
+		}
+	}
+}
+
+// judge compares the file read alone with the file read with its -wal, in
+// that order: a server that saves meanwhile can then only add to the pair.
+func judge(ctx context.Context, path string, k Kind, r Report) (logState, error) {
+	if err := regularFile(path); errors.Is(err, ErrNotDatabase) {
+		return logForeign, nil // empty: SQLite would delete the -wal
+	} else if err != nil {
+		return 0, err
+	}
+	alone, err := inspect(ctx, path, "&immutable=1")
+	if err != nil {
+		return 0, err
+	}
+	defer alone.close()
+	reportPoint("alone", path)
+	pair, err := inspect(ctx, path, "")
+	if err != nil {
+		return 0, err
+	}
+	defer pair.close()
+	kept := !(alone.sound && alone.app != k.ApplicationID && pair.app == k.ApplicationID)
+	if kept && r.Kept != nil && alone.conn != nil && pair.conn != nil {
+		ok, err := r.Kept(ctx, alone.conn, pair.conn)
+		if err != nil && (isEnvironment(err) || alone.sound && pair.sound) {
+			return 0, err
+		}
+		kept = ok || err != nil // a damaged file's error shows nothing
+	}
+	rec := readLeftRecord(r.Record)
+	file, _ := fileNumber(path)
+	wal, _ := fileNumber(path + "-wal")
+	replaced := rec != nil && file.isNot(rec.Database) && wal.is(rec.WAL)
+	switch {
+	case alone.sound && !pair.sound || !kept:
+		return logForeign, nil
+	case replaced && !pair.sound && r.Kept != nil:
+		return logForeign, nil
+	case replaced:
+		return logReplaced, nil
+	case !pair.sound:
+		return logDamaged, nil
+	case cutShort(path + "-wal"):
+		return logCutShort, nil
+	case rec != nil && file.is(rec.Database) && wal.is(rec.WAL):
+		return logOwn, nil
+	}
+	return logUndecided, nil
+}
+
+// inspected is a database opened read-only and what SQLite's checks say.
+type inspected struct {
+	db    *sql.DB
+	conn  *sql.Conn // nil when it can't be opened at all
+	app   int32
+	sound bool // it passes the integrity and foreign-key checks
+}
+
+func (i inspected) close() {
+	if i.conn != nil {
+		i.conn.Close()
+	}
+	i.db.Close()
+}
+
+// inspect returns an error only for one that says nothing about the data.
+func inspect(ctx context.Context, path, mode string) (i inspected, err error) {
+	i.db, err = sql.Open("sqlite", readOnlyDSN(path)+mode)
+	if err != nil {
+		return i, err
+	}
+	defer func() {
+		if err != nil {
+			i.close()
+		}
+	}()
+	data := func(err error) error {
+		if err == nil || isEnvironment(err) || ctx.Err() != nil {
+			return err
+		}
+		return nil
+	}
+	conn, err := i.db.Conn(ctx)
+	if err != nil {
+		return i, data(err)
+	}
+	i.conn = conn
+	var said string
+	if err := errors.Join(conn.QueryRowContext(ctx, "PRAGMA application_id").Scan(&i.app),
+		conn.QueryRowContext(ctx, "PRAGMA integrity_check(1)").Scan(&said)); err != nil || said != "ok" {
+		return i, data(err)
+	}
+	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return i, data(err)
+	}
+	broken := rows.Next()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return i, data(err)
+	}
+	i.sound = !broken
+	return i, nil
+}
+
+func readOnlyDSN(path string) string {
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(busyTimeout/time.Millisecond))+")")
+	q.Add("_pragma", "foreign_keys(1)")
+	q.Add("_pragma", "query_only(1)")
+	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
+}
+
+// isEnvironment reports an error that says nothing about the data: SQLite
+// couldn't open, create, lock or read a file, or was stopped. A short read
+// is the file's own fault.
+func isEnvironment(err error) bool {
+	var se *sqlite.Error
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if !errors.As(err, &se) || se.Code() == sqlite3.SQLITE_IOERR_SHORT_READ {
+		return false
+	}
+	switch se.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_PROTOCOL, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_INTERRUPT:
+		return true
+	}
+	return cannotCreate(err)
+}
+
+func cannotCreate(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) || se.Code() == sqlite3.SQLITE_IOERR_SHORT_READ {
+		return false
+	}
+	switch se.Code() & 0xff {
+	case sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR:
+		return true
+	}
+	return false
+}
+
+// pairStamp tells whether a database file or its -wal changed. A -wal
+// without content counts as none: a reader may create or remove one. The
+// change time isn't used: opened by root, SQLite sets a -wal's owner again,
+// which moves it.
+type pairStamp struct{ file, wal fileStamp }
+
+type fileStamp struct {
+	id    fileID
+	size  int64
+	mtime unix.Timespec
+}
+
+func (s pairStamp) logged() bool { return s.wal != fileStamp{} }
+
+func stampPair(path string) (s pairStamp) {
+	stamp := func(name string) (f fileStamp) {
+		var st unix.Stat_t
+		if unix.Lstat(name, &st) == nil {
+			f = fileStamp{statID(&st), st.Size, st.Mtim}
+		}
+		return f
+	}
+	s.file, s.wal = stamp(path), stamp(path+"-wal")
+	if s.wal.size <= walHeader {
+		s.wal = fileStamp{}
+	}
+	return s
+}
+
+// cutShort reports a -wal whose last part was begun by the run that wrote
+// the rest and can't be read: a frame with the log's own salts that is
+// incomplete or fails its checksum. SQLite ignores it without a word.
+func cutShort(wal string) bool {
+	f, err := os.Open(wal)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 1<<20)
+	header := make([]byte, walHeader)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return true
+	}
+	var order binary.ByteOrder = binary.LittleEndian
+	if binary.BigEndian.Uint32(header)&1 == 1 {
+		order = binary.BigEndian
+	}
+	page := binary.BigEndian.Uint32(header[8:])
+	if page < 512 || page > 65536 {
+		return true
+	}
+	var a, b uint32
+	sum := func(data []byte) {
+		for i := 0; i+8 <= len(data); i += 8 {
+			a += order.Uint32(data[i:]) + b
+			b += order.Uint32(data[i+4:]) + a
+		}
+	}
+	sum(header[:24])
+	frame := make([]byte, 24+page)
+	for {
+		n, err := io.ReadFull(r, frame)
+		if n < 16 || string(frame[8:16]) != string(header[16:24]) {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		sum(frame[:8])
+		sum(frame[24:])
+		if a != binary.BigEndian.Uint32(frame[16:]) || b != binary.BigEndian.Uint32(frame[20:]) {
+			return true
+		}
+	}
+}
+
+// serverHas reports whether a running Mandalore server has the database
+// open. Every connection holds SQLite's lock on the -shm, another reporting
+// command's too, so the server is looked for among all its holders. What
+// can't be found out counts as no server, so the -wal is checked.
+//
+// The lookup can open and close the -shm, which drops this process's own
+// locks on it (#450), so it isn't made for a database this process has open.
+func serverHas(path string) bool {
+	if heldHere(path) {
+		return true
+	}
+	return serverHolds(path)
+}
+
+// firstOpener is the byte of the -shm every connection keeps a shared lock
+// on: UNIX_SHM_DMS in SQLite's os_unix.c.
+const firstOpener = 128
+
+// serves reports a process started as `NAME serve`. Tests replace
+// argumentsOf.
+func serves(pid int) bool {
+	args, err := argumentsOf(pid)
+	return err == nil && len(args) > 1 && args[1] == "serve"
+}
+
+var argumentsOf = processArguments

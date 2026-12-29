@@ -288,12 +288,7 @@ func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
 	if err := identify(ctx, path, k); err != nil {
 		return nil, err
 	}
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "busy_timeout("+strconv.Itoa(int(busyTimeout/time.Millisecond))+")")
-	q.Add("_pragma", "foreign_keys(1)")
-	q.Add("_pragma", "query_only(1)")
-	r, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
+	r, err := sql.Open("sqlite", readOnlyDSN(path))
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +303,7 @@ func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
 		if version > k.version() {
 			cause = ErrNewerSchema
 		}
-		return nil, schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version()), cause}
+		return nil, schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which its first writable open does (for a signet, mandalore serve at start)", k.Name, version, k.version()), cause, version, k.version()}
 	}
 	return &DB{Path: path, Reader: r}, nil
 }
@@ -316,8 +311,9 @@ func OpenReadOnly(ctx context.Context, path string, k Kind) (*DB, error) {
 // schemaError keeps a read-only open's message as it was and lets callers
 // tell an older schema from a newer one.
 type schemaError struct {
-	message string
-	cause   error
+	message    string
+	cause      error
+	have, want int
 }
 
 func (e schemaError) Error() string { return e.message }
@@ -536,7 +532,7 @@ func (d *DB) check(ctx context.Context, k Kind, upgrade bool) error {
 	case version > k.version():
 		return fmt.Errorf("%w: %s schema %d, supported %d", ErrNewerSchema, k.Name, version, k.version())
 	case version < k.version() && !upgrade:
-		return schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which this open doesn't do", k.Name, version, k.version()), ErrOlderSchema}
+		return schemaError{fmt.Sprintf("%s schema %d; this binary reads %d only after upgrading it, which this open doesn't do", k.Name, version, k.version()), ErrOlderSchema, version, k.version()}
 	case version < k.version():
 		return d.upgrade(ctx, k, version)
 	}
