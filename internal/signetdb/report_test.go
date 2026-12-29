@@ -2,8 +2,13 @@ package signetdb
 
 import (
 	"database/sql"
+	"encoding/binary"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,6 +70,64 @@ func change(t *testing.T, path, statements string) {
 	rows.Close()
 	if _, err := db.Exec(strings.Join(drops, ";") + ";" + statements); err != nil {
 		t.Fatalf("%v: %s", err, statements)
+	}
+}
+
+// A checkpoint that a kill stops part way leaves the file with only some of
+// the log's pages, which can make it unreadable alone. With its log it is
+// whole, and never refused.
+func TestAKillDuringACheckpoint(t *testing.T) {
+	path := ruleSignet(t)
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=wal_autocheckpoint(0)&_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for i := range 200 {
+		n := strconv.Itoa(i)
+		if _, err := db.Exec(saved("w-"+n, "r-"+n, "v-"+n, "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wal, err := os.ReadFile(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SQLite copies each page's last version, in the order of the pages.
+	size := int(binary.BigEndian.Uint32(wal[8:]))
+	pages := map[int][]byte{}
+	for at := 32; at+24+size <= len(wal); at += 24 + size {
+		pages[int(binary.BigEndian.Uint32(wal[at:]))] = wal[at+24 : at+24+size]
+	}
+	if len(pages) < 10 {
+		t.Fatalf("the log holds only %d pages", len(pages))
+	}
+	dir := t.TempDir()
+	for k, page := range slices.Sorted(maps.Keys(pages)) {
+		end := page * size
+		if len(file) < end {
+			file = append(file, make([]byte, end-len(file))...)
+		}
+		copy(file[end-size:], pages[page])
+		at := filepath.Join(dir, strconv.Itoa(k)+".db")
+		if err := errors.Join(os.WriteFile(at, file, 0600), os.WriteFile(at+"-wal", wal, 0600)); err != nil {
+			t.Fatal(err)
+		}
+		s, _, err := OpenReport(ctx, at, "signet.db", "", Options{})
+		if err != nil {
+			t.Errorf("after %d of %d pages: %v", k+1, len(pages), err)
+			continue
+		}
+		var n int
+		if err := s.Reader().QueryRow("SELECT count(*) FROM writes WHERE write_id LIKE 'w-%'").Scan(&n); err != nil || n != 200 {
+			t.Errorf("after %d pages: %d writes, %v", k+1, n, err)
+		}
+		s.Close()
 	}
 }
 

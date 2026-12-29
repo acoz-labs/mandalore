@@ -304,6 +304,7 @@ func judge(ctx context.Context, path string, k Kind, r Report) (logState, error)
 		return 0, err
 	}
 	defer pair.close()
+	unsure := false
 	kept := !(alone.sound && alone.app != k.ApplicationID && pair.app == k.ApplicationID)
 	if kept && r.Kept != nil && alone.conn != nil && pair.conn != nil {
 		ok, err := r.Kept(ctx, alone.conn, pair.conn)
@@ -311,6 +312,12 @@ func judge(ctx context.Context, path string, k Kind, r Report) (logState, error)
 			return 0, err
 		}
 		kept = ok || err != nil // a damaged file's error shows nothing
+		if !kept && !alone.sound && pair.sound {
+			// A checkpoint that a kill stopped part way leaves such a file,
+			// whole only with its log. What it shows alone proves nothing, so
+			// this is no refusal, but not a match either.
+			kept, unsure = true, true
+		}
 	}
 	rec := readLeftRecord(r.Record)
 	file, _ := fileNumber(path)
@@ -331,7 +338,7 @@ func judge(ctx context.Context, path string, k Kind, r Report) (logState, error)
 		return logBroken, nil
 	case end == endCut:
 		return logCutShort, nil
-	case rec != nil && file.is(rec.Database) && wal.is(rec.WAL):
+	case !unsure && rec != nil && file.is(rec.Database) && wal.is(rec.WAL):
 		return logOwn, nil
 	}
 	return logUndecided, nil

@@ -159,9 +159,10 @@ For a `signet.db`, the first line that fits decides:
 
 | What is found | Outcome |
 | --- | --- |
-| The pair fails and the file alone passes, or the signet ID, a write or a write's rows are missing | Doesn't belong: refuse, text D |
+| The pair fails and the file alone passes, or the signet ID, a write or a write's rows are missing (but see the fourth line) | Doesn't belong: refuse, text D |
 | The record says the database file was replaced, and the contents fit | Refuse, text I |
 | The record says it was replaced, and both fail their checks | Refuse, text D |
+| The file alone fails its checks, the pair passes, and the signet ID, a write or a write's rows don't match | Undecided, text A, whatever the record says |
 | Both fail their checks | Undecided, text C |
 | The `-wal` is damaged before its last finished save ends | Undecided, text L |
 | The `-wal` ends in frames of an unfinished save | Undecided, text B |
@@ -218,6 +219,11 @@ false alarm on 693 own logs, on three upgraded 3.x signets and on one migrated f
 **A broken end** is a cut or unreadable last part that carries the log's own mark. It showed in 191 of 208 logs
 cut at a random byte, and in 96 of 104 with one byte changed. A cut exactly between two saves can't be seen. A kill
 in mid-save left one in 3 of 110 logs, and in 7 of 108 for the reviewer, with no acknowledged save missing.
+
+**A checkpoint that a kill stopped** (added in the self-review). The file is then part old, part new, and whole only with
+its log. Read alone it can show garbage: after 6 of 22 pages of one synthetic checkpoint, its list of writes held entries of
+another table. So what a file alone shows is held against the log only when that file passes its checks, or when the pair
+fails them.
 
 **A damaged log** (added after the early read of the code). SQLite ignores the whole log when its header is damaged, and
 every frame after one it can't use. So the check verifies the header's checksum and reads to the end of the file:
@@ -456,7 +462,7 @@ All on a built binary, with the server stopped by SIGKILL and rows shown to be o
 
 **Breaks to plant, each of which must fail a test:** open one command for writing; drop the empty-file
 refusal; skip the check; read the pair before the file alone; drop the write IDs, the integrity check, the
-foreign keys, rule A or its "one first version" part; drop each of rule A's exceptions, "no row in the file alone
+foreign keys, rule A or its "one first version" part; drop the allowance for a stopped checkpoint; drop each of rule A's exceptions, "no row in the file alone
 either" among them; read an unknown record as "own"; ignore a record that says
 "replaced"; ignore the broken end; ignore a wrong header checksum; stop at the first frame with other salts; take an unfinished save after an unreadable frame for damage; count any lock holder as a server; ask only for the oldest holder; look once on
 Linux; take an error for "no server"; don't retry an open; drop the warning from stderr, from the JSON or from the

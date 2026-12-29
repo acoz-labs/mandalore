@@ -2596,7 +2596,8 @@ file beside it:
 - **The command can't tell, or can't read the whole log:** it reports and exits 0, with a
   warning on stderr and in the JSON's [`warnings`](interface.md#warnings). Commands given
   only a file's path always warn beside such a log, since the server's record of its files
-  is found through the configuration.
+  is found through the configuration. The other commands can warn too after a kill during a
+  stop, as the stop copies the log into the file: the file is then whole only with its log.
 
 [Before a start](#before-a-start-whose-write-ahead-log-is-it) says what to do when a
 message sends you there. Two warnings don't always mean lost saves. One says that the end
