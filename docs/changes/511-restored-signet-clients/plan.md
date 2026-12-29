@@ -16,23 +16,26 @@ map at start and trusts it. When `signet.db` has no such device, the authorship 
 refuses every write, and nothing ever adds the device. Every other failure on that
 path, a lock timeout included, gets the same `client.unenrolled`.
 
-### Decisions for the requester
+### Decided by the requester
 
 1. **Criterion 3's sentence "a revocation recorded in `signet.db` itself is honoured"
-   has nothing to act on.** Recommendation: drop it, and build nothing for it.
-   - A device in `signet.db` has an ID, a label and an enrolment time. No table or
-     later schema step adds a revoked state, and triggers refuse changing or deleting
-     a device.
-   - 2.x device files held a version, an ID and a label, so a migrated signet has no
-     revocation either. 2.x's `--device-lost` kept its reason in the server's
-     migration state, "never in the signet".
+   is dropped**, because nothing in `signet.db` records one.
+   - A device there has an ID, a label and an enrolment time. No table or later schema
+     step adds a revoked state, and triggers refuse changing or deleting a device.
+   - 2.x device files held a version, an ID and a label. The reason given with 2.x's
+     `--device-lost` does reach a migrated `signet.db`: the migration archives 2.x's
+     `migration.json` in `import_files`. It isn't a revocation. It let 2.x's
+     `server migrate init` go on without that clone's preflight receipt, and nothing
+     reads it for access.
    - Revoking a client deletes its installation, grants and tokens in `server.db`.
-     That is checked on every request, before any of this code runs.
-2. **The device put back can't have its first label.** That label ended in
-   "approved" and a date, and only the lost row held it. Recommendation: the same
-   client name, installation and host, ending in "device record added" and today's
-   date. That stays true whatever happened before. Keeping labels in `server.db`
-   instead would need a schema step, and 4.1.0 refuses to start on a newer schema.
+     Authentication checks those on every request, before any of this code runs.
+2. **A device put back is labelled** with the client's name, installation and host,
+   then "device record added" and the day's date. The first label ended in "approved"
+   and a date, and only the lost row held it.
+3. **The cost to a rollback is accepted** ([Rollback](#rollback)). The release notes
+   state it with its remedy.
+4. **A slug reused for a new signet accepts the old slug's clients**
+   ([Risks](#risks)). `docs/server.md` says so.
 
 ### Putting a missing device back
 
@@ -66,6 +69,20 @@ store the row in `server.db`, then add the device to `signet.db`.
 A new client's label still says "approved" and the date when both writes succeed in
 one call. A device completed later says "device record added".
 
+### An invalid device ID in server.db
+
+An ID in `client_devices` that fails the ID format can't name any device, in any copy
+of `signet.db`. Only damage or a hand edit puts one there. The server replaces it with
+a new ID, and the client saves. The new device is labelled "device record added".
+
+- **Only an ID that was read and fails the format check.** A read error replaces
+  nothing. A well-formed ID that `signet.db` lacks is put back under the same ID.
+- **The update names the old value**, in the transaction that read it. So two saves at
+  once end with one new ID, and a good row is never overwritten.
+- **On a permitted write or an approval**, like the put-back, never at start.
+- **It is logged** with the signet's slug and the new ID. The line says the old ID was
+  invalid and doesn't print it.
+
 ### Who may write doesn't change
 
 The code runs after authentication and after the write check, as `author` does today:
@@ -86,15 +103,36 @@ saved" is true of all of these, so `write_may_have_occurred` is false.
 
 - **Lock timeout, on either database:** `store.busy`, `retryable: true`. The message
   calls it a lock timeout, says which database, and says to retry with the same
-  `request_id`. `store.busy` is the code saves already use for this. The wait for
-  `server.db` drops from 5 s to a save's 1 s, since the signet's lock is held meanwhile.
-- **The client can't be enrolled:** `client.unenrolled`, which now means only this.
-  Either `server.db` holds an invalid device ID for the client (revoke it and approve
-  it again; for the local client, restore `server.db`), or its device record in
-  `signet.db` is damaged (restore `signet.db`). The message says which.
+  `request_id`. `store.busy` is the code saves already use for this. The wait is 1 s
+  for each database, as today.
 - **Any other failure,** such as a full disk or changed database files:
-  `store.unavailable`. It says to retry with the same `request_id`, and to look at
-  `signet_status` if that keeps failing.
+  `store.unavailable`, `retryable: true`. It says to retry with the same `request_id`,
+  and to look at `signet_status` if that keeps failing.
+- **A device record with a blank label:** `client.unenrolled`, not retryable, and the
+  code's only use.
+
+**No normal use of Mandalore leads to `client.unenrolled` any more.** Tried on a
+synthetic `signet.db` with plain SQL, except the last part of the first point, which
+was read in the code:
+
+- Changing, deleting or replacing a device is refused by triggers, and a label that is
+  NULL or a blob by the table. Enrolment and 2.x migration refuse a blank label.
+- What did get in was a new row with a blank label, inserted by another program, and a
+  label blanked after dropping the trigger. Both give `client.unenrolled` today, and
+  the first was then reported by the `database check`.
+- Putting back a copy from before the edit fixed it. If that copy also predates the
+  enrolment, the put-back above covers it.
+
+So the code stays for this case alone, as one branch with no repair. Its message says
+that the device record in `signet.db` is damaged, that another program must have
+changed it, and that the owner should restore a `signet.db` from before that.
+
+`memory_withdraw` and `memory_restore` answer a held lock with `store.busy` but
+`retryable: false`, for an enrolled client too. They get `retryable: true`, and nothing
+else about that answer changes. It comes from `internal/api/visibility.go`, which
+`mandalore call` also uses for the same two operations, so the flag changes there too.
+It is right there as well: the lock is taken before anything is written, and the
+command's other writes already say `true`.
 
 One avoidable cause goes away. A label over 256 bytes is refused, and a client on a
 very long host name can reach that, so it could never save. The host is now
@@ -108,8 +146,10 @@ shortened to fit, keeping its rightmost part, as the harness name already does.
   `internal/server`.
 - **The typed error and an insert that takes the ID**: `internal/memory/service.go`
   and `sqlite.go`.
-- **Tests**: new `internal/server/enrol_test.go`, additions to `internal/memory`, and
-  the comment in `last_write_test.go` that says such a client can't save any more.
+- **The retry flag of a withdraw or restore**: `internal/api/visibility.go`.
+- **Tests**: new `internal/server/enrol_test.go`, additions to `internal/memory` and
+  `internal/api`, and the comment in `last_write_test.go` that says such a client
+  can't save any more.
 - **Race steps**: `bin/ci`. On #510's receipt the last `internal/server` step took
   323 s, against the 333 s that leaves room for a loaded machine. The new tests are
   named `TestEnrol…` and run in `^Test[D-K]` (207 s). The last step is split at
@@ -119,6 +159,10 @@ shortened to fit, keeping its rightmost part, as the harness name already does.
   - the save errors: add `client.unenrolled` and `store.unavailable`, and say that
     `store.busy` covers recording a device;
   - "Writes": the 1 s wait also covers `server.db` on a client's first save;
+  - signet slugs: under a slug used before, the old signet's clients can use the new
+    one. An OAuth client's grant is kept by slug, and the local client's access comes
+    from `loopback-trust` and `local_scope`, which cover every signet served. A
+    slug never used before keeps the OAuth clients out until they are approved for it;
   - "Who wrote it": when a device is put back, and its label;
   - `backup restore`: after an older `signet.db`, clients save again by themselves;
   - "A signet.db older than the last write served": the sentence that such a client is
@@ -126,9 +170,10 @@ shortened to fit, keeping its rightmost part, as the harness name already does.
   - the restore steps, below.
 - **Other docs**: the error table in `docs/interface.md` (it lacks
   `client.unenrolled`), the `client_devices` comment in
-  `docs/design/3.0/04-server-state.md`, `docs/releases/unreleased.md`, and the lesson
-  and step times in `docs/repository.md`. The release notes don't say today that these
-  saves are refused, so nothing there needs correcting. #502's plan stays as its record.
+  `docs/design/3.0/04-server-state.md`, and the lesson and step times in
+  `docs/repository.md`. `docs/releases/unreleased.md` gets the change, and the rollback
+  cost with its remedy. The release notes don't say today that these saves are refused,
+  so nothing there needs correcting. #502's plan stays as its record.
 
 ### The restore steps
 
@@ -139,10 +184,11 @@ Two places in `docs/server.md` change, for `signet.db` only:
   the file with more of your saves that passes the integrity check, even if another
   has a newer time.
 - **"Compare it"** points only to the command and to steps 3 and 4, so its reader misses
-  the rule and the warning about copies. It will give both: stop the server, copy each
-  `.db` with its own `-wal`, run the command on the copies and never on the originals,
-  since opening a file applies its `-wal`, then use the file with more saves. The
-  others are kept, as they can hold saves the chosen one lacks.
+  the rule and the warning about copies. It will give both: stop the server, then copy
+  each `.db` with its own `-wal`, which for a file moved aside is the one moved with it.
+  Run the command on the copies and never on the originals, since opening a file applies
+  its `-wal`. Then use the file with more saves. The others are kept, as they can hold
+  saves the chosen one lacks.
 
 The `server.db` rule stays: more isn't better there, because a revoked client is a
 deleted row.
@@ -164,10 +210,15 @@ deleted row.
 - **A read error taken as a missing device** would add a needless row or hide a fault.
   Only the typed error leads to the insert, and a test makes the lookup fail.
 - **A slug reused for a new signet** finds the old signet's rows in `client_devices`.
-  Those clients are refused today; now their devices are added to the new signet.
-  Their access there already comes from grants kept by slug, so it doesn't change.
-- **A longer wait under the signet's lock:** a new client's first save can wait 1 s for
-  each database, then 1 s for the save. Today it can wait 5 s for `server.db` alone.
+  Those clients' saves are refused today, by accident; now their devices are added to
+  the new signet. Their access there is what it was: an OAuth client's grant is kept by
+  slug, and the local client's comes from `loopback-trust` and `local_scope`.
+- **A save already in flight when its client is revoked** goes through on main, because
+  the token is checked when the request's headers arrive. One from a client whose device
+  is missing is refused today, and will now go through like the rest. The rule itself
+  doesn't change.
+- **The wait under the signet's lock doesn't grow:** a new client's first save can wait
+  1 s for each database, then 1 s for the save, as today.
 - **Two copies of a signet** can hold one device ID with two labels. Nothing merges
   signets, so they never meet.
 
@@ -188,24 +239,43 @@ Through a started server, saving over MCP, on synthetic signets.
   restarts, two saves at once and two write tools at once leave one device. So does a
   failure at each step of a new enrolment, then a retry, with and without a restart.
   The newer file put back needs no new device.
-- **Criterion 5:** an invalid device ID, a damaged device record, a failing read and a
-  failing write each give their own code and text. Revoking and approving again, as the
-  message says, works. A client with a very long host name can save.
+- **Criterion 5:** a blank label, a failing read and a failing write each give their own
+  code, flags and text, and a copy from before the damage works again. A client with a
+  very long host name can save.
+- **An invalid device ID:** the client saves under a new ID, with one device and one row
+  after two saves at once and a restart. The log line doesn't hold the old value. A
+  start alone, a read-only client and a failed read replace nothing.
 - **Criterion 6:** another process holds the write lock, on `signet.db` and then on
   `server.db`, during a first save and, for `signet.db`, while a device is put back.
   Each gives `store.busy`, retryable, with no write; the same `request_id` saves once
   the lock is free. The boards took #404's flaky test, `TestPuckPageLiveUpdatesOnRecordSave`,
   with them, so this test runs 50 times in a row instead.
+- **Withdraw and restore**, for an enrolled client behind a held lock: `store.busy` with
+  `retryable: true`, over MCP and through `mandalore call`.
 - **Every write path** (`memory_save`, `droid_report`, `proposal_decide`,
   `attachment_save`, `chaincode_capture`) puts a missing device back and reports a held
   lock the same way.
 - **Criterion 7:** the written steps are followed on a file in use with 7 saves and the
-  newer time, and an older one with 10. They must lead to the 10. A test runs the
-  documented command on that case.
-- **Planted breaks**, one at a time: treat any error as a missing device; add the device
-  under a new ID; add it at start; add it before the write check; put `signet.db` first
-  again; overwrite an existing row; drop either lock's mapping; use "approved" for a
-  device put back.
+  newer time, and an older one with 10. They must lead to the 10. Tried with the older
+  file restored from a backup, and with it moved aside beside its own `-wal`: without
+  that `-wal`, the plan review saw it show 5 saves. A test runs the documented command
+  on both.
+- **Planted breaks**, one at a time:
+  1. enrol again on each start;
+  2. let two saves at once enrol twice;
+  3. use a new ID where the old one should return;
+  4. take any read error for a missing device;
+  5. enrol before the access and role checks, in `dispatch`, `attachment_save` and
+     `chaincode_capture` each;
+  6. overwrite an existing device's label or time;
+  7. answer a lock timeout with `retryable: false`, for withdraw and restore too;
+  8. answer a lock timeout with `client.unenrolled`, for each database;
+  9. let a new ID overwrite an existing `client_devices` row;
+  10. say "approved" in the label of a device put back;
+  11. write the two databases in main's order;
+  12. replace a well-formed ID, or replace one after a read error;
+  13. leave the old value out of the replacing update;
+  14. put devices back, or replace IDs, at start.
 - **By hand, on the real binary:** the restore with a local client, then 4.1.0 on the
   result. The verifier repeats the restore and one held lock.
 
@@ -217,3 +287,4 @@ older versions read.
 One case is worse after a rollback: a new client whose first save stopped between the
 two databases has a row naming a missing device, and an older version refuses it with
 `client.unenrolled`. One save on this version before rolling back completes it.
+`docs/releases/unreleased.md` says both.
