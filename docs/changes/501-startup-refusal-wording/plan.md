@@ -48,12 +48,12 @@ texts, for `signet.db`:
   server was starting, so it didn't start. The saves made before are kept, unless
   another program had the database open. Keep other programs off its files, then
   start again."
-- **Database deleted, whatever else changed:** "signet a's database was deleted
+- **Database deleted:** "signet a's database was deleted
   while the server was starting, so it didn't start. Its records went with the
   file. Don't start again yet. If the file was only moved to another disk, put it
   back with its -wal, which may still be at the original path. Otherwise move any
   leftover -wal and -shm aside, then restore a backup if you have one."
-- **Database moved, whatever else changed:** "signet a's database was moved while
+- **Database moved:** "signet a's database was moved while
   the server was starting, so it didn't start. Before you start again, put it back
   with its -wal, which may still be at the original path."
 - **Database replaced:** "signet a's database was replaced while the server was
@@ -62,8 +62,12 @@ texts, for `signet.db`:
   back with its -wal, or a backup is restored if you have one." "May be", because
   of #505.
 - **Database replaced and its WAL changed too:** "Stop the server first. Don't start
-  again until that file is back, without any -wal now at the original path, or a
-  backup is restored if you have one." That -wal came with the new file.
+  again until that file is back, with its -wal if that moved with it, but not with
+  one now at the original path, or a backup is restored if you have one." A -wal
+  there came with the new file.
+- **Database deleted or moved and its WAL changed too:** the same texts, but with
+  "put it back, with its -wal if that moved with it, but not with one now at the
+  original path". A -wal that moved with its database is reported as deleted.
 
 The other databases and cases:
 

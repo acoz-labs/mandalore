@@ -36,11 +36,17 @@ const (
 	saysMoved   = "Before you start again, put it back with its -wal, which may still be at the original path. See docs/server.md."
 	saysMayBe   = "The saves made before may be in the replaced file, if it still exists. "
 	saysNotYet  = "Don't start again until that file is back with its -wal, or a backup is restored if you have one. See docs/server.md."
-	saysNoWAL   = "Don't start again until that file is back, without any -wal now at the original path, or a backup is restored if you have one. See docs/server.md."
+	saysNoWAL   = "Don't start again until that file is back, with its -wal if that moved with it, but not with one now at the original path, or a backup is restored if you have one. See docs/server.md."
 	saysStop    = "Stop the server first. "
 	saysUpkeep  = "It holds only the server's own bookkeeping, which a new one rebuilds. Move what is left of it aside, with its -wal and -shm, then start again. See docs/server.md."
 	unreadable  = "server.db: its client device registry can't be read, so the server didn't start. If the file was moved or deleted, stop the server, then put it back, or restore a backup if you have one, before you start again. See docs/server.md."
 )
+
+// walChanged is a deleted or moved database's advice when its write-ahead log
+// changed too: a -wal at the path isn't its own then.
+func walChanged(advice string) string {
+	return strings.Replace(advice, "put it back with its -wal, which may still be at the original path.", "put it back, with its -wal if that moved with it, but not with one now at the original path.", 1)
+}
 
 // needsUpgrade gives a kind of database one more schema step for the rest of
 // the test, so every database at the latest step is upgraded at its next
@@ -278,8 +284,8 @@ func fileChanges() []fileChange {
 			signet + " was moved" + startedOver + saysMoved,
 			"server.db was moved" + startedOver + saysStop + saysMoved},
 		{"moved, WAL deleted", func(t *testing.T, db string) { must(t, os.Rename(db, db+".old")); must(t, os.Remove(db+"-wal")) },
-			signet + " was moved, and its write-ahead log was deleted," + startedOver + saysMoved,
-			"server.db was moved, and its write-ahead log was deleted," + startedOver + saysStop + saysMoved},
+			signet + " was moved, and its write-ahead log was deleted," + startedOver + walChanged(saysMoved),
+			"server.db was moved, and its write-ahead log was deleted," + startedOver + saysStop + walChanged(saysMoved)},
 		{"replaced", func(t *testing.T, db string) {
 			must(t, os.Rename(db, db+".old"))
 			must(t, os.WriteFile(db, []byte("another file"), 0600))
@@ -591,6 +597,12 @@ func TestRefusalSaysOnlyWhatIsTrue(t *testing.T) {
 						advice = strings.Replace(saysDeleted, "Don't start", saysStop+"Don't start", 1)
 					case role == roleServer && d == sqlstore.ChangeMoved:
 						advice = saysStop + saysMoved
+					}
+					if wal != "" {
+						advice = walChanged(advice)
+						if strings.Contains(got, "may still be at the original path") {
+							t.Errorf("a -wal at the path isn't the old file's: %s", got)
+						}
 					}
 					if want := cause + startedOver + advice; got != want {
 						t.Errorf("%s db=%q wal=%q shm=%q:\n%s\nwant\n%s", role, d, wal, shm, got, want)
