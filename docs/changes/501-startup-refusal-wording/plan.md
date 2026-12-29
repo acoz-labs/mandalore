@@ -139,13 +139,14 @@ opened the changed files, so its status can say ok.
    any pre-upgrade copy (`*.pre-v*`).
 2. **Compare before you choose.** The backup holds only what had shipped, and an
    old file without its -wal lacks the saves that were only there. Work on copies:
-   restore the backup to a new folder (`--at` just before the refusal if the server
+   restore the backup to a new folder (`--at` just before the incident's first refusal if the server
    may have started since, as the latest point may be of the new file), then compare the newest save in the old file
    (with its -wal, if you have it; step 3 says which one is its own), the restored
    file and any pre-upgrade copy made during that start. Use the one with the newest saves that passes the integrity
    check: step 3 for the old file, step 4 for either of the others. A file with a
    newer save but fewer saves in all has been saved to since the refusal: use the one
-   with more. Keep the rest.
+   with more. That rule is for `signet.db` only: in `server.db` a revoked client is a
+   deleted row, so the old file with its own -wal comes first. Keep the rest.
 3. **Old or moved file.** If a start has made a new `server.db` since the refusal,
    or served the file now at the path, move that file aside together with the -wal and -shm at the path: they belong to
    it. Then put the old file back with the -wal that moved with it, if any.

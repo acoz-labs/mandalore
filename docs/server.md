@@ -1638,14 +1638,20 @@ tell. The steps below depend on it:
    old file without its `-wal` lacks the saves that were only there. Restore the
    backup, if you have one, to a new folder with `mandalore backup restore`
    ([Backup](#backup)). If the server may have started since the refusal, add
-   `--at` with a time just before the refusal. Then compare copies of the old file
+   `--at` with a time just before the first refusal of this incident, in RFC 3339
+   with its time zone, such as `2026-01-02T15:04:05+01:00`: a restarting service
+   can log several refusals, with a start on the new file between them. Then compare copies of the old file
    (with its `-wal`, if you have it; step 3 says which one is its own), the
    restored file and any pre-upgrade copy made during that start, with the
    commands below.
-   - Use the one with the newest saves that passes the integrity check: step 3
-     for the old file, step 4 for either of the others.
-   - A file with a newer save but fewer saves in all isn't the best one: it is
-     another or an older file that has been saved to since. Use the one with more.
+   - For `signet.db`, use the one with the newest saves that passes the integrity
+     check: step 3 for the old file, step 4 for either of the others. A file with a
+     newer save but fewer saves in all isn't the best one: it is another or an
+     older file that has been saved to since. Use the one with more.
+   - For `server.db`, more isn't better: a revoked client is a deleted row, so the
+     copy with more can be the one that brings it back. Use the old file, with the
+     `-wal` that is its own, if you have it and it passes the integrity check.
+     Otherwise use the restored file or the pre-upgrade copy, whichever is newer.
    - Keep the rest. Saves made since the refusal are only in the file that was
      served.
 3. **To use the old file**, move the file now at the path aside, if there is one.
