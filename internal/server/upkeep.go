@@ -173,6 +173,7 @@ func (s *Server) tasks() []upkeep.Task {
 		})
 		add(taskAdoptionSources, slug, time.Minute, false, func(context.Context) *upkeep.Result { return s.adoptionHealth(g, store) })
 		add(taskDatabaseFiles, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.filesHealth(ctx, slug) })
+		add(taskLastWrite, slug, time.Minute, false, func(ctx context.Context) *upkeep.Result { return s.lastWriteHealth(ctx, g) })
 		path := g.config.Database
 		add(taskDatabaseCheck, slug, daily, true, func(ctx context.Context) *upkeep.Result {
 			if s.filesChanged(slug) {

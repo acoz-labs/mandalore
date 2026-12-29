@@ -62,7 +62,8 @@ prompts are waiting (as built, they wait before starting).
   in `upkeep.db`, with the backup's bookkeeping, not in `server.db`: a
   write to `server.db` is the next thing its backup stream ships, so
   upkeep's own bookkeeping would back itself up forever. `upkeep.db` isn't
-  backed up; the schedule and health rebuild themselves after a restore.
+  backed up; the schedule and health rebuild themselves after a restore. The
+  record of each signet's last write (#502, below) doesn't.
 - **Its WAL (#445).** Every database opens with SQLite's autocheckpoint off,
   because the backup shipper checkpoints. `upkeep.db` has no shipper, so its
   writer alone turns it back on (`SelfCheckpoint`), with a
@@ -100,6 +101,20 @@ prompts are waiting (as built, they wait before starting).
 - **`/healthz`** answers 200 with the worst state as its body (`ok`, `warn`
   or `fail`), so a container's health check, which only needs the server
   to answer, keeps working while a check fails.
+
+### Build decisions (#502)
+
+- **`last write`** is a check per signet: at start, does the `signet.db` still
+  hold the last write this server recorded for it? If not, it warns for 7 days,
+  or until a start finds the write back. A restore is a normal recovery, so it
+  never refuses the start, and a session start never calls its end a recovery.
+- **The record is a table in `upkeep.db`, `served_writes`, that isn't a schema
+  step.** `upkeep.db` shares `server.db`'s schema, and a newer one would stop
+  4.1.0 and 4.0.2 from starting after a rollback. They ignore a table they don't
+  know. A later schema step that wants the name must allow for the table.
+- **One loop records it, a second behind the saves,** by reading each signet's
+  newest `writes` row, so no write path needs a hook and no save waits for
+  `upkeep.db`. The start compares before anything is recorded.
 
 ### Build decisions (#349 PR 7)
 

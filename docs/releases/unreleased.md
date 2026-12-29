@@ -89,3 +89,20 @@ file with its `-wal` keeps those saves, and the new file is unchanged
   do. If the file was replaced, follow the error.
 
 No schema or stored data changes.
+
+## A warning when a signet.db is older than the last write served
+
+When the server starts on a `signet.db` that lacks the last write it recorded for
+that signet, it now says so in its log, in `signet_status` health (the new
+`last write` check) and at session start
+([#502](https://github.com/acoz-labs/mandalore/issues/502)). It starts, serves and
+backs up as before.
+
+- After restoring an older copy on purpose, expect the warning. It ends by itself
+  after 7 days, or at a start with the missing write back.
+- If nobody restored one, writes were lost:
+  [what to do](../server.md#a-signetdb-older-than-the-last-write-served). That
+  section also lists the losses the server can't see.
+- `/healthz` says `warn` meanwhile, still with status 200.
+- The record is a new table in `upkeep.db`. The schema doesn't change, and 4.1.0 and
+  4.0.2 ignore the table after a rollback.

@@ -45,15 +45,16 @@ restored copy with an older schema would show the time of its own upgrade.
 One loop reads each signet's newest write from the database every second and
 writes `upkeep.db` only when it changed, with a last pass at a clean stop. It
 reads committed rows, so it can't run ahead of `signet.db`'s commit, and it
-covers every path without a hook in any: tools, pages, ingest, adoption, droid,
-enrolment, and a CLI command beside the server. A CLI write made while the server
+covers every path without a hook in any: tools, ingest, adoption, droid,
+enrolment and a CLI command beside the server (no page writes to a signet today). A CLI write made while the server
 is stopped is picked up at the next start, after the comparison. Changes that add no `writes`
 row (queues, vectors, request keys) aren't saves and aren't covered.
 
 The comparison runs first. One transaction stores a missing write's row and the new
 starting point together, and recording for a signet begins only once it has
 committed. So a locked or failing `upkeep.db` can't let a new write replace the
-evidence.
+evidence. The log line comes before that transaction, so an `upkeep.db` that can't be
+written doesn't hide the loss.
 
 - **A kill between the two databases' commits** leaves an older write recorded. It
   is still in `signet.db`, so the next start says nothing.
@@ -84,6 +85,8 @@ logged at each start. The text names the signet, the time of the last write
 recorded, the time of the newest save present and the end date, and says the notice
 is expected after a deliberate restore, so an agent doesn't take one for a loss. It
 says "write", not "save", for what is missing, so it is also true of an enrolment.
+A signet that holds only housekeeping has no newest save, and the text then says it
+held no saves.
 
 - **New saves** move the recorded last write on. The missing write keeps its own
   row, so they don't replace the evidence.
@@ -214,8 +217,7 @@ Through a started server, saving over MCP.
   with and without saves in between, and day 7. The day-7 test ends the notice while
   the server runs, after a session start reported it, and the next session start has
   no recovered line.
-- **Every path is recorded:** a write from a tool, a page, ingest, adoption, the
-  droid, an enrolment and a CLI command beside the server.
+- **Every path is recorded:** a write from a tool, pushed adoption, the droid, an enrolment and a CLI command beside the server.
 - **Order:** with the clock moved back an hour, a new save is still recorded.
 - **Failures:** the table can't be read, can't be written, and is locked at the
   start; starts and saves succeed, and the evidence is still there afterwards.

@@ -68,6 +68,8 @@ type signet struct {
 	// inflight is the server's count of requests being served; lookups its
 	// count of per-prompt lookups, which embedding yields to.
 	inflight, lookups *atomic.Int64
+	// last is the last write check's state (last_write.go).
+	last lastWrite
 	// cutOffs counts the prompt lookups that passed contextDeadline since
 	// the server started (#476); signet_status reads it without mu.
 	cutOffs atomic.Int64

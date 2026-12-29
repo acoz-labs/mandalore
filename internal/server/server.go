@@ -68,6 +68,9 @@ type Server struct {
 	life context.Context
 	// files is the database files check's bookkeeping (#451).
 	files liveFiles
+	// recording is set once Start has begun recording each signet's last
+	// write (#502), so Close makes one last pass.
+	recording atomic.Bool
 	// embed runs meaning search's model, or reports none configured; the
 	// worker that fills vectors waits while lookups counts per-prompt
 	// lookups in flight. Test hooks: yielding is called before the worker or
@@ -143,7 +146,7 @@ func openStateDB(dir, path string) (*serverdb.Store, error) {
 func newestWrite(ctx context.Context, tx *sql.Tx) (string, int64, error) {
 	var id string
 	var at int64
-	err := tx.QueryRowContext(ctx, "SELECT write_id, at FROM writes ORDER BY rowid DESC LIMIT 1").Scan(&id, &at)
+	err := tx.QueryRowContext(ctx, newestWriteSQL).Scan(&id, &at)
 	return id, at, err
 }
 
@@ -332,7 +335,7 @@ func startupError(role string, err, plain error) error {
 	case database == "":
 		advice = "The saves made before are kept, unless another program had the database open. Keep other programs off its files, then start again."
 	case role == roleUpkeep:
-		advice = "It holds only the server's own bookkeeping, which a new one rebuilds. Move what is left of it aside, with its -wal and -shm, then start again."
+		advice = "It holds only the server's own bookkeeping, which a new one rebuilds, except the record of each signet's last write: the next start can't tell whether a signet.db is an older copy. Move what is left of it aside, with its -wal and -shm, then start again."
 	case database == sqlstore.ChangeDeleted:
 		advice = "Its records went with the file. " + first + "Don't start again yet. If the file was only moved to another disk, " + putBack + " Otherwise move any leftover -wal and -shm aside, then restore a backup if you have one."
 	case database == sqlstore.ChangeMoved:
@@ -402,6 +405,11 @@ func (s *Server) Close() error {
 	if s.judge != nil {
 		s.judge.Stop()
 	}
+	if s.recording.Load() {
+		last, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		s.recordWrites(last)
+		cancel()
+	}
 	var errs []error
 	for _, g := range s.signets {
 		if g.ship != nil {
@@ -438,6 +446,15 @@ func (s *Server) Start(ctx context.Context) {
 	// Before anything else: every open is done, and from here SQLite never
 	// deletes a WAL until the stop (#451).
 	s.armFiles(ctx)
+	// Before any loop or request can write: whether each signet still holds
+	// the last write recorded for it (#502).
+	s.recordWrites(ctx)
+	s.recording.Store(true)
+	s.upkeeping.Add(1)
+	go func() {
+		defer s.upkeeping.Done()
+		s.recordLoop(ctx)
+	}()
 	// Compile PDFium into its cache before an attachment needs it.
 	if s.extractor != nil && s.config.ExtractWarm {
 		s.upkeeping.Add(1)
@@ -481,13 +498,14 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	// A restart clears a database files alarm, and the backup failure it
 	// caused, only once the checks run on the new files, so they run at
-	// every start, not up to a minute later.
+	// every start, not up to a minute later. So does the last write check,
+	// whose finding is this start's.
 	for _, task := range tasks {
-		if task.Name != taskDatabaseFiles && task.Name != taskBackup {
+		if task.Name != taskDatabaseFiles && task.Name != taskBackup && task.Name != taskLastWrite {
 			continue
 		}
 		if err := sched.DueNow(ctx, task.Name, task.Scope); err != nil {
-			s.log.Printf("upkeep: cannot schedule the start-time database files check")
+			s.log.Printf("upkeep: cannot schedule the start-time %s check", task.Name)
 		}
 	}
 	for _, st := range streams {

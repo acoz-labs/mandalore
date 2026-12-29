@@ -929,6 +929,18 @@ Document any required deviation in `docs/development.md`.
   or finds nothing; the `lstatFile` hook doesn't reach them. A test forces
   a real one by removing the folder's search permission (`searchOff`, which
   skips as root), and one on a chosen path with the `lstatFile` hook.
+- `upkeep.db` shares `server.db`'s schema, and 4.1.0 and earlier refuse to start on
+  a newer one, so a schema step there breaks a rollback. State that an older
+  version can ignore goes in a table outside the steps, made with `CREATE TABLE IF
+  NOT EXISTS` (`served_writes`, #502); a later step that uses that name must allow
+  for the table.
+- To find a signet's newest write, order `writes` by `rowid`, never by `at` or the
+  write ID: a clock can move back. To ask whether a write is there, look its ID up;
+  an older copy with a few new saves can have a later time and a higher row number
+  than the write it lost (#502).
+- A clean stop leaves no `-wal`, so a test that deletes one after it loses nothing.
+  Leave the files as a kill does (`leaveAsKilled`), and check first that the
+  database file alone lacks the save (#502).
 - A test that makes a signet unreadable after a read can be answered from the
   cached graph, and pass without testing the refusal: renaming `records`
   away did nothing to a `pre-compact` once a prompt had filled the cache.
