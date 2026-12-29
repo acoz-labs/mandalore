@@ -177,8 +177,13 @@ sqlite3 -readonly COPY "PRAGMA integrity_check;
     (SELECT datetime(max(last_used)/1000000000,'unixepoch') FROM installations)"
 ```
 
-Also run it on the old file without a -wal. If that shows more, the -wal isn't its
-own: use the old file without it.
+Also run it on the old file without a -wal. If that shows more, find out whose
+-wal it is before you choose. If a start has made a new server.db since the
+refusal, the -wal at the path belongs to that one: use the old file without it.
+Otherwise keep the -wal with the old file: it may hold a client you revoked.
+
+An older `server.db` can bring back a client or passkey revoked later, so the docs
+say to check for them before the server starts again.
 
 - **Has the server started since?** Under a service that restarts it, assume so
   unless its log shows otherwise: the refusal is the last line, with no earlier

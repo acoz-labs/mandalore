@@ -77,7 +77,7 @@ func statusRow(t *testing.T, c Config, scope string) (serverdb.HealthRow, bool) 
 // The message carries what the requester asked of it (#451).
 func checkAdvice(t *testing.T, msg string) {
 	t.Helper()
-	for _, part := range []string{"Recent saves", "at risk", "Don't SIGKILL the server or reboot the machine", "Close every other program using the database",
+	for _, part := range []string{"Recent saves", "at risk", "Don't SIGKILL the server or reboot the machine", "Close every other program using the database", "A clean stop can't keep the saves if another program still has the database open",
 		"SIGTERM", "allow 60 seconds", `"A deleted or replaced write-ahead log" in docs/server.md`} {
 		if !strings.Contains(msg, part) {
 			t.Errorf("the message lacks %q:\n%s", part, msg)

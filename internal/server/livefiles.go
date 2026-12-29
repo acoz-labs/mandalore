@@ -47,7 +47,7 @@ const (
 //   - upkeep.db's file: it holds only the server's bookkeeping, which a new
 //     one rebuilds.
 const (
-	stopAdvice  = "Don't SIGKILL the server or reboot the machine. Close every other program using the database, then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner."
+	stopAdvice  = "Don't SIGKILL the server or reboot the machine. Close every other program using the database, then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner. A clean stop can't keep the saves if another program still has the database open."
 	walSection  = " See \"A deleted or replaced write-ahead log\" in docs/server.md."
 	dbSection   = " See \"A deleted, replaced or moved database file\" in docs/server.md."
 	movedAdvice = "Don't SIGKILL the server or reboot the machine. Move the database file back to its path now, while the server still runs, and close every other program using the database; then stop the server cleanly: send it SIGTERM (kill -TERM PID) and allow 60 seconds for it to exit, since a service manager's own stop may kill it sooner."

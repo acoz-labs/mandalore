@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,6 +67,8 @@ func Child(t *testing.T) {
 		out, err = unguardedClose(args[0])
 	case "open":
 		out, err = openAndClose(args[0], args[1])
+	case "writelock":
+		out, err = holdWriteLock(args[0])
 	case "copy":
 		err = copyFiles(args[0], args[1:])
 		out = "copied"
@@ -140,6 +143,66 @@ func Open(t *testing.T, database, mode string) {
 func Copy(t *testing.T, dir string, files ...string) {
 	t.Helper()
 	run(t, "copy", append([]string{dir}, files...)...)
+}
+
+// HoldWriteLock takes the database's write lock from a separate process, as
+// another program in the middle of a write does, and holds it until release
+// is called, which waits for that process to end.
+func HoldWriteLock(t *testing.T, database string) (release func()) {
+	t.Helper()
+	raw, err := json.Marshal([]string{database})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockChild$", "-test.count=1")
+	cmd.Env = append(os.Environ(), opEnv+"=writelock", argsEnv+"="+string(raw))
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			in.Close()
+			io.Copy(io.Discard, out)
+			cmd.Wait()
+		})
+	}
+	t.Cleanup(release)
+	sc := bufio.NewScanner(out)
+	for sc.Scan() {
+		if sc.Text() == marker+"locked" {
+			return release
+		}
+	}
+	t.Fatal("locktest writelock: the write lock wasn't taken")
+	return nil
+}
+
+// holdWriteLock says "locked" once it holds the lock, and lets go when its
+// standard input ends.
+func holdWriteLock(path string) (string, error) {
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=rw&_txlock=immediate&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	tx, err := db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	fmt.Println(marker + "locked")
+	_, err = io.Copy(io.Discard, os.Stdin)
+	return "released", err
 }
 
 func held(path string) (string, error) {

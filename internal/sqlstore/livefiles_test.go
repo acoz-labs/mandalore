@@ -239,7 +239,7 @@ func TestTheDetectionConnectionHoldsTheEvidence(t *testing.T) {
 	os.Remove(path + "-wal")
 	insert(t, d, 2)
 	d.Reader.SetMaxIdleConns(0)
-	if err := d.replaceWriter(dsn(d.Path, false, d.wait, d.selfCheckpoint)); err != nil {
+	if err := d.replaceWriter(dsn(d.Path, false, d.wait, d.selfCheckpoint)); !errors.Is(err, ErrFilesChanged) {
 		t.Fatal(err)
 	}
 	if fs := d.CheckFiles(ctx); !slices.Contains(fs, Finding{FileWAL, ChangeDeleted}) {

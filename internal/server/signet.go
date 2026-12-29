@@ -117,12 +117,21 @@ const serverWriteWait = time.Second
 // openError is what an open that may upgrade the signet reports. A schema
 // step's refusal names rows and IDs, never a path, and says which step and
 // item stopped the upgrade (#441). Any other error may name the path,
-// which the configuration keeps private.
+// which the configuration keeps private. A recorded change to the database's
+// files outranks the step, which may have failed because of it (#501).
 func openError(slug string, err error) error {
-	if step := (sqlstore.StepError{}); errors.As(err, &step) {
+	if step := (sqlstore.StepError{}); errors.As(err, &step) && !errors.Is(err, sqlstore.ErrFilesChanged) {
 		return fmt.Errorf("signet %s: cannot upgrade its database: %v", slug, step)
 	}
 	return startupError(slug, err, fmt.Errorf("signet %s: cannot open its database", slug))
+}
+
+// registryError is a start's refusal when the client device registry, which
+// is in server.db, can't be read (#501). With no change recorded, server.db
+// may have gone while no connection to it was live, and the next start would
+// make an empty one.
+func registryError(err error) error {
+	return startupError(roleServer, err, errors.New("server.db: its client device registry can't be read, so the server didn't start. If the file was moved or deleted, stop the server, then put it back, or restore a backup if you have one, before you start again. See docs/server.md."))
 }
 
 func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Logger, t timing) (*signet, error) {
@@ -166,20 +175,20 @@ func openSignet(c Config, sc SignetConfig, state *serverdb.Store, logger *log.Lo
 	rows, err := state.DB.Reader.QueryContext(bg, "SELECT device_key, device_id FROM client_devices WHERE signet_slug = ?", sc.Slug)
 	if err != nil {
 		m.Close()
-		return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
+		return nil, registryError(err)
 	}
 	for rows.Next() {
 		var key, id string
 		if err := rows.Scan(&key, &id); err != nil {
 			rows.Close()
 			m.Close()
-			return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
+			return nil, registryError(err)
 		}
 		s.devices[key] = id
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		m.Close()
-		return nil, fmt.Errorf("signet %s: client device registry unreadable", sc.Slug)
+		return nil, registryError(err)
 	}
 	store, err := m.Store()
 	if err == nil {

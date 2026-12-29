@@ -206,13 +206,19 @@ func (d *DB) SelfCheckpoint() error {
 	return d.replaceWriter(dsn(d.Path, false, d.wait, d.selfCheckpoint))
 }
 
-// replaceWriter swaps the writer pool for one opened with dsn.
+// replaceWriter swaps the writer pool for one opened with dsn. Closing the
+// old one compares the files, and a change found by then is returned (#501),
+// with d still usable and its Close still keeping a deleted WAL's saves.
 func (d *DB) replaceWriter(dsn string) error {
 	w := d.pool(dsn)
 	w.SetMaxOpenConns(1)
 	old := d.Writer
 	d.Writer = w
-	return old.Close()
+	err := old.Close()
+	if d.changedFindings() != nil {
+		return d.changedError(err)
+	}
+	return err
 }
 
 // CloseBy sets when Close stops waiting for pool connections still in use,
@@ -458,7 +464,12 @@ func open(ctx context.Context, path string, k Kind, upgrade bool) (*DB, error) {
 		return nil, err
 	}
 	if err := d.check(ctx, k, upgrade); err != nil {
+		// Closing compares the files too. A change it or the check found is
+		// why the open failed, or matters more than why it did (#501).
 		d.Close()
+		if d.changedFindings() != nil {
+			return nil, d.changedError(err)
+		}
 		return nil, err
 	}
 	return d, nil

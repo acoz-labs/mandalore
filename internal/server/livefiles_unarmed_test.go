@@ -334,32 +334,6 @@ func TestStartNamesAHeldDatabasesChange(t *testing.T) {
 	}
 }
 
-// The words New refuses with when the guard finds a file changed, for each
-// database (#465). This is not an end-to-end test: a real start can give
-// only a signet's (TestStartRefusesAWALChangedDuringStartup and
-// TestStartRefusesASignetsDatabaseChangedDuringStartup), and startupError
-// says why it can't give the other two.
-func TestStartupErrorNamesTheDatabase(t *testing.T) {
-	plain := errors.New("plain")
-	for role, whose := range map[string]string{roleServer: "server.db", roleUpkeep: "upkeep.db", "a": "signet a's database"} {
-		for change, says := range map[string]string{
-			sqlstore.ChangeDeleted:  "its database was deleted",
-			sqlstore.ChangeMoved:    "its database was moved away",
-			sqlstore.ChangeReplaced: "its database was replaced",
-		} {
-			refusal := &sqlstore.FilesChangedError{Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: change}}, Cause: errors.New("/private/example")}
-			got := startupError(role, fmt.Errorf("open: %w", refusal), plain).Error()
-			want := whose + ": " + says + " while the server was starting, so it didn't start; the saves made before are kept."
-			if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "then start the server again") || strings.Contains(got, "/private/example") {
-				t.Errorf("%s %s: %q, want it to begin %q and end with the advice, without the cause", role, change, got, want)
-			}
-		}
-		if got := startupError(role, errors.New("other"), plain); got != plain {
-			t.Errorf("%s: an error with no change gave %v", role, got)
-		}
-	}
-}
-
 // A stop while arming keeps failing (no listing, every new connection
 // retrying) returns promptly and keeps the saves.
 func TestUnarmedStopIsPrompt(t *testing.T) {
@@ -499,7 +473,7 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 			}
 			// In the held case the fifth open fails inside SQLite (a short
 			// read); the guard still reports the deleted WAL (#465).
-			for _, part := range []string{"signet a's database", "write-ahead log was deleted while the server was starting", "didn't start", "saves made before are kept", "start the server again"} {
+			for _, part := range []string{"signet a's database", "write-ahead log was deleted while the server was starting", "didn't start", "The saves made before are kept, unless another program had the database open.", "then start again"} {
 				if !strings.Contains(err.Error(), part) {
 					t.Errorf("the startup error lacks %q: %v", part, err)
 				}
@@ -533,8 +507,7 @@ func TestStartRefusesAWALChangedDuringStartup(t *testing.T) {
 // that open by the lock a live connection holds on the file, not by counting
 // opens. The records saved before are in the file moved or displaced, and a
 // file moved back serves them at the next start. A deleted file's records
-// are gone, though the error says the saves made before are kept; the test
-// asserts nothing about that sentence there.
+// are gone, and the error says so (#501).
 func TestStartRefusesASignetsDatabaseChangedDuringStartup(t *testing.T) {
 	for _, change := range []string{sqlstore.ChangeDeleted, sqlstore.ChangeMoved, sqlstore.ChangeReplaced} {
 		t.Run(change, func(t *testing.T) {
@@ -570,9 +543,10 @@ func TestStartRefusesASignetsDatabaseChangedDuringStartup(t *testing.T) {
 				s.Close()
 				t.Fatal("the server started on a database changed during startup")
 			}
-			want := "signet a's database: its database was " + change + " while the server was starting, so it didn't start;"
-			if !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "then start the server again") {
-				t.Errorf("the startup error: %v, want it to begin %q and end with the advice", err, want)
+			want := "signet a's database was " + strings.TrimSuffix(change, " away") + startedOver + map[string]string{
+				sqlstore.ChangeDeleted: saysDeleted, sqlstore.ChangeMoved: saysMoved, sqlstore.ChangeReplaced: saysStop + saysMayBe + saysNotYet}[change]
+			if err.Error() != want {
+				t.Errorf("the startup error:\n%v\nwant\n%s", err, want)
 			}
 			holds := func(path string, want int) {
 				t.Helper()

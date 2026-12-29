@@ -1464,7 +1464,8 @@ database file, see the next section):
    nothing against the database, `mandalore` or `sqlite3`, until the server
    has stopped and started again.
 3. Stop the server cleanly: `kill -TERM PID`, then wait for it to exit. A
-   clean stop can take about 20 seconds, longer if a last snapshot starts, and
+   clean stop can't keep the saves if another program still has the database
+   open. It can take about 20 seconds, longer if a last snapshot starts, and
    several stop commands send SIGKILL after a timeout. Allow at least 60
    seconds: `docker stop --timeout 60`, or `TimeoutStopSec=60` under systemd.
    A launchd agent waits 60 seconds only if its plist sets `ExitTimeOut`
@@ -1490,10 +1491,9 @@ the server keeps every connection the pools drop open until it stops, and at
 the stop closes them so that one holding the saves' WAL closes last. It
 can't see a change while it isn't running: one made while the server was
 stopped is a different problem. A change while the server opens its
-databases at start refuses the start, and the error names the database and
-the file. When the change was a deleted WAL, the saves made before are kept.
-Make sure no other program moves, deletes or replaces the files, then start
-the server again. A check that
+databases at start refuses the start;
+see [A start refused because a database's files
+changed](#a-start-refused-because-a-databases-files-changed). A check that
 can't read its connection or list the server's descriptors fails that run
 only, as "unchecked", and doesn't stop the backup. So does one that can't
 look a file up at its path for a reason other than "no such file" (a
@@ -1593,6 +1593,106 @@ whether or not the check is armed, and any connection
 opened by path fails rather than create an empty database at a missing
 file's path, which SQLite would pair with the server's WAL there. The
 backup's own connections open at start.
+
+### A start refused because a database's files changed
+
+If a database's files change while the server opens it, the server doesn't
+start, and the error names the database and every change. What it means:
+
+- **Only the `-wal` or `-shm` changed:** the saves made before are kept, unless
+  another program had the database open. Keep other programs off the files, then
+  start again.
+- **The database file was moved, replaced or deleted:** the newest saves may be
+  only in its `-wal`. Don't start again before you have followed the steps below.
+- **`server.db`'s client device registry can't be read:** no change was seen, but
+  the file may have been moved or deleted. Check that it is at its path. If it
+  isn't, follow the steps below.
+- **`upkeep.db`:** it holds only the server's own bookkeeping, and isn't backed
+  up. Move what is left of it aside, with its `-wal` and `-shm`, and start again.
+
+**These steps are for a stopped server.** Beside a running one, don't stop it or
+move any file: `mandalore server status` gives the advice, within two minutes of
+the change.
+
+1. **Stop the service**, so nothing starts the server again. A service manager
+   restarts a refused server within seconds. For the installed launchd agent:
+   `launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server`, or its own label.
+   For Docker: `docker stop --timeout 60 NAME`. Close every program using the
+   database. Then copy every file somewhere safe: the database, its `-wal` and
+   `-shm`, any moved or replaced file, and any pre-upgrade copy (`*.pre-v*`).
+2. **Compare before you choose.** A backup holds only what had shipped, and an
+   old file without its `-wal` lacks the saves that were only there. Restore the
+   backup, if you have one, to a new folder with `mandalore backup restore`
+   ([Backup](#backup)). Then compare copies of the old file (with its `-wal`, if
+   you have it; step 3 says which one is its own), the restored file and any
+   pre-upgrade copy made during that start, with the commands below. Use the one
+   with the newest saves that passes the integrity check: step 3 for the old
+   file, step 4 for either of the others. Keep the rest.
+3. **To use the old file**, move the file now at the path aside, if there is one.
+   - If a start has made a new `server.db` since the refusal, the `-wal` and
+     `-shm` at the path belong to that one: move them aside with it. Put the old
+     file back, with the `-wal` that moved with it, if any.
+   - Otherwise put the old file back **with** its `-wal`: the one that moved with
+     it, or else the one still at the path. Without it, the newest saves are
+     lost. Move the `-shm` aside; SQLite rebuilds it.
+4. **To use the restored file or the pre-upgrade copy**, move the file at the path
+   and any leftover `-wal` and `-shm` aside, never deleting them: a leftover
+   `-wal` isn't this file's. Then put the file at the path.
+5. **For `server.db`, check who has access.** An older one (the old file without
+   its `-wal`, a backup or a pre-upgrade copy) can bring back a client or passkey
+   that was revoked later. Before you start the server, list the clients with
+   `mandalore server clients list --config FILE` and revoke again any that
+   shouldn't be there with `mandalore server clients revoke`. No command lists the
+   passkeys. If one was replaced because it was lost, run `mandalore server owner
+   enroll --config FILE --replace` now and open its link once the server runs: the
+   new passkey becomes the only one.
+6. **Start the service.**
+
+**Has the server started since the refusal?** Under a service that restarts it,
+assume so, unless its log ends with the refusal and has no earlier copy of it from
+the same incident. A server that is running, or a `-wal` no longer at the path
+though nobody moved it, also means yes. It matters most after a replacement: such
+a start can apply the old file's `-wal` to the new file and delete it. The old
+file then passes the integrity check with saves missing. It still has what was in
+it before, which after a clean stop is every save.
+
+The commands need `sqlite3`. Run them on copies, in a folder you can write to, with
+the copy's path in place of `COPY`. Give a copy its `-wal` under the copy's name,
+`COPY-wal`. `touch` makes an empty one where there is none, since macOS's
+`sqlite3 -readonly` can't open the copy otherwise, and leaves an existing one as it
+is. For `signet.db`, this prints the integrity check, then how many saves there are
+and when the newest was made (UTC):
+
+<!-- compare-signet -->
+```sh
+touch COPY-wal
+sqlite3 -readonly COPY "PRAGMA integrity_check;
+  SELECT count(*), datetime(max(at)/1000000000,'unixepoch')
+  FROM writes WHERE via IN ('mcp','page','cli')"
+```
+
+`server.db` holds no saves. This prints the integrity check, then how many
+passkeys, clients, installations and client devices there are, and when an
+installation was last used (empty when there are none, as under `loopback-trust`):
+
+<!-- compare-server -->
+```sh
+touch COPY-wal
+sqlite3 -readonly COPY "PRAGMA integrity_check;
+  SELECT (SELECT count(*) FROM passkeys), (SELECT count(*) FROM oauth_clients),
+    (SELECT count(*) FROM installations), (SELECT count(*) FROM client_devices),
+    (SELECT datetime(max(last_used)/1000000000,'unixepoch') FROM installations)"
+```
+
+For `server.db`, also run it on the old file without a `-wal`. If that shows more,
+find out whose `-wal` it is before you choose. If a start has made a new
+`server.db` since the refusal, the `-wal` at the path belongs to that one: use the
+old file without it. Otherwise keep the `-wal` with the old file: it may hold a
+client you revoked.
+
+A pre-upgrade copy is made only when a start upgrades the database. If the file was
+replaced just before that copy was made, the copy may not hold the newest saves
+([#505](https://github.com/acoz-labs/mandalore/issues/505)).
 
 ## Upkeep and health
 

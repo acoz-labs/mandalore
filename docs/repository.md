@@ -894,6 +894,15 @@ Document any required deviation in `docs/development.md`.
   reaches every `errors.As` on the way up: the refusal's SQLite cause made
   `signetdb.IsBusy` read it as a busy writer, which opens anyway, until the
   classifiers checked for the refusal first.
+- A change the guard records as a connection closes is lost unless the closer
+  returns it: `server.db`'s was found as its upgrade's writer was replaced, and
+  surfaced two calls later as another database's plain error (#501). After
+  closing a pool, look at `changedFindings`. "The saves are kept" is true only
+  while the database file is untouched, and a start's advice must hold for the
+  next start too, since a service manager makes it within seconds. To change
+  files during an upgrade, a test appends a schema step (`needsUpgrade`); to
+  change them just before the pre-upgrade copy, it holds the write lock from
+  another process (`locktest.HoldWriteLock`).
 - An lstat error is "gone" only when it is "not found". The WAL guard read
   every lstat error as a deleted file, and the armed check read it as moved
   away, and both latched until a restart (#469). The guard's comparisons, the
