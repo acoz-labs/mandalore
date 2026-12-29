@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,12 +22,6 @@ import (
 
 // ---- helpers --------------------------------------------------------------
 
-// plantedWrites names the tests that insert writes without rows themselves,
-// or roll back the tables that held them.
-var plantedWrites sync.Map
-
-func plantsWrites(t *testing.T) { plantedWrites.Store(t.Name(), true) }
-
 func newDB(t *testing.T, signetID string) *Store {
 	t.Helper()
 	s, err := CreateDB(filepath.Join(t.TempDir(), "signet.db"), CreateDBInput{SignetID: signetID, Name: "Example", DeviceID: "device-laptop", DeviceLabel: "Laptop"})
@@ -37,9 +30,7 @@ func newDB(t *testing.T, signetID string) *Store {
 	}
 	t.Cleanup(func() {
 		s.Close()
-		if _, planted := plantedWrites.Load(t.Name()); !planted {
-			signettest.EveryWriteHasRows(t, s.Root)
-		}
+		signettest.EveryWriteHasRows(t, s.Root)
 	})
 	return s
 }

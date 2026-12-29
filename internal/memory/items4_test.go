@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 )
 
 func assertNotEmbedded(t *testing.T, s *Service, class string) {
@@ -136,7 +137,7 @@ func TestTextPage(t *testing.T) {
 // CheckDB finds misattributed text, which no save can make but an import
 // or a damaged file could.
 func TestItemRulesFindBrokenRows(t *testing.T) {
-	plantsWrites(t)
+	signettest.PlantsWrites(t)
 	s := sqliteService(t).Typed()
 	nameBounty(t, s, orchard)
 	md := "text/markdown"

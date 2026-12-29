@@ -4,10 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
 )
+
+var planted sync.Map
+
+// PlantsWrites exempts a test from EveryWriteHasRows: it inserts writes
+// without rows itself, or opens a signet whose upgrade dropped their rows.
+func PlantsWrites(t testing.TB) { planted.Store(t.Name(), true) }
 
 // EveryWriteHasRows fails t if a write in the signet at path left no row
 // that names it. The reporting commands take such a write for one whose rows
@@ -16,6 +23,9 @@ import (
 // signet the test removed or damaged is passed over.
 func EveryWriteHasRows(t testing.TB, path string) {
 	t.Helper()
+	if _, ok := planted.Load(t.Name()); ok {
+		return
+	}
 	if _, err := os.Stat(path); err != nil {
 		return
 	}

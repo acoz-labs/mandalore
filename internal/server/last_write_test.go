@@ -739,6 +739,7 @@ func TestLastWriteNoticeExpires(t *testing.T) {
 // Newest is the order of the writes, not their times: a save made after the
 // clock moved back is recorded, by a loop pass as well as at the stop.
 func TestLastWriteClockMovedBack(t *testing.T) {
+	signettest.PlantsWrites(t)
 	r := newLastRig(t, false)
 	m, err := memory.OpenDB(r.db, memory.DBOptions{})
 	if err != nil {

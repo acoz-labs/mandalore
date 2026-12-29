@@ -993,7 +993,7 @@ Document any required deviation in `docs/development.md`.
 - A new kind of write must leave a row it made, or join the exceptions of
   `signetdb.RowlessWrites`; otherwise reporting commands refuse a healthy signet beside its
   own `-wal`. The shared signet fixtures run `signettest.EveryWriteHasRows` as they close; a
-  `memory` test that inserts such writes itself calls `plantsWrites` (#514).
+  test that inserts such writes itself calls `signettest.PlantsWrites` (#514).
 - A comparison of a file before and after a read leaves out its change time: on Linux,
   SQLite run as root sets the owner of the `-wal` on each open, which moves it (#514).
 - SQLite ignores a whole `-wal` whose header is damaged, and every frame after one it can't
