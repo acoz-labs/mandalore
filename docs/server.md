@@ -1616,9 +1616,10 @@ advice, within two minutes of the change. A server that a service manager starte
 *after* a refusal is different: stop it (step 1). It opened the files as they were
 by then, so its status can say `ok` while it saves to the wrong file.
 
-**Has the server started since the refusal?** It has if it is running, or if its log
-shows it serving since. Under a service that restarts it, assume so when you can't
-tell. The steps below depend on it:
+**Has the server started since the refusal?** With no file at the database's path,
+no: a `-wal` still there is the old file's, and holds saves you need. With a file
+there, it has if it is running, or if its log shows it serving since; under a
+service that restarts it, assume so when you can't tell. If it has started:
 
 - The `-wal` and `-shm` at the path then belong to the file now at the path, not
   to the old one.
@@ -1640,10 +1641,10 @@ tell. The steps below depend on it:
    ([Backup](#backup)). If the server may have started since the refusal, add
    `--at` with a time just before the first refusal of this incident, in RFC 3339
    with its time zone, such as `2026-01-02T15:04:05+01:00`: a restarting service
-   can log several refusals, with a start on the new file between them. Then compare copies of the old file
-   (with its `-wal`, if you have it; step 3 says which one is its own), the
-   restored file and any pre-upgrade copy made during that start, with the
-   commands below.
+   can log several refusals, with a start on the new file between them. Then
+   compare copies of the old file (with its `-wal`, if you have it; step 3 says
+   which one is its own), the restored file and any pre-upgrade copy made during
+   that start, with the commands below.
    - For `signet.db`, use the one with the newest saves that passes the integrity
      check: step 3 for the old file, step 4 for either of the others. A file with a
      newer save but fewer saves in all isn't the best one: it is another or an
@@ -1672,9 +1673,10 @@ tell. The steps below depend on it:
    Remove one with `mandalore server clients revoke --config FILE --client ID`;
    `server clients set-scope` and `role` correct the rest
    ([Admin commands](#admin-commands)). `loopback-trust` has no clients to check.
-   With either, no command lists the passkeys. If one was lost and replaced, run `mandalore server owner enroll
-   --config FILE --replace`, start the server and open the link within 10 minutes:
-   the new passkey becomes the only one, and earlier sessions end.
+   With either, no command lists the passkeys. If one was lost and replaced, run
+   `mandalore server owner enroll --config FILE --replace`, start the server and
+   open the link within 10 minutes: the new passkey becomes the only one, and
+   earlier sessions end.
 6. **Start the service.**
 
 The commands need `sqlite3`. Run them on copies, in a folder you can write to, with

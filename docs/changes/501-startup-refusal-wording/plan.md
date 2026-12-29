@@ -193,8 +193,8 @@ The same check applies to `signet.db`. An older `server.db` can bring back a cli
 or passkey revoked later, or access narrowed later, so the docs say to check for them
 before the server starts again.
 
-- **Has the server started since?** Under a service that restarts it, assume so
-  unless its log shows otherwise: the refusal is the last line, with no earlier
+- **Has the server started since?** With no file at the path, no: a -wal there is the
+  old file's. Otherwise, under a service that restarts it, assume so unless its log shows otherwise: the refusal is the last line, with no earlier
   copy of it from the same incident. A server that is running, or a -wal that is
   no longer at the path though nobody moved it, also means yes.
 - **Why the check alone isn't enough:** after such a start the -wal is gone, and
