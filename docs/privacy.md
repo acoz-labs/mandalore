@@ -46,7 +46,13 @@ stream. See [format](signet-format.md) and [interface](interface.md).
 
 `public`, `private`, `sensitive` and `restricted` are descriptive record metadata,
 not access controls, encryption, expiry policies or DLP. Every value is eligible
-for recall. Compact recall results do not include the sensitivity field. Journals
+for recall. Compact recall results do not include the sensitivity field.
+`bounty_prime`, and `mandalore call`'s `memory_prime`, return the full text of
+labelled records whenever it fits the budget, linked records from outside the
+bounty included. Records in conflict come without their text: the bounty's own
+are listed by ID, with any contested scopes; a linked one whose content is in
+conflict shows its head IDs, but neither summary nor body; and a linked one
+whose only conflict is a move shows its summary but no body. Journals
 have neither a sensitivity label nor an entity-scope field. Do not save a secret
 and rely on `restricted` to hide it from the model.
 

@@ -3,12 +3,14 @@
 # embeddinggemma rolls back to v4.0.2 as docs/server.md says (#478).
 #
 # This tree's TestRollbackFixture serves a synthetic signet with the gate on
-# and the fake llama-server as embeddinggemma, fills it, leaves three saves
-# waiting in gemma's queue, and copies the signet out. Then, in a temporary
-# v4.0.2 worktree, v4.0.2's own code (with internal/server/testdata/
+# and the fake llama-server as embeddinggemma, fills it, leaves two kinds of
+# row waiting in the embedding queue (tagged with gemma's model version, and
+# with no version, as saves leave them), and copies the signet out. Then, in a
+# temporary v4.0.2 worktree, v4.0.2's own code (with internal/server/testdata/
 # rollback-4.0.2/rollback_402_test.go copied in, and no v4.0.2 file changed)
 # opens copies of it: (a) with no embedder, (b) pointed back at Qwen3, and
-# (c) with gemma's embedder file left in. It prints what each case found.
+# (c) with gemma's embedder file left in. Each case asserts what happens to
+# both kinds of row and to gemma's vectors, and prints what it asserted.
 set -euo pipefail
 
 tag=v4.0.2
@@ -24,7 +26,7 @@ trap cleanup EXIT
 
 fixture="$work/fixture"
 (cd internal/server && GOFLAGS=-count=1 MANDALORE_ROLLBACK_FIXTURE="$fixture" \
-  go test -run '^TestRollbackFixture$' -v . | grep 'fixture:' | sed 's/^ *//')
+  go test -run '^TestRollbackFixture$' -v . | grep 'rollback_fixture_test.go:' | sed 's/^ *//')
 test -f "$fixture/fixture.json"
 
 git worktree add --quiet --detach "$tree" "$tag"

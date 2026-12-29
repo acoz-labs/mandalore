@@ -102,7 +102,9 @@ Document any required deviation in `docs/development.md`.
   the same way.
 - `bin/rollback-check-4.0.2` serves a synthetic signet with the meaning gate
   on, then opens copies of it with v4.0.2's code (no embedder, Qwen3, and
-  embeddinggemma's file left in). Healthy, it ends with
+  embeddinggemma's file left in). Its fixture holds queue rows tagged with
+  embeddinggemma's version and untagged ones, and each case asserts what
+  happens to both (#487). Healthy, it ends with
   `rollback-check-4.0.2: v4.0.2 reads the gate's signet in all three cases`
   and leaves no worktree.
 - `TestMeaningGateLatency` (`internal/server`) is the meaning gate's opt-in
@@ -304,8 +306,10 @@ Document any required deviation in `docs/development.md`.
   alone took it to 1.5 s, so `bin/ci` prints it and never fails on it, and
   `compileWatch` (`internal/memory/compile_work_test.go`) fails on the work a
   compile does (#495). It records the SQL that reaches the driver. Counts
-  alone aren't enough: a join that lost its key took seconds and looked at no
-  more pages, and only its query plan showed it.
+  alone aren't enough. With `record_state`'s key lost on one join, a compile took seconds;
+  the first big-bounty one looked at 155,228 pages against about 87,000, but
+  the large-signet test stayed within its page limit, and there only the query
+  plan showed it.
 - Timing tests use fetch hooks, not wall-clock sleeps; sleeps caused a
   load-sensitive flake on #162.
 - A started server's first upkeep runs (the start-time database check
