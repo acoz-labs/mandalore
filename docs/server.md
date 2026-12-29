@@ -2602,8 +2602,9 @@ file beside it:
 [Before a start](#before-a-start-whose-write-ahead-log-is-it) says what to do when a
 message sends you there. Two warnings don't always mean lost saves. One says that the end
 of the log can't be read: a crash in the middle of a save leaves it so, and so does a
-large save that was rolled back. The other says that the log is damaged: a power cut can
-leave the pages of a save that never completed out of order, and that looks the same.
+large save that was rolled back. The other says that the log is damaged: a kill in the
+middle of a save can rarely leave it so, and a power cut can leave the pages of a save
+that never completed out of order.
 
 An older schema is refused: start the server on this version, which upgrades it and
 keeps a copy first.

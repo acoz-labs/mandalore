@@ -563,6 +563,53 @@ func TestAReusedLogIsAChangeWhateverItsTime(t *testing.T) {
 	}
 }
 
+// Beside a file that is damaged alone and whole with its log, a comparison
+// that finds a mismatch or stops with an error proves nothing:
+// the record's word isn't enough for silence then.
+func TestADamagedFileIsNeverTakenForTheLogsOwn(t *testing.T) {
+	says := func(ok bool, err error) func(context.Context, *sql.Conn, *sql.Conn) (bool, error) {
+		return func(context.Context, *sql.Conn, *sql.Conn) (bool, error) { return ok, err }
+	}
+	stopped := errors.New("the comparison stopped")
+	for name, c := range map[string]struct {
+		at   int // the damaged byte, or -1
+		kept func(context.Context, *sql.Conn, *sql.Conn) (bool, error)
+		warn bool
+		err  error
+	}{
+		"whole, a match":           {at: -1, kept: says(true, nil)},
+		"whole, a mismatch":        {at: -1, kept: says(false, nil), err: ErrLogRefused},
+		"whole, an error":          {at: -1, kept: says(false, stopped), err: stopped},
+		"damaged, a match":         {at: 4096, kept: says(true, nil)},
+		"damaged, a mismatch":      {at: 4096, kept: says(false, nil), warn: true},
+		"damaged, an error":        {at: 4096, kept: says(false, stopped), warn: true},
+		"not a database, an error": {at: 0, kept: says(false, stopped), warn: true},
+	} {
+		path, _ := killed(t)
+		h := hold(t, path, "serve")
+		h.run("CREATE TABLE b (x)") // the first page
+		h.run("INSERT INTO a VALUES (5)")
+		h.kill()
+		record := filepath.Join(t.TempDir(), "leftover.json")
+		if err := NewLeftover(path, record, time.Now()).Armed(); err != nil {
+			t.Fatal(err)
+		}
+		if c.at >= 0 { // in place, so the record still calls the file the server's
+			raw := contentOf(t, path)
+			for i := range 16 {
+				raw[c.at+i] ^= 0xff
+			}
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, l, err := reported(t, path, Report{Record: record, Kept: c.kept})
+		if !errors.Is(err, c.err) || strings.Contains(l.Warning(), "Can't tell whether") != c.warn {
+			t.Errorf("%s: %q, %v", name, l.Warning(), err)
+		}
+	}
+}
+
 // An older schema's refusal gives one course: with the log unsettled it never
 // tells a reader both to start the server and not to.
 func TestAnOlderSchemaAndItsLogAgree(t *testing.T) {
@@ -695,7 +742,7 @@ func TestReadLog(t *testing.T) {
 		"cut in a page":                           {whole[:len(whole)-100], endCut},
 		"cut in a header":                         {whole[:last+20], endCut},
 		"cut in a header's first bytes":           {whole[:last+5], endCut},
-		"the last page damaged":                   {with(len(whole)-50, 1), endCut},
+		"the last page damaged":                   {with(len(whole)-50, 1), endBroken},
 		"an earlier page damaged":                 {with(last-50, 1), endBroken},
 		"an earlier run's frame last":             {earlier(last), endWhole},
 		"an earlier run's frame before the last":  {earlier(walHeader), endBroken},

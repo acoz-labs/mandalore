@@ -304,19 +304,22 @@ func judge(ctx context.Context, path string, k Kind, r Report) (logState, error)
 		return 0, err
 	}
 	defer pair.close()
-	unsure := false
 	kept := !(alone.sound && alone.app != k.ApplicationID && pair.app == k.ApplicationID)
-	if kept && r.Kept != nil && alone.conn != nil && pair.conn != nil {
-		ok, err := r.Kept(ctx, alone.conn, pair.conn)
+	unsure := false // nothing shows a match, and nothing shows a mismatch
+	if kept && r.Kept != nil {
+		ok, err := false, error(nil)
+		if alone.conn != nil && pair.conn != nil {
+			ok, err = r.Kept(ctx, alone.conn, pair.conn)
+		}
 		if err != nil && (isEnvironment(err) || alone.sound && pair.sound) {
 			return 0, err
 		}
-		kept = ok || err != nil // a damaged file's error shows nothing
-		if !kept && !alone.sound && pair.sound {
+		if !alone.sound && pair.sound {
 			// A checkpoint that a kill stopped part way leaves such a file,
-			// whole only with its log. What it shows alone proves nothing, so
-			// this is no refusal, but not a match either.
-			kept, unsure = true, true
+			// whole only with its log. What it shows alone proves nothing.
+			unsure = !ok
+		} else {
+			kept = ok || err != nil // refused or undecided below in any case
 		}
 	}
 	rec := readLeftRecord(r.Record)
@@ -488,8 +491,9 @@ const (
 	// or a rollback of a large save leaves them.
 	endCut
 	// endBroken: something the log holds can't be reached: the header is
-	// damaged, or a finished save of the same run follows a frame SQLite
-	// can't use.
+	// damaged, or a save's last frame is or follows one SQLite can't use.
+	// A kill can leave the first with nothing lost: SQLite writes a frame's
+	// header before its page, here over an earlier run's.
 	endBroken
 )
 
@@ -551,10 +555,14 @@ func readLog(wal string) logEnd {
 		default:
 			sum(frame[:8])
 			sum(frame[24:])
+			last := binary.BigEndian.Uint32(frame[4:]) != 0 // of a save
 			if !summed(frame[16:24]) {
-				end, reading = endCut, false // broken if another follows
-			} else if binary.BigEndian.Uint32(frame[4:]) == 0 {
-				end = endCut // not a save's last frame
+				if last {
+					return endBroken // the save may have been finished
+				}
+				end, reading = endCut, false
+			} else if !last {
+				end = endCut
 			} else {
 				end = endWhole
 			}
