@@ -1653,8 +1653,12 @@ service that restarts it, assume so when you can't tell. If it has started:
      copy with more can be the one that brings it back. Use the old file, with the
      `-wal` that is its own, if you have it and it passes the integrity check.
      Otherwise use the restored file or the pre-upgrade copy, whichever is newer.
-   - Keep the rest. Saves made since the refusal are only in the file that was
-     served.
+   - Compare the file now at the path too, with its `-wal`. If it shows the most
+     saves, it may hold ones that are nowhere else, but it can also be a mix of
+     two files ([#506](https://github.com/acoz-labs/mandalore/issues/506)), even
+     when it passes the integrity check. Don't use it as the database: choose
+     among the others, and keep a copy of it.
+   - Keep the rest too.
 3. **To use the old file**, move the file now at the path aside, if there is one.
    - If the server has started since the refusal, move the `-wal` and `-shm` at
      the path aside too. Put the old file back, with the `-wal` that moved with

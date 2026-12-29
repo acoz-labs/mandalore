@@ -146,7 +146,9 @@ opened the changed files, so its status can say ok.
    check: step 3 for the old file, step 4 for either of the others. A file with a
    newer save but fewer saves in all has been saved to since the refusal: use the one
    with more. That rule is for `signet.db` only: in `server.db` a revoked client is a
-   deleted row, so the old file with its own -wal comes first. Keep the rest.
+   deleted row, so the old file with its own -wal comes first. The file now at the
+   path may hold saves that are nowhere else, or be a mix of two files (#506): keep a
+   copy, but don't use it. Keep the rest.
 3. **Old or moved file.** If a start has made a new `server.db` since the refusal,
    or served the file now at the path, move that file aside together with the -wal and -shm at the path: they belong to
    it. Then put the old file back with the -wal that moved with it, if any.
