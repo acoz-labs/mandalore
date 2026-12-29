@@ -2066,16 +2066,25 @@ To go back to 4.0.2:
    keyword-only.
 4. Start 4.0.2.
 
-The database needs nothing: the schema doesn't change. Records saved while
-embeddinggemma ran wait in queue rows with no model version, which 4.0.2
-keeps: a Qwen3 embedder embeds them, and with no embedder they wait, as on
-any 4.0.2 without one. Queue rows tagged with embeddinggemma's model version
-(those a model change queued) are dropped at 4.0.2's first start with a
-Qwen3 embedder, and otherwise wait unused. embeddinggemma's vectors stay
-under their own model version, unused, until the next daily `search index`
-upkeep run after a Qwen3 embedder covers every item, which removes them.
-`bin/rollback-check-4.0.2` checks that 4.0.2 keeps embeddinggemma's vectors,
-that Qwen3 embeds every item, and that index upkeep then removes the vectors.
+The database needs nothing: the schema doesn't change. Two kinds of row can be
+waiting in the embedding queue: untagged ones, with no model version, for
+records saved while embeddinggemma ran; and ones tagged with embeddinggemma's
+model version, which a start queues for items without a vector, as after a
+model change. What 4.0.2 does with them depends on step 3:
+
+- **No embedder:** both kinds stay in the queue and wait, as untagged rows do
+  on any 4.0.2 without one.
+- **Qwen3:** the first start drops the tagged rows, queues their items again
+  for Qwen3 and keeps the untagged rows. Qwen3 then embeds every item.
+- **embeddinggemma's file left in:** the start keeps both kinds, and also
+  queues the items whose stored vectors it refuses. The worker then takes every
+  row and refuses its vector for its size, which leaves the queue empty and
+  every item keyword-only.
+
+embeddinggemma's vectors stay under their own model version, unused, until the
+next daily `search index` upkeep run after a Qwen3 embedder covers every item,
+which removes them. `bin/rollback-check-4.0.2` checks each case against 4.0.2's
+own code, with a stand-in for the models.
 
 ## Moving from 2.x
 
