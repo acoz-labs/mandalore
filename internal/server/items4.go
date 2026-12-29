@@ -112,13 +112,9 @@ func (s *signet) attachmentSave(ctx context.Context, c Client, raw []byte) api.E
 	if ctx.Err() != nil {
 		return api.Failure("operation.cancelled", "Cancelled before execution.", false)
 	}
-	author, err := s.author(c, nil)
+	m, err := s.authored(c, "")
 	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
-	}
-	m, err := s.memory.As(author)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+		return enrolFailure(err)
 	}
 	r, err := m.Typed().SaveAttachmentIdempotent(key, w, text)
 	if err != nil {

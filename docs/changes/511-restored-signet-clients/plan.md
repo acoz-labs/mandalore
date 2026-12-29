@@ -71,7 +71,7 @@ one call. A device completed later says "device record added".
 
 ### An invalid device ID in server.db
 
-An ID in `client_devices` that fails the ID format can't name any device, in any copy
+An ID in `client_devices` that fails the ID format, an empty one included, can't name any device, in any copy
 of `signet.db`. Only damage or a hand edit puts one there. The server replaces it with
 a new ID, and the client saves. The new device is labelled "device record added".
 
@@ -125,7 +125,10 @@ was read in the code:
 
 So the code stays for this case alone, as one branch with no repair. Its message says
 that the device record in `signet.db` is damaged, that another program must have
-changed it, and that the owner should restore a `signet.db` from before that.
+changed it, and that the owner should keep the current file and restore a `signet.db`
+from before that change, even if it has fewer saves. Otherwise the "more saves" rule
+below leads back to the damaged file. Saves made since that copy are only in the file
+it replaces. `docs/server.md` says the same.
 
 `memory_withdraw` and `memory_restore` answer a held lock with `store.busy` but
 `retryable: false`, for an enrolled client too. They get `retryable: true`, and nothing
@@ -136,7 +139,8 @@ command's other writes already say `true`.
 
 One avoidable cause goes away. A label over 256 bytes is refused, and a client on a
 very long host name can reach that, so it could never save. The host is now
-shortened to fit, keeping its rightmost part, as the harness name already does.
+shortened to fit, keeping its rightmost part, as the harness name already does. The
+put-back label is 11 bytes longer than the first one, so both are tested at the limit.
 
 ## Files that change
 
@@ -159,6 +163,7 @@ shortened to fit, keeping its rightmost part, as the harness name already does.
   - the save errors: add `client.unenrolled` and `store.unavailable`, and say that
     `store.busy` covers recording a device;
   - "Writes": the 1 s wait also covers `server.db` on a client's first save;
+  - a damaged device record: the restore advice above;
   - signet slugs: under a slug used before, the old signet's clients can use the new
     one. An OAuth client's grant is kept by slug, and the local client's access comes
     from `loopback-trust` and `local_scope`, which cover every signet served. A
@@ -234,15 +239,15 @@ Through a started server, saving over MCP, on synthetic signets.
 - **Criterion 3**, each with a copy from before and from after the change where that
   differs: a revoked client, a revoked installation, an expired token, a client limited
   to reading, and a droid calling a tool it may not use. Each is refused as before, and
-  `signet.db` gains no device.
+  `signet.db` gains no device. Passing before the change too, these guard it.
 - **Criterion 4:** existing devices and records are identical before and after. Three
   restarts, two saves at once and two write tools at once leave one device. So does a
   failure at each step of a new enrolment, then a retry, with and without a restart.
   The newer file put back needs no new device.
 - **Criterion 5:** a blank label, a failing read and a failing write each give their own
   code, flags and text, and a copy from before the damage works again. A client with a
-  very long host name can save.
-- **An invalid device ID:** the client saves under a new ID, with one device and one row
+  very long host name can save, with the first label and the put-back one.
+- **An invalid device ID**, malformed or empty: the client saves under a new ID, with one device and one row
   after two saves at once and a restart. The log line doesn't hold the old value. A
   start alone, a read-only client and a failed read replace nothing.
 - **Criterion 6:** another process holds the write lock, on `signet.db` and then on

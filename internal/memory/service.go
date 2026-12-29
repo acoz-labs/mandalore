@@ -82,17 +82,17 @@ func (s *Service) As(author Authorship) (*Service, error) {
 	return &Service{store: s.store, author: author}, nil
 }
 
-// EnrollClientDevice records a new device for an approved client and returns
-// its ID. The device is the client's provenance in every revision it writes.
-func (s *Service) EnrollClientDevice(label string) (string, error) {
-	if !textWithin(label, 256) {
-		return "", errors.New("device label requires 1–256 bytes")
+// MaxDeviceLabelBytes bounds an enrolled device's label.
+const MaxDeviceLabelBytes = 256
+
+// EnrollClientDevice records an approved client's device, its provenance in
+// every revision it writes, under the ID the caller keeps for it. In a
+// signet.db, a device already there keeps its label and time.
+func (s *Service) EnrollClientDevice(id, label string) error {
+	if !textWithin(label, MaxDeviceLabelBytes) {
+		return fmt.Errorf("device label requires 1–%d bytes", MaxDeviceLabelBytes)
 	}
-	id := NewID("device")
-	if err := s.store.AddDevice(Device{Version: 1, ID: id, Label: label}); err != nil {
-		return "", err
-	}
-	return id, nil
+	return s.store.AddDevice(Device{Version: 1, ID: id, Label: label})
 }
 
 func (s *Service) Harness() string { return s.author.Harness }

@@ -511,6 +511,8 @@ each 3.x item 4.0 removed, is the system's: actor `Mandalore`, harness `mandalor
 | `chaincode.import_failed` | 1 | `mandalore chaincode import-bookmarks` wrote nothing: the file is over its limits, has no http or https bookmarks, or the bounty or signet is wrong |
 | `save.incomplete` | 1 | Server only: a save may have been written; retry only identical input with the same `request_id` |
 | `store.busy` | 3 | Another writer owns the lock; retry after it finishes. A server tool waits 1 s for it, the admin CLI 5 s; retry a tool with the same `request_id` |
+| `store.unavailable` | 1 | Server only: the database couldn't be read or written, for example while recording a client's device; follow the message, and retry a save with the same `request_id` |
+| `client.unenrolled` | 1 | Server only: the client's device record in `signet.db` is damaged; nothing was written, and a retry won't help. [Restore a copy from before the damage](server.md#a-damaged-device-record) |
 | `operation.cancelled` | 130 | Cancelled before execution, or an interrupted read/server |
 | `signet.unavailable`, `store.invalid` | 1 | Inspect the configuration and the signet; no automatic repair |
 | `signet.schema_older` | 1 | `call` refused a signet on an older schema and changed nothing; start the server on this binary first, which upgrades it |

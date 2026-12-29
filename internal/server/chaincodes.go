@@ -206,17 +206,13 @@ func (s *signet) chaincodeCapture(ctx context.Context, c Client, raw []byte) api
 		request.ContentSHA256 = &h
 	}
 	w.Request = request
-	// author may enroll the client's device, which the signet lock
+	// authored may enroll the client's device, which the signet lock
 	// guards; it's held only for that here, then again for the save.
 	s.mu.Lock()
-	author, err := s.author(c, nil)
+	as, err := s.authored(c, "")
 	s.mu.Unlock()
 	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
-	}
-	as, err := s.memory.As(author)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+		return enrolFailure(err)
 	}
 	m := as.Typed()
 	// A retry of a stored capture returns its receipt before anything is

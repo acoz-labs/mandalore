@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/adoption"
+	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/embedder"
@@ -244,42 +246,118 @@ func writeState(path string, v any) error {
 	return os.Rename(f.Name(), path)
 }
 
-// author resolves the client's device, enrolling one on its first write, and
-// records the write's transport session, if any. The caller holds s.mu.
-func (s *signet) author(c Client, session *string) (memory.Authorship, error) {
-	device := s.devices[c.device()]
-	if device == "" {
+// authored is the signet's memory with c's authorship on its writes, and
+// job's ID in them for a droid's report. A client's first write enrols its
+// device: server.db names it first, so one that then can't reach signet.db
+// is completed by a later write. A device signet.db lacks, as an older copy
+// put back does, is added again under the same ID, so a retried request
+// still finds its receipt (#511). Call it only for a client that may write,
+// or that the owner is approving, holding s.mu.
+func (s *signet) authored(c Client, job string) (*memory.Service, error) {
+	device, first := s.devices[c.device()], false
+	if memory.ValidateDeviceID(device) != nil {
 		var err error
-		name := c.Name
-		if name == "" {
-			name = c.ID
-		}
-		if c.Installation != "" {
-			name += " installation " + c.Installation
-		}
-		device, err = s.memory.EnrollClientDevice(fmt.Sprintf("%s (%s), approved %s", name, c.Kind, time.Now().UTC().Format("2006-01-02")))
-		if err != nil {
-			return memory.Authorship{}, err
-		}
-		if _, err := s.state.DB.Writer.ExecContext(bg, `INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES (?, ?, ?)
-			ON CONFLICT (signet_slug, device_key) DO UPDATE SET device_id = excluded.device_id`, s.config.Slug, c.device(), device); err != nil {
-			return memory.Authorship{}, err
+		if device, first, err = s.register(c.device()); err != nil {
+			return nil, &enrolError{roleServer, err}
 		}
 		s.devices[c.device()] = device
 	}
-	return memory.Authorship{DeviceID: device, Actor: s.owner, Harness: cmp.Or(c.Harness, c.Kind), SessionID: session}, nil
+	author := memory.Authorship{DeviceID: device, Actor: s.owner, Harness: cmp.Or(c.Harness, c.Kind), JobID: job}
+	m, err := s.memory.As(author)
+	if errors.Is(err, memory.ErrUnknownDevice) {
+		if err = s.memory.EnrollClientDevice(device, newDeviceLabel(c, first, time.Now())); err == nil {
+			s.wrote()
+			m, err = s.memory.As(author)
+		}
+	}
+	if err != nil {
+		return nil, &enrolError{"signet.db", err}
+	}
+	return m, nil
+}
+
+// register returns the device ID server.db keeps for a client on this
+// signet, and whether the client had none until now. An ID no device can
+// have is replaced; a good one never is.
+func (s *signet) register(key string) (device string, first bool, err error) {
+	replaced := false
+	err = s.state.DB.Transact(bg, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(bg, "SELECT device_id FROM client_devices WHERE signet_slug = ? AND device_key = ?", s.config.Slug, key).Scan(&device)
+		if first = errors.Is(err, sql.ErrNoRows); first {
+			device = memory.NewID("device")
+			_, err = tx.ExecContext(bg, "INSERT INTO client_devices (signet_slug, device_key, device_id) VALUES (?, ?, ?)", s.config.Slug, key, device)
+			return err
+		}
+		if err != nil || memory.ValidateDeviceID(device) == nil {
+			return err
+		}
+		invalid := device
+		device, replaced = memory.NewID("device"), true
+		_, err = tx.ExecContext(bg, "UPDATE client_devices SET device_id = ? WHERE signet_slug = ? AND device_key = ? AND device_id = ?", device, s.config.Slug, key, invalid)
+		return err
+	})
+	if err == nil && replaced {
+		s.log.Printf("signet %s: a client's device ID in server.db was invalid; replaced it with %s", s.config.Slug, device)
+	}
+	return device, first, err
+}
+
+// newDeviceLabel names a client's device in signet.db: when it was approved,
+// or, for one recorded later than its approval, when it was recorded. A
+// host too long for the label keeps its end.
+func newDeviceLabel(c Client, first bool, now time.Time) string {
+	when := "device record added "
+	if first {
+		when = "approved "
+	}
+	installation := ""
+	if c.Installation != "" {
+		installation = " installation " + c.Installation
+	}
+	name, end := cmp.Or(c.Name, c.ID), "), "+when+now.UTC().Format("2006-01-02")
+	if len(name+installation+" ("+c.Kind+end) > memory.MaxDeviceLabelBytes {
+		// A client with no name goes by its host, so both can be long.
+		name = keepRight(name, 64)
+		c.Kind = keepRight(c.Kind, memory.MaxDeviceLabelBytes-len(name+installation+" ("+end))
+	}
+	return name + installation + " (" + c.Kind + end
+}
+
+// enrolError is a client's device that couldn't be recorded, and the
+// database that refused it.
+type enrolError struct {
+	database string
+	err      error
+}
+
+func (e *enrolError) Error() string { return e.database + ": " + e.err.Error() }
+func (e *enrolError) Unwrap() error { return e.err }
+
+// enrolFailure is a write's answer when authored fails. Nothing of the
+// write itself was stored, whatever became of the device.
+func enrolFailure(err error) api.Envelope {
+	database := "the signet"
+	if e := (*enrolError)(nil); errors.As(err, &e) {
+		database = e.database
+	}
+	code, message := "store.unavailable", "Cannot record this client's device in "+database+"; nothing was saved. Retry with the same request_id; if it keeps failing, look at signet_status."
+	switch {
+	case errors.Is(err, memory.ErrInvalidDevice):
+		return api.Failure("client.unenrolled", "This client's device record in signet.db is damaged; nothing was saved, and a retry won't help. Another program must have changed the file. The owner should keep the current file and restore a signet.db from before that change, even if it has fewer saves; saves made since that copy are only in the file it replaces.", false)
+	case errors.Is(err, memory.ErrWriterBusy), signetdb.IsBusy(err):
+		code, message = "store.busy", "Lock timeout: another writer held the lock on "+database+" while this client's device was being recorded; nothing was saved. Retry with the same request_id."
+	}
+	out := api.Failure(code, message, false)
+	out.Error.Retryable = true
+	return out
 }
 
 // enroll records an approved client's device at approval, so provenance
 // names it before its first write.
 func (s *signet) enroll(c Client) error {
 	s.mu.Lock()
-	_, known := s.devices[c.device()]
-	_, err := s.author(c, nil)
-	s.mu.Unlock()
-	if err == nil && !known {
-		s.wrote()
-	}
+	defer s.mu.Unlock()
+	_, err := s.authored(c, "")
 	return err
 }
 

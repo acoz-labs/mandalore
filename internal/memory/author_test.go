@@ -7,8 +7,8 @@ import (
 
 func TestPerCallAuthorshipRecordsEnrolledClientDevice(t *testing.T) {
 	s := fixture(t)
-	device, err := s.EnrollClientDevice("Synthetic client (test), approved 2026-01-01")
-	if err != nil {
+	device := NewID("device")
+	if err := s.EnrollClientDevice(device, "Synthetic client (test), approved 2026-01-01"); err != nil {
 		t.Fatal(err)
 	}
 	var d Device
@@ -43,15 +43,15 @@ func TestPerCallAuthorshipRecordsEnrolledClientDevice(t *testing.T) {
 	if _, err := s.As(Authorship{DeviceID: device, Actor: "Example user"}); err == nil {
 		t.Fatal("missing harness accepted")
 	}
-	if _, err := s.EnrollClientDevice(""); err == nil {
+	if err := s.EnrollClientDevice(NewID("device"), ""); err == nil {
 		t.Fatal("empty label accepted")
 	}
 }
 
 func TestIdempotentReplayIsBoundToAuthor(t *testing.T) {
 	s := fixture(t)
-	first, _ := s.EnrollClientDevice("Client one")
-	second, _ := s.EnrollClientDevice("Client two")
+	first, second := NewID("device"), NewID("device")
+	_, _ = s.EnrollClientDevice(first, "Client one"), s.EnrollClientDevice(second, "Client two")
 	a, _ := s.As(Authorship{DeviceID: first, Actor: "Example user", Harness: "test"})
 	b, _ := s.As(Authorship{DeviceID: second, Actor: "Example user", Harness: "test"})
 	in := Write{Kind: "fact", Summary: "Route", Body: "Birch Loop", Basis: "user-direction", Reason: "Confirmed"}
@@ -100,7 +100,8 @@ func TestCachedReadsSeeEveryWrite(t *testing.T) {
 	if p, err := s.RecallAll("heron", 5); err != nil || len(p.Current) != 0 {
 		t.Fatalf("empty recall %+v: %v", p, err)
 	}
-	device, _ := s.EnrollClientDevice("Client")
+	device := NewID("device")
+	_ = s.EnrollClientDevice(device, "Client")
 	view, _ := s.As(Authorship{DeviceID: device, Actor: "Example user", Harness: "test"})
 	first, err := view.Remember(Write{Kind: "fact", Summary: "Theme", Body: "Prefers the heron theme", Basis: "user-direction", Reason: "Confirmed"})
 	if err != nil {

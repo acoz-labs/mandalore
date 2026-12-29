@@ -254,14 +254,9 @@ func (s *signet) droidReport(c Client, raw []byte) api.Envelope {
 	if in.Release {
 		return s.droidRelease(c, in)
 	}
-	author, err := s.author(c, nil)
+	m, err := s.authored(c, in.JobID)
 	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
-	}
-	author.JobID = in.JobID
-	m, err := s.memory.As(author)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+		return enrolFailure(err)
 	}
 	out, err := droid.Report(m.Typed(), installationKey(c), in.JobID, in.Actions, s.droidLimits(), s.now())
 	switch {
@@ -306,13 +301,9 @@ func (s *signet) proposalDecide(ctx context.Context, c Client, raw []byte) api.E
 	if strictjson.Decode(raw, &in, api.MaxInputBytes) != nil || in.ProposalID == "" || (in.Decision != "accept" && in.Decision != "decline") {
 		return api.Failure("input.invalid", "proposal_decide needs proposal_id and decision accept or decline.", false)
 	}
-	author, err := s.author(c, nil)
+	m, err := s.authored(c, "")
 	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
-	}
-	m, err := s.memory.As(author)
-	if err != nil {
-		return api.Failure("client.unenrolled", "Cannot record this client's device; nothing was saved.", false)
+		return enrolFailure(err)
 	}
 	d, err := droid.Decide(ctx, m.Typed(), in.ProposalID, in.Decision == "accept", s.now())
 	switch {

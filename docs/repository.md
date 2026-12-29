@@ -941,6 +941,14 @@ Document any required deviation in `docs/development.md`.
   write ID: a clock can move back. To ask whether a write is there, look its ID up;
   an older copy with a few new saves can have a later time and a higher row number
   than the write it lost (#502).
+- State kept in both `server.db` and `signet.db` can fall out of step: either file
+  can be put back from another time, and no transaction spans both. Write the name in
+  `server.db` first, let the next permitted write complete the other side under the
+  same ID, and never repair at start (#511). Tell "the row isn't there" from "the read
+  failed" with a typed error (`memory.ErrUnknownDevice`), or a fault adds rows.
+- A server closed without ending its context first leaves loops running and a `-wal`
+  behind, so a copy of its `signet.db` alone lacks saves. A test that swaps the file
+  stops as a real stop does: cancel, `wait`, then `Close` (`startStop`, #511).
 - A clean stop leaves no `-wal`, so a test that deletes one after it loses nothing.
   Leave the files as a kill does (`leaveAsKilled`), and check first that the
   database file alone lacks the save (#502).

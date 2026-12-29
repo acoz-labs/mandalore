@@ -33,7 +33,7 @@ func validateDeviceMetadata(d Device, expectedID string) error {
 		return err
 	}
 	if d.ID != expectedID || d.Version != 1 || strings.TrimSpace(d.Label) == "" {
-		return errors.New("invalid device identity")
+		return ErrInvalidDevice
 	}
 	return nil
 }

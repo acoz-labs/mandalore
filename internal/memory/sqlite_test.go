@@ -453,8 +453,7 @@ func scriptedSteps() []step {
 			return call(s.RememberFromFoundling(Write{Kind: "fact", Summary: "Forged citation", Body: "x", Basis: "import", Reason: "promoted", ExternalOrigin: origin}, func() error { return nil }))
 		}},
 		{"device enrollment", func(s *Service) any {
-			id, err := s.EnrollClientDevice("Laptop")
-			return call(len(id) > 0, err)
+			return call(true, s.EnrollClientDevice(NewID("device"), "Laptop"))
 		}},
 	}
 }
