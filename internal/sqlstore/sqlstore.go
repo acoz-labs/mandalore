@@ -565,7 +565,10 @@ func (d *DB) upgrade(ctx context.Context, k Kind, from int) error {
 
 // snapshot copies the committed database into a new file, created 0600
 // before any content is written. It reads through its own connection while
-// the caller holds the write lock.
+// the caller holds the write lock. That connection passes the guard: opened
+// by path alone after the database was replaced, it would be the only one on
+// the new file, and its close would write the old WAL into that file and
+// delete the WAL (#505).
 func (d *DB) snapshot(ctx context.Context, path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -573,12 +576,9 @@ func (d *DB) snapshot(ctx context.Context, path string) error {
 	}
 	f.Close()
 	err = func() error {
-		r, err := sql.Open("sqlite", dsn(d.Path, false, busyTimeout, false))
-		if err != nil {
-			return err
-		}
+		r := d.pool(dsn(d.Path, false, busyTimeout, false))
 		defer r.Close()
-		_, err = r.ExecContext(ctx, "VACUUM INTO ?", path)
+		_, err := r.ExecContext(ctx, "VACUUM INTO ?", path)
 		return err
 	}()
 	if err == nil {

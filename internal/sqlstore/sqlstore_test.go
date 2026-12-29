@@ -1,12 +1,15 @@
 package sqlstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +253,160 @@ func TestUpgradeSnapshotsThenAppliesForward(t *testing.T) {
 	if err := old.Reader.QueryRow("SELECT x FROM a").Scan(&x); err != nil || x != 7 {
 		t.Fatalf("snapshot content %d, %v", x, err)
 	}
+}
+
+// vacuumHook runs before and after the copy's VACUUM INTO on the connection
+// it wraps, or fails it.
+type vacuumHook struct {
+	*conn
+	before, after func()
+	fail          error
+}
+
+func (h vacuumHook) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if !strings.HasPrefix(query, "VACUUM INTO") {
+		return h.conn.ExecContext(ctx, query, args)
+	}
+	if h.fail != nil {
+		return nil, h.fail
+	}
+	h.before()
+	defer h.after()
+	return h.conn.ExecContext(ctx, query, args)
+}
+
+func (h vacuumHook) Close() error { return h.conn.Conn.Close() }
+
+// The database replaced at each moment of the pre-upgrade copy, with five rows
+// only in its WAL (#505). Before the copy's connection opens, and during that
+// open, the copy is refused and leaves no file; once it is open it holds the
+// old files, so the copy is whole and its close records the change. At every moment the old
+// file with its WAL keeps the rows and the new file isn't touched. During the
+// open that holds only for a readable database of the same kind, as here:
+// conns.open names what it doesn't cover.
+func TestPreUpgradeCopyOfAReplacedDatabase(t *testing.T) {
+	for _, moment := range []string{"before it opens", "during its open", "while it is open", "at its close"} {
+		t.Run(moment, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			insert(t, d, 5)
+			other := filepath.Join(t.TempDir(), "other.db")
+			o, err := Create(ctx, other, kind(v1), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Close()
+			newFile, err := os.ReadFile(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := d.Writer.BeginTx(ctx, nil) // as the upgrade does
+			if err != nil {
+				t.Fatal(err)
+			}
+			swapped := false
+			swap := func(at string) func() {
+				return func() {
+					if at == moment {
+						swapped = true
+						if err := errors.Join(os.Rename(path, path+".old"), os.Rename(other, path)); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+			}
+			swap("before it opens")()
+			orig := driverOpen
+			driverOpen = func(dsn string) (driver.Conn, error) {
+				raw, err := orig(dsn)
+				if err != nil {
+					return nil, err
+				}
+				return vacuumHook{conn: &conn{Conn: raw}, before: swap("while it is open"), after: swap("at its close")}, nil
+			}
+			beforeConnect = swap("during its open")
+			t.Cleanup(func() { driverOpen, beforeConnect = orig, nil })
+			copied := path + ".pre-v2-1"
+			err = d.snapshot(ctx, copied)
+			driverOpen, beforeConnect = orig, nil
+			if !swapped {
+				t.Error("the copy didn't open through the guard")
+			}
+			if moment == "before it opens" || moment == "during its open" {
+				if !errors.Is(err, ErrFilesChanged) {
+					t.Errorf("the copy: %v, want the guard's refusal", err)
+				}
+				if left := snapshots(t, path); len(left) != 0 {
+					t.Errorf("the refused copy was left: %v", left)
+				}
+			} else {
+				if n := rowsIfAny(copied); err != nil || n != 5 {
+					t.Errorf("the copy holds %d of 5 rows, %v", n, err)
+				}
+				wantKept(t, d, 1)
+			}
+			if fs := d.changedFindings(); !slices.Equal(fs, []Finding{{FileDatabase, ChangeReplaced}}) {
+				t.Errorf("recorded: %v", fs)
+			}
+			tx.Rollback()
+			d.Close()
+			if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, newFile) {
+				t.Errorf("the new file was changed (%v)", err)
+			}
+			if err := os.Rename(path+"-wal", path+".old-wal"); err != nil {
+				t.Errorf("the old WAL: %v", err)
+			}
+			if n := rowsIfAny(path + ".old"); n != 5 {
+				t.Errorf("the old file with its WAL holds %d of 5 rows", n)
+			}
+		})
+	}
+}
+
+// An upgrade whose files didn't change is never refused as if they had: a
+// path lstat can't check stops nothing, and a copy that fails for another
+// reason keeps its plain error and leaves no file.
+func TestPreUpgradeCopyWithoutAChange(t *testing.T) {
+	next := kind(v1, Exec("CREATE TABLE b (x INTEGER) STRICT"))
+	t.Run("paths that can't be checked", func(t *testing.T) {
+		d, path := create(t, kind(v1))
+		insert(t, d, 5)
+		d.Close()
+		on := failLstat(t, func(string) bool { return true })
+		up, err := Open(ctx, path, next)
+		on()
+		if err != nil {
+			t.Fatal(err)
+		}
+		up.Close()
+		if made := snapshots(t, path); len(made) != 1 || rowsIfAny(made[0]) != 5 {
+			t.Errorf("copies %v, want one with 5 rows", made)
+		}
+	})
+	t.Run("a copy that fails", func(t *testing.T) {
+		d, path := create(t, kind(v1))
+		insert(t, d, 5)
+		d.Close()
+		full := errors.New("database or disk is full (13)")
+		orig := driverOpen
+		t.Cleanup(func() { driverOpen = orig })
+		driverOpen = func(dsn string) (driver.Conn, error) {
+			raw, err := orig(dsn)
+			if err != nil {
+				return nil, err
+			}
+			return vacuumHook{conn: &conn{Conn: raw}, fail: full}, nil
+		}
+		_, err := Open(ctx, path, next)
+		if !errors.Is(err, full) || errors.Is(err, ErrFilesChanged) {
+			t.Errorf("%v, want the copy's own error alone", err)
+		}
+		if left := snapshots(t, path); len(left) != 0 {
+			t.Errorf("the failed copy was left: %v", left)
+		}
+		if n := rowsIfAny(path); n != 5 {
+			t.Errorf("the database holds %d of 5 rows", n)
+		}
+	})
 }
 
 func TestFailedUpgradeChangesNothing(t *testing.T) {

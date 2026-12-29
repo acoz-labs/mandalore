@@ -63,7 +63,7 @@ Measured on `main` with 5 saves only in the WAL and another database put at the 
   read-write): its close **can** too: new file changed, WAL gone. The file must be
   replaced before the shipper is made, which is after every signet has opened. The
   reviewer reached it with an ordinary start: a backup, two signets, and the first
-  one's file replaced while the second upgraded. The one save made since was lost.
+  one's file replaced while the second upgraded. The one write made since was lost.
 
 The last two aren't the pre-upgrade copy and aren't changed here: the ruling gives
 them to #506.

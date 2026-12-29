@@ -1725,8 +1725,10 @@ or replaced, the `-wal` at the path isn't the old file's: use the old file witho
 it. Otherwise keep the `-wal` with the old file: it may hold a client you revoked.
 
 A pre-upgrade copy is made only when a start upgrades the database. If the file was
-replaced just before that copy was made, the copy may not hold the newest saves
-([#505](https://github.com/acoz-labs/mandalore/issues/505)).
+replaced before that copy was made, the start is refused and there is no copy from
+it. The old file's `-wal` is then normally still at the path, but not always: a file
+replaced in the instant the server opens it can cost the `-wal`, and the saves that
+were only there ([#506](https://github.com/acoz-labs/mandalore/issues/506)).
 
 ## Upkeep and health
 

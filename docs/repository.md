@@ -906,6 +906,16 @@ Document any required deviation in `docs/development.md`.
   files during an upgrade, a test appends a schema step (`needsUpgrade`); to
   change them just before the pre-upgrade copy, it holds the write lock from
   another process (`locktest.HoldWriteLock`).
+- A connection the start opens by path outside the guard can be the only one on a
+  file put there, and its close then writes the old WAL into that file and deletes
+  the WAL: the pre-upgrade copy did (#505). Open through `d.pool`. The guard doesn't
+  cover a file replaced between its comparison and SQLite's open: an empty file opens
+  without an error and SQLite deletes the WAL as it reads, so keeping the connection
+  aside doesn't help, and an outside process hit it on the real binary (#506).
+- `server.db` and `upkeep.db` share one kind, so `inUpgrade` can be true for
+  `server.db`'s upgrade while a test means `upkeep.db`'s. Use
+  `startChangedBeforeTheCopy`, which also waits for that database's own first
+  connection (#505).
 - An lstat error is "gone" only when it is "not found". The WAL guard read
   every lstat error as a deleted file, and the armed check read it as moved
   away, and both latched until a restart (#469). The guard's comparisons, the
