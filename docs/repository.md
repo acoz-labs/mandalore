@@ -296,6 +296,8 @@ Document any required deviation in `docs/development.md`.
   and 310.3 s at load averages of 2 to 11. With #505's start tests in the last step
   it took 361.3 s, over the 333 s that leaves 1.8 times the room, and `^TestS`
   217.8 s, so those are named `TestStart…`.
+  #502's tests took `^Test[LM]` to 304.1 s at a load average of 12, about 68 s of it
+  theirs, so the next tests in that step need another name or a split.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
