@@ -1747,17 +1747,25 @@ When it starts on a `signet.db` that lacks that write, it starts and serves as
 usual, but warns in its log and in the `last write` check, which
 `signet_status`, `server status` and a session start show. `/healthz` says
 `warn`, still with status 200. The warning gives the time of the missing write
-and of the newest save the file held at that start.
+and of the newest save the file held then.
 
 - **You restored an older copy on purpose:** there is nothing to do. The warning
   ends by itself after 7 days, and its text says when.
 - **Nobody did:** writes were lost, for example with a `-wal` file deleted while
-  the server was stopped. Look for a newer copy: a backup
-  (`mandalore backup restore`, into a new folder) or a file moved aside. Compare it
-  with the one in use, using [the commands above](#a-start-refused-because-a-databases-files-changed).
-  Anything saved since the start is only in the one in use. Stop the server before
-  you put another file in place, and move the old one aside with its `-wal` and
-  `-shm`.
+  the server was stopped. Look for a newer copy: a backup, or a file moved aside.
+  - **A backup:** the newest one is already of the older copy, as each start backs
+    up the file it serves. Restore into a new folder with `mandalore backup restore`
+    and add `--at` with a time just before the start that first logged this warning,
+    in RFC 3339 with its time zone. Don't wait: old backups are pruned
+    (`retain_generations`).
+  - **Compare it** with the file in use, using [the `signet.db` command
+    above](#a-start-refused-because-a-databases-files-changed). That command counts
+    saves from tools and the command line only. If only adopted items or a client's
+    enrolment were lost, it shows no difference: replace its last line with
+    `FROM writes"` to count every write.
+  - **Put it in place:** stop the server first, then follow steps 3 and 4 there. A
+    file moved aside goes back with its own `-wal`, if it has one. Anything saved
+    since the start is only in the file you replace, so keep it, with its `-wal`.
 - **The newer file is back:** the warning ends at that start. If something was
   saved on the older copy meanwhile, a new warning says that write is missing.
 
@@ -1771,8 +1779,8 @@ No warning doesn't prove that nothing was lost. The server can't tell when:
   `state_dir` was restored, or the `-wal` files in it were deleted after a kill;
 - an old `-wal` was left beside the older copy. SQLite applies it to that file,
   which can bring the writes back, damage the file or stop the server from
-  starting ([#506](https://github.com/acoz-labs/mandalore/issues/506)). Always
-  move the old `-wal` and `-shm` aside when you put a file back.
+  starting ([#506](https://github.com/acoz-labs/mandalore/issues/506)). When you
+  put a file back, move a `-wal` and `-shm` that aren't its own aside.
 
 ## Upkeep and health
 

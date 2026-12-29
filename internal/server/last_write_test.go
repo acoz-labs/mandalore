@@ -353,9 +353,9 @@ func TestLastWriteMissingEnrolment(t *testing.T) {
 			}
 			r.start()
 			n := r.notice()
-			held := "it held no saves when the server started on it"
+			held := "it held no saves when the server found this"
 			if saves > 0 {
-				held = "the newest save it held when the server started on it was made " + inUTC(before[len(before)-1].at)
+				held = "the newest save it held when the server found this was made " + inUTC(before[len(before)-1].at)
 			}
 			if !strings.Contains(n, lacks+", made "+inUTC(ws[len(ws)-1].at)+"; "+held+". "+expected) {
 				t.Fatalf("notice: %s", n)
@@ -598,15 +598,20 @@ func TestLastWriteNoticeEnds(t *testing.T) {
 	if n := r.notice(); n != first {
 		t.Fatalf("after a second restart: %s\nwas: %s", n, first)
 	}
+	time.Sleep(time.Until(time.Unix(0, lost[len(lost)-1].at).Truncate(time.Second).Add(time.Second)))
 	r.save(1)
 	r.restart()
 	if n := r.notice(); n != first {
 		t.Fatalf("after a new save: %s\nwas: %s", n, first)
 	}
-	// A second restore: the save just made is missing too, and is the one
-	// shown; the first is counted.
+	// A second restore, with the clock moved back meanwhile: the save just
+	// made is missing too, and is the one shown; the first is counted.
+	r.offset.Store(-int64(time.Hour))
 	r.stop()
 	between := writesIn(t, r.db, false)
+	if inUTC(between[len(between)-1].at) == inUTC(lost[len(lost)-1].at) {
+		t.Fatal("the two losses would read the same")
+	}
 	oldest()
 	r.start()
 	if n := r.notice(); !strings.Contains(n, inUTC(between[len(between)-1].at)) || !strings.HasSuffix(n, "Earlier notices still standing: 1.") {
@@ -828,6 +833,8 @@ func TestLastWriteRecordUnusable(t *testing.T) {
 			r.stop()
 			lost := newestOf(writesIn(t, r.db, false))
 			older()
+			before := writesIn(t, r.db, false)
+			held := before[len(before)-1].at
 			st, err := serverdb.Open(context.Background(), r.c.UpkeepDB())
 			if err != nil {
 				t.Fatal(err)
@@ -837,6 +844,8 @@ func TestLastWriteRecordUnusable(t *testing.T) {
 			}
 			st.Close()
 			r.start()
+			// Notices give whole seconds: put the new saves in a later one.
+			time.Sleep(time.Until(time.Unix(0, held).Truncate(time.Second).Add(time.Second)))
 			r.save(2)
 			time.Sleep(5 * fastTiming.debounce) // some passes that must not record
 			if res := r.s.lastWriteHealth(context.Background(), r.s.signets["/mcp"]); res.State != serverdb.HealthWarn || strings.Contains(res.Message, lacks) {
@@ -855,8 +864,11 @@ func TestLastWriteRecordUnusable(t *testing.T) {
 			eventually(t, 10*time.Second, "the loss found once the record works", func() bool {
 				return slices.Contains(servedRows(t, r.s.upkeep), servedRow{"a", lost, true})
 			})
-			if r.notice() == "" {
-				t.Error("no notice")
+			// It describes the file the server started on, not the saves made
+			// before the record worked: the log, written first, says the same.
+			n := r.notice()
+			if n == "" || !strings.Contains(r.logs.String(), n) || !strings.Contains(n, "was made "+inUTC(held)) {
+				t.Errorf("notice %q, want the newest save %s as in the log:\n%s", n, inUTC(held), r.logs)
 			}
 		})
 	}

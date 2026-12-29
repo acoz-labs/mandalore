@@ -51,6 +51,11 @@ type lastWrite struct {
 	// what it found. Nothing is recorded before, or the new write would
 	// replace the evidence.
 	compared bool
+	// found is when this start first read the signet, and foundSave its newest
+	// save then. A comparison that is tried again keeps them: a save made
+	// meanwhile isn't one the file came with.
+	found     time.Time
+	foundSave sql.NullInt64
 	// recorded is the write ID upkeep.db holds as the last one.
 	recorded string
 	// noticed: this start has logged its notice. failing: the last try
@@ -110,6 +115,14 @@ func setLastWrite(ctx context.Context, tx *sql.Tx, g *signet, id string, at int6
 // the missing ones that are back or whose notice has ended, and records the
 // signet's newest write as the last one.
 func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB) error {
+	if g.last.found.IsZero() {
+		var newest sql.NullInt64
+		if err := signet.QueryRowContext(ctx, newestSaveSQL).Scan(&newest); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		g.last.found, g.last.foundSave = s.now(), newest
+	}
+	found, newestSave := g.last.found, g.last.foundSave
 	if _, err := s.upkeep.DB.Writer.ExecContext(ctx, servedWritesTable); err != nil {
 		return err
 	}
@@ -140,33 +153,28 @@ func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB) e
 	if err := signet.QueryRowContext(ctx, newestWriteSQL).Scan(&id, &at); err != nil {
 		return err
 	}
-	var newestSave sql.NullInt64
-	if err := signet.QueryRowContext(ctx, newestSaveSQL).Scan(&newestSave); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
 	for i := range recorded {
 		if err := signet.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM writes WHERE write_id = ?)", recorded[i].id).Scan(&recorded[i].present); err != nil {
 			return err
 		}
 	}
-	now := s.now()
 	// Logged before it is stored, so an upkeep.db that can't be written
 	// doesn't hide the loss.
 	for _, w := range recorded {
 		if !w.present && !w.missing.Valid && !g.last.noticed {
 			g.last.noticed = true
-			s.log.Printf("warning: %s", missingNotice(g.config.Slug, w.at, now.UnixNano(), newestSave))
+			s.log.Printf("warning: %s", missingNotice(g.config.Slug, w.at, found.UnixNano(), newestSave))
 		}
 	}
 	err = s.upkeep.DB.Transact(ctx, func(tx *sql.Tx) error {
 		for _, w := range recorded {
 			var err error
 			switch {
-			case w.present || w.missing.Valid && noticeEnded(w.missing.Int64, now):
+			case w.present || w.missing.Valid && noticeEnded(w.missing.Int64, s.now()):
 				_, err = tx.ExecContext(ctx, "DELETE FROM served_writes WHERE signet_slug = ? AND signet_id = ? AND write_id = ?", g.config.Slug, g.config.SignetID, w.id)
 			case !w.missing.Valid:
 				_, err = tx.ExecContext(ctx, "UPDATE served_writes SET missing_since = ?, newest_save_at = ? WHERE signet_slug = ? AND signet_id = ? AND write_id = ?",
-					now.UnixNano(), newestSave, g.config.Slug, g.config.SignetID, w.id)
+					found.UnixNano(), newestSave, g.config.Slug, g.config.SignetID, w.id)
 			}
 			if err != nil {
 				return err
@@ -192,13 +200,14 @@ func noticeEnded(since int64, now time.Time) bool {
 
 // missingWrites is the notice for the writes a start found missing from g in
 // the last 7 days: the latest in full and how many earlier ones there are;
-// "" with none. It holds the slug and times only.
+// "" with none. The latest is the last row: each last write is inserted after
+// the one before it, and a clock can move back. It holds the slug and times only.
 func (s *Server) missingWrites(ctx context.Context, g *signet) (string, error) {
 	var at, since int64
 	var newestSave sql.NullInt64
 	var n int
 	err := s.upkeep.DB.Reader.QueryRowContext(ctx, `SELECT at, missing_since, newest_save_at, count(*) OVER () FROM served_writes
-		WHERE signet_slug = ? AND signet_id = ? AND missing_since > ? ORDER BY missing_since DESC LIMIT 1`,
+		WHERE signet_slug = ? AND signet_id = ? AND missing_since > ? ORDER BY rowid DESC LIMIT 1`,
 		g.config.Slug, g.config.SignetID, s.now().Add(-lastWriteNotice).UnixNano()).Scan(&at, &since, &newestSave, &n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -218,9 +227,9 @@ func (s *Server) missingWrites(ctx context.Context, g *signet) (string, error) {
 // client's enrolment, not a save.
 func missingNotice(slug string, at, since int64, newestSave sql.NullInt64) string {
 	utc := func(ns int64) string { return time.Unix(0, ns).UTC().Format("2006-01-02 15:04:05 UTC") }
-	present := "it held no saves when the server started on it"
+	present := "it held no saves when the server found this"
 	if newestSave.Valid {
-		present = "the newest save it held when the server started on it was made " + utc(newestSave.Int64)
+		present = "the newest save it held when the server found this was made " + utc(newestSave.Int64)
 	}
 	return fmt.Sprintf("signet %s's database lacks the last write this server recorded for it, made %s; %s. This is expected after a deliberate restore of an older copy. If nobody restored one, writes were lost: see docs/server.md. The notice ends %s, or at a start with that write back.",
 		slug, utc(at), present, utc(since+int64(lastWriteNotice)))
