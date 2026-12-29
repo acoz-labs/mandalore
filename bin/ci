@@ -81,7 +81,7 @@ git --version
 # on patterns: -run steps, then a -skip step on a pattern matching all of
 # theirs, which together run each test once. A loaded machine can run a step
 # about 1.8 times slower, so leave each that much room. internal/server has
-# seven (#407, #451, #483, #511), internal/memory three (#433, #483), and
+# eight (#407, #451, #483, #511, #506), internal/memory three (#433, #483), and
 # internal/droid and internal/backup two each, after they took 530 s and
 # 492 s in the shared step (#492). Every other package runs under -race in
 # one shared step. internal/racesteps fails if a package's steps stop
@@ -95,13 +95,14 @@ go test -race -skip '^Test[A-CR]' ./internal/backup/
 go test -race -run '^Test[A-C]' ./internal/memory/
 go test -race -run '^Test[D-P]' ./internal/memory/
 go test -race -skip '^Test[A-P]' ./internal/memory/
-go test -race -run '^Test[A-C]' ./internal/server/
-go test -race -run '^Test[D-K]' ./internal/server/
+go test -race -run '^Test[B-D]' ./internal/server/
+go test -race -run '^Test[E-K]' ./internal/server/
 go test -race -run '^TestL' ./internal/server/
 go test -race -run '^Test[M-P]' ./internal/server/
 go test -race -run '^TestR' ./internal/server/
 go test -race -run '^TestS' ./internal/server/
-go test -race -skip '^Test[A-PRS]' ./internal/server/
+go test -race -run '^Test[TU]' ./internal/server/
+go test -race -skip '^Test[B-PR-U]' ./internal/server/
 # The race detector slows memory_context several times over; on a plain build
 # assert criterion 7's 300 ms warm-path p95 (on 1,000 records and on #227's
 # 250-record evaluation signet) and the 1 s post-write tripwire.

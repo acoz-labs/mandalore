@@ -208,7 +208,8 @@ func (d *DB) changedFindings() []Finding {
 // it reads; on a file it can't read, the driver closes the connection itself,
 // which can write the WAL into the file and delete it. Either way every save
 // only in the WAL is lost. Another process can hit this instant on a normal
-// build (#505); #506 has it. Keeping the connection aside helps only when the
+// build (#505). What the WAL held when the start began is in the start's copy
+// (Leftover, #506); saves made since aren't. Keeping the connection aside helps only when the
 // new file is a readable database of the same kind.
 func (c *conns) open(path, dsn string) (driver.Conn, error) {
 	c.mu.Lock()

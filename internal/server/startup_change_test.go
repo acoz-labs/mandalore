@@ -902,30 +902,36 @@ func TestRecoversASignetPutBack(t *testing.T) {
 		name    string
 		change  func(t *testing.T, s state)
 		recover func(t *testing.T, s state)
-		early   bool // only the saves already in the file come back
 	}{
 		{"moved, its WAL still at the path", func(t *testing.T, s state) { move(t, s.db, s.old) }, func(t *testing.T, s state) {
 			must(t, os.Remove(s.db+"-shm"))
 			move(t, s.old, s.db)
-		}, false},
+		}},
 		{"moved with its WAL", func(t *testing.T, s state) { move(t, s.db, s.old); move(t, s.db+"-wal", s.old+"-wal") }, func(t *testing.T, s state) {
 			move(t, s.old, s.db)
 			move(t, s.old+"-wal", s.db+"-wal")
-		}, false},
+		}},
 		{"replaced, not started since", func(t *testing.T, s state) { replaceWithAnotherSignet(t, s.db, s.old) }, func(t *testing.T, s state) {
 			move(t, s.db, filepath.Join(s.aside, "new.db"))
 			move(t, s.old, s.db)
-		}, false},
+		}},
 		// A start since the refusal applies the WAL to the new file and
-		// deletes it (#506): only what was in the old file is promised.
+		// deletes it. The copy it made first goes with the old file (#506).
 		{"replaced, started once since", func(t *testing.T, s state) { replaceWithAnotherSignet(t, s.db, s.old) }, func(t *testing.T, s state) {
 			refusedStart(t, s.c)
 			if !gone(s.db + "-wal") {
 				t.Fatal("the start left the WAL: update docs/server.md's steps")
 			}
 			move(t, s.db, filepath.Join(s.aside, "new.db"))
+			logs, err := filepath.Glob(s.db + ".replaced-wal.*")
+			if err != nil || len(logs) == 0 {
+				t.Fatalf("no copy of the old WAL: %v", err)
+			}
+			newest := slices.Max(logs)
+			leadsTo(t, 1, copied(t, s.old, ""), copied(t, s.old, newest))
 			move(t, s.old, s.db)
-		}, true},
+			move(t, newest, s.db+"-wal")
+		}},
 		{"moved, its WAL deleted: the pre-upgrade copy", func(t *testing.T, s state) { move(t, s.db, s.old); must(t, os.Remove(s.db+"-wal")) }, func(t *testing.T, s state) {
 			copies := copiesBeside(t, s.db)
 			if len(copies) != 1 {
@@ -933,7 +939,7 @@ func TestRecoversASignetPutBack(t *testing.T) {
 			}
 			leadsTo(t, 1, copied(t, s.old, ""), copied(t, copies[0], ""))
 			move(t, copies[0], s.db)
-		}, false},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
@@ -946,9 +952,7 @@ func TestRecoversASignetPutBack(t *testing.T) {
 			tc.recover(t, s)
 			startsAgain(t, c)
 			holdsSaves(t, s.db, s.early)
-			if !tc.early {
-				holdsSaves(t, s.db, s.late)
-			}
+			holdsSaves(t, s.db, s.late)
 			sound(t, s.db, true)
 		})
 	}

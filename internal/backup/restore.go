@@ -199,8 +199,10 @@ func describe(h Header) string {
 }
 
 func readOnly(file string) (*sql.DB, error) {
-	return sql.Open("sqlite", "file:"+(&url.URL{Path: file}).EscapedPath()+"?mode=ro&_pragma=query_only(1)&_pragma=wal_autocheckpoint(0)")
+	return sql.Open("sqlite", "file:"+(&url.URL{Path: file}).EscapedPath()+"?"+readOnlyQuery)
 }
+
+const readOnlyQuery = "mode=ro&_pragma=query_only(1)&_pragma=wal_autocheckpoint(0)"
 
 // integrity runs SQLite's integrity and foreign-key checks on a restored
 // database.

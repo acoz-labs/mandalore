@@ -78,17 +78,43 @@ file with its `-wal` keeps those saves, and the new file is unchanged
 `signet.db`, `server.db` and `upkeep.db`.
 
 - **Stop the server after such a refusal.** The next start on the new file still uses
-  up the old `-wal`, and a service manager can make that start within seconds
-  ([#506](https://github.com/acoz-labs/mandalore/issues/506)).
-- **Still open:** a file replaced in the instant the server opens it can still cost
-  the `-wal` and the saves that were only there. This release doesn't make that less
-  likely (#506).
+  up the old `-wal`, though it keeps a copy first (next section).
 - **`upkeep.db`:** a start is now refused when its file is replaced, or its `-wal` or
   `-shm` is deleted or replaced, just before its copy. Most of these were served
   before. If only the `-wal` or `-shm` changed, the next start works with nothing to
   do. If the file was replaced, follow the error.
 
 No schema or stored data changes.
+
+## A start keeps a copy of the write-ahead log a crash left
+
+If a database file was replaced after a crash and its `-wal` left beside it, the next
+start wrote the old saves into the new file and deleted the only copy of them. A
+service manager could do that within seconds. Now each start first copies a leftover
+`-wal`, for `signet.db`, `server.db` and `upkeep.db`
+([#506](https://github.com/acoz-labs/mandalore/issues/506)).
+
+- **After an ordinary crash** there is nothing to do. The log has one line, and the
+  copy goes within 7 days.
+- **When the file was replaced**, the server also copies the new file, and warns in
+  its log, in `signet_status` (the new `leftover log` check) and at session start.
+  [The steps](../server.md#a-database-replaced-beside-its-old-write-ahead-log) get
+  back either file: the old one with its saves, or the new one as it was.
+- **The server still opens the new file** and applies the old log to it, as before.
+- **With a backup**, a start is now refused when a database's files change after the
+  server opened them and before its backup did. Before, the backup's own connections
+  could write the old log into the new file.
+- **An empty database file** is refused before SQLite opens it, which used to delete
+  the `-wal` beside it.
+- **Disk space:** about 24 MB for each database on a server that only crashes. The
+  worst case is about 130 MB and 5 copies of the database file. A copy that needs more
+  than half the free space isn't made. A failed copy doesn't stop a start.
+- **Privacy:** the copies can hold text deleted or withdrawn since.
+  [How to find them](../privacy.md#copies-a-server-start-keeps).
+- **Not covered:** saves made after the start began, and a file written over in place.
+
+After a rollback, older versions ignore the copies and the `leftover-*.json` files in
+`state_dir`, and delete neither. Remove them by hand. No schema or stored data changes.
 
 ## A warning when a signet.db is older than the last write served
 

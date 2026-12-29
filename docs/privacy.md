@@ -124,6 +124,25 @@ provider's current [sensitive-data guidance](https://docs.github.com/en/authenti
 not a generic force-push/prune recipe. This is operational guidance, not legal,
 compliance or physical-disk sanitization certification.
 
+## Copies a server start keeps
+
+After a crash, or when a database file was replaced, `mandalore serve` keeps copies
+beside `signet.db`, `server.db` and `upkeep.db`
+([what they are](server.md#a-database-replaced-beside-its-old-write-ahead-log)). They
+can hold text saved before a withdrawal or a deletion, and `server.db`'s can hold a
+revoked client's record. The server deletes them after 7 or 30 days while it runs. A
+stopped server deletes nothing, and a backup of the folder keeps its own.
+
+To find every one, in each database's folder:
+
+```sh
+find . -maxdepth 1 \( -name '*.db.*-wal.*.file-*' -o -name '*.db.new-file.*.file-*' -o -name '.*.db.leftover-*' \)
+```
+
+A database not named `*.db` has its own name there instead. Delete them only when
+[no saves need recovering](server.md#a-database-replaced-beside-its-old-write-ahead-log).
+Pre-upgrade copies (`*.db.pre-v*`) can hold the same text and never expire.
+
 ## Scoped export and derived redaction
 
 This section describes 2.x's scoped report export, which 3.0 removed; a 2.x

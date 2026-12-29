@@ -39,9 +39,11 @@ type Source struct {
 	// database file the server holds, read without its path, so a database
 	// file deleted under the server doesn't stop the backup, which then
 	// holds the only other copy of the saves made since. Nil checks nothing
-	// and reads the path.
+	// and reads the path. Guarded opens the shipper's own connections, which
+	// refuse a database whose files changed since the server opened it (#506).
 	Files interface {
 		Verify(wal *os.File) error
+		Guarded(dsn string) *sql.DB
 		DatabaseStamp() (size, modTime int64, err error)
 	}
 }
@@ -178,12 +180,17 @@ func NewShipper(cfg Config, keys Keys, state *serverdb.Store, src Source, now fu
 	q.Set("mode", "rw") // never create a database at a vacated path (#451)
 	q.Add("_pragma", "busy_timeout(0)")
 	q.Add("_pragma", "wal_autocheckpoint(0)")
-	ckpt, err := sql.Open("sqlite", "file:"+(&url.URL{Path: src.Path}).EscapedPath()+"?"+q.Encode())
+	file := "file:" + (&url.URL{Path: src.Path}).EscapedPath() + "?"
+	open := func(dsn string) (*sql.DB, error) { return sql.Open("sqlite", dsn) }
+	if src.Files != nil {
+		open = func(dsn string) (*sql.DB, error) { return src.Files.Guarded(dsn), nil }
+	}
+	ckpt, err := open(file + q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	ckpt.SetMaxOpenConns(1)
-	pinDB, err := readOnly(src.Path)
+	pinDB, err := open(file + readOnlyQuery)
 	if err != nil {
 		ckpt.Close()
 		return nil, err

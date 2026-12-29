@@ -44,7 +44,10 @@ type Server struct {
 	upkeep *serverdb.Store
 	// started is when New ran; inflight counts tool calls being served,
 	// which heavy upkeep waits for; pending tracks unshipped backups.
-	started   time.Time
+	started time.Time
+	// leftovers keeps each database's copies of a leftover WAL, by role
+	// (#506).
+	leftovers map[string]*sqlstore.Leftover
 	inflight  atomic.Int64
 	pending   unshipped
 	clock     func() time.Time // upkeep's clock; tests set it
@@ -165,7 +168,7 @@ func shipperError(err error) string {
 	return "cannot prepare the spool"
 }
 
-func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
+func newServer(c Config, logs io.Writer, t timing) (_ *Server, err error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -222,6 +225,11 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		s.log.Printf("text extraction off: %v", err)
 		s.extractor = nil
 	}
+	// Before anything opens a database: closing a file drops this process's
+	// locks on it (#450), and an open can lose what the copies are for (#506).
+	s.keepLeftovers()
+	defer func() { s.leftoverRefused(err) }()
+	s.opening(roleServer)
 	state, err := openServerDB(c)
 	if err != nil {
 		return nil, startupError(roleServer, err, errors.New("server state unavailable"))
@@ -243,11 +251,13 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 		s.Close()
 		return nil, err
 	}
+	s.opening(roleUpkeep)
 	if s.upkeep, err = openUpkeep(c); err != nil {
 		return fail(startupError(roleUpkeep, err, errors.New("upkeep state unavailable")))
 	}
 	bySlug := map[string]*signet{}
 	for _, sc := range c.Signets {
+		s.opening(sc.Slug)
 		g, err := openSignet(c, sc, state, s.log, t)
 		if err != nil {
 			return fail(err)
@@ -276,12 +286,12 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 			src := backup.Source{Stream: g.config.Slug, Path: g.config.Database, Writer: store.DB().Writer(), Newest: newestWrite, Files: store.DB().Files()}
 			g.upkeep, g.destinations = s.upkeep, c.Backup.Destinations
 			if g.ship, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
-				return fail(fmt.Errorf("backup %s: %s", g.config.Slug, shipperError(err)))
+				return fail(startupError(g.config.Slug, err, fmt.Errorf("backup %s: %s", g.config.Slug, shipperError(err))))
 			}
 		}
 		src := backup.Source{Stream: "server", Path: c.ServerDB(), Writer: state.DB.Writer, Files: state.DB}
 		if s.serverShip, err = backup.NewShipper(*c.Backup, s.keys, s.upkeep, src, nil); err != nil {
-			return fail(fmt.Errorf("backup server: %s", shipperError(err)))
+			return fail(startupError(roleServer, err, fmt.Errorf("backup server: %s", shipperError(err))))
 		}
 	}
 	// Under loopback-trust an IP public_url can't hold a passkey, so the
@@ -310,11 +320,7 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 // start would do, as a service manager may make one at once: a replaced file
 // would be paired with the old WAL, and a missing server.db made anew.
 func startupError(role string, err, plain error) error {
-	whose := role
-	if role != roleServer && role != roleUpkeep {
-		whose = "signet " + role + "'s database"
-	}
-	cause, database, wal := changeCause(whose, err)
+	cause, database, wal := changeCause(whose(role), err)
 	if cause == "" {
 		return plain
 	}
@@ -347,8 +353,18 @@ func startupError(role string, err, plain error) error {
 		}
 		advice = stop + where + "Don't start again until that file is back" + back + ", or a backup is restored if you have one."
 	}
-	return errors.New(cause + " while the server was starting, so it didn't start. " + advice + " See docs/server.md.")
+	return &changedAtStart{role, database != "", wal, cause + " while the server was starting, so it didn't start. " + advice + " See docs/server.md."}
 }
+
+// changedAtStart is a refusal over changed files, with what the leftover
+// record needs (#506).
+type changedAtStart struct {
+	role          string
+	database, wal bool // which changed
+	message       string
+}
+
+func (e *changedAtStart) Error() string { return e.message }
 
 // changeCause says what happened to a database's files, every change named
 // and the database file's first: "signet a's database was moved, and its
@@ -502,7 +518,7 @@ func (s *Server) Start(ctx context.Context) {
 	// whose finding is this start's, unless a lock on upkeep.db kept it from
 	// one: then this write would wait for the lock too.
 	for _, task := range tasks {
-		if task.Name != taskDatabaseFiles && task.Name != taskBackup && task.Name != taskLastWrite {
+		if task.Name != taskDatabaseFiles && task.Name != taskBackup && task.Name != taskLeftover && task.Name != taskLastWrite {
 			continue
 		}
 		if task.Name == taskLastWrite && !s.comparedWrites(task.Scope) {
