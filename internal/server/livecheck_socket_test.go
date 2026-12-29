@@ -138,6 +138,60 @@ func TestLiveCheckAnswersOnlyTheServersUserAndRoot(t *testing.T) {
 	}
 }
 
+// The server itself turns another user away: one user's server is asked here
+// by a caller of a different one.
+func TestLiveCheckTurnsAnotherUserAway(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may ask any server")
+	}
+	_, s := askable(t)
+	defer s.Close()
+	l, _, err := listenLive(filepath.Join(embedtest.ShortDir(t), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for own, want := range map[int]bool{os.Getuid(): true, os.Getuid() + 1: false} {
+		client, err := net.Dial("unix", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { s.answer(context.Background(), conn, own); conn.Close() }()
+		raw, err := io.ReadAll(client)
+		client.Close()
+		if err != nil || (len(raw) > 0) != want {
+			t.Errorf("user %d asks user %d's server: %q %v", os.Getuid(), own, raw, err)
+		}
+	}
+}
+
+// The time for questions runs only while one is asked.
+func TestLiveCheckTimesOnlyTheQuestions(t *testing.T) {
+	c, s := askable(t)
+	startUntilCleanup(t, context.Background(), s)
+	q := liveQuestion{c: c, left: 5 * time.Second}
+	if _, none := q.ask(context.Background()); none != nil {
+		t.Fatal(none.reason)
+	}
+	after := q.left
+	if after >= 5*time.Second || after < 0 {
+		t.Fatalf("%v left after a question", after)
+	}
+	q.left = 500 * time.Millisecond
+	time.Sleep(time.Second) // a long read
+	if _, none := q.ask(context.Background()); none != nil {
+		t.Errorf("after a read longer than the time for questions: %s", none.reason)
+	}
+	q.left = 0
+	if _, none := q.ask(context.Background()); none != silentServer {
+		t.Errorf("with no time left: %+v", none)
+	}
+}
+
 // The socket is there only between arming and the stop, and a stop waits for
 // a question being answered before any database closes.
 func TestLiveCheckRunsOnlyWhileTheFilesAreHeld(t *testing.T) {

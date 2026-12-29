@@ -999,6 +999,18 @@ Document any required deviation in `docs/development.md`.
 - SQLite ignores a whole `-wal` whose header is damaged, and every frame after one it can't
   use, without an error, and its integrity check says ok. Compare the header's checksum and
   read on to the end of the file to know (`readLog`, #514).
+- `server status` says `ok` for the database files only from an answer the running server
+  gave to that run, over `state_dir/live-check.sock`, and it reads between two answers that
+  agree. A server test that expects that `ok` puts `state_dir` under `embedtest.ShortDir`:
+  `t.TempDir()` on macOS is too long for a socket, and status then says "Not checked for
+  this answer" (#508).
+- Go's Unix listener removes its path as it closes, whoever's socket is there by then.
+  Call `SetUnlinkOnClose(false)`, compare the file with the one you made, and remove it
+  while the listener is still open, as its file number can be reused after (#508).
+- A frozen server still accepts connections, as the kernel queues them. Only a limit on
+  the read tells it from a slow one (#508).
+- SQLite moves its read marks in the `-shm` (bytes 100 to 119) on any read, so a test that
+  compares that file before and after leaves them out (#508).
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

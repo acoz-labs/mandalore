@@ -64,10 +64,9 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	asking, cancel := context.WithTimeout(ctx, liveAnswerWait)
-	defer cancel()
+	question := liveQuestion{c: c, left: liveAnswerWait}
 	var f filesKnown
-	answer, none := askLive(asking, c)
+	answer, none := question.ask(ctx)
 	if none == nil {
 		f = filesKnown{record: answer.record(), known: true, fresh: true}
 	} else {
@@ -77,7 +76,7 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 		var warnings sqlstore.Warnings
 		out, err := readStatus(ctx, c, f, &warnings)
 		if f.none == nil {
-			again, none := askLive(asking, c)
+			again, none := question.ask(ctx)
 			if none != nil || !again.agrees(answer) {
 				if none == nil {
 					answer = again

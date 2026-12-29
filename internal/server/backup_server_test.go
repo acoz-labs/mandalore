@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/embedder/embedtest"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 	"io"
@@ -26,6 +27,7 @@ import (
 func backedUp(t *testing.T) (Config, *Server, *httptest.Server, string) {
 	t.Helper()
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.StateDir = filepath.Join(embedtest.ShortDir(t), "state") // server status asks over a socket there
 	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
 	dest := c.Backup.Destinations[0].Path
 	if err := os.Mkdir(dest, 0700); err != nil {

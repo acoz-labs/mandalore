@@ -162,15 +162,15 @@ func (s *Server) answerStatus(ctx context.Context) {
 			answering.Go(func() {
 				defer func() { <-slots }()
 				defer conn.Close()
-				s.answer(ctx, conn)
+				s.answer(ctx, conn, os.Getuid())
 			})
 		}
 	})
 }
 
-// answer serves one question.
-func (s *Server) answer(ctx context.Context, conn *net.UnixConn) {
-	if uid, err := peerUser(conn); err != nil || !mayAsk(uid, os.Getuid()) {
+// answer serves one question to a server run by the user own.
+func (s *Server) answer(ctx context.Context, conn *net.UnixConn, own int) {
+	if uid, err := peerUser(conn); err != nil || !mayAsk(uid, own) {
 		return
 	}
 	a, ok := s.asked.ask(func() (liveAnswer, bool) { return s.liveCheckNow(ctx) })
@@ -263,6 +263,21 @@ func (u *unanswered) next() string {
 	}
 	return "If the server was stopped on purpose or hasn't started yet, this is expected: its files are checked once it runs. " +
 		"If it may be running, don't stop it or move any file, and run this again."
+}
+
+// liveQuestion asks for one status run. left is what remains of the time
+// for all its questions; the reading between them doesn't count.
+type liveQuestion struct {
+	c    Config
+	left time.Duration
+}
+
+func (q *liveQuestion) ask(ctx context.Context) (liveAnswer, *unanswered) {
+	ctx, cancel := context.WithTimeout(ctx, q.left)
+	defer cancel()
+	began := time.Now()
+	defer func() { q.left -= time.Since(began) }()
+	return askLive(ctx, q.c)
 }
 
 // askLive asks the running server for a check. An answer counts only whole:

@@ -1585,12 +1585,14 @@ again. A problem already recorded stays `fail`, with its advice.
   database file or `-wal` missing from its path.
 - **A server without a socket** never answers: one older than this feature, one
   whose `state_dir` path is too long for a socket (over 103 bytes with the
-  name), or one on a filesystem that has none. The server's log says so at start.
+  name), or one on a filesystem that has none. The last two say so in their log at
+  start.
 - **Only the `database files` row is checked for the answer.** The `backup` row
   beside it can be a minute old, and can still say `ok` just after a change that
   stopped the backup.
 - **With two servers on one `state_dir`,** the one started last answers, and
-  status says nothing about the files the other holds.
+  status says nothing about the files the other holds. Once that one stops, nothing
+  answers until the other restarts.
 - **A file replaced while the server was stopped** isn't what this row shows. The
   start's own checks look for that: see [A database replaced beside its old
   write-ahead log](#a-database-replaced-beside-its-old-write-ahead-log).

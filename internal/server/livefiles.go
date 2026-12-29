@@ -375,17 +375,8 @@ func (s *Server) removeStaleLiveCheck() {
 	}
 }
 
-// readLiveCheck reads a running server's status file: ok is false when
-// there is none, or it is unreadable or stale, meaning no server is
-// running as far as status can tell.
-func readLiveCheck(c Config, now time.Time) (lc liveCheck, ok bool) {
-	lc, _, ok = loadLiveCheck(c)
-	if !ok || !lc.fresh(now) {
-		return liveCheck{}, false
-	}
-	return lc, true
-}
-
+// fresh reports a record of a server that was running moments ago, as far as
+// status can tell.
 func (lc liveCheck) fresh(now time.Time) bool {
 	return now.Sub(time.Unix(0, lc.WrittenAt)).Abs() <= liveCheckFresh
 }
@@ -495,12 +486,12 @@ func (f filesKnown) row(scope string, last *serverdb.HealthRow, hold *statusHold
 		row.LastOK, row.Message = &checked, filesOK
 		return row
 	}
+	message := "Not checked for this answer: " + f.none.reason + ". "
 	if hold != nil {
 		out := hold.row(scope, time.Unix(0, checked))
-		out.LastOK = row.LastOK
+		out.LastOK, out.Message = row.LastOK, message+out.Message
 		return out
 	}
-	message := "Not checked for this answer: " + f.none.reason + ". "
 	const advice = "found a problem, and its advice is for a server that is still running: "
 	of := f.covers(scope)
 	var found []liveFinding // in a record too old to say a server runs

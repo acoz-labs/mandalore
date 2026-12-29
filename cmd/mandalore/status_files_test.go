@@ -206,7 +206,7 @@ func TestStatusKeepsARecordedFinding(t *testing.T) {
 			if err := os.WriteFile(live, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if row := filesRow(t, s); row.State != "fail" || !strings.Contains(row.Message, replacedMessage) {
+			if row := filesRow(t, s); row.State != "fail" || !strings.HasPrefix(row.Message, notChecked) || !strings.Contains(row.Message, replacedMessage) {
 				t.Errorf("%+v", row)
 			}
 		})
@@ -217,7 +217,7 @@ func TestStatusKeepsARecordedFinding(t *testing.T) {
 func TestStatusWithoutAnAnswer(t *testing.T) {
 	for name, sig := range map[string]syscall.Signal{"stopped": syscall.SIGTERM, "killed": syscall.SIGKILL, "frozen": syscall.SIGSTOP} {
 		t.Run(name, func(t *testing.T) {
-			s, r, _, _ := fileScene(t)
+			s, r, _, other := fileScene(t)
 			settled(t, s)
 			if sig == syscall.SIGSTOP {
 				if err := r.cmd.Process.Signal(sig); err != nil {
@@ -233,6 +233,15 @@ func TestStatusWithoutAnAnswer(t *testing.T) {
 			}
 			if row.State != "warn" || !strings.Contains(row.Message, "Not checked for this answer: ") || !strings.Contains(row.Message, "The last check, at 20") {
 				t.Errorf("%+v", row)
+			}
+			// Another signet's file now: status can't tell a replaced file from a
+			// wrong signet_id, so it fails, and says so while a server may run.
+			put(t, other, s.signet())
+			got := runProgram(t, "", "server", "status", "--config", s.config())
+			t.Log(got.stdout)
+			mayRun := strings.Contains(got.stdout, "Don't stop the server or move any file, and run this again.")
+			if got.code != 1 || mayRun != (sig == syscall.SIGSTOP) {
+				t.Errorf("another signet's file: exit %d: %s", got.code, got.stdout)
 			}
 		})
 	}

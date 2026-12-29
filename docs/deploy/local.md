@@ -106,7 +106,11 @@ installed with `--label`:
 1. Check that the server is healthy: `/healthz` isn't `fail`, and
    `mandalore server status` shows each `database files` row as `ok`. If one
    says `fail`, follow [A deleted or replaced write-ahead
-   log](../server.md#a-deleted-or-replaced-write-ahead-log) first.
+   log](../server.md#a-deleted-or-replaced-write-ahead-log) first. If one says
+   `warn`, the files weren't checked for the answer. That is normal here when the
+   running server is an older version, or when `state_dir`'s path is too long for
+   a socket: go on if the row says "no server answered" or names the length, and
+   that its last check, a few minutes ago at most, found no change.
 2. Note the agent's options: `plutil -p
    ~/Library/LaunchAgents/dev.acoz.mandalore.server.plist` shows its
    `ProgramArguments` (`--config`, and `--secrets-wrapper` if it has one).

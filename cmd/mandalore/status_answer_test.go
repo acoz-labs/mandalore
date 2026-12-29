@@ -221,6 +221,19 @@ func TestStatusRepeatsUntilTwoAnswersAgree(t *testing.T) {
 	})
 }
 
+// A file put at the path between the first answer and the read: the error from
+// reading it gives way to the second answer's advice.
+func TestStatusKeepsAReadErrorBack(t *testing.T) {
+	s := stoppedScene(t)
+	other := filepath.Join(s.dir, "another.db")
+	runProgram(t, "", "signet", "create", "--to", other, "--name", "Other", "--device-label", "Other server")
+	put(t, other, s.signet())
+	asked := answers(t, s, always(encoded(clean(s))), always(encoded(found(s, "database", "replaced"))))
+	if row := filesRow(t, s); row.State != "fail" || row.Message != replacedMessage || asked.Load() != 3 {
+		t.Errorf("%d questions: %+v", asked.Load(), row)
+	}
+}
+
 // Before a server's first start status says the files weren't checked, that
 // this is expected, and that no earlier check is known.
 func TestStatusBeforeTheFirstStart(t *testing.T) {
