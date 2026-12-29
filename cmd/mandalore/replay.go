@@ -2,13 +2,9 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"flag"
 	"io"
-	"io/fs"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +16,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/evaluation"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 const replayUsage = "eval replay requires --signet DATABASE, --embedder FILE and --prompt-file FILE; it takes [--given ID,…] [--out DIR]"
@@ -33,7 +30,7 @@ const replayUsage = "eval replay requires --signet DATABASE, --embedder FILE and
 // (mode=ro), so a leftover -wal never changes it, and copied with VACUUM
 // INTO into a private temporary directory, which the embedder's socket
 // shares and which is removed at the end.
-func runReplay(args []string, out io.Writer) int {
+func runReplay(args []string, out, errout io.Writer) int {
 	f := flag.NewFlagSet("eval replay", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	signetPath := f.String("signet", "", "The signet.db to replay on, read-only")
@@ -67,22 +64,23 @@ func runReplay(args []string, out io.Writer) int {
 	}
 	defer os.RemoveAll(work)
 	copyPath := filepath.Join(work, "signet.db")
-	if err := copySignet(*signetPath, copyPath); err != nil {
+	var warnings sqlstore.Warnings
+	if err := copySignet(*signetPath, copyPath, &warnings); err != nil {
 		return emit(out, api.Failure("input.invalid", "Cannot copy the signet read-only: "+err.Error(), false))
 	}
 	m, err := memory.OpenReadOnlyServiceDB(copyPath, memory.DBOptions{LocalDir: filepath.Join(work, "local")})
 	if err != nil {
-		return emit(out, api.Failure("input.invalid", "Cannot open the copy: "+err.Error(), false))
+		return report(out, errout, warnings, api.Failure("input.invalid", "Cannot open the copy: "+err.Error(), false))
 	}
 	defer m.Close()
 	m.CacheReads()
 	state := filepath.Join(work, "state")
 	if err := os.Mkdir(state, 0o700); err != nil {
-		return emit(out, api.Failure("eval.failed", err.Error(), false))
+		return report(out, errout, warnings, api.Failure("eval.failed", err.Error(), false))
 	}
 	sup, err := startModel(*embedderFile, "embedder", state, embedder.NewSupervisor)
 	if err != nil {
-		return emit(out, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
+		return report(out, errout, warnings, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
 	}
 	defer sup.Stop()
 	// Interrupted, the replay still stops its llama-server and removes its
@@ -102,63 +100,44 @@ func runReplay(args []string, out io.Writer) int {
 	}()
 	r, err := server.ReplayPrompt(context.Background(), m, sup.Client(), sup.Version(), string(prompt), given)
 	if err != nil {
-		return emit(out, api.Failure("eval.failed", err.Error(), false))
+		return report(out, errout, warnings, api.Failure("eval.failed", err.Error(), false))
 	}
 	if *dir == "" {
-		return emit(out, api.Success(r))
+		return report(out, errout, warnings, api.Success(r))
 	}
 	raw, _ := json.MarshalIndent(r, "", "  ")
 	if err := os.MkdirAll(*dir, 0o700); err == nil {
 		err = os.WriteFile(filepath.Join(*dir, "replay.json"), append(raw, '\n'), 0o600)
 	}
 	if err != nil {
-		return emit(out, api.Failure("eval.failed", err.Error(), false))
+		return report(out, errout, warnings, api.Failure("eval.failed", err.Error(), false))
 	}
-	return emit(out, api.Success(map[string]any{"out": *dir}))
+	return report(out, errout, warnings, api.Success(map[string]any{"out": *dir}))
 }
 
-// copySignet copies the database at src into dst through SQLite, whole,
-// with VACUUM INTO. It opens src read-only (mode=ro), so nothing is
-// checkpointed into it: a leftover -wal's content is copied and left as it
-// was. With no -wal beside it the file is complete, and it is also opened
-// immutable, so SQLite creates no -wal or -shm there; a -wal with no -shm
-// is read from a copy in dst's directory.
-func copySignet(src, dst string) error {
-	abs, err := filepath.Abs(src)
+// copySignet copies the signet at src into dst through SQLite, whole, with
+// VACUUM INTO, from the read-only open every reporting command uses: a
+// leftover -wal's content is copied and left as it was.
+func copySignet(src, dst string, warnings *sqlstore.Warnings) error {
+	m, err := openEvalSignet(src, warnings)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(abs); err != nil {
-		return err
-	}
-	query := "?mode=ro"
-	_, walErr := os.Lstat(abs + "-wal")
-	_, shmErr := os.Lstat(abs + "-shm")
-	switch {
-	case errors.Is(walErr, fs.ErrNotExist):
-		query += "&immutable=1"
-	case errors.Is(shmErr, fs.ErrNotExist):
-		// A -wal with no -shm has no live connection (a live WAL database
-		// always has its -shm), and SQLite would create a -shm beside it
-		// even read-only: read a copy of the two files instead.
-		staged := filepath.Join(filepath.Dir(dst), "given.db")
-		for _, suffix := range []string{"", "-wal"} {
-			raw, err := os.ReadFile(abs + suffix)
-			if err == nil {
-				err = os.WriteFile(staged+suffix, raw, 0o600)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		abs = staged
-	}
-	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: abs}).EscapedPath()+query)
+	defer m.Close()
+	store, err := m.Store()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec("VACUUM INTO ?", dst)
+	conn, err := store.DB().Reader().Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// query_only refuses VACUUM INTO, though it writes only the copy; the
+	// file itself is open mode=ro.
+	if _, err := conn.ExecContext(context.Background(), "PRAGMA query_only = 0"); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(context.Background(), "VACUUM INTO ?", dst)
 	return err
 }

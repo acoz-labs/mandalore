@@ -13,13 +13,21 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 )
 
 // ---- helpers --------------------------------------------------------------
+
+// plantedWrites names the tests that insert writes without rows themselves,
+// or roll back the tables that held them.
+var plantedWrites sync.Map
+
+func plantsWrites(t *testing.T) { plantedWrites.Store(t.Name(), true) }
 
 func newDB(t *testing.T, signetID string) *Store {
 	t.Helper()
@@ -27,7 +35,12 @@ func newDB(t *testing.T, signetID string) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() {
+		s.Close()
+		if _, planted := plantedWrites.Load(t.Name()); !planted {
+			signettest.EveryWriteHasRows(t, s.Root)
+		}
+	})
 	return s
 }
 

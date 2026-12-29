@@ -21,6 +21,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/retrieval"
 	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	"github.com/acoz-labs/mandalore/internal/strictjson"
 )
 
@@ -30,9 +31,9 @@ const evalUsage = "eval requires --set FILE or --signet DATABASE, and --out DIR;
 // through the server's retrieval, and write the report to a new directory
 // outside any Git repository (docs/design/3.0/02-retrieval.md). The output
 // carries no prompt text, and stdout only where it went and which sets ran.
-func runEval(args []string, out io.Writer) int {
+func runEval(args []string, out, errout io.Writer) int {
 	if len(args) > 0 && args[0] == "replay" {
-		return runReplay(args[1:], out)
+		return runReplay(args[1:], out, errout)
 	}
 	f := flag.NewFlagSet("eval", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -68,26 +69,27 @@ func runEval(args []string, out io.Writer) int {
 	var set evaluation.Set
 	var m *memory.Service
 	var probes []evaluation.Question
+	var warnings sqlstore.Warnings
 	if *signetPath != "" {
 		// The signet's own gate test: its probes, read-only; nothing in it
 		// changes, and only IDs and figures reach the report.
-		if m, err = memory.OpenReadOnlyServiceDB(*signetPath, memory.DBOptions{LocalDir: filepath.Join(work, "local")}); err != nil {
+		if m, err = openEvalSignet(*signetPath, &warnings); err != nil {
 			return emit(out, api.Failure("input.invalid", "Cannot open the signet read-only: "+err.Error(), false))
 		}
 		if probes, set.SHA256, err = server.SignetProbes(m); err != nil {
 			m.Close()
-			return emit(out, api.Failure("eval.failed", "Cannot read the signet's probes: "+err.Error(), false))
+			return report(out, errout, warnings, api.Failure("eval.failed", "Cannot read the signet's probes: "+err.Error(), false))
 		}
 		if len(probes) == 0 {
 			m.Close()
-			return emit(out, api.Failure("input.invalid", "The signet has no probe questions yet: the droid's probe-questions job writes them.", false))
+			return report(out, errout, warnings, api.Failure("input.invalid", "The signet has no probe questions yet: the droid's probe-questions job writes them.", false))
 		}
 	} else {
 		if set, err = evaluation.Load(*setPath); err != nil {
-			return emit(out, api.Failure("input.invalid", "Cannot read the set: "+err.Error(), false))
+			return report(out, errout, warnings, api.Failure("input.invalid", "Cannot read the set: "+err.Error(), false))
 		}
 		if m, err = evaluation.Build(&set, filepath.Join(work, "signet.db")); err != nil {
-			return emit(out, api.Failure("eval.failed", "Cannot load the set: "+err.Error(), false))
+			return report(out, errout, warnings, api.Failure("eval.failed", "Cannot load the set: "+err.Error(), false))
 		}
 	}
 	defer m.Close()
@@ -97,7 +99,7 @@ func runEval(args []string, out io.Writer) int {
 		var stop func()
 		engine, model, stop, err = hybridEngine(m, *embedderFile, *gate == "fitted", *secondStage, work)
 		if err != nil {
-			return emit(out, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
+			return report(out, errout, warnings, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
 		}
 		defer stop()
 		// Interrupted, the run still stops its llama-server (macOS has no
@@ -119,12 +121,12 @@ func runEval(args []string, out io.Writer) int {
 	questions, applied := probes, []evaluation.Correction(nil)
 	if *signetPath == "" {
 		if questions, applied, err = evaluation.ApplyCorrections(evaluation.Questions(&set, *heldOut), evaluation.Questions(&set, true), set.RecordIDs(), set.SHA256, log); err != nil {
-			return emit(out, api.Failure("input.invalid", err.Error(), false))
+			return report(out, errout, warnings, api.Failure("input.invalid", err.Error(), false))
 		}
 	}
 	results, err := evaluation.Run(engine, questions)
 	if err != nil {
-		return emit(out, api.Failure("eval.failed", err.Error(), false))
+		return report(out, errout, warnings, api.Failure("eval.failed", err.Error(), false))
 	}
 	sets := evaluation.Summarize(results)
 	fallbacks := 0
@@ -142,7 +144,7 @@ func runEval(args []string, out io.Writer) int {
 		if errors.Is(err, evaluation.ErrInsideRepository) {
 			code = "eval.output_refused"
 		}
-		return emit(out, api.Failure(code, err.Error(), false))
+		return report(out, errout, warnings, api.Failure(code, err.Error(), false))
 	}
 	// The figures and correction notes stay in the files: stdout tends to
 	// be pasted into logs and pull requests.
@@ -151,7 +153,27 @@ func runEval(args []string, out io.Writer) int {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return emit(out, api.Success(map[string]any{"out": *dir, "questions": len(results), "sets": names, "corrections": len(applied)}))
+	return report(out, errout, warnings, api.Success(map[string]any{"out": *dir, "questions": len(results), "sets": names, "corrections": len(applied)}))
+}
+
+// openEvalSignet opens a signet given by path to rank its own records. A
+// stale search index would make the figures too low without a word.
+func openEvalSignet(path string, warnings *sqlstore.Warnings) (*memory.Service, error) {
+	store, log, err := memory.OpenReportDB(path, filepath.Base(path), "")
+	if err != nil {
+		return nil, err
+	}
+	m := memory.ReportService(store, memory.Authorship{})
+	stale, err := m.IndexStale()
+	if err != nil {
+		m.Close()
+		return nil, err
+	}
+	warnings.Add(log)
+	if stale {
+		warnings.Say(log.StaleIndex())
+	}
+	return m, nil
 }
 
 // hybridEngine starts the embedder file configures (a supervised

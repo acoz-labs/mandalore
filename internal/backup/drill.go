@@ -88,6 +88,34 @@ type DrillResult struct {
 // deletes the copy. signet is set for a signet.db stream. maxObject bounds
 // each object as Target.MaxObject does; zero means ObjectLimit(live).
 func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream, live string, signet bool, maxObject int64) DrillResult {
+	if maxObject <= 0 {
+		maxObject = ObjectLimit(live)
+	}
+	if !signet {
+		return drill(ctx, cfg, keys, state, dest, stream, nil, maxObject)
+	}
+	return drill(ctx, cfg, keys, state, dest, stream, func() (*sql.DB, func() error, error) {
+		db, err := readOnly(live)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, db.Close, nil
+	}, maxObject)
+}
+
+// DrillSignet is Drill for a live signet.db the caller has open, so what is
+// compared is what the caller checked (#514).
+func DrillSignet(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream string, live *sql.DB, maxObject int64) DrillResult {
+	return drill(ctx, cfg, keys, state, dest, stream, func() (*sql.DB, func() error, error) {
+		return live, func() error { return nil }, nil
+	}, maxObject)
+}
+
+// openLive opens a stream's live signet.db to compare with, and returns how
+// to close it; nil for the server's own stream, which isn't compared.
+type openLive func() (live *sql.DB, closeLive func() error, err error)
+
+func drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, dest Destination, stream string, live openLive, maxObject int64) DrillResult {
 	r := DrillResult{Stream: stream, Destination: dest.Name, Mismatches: []string{}}
 	err := func() error {
 		store, err := openStore(dest, keys)
@@ -126,9 +154,6 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 		if err := state.DB.Reader.QueryRowContext(ctx, "SELECT generation, last_seq FROM backup_progress WHERE stream = ? AND destination = ?", stream, dest.Name).Scan(&gen, &seq); err != nil {
 			return errors.New("no shipped point recorded")
 		}
-		if maxObject <= 0 {
-			maxObject = ObjectLimit(live)
-		}
 		start := time.Now()
 		r.Point, err = Restore(ctx, store, stream, keys, Target{MaxObject: maxObject}, filepath.Join(dir, "restored.db"))
 		r.Restore = time.Since(start)
@@ -143,7 +168,7 @@ func Drill(ctx context.Context, cfg Config, keys Keys, state *serverdb.Store, de
 			}
 		}
 		start = time.Now()
-		if signet {
+		if live != nil {
 			if err := r.compareSignet(ctx, live, filepath.Join(dir, "restored.db")); err != nil {
 				return err
 			}
@@ -206,7 +231,7 @@ func CheckOfflineKey(ctx context.Context, state *serverdb.Store, keys Keys) erro
 // compareSignet compares a restored signet.db with the live one: history
 // rows up to the restored newest write, derived tables rebuilt from the
 // restored history, and state tables when nothing was written since.
-func (r *DrillResult) compareSignet(ctx context.Context, livePath, restoredPath string) error {
+func (r *DrillResult) compareSignet(ctx context.Context, open openLive, restoredPath string) error {
 	// A point shipped before a schema upgrade lacks the tables later steps
 	// add: refuse it by its schema, as the database check would, before
 	// the table comparison reads a table it doesn't have (#392).
@@ -215,11 +240,11 @@ func (r *DrillResult) compareSignet(ctx context.Context, livePath, restoredPath 
 	} else if err := db.Close(); err != nil {
 		return err
 	}
-	live, err := readOnly(livePath)
+	live, closeLive, err := open()
 	if err != nil {
 		return err
 	}
-	defer live.Close()
+	defer closeLive()
 	restored, err := readOnly(restoredPath)
 	if err != nil {
 		return err

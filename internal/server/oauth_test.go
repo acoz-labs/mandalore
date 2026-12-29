@@ -145,7 +145,7 @@ func TestOAuthFlowWithDynamicRegistration(t *testing.T) {
 
 func onlyClient(t *testing.T, e *oauthEnv) string {
 	t.Helper()
-	clients, err := Clients(e.config)
+	clients, err := Clients(e.config, nil)
 	if err != nil || len(clients) != 1 {
 		t.Fatalf("clients %v %v", clients, err)
 	}
@@ -679,7 +679,7 @@ func TestOwnerPasskeyAndConsentCSRF(t *testing.T) {
 	if resp, _ := e.postForm(t, e.browser, "/consent", form); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("consent without a CSRF token: %d", resp.StatusCode)
 	}
-	if clients, _ := Clients(e.config); clients[0].Status != "pending" {
+	if clients, _ := Clients(e.config, nil); clients[0].Status != "pending" {
 		t.Fatal("a refused consent approved the client")
 	}
 	// A foreign Origin is refused before the form is read.
@@ -816,7 +816,7 @@ func (e *oauthEnv) register(t *testing.T, header http.Header) (*http.Response, m
 
 func pendingClients(t *testing.T, c Config) []string {
 	t.Helper()
-	clients, err := Clients(c)
+	clients, err := Clients(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,7 +930,7 @@ func TestPendingRegistrationsAreEvicted(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || e.mcpStatus(t, "/mcp", refreshed["access_token"].(string)) != http.StatusOK {
 		t.Fatalf("the flood evicted an approved client: %d %v", resp.StatusCode, refreshed)
 	}
-	clients, _ := Clients(e.config)
+	clients, _ := Clients(e.config, nil)
 	if clients[0].ID != approved || clients[0].Status != "approved" {
 		t.Fatalf("approved client after the flood: %+v", clients[0])
 	}
@@ -958,7 +958,7 @@ func TestPendingRegistrationsAreEvicted(t *testing.T) {
 	if ids := pendingClients(t, e.config); len(ids) != 1 {
 		t.Fatalf("expired registrations kept: %d", len(ids))
 	}
-	if clients, _ := Clients(e.config); len(clients) != 2 || clients[0].ID != approved {
+	if clients, _ := Clients(e.config, nil); len(clients) != 2 || clients[0].ID != approved {
 		t.Fatalf("clients after expiry: %+v", clients)
 	}
 }
@@ -1068,7 +1068,7 @@ func TestOAuthConfiguration(t *testing.T) {
 // liveTokens counts a client's live tokens as `server clients list` shows them.
 func liveTokens(t *testing.T, c Config, id string) int {
 	t.Helper()
-	clients, err := Clients(c)
+	clients, err := Clients(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

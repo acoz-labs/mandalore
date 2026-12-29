@@ -30,6 +30,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 	signetsync "github.com/acoz-labs/mandalore/internal/sync"
 )
 
@@ -554,8 +555,9 @@ type SignetVerification struct {
 
 // Verify re-runs the verification of every signet under a target
 // directory, from its archived files. It changes nothing and needs no 2.x
-// checkout.
-func Verify(ctx context.Context, to string) ([]SignetVerification, bool, error) {
+// checkout. A signet whose -wal isn't its own fails with that as its error;
+// w gets a warning for each it can't be sure of (sqlstore.OpenReport).
+func Verify(ctx context.Context, to string, w *sqlstore.Warnings) ([]SignetVerification, bool, error) {
 	paths, err := filepath.Glob(filepath.Join(to, "signets", "*", "signet.db"))
 	if err != nil {
 		return nil, false, err
@@ -568,11 +570,12 @@ func Verify(ctx context.Context, to string) ([]SignetVerification, bool, error) 
 	for _, p := range paths {
 		v := SignetVerification{Slug: filepath.Base(filepath.Dir(p)), Path: p}
 		err := func() error {
-			dst, err := memory.OpenDB(p, memory.DBOptions{ReadOnly: true})
+			dst, log, err := memory.OpenReportDB(p, server.SignetName(v.Slug), "")
 			if err != nil {
 				return err
 			}
 			defer dst.Close()
+			w.Add(log)
 			id, state, migrated, err := dst.DB().LatestMigration(ctx)
 			if err != nil || !migrated {
 				return errors.Join(errors.New("not a migrated signet"), err)

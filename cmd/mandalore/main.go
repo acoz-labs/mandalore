@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 var version = "0.0.0-dev"
@@ -79,6 +81,8 @@ const help = `Mandalore — durable memory across tools
                                                  Restore into a temporary directory, compare with the live database, record health
   mandalore eval --set FILE --out DIR [--corrections FILE] [--held-out] [--embedder FILE]
                                                  Run an evaluation set; write summary.json and questions.jsonl to a new DIR outside any Git repository
+  mandalore eval replay --signet DATABASE --embedder FILE --prompt-file FILE [--given ID,...] [--out DIR]
+                                                 Replay the meaning gate's answer to one prompt on a private copy of a signet
   mandalore call OPERATION --config FILE [--signet SLUG] [--read-only] < input.json
                                                  Run a catalog operation on a configured signet, as the owner
   mandalore call release_inspect|release_plan|release_apply < input.json
@@ -114,6 +118,21 @@ func emit(out io.Writer, v api.Envelope) int {
 	}
 	return api.ExitCode(v)
 }
+
+// report emits a reporting command's envelope with its warnings, which also
+// go to errout, for someone who reads only the result.
+func report(out, errout io.Writer, warnings sqlstore.Warnings, v api.Envelope) int {
+	warn(errout, warnings)
+	v.Warnings = warnings
+	return emit(out, v)
+}
+
+func warn(errout io.Writer, warnings sqlstore.Warnings) {
+	for _, w := range warnings {
+		fmt.Fprintln(errout, "warning: "+w)
+	}
+}
+
 func bad(out io.Writer, message string) int {
 	return emit(out, api.Failure("input.invalid", message, false))
 }
@@ -129,31 +148,31 @@ func run(ctx context.Context, args []string, input io.Reader, out, errout io.Wri
 		return runRelease(ctx, args[1:], input, out)
 	}
 	if len(args) > 0 && args[0] == "backup" {
-		return runBackup(ctx, args[1:], out)
+		return runBackup(ctx, args[1:], out, errout)
 	}
 	if len(args) > 0 && args[0] == "eval" {
-		return runEval(args[1:], out)
+		return runEval(args[1:], out, errout)
 	}
 	if len(args) > 0 && args[0] == "upkeep" {
-		return runUpkeep(args[1:], out)
+		return runUpkeep(args[1:], out, errout)
 	}
 	if len(args) > 0 && args[0] == "chaincode" {
 		return runChaincode(args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "adopt" {
-		return runAdopt(args[1:], out)
+		return runAdopt(args[1:], out, errout)
 	}
 	if len(args) > 0 && args[0] == "migrate" {
-		return runMigrate3(ctx, args[1:], out)
+		return runMigrate3(ctx, args[1:], out, errout)
 	}
 	if len(args) > 0 && args[0] == "signet" {
-		return runSignet(args[1:], out)
+		return runSignet(args[1:], out, errout)
 	}
 	if len(args) > 0 && removedCommands[args[0]] {
 		return emit(out, api.Failure("operation.unknown", "mandalore "+args[0]+" was removed in 3.0; use a 2.x binary.", false))
 	}
 	if len(args) > 0 && args[0] == "call" {
-		return runCall(ctx, args[1:], input, out)
+		return runCall(ctx, args[1:], input, out, errout)
 	}
 	if len(args) > 0 && args[0] == "menu" {
 		return runMenu(ctx, args[1:], input, out)
@@ -189,7 +208,7 @@ var removedCommands = map[string]bool{"memory": true, "foundling": true, "migrat
 
 // runCall serves `mandalore call`: one catalog operation, on a configured
 // signet when the operation needs one.
-func runCall(ctx context.Context, args []string, input io.Reader, out io.Writer) int {
+func runCall(ctx context.Context, args []string, input io.Reader, out, errout io.Writer) int {
 	if len(args) == 0 || args[0] == "" || args[0][0] == '-' {
 		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
 			_, err := io.WriteString(out, help)
@@ -247,17 +266,22 @@ func runCall(ctx context.Context, args []string, input io.Reader, out io.Writer)
 		return emit(out, api.Failure("operation.read_only", "Mutations are disabled for this connection.", false))
 	}
 	var service *memory.Service
+	var warnings sqlstore.Warnings
 	if selected.RequiresBinding {
 		c, err := server.LoadConfig(*config)
 		if err != nil {
 			return bad(out, err.Error())
 		}
-		service, err = server.OpenCLISignet(c, *slug)
-		if errors.Is(err, server.ErrSchemaNotUpgraded) {
-			return emit(out, api.Failure("signet.schema_older", err.Error(), false))
+		if selected.ReadOnly {
+			service, err = server.OpenCLIReport(c, *slug, name == "memory_compile", &warnings)
+		} else {
+			service, err = server.OpenCLISignet(c, *slug)
+		}
+		if errors.Is(err, server.ErrSchemaNotUpgraded) || errors.Is(err, sqlstore.ErrOlderSchema) {
+			return report(out, errout, warnings, api.Failure("signet.schema_older", err.Error(), false))
 		}
 		if err != nil {
-			return emit(out, api.Failure("signet.unavailable", err.Error(), false))
+			return report(out, errout, warnings, api.Failure("signet.unavailable", err.Error(), false))
 		}
 		defer service.Close()
 	}
@@ -268,5 +292,5 @@ func runCall(ctx context.Context, args []string, input io.Reader, out io.Writer)
 	if err != nil {
 		return bad(out, "Could not read structured input.")
 	}
-	return emit(out, api.New(service, *readOnly).Call(ctx, name, raw))
+	return report(out, errout, warnings, api.New(service, *readOnly).Call(ctx, name, raw))
 }

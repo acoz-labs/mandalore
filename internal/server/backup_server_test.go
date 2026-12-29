@@ -40,7 +40,7 @@ func backedUp(t *testing.T) (Config, *Server, *httptest.Server, string) {
 
 func streamState(t *testing.T, c Config, stream string) string {
 	t.Helper()
-	st, err := Status(context.Background(), c)
+	st, err := Status(context.Background(), c, nil)
 	if err != nil {
 		return ""
 	}
@@ -209,7 +209,7 @@ func TestReplacedPasskeyGetsNoSession(t *testing.T) {
 
 func healthOf(t *testing.T, c Config) map[string]serverdb.HealthRow {
 	t.Helper()
-	st, err := Status(context.Background(), c)
+	st, err := Status(context.Background(), c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +595,7 @@ func TestRemovedDestinationIsForgottenAtStart(t *testing.T) {
 	if got := receipt(t, mustText(t, connect(t, h, "/mcp", writeToken), rememberArgs("removed-dest-request01", "Saved after the removal"))); got.Backup == "failing" {
 		t.Fatalf("receipt %+v", got)
 	}
-	st, err := Status(context.Background(), c)
+	st, err := Status(context.Background(), c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -87,7 +87,7 @@ func TestAdoptAddChecksEachAdapter(t *testing.T) {
 			t.Errorf("%s: added", name)
 		}
 	}
-	list, err := AdoptList(c, "")
+	list, err := AdoptList(c, "", nil)
 	if err != nil || len(list) != 4 {
 		t.Fatalf("%v %v", list, err)
 	}
@@ -261,7 +261,7 @@ func TestPushSourceNotAddedWithoutItsToken(t *testing.T) {
 	if _, err := AdoptAdd(c, "", AdoptAddInput{ID: "pushed", Name: "Pushed", Description: "Synthetic", Adapter: "push"}, time.Now()); err == nil {
 		t.Fatal("added without a token store")
 	}
-	list, err := AdoptList(c, "")
+	list, err := AdoptList(c, "", nil)
 	if err != nil || len(list) != 0 {
 		t.Fatalf("a source was left: %v %v", list, err)
 	}
@@ -413,7 +413,7 @@ func TestCredentialShownWithoutPaths(t *testing.T) {
 			t.Fatalf("%s: %v", in.ID, err)
 		}
 	}
-	list, err := AdoptList(c, "")
+	list, err := AdoptList(c, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -136,6 +136,7 @@ func TestTextPage(t *testing.T) {
 // CheckDB finds misattributed text, which no save can make but an import
 // or a damaged file could.
 func TestItemRulesFindBrokenRows(t *testing.T) {
+	plantsWrites(t)
 	s := sqliteService(t).Typed()
 	nameBounty(t, s, orchard)
 	md := "text/markdown"

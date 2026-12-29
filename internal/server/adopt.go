@@ -15,6 +15,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // The admin commands of adoption (`mandalore adopt …`,
@@ -334,16 +335,22 @@ type AdoptListItem struct {
 }
 
 // AdoptList lists a signet's sources with their item counts and last runs.
-func AdoptList(c Config, slug string) ([]AdoptListItem, error) {
+// w gets a warning when the signet's -wal may not be its own.
+func AdoptList(c Config, slug string, w *sqlstore.Warnings) ([]AdoptListItem, error) {
 	sc, err := signetFor(c, slug)
 	if err != nil {
 		return nil, err
 	}
-	store, err := memory.OpenDB(sc.Database, memory.DBOptions{ReadOnly: true})
+	store, log, err := c.openReport(sc)
 	if err != nil {
-		return nil, fmt.Errorf("signet %s: cannot open its database", sc.Slug)
+		return nil, reportText(err, "signet "+sc.Slug+": cannot open its database")
 	}
 	defer store.Close()
+	w.Add(log)
+	return adoptList(sc, store)
+}
+
+func adoptList(sc SignetConfig, store *memory.Store) ([]AdoptListItem, error) {
 	sources, err := store.AdoptionSources()
 	if err != nil {
 		return nil, err

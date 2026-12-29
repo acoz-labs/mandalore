@@ -17,6 +17,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // sqliteStore keeps a signet in signet.db (docs/design/3.0/01-data-model.md)
@@ -109,6 +110,27 @@ func OpenDB(path string, o DBOptions) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newDBStore(db, abs, o)
+}
+
+// OpenReportDB opens a SQLite signet for a command that only reports: it
+// changes nothing, and checks whose a leftover -wal is (sqlstore.OpenReport).
+// name is the signet's database in messages; record is the server's record
+// of its files, or "".
+func OpenReportDB(path, name, record string) (*Store, sqlstore.Log, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, sqlstore.Log{}, err
+	}
+	db, log, err := signetdb.OpenReport(bg, abs, name, record, signetdb.Options{})
+	if err != nil {
+		return nil, log, err
+	}
+	s, err := newDBStore(db, abs, DBOptions{ReadOnly: true})
+	return s, log, err
+}
+
+func newDBStore(db *signetdb.Store, abs string, o DBOptions) (*Store, error) {
 	b := &sqliteStore{db: db, path: abs, local: o.LocalDir, via: o.Via}
 	if b.via == "" {
 		b.via = signetdb.ViaCLI
@@ -117,6 +139,7 @@ func OpenDB(path string, o DBOptions) (*Store, error) {
 		b.local = abs + ".local"
 	}
 	s := &Store{Root: abs, Signet: Signet{Version: 2}, db: b}
+	var err error
 	if s.Signet.ID, err = db.Meta(bg, "signet_id"); err == nil {
 		s.Signet.Name, err = db.Meta(bg, "name")
 	}
@@ -1549,18 +1572,27 @@ const derivedItemIDs = `SELECT record_id, 'record' FROM records UNION SELECT rev
 	UNION SELECT attachment_id, 'attachment' FROM attachments
 	UNION SELECT chaincode_id, 'chaincode' FROM chaincodes UNION SELECT item_id, 'adopted' FROM adopted_items`
 
-// CheckDB checks a SQLite signet without changing it.
 // checkBetweenReads runs between CheckDB's derived and stored reads; a
 // test sets it to write there.
 var checkBetweenReads = func() {}
 
+// CheckDB checks a SQLite signet without changing it.
 func CheckDB(path string) (DBCheck, error) {
-	c := DBCheck{Integrity: []string{}, RecordState: []string{}, ItemIDs: []string{}, Items: []string{}}
 	s, err := OpenDB(path, DBOptions{ReadOnly: true})
 	if err != nil {
-		return c, err
+		return newDBCheck(), err
 	}
 	defer s.Close()
+	return s.Check()
+}
+
+func newDBCheck() DBCheck {
+	return DBCheck{Integrity: []string{}, RecordState: []string{}, ItemIDs: []string{}, Items: []string{}}
+}
+
+// Check is CheckDB on an open SQLite signet.
+func (s *Store) Check() (DBCheck, error) {
+	c := newDBCheck()
 	// One read transaction, so every comparison reads one snapshot: a
 	// write landing between reading derived and stored state would
 	// otherwise show as a mismatch (#347's bin/ci, a server's start-time

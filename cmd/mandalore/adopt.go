@@ -9,13 +9,14 @@ import (
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 const adoptUsage = "Use adopt add|remove|repin|list --config FILE [--signet SLUG] …: register, remove, re-pin or list adoption sources (docs/server.md, Adoption)."
 
 // runAdopt serves `mandalore adopt …`: the owner's commands for adoption
 // sources, which no tool can reach.
-func runAdopt(args []string, out io.Writer) int {
+func runAdopt(args []string, out, errout io.Writer) int {
 	if len(args) == 0 {
 		return bad(out, adoptUsage)
 	}
@@ -74,6 +75,7 @@ func runAdopt(args []string, out io.Writer) int {
 		return emit(out, api.Failure("input.invalid", err.Error(), false))
 	}
 	var result any
+	var warnings sqlstore.Warnings
 	switch args[0] {
 	case "add":
 		result, err = server.AdoptAdd(c, *signet, add, time.Now())
@@ -82,12 +84,12 @@ func runAdopt(args []string, out io.Writer) int {
 	case "repin":
 		result, err = server.AdoptRepin(c, *signet, rest[0], repin)
 	case "list":
-		result, err = server.AdoptList(c, *signet)
+		result, err = server.AdoptList(c, *signet, &warnings)
 	}
 	if err != nil {
-		return emit(out, adoptFailure(err))
+		return report(out, errout, warnings, adoptFailure(err))
 	}
-	return emit(out, api.Success(result))
+	return report(out, errout, warnings, api.Success(result))
 }
 
 func adoptFailure(err error) api.Envelope {

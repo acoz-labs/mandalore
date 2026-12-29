@@ -28,8 +28,8 @@ func whose(role string) string {
 // is opened.
 func (s *Server) keepLeftovers() {
 	s.leftovers = map[string]*sqlstore.Leftover{}
-	keep := func(role, path, record string) {
-		l := sqlstore.NewLeftover(path, filepath.Join(s.config.StateDir, record), s.started)
+	keep := func(role, path string) {
+		l := sqlstore.NewLeftover(path, s.config.leftRecord(role), s.started)
 		s.leftovers[role] = l
 		for _, line := range l.Keep() {
 			s.log.Printf("%s: %s", whose(role), line)
@@ -38,11 +38,23 @@ func (s *Server) keepLeftovers() {
 			s.log.Printf("warning: %s", notice)
 		}
 	}
-	keep(roleServer, s.config.ServerDB(), "leftover-server.json")
-	keep(roleUpkeep, s.config.UpkeepDB(), "leftover-upkeep.json")
+	keep(roleServer, s.config.ServerDB())
+	keep(roleUpkeep, s.config.UpkeepDB())
 	for _, sc := range s.config.Signets {
-		keep(sc.Slug, sc.Database, "leftover-signet-"+sc.Slug+".json")
+		keep(sc.Slug, sc.Database)
 	}
+}
+
+// leftRecord is where the server records which files belong together: role
+// is roleServer, roleUpkeep or a signet's slug.
+func (c Config) leftRecord(role string) string {
+	switch role {
+	case roleServer:
+		return filepath.Join(c.StateDir, "leftover-server.json")
+	case roleUpkeep:
+		return filepath.Join(c.StateDir, "leftover-upkeep.json")
+	}
+	return filepath.Join(c.StateDir, "leftover-signet-"+role+".json")
 }
 
 func (s *Server) logLeftover(role string, err error) {

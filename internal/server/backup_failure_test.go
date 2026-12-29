@@ -155,7 +155,7 @@ func TestFailingDestinationsLogTheirClassAndWarn(t *testing.T) {
 				t.Fatalf("/healthz %d %q", resp.StatusCode, body)
 			}
 
-			status, err := Status(context.Background(), cfg)
+			status, err := Status(context.Background(), cfg, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

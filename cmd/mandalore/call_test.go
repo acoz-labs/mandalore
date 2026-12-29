@@ -296,12 +296,12 @@ func TestCallRefusesAnOlderSchema(t *testing.T) {
 	}
 	raw.Close()
 	before := dirState(t, filepath.Dir(database))
-	for _, c := range []struct{ name, input string }{
-		{"memory_recall", `{}`},
-		{"memory_remember", `{"kind":"fact","summary":"Older","body":"Older schema","basis":"user-direction","reason":"Test"}`},
+	for _, c := range []struct{ name, input, says string }{
+		{"memory_recall", `{}`, "Start the server on this version: it upgrades signet primary's signet.db"},
+		{"memory_remember", `{"kind":"fact","summary":"Older","body":"Older schema","basis":"user-direction","reason":"Test"}`, "start the server on this binary first"},
 	} {
 		out, code := cli(t, []string{"call", c.name, "--config", config}, c.input)
-		if code != 1 || out.OK || out.Error.Code != "signet.schema_older" || !strings.Contains(out.Error.Message, "start the server on this binary first") {
+		if code != 1 || out.OK || out.Error.Code != "signet.schema_older" || !strings.Contains(out.Error.Message, c.says) {
 			t.Fatal(c.name, out.Error, code)
 		}
 	}

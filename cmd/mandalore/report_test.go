@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/acoz-labs/mandalore/internal/api"
@@ -32,9 +36,25 @@ const asProgram = "MANDALORE_TEST_AS_PROGRAM"
 
 func program(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
-	cmd.Env = append(os.Environ(), asProgram+"=1", "GORACE="+strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	cmd.Env = append(os.Environ(), asProgram+"=1", "GORACE="+strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"),
+		"REPORT_BACKUP_IDENTITY="+backupKeys.identity, "REPORT_BACKUP_SIGNING="+backupKeys.sign)
 	return cmd
 }
+
+// backupKeys are a synthetic backup's.
+var backupKeys = func() (k struct{ identity, recipient, sign, verify string }) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		panic(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		panic(err)
+	}
+	k.identity, k.recipient = id.String(), id.Recipient().String()
+	k.sign, k.verify = base64.StdEncoding.EncodeToString(priv.Seed()), base64.StdEncoding.EncodeToString(pub)
+	return k
+}()
 
 // said is what one run of the program printed.
 type said struct {
@@ -82,6 +102,9 @@ func (s scene) upkeep() string { return filepath.Join(s.dir, "state", "upkeep.db
 func (s scene) config() string { return filepath.Join(s.dir, "config.json") }
 func (s scene) oauth() string  { return filepath.Join(s.dir, "oauth.json") }
 
+// backup is the loopback one with a backup nothing was ever shipped to.
+func (s scene) backup() string { return filepath.Join(s.dir, "backup.json") }
+
 func (s scene) records() map[string]string {
 	state := filepath.Join(s.dir, "state")
 	return map[string]string{
@@ -93,7 +116,14 @@ func (s scene) records() map[string]string {
 
 func (s scene) write(t *testing.T, address, signetID string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Join(s.dir, "shipped"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	for path, extra := range map[string]map[string]any{
+		s.backup(): {"auth": "loopback-trust", "local_scope": "read", "public_url": "http://" + address,
+			"backup": map[string]any{"spool_dir": filepath.Join(s.dir, "spool"), "recipients": []string{backupKeys.recipient}, "verification_keys": []string{backupKeys.verify},
+				"identity_env": "REPORT_BACKUP_IDENTITY", "signing_key_env": "REPORT_BACKUP_SIGNING",
+				"destinations": []map[string]string{{"name": "local", "kind": "directory", "path": filepath.Join(s.dir, "shipped")}}}},
 		s.config(): {"auth": "loopback-trust", "local_scope": "read-write", "public_url": "http://" + address},
 		s.oauth():  {"auth": "oauth", "public_url": "http://localhost:" + address[strings.LastIndex(address, ":")+1:]},
 	} {
@@ -193,6 +223,17 @@ func (r *running) save(summary string) {
 		"record": map[string]any{"kind": "fact", "summary": summary, "body": "Synthetic body", "basis": "user-direction", "reason": "Synthetic test"}})
 }
 
+// recordID finds a saved record by its summary.
+func (r *running) recordID(summary string) string {
+	r.t.Helper()
+	raw, _ := json.Marshal(r.call("search", map[string]any{"query": summary}).StructuredContent)
+	id := regexp.MustCompile(`"record_id":"([^"]+)"`).FindSubmatch(raw)
+	if id == nil {
+		r.t.Fatalf("no record in %s", raw)
+	}
+	return string(id[1])
+}
+
 // register adds an OAuth client over HTTP and returns its ID.
 func (r *running) register(name string) string {
 	r.t.Helper()
@@ -229,6 +270,8 @@ type left struct {
 	scene
 	signetID      string
 	kept, revoked string // clients
+	record        string // a saved record
+	local         bool   // the server made the signet's .local folder
 	// Copies of the files as they were before the last run, and of another
 	// server's.
 	older, other scene
@@ -256,11 +299,13 @@ func crashed(t *testing.T) *left {
 	l.scene, l.signetID = build("own")
 	r = serveScene(t, l.oauth())
 	l.kept, l.revoked = r.register("Kept"), r.register("Revoked")
+	extra := r.register("Revoked last")
 	r.end(syscall.SIGTERM)
 	r = serveScene(t, l.config())
 	for i := range 3 {
 		r.save(fmt.Sprintf("Settled %d", i))
 	}
+	l.record = r.recordID("Settled 0")
 	r.end(syscall.SIGTERM)
 	l.older = scene{filepath.Join(base, "older")}
 	copyTree(t, l.dir, l.older.dir)
@@ -271,8 +316,10 @@ func crashed(t *testing.T) *left {
 	for i := range 2 {
 		r.save(fmt.Sprintf("Only in the log %d", i))
 	}
-	if out := runProgram(t, "", "server", "clients", "revoke", "--config", l.oauth(), "--client", l.revoked); out.code != 0 {
-		t.Fatal("revoke", out)
+	for _, client := range []string{l.revoked, extra} {
+		if out := runProgram(t, "", "server", "clients", "revoke", "--config", l.oauth(), "--client", client); out.code != 0 {
+			t.Fatal("revoke", out)
+		}
 	}
 	r.end(syscall.SIGKILL)
 	for db := range l.records() {
@@ -280,6 +327,8 @@ func crashed(t *testing.T) *left {
 			t.Fatalf("the killed server left no log beside %s: %v", filepath.Base(db), err)
 		}
 	}
+	_, err := os.Lstat(l.signet() + ".local")
+	l.local = err == nil
 	return l
 }
 
@@ -359,96 +408,214 @@ type reportCommand struct {
 	name  string
 	args  func(s scene, scratch string) []string
 	stdin string
-	opens func(s scene) []string // the databases it opens
+	opens func(s scene) []string // the databases it reports from
+	path  bool                   // given only a path, it can't find the server's record
+	fails bool                   // it opens the scene's signet but has nothing to report from it
+	text  bool                   // it prints text, so a warning is on stderr only
 }
 
 func signetOnly(s scene) []string { return []string{s.signet()} }
 
 // callReads are the catalog's reading operations on a signet, with input.
 var callReads = map[string]string{
-	"memory_recall": `{"query":"settled"}`, "memory_scopes": `{}`, "memory_prime": `{}`, "memory_compile": `{"query":"settled"}`,
-	"memory_history": `{"record_id":"RECORD"}`, "memory_journal": `{}`, "memory_inspect": `{"record_id":"RECORD"}`,
+	"memory_recall": `{"query":"settled"}`, "memory_scopes": `{}`, "memory_prime": `{"scope":{"kind":"project","id":"garden"}}`, "memory_compile": `{"query":"settled"}`,
+	"memory_history": `{"record_id":"RECORD"}`, "memory_journal": `{"limit":5}`, "memory_inspect": `{}`,
 	"memory_withheld": `{}`, "memory_visibility_history": `{"record_id":"RECORD"}`,
 }
 
 func reportCommands() []reportCommand {
+	configured := func(args ...string) func(scene, string) []string {
+		return func(s scene, _ string) []string { return append(args, "--config", s.config()) }
+	}
 	out := []reportCommand{
-		{name: "server status", opens: func(s scene) []string { return []string{s.signet(), s.upkeep()} },
-			args: func(s scene, _ string) []string { return []string{"server", "status", "--config", s.config()} }},
-		{name: "adopt list", opens: signetOnly,
-			args: func(s scene, _ string) []string { return []string{"adopt", "list", "--config", s.config()} }},
-		{name: "upkeep changes", opens: signetOnly,
-			args: func(s scene, _ string) []string {
-				return []string{"upkeep", "changes", "--config", s.config(), "--since", "2020-01-01T00:00:00Z"}
-			}},
+		{name: "server status", opens: func(s scene) []string { return []string{s.signet(), s.upkeep()} }, args: configured("server", "status")},
+		{name: "adopt list", opens: signetOnly, args: configured("adopt", "list")},
+		{name: "upkeep changes", opens: signetOnly, args: configured("upkeep", "changes", "--since", "2020-01-01T00:00:00Z")},
 		{name: "server clients list", opens: func(s scene) []string { return []string{s.server()} },
 			args: func(s scene, _ string) []string { return []string{"server", "clients", "list", "--config", s.oauth()} }},
-		{name: "server clients list as text", opens: func(s scene) []string { return []string{s.server()} },
+		{name: "server clients list as text", text: true, opens: func(s scene) []string { return []string{s.server()} },
 			args: func(s scene, _ string) []string {
 				return []string{"server", "clients", "list", "--config", s.oauth(), "--format", "text"}
 			}},
-		{name: "signet check", opens: signetOnly,
+		{name: "signet check", path: true, opens: signetOnly,
 			args: func(s scene, _ string) []string { return []string{"signet", "check", s.signet()} }},
-		{name: "signet export", opens: signetOnly,
+		{name: "signet export", path: true, opens: signetOnly,
 			args: func(s scene, scratch string) []string {
 				return []string{"signet", "export", s.signet(), "--out", filepath.Join(scratch, "archive.tar.zst")}
 			}},
-		{name: "eval --signet", opens: signetOnly,
+		// The scene's signet has no probes, wasn't migrated and has no backup,
+		// and no model is configured, so these four fail after reading it.
+		{name: "eval --signet", path: true, fails: true, opens: signetOnly,
 			args: func(s scene, scratch string) []string {
 				return []string{"eval", "--signet", s.signet(), "--out", filepath.Join(scratch, "eval")}
 			}},
-		{name: "migrate verify", opens: signetOnly,
+		{name: "eval replay", path: true, fails: true, opens: signetOnly,
+			args: func(s scene, scratch string) []string {
+				return []string{"eval", "replay", "--signet", s.signet(), "--embedder", os.DevNull, "--prompt-file", os.DevNull}
+			}},
+		{name: "migrate verify", path: true, fails: true, opens: signetOnly,
 			args: func(s scene, _ string) []string { return []string{"migrate", "verify", s.dir} }},
+		{name: "backup drill", fails: true, opens: signetOnly,
+			args: func(s scene, _ string) []string {
+				return []string{"backup", "drill", "--config", s.backup(), "--stream", "primary"}
+			}},
 	}
 	for op, input := range callReads {
-		out = append(out, reportCommand{name: "call " + op, stdin: input, opens: signetOnly,
-			args: func(s scene, _ string) []string { return []string{"call", op, "--config", s.config()} }})
+		out = append(out, reportCommand{name: "call " + op, stdin: input, opens: signetOnly, args: configured("call", op)})
 	}
 	return out
 }
 
+func (l *left) run(t *testing.T, c reportCommand, s scene) said {
+	t.Helper()
+	return runProgram(t, strings.ReplaceAll(c.stdin, "RECORD", l.record), c.args(s, t.TempDir())...)
+}
+
+const (
+	warnUndecided  = "Can't tell whether the write-ahead log beside"
+	warnCutEnd     = "can't be read. A crash in the middle of a save"
+	warnDamagedLog = "is damaged, and what it holds from the damage on can't be read. This result lacks any saves from there on."
+	refuseForeign  = "isn't its own, or one of them is damaged, so nothing was reported"
+	refuseMoved    = "was replaced since the server last ran, and"
+)
+
+// What a command must say: a warning on stderr and in the JSON, a refusal,
+// or nothing.
+func (c reportCommand) check(t *testing.T, got said, warning string, refusals ...string) {
+	t.Helper()
+	if len(refusals) > 0 {
+		refused := false
+		for _, r := range refusals {
+			refused = refused || strings.Contains(got.stdout, r)
+		}
+		if !refused || got.code == 0 || got.stderr != "" {
+			t.Errorf("exit %d, %s / %s; want a refusal saying one of %q", got.code, got.stdout, got.stderr, refusals)
+		}
+		return
+	}
+	if (got.code == 0) == c.fails {
+		t.Errorf("exit %d: %s", got.code, got.stdout)
+	}
+	if warning == "" {
+		if got.stderr != "" || strings.Contains(got.stdout, `"warnings"`) {
+			t.Errorf("a needless warning: %s / %s", got.stdout, got.stderr)
+		}
+		return
+	}
+	if !strings.HasPrefix(got.stderr, "warning: ") || !strings.Contains(got.stderr, warning) {
+		t.Errorf("stderr %q, want a warning saying %q", got.stderr, warning)
+	}
+	if !c.text && (len(got.out.Warnings) != 1 || !strings.Contains(got.out.Warnings[0], warning)) {
+		t.Errorf("JSON warnings %q, want one saying %q", got.out.Warnings, warning)
+	}
+}
+
+// besides are the files a leftover -wal can lie beside, and what a command
+// must say of each: silent is what a command that finds the record says.
+var besides = []struct {
+	name             string
+	place            func(t *testing.T, l *left, s scene, db string)
+	warning, refusal string // with the record
+	bare             string // a path-only command's warning; "" when it refuses too
+	either           bool   // a path-only command may warn or refuse
+}{
+	{name: "its own file", place: func(*testing.T, *left, scene, string) {}, bare: warnUndecided},
+	{name: "its own file, no record", warning: warnUndecided, bare: warnUndecided,
+		place: func(t *testing.T, _ *left, s scene, db string) {
+			if err := os.Remove(s.records()[db]); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	{name: "its own file, a cut end", warning: warnCutEnd, bare: warnCutEnd,
+		place: func(t *testing.T, _ *left, _ scene, db string) { cutEnd(t, db) }},
+	{name: "its own file, a damaged log", warning: warnDamagedLog, bare: warnDamagedLog,
+		place: func(t *testing.T, _ *left, _ scene, db string) {
+			raw := mustRead(t, db+"-wal")
+			raw[20] ^= 1 // in the header: SQLite then reads none of it
+			if err := os.WriteFile(db+"-wal", raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	{name: "an unrelated file", refusal: refuseForeign,
+		place: func(t *testing.T, l *left, s scene, db string) { put(t, l.other.like(s, db), db) }},
+	{name: "an older copy", refusal: refuseForeign, either: true,
+		place: func(t *testing.T, l *left, s scene, db string) { put(t, l.older.like(s, db), db) }},
+	{name: "an identical copy", refusal: refuseMoved, bare: warnUndecided,
+		place: func(t *testing.T, _ *left, _ scene, db string) { put(t, db, db) }},
+	{name: "an empty file", refusal: refuseForeign,
+		place: func(t *testing.T, _ *left, _ scene, db string) { put(t, os.DevNull, db) }},
+}
+
+// like is this scene's copy of another scene's database.
+func (s scene) like(o scene, db string) string {
+	rel, _ := filepath.Rel(o.dir, db)
+	return filepath.Join(s.dir, rel)
+}
+
+// cutEnd leaves a -wal as a crash in the middle of its last save does.
+func cutEnd(t *testing.T, db string) {
+	t.Helper()
+	info, err := os.Stat(db + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(db+"-wal", info.Size()-100); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Every command that only reports leaves the database file, and a -wal with
-// content, byte for byte as they were, whichever file the log lies beside.
+// content, byte for byte as they were, whichever file the log lies beside,
+// and says what it can't be sure of.
 func TestReportsLeaveTheFilesAlone(t *testing.T) {
 	l := crashed(t)
-	files := map[string]func(t *testing.T, s scene, db string){
-		"its own file": func(*testing.T, scene, string) {},
-		"an unrelated file": func(t *testing.T, s scene, db string) {
-			rel, _ := filepath.Rel(s.dir, db)
-			put(t, filepath.Join(l.other.dir, rel), db)
-		},
-		"an older copy": func(t *testing.T, s scene, db string) {
-			rel, _ := filepath.Rel(s.dir, db)
-			put(t, filepath.Join(l.older.dir, rel), db)
-		},
-		"an empty file": func(t *testing.T, s scene, db string) {
-			put(t, os.DevNull, db)
-		},
-	}
 	slots := make(chan struct{}, 6)
 	for _, c := range reportCommands() {
 		for i := range c.opens(l.scene) {
-			for file, place := range files {
+			for _, b := range besides {
 				for _, shm := range []bool{true, false} {
-					name := fmt.Sprintf("%s/%s beside %s, shm %v", c.name, filepath.Base(c.opens(l.scene)[i]), file, shm)
+					name := fmt.Sprintf("%s/%s beside %s, shm %v", c.name, filepath.Base(c.opens(l.scene)[i]), b.name, shm)
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
 						slots <- struct{}{}
 						defer func() { <-slots }()
 						s := l.again(t)
 						db := c.opens(s)[i]
-						place(t, s, db)
+						b.place(t, l, s, db)
 						if !shm {
 							for db := range s.records() {
 								os.Remove(db + "-shm")
 							}
 						}
 						before := bytesOf(t, s)
-						got := runProgram(t, c.stdin, c.args(s, t.TempDir())...)
+						got := l.run(t, c, s)
 						for name, was := range before {
+							if c.name == "backup drill" && strings.HasPrefix(name, "upkeep.db") {
+								continue // the drill records its result there
+							}
 							if now := bytesOf(t, s)[name]; now != was {
 								t.Errorf("%s changed: %d bytes, now %d (exit %d: %.300s)", name, len(was), len(now), got.code, got.stdout)
 							}
+						}
+						if _, err := os.Lstat(s.signet() + ".local"); err == nil && !l.local {
+							t.Error("a .local folder appeared")
+						}
+						switch {
+						case !c.path && b.refusal != "", c.path && b.bare == "" && !b.either:
+							// Without content that fits, the record's word and the
+							// check's can both be the reason.
+							c.check(t, got, "", refuseForeign, refuseMoved)
+							if b.refusal == refuseMoved && !strings.Contains(got.stdout, refuseMoved) {
+								t.Errorf("%s, want %q", got.stdout, refuseMoved)
+							}
+						case c.path && b.either:
+							if !strings.Contains(got.stdout+got.stderr, warnUndecided) && !strings.Contains(got.stdout, refuseForeign) {
+								t.Errorf("an older copy passes in silence: %s", got.stdout)
+							}
+						case c.path:
+							c.check(t, got, b.bare)
+						default:
+							c.check(t, got, b.warning)
 						}
 					})
 				}

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/acoz-labs/mandalore/internal/sqlstore"
@@ -105,6 +107,18 @@ func samePrefix(ctx context.Context, alone, pair *sql.Conn) (bool, error) {
 		}
 	}
 	return true, a.Err()
+}
+
+// RowlessWrites lists the writes keepsWrites would miss a row of. A write a
+// server or command makes must never be among them, or a report refuses a
+// healthy -wal: signettest.EveryWriteHasRows holds the test suites to it.
+func RowlessWrites(ctx context.Context, c *sql.Conn) ([]string, error) {
+	q, err := rowlessWrites(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := idSet(ctx, c, q)
+	return slices.Sorted(maps.Keys(ids)), err
 }
 
 // rowlessWrites selects the writes no row names. Adoption's rows are

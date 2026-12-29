@@ -58,7 +58,7 @@ func healthz(t *testing.T, h *httptest.Server) string {
 
 func statusRow(t *testing.T, c Config, scope string) (serverdb.HealthRow, bool) {
 	t.Helper()
-	st, err := Status(context.Background(), c)
+	st, err := Status(context.Background(), c, nil)
 	if err != nil {
 		t.Fatalf("server status: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestStatusSeesAMissingWALBeforeTheServer(t *testing.T) {
 			if err := writeState(c.liveCheckFile(), lc); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Status(context.Background(), c); err == nil || !strings.Contains(err.Error(), "database unreadable") {
+			if _, err := Status(context.Background(), c, nil); err == nil || !strings.Contains(err.Error(), "database unreadable") {
 				t.Fatalf("server status for a database the server doesn't hold: %v", err)
 			}
 		})
@@ -563,7 +563,7 @@ func TestDatabaseFilesNoFalseAlarm(t *testing.T) {
 					}
 				}
 			}
-			if _, err := Status(context.Background(), c); err != nil {
+			if _, err := Status(context.Background(), c, nil); err != nil {
 				t.Fatal(err)
 			}
 			ok(s, "server status")

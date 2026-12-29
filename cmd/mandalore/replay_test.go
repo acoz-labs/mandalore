@@ -63,8 +63,8 @@ func replayDirs(t *testing.T) []string {
 }
 
 // `mandalore eval replay` works on its own copy: the given signet's files
-// keep their bytes and times, no -wal or -shm appears beside a signet that
-// had none, a leftover -wal's saves are replayed without being checkpointed
+// keep their bytes and times, only an empty -wal and a -shm may appear beside
+// them (#514), a leftover -wal's saves are replayed without being checkpointed
 // into the given file, no working directory is left, and an output inside a
 // Git repository is refused (#478; plan R32, L7).
 func TestReplayLeavesTheSignetAlone(t *testing.T) {
@@ -113,8 +113,8 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 			}
 		}
 		dirsBefore := replayDirs(t)
-		var out bytes.Buffer
-		run(t.Context(), []string{"eval", "replay", "--signet", db, "--embedder", embedderFile, "--prompt-file", promptFile}, strings.NewReader(""), &out, &out)
+		var out, errout bytes.Buffer
+		run(t.Context(), []string{"eval", "replay", "--signet", db, "--embedder", embedderFile, "--prompt-file", promptFile}, strings.NewReader(""), &out, &errout)
 		var v struct {
 			OK     bool `json:"ok"`
 			Result struct {
@@ -127,6 +127,9 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &v); err != nil || !v.OK || v.Result.Ranked != 2 || len(v.Result.Picks) != 1 {
 			t.Fatalf("%s: %v: %s", name, err, out.String())
 		}
+		if warned := strings.HasPrefix(errout.String(), "warning: Can't tell whether"); warned != (db != closed) {
+			t.Errorf("%s: stderr %q", name, errout.String())
+		}
 		if strings.Contains(out.String(), "cedar") {
 			t.Fatalf("%s: the output holds prompt or record text", name)
 		}
@@ -134,6 +137,8 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 			st, ok := stateOf(t, db+suffix)
 			was, had := before[suffix]
 			switch {
+			case ok && !had && suffix == "-wal" && st.sum == sha256.Sum256(nil), !had && suffix == "-shm":
+				// what any read-only reader leaves
 			case ok && !had:
 				t.Errorf("%s: %s%s appeared", name, filepath.Base(db), suffix)
 			case suffix != "-shm" && had && (!ok || st != was):

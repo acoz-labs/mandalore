@@ -18,6 +18,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/backup"
 	"github.com/acoz-labs/mandalore/internal/creed"
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -92,7 +93,14 @@ func startUntilCleanup(t *testing.T, ctx context.Context, s *Server) {
 	t.Cleanup(func() { removeSettled(t, dirs...) })
 	ctx, cancel := context.WithCancel(ctx)
 	s.Start(ctx)
-	t.Cleanup(func() { cancel(); s.wait(); s.Close() })
+	t.Cleanup(func() {
+		cancel()
+		s.wait()
+		s.Close()
+		for _, sc := range s.config.Signets {
+			signettest.EveryWriteHasRows(t, sc.Database)
+		}
+	})
 }
 
 // removeSettled removes test directories, retrying for a few seconds. A
@@ -408,7 +416,7 @@ func TestBackupShipsAndRetries(t *testing.T) {
 	}
 	shipped := func(stream string) func() bool {
 		return func() bool {
-			st, err := Status(context.Background(), c)
+			st, err := Status(context.Background(), c, nil)
 			if err != nil {
 				return false
 			}
@@ -435,7 +443,7 @@ func TestBackupShipsAndRetries(t *testing.T) {
 	_, text = call(t, session, "memory_save", rememberArgs("backup-request-00002", "Second backup"))
 	receipt(t, text)
 	eventually(t, 5*time.Second, "status reports failing", func() bool {
-		st, err := Status(context.Background(), c)
+		st, err := Status(context.Background(), c, nil)
 		return err == nil && len(st[0].Backup) == 1 && st[0].Backup[0].State == "failing"
 	})
 	_, text = call(t, session, "memory_save", rememberArgs("backup-request-00003", "Third backup"))

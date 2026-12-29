@@ -10,6 +10,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // ClientInfo describes one installation of an OAuth client, or a pending
@@ -33,17 +36,29 @@ type ClientInfo struct {
 	Tokens       int              `json:"live_tokens"`
 }
 
-func adminStore(c Config) (*oauthStore, error) {
+func hasClients(c Config) error {
 	if err := c.Validate(); err != nil {
-		return nil, err
+		return err
 	}
 	if c.auth() != AuthOAuth {
-		return nil, errors.New("OAuth clients exist only with auth oauth")
+		return errors.New("OAuth clients exist only with auth oauth")
+	}
+	return nil
+}
+
+func adminStore(c Config) (*oauthStore, error) {
+	if err := hasClients(c); err != nil {
+		return nil, err
 	}
 	db, err := openServerDB(c)
 	if err != nil {
 		return nil, err
 	}
+	return ownOAuthStore(db)
+}
+
+// ownOAuthStore is a command's store on db, which it closes.
+func ownOAuthStore(db *serverdb.Store) (*oauthStore, error) {
 	store, err := openOAuthStore(db, time.Now)
 	if err != nil {
 		db.Close()
@@ -53,9 +68,17 @@ func adminStore(c Config) (*oauthStore, error) {
 	return store, nil
 }
 
-// Clients lists approved installations and pending clients, oldest first.
-func Clients(c Config) ([]ClientInfo, error) {
-	store, err := adminStore(c)
+// Clients lists approved installations and pending clients, oldest first. It
+// changes nothing; w gets a warning when server.db's -wal may not be its own.
+func Clients(c Config, w *sqlstore.Warnings) ([]ClientInfo, error) {
+	if err := hasClients(c); err != nil {
+		return nil, err
+	}
+	db, err := reportServerDB(c, w)
+	if err != nil {
+		return nil, err
+	}
+	store, err := ownOAuthStore(db)
 	if err != nil {
 		return nil, err
 	}
