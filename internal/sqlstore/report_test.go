@@ -487,6 +487,40 @@ func TestARefusalFromAChangingFileIsCheckedAgain(t *testing.T) {
 	}
 }
 
+// SQLite's own check counts, beside the foreign keys: here a row its table
+// refuses is only in the log.
+func TestAFaultOnlyTheIntegrityCheckSees(t *testing.T) {
+	path, _ := killed(t)
+	server := hold(t, path, "serve")
+	server.run("CREATE TABLE c (x CHECK (x > 0))")
+	server.run("PRAGMA ignore_check_constraints = on")
+	server.run("INSERT INTO c VALUES (-1)")
+	server.kill()
+	if _, _, err := reported(t, path, Report{}); !errors.Is(err, ErrLogRefused) {
+		t.Errorf("%v", err)
+	}
+}
+
+// A log reused from its start can have the size and the time it had: its
+// header still tells.
+func TestAReusedLogIsAChangeWhateverItsTime(t *testing.T) {
+	path, _ := killed(t)
+	wal := path + "-wal"
+	was, info := stampPair(path), func() os.FileInfo { i, _ := os.Stat(wal); return i }()
+	raw := contentOf(t, wal)
+	raw[16]++ // the salts change with each reuse
+	if err := errors.Join(os.WriteFile(wal, raw, 0600), os.Chtimes(wal, info.ModTime(), info.ModTime())); err != nil {
+		t.Fatal(err)
+	}
+	now := stampPair(path)
+	if now.wal.mtime != was.wal.mtime {
+		t.Skip("this filesystem doesn't keep the time it is given")
+	}
+	if now == was {
+		t.Error("the change doesn't show")
+	}
+}
+
 // An older schema's refusal gives one course: with the log unsettled it never
 // tells a reader both to start the server and not to.
 func TestAnOlderSchemaAndItsLogAgree(t *testing.T) {

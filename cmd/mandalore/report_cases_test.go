@@ -379,6 +379,29 @@ func TestReportsRefuseAnOlderSchema(t *testing.T) {
 	}
 }
 
+// The same on a signet 3.8.0 made, which a start would really upgrade.
+func TestReportsLeaveARealOlderSignetAlone(t *testing.T) {
+	l := crashed(t)
+	l.settle(t)
+	s := scene{filepath.Join(t.TempDir(), "own")}
+	if err := os.MkdirAll(filepath.Dir(s.signet()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.write(t, freeAddress(t), s.from380(t))
+	before := string(mustRead(t, s.signet()))
+	for _, c := range reportCommands() {
+		if strings.HasPrefix(c.name, "server clients") {
+			continue // server.db
+		}
+		if got := l.run(t, c, s); got.code == 0 || !strings.Contains(got.stdout, "This command only reports, so it changed nothing.") {
+			t.Errorf("%s: exit %d, %s", c.name, got.code, got.stdout)
+		}
+		if string(mustRead(t, s.signet())) != before {
+			t.Fatalf("%s changed the signet", c.name)
+		}
+	}
+}
+
 // A stale search index is named by the commands that read it, and by no
 // other; none rebuilds it.
 func TestReportsNameAStaleIndex(t *testing.T) {
@@ -541,37 +564,43 @@ func TestAnExportIsNamedWhenComplete(t *testing.T) {
 	}
 }
 
+// from380 puts v3.8.0's canvas fixture at the scene's signet: schema 12.
+func (s scene) from380(t *testing.T) (signetID string) {
+	t.Helper()
+	gz, err := os.Open("../../internal/signetdb/testdata/v3.8.0-pucks/signet.db.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(zr)
+	if err == nil {
+		err = os.WriteFile(s.signet(), raw, 0600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+s.signet()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var id string
+	if err := db.QueryRow("SELECT value FROM signet_meta WHERE key = 'signet_id'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // A signet that an upgrade left with writes without rows, and one migrated
 // from 2.x, pass beside their own logs.
 func TestUpgradedAndMigratedSignetsPass(t *testing.T) {
 	for name, make := range map[string]func(t *testing.T, s scene) (signetID string){
 		"upgraded from 3.8.0": func(t *testing.T, s scene) string {
-			gz, err := os.Open("../../internal/signetdb/testdata/v3.8.0-pucks/signet.db.gz")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer gz.Close()
-			zr, err := gzip.NewReader(gz)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := io.ReadAll(zr)
-			if err == nil {
-				err = os.WriteFile(s.signet(), raw, 0600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			db, err := sql.Open("sqlite", "file:"+s.signet()+"?mode=ro")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			var id string
-			if err := db.QueryRow("SELECT value FROM signet_meta WHERE key = 'signet_id'").Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			return id
+			return s.from380(t)
 		},
 		"migrated from 2.x": func(t *testing.T, s scene) string {
 			two := testfixture.NewTwoXServer(t, false, "primary")
