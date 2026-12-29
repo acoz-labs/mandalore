@@ -22,8 +22,10 @@ func TestNotInTheBinary(t *testing.T) {
 	if !strings.Contains(string(out), "github.com/acoz-labs/mandalore/internal/sqlstore\n") {
 		t.Fatal("go list didn't list the binary's dependencies")
 	}
-	if strings.Contains(string(out), "internal/sqlstore/locktest") {
-		t.Fatal("the mandalore binary links locktest")
+	for _, testOnly := range []string{"locktest", "interrupttest"} {
+		if strings.Contains(string(out), "internal/sqlstore/"+testOnly) {
+			t.Errorf("the mandalore binary links %s", testOnly)
+		}
 	}
 }
 

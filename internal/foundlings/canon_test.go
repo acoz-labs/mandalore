@@ -52,12 +52,7 @@ func canonFixture(t *testing.T) (*Manager, *memory.Service, memory.FoundlingRegi
 }
 func gitTest(t *testing.T, root string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-	b, e := cmd.CombinedOutput()
-	if e != nil {
-		t.Fatalf("git %v: %s %v", args, b, e)
-	}
-	return string(b)
+	return testGit(t, root, nil, nil, args...)
 }
 func refreshTest(t *testing.T, m *Manager) CanonReceipt {
 	t.Helper()

@@ -2,8 +2,10 @@ package foundlings
 
 import (
 	"context"
+	"crypto/sha1"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,17 +19,26 @@ import (
 	"github.com/acoz-labs/mandalore/internal/memory"
 )
 
-func fixtureGit(t *testing.T, root string, args ...string) string {
+// testGit runs Git in root for a test, with settings before the arguments.
+// Automatic maintenance and gc are off in every command: a commit can start
+// them in the background, and packing removes the loose object folders while
+// a test copies the repository or takes a snapshot of it (#480).
+func testGit(t *testing.T, root string, env, settings []string, args ...string) string {
 	t.Helper()
-	// Fixture creation must finish its writes before a source snapshot. In newer
-	// Git versions commit can detach maintenance with a transient objects lock.
-	cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false"}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	full := append([]string{"-C", root, "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, settings...)
+	cmd := exec.Command("git", append(full, args...)...)
+	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("fixture Git %v: %s: %v", args, out, err)
 	}
-	return strings.TrimSpace(string(out))
+	return string(out)
+}
+
+func fixtureGit(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	return strings.TrimSpace(testGit(t, root, []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"},
+		[]string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...))
 }
 
 func gitFixture(t *testing.T, format string) (memory.FoundlingSource, string) {
@@ -48,15 +59,90 @@ func gitFixture(t *testing.T, format string) (memory.FoundlingSource, string) {
 }
 
 func TestGitFixtureDoesNotLaunchBackgroundMaintenance(t *testing.T) {
-	trace := filepath.Join(t.TempDir(), "fixture-git.trace")
-	t.Setenv("GIT_TRACE", trace)
-	gitFixture(t, "sha1")
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
+	for name, build := range map[string]func(*testing.T){
+		"observed source": func(t *testing.T) { gitFixture(t, "sha1") },
+		"canon source":    func(t *testing.T) { canonFixture(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			trace := filepath.Join(t.TempDir(), "fixture-git.trace")
+			t.Setenv("GIT_TRACE", trace)
+			build(t)
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), "commit") {
+				t.Fatal("the trace shows no commit, so it can't show what one launched")
+			}
+			if strings.Contains(string(data), "maintenance run") || strings.Contains(string(data), "gc --auto") {
+				t.Fatal("fixture creation launched automatic maintenance; source snapshots can race its cleanup")
+			}
+		})
 	}
-	if strings.Contains(string(data), "maintenance run") || strings.Contains(string(data), "gc --auto") {
-		t.Fatal("fixture creation launched automatic maintenance; source snapshots can race its cleanup")
+}
+
+// commitDuringCopy commits to a repository between a copy's listing of
+// .git/objects and its reads of the folders listed.
+type commitDuringCopy struct {
+	fs.FS
+	commit func()
+}
+
+func (c commitDuringCopy) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(c.FS, name)
+	if name == ".git/objects" {
+		c.commit()
+	}
+	return entries, err
+}
+
+// A commit through either helper packs nothing, even in a repository whose
+// own settings make automatic maintenance due at every commit and run it
+// before the commit returns: the loose object folders a copy has listed are
+// still there when it opens them. A plain commit there packs them, and the
+// copy fails as TestCanonBulkBudgetExceededReportsPhase's once did (#480).
+func TestFixtureCommitsPackNothingDuringACopy(t *testing.T) {
+	plainGit := func(t *testing.T, root string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+		return string(out)
+	}
+	for _, c := range []struct {
+		name  string
+		git   func(t *testing.T, root string, args ...string) string
+		packs bool
+	}{{"fixtureGit", fixtureGit, false}, {"gitTest", gitTest, false}, {"plain Git", plainGit, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			fixtureGit(t, root, "init")
+			for _, setting := range [][2]string{
+				{"user.name", "Synthetic"}, {"user.email", "synthetic@example.invalid"}, {"commit.gpgsign", "false"},
+				{"maintenance.auto", "true"}, {"maintenance.autoDetach", "false"}, {"gc.autoDetach", "false"},
+				{"gc.auto", "1"}, {"maintenance.geometric-repack.auto", "1"},
+			} {
+				fixtureGit(t, root, "config", setting[0], setting[1])
+			}
+			// Git estimates the loose objects from .git/objects/17 alone, and
+			// at these thresholds two objects there make maintenance due.
+			for i, found := 0, 0; found < 2; i++ {
+				content := fmt.Sprintf("Synthetic file %d", i)
+				if sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content))); sum[0] == 0x17 {
+					writeFixture(t, root, fmt.Sprintf("file-%d.md", i), content)
+					found++
+				}
+			}
+			fixtureGit(t, root, "add", ".")
+			fixtureGit(t, root, "commit", "-m", "Loose objects")
+			err := os.CopyFS(filepath.Join(t.TempDir(), "copy"), commitDuringCopy{os.DirFS(root), func() {
+				c.git(t, root, "commit", "--allow-empty", "-m", "During the copy")
+			}})
+			if c.packs != errors.Is(err, fs.ErrNotExist) || !c.packs && err != nil {
+				t.Fatalf("the copy: %v; want a missing folder: %v", err, c.packs)
+			}
+		})
 	}
 }
 

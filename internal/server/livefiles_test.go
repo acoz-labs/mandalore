@@ -462,12 +462,7 @@ func TestACancelledWriterThenACleanStopKeepsTheSaves(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cctx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
-			var n int
-			if err := db.Writer.QueryRowContext(cctx, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Scan(&n); err == nil {
-				t.Fatal("the endless statement wasn't interrupted")
-			}
-			stop()
+			interrupt(t, db)
 			// The writer's connection is gone; the next write needs a new one.
 			if err := save(8); err == nil {
 				t.Error("a write after the interruption succeeded through a connection opened after the WAL deletion")
