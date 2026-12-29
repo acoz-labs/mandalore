@@ -6,9 +6,10 @@ Closes [#514](https://github.com/acoz-labs/mandalore/issues/514), following the
 [first](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188048149),
 [second](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188471223) and
 [third](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188843321) set of rulings.
-Merge only. This is version 3, after plan review
+Merge only. This is version 4, after plan review
 [round 1](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8188831926) and
-[round 2](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8189335656).
+[round 2](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8189335656) and the
+[extra check](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8189527070).
 
 Every command that only reports opens its databases read-only, in place, and never
 creates or upgrades one. On a stopped server it first checks whether a leftover `-wal`
@@ -235,27 +236,31 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
 
 - **A. Undecided:** "Can't tell whether the write-ahead log beside NAME belongs to it. This result includes
   what the log holds. If NAME was replaced or restored since the server last ran, don't rely on this result, and
-  don't start the server or move the log: see "Before a start: whose write-ahead log is it" in docs/server.md.
+  don't start the server or move the log. A service manager can start it by itself: stop the service first, as step 1 of
+  "Before a start: whose write-ahead log is it" in docs/server.md shows.
   Otherwise there is nothing to do."
 - **B. Broken end:** "The end of the write-ahead log beside NAME can't be read. A crash in the middle of a save can
   leave it so with nothing lost, and so can damage. This result includes the saves before that point; any later
-  ones would be missing. Before you start the server, copy NAME and its -wal somewhere safe."
+  ones would be missing. Before you start the server, copy NAME and its -wal somewhere safe. A service manager can start
+  it by itself: stop the service first, as step 1 of "Before a start: whose write-ahead log is it" in docs/server.md shows."
 - **C. Both fail:** "NAME fails its checks with and without the write-ahead log beside it, so NAME itself is damaged, and
   they can't show whether the log is its own. This result includes what the log holds. The log may hold saves that are
-  nowhere else: leave it where it is, and don't start the server yet. See "Before a start: whose write-ahead log is it"
-  in docs/server.md, under "The signet is damaged"."
-- **D. Doesn't belong:** "The write-ahead log beside NAME isn't its own, or is damaged, so nothing was reported.
-  Neither file was changed. Don't start the server: it would write that log into NAME. Copy both files somewhere
-  safe, then see "Before a start: whose write-ahead log is it" in docs/server.md."
+  nowhere else: leave it where it is, and don't start the server yet. A service manager can start it by itself: stop the
+  service first, as step 1 of "Before a start: whose write-ahead log is it" in docs/server.md shows."
+- **D. Doesn't belong:** "The write-ahead log beside NAME isn't its own, or one of them is damaged, so nothing was
+  reported. Neither file was changed. If NAME was never replaced or restored, the log is its own and may hold saves that
+  are nowhere else: don't move it. If it was, a start would write another file's log into NAME. Don't
+  start the server yet. A service manager can start it by itself: stop the service first, as step 1 of "Before a start: whose write-ahead log is it" in docs/server.md shows."
 - **I. Replaced, contents fit:** "NAME was replaced since the server last ran, and what is in it fits the
   write-ahead log beside it. It may be a copy of the same file, so the log may hold saves that are nowhere else.
-  Nothing was reported or changed. Leave the log where it is and don't start the server yet. Copy both files to
-  another folder and compare them there: see "Before a start: whose write-ahead log is it" in docs/server.md." For
+  Nothing was reported or changed. Leave the log where it is and don't start the server yet. A service
+  manager can start it by itself: stop the service first, as step 1 of "Before a start: whose write-ahead log is it" in
+  docs/server.md shows, then follow the steps there." For
   `server.db` and `upkeep.db`, "and what is in it fits" becomes "and nothing shows whether it goes with".
 - **J. Kept changing:** "NAME kept changing while this command checked its write-ahead log, so it can't tell
   whether the log belongs to it. This result includes what the log holds. Run the command again."
-- **K. An export that fails its full check:** "The signet fails its full check, and import would refuse such an archive, so
-  no archive was written. Run mandalore signet check on NAME to see what is wrong. The write-ahead log beside NAME may hold
+- **K. An export that fails its full check:** "The signet fails its full check, so no archive was written: import may refuse
+  one. Run mandalore signet check on NAME to see what is wrong. The write-ahead log beside NAME may hold
   saves that are nowhere else: leave it where it is. See "Before a start: whose write-ahead log is it" in docs/server.md."
 - **E. Older schema:** "NAME has schema N and this version reads M. This command only reports, so it
   changed nothing. Start the server on this version: it upgrades NAME and keeps a copy first." With an
@@ -274,62 +279,86 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
 status`, `adopt list` and `call` already refuse schema 12 on `main` (measured), so text E takes nothing away.
 Only `upkeep changes` upgraded it.
 
-**The docs section those texts name**, for the time before any start. It never says to move the `-wal` aside while the log
-may be the file's own:
+**The docs section those texts name** is for the time before any start. It asks what happened to the file first, because
+no command can tell a damaged log from another file's:
 
-1. Stop the service. Copy the database and its `-wal` to a new folder, under the same names. Leave the originals.
-2. For a `signet.db`, run `signet check` on the copy, and go by what it prints, not only by whether it fails.
-   - **"The write-ahead log beside … isn't its own, or is damaged":** if you still have the file that was replaced, put it
-     back at the path with this `-wal`. If you don't, the newest saves are only in that log: keep a copy, move the `-wal`
-     and `-shm` aside, and start. The file then serves what it holds alone. If it is another signet's file, the start
-     refuses it: restore a
-     backup instead.
-   - **Any other failed check: the signet is damaged,** and the log may still be its own. Has the file been replaced or
-     restored since the server last ran?
-     - No, or only by a copy of the same file made after the server stopped: start with the `-wal` in place.
-     - Yes, and you have the replaced file: put it back with this `-wal`, and start.
-     - Yes, and it's gone: keep a copy of the log, move the `-wal` and `-shm` aside, and start.
-     - You can't tell: don't start. Keep every file, restore the newest backup to a new folder and compare.
+1. **Keep everything.** Stop the service as step 1 of the page's section on a refused start says, with two additions there:
+   - For systemd: `sudo systemctl stop NAME`, or `systemctl --user stop NAME`. Until you have finished, don't restart the
+     machine or log out: launchd and an enabled unit then start the server again.
+   - Check that no server runs: `pgrep -fl ' serve( |$)'` lists none, and `sudo lsof` on the database, its `-wal` and its
+     `-shm` lists nothing.
 
-     The signet is still damaged after the start: `signet check` says how, and a backup may be the way out.
-   - **It passes:** go on. If you put an older copy there yourself and still have the replaced file, use that file with
-     this `-wal` instead.
-3. Compare the copy alone with the copy and its `-wal`, using the page's existing command, which counts saves and shows the
-   newest.
-   - **The pair shows your latest saves:** start the server with the `-wal` in place.
-   - **It doesn't:** don't start. Restore a backup, after moving all three files aside.
-4. **`server.db`:** no check can show whose log it is.
-   - **A copy of the file that was there,** made after the server stopped: start with the `-wal` in place. It may hold a
-     client you revoked.
-   - **An older copy or another file, and you have the replaced file:** put that back with this `-wal`, and start.
-   - **The replaced file is gone:** move the `-wal` and `-shm` aside and keep them. Then run `server clients list`, revoke
-     what shouldn't be there, and start. The list runs then, though the record still says the file was replaced: without
-     a `-wal` there is nothing to check.
+   Then copy the database and its `-wal` to a new folder. If a server has started since the file was replaced, it has
+   used the log already: follow "A database replaced beside its old write-ahead log" instead. If you don't know, look for
+   the copies a start keeps beside the database, with the start's time (UTC) in the name. A `replaced-wal` copy means a
+   start found the file replaced: follow that section. So does an `unsure-wal` copy from a start that may have come after
+   the replacement. A `crash-wal` copy means that start took the file for the server's own, which it also does after a `cp`
+   onto the old file. The server's log shows every start that served, as "serving N signet(s)".
+2. **Has the database file been replaced or restored since the server last ran?**
+   - **No,** or only by a copy of the same file made after the server stopped: the log is its own, also when a command says
+     it isn't. Start with the `-wal` in place. Only if a command says that the end of the log can't be read, do step 3 first.
+   - **Yes, and you have the replaced file:** put it back with this `-wal`, and start.
+   - **Yes, and it's gone, or you want the new file:** the log isn't for the file that is there. For the new file, move the
+     `-wal` and `-shm` aside, and start. Otherwise do step 3, without the pair.
+   - **You can't tell:** do step 3.
+3. **Choose, for a `signet.db`.** Make a folder for each: the file alone, the file with its `-wal` (the pair), and the
+   newest backup, restored with `mandalore backup restore`. If that refuses the backup because it fails its checks, add
+   `--at` with an earlier time. Run the page's compare command, with its `-readonly`, in each folder.
+   - Use the one with the most saves that passes the integrity check; if two show the same, the restored one. A pair that
+     fails it can show every save and still be a mix of two files. If none passes, use the pair:
+     the start may then serve such a mix, so keep every other file. Where step 2 left the pair out, only the
+     file alone is left, as `backup restore` refuses a backup that fails its checks. Use it: it is damaged, but without the
+     log it isn't a mix.
+   - **Before you start:** if your choice failed the check, or one that failed it showed more saves, the start may serve
+     fewer saves than you had, and the other files may hold the rest. Keep them all. If those saves matter, stop here and
+     get help first.
+   - Never choose another signet's file, alone or in the pair: the start refuses it. If nothing else is left and there is no
+     backup, stop here and get help.
+   - **The pair:** start with the `-wal` in place. **The file alone:** move the `-wal` and `-shm` aside, and start. **The
+     restored file:** move all three aside, put it at the path, and start.
+4. **`server.db`:** step 2 holds. For step 3 nothing can be compared, so restore the newest backup (`--stream server`).
+   Without one, use the file alone if it is an older copy of this server's, never another server's. Before the start, check
+   who has access, as the page's step 5 says: a revoked client can be back, and so can a passkey, which no list shows.
 5. **`upkeep.db`:** the server's own bookkeeping. Move it aside with its `-wal` and `-shm`, and start. It also holds the
    record of each signet's last write, so that start can't tell whether a `signet.db` is an older copy. If one was replaced
    too, settle that first.
 
-**Followed literally,** with the server's real start and a script standing in for the new `signet check`. 15 saves
-were made, 5
-of them only in the log:
+**Followed literally** on macOS, with real starts and real backups. Each signet got 15 writes, 5 of them only in the log. A
+new save worked after every start.
 
-| `signet.db` at the path | What was done | Saves served |
-| --- | --- | --- |
-| The same file, or an identical copy | Log in place | 15 |
-| The same, for contrast | Log moved aside | 10 |
-| An older copy, replaced file kept | Put back with this log | 15 |
-| An older copy made after 4 saves, replaced file gone | Log moved aside | 4 |
+| `signet.db` | Replaced? | What the steps led to | Writes served |
+| --- | --- | --- | --- |
+| Own file or an identical copy | No | Log in place | 15 |
+| Damaged before the crash: broken reference, broken index, lost link | No | Log in place | 15 each |
+| Damaged while the server ran: broken reference, lost link | No | Log in place | 15 each |
+| End of the log cut or changed | No | Backup; or the pair if the backup is behind or there is none | 15; 14 |
+| Older copy, another signet's file, or older copy of a damaged file | Yes, replaced file kept | Put back with the log | 15 each |
+| Older copy, or another signet's file | Yes, it's gone | Backup | 15 |
+| Older copy, backup 5 writes behind | Yes, it's gone | Backup | 10 |
+| Older copy with 4 writes, no backup | Yes, it's gone | File alone | 4 |
+| Older copy of a damaged file, newest backup refused | Yes, it's gone, or can't tell | Backup from before the damage | 4 |
+| Older copy with 4 writes and a broken index; no backup, or only refused ones | Yes, it's gone | File alone, which fails the check | 4 |
+| Own file, healthy, with a broken reference or a lost link | Can't tell | The pair or the backup | 15 each |
+| Own file, broken index, newest backup refused | Can't tell | Backup from before the damage | 4 |
+| Own file, broken index; no backup, or only refused ones | Can't tell | The pair | 15 |
+| Older copy with a broken index; no backup, or only refused ones | Can't tell | The pair, a mix | 15, by the count |
+| Older copy with 4 writes, no backup | Can't tell | File alone | 4 |
+| Another signet's file, no backup | Yes, it's gone, or can't tell | Stop and get help; the start refused the pair | None |
+| Older copy, or another signet's file | Can't tell | Backup | 15 |
+| Older copy, backup 5 writes behind | Can't tell | Backup | 10 |
 
-The counts were the same for a healthy signet and for three damaged before the crash: a reference to nothing, a broken index
-entry, and a correction without its link. Beside their own log, the first two print text C and the third text A with a
-failed check. For an unrelated file, putting the replaced one back served 15. Not run yet: restoring a backup, and the "you
-can't tell" branch.
+For a file's own log, the broken index is the one case where the rule serves less than the pair would. A mix looks the
+same: of 100 older copies beside another file's log, none passed the integrity check, and 14 showed every save. So the count
+of a mix doesn't show that every save is whole.
 
-For `server.db`, with a client revoked only in the log: it stayed revoked after an identical copy, and after the
-replaced file
-was put back. With an older copy and the replaced file gone, the list showed it again, and revoking it worked. With
-`upkeep.db`
-moved aside, the start served 15.
+For `server.db`, with a client revoked only in the log: it stayed revoked after an identical copy, and after the replaced
+file was put back. An older copy alone listed it again, and revoking it worked. A backup that had the revocation listed the
+right clients, also when another server's file was at the path. With `upkeep.db` moved aside, the start served 15.
+
+The compare command left every copy's bytes as they were; without `-readonly` it changes them. `launchctl bootout` kept a
+throwaway job with the installed agent's settings stopped, where a kill alone had it running again within 9 s. The systemd
+commands come from its documentation and weren't run. `lsof` misses a server whose files were all moved, so both checks
+are needed.
 
 ### 6. `signet export`
 
@@ -379,7 +408,9 @@ docs say so. The server's own drill doesn't change.
   `internal/migrate2x`, `internal/backup/drill.go` and `cmd/mandalore`.
 - **The JSON field and the archive:** `internal/api`, `internal/portable`.
 - **`docs/server.md`:** the commands, the warnings, that an empty `-wal` and a `-shm` may appear or
-  change (criterion 5), the limits above, and the new section "Before a start: whose write-ahead log is it". The
+  change (criterion 5), the limits above, and the new section "Before a start: whose write-ahead log is it". It says that
+  `server status` never opens `server.db`, so a clean status says nothing about that file's log; `server clients list` is
+  the command that checks it. The
   advice to copy every file first
   stays, for a new reason: these commands no longer change anything, but the next start does.
 - **`docs/interface.md`, `docs/signet-export-format.md`, `docs/privacy.md`** (the replay folder and a
@@ -450,10 +481,11 @@ All on a built binary, with the server stopped by SIGKILL and rows shown to be o
   export, and an import on 4.0.0 and 4.1.0.
 - **The rest:** a stale index, no `.local` created, an unwritable folder, a full disk, an open that fails once, and a
   file swapped between the check and the read.
-- **The new docs section,** every branch followed literally with the built commands and rows counted: an identical copy, an
-  older copy, an unrelated file and the three damaged signets for `signet.db`; an identical copy of `server.db` with a
-  client revoked only in the
-  log; and `upkeep.db`.
+- **The new docs section,** followed literally with the built commands and rows counted: every line of the table in section 5,
+  damage made while the server runs and text B among them. For `server.db`, with a client revoked only in the log: an
+  identical copy; an older copy with the replaced file kept, and with it gone, with and without a backup; and another
+  server's file. And `upkeep.db`. The compare command leaves the copy's bytes as they were, and step 1's stop is checked
+  with a throwaway launchd job.
 
 **Breaks to plant, each of which must fail a test:** open one command for writing; drop the empty-file
 refusal; skip the check; read the pair before the file alone; drop the write IDs, the integrity check, the
