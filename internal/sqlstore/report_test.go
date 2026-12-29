@@ -532,29 +532,110 @@ func TestAReportNeverUpgrades(t *testing.T) {
 	}
 }
 
-// The end of a log can be unreadable in the frame's header, its page or its
-// checksum; frames of an earlier run after the end are no damage.
-func TestCutShort(t *testing.T) {
+// What SQLite reads of a log: damage is told from a last save a crash cut,
+// and from an earlier run's frames.
+func TestReadLog(t *testing.T) {
 	path, _ := killed(t)
 	wal := path + "-wal"
 	whole := contentOf(t, wal)
-	frame := 24 + 4096
+	const frame = 24 + 4096
+	if len(whole) != walHeader+2*frame {
+		t.Fatalf("the log has %d bytes, want two frames", len(whole))
+	}
+	last := len(whole) - frame
+	with := func(at int, bits byte) []byte {
+		b := append([]byte(nil), whole...)
+		b[at] ^= bits
+		return b
+	}
+	earlier := func(at int) []byte { b := with(at+11, 1); b[at+12] ^= 1; return b }
 	for name, c := range map[string]struct {
 		content []byte
-		want    bool
+		want    logEnd
 	}{
-		"whole":                     {whole, false},
-		"cut between frames":        {whole[:len(whole)-frame], false},
-		"cut in a page":             {whole[:len(whole)-100], true},
-		"cut in a header":           {whole[:len(whole)-frame+20], true},
-		"a byte changed":            {func() []byte { b := append([]byte(nil), whole...); b[len(b)-50] ^= 1; return b }(), true},
-		"an earlier run's leftover": {func() []byte { b := append([]byte(nil), whole...); b[len(b)-frame+8] ^= 1; return b }(), false},
+		"whole":                                  {whole, endWhole},
+		"cut between saves":                      {whole[:last], endWhole},
+		"cut in a page":                          {whole[:len(whole)-100], endCut},
+		"cut in a header":                        {whole[:last+20], endCut},
+		"cut in a header's first bytes":          {whole[:last+5], endCut},
+		"the last page damaged":                  {with(len(whole)-50, 1), endCut},
+		"an earlier page damaged":                {with(last-50, 1), endBroken},
+		"an earlier run's frame last":            {earlier(last), endWhole},
+		"an earlier run's frame before the last": {earlier(walHeader), endBroken},
+		"half of the last salts damaged":         {with(last+8, 1), endBroken},
 	} {
 		if err := os.WriteFile(wal, c.content, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if got := cutShort(wal); got != c.want {
+		if got := readLog(wal); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// One damaged byte anywhere SQLite decides by gives the whole result or a
+// warning: each of the header's, and each of the first, a middle and the last
+// frame's header.
+func TestADamagedLogIsNeverSilent(t *testing.T) {
+	path, record := killedAfter(t, func(string) {})
+	h := hold(t, path, "write")
+	for i := range 6 {
+		h.run(fmt.Sprintf("INSERT INTO a VALUES (%d)", 10+i))
+	}
+	h.kill()
+	want, l, err := reported(t, path, Report{Record: record})
+	if err != nil || want != 10 || l.Warning() != "" {
+		t.Fatalf("undamaged: %d rows, %q, %v", want, l.Warning(), err)
+	}
+	whole := contentOf(t, path+"-wal")
+	const frame = 24 + 4096
+	frames := (len(whole) - walHeader) / frame
+	var at []int
+	for i := range walHeader {
+		at = append(at, i)
+	}
+	for _, n := range []int{0, frames / 2, frames - 1} {
+		for i := range 24 {
+			at = append(at, walHeader+n*frame+i)
+		}
+	}
+	for _, i := range at {
+		damaged := append([]byte(nil), whole...)
+		damaged[i] ^= 0x10
+		if err := os.WriteFile(path+"-wal", damaged, 0600); err != nil {
+			t.Fatal(err)
+		}
+		rows, l, err := reported(t, path, Report{Record: record})
+		if err == nil && rows != want && l.Warning() == "" {
+			t.Errorf("byte %d damaged: %d of %d rows without a warning", i, rows, want)
+		}
+		if i < walHeader && (err != nil || !strings.Contains(l.Warning(), "is damaged, and what it holds")) {
+			t.Errorf("header byte %d damaged: %q, %v", i, l.Warning(), err)
+		}
+	}
+}
+
+// A log reused from its start holds an earlier run's frames after its own:
+// no damage, also when the server is killed just after the reuse.
+func TestAReusedLogIsWhole(t *testing.T) {
+	path, _ := killed(t)
+	h := hold(t, path, "serve")
+	record := filepath.Join(t.TempDir(), "leftover.json")
+	for round := range 6 {
+		for i := range 8 {
+			h.run(fmt.Sprintf("INSERT INTO a VALUES (%d)", i))
+		}
+		h.run("PRAGMA wal_checkpoint(PASSIVE)")
+		for i := range round { // the first save after the checkpoint reuses the log
+			h.run(fmt.Sprintf("INSERT INTO a VALUES (%d)", i))
+		}
+		h.kill()
+		if err := NewLeftover(path, record, time.Now()).Armed(); err != nil {
+			t.Fatal(err)
+		}
+		if _, l, err := reported(t, path, Report{Record: record}); err != nil || l.Warning() != "" || !l.Leftover() {
+			t.Errorf("round %d: %q, %v", round, l.Warning(), err)
+		}
+		h = hold(t, path, "serve")
 	}
 }

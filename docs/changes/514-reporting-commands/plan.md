@@ -163,13 +163,14 @@ For a `signet.db`, the first line that fits decides:
 | The record says the database file was replaced, and the contents fit | Refuse, text I |
 | The record says it was replaced, and both fail their checks | Refuse, text D |
 | Both fail their checks | Undecided, text C |
-| The end of the `-wal` can't be read | Undecided, text B |
+| The `-wal` is damaged before its end | Undecided, text L |
+| The last save in the `-wal` is incomplete | Undecided, text B |
 | All pass, and the record says the log is its own | Belongs: no warning |
 | All pass, and there is no record, or it can't tell | Undecided, text A |
 
 For `server.db` and `upkeep.db`, passing the check proves nothing, as unrelated files pass too (reviewer). There
 the record decides: its own, no warning; replaced, text I, or D if the pair fails and the file alone passes; no
-record, text A. Texts B and C apply as above.
+record, text A. Texts B, C and L apply as above.
 
 `migrate from-2x` needs no exception. For an empty 2.x signet it makes one write without a row, but it closes the file
 before a server opens it. After a real migration of one, 5 saves and a kill, that write had no row in the file alone
@@ -218,6 +219,12 @@ false alarm on 693 own logs, on three upgraded 3.x signets and on one migrated f
 cut at a random byte, and in 96 of 104 with one byte changed. A cut exactly between two saves can't be seen. A kill
 in mid-save left one in 3 of 110 logs, and in 7 of 108 for the reviewer, with no acknowledged save missing.
 
+**A damaged log** (added after the early read of the code). SQLite ignores the whole log when its header is damaged, and
+every frame after one it can't use. So the check verifies the header's checksum and reads to the end of the file: a
+damaged header, a frame of this run after an unusable one, or a frame with half of this run's salts is damage, text L.
+Frames of an earlier run are not: each reuse of the log changes both halves of its salts. A log that ends between two
+frames of one save counts as a broken end, text B.
+
 **Cost of the check:** 1.9 to 3.8 s on 40,000 records (156 MB), 0.3 s on 4,000. The reviewer measured 0.03 s for
 rule A on 120,000 writes.
 
@@ -247,6 +254,10 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
   ones would be missing. Before you start the server, stop its service, so that nothing starts it by itself, and copy
   NAME and its -wal somewhere safe. Then start it with the log in place. Only if NAME was replaced or restored since the
   server last ran, don't start it: see "Before a start: whose write-ahead log is it" in docs/server.md."
+- **L. Damaged log:** "The write-ahead log beside NAME is damaged, and what it holds from the damage on can't be read. This
+  result lacks any saves from there on. They may be nowhere else, and a start can overwrite them: leave the log where it is,
+  and don't start the server yet. A service manager can start it by itself: stop the service first, and see "Before a start:
+  whose write-ahead log is it" in docs/server.md."
 - **C. Both fail:** "NAME fails its checks with and without the write-ahead log beside it, so NAME itself is damaged, and
   they can't show whether the log is its own. This result includes what the log holds. The log may hold saves that are
   nowhere else: leave it where it is, and don't start the server yet. A service manager can start it by itself: stop the
@@ -269,7 +280,7 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
   saves that are nowhere else: leave it where it is. See "Before a start: whose write-ahead log is it" in docs/server.md."
 - **E. Older schema:** "NAME has schema N and this version reads M. This command only reports, so it
   changed nothing. Start the server on this version: it upgrades NAME and keeps a copy first." With an
-  undecided `-wal`, the last sentence is replaced by "Don't start the server yet:" and text A, B or C
+  undecided `-wal`, the last sentence is replaced by "Don't start the server yet:" and text A, B, C or L
   without its sentence about the result.
 - **F. Can't be read, after the retries:** "NAME can't be read: SQLite needs to create a file beside it and couldn't.
   Nothing was changed. Check that the folder is writable and the disk isn't full, or run this on a copy
@@ -436,7 +447,7 @@ All on a built binary, with the server stopped by SIGKILL and rows shown to be o
 refusal; skip the check; read the pair before the file alone; drop the write IDs, the integrity check, the
 foreign keys, rule A or its "one first version" part; drop each of rule A's exceptions, "no row in the file alone
 either" among them; read an unknown record as "own"; ignore a record that says
-"replaced"; ignore the broken end; count any lock holder as a server; ask only for the oldest holder; look once on
+"replaced"; ignore the broken end; ignore a wrong header checksum; stop at the first frame with other salts; count any lock holder as a server; ask only for the oldest holder; look once on
 Linux; take an error for "no server"; don't retry an open; drop the warning from stderr, from the JSON or from the
 manifest;
 run the check beside a running server; upgrade an older schema; create `server.db`; write the archive

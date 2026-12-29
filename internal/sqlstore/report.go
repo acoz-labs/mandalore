@@ -46,6 +46,7 @@ const (
 	logOwn                       // the server's record names both files
 	logUndecided                 // it passes, and nothing says whose it is
 	logCutShort                  // its end can't be read
+	logBroken                    // some of what it holds can't be reached
 	logDamaged                   // the file fails its checks with and without it
 	logChanging                  // the files kept changing during the check
 	logForeign                   // it isn't this file's
@@ -65,6 +66,29 @@ func (l Log) Leftover() bool { return l.state > logServed }
 
 const seeDocs = ` "Before a start: whose write-ahead log is it" in docs/server.md`
 
+// Warnings are a command's, one for each database it can't be sure of.
+type Warnings []string
+
+// Add adds what l says, if anything. A nil w drops it.
+func (w *Warnings) Add(l Log) { w.Say(l.Warning()) }
+
+// Say adds a text unless it is empty.
+func (w *Warnings) Say(text string) {
+	if w != nil && text != "" {
+		*w = append(*w, text)
+	}
+}
+
+// StaleIndex is the warning for a search index that no longer matches the
+// records, which only a server's start may rebuild.
+func (l Log) StaleIndex() string {
+	text := "The search index of " + l.name + " is out of date, so this result may lack records. "
+	if l.Warning() != "" {
+		return text + "Don't start the server until the warning about its write-ahead log is settled."
+	}
+	return text + "Start the server, which rebuilds it."
+}
+
 // Warning is what to tell someone beside the result, or "".
 func (l Log) Warning() string { return l.undecided(" This result includes what the log holds.") }
 
@@ -81,6 +105,13 @@ func (l Log) undecided(result string) string {
 		return "The end of the write-ahead log beside " + l.name + " can't be read. A crash in the middle of a save can leave it so with nothing lost, and so can damage." + result +
 			" Before you start the server, stop its service, so that nothing starts it by itself, and copy " + l.name + " and its -wal somewhere safe. " +
 			"Then start it with the log in place. Only if " + l.name + " was replaced or restored since the server last ran, don't start it: see" + seeDocs + "."
+	case logBroken:
+		if result != "" {
+			result = " This result lacks any saves from there on."
+		}
+		return "The write-ahead log beside " + l.name + " is damaged, and what it holds from the damage on can't be read." + result +
+			" They may be nowhere else, and a start can overwrite them: leave the log where it is, and don't start the server yet. " +
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."
 	case logDamaged:
 		return l.name + " fails its checks with and without the write-ahead log beside it, so " + l.name + " itself is damaged, and they can't show whether the log is its own." + result +
 			" The log may hold saves that are nowhere else: leave it where it is, and don't start the server yet. " +
@@ -95,26 +126,32 @@ func (l Log) undecided(result string) string {
 // database's own, or beside a replaced database.
 var ErrLogRefused = errors.New("the write-ahead log doesn't belong to the database")
 
-type logRefusal struct{ text string }
+// ReportError is a report's refusal in full: what is wrong with a database,
+// named as Report.Name does, and what to do. A command shows it as it is,
+// where it hides other errors of an open.
+type ReportError struct {
+	text  string
+	cause error
+}
 
-func (e logRefusal) Error() string { return e.text }
-func (e logRefusal) Unwrap() error { return ErrLogRefused }
+func (e *ReportError) Error() string { return e.text }
+func (e *ReportError) Unwrap() error { return e.cause }
 
 func (l Log) refusal() error {
 	switch l.state {
 	case logForeign:
-		return logRefusal{"The write-ahead log beside " + l.name + " isn't its own, or one of them is damaged, so nothing was reported. Neither file was changed. " +
+		return &ReportError{"The write-ahead log beside " + l.name + " isn't its own, or one of them is damaged, so nothing was reported. Neither file was changed. " +
 			"If " + l.name + " was never replaced or restored, the log is its own and may hold saves that are nowhere else: don't move it. " +
 			"If it was, a start would write another file's log into " + l.name + ". Don't start the server yet. " +
-			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."}
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + ".", ErrLogRefused}
 	case logReplaced:
 		fits := "what is in it fits the write-ahead log beside it"
 		if !l.signet {
 			fits = "nothing shows whether it goes with the write-ahead log beside it"
 		}
-		return logRefusal{l.name + " was replaced since the server last ran, and " + fits + ". It may be a copy of the same file, so the log may hold saves that are nowhere else. " +
+		return &ReportError{l.name + " was replaced since the server last ran, and " + fits + ". It may be a copy of the same file, so the log may hold saves that are nowhere else. " +
 			"Nothing was reported or changed. Leave the log where it is and don't start the server yet. " +
-			"A service manager can start it by itself: stop the service first, and see" + seeDocs + "."}
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + ".", ErrLogRefused}
 	}
 	return nil
 }
@@ -160,8 +197,8 @@ func OpenReport(ctx context.Context, path string, k Kind, r Report) (*DB, Log, e
 				continue
 			}
 			if cannotCreate(err) {
-				err = fmt.Errorf("%s can't be read: SQLite needs to create a file beside it and couldn't. Nothing was changed. "+
-					"Check that the folder is writable and the disk isn't full, or run this on a copy of %s and its -wal in another folder: %w", r.Name, r.Name, err)
+				err = &ReportError{r.Name + " can't be read: SQLite needs to create a file beside it and couldn't. Nothing was changed. " +
+					"Check that the folder is writable and the disk isn't full, or run this on a copy of " + r.Name + " and its -wal in another folder.", err}
 			}
 		}
 		return d, l, err
@@ -178,17 +215,28 @@ func openReport(ctx context.Context, path string, k Kind, r Report) (*DB, Log, e
 	}
 	reportPoint("checked", path)
 	d, err := OpenReadOnly(ctx, path, k)
-	if old := (schemaError{}); errors.As(err, &old) && errors.Is(err, ErrOlderSchema) {
-		text := fmt.Sprintf("%s has schema %d and this version reads %d. This command only reports, so it changed nothing. ", r.Name, old.have, old.want)
-		if w := l.undecided(""); w != "" {
-			text += "Don't start the server yet: " + w
-		} else {
-			text += "Start the server on this version: it upgrades " + r.Name + " and keeps a copy first."
-		}
-		err = schemaError{message: text, cause: ErrOlderSchema, have: old.have, want: old.want}
-	}
-	return d, l, err
+	return d, l, l.olderSchema(err)
 }
+
+// olderSchema words the refusal of an older schema for a report, and leaves
+// any other error as it is.
+func (l Log) olderSchema(err error) error {
+	var old schemaError
+	if !errors.As(err, &old) || !errors.Is(err, ErrOlderSchema) {
+		return err
+	}
+	text := fmt.Sprintf("%s has schema %d and this version reads %d. This command only reports, so it changed nothing. ", l.name, old.have, old.want)
+	if w := l.undecided(""); w != "" {
+		text += "Don't start the server yet: " + w
+	} else {
+		text += "Start the server on this version: it upgrades " + l.name + " and keeps a copy first."
+	}
+	return &ReportError{text, err}
+}
+
+// ReportOlderSchema words an older schema's refusal as a report's for a
+// command that opened name by another way.
+func ReportOlderSchema(name string, err error) error { return Log{name: name}.olderSchema(err) }
 
 // checkLog finds out whose the -wal beside the database at path is. A
 // running server's is its own.
@@ -259,7 +307,11 @@ func judge(ctx context.Context, path string, k Kind, r Report) (logState, error)
 		return logReplaced, nil
 	case !pair.sound:
 		return logDamaged, nil
-	case cutShort(path + "-wal"):
+	}
+	switch end := readLog(path + "-wal"); {
+	case end == endBroken:
+		return logBroken, nil
+	case end == endCut:
 		return logCutShort, nil
 	case rec != nil && file.is(rec.Database) && wal.is(rec.WAL):
 		return logOwn, nil
@@ -363,13 +415,15 @@ func cannotCreate(err error) bool {
 // pairStamp tells whether a database file or its -wal changed. A -wal
 // without content counts as none: a reader may create or remove one. The
 // change time isn't used: opened by root, SQLite sets a -wal's owner again,
-// which moves it.
+// which moves it. The -wal's header is, as each reuse from its start changes
+// the header even when the size and the clock's tick are the same.
 type pairStamp struct{ file, wal fileStamp }
 
 type fileStamp struct {
 	id    fileID
 	size  int64
 	mtime unix.Timespec
+	head  [walHeader]byte // the -wal's
 }
 
 func (s pairStamp) logged() bool { return s.wal != fileStamp{} }
@@ -378,38 +432,53 @@ func stampPair(path string) (s pairStamp) {
 	stamp := func(name string) (f fileStamp) {
 		var st unix.Stat_t
 		if unix.Lstat(name, &st) == nil {
-			f = fileStamp{statID(&st), st.Size, st.Mtim}
+			f = fileStamp{id: statID(&st), size: st.Size, mtime: st.Mtim}
 		}
 		return f
 	}
 	s.file, s.wal = stamp(path), stamp(path+"-wal")
 	if s.wal.size <= walHeader {
 		s.wal = fileStamp{}
+	} else if f, err := os.Open(path + "-wal"); err == nil { // SQLite takes no lock on it (#450)
+		_, _ = io.ReadFull(f, s.wal.head[:])
+		f.Close()
 	}
 	return s
 }
 
-// cutShort reports a -wal whose last part was begun by the run that wrote
-// the rest and can't be read: a frame with the log's own salts that is
-// incomplete or fails its checksum. SQLite ignores it without a word.
-func cutShort(wal string) bool {
+// How much of a -wal SQLite reads. It takes frames until one it can't use,
+// ignores the rest without a word, and ignores the whole log when the header
+// is damaged.
+type logEnd int
+
+const (
+	endWhole logEnd = iota
+	// endCut: the last save is incomplete, as a crash in the middle of one
+	// leaves it.
+	endCut
+	// endBroken: something the log holds can't be reached: the header is
+	// damaged, or a damaged frame has others of the same run after it.
+	endBroken
+)
+
+// readLog finds which. Each reuse of a -wal from its start adds one to the
+// first half of its salts and draws the second again, so frames of an earlier
+// run, which are no damage, share neither half with the header.
+func readLog(wal string) logEnd {
 	f, err := os.Open(wal)
 	if err != nil {
-		return false
+		return endWhole // gone meanwhile, which the stamps show
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 1<<20)
 	header := make([]byte, walHeader)
 	if _, err := io.ReadFull(r, header); err != nil {
-		return true
+		return endBroken
 	}
 	var order binary.ByteOrder = binary.LittleEndian
-	if binary.BigEndian.Uint32(header)&1 == 1 {
+	magic := binary.BigEndian.Uint32(header)
+	if magic&1 == 1 {
 		order = binary.BigEndian
-	}
-	page := binary.BigEndian.Uint32(header[8:])
-	if page < 512 || page > 65536 {
-		return true
 	}
 	var a, b uint32
 	sum := func(data []byte) {
@@ -418,20 +487,46 @@ func cutShort(wal string) bool {
 			b += order.Uint32(data[i+4:]) + a
 		}
 	}
+	summed := func(at []byte) bool { return a == binary.BigEndian.Uint32(at) && b == binary.BigEndian.Uint32(at[4:]) }
 	sum(header[:24])
+	page := binary.BigEndian.Uint32(header[8:])
+	if magic&^1 != 0x377f0682 || page < 512 || page > 65536 || !summed(header[24:]) {
+		return endBroken
+	}
 	frame := make([]byte, 24+page)
+	end := endWhole // of the frames read so far
+	reading := true // SQLite would still read the next one
 	for {
 		n, err := io.ReadFull(r, frame)
-		if n < 16 || string(frame[8:16]) != string(header[16:24]) {
-			return false
+		if n == 0 {
+			return end
+		}
+		if n < 16 {
+			return max(end, endCut) // too short to say whose it is
+		}
+		first, second := string(frame[8:12]) == string(header[16:20]), string(frame[12:16]) == string(header[20:24])
+		switch {
+		case first != second:
+			return endBroken
+		case !first:
+			reading = false // an earlier run's
+		case !reading:
+			return endBroken
+		case err != nil:
+			return endCut
+		default:
+			sum(frame[:8])
+			sum(frame[24:])
+			if !summed(frame[16:24]) {
+				end, reading = endCut, false // broken if another follows
+			} else if binary.BigEndian.Uint32(frame[4:]) == 0 {
+				end = endCut // not a save's last frame
+			} else {
+				end = endWhole
+			}
 		}
 		if err != nil {
-			return true
-		}
-		sum(frame[:8])
-		sum(frame[24:])
-		if a != binary.BigEndian.Uint32(frame[16:]) || b != binary.BigEndian.Uint32(frame[20:]) {
-			return true
+			return end
 		}
 	}
 }
