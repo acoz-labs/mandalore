@@ -6,8 +6,9 @@ Closes [#514](https://github.com/acoz-labs/mandalore/issues/514), following the
 [first](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188048149),
 [second](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188471223) and
 [third](https://github.com/acoz-labs/mandalore/issues/514#issuecomment-8188843321) set of rulings.
-Merge only. This is version 2, after
-[plan review round 1](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8188831926).
+Merge only. This is version 3, after plan review
+[round 1](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8188831926) and
+[round 2](https://github.com/acoz-labs/mandalore/pull/516#issuecomment-8189335656).
 
 Every command that only reports opens its databases read-only, in place, and never
 creates or upgrades one. On a stopped server it first checks whether a leftover `-wal`
@@ -16,7 +17,7 @@ replaced. If it can't decide, it prints its result with a warning.
 
 "Measured" means macOS, real binaries, synthetic data, on `main` (22d94472) or on a
 throwaway build that opens read-only. The check ran as a throwaway Go program, with rule A
-(section 4) in a script. On Linux only the order of lock holders was tried.
+(section 4) in a script. On Linux only finding the server was tried, in a container.
 
 ### What is wrong on main
 
@@ -90,24 +91,28 @@ it: no private copy, and a reporting command never writes a `-wal`. `docs/server
 reporting command holds that lock too. With one read-only connection held open beside another file's
 `-wal`, the check was skipped, and `adopt list` printed a mixed result without a warning.
 
-**The fix: ask who holds the lock.** The query names a process. The command reads that process's
-arguments, from the kernel on macOS and from `/proc` on Linux. Only `serve` as its first argument means a
-running server: then there is no check and no warning, and results are as today. For anyone else, such as
-another command or program, or a process it can't read, the check runs. It needs only the database's path, so
-`signet check` and the other path-only commands work the same way.
+**The fix: look for a server among the lock's holders.** A plain lock query names one holder, the oldest, so a
+command that started first would hide a server. The command therefore asks about every holder:
 
-- **A command can't hide a server that was there first.** The query names the holder that has been there
-  longest: 12 of 12 tries on macOS, and 12 of 12 on Linux.
-- **Beside a server:** 11,724 queries named the server each time, also with other read-only connections
-  opening and closing and 6,829 saves going on. A query takes under 0.2 ms.
+- **macOS:** the query that takes a process ID (`F_GETLKPID`), for each running process, but only when the plain
+  query names someone other than a server.
+- **Linux:** `/proc/locks`, which lists them all. The kernel can skip a line while locks change, so "no server" is
+  believed only after 5 looks.
+
+A holder is a server when its first argument is `serve`, read from the kernel on macOS and from `/proc` on Linux.
+With a server there is no check and no warning, and results are as today. With any other holder, or one whose
+arguments can't be read, the check runs. It also runs if either system call fails or `/proc/locks` can't be read:
+"no server" is never assumed from an error. This needs only the database's path, so path-only commands work the same way.
+
+- **Measured** with 1 to 6 commands opened before the server and 2 after it, while the server was idle, saving and
+  checkpointing, restarted and killed: right in all 6,976 looks on macOS and all 11,622 on Linux. Every save was kept.
+- **With a single look on Linux** it missed the server in 12 of 16,713.
+- **Cost:** under 0.2 ms when the server is the oldest holder, about 1 ms behind others on macOS, and up to 25 ms on
+  Linux when there is a holder and no server.
 - **Beside a held connection** and another file's `-wal`, the check ran and said "doesn't belong".
-- **A server that starts while a command is running** is hidden until that command ends, so the check
-  runs beside it. 120 of 120 such checks passed. The record may not be settled then, so a needless warning
-  is possible, never a silent result.
 
-**The check beside a server that is saving** can't always finish: the file kept changing through 4 tries in 149
-of 580 checks. That is why a known server skips it. In the hidden case above, a file that still changes after
-3 tries counts as undecided (text J).
+If the file still changes after 3 tries of the check, the result counts as undecided (text J). Beside a server whose
+arguments can't be read and that is saving, that can happen often: 149 of 580 checks kept changing through 4 tries.
 
 **Results as today.** 2,233 commands in a loop beside 33 clean stops and 10 kills: none failed, 532 of 532
 saves were kept, and the slowest took 0.23 s. All nine `call` operations gave the same JSON as on `main`: beside
@@ -135,9 +140,15 @@ this way.
 
 - writes made by adoption, whose rows later syncs replace or delete;
 - writes made by the system: the sweep of unused blobs, a device added, a schema step;
-- the one write that `migrate from-2x` makes for an empty 2.x signet, which has no row either;
-- writes that have no row in the file alone either;
+- writes that have no row in the file alone either. A signet upgraded from an older version has many: the upgrade to
+  schema 13 dropped the canvas tables. With the 3.8.0 fixture, upgraded by the real server and killed after 5 saves, 19
+  such writes came from agents and the command line, and the pair passed. A real, long-lived signet had no row-less
+  writes of any other origin; that copy had no `-wal`, so it shows nothing about a log;
 - everything, when the file alone has another schema than the pair, since a schema step drops tables.
+
+It also requires that **each record has exactly one first version**, as `main`'s own validation does. A correction
+that lost its link to the version it corrects looks like a second first version. A record that breaks this in the file
+alone as well doesn't count against the log. The query took 0.1 to 0.3 s on 40,000 records.
 
 **The record** is #506's: the file numbers of the database and its `-wal`. The server configuration locates it.
 Path-only commands do without it: `--config` has no default, so there is nothing to look up.
@@ -158,6 +169,10 @@ For `server.db` and `upkeep.db`, passing the check proves nothing, as unrelated 
 the record decides: its own, no warning; replaced, text I, or D if the pair fails and the file alone passes; no
 record, text A. Texts B and C apply as above.
 
+`migrate from-2x` needs no exception. For an empty 2.x signet it makes one write without a row, but it closes the file
+before a server opens it. After a real migration of one, 5 saves and a kill, that write had no row in the file alone
+either, and the pair passed. So did a migrated signet with 42 migrated writes, which all had their rows.
+
 **What each write leaves**, from the code:
 
 - **Save, correction or bookmark import:** a revision, with its evidence. A new record, links and citations are
@@ -175,26 +190,23 @@ This was also logged for every write while the test suites of six packages ran: 
 adoption and system, only 8 had no row, and all 8 were inserted directly by tests. The `internal/server` run
 stopped at its time limit, so it is incomplete.
 
-**How good it is.** With the reviewer's recipe (a copy, one change, a stop, more changes, a kill), 330 rounds, 169 of
+**How good it is.** With the reviewer's recipe (a copy, one change, a stop, more changes, a kill), 473 rounds, most of
 them with a correction as the first change:
 
-- 330 of 330 own logs passed.
-- 268 older copies were refused by the check alone.
-- 57 more passed the check with something missing. Rule A caught 54 and missed 3.
-- 5 passed and equalled the true state.
+- 473 of 473 own logs passed.
+- 388 older copies were refused by the check alone.
+- 78 more passed the check with something missing. For 73, a write had no row left. The other 5 had each lost only a
+  correction's link to the version it corrects.
+- 7 passed and equalled the true state.
 
-**What it missed**, the same way all 3 times: a correction, followed by saves that carry links. The correction kept
-its new version and lost only its link to the version it corrects. In the 2 cases tried further, `signet check` failed
-the pair on its own rules, and `memory_recall` and `memory_history` refused to answer; the other commands weren't
-tried. With such a copy moved to the path, the record says "replaced" and every command refuses. Only a `cp` onto the
-old file gets past the record.
-
-The reviewer's runs: 449 of 449 own logs passed, and rule A caught 15 of 15.
+The "one first version" query flagged both of the lost links it was tried on. For the reviewer it caught 33 of 33, with no
+false alarm on 693 own logs, on three upgraded 3.x signets and on one migrated from 2.x.
 
 **What stays unseen**, for `docs/server.md`:
 
 - A copy put back with `cp` onto the old file keeps its number, so the record calls it the old file. If it lacks
-  only adopted items or system work, or only some rows of a write, it passes without a warning. The second was measured: 3 of 330 older copies.
+  only adopted items or system work, or only some rows of a write, it passes without a warning. One such case is a
+  correction that merges several versions and lost only one of its links.
 - For `server.db` and `upkeep.db`, `cp` onto the file always looks like the old file.
 - The safe way to restore a backup is to move the old `-wal` and `-shm` aside first.
 
@@ -228,9 +240,10 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
 - **B. Broken end:** "The end of the write-ahead log beside NAME can't be read. A crash in the middle of a save can
   leave it so with nothing lost, and so can damage. This result includes the saves before that point; any later
   ones would be missing. Before you start the server, copy NAME and its -wal somewhere safe."
-- **C. Both fail:** "NAME fails its checks with and without the write-ahead log beside it, so nothing shows whether
-  the log is its own. This result includes what the log holds. Don't start the server. Copy both files somewhere
-  safe, then see "Before a start: whose write-ahead log is it" in docs/server.md."
+- **C. Both fail:** "NAME fails its checks with and without the write-ahead log beside it, so NAME itself is damaged, and
+  they can't show whether the log is its own. This result includes what the log holds. The log may hold saves that are
+  nowhere else: leave it where it is, and don't start the server yet. See "Before a start: whose write-ahead log is it"
+  in docs/server.md, under "The signet is damaged"."
 - **D. Doesn't belong:** "The write-ahead log beside NAME isn't its own, or is damaged, so nothing was reported.
   Neither file was changed. Don't start the server: it would write that log into NAME. Copy both files somewhere
   safe, then see "Before a start: whose write-ahead log is it" in docs/server.md."
@@ -241,6 +254,9 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
   `server.db` and `upkeep.db`, "and what is in it fits" becomes "and nothing shows whether it goes with".
 - **J. Kept changing:** "NAME kept changing while this command checked its write-ahead log, so it can't tell
   whether the log belongs to it. This result includes what the log holds. Run the command again."
+- **K. An export that fails its full check:** "The signet fails its full check, and import would refuse such an archive, so
+  no archive was written. Run mandalore signet check on NAME to see what is wrong. The write-ahead log beside NAME may hold
+  saves that are nowhere else: leave it where it is. See "Before a start: whose write-ahead log is it" in docs/server.md."
 - **E. Older schema:** "NAME has schema N and this version reads M. This command only reports, so it
   changed nothing. Start the server on this version: it upgrades NAME and keeps a copy first." With an
   undecided `-wal`, the last sentence is replaced by "Don't start the server yet:" and text A, B or C
@@ -258,37 +274,62 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
 status`, `adopt list` and `call` already refuse schema 12 on `main` (measured), so text E takes nothing away.
 Only `upkeep changes` upgraded it.
 
-**The docs section those texts name**, for the time before any start. It never says to move the `-wal` aside while
-the log may be the file's own:
+**The docs section those texts name**, for the time before any start. It never says to move the `-wal` aside while the log
+may be the file's own:
 
-1. Stop the service. Copy the database and its `-wal` to a new folder, under the same names. Leave the
-   originals.
-2. For a `signet.db`, run `signet check` on the copy.
-   - **It refuses:** the log isn't this file's. If you still have the file that was replaced, put it back at the
-     path with this `-wal`. If you don't, its newest saves are only in that log: keep a copy, then move the `-wal`
-     and `-shm` aside, and the file serves what it holds alone.
-   - **It passes, with warning A or none:** go on. If you put an older copy there yourself and still have the
-     replaced file, use that file with this `-wal` instead.
-3. Compare the copy alone with the copy and its `-wal`, using the page's existing command, which counts saves and
-   shows the newest.
+1. Stop the service. Copy the database and its `-wal` to a new folder, under the same names. Leave the originals.
+2. For a `signet.db`, run `signet check` on the copy, and go by what it prints, not only by whether it fails.
+   - **"The write-ahead log beside … isn't its own, or is damaged":** if you still have the file that was replaced, put it
+     back at the path with this `-wal`. If you don't, the newest saves are only in that log: keep a copy, move the `-wal`
+     and `-shm` aside, and start. The file then serves what it holds alone. If it is another signet's file, the start
+     refuses it: restore a
+     backup instead.
+   - **Any other failed check: the signet is damaged,** and the log may still be its own. Has the file been replaced or
+     restored since the server last ran?
+     - No, or only by a copy of the same file made after the server stopped: start with the `-wal` in place.
+     - Yes, and you have the replaced file: put it back with this `-wal`, and start.
+     - Yes, and it's gone: keep a copy of the log, move the `-wal` and `-shm` aside, and start.
+     - You can't tell: don't start. Keep every file, restore the newest backup to a new folder and compare.
+
+     The signet is still damaged after the start: `signet check` says how, and a backup may be the way out.
+   - **It passes:** go on. If you put an older copy there yourself and still have the replaced file, use that file with
+     this `-wal` instead.
+3. Compare the copy alone with the copy and its `-wal`, using the page's existing command, which counts saves and shows the
+   newest.
    - **The pair shows your latest saves:** start the server with the `-wal` in place.
    - **It doesn't:** don't start. Restore a backup, after moving all three files aside.
-4. **`server.db`:** no check can show whose log it is. If the file is a copy of the one that was there, made after
-   the server stopped, start with the `-wal` in place: it may hold a client you revoked. If it is an older copy or
-   another file, put the replaced file back with this `-wal`. Without that file, check every client before you
-   start, as the page already describes.
-5. **`upkeep.db`:** only the server's bookkeeping. Move it aside with its `-wal` and `-shm`, and start.
+4. **`server.db`:** no check can show whose log it is.
+   - **A copy of the file that was there,** made after the server stopped: start with the `-wal` in place. It may hold a
+     client you revoked.
+   - **An older copy or another file, and you have the replaced file:** put that back with this `-wal`, and start.
+   - **The replaced file is gone:** move the `-wal` and `-shm` aside and keep them. Then run `server clients list`, revoke
+     what shouldn't be there, and start. The list runs then, though the record still says the file was replaced: without
+     a `-wal` there is nothing to check.
+5. **`upkeep.db`:** the server's own bookkeeping. Move it aside with its `-wal` and `-shm`, and start. It also holds the
+   record of each signet's last write, so that start can't tell whether a `signet.db` is an older copy. If one was replaced
+   too, settle that first.
 
-Followed literally on `signet.db`, with 15 saves made, 5 of them only in the log, and a script standing in for
-the new `signet check`:
+**Followed literally,** with the server's real start and a script standing in for the new `signet check`. 15 saves
+were made, 5
+of them only in the log:
 
-- **Identical copy:** passed; the pair showed 15 and the file alone 10; the start served 15. Moving the `-wal` aside
-  served 10.
-- **Older copy or unrelated file, replaced file kept:** refused; putting it back served 15.
-- **Older copy, replaced file gone:** refused; it served the 4 it held.
-- **`upkeep.db` moved aside:** the start served 15.
-- **`server.db`:** its log was empty in that run, so the proof must repeat it with a client revoked only in the
-  log.
+| `signet.db` at the path | What was done | Saves served |
+| --- | --- | --- |
+| The same file, or an identical copy | Log in place | 15 |
+| The same, for contrast | Log moved aside | 10 |
+| An older copy, replaced file kept | Put back with this log | 15 |
+| An older copy made after 4 saves, replaced file gone | Log moved aside | 4 |
+
+The counts were the same for a healthy signet and for three damaged before the crash: a reference to nothing, a broken index
+entry, and a correction without its link. Beside their own log, the first two print text C and the third text A with a
+failed check. For an unrelated file, putting the replaced one back served 15. Not run yet: restoring a backup, and the "you
+can't tell" branch.
+
+For `server.db`, with a client revoked only in the log: it stayed revoked after an identical copy, and after the
+replaced file
+was put back. With an older copy and the replaced file gone, the list showed it again, and revoking it worked. With
+`upkeep.db`
+moved aside, the start served 15.
 
 ### 6. `signet export`
 
@@ -296,11 +337,14 @@ the new `signet check`:
 - **Undecided, and the pair passes its checks:** archive, warning, exit 0. The warning also goes into
   `manifest.json` as an extra `warnings` key. 4.0.0, 4.0.1, 4.0.2, 4.1.0 and `main` import such an
   archive (measured). 3.x refuses any archive from this schema, with or without the key.
-- **Undecided, and the pair fails its checks:** exit 1, no archive, since import would refuse it. Text C,
-  with "No archive was written." for the sentence about the result, then: "To export NAME alone, put a copy of it
-  without the -wal in another folder and export that." That keeps
-  [#301](https://github.com/acoz-labs/mandalore/issues/301)'s way out of a damaged signet.
-- **No `-wal`, or a server running:** as today, also for a damaged signet.
+- **A `-wal` with content was read on a stopped server, and the full check fails:** text K, exit 1, no archive. That is
+  `signet check`'s whole validation, which export already runs today: only its exit code and the archive change. It
+  takes about
+  5 s on 40,000 records. Without this, `main` exports a correction that lost its link with exit 0, and import refuses the
+  archive (measured).
+- **No `-wal`, or a server running:** as today, also for a damaged signet. That keeps
+  [#301](https://github.com/acoz-labs/mandalore/issues/301)'s way out: once the log is settled and the server has run and
+  stopped, the damaged signet exports as before.
 - **Killed in mid-command:** today that leaves a partial archive under the final name (33 of 40,
   reviewer). It will be written as `.NAME.partial-*` and moved to its name when complete, with a rename that fails if that
   name exists by then.
@@ -335,7 +379,8 @@ docs say so. The server's own drill doesn't change.
   `internal/migrate2x`, `internal/backup/drill.go` and `cmd/mandalore`.
 - **The JSON field and the archive:** `internal/api`, `internal/portable`.
 - **`docs/server.md`:** the commands, the warnings, that an empty `-wal` and a `-shm` may appear or
-  change (criterion 5), the limits above, and the new section "Before a start: whose write-ahead log is it". The advice to copy every file first
+  change (criterion 5), the limits above, and the new section "Before a start: whose write-ahead log is it". The
+  advice to copy every file first
   stays, for a new reason: these commands no longer change anything, but the next start does.
 - **`docs/interface.md`, `docs/signet-export-format.md`, `docs/privacy.md`** (the replay folder and a
   partial archive, with a command that finds them) and **`docs/repository.md`**.
@@ -347,7 +392,8 @@ docs say so. The server's own drill doesn't change.
   > upgrades `server.db`. If a script relied on either command to upgrade a database, start the server
   > instead. After a crash, these commands may warn that they can't tell whose `-wal` they read, and commands
   > given only a file's path always do. They refuse when the `-wal` belongs to another file, or the database
-  > file was replaced.
+  > file was replaced. `signet export` also writes no archive when it read such a `-wal` and the signet fails
+  > `signet check`; it used to write one that import refuses.
 
 ## Order of work
 
@@ -359,7 +405,7 @@ docs say so. The server's own drill doesn't change.
 
 ## Risks
 
-- **A command refuses beside a healthy crash.** None of 330 did, nor of the reviewer's 449. The files are
+- **A command refuses beside a healthy crash.** None of 473 did, nor of the reviewer's 693. The files are
   untouched, and the message says how to go on.
 - **A new kind of write makes no row,** and rule A then refuses a healthy log. A test runs rule A after every
   kind of write, so a new kind must be added to it.
@@ -383,27 +429,41 @@ All on a built binary, with the server stopped by SIGKILL and rows shown to be o
 - **Rule A:** no refusal after any kind of write the server makes, repeated requests and calls that change nothing
   included; nor for signets upgraded from an older schema or migrated from 2.x.
 - **Two commands at once:** one command is held open beside another file's `-wal`, and each other command runs beside
-  it, path-only ones included. None is silent. The same with a server started behind the held command.
+  it, path-only ones included. None is silent. Then a server starts behind the held command: no command warns while it
+  is idle,
+  saving or checkpointing, on macOS and on Linux.
+- **A holder that can't be read:** the check runs. Without a second account, the test uses a stand-in for the call that
+  reads a process's arguments, and the evidence will say so. The same for a failing lock query and an unreadable
+  `/proc/locks`.
+- **An upgraded signet:** an older synthetic signet with canvas rows is upgraded by a real start, so it is on schema 13 with
+  many row-less writes, by `mcp` and by `page`. Beside its own log it passes.
+- **An empty 2.x signet,** really migrated, saved to and killed: it passes.
+- **An upkeep job's correction that lost its link,** after a `cp` in place: `upkeep changes` refuses.
 - **Rows:** the result has the rows that are only in the `-wal`. For `signet export`, the archive is
   imported and its rows counted.
 - **A running server:** every command works without a warning, during saves, a start and a stop; and every
   `call` operation, `memory_prime` included, answers as before.
 - **Ruling 1:** an older schema and a missing `server.db` are refused, with no new file except an empty
   `-wal` or a `-shm`.
-- **Export:** each case in section 6, a kill in mid-command, a file that appears under the final name during the
+- **Export:** each case in section 6, a lost link with exit 1 and no archive, a kill in mid-command, a file that
+  appears under the final name during the
   export, and an import on 4.0.0 and 4.1.0.
 - **The rest:** a stale index, no `.local` created, an unwritable folder, a full disk, an open that fails once, and a
   file swapped between the check and the read.
-- **The new docs section,** followed literally with the built commands and rows counted: an identical copy, an older
-  copy and an unrelated file for `signet.db`; an identical copy of `server.db` with a client revoked only in the
+- **The new docs section,** every branch followed literally with the built commands and rows counted: an identical copy, an
+  older copy, an unrelated file and the three damaged signets for `signet.db`; an identical copy of `server.db` with a
+  client revoked only in the
   log; and `upkeep.db`.
 
 **Breaks to plant, each of which must fail a test:** open one command for writing; drop the empty-file
 refusal; skip the check; read the pair before the file alone; drop the write IDs, the integrity check, the
-foreign keys or rule A; drop each of rule A's exceptions; read an unknown record as "own"; ignore a record that says
-"replaced"; ignore the broken end; count any lock holder as a server; don't retry an open; drop the warning from stderr, from the JSON or from the manifest;
+foreign keys, rule A or its "one first version" part; drop each of rule A's exceptions, "no row in the file alone
+either" among them; read an unknown record as "own"; ignore a record that says
+"replaced"; ignore the broken end; count any lock holder as a server; ask only for the oldest holder; look once on
+Linux; take an error for "no server"; don't retry an open; drop the warning from stderr, from the JSON or from the
+manifest;
 run the check beside a running server; upgrade an older schema; create `server.db`; write the archive
-under its final name; let its rename replace a file; leave a command off the list.
+under its final name; let its rename replace a file; export after a failed full check; leave a command off the list.
 
 The tests go in `cmd/mandalore` and `internal/sqlstore`, so `internal/server`'s race steps don't grow.
 
