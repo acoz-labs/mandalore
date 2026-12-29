@@ -1610,9 +1610,23 @@ start, and the error names the database and every change. What it means:
 - **`upkeep.db`:** it holds only the server's own bookkeeping, and isn't backed
   up. Move what is left of it aside, with its `-wal` and `-shm`, and start again.
 
-**These steps are for a stopped server.** Beside a running one, don't stop it or
-move any file: `mandalore server status` gives the advice, within two minutes of
-the change.
+**These steps are for a refused start.** If the server was already running when the
+files changed, don't stop it or move any file: `mandalore server status` gives the
+advice, within two minutes of the change. A server that a service manager started
+*after* a refusal is different: stop it (step 1). It opened the files as they were
+by then, so its status can say `ok` while it saves to the wrong file.
+
+**Has the server started since the refusal?** It has if it is running, or if its log
+shows it serving since. Under a service that restarts it, assume so when you can't
+tell. The steps below depend on it:
+
+- The `-wal` and `-shm` at the path then belong to the file now at the path, not
+  to the old one.
+- After a replacement, even a start that was refused again can have applied the
+  old file's `-wal` to the new file and deleted it. The old file then passes the
+  integrity check with saves missing. It still has what was in it before, which
+  after a clean stop is every save.
+- The newest backup may be of the file now at the path.
 
 1. **Stop the service**, so nothing starts the server again. A service manager
    restarts a refused server within seconds. For the installed launchd agent:
@@ -1623,15 +1637,21 @@ the change.
 2. **Compare before you choose.** A backup holds only what had shipped, and an
    old file without its `-wal` lacks the saves that were only there. Restore the
    backup, if you have one, to a new folder with `mandalore backup restore`
-   ([Backup](#backup)). Then compare copies of the old file (with its `-wal`, if
-   you have it; step 3 says which one is its own), the restored file and any
-   pre-upgrade copy made during that start, with the commands below. Use the one
-   with the newest saves that passes the integrity check: step 3 for the old
-   file, step 4 for either of the others. Keep the rest.
+   ([Backup](#backup)). If the server may have started since the refusal, add
+   `--at` with a time just before the refusal. Then compare copies of the old file
+   (with its `-wal`, if you have it; step 3 says which one is its own), the
+   restored file and any pre-upgrade copy made during that start, with the
+   commands below.
+   - Use the one with the newest saves that passes the integrity check: step 3
+     for the old file, step 4 for either of the others.
+   - A file with a newer save but fewer saves in all isn't the best one: it is
+     another or an older file that has been saved to since. Use the one with more.
+   - Keep the rest. Saves made since the refusal are only in the file that was
+     served.
 3. **To use the old file**, move the file now at the path aside, if there is one.
-   - If a start has made a new `server.db` since the refusal, the `-wal` and
-     `-shm` at the path belong to that one: move them aside with it. Put the old
-     file back, with the `-wal` that moved with it, if any.
+   - If the server has started since the refusal, move the `-wal` and `-shm` at
+     the path aside too. Put the old file back, with the `-wal` that moved with
+     it, if any.
    - Otherwise put the old file back **with** its `-wal`: the one that moved with
      it, or else the one still at the path. Without it, the newest saves are
      lost. Move the `-shm` aside; SQLite rebuilds it.
@@ -1640,21 +1660,14 @@ the change.
    `-wal` isn't this file's. Then put the file at the path.
 5. **For `server.db`, check who has access.** An older one (the old file without
    its `-wal`, a backup or a pre-upgrade copy) can bring back a client or passkey
-   that was revoked later. Before you start the server, list the clients with
-   `mandalore server clients list --config FILE` and revoke again any that
-   shouldn't be there with `mandalore server clients revoke`. No command lists the
-   passkeys. If one was replaced because it was lost, run `mandalore server owner
-   enroll --config FILE --replace` now and open its link once the server runs: the
-   new passkey becomes the only one.
+   that was revoked later, access that was narrowed later, and an owner's browser
+   session. Before you start the server, run `mandalore server clients list
+   --config FILE` and check each client, its grants and its role. Correct them with
+   `mandalore server clients revoke`, `set-scope` or `role`. No command lists the
+   passkeys. If one was lost and replaced, run `mandalore server owner enroll
+   --config FILE --replace`, start the server and open the link within 10 minutes:
+   the new passkey becomes the only one, and earlier sessions end.
 6. **Start the service.**
-
-**Has the server started since the refusal?** Under a service that restarts it,
-assume so, unless its log ends with the refusal and has no earlier copy of it from
-the same incident. A server that is running, or a `-wal` no longer at the path
-though nobody moved it, also means yes. It matters most after a replacement: such
-a start can apply the old file's `-wal` to the new file and delete it. The old
-file then passes the integrity check with saves missing. It still has what was in
-it before, which after a clean stop is every save.
 
 The commands need `sqlite3`. Run them on copies, in a folder you can write to, with
 the copy's path in place of `COPY`. Give a copy its `-wal` under the copy's name,
@@ -1684,11 +1697,11 @@ sqlite3 -readonly COPY "PRAGMA integrity_check;
     (SELECT datetime(max(last_used)/1000000000,'unixepoch') FROM installations)"
 ```
 
-For `server.db`, also run it on the old file without a `-wal`. If that shows more,
-find out whose `-wal` it is before you choose. If a start has made a new
-`server.db` since the refusal, the `-wal` at the path belongs to that one: use the
-old file without it. Otherwise keep the `-wal` with the old file: it may hold a
-client you revoked.
+Also run the command on the old file without a `-wal`. If that shows more, or only
+that passes the integrity check, find out whose `-wal` it is before you choose. If
+a start has made a new `server.db` since the refusal, or served the file now at the
+path, the `-wal` at the path belongs to that one: use the old file without it.
+Otherwise keep the `-wal` with the old file: it may hold a client you revoked.
 
 A pre-upgrade copy is made only when a start upgrades the database. If the file was
 replaced just before that copy was made, the copy may not hold the newest saves

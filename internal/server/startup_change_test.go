@@ -307,8 +307,13 @@ func TestStartNamesServerDBChangedDuringItsUpgrade(t *testing.T) {
 			db := c.ServerDB()
 			clients := crashLeftDevices(t, c)
 			needsUpgrade(t, &serverdb.Kind, once(func() { change.do(t, db) }))
+			signetUpgraded := false
+			needsUpgrade(t, &signetdb.Kind, func(int) { signetUpgraded = true })
 			if got := refusedStart(t, c); got != change.server {
 				t.Errorf("the refusal:\n%s\nwant\n%s", got, change.server)
+			}
+			if signetUpgraded {
+				t.Error("the refused start went on to upgrade the signet")
 			}
 			copies := copiesBeside(t, db)
 			if len(copies) != 1 {
@@ -607,6 +612,10 @@ func TestStartupErrorSaysOnlyWhatIsTrue(t *testing.T) {
 			t.Errorf("%s: an error with no findings gave %v, want the plain one", role, got)
 		}
 	}
+	gone := &sqlstore.FilesChangedError{Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: sqlstore.ChangeDeleted}}}
+	if got := registryError(gone).Error(); !strings.HasPrefix(got, "server.db was deleted") {
+		t.Errorf("the device registry's refusal after a change: %s", got)
+	}
 	step := sqlstore.StepError{Step: 3, Err: errors.New("record r-1 has no scope")}
 	if got := openError("a", step).Error(); got != "signet a: cannot upgrade its database: schema step 3: record r-1 has no scope" {
 		t.Errorf("a schema step's refusal: %s", got)
@@ -677,9 +686,7 @@ func TestStartRecoversASignetPutBack(t *testing.T) {
 			if len(copies) != 1 {
 				t.Fatalf("pre-upgrade copies: %v", copies)
 			}
-			if newestSaves(t, copied(t, s.old, ""), copied(t, copies[0], "")) != 1 {
-				t.Fatal("the comparison doesn't lead to the pre-upgrade copy")
-			}
+			leadsTo(t, 1, copied(t, s.old, ""), copied(t, copies[0], ""))
 			move(t, copies[0], s.db)
 		}, false},
 	} {
@@ -703,11 +710,13 @@ func TestStartRecoversASignetPutBack(t *testing.T) {
 }
 
 // compared runs a comparison command from docs/server.md as written, on a
-// copy, and returns the integrity check's answer and then each column.
+// copy, and returns the integrity check's answer and then each column, or
+// nil where sqlite3 isn't installed.
 func compared(t *testing.T, block, file string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("sqlite3"); err != nil {
-		t.Skip("sqlite3 isn't installed")
+		t.Log("sqlite3 isn't installed: the comparison isn't checked")
+		return nil
 	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "server.md"))
 	if err != nil {
@@ -725,12 +734,16 @@ func compared(t *testing.T, block, file string) []string {
 	return strings.Split(strings.Replace(strings.TrimRight(string(out), "\n"), "\n", "|", 1), "|")
 }
 
-// newestSaves is the index of the copy the signet comparison says to use.
-func newestSaves(t *testing.T, copies ...string) int {
+// leadsTo fails unless the signet comparison says to use copies[want]: the
+// one with the most saves, then the newest.
+func leadsTo(t *testing.T, want int, copies ...string) {
 	t.Helper()
 	best, most := -1, ""
 	for i, file := range copies {
 		got := compared(t, "compare-signet", file)
+		if got == nil {
+			return
+		}
 		if len(got) != 3 || got[0] != "ok" {
 			t.Fatalf("the comparison of copy %d: %v", i, got)
 		}
@@ -738,11 +751,13 @@ func newestSaves(t *testing.T, copies ...string) int {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if key := fmt.Sprintf("%s %09d", got[2], n); key > most {
+		if key := fmt.Sprintf("%09d %s", n, got[2]); key > most {
 			best, most = i, key
 		}
 	}
-	return best
+	if best != want {
+		t.Errorf("the comparison leads to copy %d, want %d", best, want)
+	}
 }
 
 func replaceWithAnotherSignet(t *testing.T, db, old string) {
@@ -815,7 +830,7 @@ func TestStartRecoversServerDBMovedBeforeAnEmptyOneWasMade(t *testing.T) {
 	}
 	old := compared(t, "compare-server", copied(t, db+".old", ""))
 	made := compared(t, "compare-server", copied(t, db, db+"-wal"))
-	if len(old) != 6 || old[0] != "ok" || old[4] != "3" || len(made) != 6 || made[0] != "ok" || made[4] != "1" {
+	if (old != nil || made != nil) && (len(old) != 6 || old[0] != "ok" || old[4] != "3" || len(made) != 6 || made[0] != "ok" || made[4] != "1") {
 		t.Errorf("the comparison shows %v for the old file and %v for the new one", old, made)
 	}
 	for _, suffix := range []string{"", "-wal"} {
@@ -847,7 +862,8 @@ func TestStartRecoversASignetWithABackup(t *testing.T) {
 			db, aside := c.Signets[0].Database, t.TempDir()
 			withBackup := c
 			withBackup.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
-			shipped, restored := shippedSaves(t, withBackup, 3)
+			first := shippedSaves(t, withBackup, "first", 3)
+			shipped, restored := first.saved, first.restore(t, time.Time{})
 			var late map[string]string
 			if tc.crash {
 				late = crashLeftSaves(t, c, 2)
@@ -864,8 +880,8 @@ func TestStartRecoversASignetWithABackup(t *testing.T) {
 			refusedStart(t, c)
 			if !tc.deleted {
 				refusedStart(t, c) // the service's own restart
-				if use := newestSaves(t, copied(t, restored, ""), copied(t, db+".old", "")) == 1; tc.useOld && !use {
-					t.Fatal("the comparison doesn't lead to the old file")
+				if tc.useOld {
+					leadsTo(t, 1, copied(t, restored, ""), copied(t, db+".old", ""))
 				}
 			}
 			for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -888,25 +904,84 @@ func TestStartRecoversASignetWithABackup(t *testing.T) {
 	}
 }
 
-// shippedSaves makes n saves through a server with a backup, waits until
-// every destination is current, stops it, and restores the signet's backup.
-func shippedSaves(t *testing.T, c Config, n int) (saved map[string]string, restoredFile string) {
+// A signet replaced by an older copy of itself and served since, which took a
+// save and shipped it: the newest backup is of the replacement. Restored to
+// just before the refusal, as docs/server.md says, it has every save the old
+// file has, and the comparison isn't misled by the replacement's newer save.
+func TestStartRecoversASignetServedSinceItWasReplaced(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.Backup = backupConfig(t, filepath.Join(t.TempDir(), "backup"))
+	db := c.Signets[0].Database
+	first := shippedSaves(t, c, "first", 1)
+	older := copied(t, db, "")
+	saved := shippedSaves(t, c, "second", 3)
+	maps.Copy(saved.saved, first.saved)
+	refusal := time.Now()
+	must(t, os.Rename(db, db+".old"))
+	must(t, os.Rename(older, db))
+	latest := shippedSaves(t, c, "since", 1).restore(t, time.Time{})
+	before := saved.restore(t, refusal)
+	leadsTo(t, 1, copied(t, latest, ""), copied(t, before, ""))
+	leadsTo(t, 1, copied(t, latest, ""), copied(t, db+".old", ""))
+	must(t, os.Rename(db, filepath.Join(t.TempDir(), "set-aside.db")))
+	must(t, os.Rename(before, db))
+	c.Backup = nil
+	startsAgain(t, c)
+	holdsSaves(t, db, saved.saved)
+	sound(t, db, true)
+}
+
+// shippedSet is saves whose backup is current, and what restores them.
+type shippedSet struct {
+	saved map[string]string
+	dest  string
+	keys  backup.Keys
+}
+
+// restore restores the signet's backup, to its last point at or before at
+// when one is given.
+func (b shippedSet) restore(t *testing.T, at time.Time) string {
 	t.Helper()
-	dest := c.Backup.Destinations[0].Path
-	if err := os.Mkdir(dest, 0700); err != nil {
+	store, err := backup.Destination{Name: "local", Kind: "directory", Path: b.dest}.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	file := filepath.Join(t.TempDir(), "restored.db")
+	if _, err := backup.Restore(context.Background(), store, "a", b.keys, backup.Target{At: at}, file); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// shippedSaves makes n saves through a server with a backup, waits until
+// every destination is current and stops the server.
+func shippedSaves(t *testing.T, c Config, name string, n int) shippedSet {
+	t.Helper()
+	b := shippedSet{saved: map[string]string{}, dest: c.Backup.Destinations[0].Path}
+	if err := os.MkdirAll(b.dest, 0700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s, h, _ := startServerUntil(t, ctx, c)
-	session := connect(t, h, "/mcp", writeToken)
-	saved = map[string]string{}
-	for i := range n {
-		body := fmt.Sprintf("Shipped save %d", i)
-		saved[receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("shipped-save-%06d", i), body))).RecordID] = body
+	// The server unsets the key variables once it has read them.
+	for _, v := range []string{c.Backup.IdentityEnv, c.Backup.SigningKeyEnv} {
+		defer os.Setenv(v, os.Getenv(v))
 	}
-	// "shipped" speaks of what is sealed, so seal the last save first.
-	if _, err := s.shipperOf("a").Poll(ctx); err != nil {
+	s, h, _ := startServerUntil(t, ctx, c)
+	b.keys = s.keys
+	session := connect(t, h, "/mcp", writeToken)
+	for i := range n {
+		body := fmt.Sprintf("Shipped save %s %d", name, i)
+		b.saved[receipt(t, mustText(t, session, rememberArgs(fmt.Sprintf("shipped-%s-%08d", name, i), body))).RecordID] = body
+	}
+	// "shipped" speaks of what is sealed, and right after a start of the run
+	// before, so seal the last save and upload it first.
+	ship := s.shipperOf("a")
+	if _, err := ship.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ship.Upload(ctx); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, 20*time.Second, "every destination is current", func() bool {
@@ -920,15 +995,5 @@ func shippedSaves(t *testing.T, c Config, n int) (saved map[string]string, resto
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	restoredFile = filepath.Join(t.TempDir(), "restored.db")
-	store, err := backup.Destination{Name: "local", Kind: "directory", Path: dest}.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if _, err := backup.Restore(context.Background(), store, "a", s.keys, backup.Target{}, restoredFile); err != nil {
-		t.Fatal(err)
-	}
-	holdsSaves(t, restoredFile, saved)
-	return saved, restoredFile
+	return b
 }

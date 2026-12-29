@@ -127,8 +127,10 @@ unless-stopped` does the same. Measured on `main` with saves only in the -wal:
 
 ### Recovery steps for `docs/server.md`
 
-The section starts by saying that these steps are for a stopped server. Beside a
-running one, `mandalore server status` gives the advice instead.
+The section starts by saying that these steps are for a refused start. Beside a
+server that was already running when the files changed, `mandalore server status`
+gives the advice instead. A server started after the refusal must be stopped: it
+opened the changed files, so its status can say ok.
 
 1. Stop the service, so nothing restarts the server. For the installed agent:
    `launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server`, or its own label;
@@ -137,12 +139,15 @@ running one, `mandalore server status` gives the advice instead.
    any pre-upgrade copy (`*.pre-v*`).
 2. **Compare before you choose.** The backup holds only what had shipped, and an
    old file without its -wal lacks the saves that were only there. Work on copies:
-   restore the backup to a new folder, then compare the newest save in the old file
+   restore the backup to a new folder (`--at` just before the refusal if the server
+   may have started since, as the latest point may be of the new file), then compare the newest save in the old file
    (with its -wal, if you have it; step 3 says which one is its own), the restored
    file and any pre-upgrade copy made during that start. Use the one with the newest saves that passes the integrity
-   check: step 3 for the old file, step 4 for either of the others. Keep the rest.
+   check: step 3 for the old file, step 4 for either of the others. A file with a
+   newer save but fewer saves in all has been saved to since the refusal: use the one
+   with more. Keep the rest.
 3. **Old or moved file.** If a start has made a new `server.db` since the refusal,
-   move that file aside together with the -wal and -shm at the path: they belong to
+   or served the file now at the path, move that file aside together with the -wal and -shm at the path: they belong to
    it. Then put the old file back with the -wal that moved with it, if any.
    Otherwise, move the new file aside, if there is one, and put the old file back
    **with** its -wal: the one that moved with it, or else the one still at the path.
@@ -150,7 +155,8 @@ running one, `mandalore server status` gives the advice instead.
 4. **Backup or pre-upgrade copy.** Move the file at the path and any leftover -wal
    and -shm aside, never deleting them, then put the restored file or the copy at
    the path.
-5. Start the service.
+5. For `server.db`, check clients, their grants and roles, and passkeys.
+6. Start the service.
 
 The comparison uses `sqlite3` read-only, on copies in a folder you can write to. A
 copy that
@@ -179,11 +185,12 @@ sqlite3 -readonly COPY "PRAGMA integrity_check;
 
 Also run it on the old file without a -wal. If that shows more, find out whose
 -wal it is before you choose. If a start has made a new server.db since the
-refusal, the -wal at the path belongs to that one: use the old file without it.
+refusal, or served the file now at the path, the -wal at the path belongs to that one: use the old file without it.
 Otherwise keep the -wal with the old file: it may hold a client you revoked.
 
-An older `server.db` can bring back a client or passkey revoked later, so the docs
-say to check for them before the server starts again.
+The same check applies to `signet.db`. An older `server.db` can bring back a client
+or passkey revoked later, or access narrowed later, so the docs say to check for them
+before the server starts again.
 
 - **Has the server started since?** Under a service that restarts it, assume so
   unless its log shows otherwise: the refusal is the last line, with no earlier
@@ -313,7 +320,9 @@ and returns.
   creates an empty one without passkeys or clients. The message warns; that start
   isn't refused.
 - `signet.db` deleted or moved between two of startup's opens, with no connection
-  live, keeps its plain error. It claims nothing about saves.
+  live, keeps its plain error. It claims nothing about saves. So does one changed as
+  the first of those opens closes its last connection; an older copy put there then
+  is served, as in #502.
 - `mandalore server status` can say ok for up to a minute after a replaced
   database, a replaced WAL or a deleted -shm, because only the server's own check,
   once a minute, notices those. Hence the two-minute wait in `adopt`'s message.
