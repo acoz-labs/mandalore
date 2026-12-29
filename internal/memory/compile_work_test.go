@@ -165,9 +165,9 @@ func (w *compileWatch) expect(name string, usual compileWork) {
 // check stops the test when the last compile passed a limit, or when a
 // statement it ran reads a whole table or index, or builds an index of its
 // own because it has none to use. The plans are checked because the counts
-// can miss a scan: with record_state's key lost, a compile took seconds. The
-// first big-bounty one looked at 155,228 pages against about 87,000, but the
-// large-signet test stayed within its page limit.
+// can miss a scan: with record_state's key lost on one join, a compile took
+// seconds. The first big-bounty one looked at 155,228 pages against about
+// 87,000, but the large-signet test stayed within its page limit.
 //
 // It can't see slow Go code that neither allocates nor queries (a sort made
 // quadratic, a sleep, a wait for a lock), SQLite spending longer on the same

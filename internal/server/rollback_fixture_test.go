@@ -63,7 +63,7 @@ func TestRollbackFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	if vectors == 0 || len(tagged) != 2 || len(untagged) != 3 {
-		t.Fatalf("fixture: setup: %d gemma vectors, %d queue rows tagged with gemma's version and %d with no version; want vectors, 2 and 3", vectors, len(tagged), len(untagged))
+		t.Fatalf("setup: %d gemma vectors, %d queue rows tagged with gemma's version and %d with no version; want vectors, 2 and 3", vectors, len(tagged), len(untagged))
 	}
 	model := filepath.Join(out, "embeddinggemma.gguf")
 	raw, err := os.ReadFile(r.s.config.Embedder.Model)

@@ -2078,8 +2078,9 @@ model change. What 4.0.2 does with them depends on step 3:
   for Qwen3 and keeps the untagged rows. Qwen3 then embeds every item.
 - **embeddinggemma's file left in:** the start keeps both kinds, and also
   queues the items whose stored vectors it refuses. The worker then takes every
-  row and refuses its vector for its size, which leaves the queue empty and
-  every item keyword-only.
+  row and refuses its vector for its size, which leaves every item
+  keyword-only and the queue empty, until the next start or daily index upkeep
+  queues every item again, to be refused again.
 
 embeddinggemma's vectors stay under their own model version, unused, until the
 next daily `search index` upkeep run after a Qwen3 embedder covers every item,

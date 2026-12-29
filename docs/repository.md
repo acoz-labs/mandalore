@@ -306,7 +306,7 @@ Document any required deviation in `docs/development.md`.
   alone took it to 1.5 s, so `bin/ci` prints it and never fails on it, and
   `compileWatch` (`internal/memory/compile_work_test.go`) fails on the work a
   compile does (#495). It records the SQL that reaches the driver. Counts
-  alone aren't enough. With `record_state`'s key lost, a compile took seconds;
+  alone aren't enough. With `record_state`'s key lost on one join, a compile took seconds;
   the first big-bounty one looked at 155,228 pages against about 87,000, but
   the large-signet test stayed within its page limit, and there only the query
   plan showed it.

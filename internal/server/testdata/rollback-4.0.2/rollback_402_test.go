@@ -120,6 +120,8 @@ func TestRollbackTo402(t *testing.T) {
 		}
 		return out
 	}
+	taggedRows := func(t *testing.T, s *Server) map[string]int64 { t.Helper(); return rows(t, s, f.ModelVersion) }
+	untaggedRows := func(t *testing.T, s *Server) map[string]int64 { t.Helper(); return rows(t, s, searchindex.AnyModel) }
 	check := func(t *testing.T, db string) {
 		t.Helper()
 		c, err := memory.CheckDB(db)
@@ -127,14 +129,19 @@ func TestRollbackTo402(t *testing.T) {
 			t.Fatalf("database check: %+v %v", c, err)
 		}
 	}
-	// start also holds the embedding worker before its first request, as a
-	// prompt in flight does, until release: Start loads the vectors before it
-	// returns, so the queue is then what the start left, and nothing else.
+	// start first finds both kinds of the fixture's rows in the copy, so a
+	// case that expects none later isn't looking for the wrong ones. It holds
+	// the embedding worker before its first request, as a prompt in flight does,
+	// until release: Start loads the vectors before it returns, so the queue
+	// is then what the start left, and nothing else.
 	start := func(t *testing.T, c Config) (s *Server, session *sdk.ClientSession, release func()) {
 		t.Helper()
 		s, err := newServer(c, &syncBuffer{}, fastTiming)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if tagged, untagged := taggedRows(t, s), untaggedRows(t, s); !maps.Equal(tagged, f.Tagged) || !maps.Equal(untagged, f.Untagged) {
+			t.Fatalf("before the start: tagged queue rows %v and untagged %v, want the fixture's %v and %v", tagged, untagged, f.Tagged, f.Untagged)
 		}
 		s.lookups.Add(1)
 		startUntilCleanup(t, context.Background(), s)
@@ -166,10 +173,10 @@ func TestRollbackTo402(t *testing.T) {
 				t.Fatalf("index upkeep: %+v", r)
 			}
 		}
-		if got := rows(t, s, f.ModelVersion); !maps.Equal(got, f.Tagged) {
+		if got := taggedRows(t, s); !maps.Equal(got, f.Tagged) {
 			t.Fatalf("tagged queue rows %v, want the fixture's %v kept", got, f.Tagged)
 		}
-		if got := rows(t, s, searchindex.AnyModel); !maps.Equal(got, f.Untagged) {
+		if got := untaggedRows(t, s); !maps.Equal(got, f.Untagged) {
 			t.Fatalf("untagged queue rows %v, want the fixture's %v kept", got, f.Untagged)
 		}
 		if v := count(t, s, vectorsOf, f.ModelVersion); v != f.Vectors {
@@ -190,7 +197,7 @@ func TestRollbackTo402(t *testing.T) {
 		c.Embedder = &embedder.Config{Binary: embedtest.Binary(t, ed, nil), Model: model, ModelSHA256: hex.EncodeToString(sum[:])}
 		s, session, release := start(t, c)
 		version := c.Embedder.Version()
-		if got := rows(t, s, f.ModelVersion); len(got) != 0 {
+		if got := taggedRows(t, s); len(got) != 0 {
 			t.Fatalf("after the start: tagged queue rows %v, want none", got)
 		}
 		requeued := rows(t, s, version)
@@ -199,9 +206,15 @@ func TestRollbackTo402(t *testing.T) {
 				t.Fatalf("after the start: item %s, whose tagged row was dropped, isn't queued for Qwen3: %v", id, requeued)
 			}
 		}
-		if got := rows(t, s, searchindex.AnyModel); !maps.Equal(got, f.Untagged) {
+		if got := untaggedRows(t, s); !maps.Equal(got, f.Untagged) {
 			t.Fatalf("after the start: untagged queue rows %v, want the fixture's %v kept", got, f.Untagged)
 		}
+		// The server's own first index upkeep would prune gemma's vectors if
+		// it ran once Qwen3 covers every item, so it runs before that.
+		eventually(t, 2*time.Minute, "the first index upkeep", func() bool {
+			var n int
+			return s.upkeep.DB.Reader.QueryRow("SELECT count(*) FROM health WHERE check_name = 'search index'").Scan(&n) == nil && n > 0
+		})
 		release()
 		want := count(t, s, items)
 		eventually(t, 2*time.Minute, "Qwen3's vectors", func() bool {
@@ -244,7 +257,7 @@ func TestRollbackTo402(t *testing.T) {
 		s, session, release := start(t, c)
 		// The start also queues, tagged, the items whose stored vectors it
 		// refuses: the fixture's own rows are told apart by item and time.
-		tagged := rows(t, s, f.ModelVersion)
+		tagged := taggedRows(t, s)
 		for id, at := range f.Tagged {
 			if tagged[id] != at {
 				t.Fatalf("after the start: tagged queue rows %v, want the fixture's %v kept", tagged, f.Tagged)
@@ -253,7 +266,7 @@ func TestRollbackTo402(t *testing.T) {
 		if added, refused := len(tagged)-len(f.Tagged), count(t, s, taggedWithVector, f.ModelVersion); added != f.Vectors || refused != f.Vectors {
 			t.Fatalf("after the start: %d tagged queue rows added, %d for items with a gemma vector; want one for each of the %d vectors", added, refused, f.Vectors)
 		}
-		if got := rows(t, s, searchindex.AnyModel); !maps.Equal(got, f.Untagged) {
+		if got := untaggedRows(t, s); !maps.Equal(got, f.Untagged) {
 			t.Fatalf("after the start: untagged queue rows %v, want the fixture's %v kept", got, f.Untagged)
 		}
 		release()
