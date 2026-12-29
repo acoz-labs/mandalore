@@ -185,3 +185,25 @@ such a `-wal` and the signet fails `signet check`; it used to write one that
 import refuses. `eval replay` now needs a folder it can write to, or a copy
 of the signet in one, as the other commands do. [Which commands, and what they don't
 see](../server.md#commands-that-only-report).
+
+## `server status` checks the database files for its answer
+
+`mandalore server status` now has the running server check its database files
+there and then ([#508](https://github.com/acoz-labs/mandalore/issues/508)). It
+used to repeat a result up to a minute old, so it could say `ok` just after a file
+was replaced. `docs/server.md` has
+[the details](../server.md#how-server-status-checks-the-files).
+
+- **When no server answers within 10 seconds,** the `database files` row is `warn`,
+  "Not checked for this answer", where it used to say `ok`. That includes a server
+  stopped on purpose or never started. The row gives the last check's time, if one is
+  known.
+- **Scripts must read the row's `state`, not the exit code.** When another signet's
+  file is put at a running server's `signet.db`, status now exits 0 at once with a
+  `fail` row and the advice. It used to exit 1 with "database holds another signet"
+  until the server's next check. Exit 1 stays when no server runs or the configured
+  `signet_id` is wrong.
+- The server makes a socket, `live-check.sock`, in `state_dir`. Only its own user and
+  root can use it. A kill can leave it there; leave it out when copying the folder.
+- `mandalore adopt` no longer says to wait two minutes before running `server status`.
+- An older server never answers, so its row says "Not checked for this answer".

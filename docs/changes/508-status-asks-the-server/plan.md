@@ -155,7 +155,8 @@ opens and closes one connection under the pool-opening lock, so it can't be mist
 - **By the server for a question:** a line in its log the first time it finds a change, as now. It doesn't write
   `live-check.json` or `upkeep.db`; the minute's check does, with what the question found.
 - **Database files and `-wal`** stay byte-identical. Status doesn't open a database the answer calls changed, so that one's `-shm` stays as it is too, unless the change
-  came between the answer and the read.
+  came between the answer and the read. One exception, found while building: the server's own check reads one page, and SQLite notes how far that read got in the
+  server's `-shm` (bytes 100 to 119). Every read by the server does that, the minute's check and each prompt included.
 
 ### 6. The order inside status
 
@@ -194,9 +195,11 @@ signet" remains, with exit 1, when no server answers and no fresh record names t
 - **The step before replacing a launchd agent (`docs/deploy/local.md`):** it asks for no failing `database files` row, which a
   `warn` would pass. It will ask for a row that says `ok`.
 - **`docs/server.md`:** "within two minutes of the change" goes. The parts on the minute's check, `live-check.json`, missing files, commands
-  that only report and `server status` describe the question, the socket and the unanswered case. Two limits go in too:
+  that only report and `server status` describe the question, the socket and the unanswered case. Three limits go in too:
   - Only the `database files` row is checked for the answer. The `backup` row beside it can be a minute old, and can still say `ok` just after a change that stopped the
-    backup. Where the advice says to wait for that row, the docs will say to wait for one written after the change.
+    backup. Where the advice for a deleted database says to wait for that row, the docs will say to wait until it is `ok` with a `last_ok_at` later than the
+    change, and point to the commands already there for converting that time. `since` doesn't move while the row stays `ok`.
+  - The row says nothing about a file replaced while the server was stopped. The start's own checks (#506) cover that.
   - With two servers on one `state_dir`, the one started last answers, so status says nothing about the other's files.
 
 **Not changed:** `signet_status`, `/healthz` and a session start still show the minute's check, up to a minute old, and the docs will say so.
@@ -290,7 +293,8 @@ with no finding and every save kept.
 11. The socket is removed at a stop without checking whose it is, or by Go's own removal on close.
 12. A file that isn't a socket is removed at start.
 13. The check takes the signet's lock or the write lock.
-14. The recorded advice for a replaced file is dropped when the server then hangs.
+14. The recorded advice for a replaced file is dropped when the server then hangs. The test stays in the repository: it freezes a real server and writes the
+    record itself.
 15. The exit code or JSON shape changes for a wrong `signet_id` or a stopped server.
 
 **What must keep working:** the backup after a deleted or moved file, the refusals on a stopped server from #514, clean stops within 60 seconds, `/healthz`, `signet_status`

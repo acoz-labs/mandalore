@@ -842,7 +842,7 @@ func TestRefusalSaysOnlyWhatIsTrue(t *testing.T) {
 						continue
 					}
 					adopt := adoptOpenError("a", &sqlstore.FilesChangedError{Findings: fs}).Error()
-					if want := cause + " while this command was opening it, so it stopped. Don't run it again yet. If the server is running, don't stop it or move any file: wait two minutes, then run mandalore server status and follow its advice. If the server is stopped, don't start it until you have followed docs/server.md."; adopt != want {
+					if want := cause + " while this command was opening it, so it stopped. Don't run it again yet. If the server is running, don't stop it or move any file: run mandalore server status and follow its advice. If the server is stopped, don't start it until you have followed docs/server.md."; adopt != want {
 						t.Errorf("adopt, db=%q wal=%q shm=%q:\n%s\nwant\n%s", d, wal, shm, adopt, want)
 					}
 					for _, never := range []string{"while the server was starting", "kept", "put it back", "restore", "aside", "nothing was changed"} {

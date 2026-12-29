@@ -229,7 +229,7 @@ func sqlstoreFile(suffix string) string {
 }
 
 // A status file left by a server that has since stopped is read as the
-// server's report at its time, and a stale one is ignored.
+// server's report at its time, and a stale one is only the last check.
 func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	at := time.Now().Add(-time.Minute)
@@ -245,8 +245,10 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if err := writeState(c.liveCheckFile(), lc); err != nil {
 		t.Fatal(err)
 	}
-	if row, ok := statusRow(t, c, "a"); ok {
-		t.Fatalf("a stale status file was read: %+v", row)
+	// A stale one is only the last check, which status names (#508).
+	if row, ok := statusRow(t, c, "a"); !ok || strings.Contains(row.Message, "The server reported at") || !strings.HasPrefix(row.Message, "Not checked for this answer: ") ||
+		!strings.Contains(row.Message, "The last check recorded, at "+time.Unix(0, lc.WrittenAt).UTC().Format(time.RFC3339)+", found a problem") {
+		t.Fatalf("a stale status file: %+v %v", row, ok)
 	}
 	// Entries of another shape, or for a scope not configured, are dropped.
 	lc.WrittenAt = time.Now().UnixNano()

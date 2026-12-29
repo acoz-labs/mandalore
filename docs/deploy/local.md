@@ -104,8 +104,8 @@ with the agent's label in place of `dev.acoz.mandalore.server` if it was
 installed with `--label`:
 
 1. Check that the server is healthy: `/healthz` isn't `fail`, and
-   `mandalore server status` shows no failing `database files` row. If it
-   does, follow [A deleted or replaced write-ahead
+   `mandalore server status` shows each `database files` row as `ok`. If one
+   says `fail`, follow [A deleted or replaced write-ahead
    log](../server.md#a-deleted-or-replaced-write-ahead-log) first.
 2. Note the agent's options: `plutil -p
    ~/Library/LaunchAgents/dev.acoz.mandalore.server.plist` shows its
