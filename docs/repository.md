@@ -293,7 +293,9 @@ Document any required deviation in `docs/development.md`.
   281.8 s and 308.1 s on #492's runs, 379.9 s on #483's receipt.
   #501's start tests took `^TestS` to 396.8 s; named `TestRefusal…` and
   `TestRecovers…` they run in the last step instead, and the two took 212.0 s
-  and 310.3 s at load averages of 2 to 11.
+  and 310.3 s at load averages of 2 to 11. With #505's start tests in the last step
+  it took 361.3 s, over the 333 s that leaves 1.8 times the room, and `^TestS`
+  217.8 s, so those are named `TestStart…`.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
@@ -915,7 +917,8 @@ Document any required deviation in `docs/development.md`.
 - `server.db` and `upkeep.db` share one kind, so `inUpgrade` can be true for
   `server.db`'s upgrade while a test means `upkeep.db`'s. Use
   `startChangedBeforeTheCopy`, which also waits for that database's own first
-  connection (#505).
+  connection, and give the test an older `server.db` too, or only one upgrade runs
+  and the test can't show the wrong wait (#505).
 - An lstat error is "gone" only when it is "not found". The WAL guard read
   every lstat error as a deleted file, and the armed check read it as moved
   away, and both latched until a restart (#469). The guard's comparisons, the

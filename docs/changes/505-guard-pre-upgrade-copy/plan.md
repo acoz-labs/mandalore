@@ -98,7 +98,8 @@ changes the file within the 5 seconds, then releases the lock. No product hook.
 `server.db`'s. The test therefore waits for the database's own first connection
 (`sqlstore.SetBeforeConnect`, matched on its path), then for its upgrade, and fails if
 it is about to make the change before that connection. New server tests are named
-`TestRefusal…` or `TestRecovers…`, for the race step that has room.
+`TestStart…`: with them, the race step for `TestRefusal…` and `TestRecovers…` took
+361 s, too near its limit under load, and `^TestS` took 218 s.
 
 - **Replaced, all three databases:** 5 of 5 saves by content in the old file with its
   WAL, after showing that the old file alone has none of them; the new file

@@ -525,7 +525,7 @@ func keysIn(t *testing.T, db, wal string, keys []string) int {
 // file and that WAL still give every save, and the new file is untouched. On
 // 4.1.0 the copy's own connection wrote the WAL into the new file and deleted
 // it, so none was left anywhere.
-func TestRefusalKeepsTheWALOfADatabaseReplacedBeforeItsCopy(t *testing.T) {
+func TestStartKeepsTheWALOfADatabaseReplacedBeforeItsCopy(t *testing.T) {
 	const replaced = " was replaced" + startedOver
 	for _, role := range []string{roleSignet, roleServer, roleUpkeep} {
 		t.Run(role, func(t *testing.T) {
@@ -550,6 +550,7 @@ func TestRefusalKeepsTheWALOfADatabaseReplacedBeforeItsCopy(t *testing.T) {
 				db, want = c.ServerDB(), "server.db"+replaced+saysStop+saysMayBe+saysNotYet
 				if role == roleUpkeep {
 					db, want = c.UpkeepDB(), "upkeep.db"+replaced+saysUpkeep
+					crashLeftKeys(t, c.ServerDB(), true) // upgraded first, as in a real start
 				}
 				keys := crashLeftKeys(t, db, false)
 				count = func(db, wal string) int { return keysIn(t, db, wal, keys) }
@@ -599,7 +600,7 @@ func TestRefusalKeepsTheWALOfADatabaseReplacedBeforeItsCopy(t *testing.T) {
 // upkeep.db's WAL or shared-memory file changed just before its pre-upgrade
 // copy: refused since #505, and the next start works with nobody doing
 // anything and loses no row, as the rulings on it require.
-func TestRefusalOverUpkeepSidecarsClearsAtTheNextStart(t *testing.T) {
+func TestStartRefusedOverUpkeepSidecarsWorksTheNextTime(t *testing.T) {
 	replaceWAL := func(t *testing.T, db string, with []byte) {
 		must(t, os.WriteFile(db+"-new", with, 0600))
 		must(t, os.Rename(db+"-new", db+"-wal"))
@@ -622,6 +623,7 @@ func TestRefusalOverUpkeepSidecarsClearsAtTheNextStart(t *testing.T) {
 			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 			db := c.UpkeepDB()
 			keys := crashLeftKeys(t, db, !change.inWAL)
+			crashLeftKeys(t, c.ServerDB(), true) // upgraded first, as in a real start
 			needsUpgrade(t, &serverdb.Kind, func(int) {})
 			err := startChangedBeforeTheCopy(t, c, db, func() { change.do(t, db) })
 			if want := "upkeep.db: " + change.says + startedOver + saysKept; err == nil || err.Error() != want {
@@ -645,7 +647,7 @@ func TestRefusalOverUpkeepSidecarsClearsAtTheNextStart(t *testing.T) {
 // An ordinary start after a crash, with every database's newest rows only in
 // its WAL: it succeeds, and each database and its pre-upgrade copy hold them
 // all (#505).
-func TestRecoversEverySaveWhenUpgradingAfterACrash(t *testing.T) {
+func TestStartAfterACrashKeepsEverySaveAsItUpgrades(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	signet := c.Signets[0].Database
 	saved := crashLeftSaves(t, c, 5)

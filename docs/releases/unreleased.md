@@ -77,12 +77,15 @@ file with its `-wal` keeps those saves, and the new file is unchanged
 ([#505](https://github.com/acoz-labs/mandalore/issues/505)). This covers
 `signet.db`, `server.db` and `upkeep.db`.
 
+- **Stop the server after such a refusal.** The next start on the new file still uses
+  up the old `-wal`, and a service manager can make that start within seconds
+  ([#506](https://github.com/acoz-labs/mandalore/issues/506)).
 - **Still open:** a file replaced in the instant the server opens it can still cost
   the `-wal` and the saves that were only there. This release doesn't make that less
-  likely ([#506](https://github.com/acoz-labs/mandalore/issues/506)).
+  likely (#506).
 - **`upkeep.db`:** a start is now refused when its file is replaced, or its `-wal` or
-  `-shm` is deleted or replaced, just before its copy. It was served before. If only
-  the `-wal` or `-shm` changed, the next start works with nothing to do. If the file
-  was replaced, follow the error.
+  `-shm` is deleted or replaced, just before its copy. Most of these were served
+  before. If only the `-wal` or `-shm` changed, the next start works with nothing to
+  do. If the file was replaced, follow the error.
 
 No schema or stored data changes.
